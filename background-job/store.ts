@@ -31,7 +31,7 @@ const MAX_JSON_BYTES = 128 * 1024;
 const LOCK_WAIT_MS = 5_000;
 const LOCK_EMPTY_STALE_MS = 30_000;
 const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
-const LOCK_RETIRED_PATTERN = /^\.lock-retired-[a-f0-9]{32}$/;
+const LOCK_RETIRED_PATTERN = /^\.(?:lock|retention-lock)-retired-[a-f0-9]{32}$/;
 
 function isLockContention(error: unknown): boolean {
   const failure = error as NodeJS.ErrnoException;
@@ -474,67 +474,10 @@ export class JobStore {
    * Publish a nonempty lock directory atomically. Never steal a live owner's
    * lock based on age (a paused process may still be inside its critical section).
    */
-  async withRetentionLock<T>(operation: () => Promise<T>): Promise<T> {
-    const lock = join(this.root, ".retention-lock");
-    const ownerFile = `owner-${process.pid}-${randomBytes(16).toString("hex")}`;
-    const candidate = `${lock}.${ownerFile}`;
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    await mkdir(candidate, { mode: 0o700 });
-    try {
-      await writeFile(join(candidate, ownerFile), await processStartToken(process.pid), {
-        mode: 0o600,
-        flag: "wx",
-      });
-      for (;;) {
-        try {
-          await rename(candidate, lock);
-          break;
-        } catch (error) {
-          if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? ""))
-            throw error;
-          await this.releaseDeadRetentionOwner(lock);
-          if (Date.now() >= deadline)
-            throw new Error("Timed out acquiring background-job retention lock");
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-      }
-      try {
-        return await operation();
-      } finally {
-        // Remove only our unique owner file. Concurrent dead-owner recovery
-        // cannot remove a successor: its atomically published dir is nonempty.
-        await rm(join(lock, ownerFile), { force: true });
-        await rmdir(lock).catch(() => undefined);
-      }
-    } finally {
-      await rm(candidate, { recursive: true, force: true });
-    }
-  }
-
-  private async releaseDeadRetentionOwner(lock: string): Promise<void> {
-    try {
-      const owners = await readdir(lock);
-      if (owners.length !== 1) return;
-      const match = /^owner-([0-9]+)-[a-f0-9]{32}$/.exec(owners[0]);
-      if (!match) return;
-      const pid = Number(match[1]);
-      const savedToken = await readFile(join(lock, owners[0]), "utf8");
-      let dead = false;
-      try {
-        dead = (await processStartToken(pid)) !== savedToken;
-      } catch {
-        try {
-          process.kill(pid, 0);
-        } catch (error) {
-          dead = (error as NodeJS.ErrnoException).code === "ESRCH";
-        }
-      }
-      if (!dead) return;
-      await rm(join(lock, owners[0]), { force: true });
-      await rmdir(lock).catch(() => undefined);
-    } catch {
-      /* Unknown ownership retains the lock; callers time out safely. */
-    }
+  async withRetentionLock<T>(
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    return await this.withOwnedLock(".retention-lock", "retention", operation);
   }
 
   async isNotified(id: string): Promise<boolean> {
@@ -837,12 +780,21 @@ export class JobStore {
 
   async withLock<T>(operation: (assertOwned: () => Promise<void>) => Promise<T>): Promise<T> {
     await this.initialize();
-    await this.sweepRetiredLockOwners();
-    const lock = join(this.root, ".lock");
+    return await this.withOwnedLock(".lock", "state", operation);
+  }
+
+  private async withOwnedLock<T>(
+    lockName: string,
+    label: "state" | "retention",
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    const lock = join(this.root, lockName);
+    const retiredPrefix = `${lockName}-retired-`;
+    await this.sweepRetiredLockOwners(retiredPrefix);
     const owner = await this.createLockOwner();
     const ownerName = `owner-${owner.token}`;
     const ownerPath = join(lock, ownerName);
-    const candidate = join(this.root, `.lock-candidate-${owner.token}`);
+    const candidate = join(this.root, `${lockName}-candidate-${owner.token}`);
     const deadline = Date.now() + LOCK_WAIT_MS;
     let acquired = false;
     try {
@@ -859,14 +811,20 @@ export class JobStore {
           if (!isLockContention(error)) throw error;
         }
         if (acquired) continue;
-        await this.releaseDeadLockOwner(lock);
-        if (Date.now() >= deadline) throw await this.lockTimeoutError(lock);
+        await this.releaseDeadLockOwner(lock, retiredPrefix);
+        if (Date.now() >= deadline) {
+          const details =
+            label === "state"
+              ? (await this.lockTimeoutError(lock)).message
+              : `Timed out acquiring the background-job retention lock at ${lock}; ` +
+                `blocking owner ${await this.retentionOwnerDetails(lock)}`;
+          throw new Error(details);
+        }
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       const assertOwned = async () => {
-        if (!(await this.hasLockOwner(ownerPath, owner))) {
-          throw new Error("Background-job state lock ownership lost");
-        }
+        if (!(await this.hasLockOwner(ownerPath, owner)))
+          throw new Error(`Background-job ${label} lock ownership lost`);
       };
       await assertOwned();
       try {
@@ -880,16 +838,38 @@ export class JobStore {
     } finally {
       try {
         if (acquired) {
-          if (!(await this.hasLockOwner(ownerPath, owner))) {
-            throw new Error("Background-job state lock ownership lost");
-          }
-          if (!(await this.retireLockOwner(lock, ownerName))) {
-            throw new Error("Background-job state lock ownership lost");
-          }
+          if (
+            !(await this.hasLockOwner(ownerPath, owner)) ||
+            !(await this.retireLockOwner(lock, ownerName, retiredPrefix))
+          )
+            throw new Error(`Background-job ${label} lock ownership lost`);
         }
       } finally {
         await rm(candidate, { recursive: true, force: true });
       }
+    }
+  }
+
+  private async retentionOwnerDetails(lock: string): Promise<string> {
+    try {
+      const names = await readdir(lock);
+      if (names.length === 1 && LOCK_OWNER_PATTERN.test(names[0])) {
+        const owner = JSON.parse(
+          await readFile(join(lock, names[0]), "utf8"),
+        ) as Partial<LockOwner>;
+        const host = typeof owner.hostname === "string" ? owner.hostname : "unknown";
+        const pid = Number.isSafeInteger(owner.pid) ? owner.pid : "unknown";
+        return `host=${host} pid=${pid}`;
+      }
+      if (names.length === 1 && names[0] === "owner") return "legacy owner host=unknown";
+      if (names.length === 1) {
+        const oldFormat = /^owner-([0-9]+)-[a-f0-9]{32}$/.exec(names[0]);
+        if (oldFormat)
+          return `old-format owner pid=${oldFormat[1]}; verify it is gone before removing ${lock}`;
+      }
+      return "owner=unknown";
+    } catch {
+      return "owner=unknown";
     }
   }
 
@@ -993,8 +973,12 @@ export class JobStore {
     }
   }
 
-  private async retireLockOwner(lock: string, ownerName: string): Promise<boolean> {
-    const retired = join(this.root, `.lock-retired-${ownerName.slice("owner-".length)}`);
+  private async retireLockOwner(
+    lock: string,
+    ownerName: string,
+    retiredPrefix = ".lock-retired-",
+  ): Promise<boolean> {
+    const retired = join(this.root, `${retiredPrefix}${ownerName.slice("owner-".length)}`);
     try {
       // Move open readers out of .lock before NFS can leave a .nfs entry there.
       // Only this generation's unique filename moves, never a successor's directory.
@@ -1022,10 +1006,12 @@ export class JobStore {
     }
   }
 
-  private async sweepRetiredLockOwners(): Promise<void> {
+  private async sweepRetiredLockOwners(prefix = ".lock-retired-"): Promise<void> {
     const deadline = Date.now() + 1_000;
     const names = await readdir(this.root).catch(() => []);
-    const retired = names.filter((name) => LOCK_RETIRED_PATTERN.test(name)).slice(0, 32);
+    const retired = names
+      .filter((name) => name.startsWith(prefix) && LOCK_RETIRED_PATTERN.test(name))
+      .slice(0, 32);
     for (const name of retired) {
       if (Date.now() >= deadline) return;
       await this.removeRetiredLockOwner(join(this.root, name), deadline);
@@ -1063,7 +1049,10 @@ export class JobStore {
     }
   }
 
-  private async releaseDeadLockOwner(lock: string): Promise<void> {
+  private async releaseDeadLockOwner(
+    lock: string,
+    retiredPrefix = ".lock-retired-",
+  ): Promise<void> {
     let names: string[];
     try {
       names = await readdir(lock);
@@ -1101,11 +1090,11 @@ export class JobStore {
       return;
     const machineId = await readMachineId();
     if (!machineId || owner.machineId !== machineId) return;
+    if (owner.hostname !== hostname()) return;
     const bootId = await readFile("/proc/sys/kernel/random/boot_id", "utf8").catch(() => "");
     if (!bootId.trim()) return;
     let dead = owner.bootId !== bootId.trim();
     if (!dead) {
-      if (owner.hostname !== hostname()) return;
       const pidNamespace = await readlink("/proc/self/ns/pid").catch(() => "");
       if (!pidNamespace || owner.pidNamespace !== pidNamespace) return;
       try {
@@ -1122,7 +1111,7 @@ export class JobStore {
       }
     }
     if (!dead || (await readFile(ownerPath, "utf8").catch(() => "")) !== contents) return;
-    await this.retireLockOwner(lock, names[0]);
+    await this.retireLockOwner(lock, names[0], retiredPrefix);
   }
 
   async exists(path: string): Promise<boolean> {
