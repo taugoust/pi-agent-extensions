@@ -31,6 +31,7 @@ const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, remove_task_ids) and complete (paused goals only, with a summary).",
   "Saved goal actions: list, status, create, start, resume, pause, clear, update (task_edits, remove_task_ids) and complete (summary and task_evidence).",
+  "Saved creation is always paused; use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
   "Changing a goal needs a new instruction from the user.",
@@ -53,7 +54,6 @@ const Parameters = Type.Object(
     ),
     objective: Type.Optional(Type.String({ minLength: 1, maxLength: 320 })),
     steps: Type.Optional(ProgressParameters.properties.steps),
-    start: Type.Optional(Type.Boolean()),
     token_budget: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),
     summary: Type.Optional(
       Type.String({
@@ -96,6 +96,16 @@ type Params = Static<typeof Parameters>;
 
 const text = (value: string) => [{ type: "text" as const, text: value }];
 
+/** Keep successful saved creation's paused state and next action explicit. */
+function savedGoalOutput(action: string, result: any): string {
+  if (action !== "create") return JSON.stringify(result);
+  const goalId = result.goal.id;
+  const message =
+    `Goal paused. To start it, use goal_manage with scope:"saved", ` +
+    `action:"start", goal_id:"${goalId}".`;
+  return JSON.stringify({ ...result, message });
+}
+
 /** Current-scope controls share the single runtime record; saved-scope controls
  * dispatch to the authenticated parent's independent Goal registry. */
 export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
@@ -119,8 +129,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     if (params.action !== "complete" && params.summary !== undefined)
       throw new Error("Summary is complete-only");
     if (params.action === "status") return;
-    if (params.steps !== undefined || params.start !== undefined)
-      throw new Error("Use update_progress for task mutations; start is create-only");
+    if (params.steps !== undefined) throw new Error("Use update_progress for task mutations");
     const updateOnly =
       params.objective !== undefined ||
       params.token_budget !== undefined ||
@@ -267,7 +276,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       executionMode: "sequential",
       description: DESCRIPTION,
       promptSnippet:
-        "Inspect or manage the current goal, or list, start and manage saved goals with scope saved.",
+        "Inspect or manage the current goal, or create paused and manage saved goals " +
+        "with scope saved.",
       promptGuidelines: [
         "Keep a goal objective to a short outcome. Put the steps in update_progress.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task updates never resume a goal.",
@@ -286,7 +296,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
         if (params.scope === "saved") {
           const result = await manageSavedGoal({ ...params, request_id: toolCallId }, ctx, signal);
           return {
-            content: text(JSON.stringify(result)),
+            content: text(savedGoalOutput(params.action, result)),
             details: {
               scope: "saved",
               savedGoals: result,

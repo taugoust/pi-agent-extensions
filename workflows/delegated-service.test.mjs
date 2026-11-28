@@ -217,6 +217,7 @@ test("saved create rejects activation, task identity/status injection and invali
   };
   const bad = [
     { start: true },
+    { start: false },
     { goal_id: "foreign" },
     { expected_revision: 1 },
     { expected_registry_revision: undefined },
@@ -231,10 +232,13 @@ test("saved create rejects activation, task identity/status injection and invali
       ],
     },
   ];
-  for (let i = 0; i < bad.length; i++)
-    await assert.rejects(
-      f.service.manageSavedGoal({ ...p, request_id: `invalid-${i}`, ...bad[i] }, f.ctx),
+  for (let i = 0; i < bad.length; i++) {
+    const rejected = f.service.manageSavedGoal(
+      { ...p, request_id: `invalid-${i}`, ...bad[i] },
+      f.ctx,
     );
+    await assert.rejects(rejected);
+  }
   const after = await f.service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
   assert.deepEqual(after, before);
   assert.equal(f.starts(), 0);
@@ -242,6 +246,8 @@ test("saved create rejects activation, task identity/status injection and invali
   delete globalThis.__paeDelegatedGoalExecutorV1;
   const result = await f.service.manageSavedGoal(p, f.ctx);
   assert.equal(result.goal.status, "paused", "Metadata creation needs no execution capability");
+  assert.equal(result.goal.child, null);
+  assert.equal(f.starts(), 0);
 });
 
 test("direct saved-Goal controls start two existing IDs independently and retain exact child identity on resume", async (t) => {
