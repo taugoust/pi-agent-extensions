@@ -312,14 +312,40 @@ try {
       await processStartToken(process.pid),
       "f".repeat(32),
       "previous-boot",
-      "old-hostname",
+      hostname(),
     );
     await writeOwner(lock, priorBoot);
     let acquired = false;
     await new JobStore(root).withLock(async () => {
       acquired = true;
     });
-    assert.equal(acquired, true, "same-machine prior-boot lock was not reclaimed");
+    assert.equal(acquired, true, "same-host prior-boot lock was not reclaimed");
+  }
+
+  {
+    const root = await makeRoot();
+    const lock = join(root, ".lock");
+    await mkdir(lock);
+    const foreignPriorBoot = await localOwner(
+      2_147_483_647,
+      "linux-proc:0",
+      "7".repeat(32),
+      "previous-boot",
+      "other-host",
+    );
+    const ownerName = await writeOwner(lock, foreignPriorBoot);
+    let entered = false;
+    await assert.rejects(
+      new JobStore(root).withLock(async () => {
+        entered = true;
+      }),
+    );
+    assert.equal(entered, false);
+    assert.deepEqual(await readdir(lock), [ownerName]);
+    assert.equal(
+      await readFile(join(lock, ownerName), "utf8"),
+      `${JSON.stringify(foreignPriorBoot)}\n`,
+    );
   }
 
   {

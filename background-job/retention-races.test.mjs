@@ -1,12 +1,29 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import {
+  mkdtemp,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fork } from "node:child_process";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { once } from "node:events";
 import { JobStore } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
+
+const nativeFs = createRequire(import.meta.url)("node:fs/promises");
+const nativeReadFile = nativeFs.readFile;
+nativeFs.readFile = async (path, ...args) =>
+  path === "/etc/machine-id" ? "retention-test-machine\n" : await nativeReadFile(path, ...args);
+syncBuiltinESMExports();
 
 const root = await mkdtemp(join(tmpdir(), "job-retention-races-"));
 const store = new JobStore(root);
@@ -21,6 +38,38 @@ const gate = () => {
   return { promise, resolve };
 };
 let sequence = 0;
+async function retentionOwner(pid, startToken, token, overrides = {}) {
+  const [machineId, bootId, pidNamespace] = await Promise.all([
+    readFile("/etc/machine-id", "utf8"),
+    readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+    import("node:fs/promises").then(({ readlink }) => readlink("/proc/self/ns/pid")),
+  ]);
+  return {
+    hostname: hostname(),
+    machineId: machineId.trim(),
+    bootId: bootId.trim(),
+    pidNamespace,
+    pid,
+    startToken,
+    token,
+    createdAt: Date.now(),
+    ...overrides,
+  };
+}
+
+async function writeRetentionOwner(lock, owner) {
+  const name = `owner-${owner.token}`;
+  await writeFile(join(lock, name), `${JSON.stringify(owner)}\n`, { mode: 0o600 });
+  return name;
+}
+
+async function readLockSnapshot(lock) {
+  const names = await readdir(lock);
+  return await Promise.all(
+    names.map(async (name) => [name, await readFile(join(lock, name), "utf8")]),
+  );
+}
+
 const terminal = {
   schemaVersion: 1,
   status: "completed",
@@ -59,11 +108,20 @@ try {
   // A real second process owns the lock. Live owners cannot be stolen; SIGKILL
   // must not wedge output retrieval or expiry after a Pi restart.
   const script = join(root, "lock-child.mjs");
+  const storeModuleUrl = JSON.stringify(new URL("./store.js", import.meta.url).href);
   await writeFile(
     script,
-    `import { JobStore } from ${JSON.stringify(new URL("./store.js", import.meta.url).href)};
+    `import { createRequire, syncBuiltinESMExports } from "node:module";
+    const nativeFs = createRequire(import.meta.url)("node:fs/promises");
+    const readFile = nativeFs.readFile;
+    nativeFs.readFile = async (path, ...args) =>
+      path === "/etc/machine-id" ? "retention-test-machine\\n" : await readFile(path, ...args);
+    syncBuiltinESMExports();
+    const { JobStore } = await import(${storeModuleUrl});
     await new JobStore(process.argv[2]).withRetentionLock(async () => {
-      setInterval(() => {}, 1000); process.send('locked'); await new Promise(() => {});
+      setInterval(() => {}, 1000);
+      process.send('locked');
+      await new Promise(() => {});
     });`,
   );
   child = fork(script, [root], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
@@ -86,7 +144,10 @@ try {
   // reuse with an impossible start token and exercise eight competing stores.
   const lock = join(root, ".retention-lock");
   await mkdir(lock);
-  await writeFile(join(lock, `owner-${process.pid}-${"a".repeat(32)}`), "stale-start-token");
+  await writeRetentionOwner(
+    lock,
+    await retentionOwner(2_147_483_647, "linux-proc:0", "a".repeat(32)),
+  );
   let active = 0,
     acquisitions = 0;
   await Promise.all(
@@ -104,6 +165,123 @@ try {
     (await readdir(root)).some((name) => name.startsWith(".retention-lock")),
     false,
   );
+
+  // Remote, legacy, and malformed owners are not evidence of local death.
+  const refusalCases = [
+    {
+      name: "remote",
+      owner: await retentionOwner(2_147_483_647, "linux-proc:0", "b".repeat(32), {
+        hostname: "other-host",
+        bootId: "other-boot",
+      }),
+    },
+    { name: "legacy", legacy: true },
+    { name: "malformed", malformed: true },
+  ];
+  await Promise.all(
+    refusalCases.map(async (item) => {
+      const refusalRoot = await mkdtemp(join(tmpdir(), `job-retention-${item.name}-`));
+      try {
+        const refusalLock = join(refusalRoot, ".retention-lock");
+        await mkdir(refusalLock);
+        if (item.owner) await writeRetentionOwner(refusalLock, item.owner);
+        if (item.legacy)
+          await writeFile(
+            join(refusalLock, `owner-${process.pid}-${"c".repeat(32)}`),
+            "legacy-token",
+          );
+        if (item.malformed)
+          await writeFile(join(refusalLock, `owner-${"d".repeat(32)}`), "not-json");
+        const before = await readLockSnapshot(refusalLock);
+        let entered = false;
+        let timeoutError;
+        await assert.rejects(
+          new JobStore(refusalRoot).withRetentionLock(async () => {
+            entered = true;
+          }),
+          (error) => {
+            timeoutError = error;
+            return true;
+          },
+        );
+        const after = await readLockSnapshot(refusalLock);
+        assert.equal(entered, false);
+        assert.deepEqual(after, before);
+        if (item.legacy) {
+          assert.ok(timeoutError.message.includes(`old-format owner pid=${process.pid}`));
+          assert.ok(timeoutError.message.includes(refusalLock));
+        }
+      } finally {
+        await rm(refusalRoot, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  // PID reuse is dead only when a valid local owner's start token differs.
+  {
+    const reusedLock = join(root, ".retention-lock");
+    await mkdir(reusedLock);
+    await writeRetentionOwner(
+      reusedLock,
+      await retentionOwner(process.pid, "impossible-start-token", "e".repeat(32)),
+    );
+    let entered = false;
+    await new JobStore(root).withRetentionLock(async () => {
+      entered = true;
+    });
+    assert.equal(entered, true);
+  }
+
+  // A caller that loses ownership must stop before considering its operation complete.
+  {
+    const lossRoot = await mkdtemp(join(tmpdir(), "job-retention-loss-"));
+    try {
+      const lock = join(lossRoot, ".retention-lock");
+      let successor;
+      let sentinelEntered = false;
+      await assert.rejects(
+        new JobStore(lossRoot).withRetentionLock(async (assertOwned) => {
+          await rm(lock, { recursive: true });
+          await mkdir(lock);
+          successor = await retentionOwner(process.pid, "replacement", "f".repeat(32));
+          await writeRetentionOwner(lock, successor);
+          await assertOwned();
+          sentinelEntered = true;
+        }),
+      );
+      assert.equal(sentinelEntered, false);
+      assert.deepEqual(await readLockSnapshot(lock), [
+        [`owner-${successor.token}`, `${JSON.stringify(successor)}\n`],
+      ]);
+    } finally {
+      await rm(lossRoot, { recursive: true, force: true });
+    }
+  }
+
+  // An open reader survives owner retirement while the lock path is freed.
+  {
+    const readerRoot = await mkdtemp(join(tmpdir(), "job-retention-reader-"));
+    try {
+      const lock = join(readerRoot, ".retention-lock");
+      await mkdir(lock);
+      const owner = await retentionOwner(2_147_483_647, "linux-proc:0", "9".repeat(32));
+      const ownerName = await writeRetentionOwner(lock, owner);
+      const reader = await open(join(lock, ownerName), "r");
+      try {
+        await new JobStore(readerRoot).withRetentionLock(async () => {});
+        assert.equal(await reader.readFile("utf8"), `${JSON.stringify(owner)}\n`);
+        assert.equal(await new JobStore(readerRoot).exists(lock), false);
+        assert.equal(
+          (await readdir(readerRoot)).some((name) => name.startsWith(".retention-lock-retired-")),
+          false,
+        );
+      } finally {
+        await reader.close();
+      }
+    } finally {
+      await rm(readerRoot, { recursive: true, force: true });
+    }
+  }
 
   // Retrieval owns the lock from snapshot through timestamp publication. The
   // sweeper sees an expired hint but must recheck after the fresh output read.
