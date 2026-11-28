@@ -129,8 +129,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     if (params.action !== "complete" && params.summary !== undefined)
       throw new Error("Summary is complete-only");
     if (params.action === "status") return;
-    if (params.steps !== undefined)
-      throw new Error("Use update_progress for task mutations");
+    if (params.steps !== undefined) throw new Error("Use update_progress for task mutations");
     const updateOnly =
       params.objective !== undefined ||
       params.token_budget !== undefined ||
