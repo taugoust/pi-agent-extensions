@@ -67,8 +67,8 @@ function createContext({
   customActions,
   model = { provider: "fixture-provider", id: "parent-main" },
   cwd = process.cwd(),
+  sessionId = createFixtureSessionId(),
 } = {}) {
-  const sessionId = createFixtureSessionId();
   const statuses = [];
   const notifications = [];
   const selectCalls = [];
@@ -431,6 +431,8 @@ function clearAgentSHEnv() {
   delete process.env.PI_AGENTSH_ENABLE;
   delete process.env.LOCAL_START_SOCKET;
   delete process.env.LOCAL_START_FAIL;
+  delete process.env.LOCAL_START_COUNT_FILE;
+  delete process.env.LOCAL_START_SESSION_ID;
   delete process.env.LOCAL_START_ARGS_FILE;
   delete process.env.LOCAL_START_MODE_FILE;
   delete process.env.LOCAL_START_TOKEN;
@@ -4766,6 +4768,191 @@ async function main() {
     fs.rmSync(failedTokenPathFile, { force: true });
     fs.rmSync(tokenPathFile, { force: true });
     fs.rmSync(tokenModeFile, { force: true });
+    await supervisor.close();
+  }
+
+  // Owned sessions reattach and survive extension reload without another start.
+  {
+    clearAgentSHEnv();
+    const agentshSessionId = "sess-owned-reload";
+    const piSessionId = "pi-owned-reload";
+    const ownedToken = "reload-owned-control-token";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url.endsWith("/network-enforcement"))
+        return { requested: "none", readiness: "none", status: "none" };
+      if (request.method === "GET" && request.url.startsWith("/api/v1/sessions/")) {
+        const suffix = request.url.slice("/api/v1/sessions/".length);
+        const sessionId = decodeURIComponent(suffix.split("/")[0]);
+        return { id: sessionId, session_id: sessionId };
+      }
+      if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+      return { statusCode: 404, body: {} };
+    });
+    async function assertApprovalToken(server, after, token) {
+      await waitFor(
+        () => server.requests.slice(after).some((request) => request.url === "/api/v1/approvals"),
+        "session did not poll approvals",
+      );
+      const poll = server.requests
+        .slice(after)
+        .find((request) => request.url === "/api/v1/approvals");
+      assert(
+        poll.headers["x-agentsh-detached-control-token"] === token,
+        "approval poll used credentials for a different session",
+      );
+    }
+    const startCountFile = path.join(os.tmpdir(), "owned-session-start-count");
+    process.env.PI_AGENTSH_ENABLE = "1";
+    process.env.PI_AGENTSH_BIN = process.env.localStart;
+    process.env.LOCAL_START_SOCKET = supervisor.socketPath;
+    process.env.LOCAL_START_SESSION_ID = agentshSessionId;
+    process.env.LOCAL_START_COUNT_FILE = startCountFile;
+    process.env.LOCAL_START_TOKEN = ownedToken;
+
+    const firstPi = createPi();
+    sandboxExtension(firstPi);
+    const firstContext = createContext({ sessionId: piSessionId });
+    await startSession(firstPi, firstContext);
+    await assertApprovalToken(supervisor, 0, ownedToken);
+    assert(fs.readFileSync(startCountFile, "utf8").trim() === "1", "session did not start once");
+
+    const reattachCount = supervisor.requests.length;
+    await startSession(firstPi, firstContext);
+    await assertApprovalToken(supervisor, reattachCount, ownedToken);
+    assert(
+      fs.readFileSync(startCountFile, "utf8").trim() === "1",
+      "same-session reattach started another supervisor",
+    );
+    await shutdownSession(firstPi, "reload");
+
+    const reloadPi = createPi();
+    sandboxExtension(reloadPi);
+    const reloadContext = createContext({ sessionId: piSessionId });
+    const reloadRequestCount = supervisor.requests.length;
+    await startSession(reloadPi, reloadContext);
+    await assertApprovalToken(supervisor, reloadRequestCount, ownedToken);
+    const reloadState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    assert(
+      reloadState.source === "agentsh-started" && reloadState.sessionId === agentshSessionId,
+      "reload attached a different AgentSH session",
+    );
+    assert(
+      fs.readFileSync(startCountFile, "utf8").trim() === "1",
+      "reload started an orphan replacement supervisor",
+    );
+    await shutdownSession(reloadPi, "reload");
+
+    process.env.AGENTSH_SESSION_ID = agentshSessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = supervisor.socketPath;
+    const pinnedPi = createPi();
+    sandboxExtension(pinnedPi);
+    const pinnedRequestCount = supervisor.requests.length;
+    await startSession(pinnedPi, createContext({ sessionId: piSessionId }));
+    await assertApprovalToken(supervisor, pinnedRequestCount, ownedToken);
+    assert(
+      fs.readFileSync(startCountFile, "utf8").trim() === "1",
+      "same-session environment reattach started another supervisor",
+    );
+    await shutdownSession(pinnedPi, "reload");
+
+    process.env.AGENTSH_SESSION_ID = "sess-owned-mismatch";
+    const mismatchPi = createPi();
+    sandboxExtension(mismatchPi);
+    const mismatchContext = createContext({ sessionId: piSessionId });
+    const mismatchRequestCount = supervisor.requests.length;
+    await startSession(mismatchPi, mismatchContext);
+    await assertApprovalToken(supervisor, mismatchRequestCount, undefined);
+    const mismatchState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    assert(
+      mismatchState.source === "agentsh-env" && mismatchState.sessionId === "sess-owned-mismatch",
+      "mismatched session adopted the old owned client",
+    );
+    assert(
+      fs.readFileSync(startCountFile, "utf8").trim() === "1",
+      "mismatched attached session started a new supervisor",
+    );
+    await shutdownSession(mismatchPi);
+
+    // A real shutdown does not make its credentials available to another runtime.
+    delete process.env.AGENTSH_SESSION_ID;
+    delete process.env.AGENTSH_SESSION_SUPERVISOR;
+    const quitPi = createPi();
+    sandboxExtension(quitPi);
+    const quitRequestCount = supervisor.requests.length;
+    await startSession(quitPi, createContext({ sessionId: piSessionId }));
+    await assertApprovalToken(supervisor, quitRequestCount, ownedToken);
+    await shutdownSession(quitPi);
+    process.env.AGENTSH_SESSION_ID = agentshSessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = supervisor.socketPath;
+    const afterQuitPi = createPi();
+    sandboxExtension(afterQuitPi);
+    const afterQuitRequestCount = supervisor.requests.length;
+    await startSession(afterQuitPi, createContext({ sessionId: piSessionId }));
+    await assertApprovalToken(supervisor, afterQuitRequestCount, undefined);
+    assert(
+      globalThis.__AGENTSH_PI__.getSupervisorState().source === "agentsh-env",
+      "real shutdown retained an owned session credential",
+    );
+    await shutdownSession(afterQuitPi);
+
+    // A socket-only switch revokes credentials without cancelling retained child work.
+    delete process.env.AGENTSH_SESSION_ID;
+    delete process.env.AGENTSH_SESSION_SUPERVISOR;
+    const retiringPi = createPi();
+    sandboxExtension(retiringPi);
+    await startSession(retiringPi, createContext({ sessionId: piSessionId }));
+    await shutdownSession(retiringPi, "reload");
+    const retainedClient = [...globalThis.__paeAgentSHReloadRetainedClientsV1].find(
+      (client) => client.getOwnedSessionBinding?.()?.sessionId === agentshSessionId,
+    );
+    assert(retainedClient, "reload did not retain its owned client");
+    const otherSessionId = "sess-other-socket";
+    const otherSupervisor = await withRestSupervisor(async (request) => {
+      if (request.url === "/api/v1/sessions") {
+        return [{ id: otherSessionId, session_id: otherSessionId }];
+      }
+      if (request.url.endsWith("/network-enforcement")) {
+        return { requested: "none", readiness: "none", status: "none" };
+      }
+      if (request.url === "/api/v1/approvals") return [];
+      return { statusCode: 404, body: {} };
+    });
+    let clientDisposed = false;
+    let finishChild;
+    const childFinished = new Promise((resolve) => {
+      finishChild = resolve;
+    });
+    const disposeRetainedClient = retainedClient.dispose.bind(retainedClient);
+    retainedClient.hasActiveSubagentRequests = () => true;
+    retainedClient.waitForSubagentRequests = () => childFinished;
+    retainedClient.dispose = async () => {
+      clientDisposed = true;
+      await disposeRetainedClient();
+    };
+    delete process.env.AGENTSH_SESSION_ID;
+    process.env.AGENTSH_SESSION_SUPERVISOR = otherSupervisor.socketPath;
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "new-session-ambient-token";
+    const socketPi = createPi();
+    sandboxExtension(socketPi);
+    await startSession(socketPi, createContext({ sessionId: piSessionId }));
+    await assertApprovalToken(otherSupervisor, 0, "new-session-ambient-token");
+    assert(
+      retainedClient.getOwnedSessionBinding() === undefined,
+      "socket switch retained the old session's credentials",
+    );
+    const revokedRequestCount = supervisor.requests.length;
+    await retainedClient.listApprovals();
+    await assertApprovalToken(supervisor, revokedRequestCount, undefined);
+    assert(!clientDisposed, "socket switch cancelled in-flight child work");
+    assert(
+      globalThis.__AGENTSH_PI__.getSupervisorState().sessionId === otherSessionId,
+      "socket-only switch ignored the requested supervisor",
+    );
+    finishChild();
+    await waitFor(() => clientDisposed, "retired client was not disposed after its child finished");
+    await shutdownSession(socketPi);
+    await otherSupervisor.close();
+    fs.rmSync(startCountFile, { force: true });
     await supervisor.close();
   }
 
