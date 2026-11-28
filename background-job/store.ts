@@ -811,7 +811,7 @@ export class JobStore {
           if (!isLockContention(error)) throw error;
         }
         if (acquired) continue;
-        await this.releaseDeadLockOwner(lock, retiredPrefix, label === "retention");
+        await this.releaseDeadLockOwner(lock, retiredPrefix);
         if (Date.now() >= deadline) {
           const details =
             label === "state"
@@ -862,6 +862,11 @@ export class JobStore {
         return `host=${host} pid=${pid}`;
       }
       if (names.length === 1 && names[0] === "owner") return "legacy owner host=unknown";
+      if (names.length === 1) {
+        const oldFormat = /^owner-([0-9]+)-[a-f0-9]{32}$/.exec(names[0]);
+        if (oldFormat)
+          return `old-format owner pid=${oldFormat[1]}; verify it is gone before removing ${lock}`;
+      }
       return "owner=unknown";
     } catch {
       return "owner=unknown";
@@ -1047,7 +1052,6 @@ export class JobStore {
   private async releaseDeadLockOwner(
     lock: string,
     retiredPrefix = ".lock-retired-",
-    requireHostMatch = false,
   ): Promise<void> {
     let names: string[];
     try {
@@ -1086,12 +1090,11 @@ export class JobStore {
       return;
     const machineId = await readMachineId();
     if (!machineId || owner.machineId !== machineId) return;
-    if (requireHostMatch && owner.hostname !== hostname()) return;
+    if (owner.hostname !== hostname()) return;
     const bootId = await readFile("/proc/sys/kernel/random/boot_id", "utf8").catch(() => "");
     if (!bootId.trim()) return;
     let dead = owner.bootId !== bootId.trim();
     if (!dead) {
-      if (owner.hostname !== hostname()) return;
       const pidNamespace = await readlink("/proc/self/ns/pid").catch(() => "");
       if (!pidNamespace || owner.pidNamespace !== pidNamespace) return;
       try {

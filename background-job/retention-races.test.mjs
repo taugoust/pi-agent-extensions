@@ -194,14 +194,23 @@ try {
           await writeFile(join(refusalLock, `owner-${"d".repeat(32)}`), "not-json");
         const before = await readLockSnapshot(refusalLock);
         let entered = false;
+        let timeoutError;
         await assert.rejects(
           new JobStore(refusalRoot).withRetentionLock(async () => {
             entered = true;
           }),
+          (error) => {
+            timeoutError = error;
+            return true;
+          },
         );
         const after = await readLockSnapshot(refusalLock);
         assert.equal(entered, false);
         assert.deepEqual(after, before);
+        if (item.legacy) {
+          assert.ok(timeoutError.message.includes(`old-format owner pid=${process.pid}`));
+          assert.ok(timeoutError.message.includes(refusalLock));
+        }
       } finally {
         await rm(refusalRoot, { recursive: true, force: true });
       }
