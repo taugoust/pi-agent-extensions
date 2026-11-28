@@ -30,7 +30,8 @@ background_sources=(
   index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs store.ts tmux.ts
   types.ts
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
-  external-pane.ts pane.test.mjs runtime-path.ts startup.test.mjs completion.test.mjs
+  external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
+  startup.test.mjs completion.test.mjs
   readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
   output-hints.test.mjs lock-races.test.mjs
 )
@@ -62,7 +63,8 @@ node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 node --test "$outdir/shared/verification-worker.test.js"
 background_tests=(
   test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs runner.mjs watch-runner.mjs
-  watch.test.mjs watch-job.test.mjs pane.test.mjs startup.test.mjs completion.test.mjs
+  watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
+  startup.test.mjs completion.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs
 )
 for file in "${background_tests[@]}"; do
@@ -92,6 +94,15 @@ node "$outdir/background-job/test.mjs"
 node "$outdir/background-job/watch.test.mjs"
 node "$outdir/background-job/watch-job.test.mjs"
 node "$outdir/background-job/pane.test.mjs"
+mkdir -p "$workdir/reap-agent/state/background-jobs-v1" \
+  "$workdir/reap-data" "$workdir/reap-state"
+: >"$workdir/reap-calls.log"
+env -i PATH="$PATH" HOME="$workdir/home" TMPDIR="$workdir/tmp" \
+  PI_CODING_AGENT_DIR="$workdir/reap-agent" \
+  PI_BACKGROUND_JOB_STORE_ROOT="$workdir/reap-agent/state/background-jobs-v1" \
+  XDG_DATA_HOME="$workdir/reap-data" XDG_STATE_HOME="$workdir/reap-state" \
+  FAKE_TMUX_MODE=default FAKE_TMUX_CALL_LOG="$workdir/reap-calls.log" \
+  node "$outdir/background-job/external-pane-reap.test.mjs"
 
 earendil="$outdir/node_modules/@earendil-works/pi-coding-agent"
 mkdir -p "$earendil"
