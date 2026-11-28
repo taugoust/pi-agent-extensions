@@ -48,7 +48,7 @@ await new Promise((resolve, reject) => {
 });
 await fs.writeFile(
   tmux,
-  `#!/usr/bin/env node
+  `#!${process.execPath}
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 if (process.platform === "linux") {
