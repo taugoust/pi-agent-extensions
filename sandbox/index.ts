@@ -28,19 +28,24 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   accessSync,
+  chmodSync,
   closeSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
+  mkdirSync,
+  mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
 } from "node:fs";
 import * as http from "node:http";
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { posix as posixPath } from "node:path";
+import { join as pathJoin, posix as posixPath } from "node:path";
 import { Type } from "@sinclair/typebox";
 import {
   DEFAULT_MAX_BYTES,
@@ -317,6 +322,11 @@ type RestConnectionEvents = {
   onReconnectFailed?(error: Error): void;
   onSessionLost?(error: Error): void;
 };
+type OwnedSessionBinding = {
+  piSessionId: string;
+  sessionId: string;
+  socketPath: string;
+};
 
 type SupervisorState = {
   active: boolean;
@@ -328,6 +338,7 @@ type SupervisorState = {
   status: SupervisorStatus;
   lastError: string;
   sessionId: string;
+  ownedSessionBinding?: OwnedSessionBinding;
   metadata?: SupervisorMetadata;
   pendingCount: number;
   pendingIds: Set<string>;
@@ -938,26 +949,41 @@ function parseJsonFromOutput(output: string) {
   }
 }
 
-async function runAgentSHSessionStart(ctx: ExtensionContext) {
-  const bin = agentshBinEnv();
-  const policy = policyEnv();
-  const workspaceMode = workspaceModeEnv();
-  const args = [
-    "session",
-    "start",
-    "--detach",
-    "--policy",
-    policy,
-    "--workspace",
-    effectiveSupervisorCwd(ctx),
-    "--workspace-mode",
-    workspaceMode,
-    "--json",
-  ];
+function sessionStartFailure(code: number | null, stderr: string) {
+  const detail = stderr ? `: ${truncate(stderr, 1200)}` : "";
+  return new Error(`agentsh session start failed with code ${code}${detail}`);
+}
 
-  return await new Promise<SupervisorMetadata>((resolve, reject) => {
+function removePrivateSessionTokenDirectory(directory: string) {
+  try {
+    rmSync(directory, { recursive: true });
+  } catch {
+    throw new Error("Could not remove the private AgentSH control-token directory");
+  }
+}
+
+function createPrivateSessionTokenDirectory() {
+  const baseDirectory = pathJoin(getAgentDir(), "sandbox");
+  mkdirSync(baseDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(baseDirectory, 0o700);
+  const directory = mkdtempSync(pathJoin(baseDirectory, "agentsh-session-token-"));
+  try {
+    chmodSync(directory, 0o700);
+    return directory;
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function spawnAgentSHSessionStart(
+  bin: string,
+  args: string[],
+  cwd: string,
+): Promise<SupervisorMetadata> {
+  return new Promise<SupervisorMetadata>((resolve, reject) => {
     const child = spawn(bin, args, {
-      cwd: effectiveSupervisorCwd(ctx),
+      cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -981,11 +1007,7 @@ async function runAgentSHSessionStart(ctx: ExtensionContext) {
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code !== 0) {
-        reject(
-          new Error(
-            `agentsh session start failed with code ${code}${stderr ? `: ${truncate(stderr, 1200)}` : ""}`,
-          ),
-        );
+        reject(sessionStartFailure(code, stderr));
         return;
       }
       try {
@@ -1000,6 +1022,42 @@ async function runAgentSHSessionStart(ctx: ExtensionContext) {
       }
     });
   });
+}
+
+async function runAgentSHSessionStart(ctx: ExtensionContext) {
+  const cwd = effectiveSupervisorCwd(ctx);
+  const tokenDirectory = createPrivateSessionTokenDirectory();
+  const tokenFile = pathJoin(tokenDirectory, "control-token");
+  const args = [
+    "session",
+    "start",
+    "--detach",
+    "--policy",
+    policyEnv(),
+    "--workspace",
+    cwd,
+    "--workspace-mode",
+    workspaceModeEnv(),
+    "--control-token-file",
+    tokenFile,
+    "--json",
+  ];
+
+  try {
+    const metadata = await spawnAgentSHSessionStart(agentshBinEnv(), args, cwd);
+    chmodSync(tokenFile, 0o600);
+    const approvalToken = readFileSync(tokenFile, "utf8").trim();
+    if (!approvalToken) throw new Error("agentsh session start produced no control token");
+    removePrivateSessionTokenDirectory(tokenDirectory);
+    return { metadata, approvalToken };
+  } catch (error) {
+    try {
+      rmSync(tokenDirectory, { recursive: true, force: true });
+    } catch {
+      throw new Error("AgentSH session start failed and private token cleanup failed");
+    }
+    throw error;
+  }
 }
 
 function ringApprovalBell() {
@@ -1782,14 +1840,22 @@ class RestSupervisorClient {
   #reconnectInFlight?: Promise<SupervisorMetadata>;
   #lifecycleController = new AbortController();
   #activeSubagentRequests = 0;
+  #approvalToken?: string;
+  #ownedSessionBinding?: OwnedSessionBinding;
+  #connectionEvents: RestConnectionEvents;
   #activeSubagentStreams = new Set<AbortController>();
   #subagentIdleWaiters = new Set<() => void>();
 
   constructor(
     readonly socketPath: string,
     seedMetadata?: SupervisorMetadata,
-    private readonly connectionEvents: RestConnectionEvents = {},
+    connectionEvents: RestConnectionEvents = {},
+    approvalToken?: string,
+    ownedSessionBinding?: OwnedSessionBinding,
   ) {
+    this.#connectionEvents = connectionEvents;
+    this.#approvalToken = approvalToken;
+    this.#ownedSessionBinding = ownedSessionBinding;
     this.#metadata = seedMetadata;
     this.#sessionId = metadataSessionId(seedMetadata);
     this.#expectedSessionId = this.#sessionId;
@@ -1799,8 +1865,23 @@ class RestSupervisorClient {
     return this.#sessionId;
   }
 
+  getOwnedSessionBinding() {
+    return this.#ownedSessionBinding ? { ...this.#ownedSessionBinding } : undefined;
+  }
+
+  setConnectionEvents(events: RestConnectionEvents) {
+    this.#connectionEvents = events;
+  }
+
+  revokeOwnedSessionCredentials() {
+    // An empty credential must not fall back to another session's environment token.
+    this.#approvalToken = "";
+    this.#ownedSessionBinding = undefined;
+  }
+
   async dispose() {
     const error = supervisorRequestAborted();
+    this.revokeOwnedSessionCredentials();
     this.#lifecycleController.abort(error);
     for (const controller of this.#activeSubagentStreams) controller.abort(error);
     try {
@@ -2018,7 +2099,7 @@ class RestSupervisorClient {
 
   #sessionLost(detail: string) {
     const error = new SupervisorSessionLostError(this.#expectedSessionId, detail);
-    this.connectionEvents.onSessionLost?.(error);
+    this.#connectionEvents.onSessionLost?.(error);
     return error;
   }
 
@@ -2105,7 +2186,7 @@ class RestSupervisorClient {
             metadata.network_enforcement_error = asError(networkError).message;
           }
           assertNetworkEnforcementReady(metadata);
-          this.connectionEvents.onReconnected?.(metadata);
+          this.#connectionEvents.onReconnected?.(metadata);
           return metadata;
         } catch (error) {
           if (error instanceof RestHTTPError && error.statusCode === 404) {
@@ -2150,13 +2231,13 @@ class RestSupervisorClient {
       }
     } catch (error) {
       if (!(error instanceof SupervisorSessionLostError))
-        this.connectionEvents.onReconnectFailed?.(asError(error));
+        this.#connectionEvents.onReconnectFailed?.(asError(error));
       throw error;
     }
   }
 
   #ensureReconnect(deadline: number, error: SafeSupervisorConnectError) {
-    this.connectionEvents.onReconnecting?.(error, deadline);
+    this.#connectionEvents.onReconnecting?.(error, deadline);
     if (!this.#reconnectInFlight) {
       const reconnect = this.#pollForExpectedSession(deadline, error);
       this.#reconnectInFlight = reconnect;
@@ -2189,7 +2270,7 @@ class RestSupervisorClient {
           const timeout = new SupervisorUnavailableError(
             `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for the AgentSH supervisor tunnel at ${this.socketPath}: ${error.diagnostic}`,
           );
-          this.connectionEvents.onReconnectFailed?.(timeout);
+          this.#connectionEvents.onReconnectFailed?.(timeout);
           throw timeout;
         }
         try {
@@ -2219,7 +2300,10 @@ class RestSupervisorClient {
     const { signal, cleanup, didTimeout } = abortSignalFrom(options.signal, timeoutMs);
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const capabilityHeaders = childExecutionCapabilityHeaders(path);
-    const operatorHeaders = detachedOperatorHeaders(path, detachedControlToken());
+    const operatorHeaders = detachedOperatorHeaders(
+      path,
+      this.#approvalToken ?? detachedControlToken(),
+    );
     try {
       const response = await bufferedHttpRequest({
         request: { socketPath: this.socketPath, host: "unix", path },
@@ -2881,6 +2965,9 @@ type ReloadRetainedRestClient = {
   dispose(): Promise<void>;
   hasActiveSubagentRequests(): boolean;
   waitForSubagentRequests(): Promise<void>;
+  getOwnedSessionBinding?(): OwnedSessionBinding | undefined;
+  revokeOwnedSessionCredentials?(): void;
+  setConnectionEvents?(events: RestConnectionEvents): void;
 };
 
 function reloadRetainedClients(): Set<ReloadRetainedRestClient> {
@@ -2894,14 +2981,53 @@ function reloadRetainedClients(): Set<ReloadRetainedRestClient> {
   return created;
 }
 
-function retainClientForSubagentReload(client: ReloadRetainedRestClient): void {
-  const retained = reloadRetainedClients();
-  retained.add(client);
+function disposeRetainedClientWhenIdle(
+  client: ReloadRetainedRestClient,
+  retained: Set<ReloadRetainedRestClient>,
+) {
   void (async () => {
     await client.waitForSubagentRequests();
     retained.delete(client);
     await client.dispose();
   })().catch(() => undefined);
+}
+
+function retainClientForSubagentReload(client: ReloadRetainedRestClient): void {
+  const retained = reloadRetainedClients();
+  retained.add(client);
+  disposeRetainedClientWhenIdle(client, retained);
+}
+
+function retainOwnedClientForReload(client: ReloadRetainedRestClient): void {
+  reloadRetainedClients().add(client);
+}
+
+function takeReloadOwnedClient(
+  piSessionId: string,
+  expectedSessionId: string,
+  configuredSocket: string,
+  mode: ProtocolMode,
+): RestSupervisorClient | undefined {
+  const retained = reloadRetainedClients();
+  for (const client of [...retained]) {
+    const binding = client.getOwnedSessionBinding?.();
+    if (!binding) continue;
+    if (
+      mode === "rest" &&
+      matchesOwnedSession(binding, piSessionId, expectedSessionId, configuredSocket)
+    ) {
+      retained.delete(client);
+      return client as RestSupervisorClient;
+    }
+    if (client.revokeOwnedSessionCredentials) {
+      client.revokeOwnedSessionCredentials();
+      disposeRetainedClientWhenIdle(client, retained);
+    } else {
+      retained.delete(client);
+      void client.dispose().catch(() => undefined);
+    }
+  }
+  return undefined;
 }
 
 async function disposeReloadRetainedClients(): Promise<void> {
@@ -3366,6 +3492,33 @@ function formatAutoStatus(state: SupervisorState) {
   return lines.join("\n");
 }
 
+function extensionSessionId(ctx: ExtensionContext) {
+  try {
+    const sessionId = ctx.sessionManager?.getSessionId?.();
+    return typeof sessionId === "string" ? sessionId.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function matchesOwnedSession(
+  binding: OwnedSessionBinding,
+  piSessionId: string,
+  expectedSessionId: string,
+  configuredSocket: string,
+) {
+  if (expectedSessionId && binding.sessionId !== expectedSessionId) return false;
+  if (configuredSocket && binding.socketPath !== configuredSocket) return false;
+  return Boolean(
+    (piSessionId && binding.piSessionId === piSessionId) ||
+    (expectedSessionId && binding.sessionId === expectedSessionId),
+  );
+}
+
+function clearOwnedSessionBinding(state: SupervisorState) {
+  state.ownedSessionBinding = undefined;
+}
+
 function resetConnection(state: SupervisorState) {
   state.watcher?.stop();
   state.watcher = undefined;
@@ -3406,6 +3559,11 @@ async function attachToSocket(
   ctx: ExtensionContext,
   seedMetadata?: SupervisorMetadata,
   expectedSessionId = "",
+  options: {
+    retainedClient?: RestSupervisorClient;
+    approvalToken?: string;
+    ownedSessionBinding?: OwnedSessionBinding;
+  } = {},
 ) {
   state.active = true;
   state.activeMode = mode;
@@ -3447,32 +3605,53 @@ async function attachToSocket(
     },
   };
   if (state.shuttingDown) throw supervisorRequestAborted();
+  const ownedBinding =
+    options.ownedSessionBinding || options.retainedClient?.getOwnedSessionBinding();
+  if (
+    ownedBinding &&
+    (ownedBinding.sessionId !== expectedSessionId || ownedBinding.socketPath !== socketPath)
+  )
+    throw new SupervisorSessionLostError(
+      ownedBinding.sessionId,
+      "Owned control token binding does not match the requested supervisor session.",
+    );
+  if (options.retainedClient && !options.retainedClient.setConnectionEvents)
+    throw new Error("Retained AgentSH client cannot be rebound to the current extension runtime");
   client =
     mode === "mock-ndjson"
       ? new MockSupervisorClient(socketPath)
       : mode === "legacy-approval-ui"
         ? new LegacyApprovalUIClient(socketPath)
-        : new RestSupervisorClient(
+        : options.retainedClient ||
+          new RestSupervisorClient(
             socketPath,
             expectedSessionId ? { ...seedMetadata, session_id: expectedSessionId } : seedMetadata,
             connectionEvents,
+            options.approvalToken,
+            options.ownedSessionBinding,
           );
+  if (options.retainedClient) options.retainedClient.setConnectionEvents(connectionEvents);
   state.connectingClient = client;
   let metadata: SupervisorMetadata;
+  let validatedMetadata: SupervisorMetadata;
+  let actualSessionId: string;
   try {
     metadata = await client.hello();
+    validatedMetadata = mergeLiveSupervisorMetadata(seedMetadata, metadata, socketPath);
+    assertNetworkEnforcementReady(validatedMetadata);
+    actualSessionId = metadataSessionId(validatedMetadata);
+    const requiredSessionId = expectedSessionId || env("AGENTSH_SESSION_ID");
+    if (requiredSessionId && actualSessionId !== requiredSessionId) {
+      throw new SupervisorSessionLostError(
+        requiredSessionId,
+        `The attached supervisor returned ${actualSessionId || "no session ID"}.`,
+      );
+    }
+  } catch (error) {
+    if (client.mode === "rest") await (client as RestSupervisorClient).dispose();
+    throw error;
   } finally {
     if (state.connectingClient === client) state.connectingClient = undefined;
-  }
-  const validatedMetadata = mergeLiveSupervisorMetadata(seedMetadata, metadata, socketPath);
-  assertNetworkEnforcementReady(validatedMetadata);
-  const actualSessionId = metadataSessionId(validatedMetadata);
-  const requiredSessionId = expectedSessionId || env("AGENTSH_SESSION_ID");
-  if (requiredSessionId && actualSessionId !== requiredSessionId) {
-    throw new SupervisorSessionLostError(
-      requiredSessionId,
-      `The attached supervisor returned ${actualSessionId || "no session ID"}.`,
-    );
   }
   // Publish capability-bearing state only after exact identity and fresh strict
   // evidence have both passed. Before this point callbacks are inert because
@@ -3531,12 +3710,88 @@ async function attachOrStartUnserialized(
   options: { notifyOnSuccess?: boolean; expectedSessionId?: string } = {},
 ) {
   if (state.shuttingDown) throw supervisorRequestAborted();
+  const mode = agentSHSupervisorProtocol(state.startup);
+  const expectedSessionId = options.expectedSessionId ?? env("AGENTSH_SESSION_ID");
+  const configuredSocket = normalizeSocketPath(env("AGENTSH_SESSION_SUPERVISOR"));
+  const piSessionId = extensionSessionId(ctx);
+  const previousBinding = state.ownedSessionBinding;
+  const previousClient =
+    state.client?.mode === "rest"
+      ? (state.client as RestSupervisorClient)
+      : state.connectingClient?.mode === "rest"
+        ? (state.connectingClient as RestSupervisorClient)
+        : undefined;
+  const previousMetadata = state.metadata;
+  const sameOwnedSession = Boolean(
+    mode === "rest" &&
+    previousClient &&
+    previousBinding &&
+    matchesOwnedSession(previousBinding, piSessionId, expectedSessionId, configuredSocket),
+  );
+  if (previousBinding && !sameOwnedSession) {
+    clearOwnedSessionBinding(state);
+    await previousClient?.dispose();
+  }
   state.ctx = ctx;
-  state.mode = agentSHSupervisorProtocol(state.startup);
+  state.mode = mode;
   resetConnection(state);
   state.ctx = ctx;
   state.lastError = "";
-  const expectedSessionId = options.expectedSessionId ?? env("AGENTSH_SESSION_ID");
+
+  if (sameOwnedSession && previousBinding && previousClient) {
+    state.ownedSessionBinding = previousBinding;
+    try {
+      await attachToSocket(
+        state,
+        "rest",
+        "agentsh-started",
+        previousBinding.socketPath,
+        ctx,
+        previousMetadata,
+        previousBinding.sessionId,
+        { retainedClient: previousClient },
+      );
+    } catch (error) {
+      clearOwnedSessionBinding(state);
+      throw error;
+    }
+    if (options.notifyOnSuccess)
+      notify(ctx, `AgentSH REST supervisor reattached: ${state.sessionId}`, "info");
+    return;
+  }
+
+  const reloadedClient = takeReloadOwnedClient(
+    piSessionId,
+    expectedSessionId,
+    configuredSocket,
+    mode,
+  );
+  if (reloadedClient) {
+    const binding = reloadedClient.getOwnedSessionBinding();
+    if (binding) {
+      state.ownedSessionBinding = binding;
+      try {
+        await attachToSocket(
+          state,
+          "rest",
+          "agentsh-started",
+          binding.socketPath,
+          ctx,
+          { session_id: binding.sessionId, supervisor_sock: binding.socketPath },
+          binding.sessionId,
+          { retainedClient: reloadedClient },
+        );
+      } catch (error) {
+        clearOwnedSessionBinding(state);
+        await reloadedClient.dispose();
+        throw error;
+      }
+      if (options.notifyOnSuccess)
+        notify(ctx, `AgentSH REST session restored: ${state.sessionId}`, "info");
+      return;
+    }
+    await reloadedClient.dispose();
+  }
 
   if (state.mode === "mock-ndjson") {
     const mockSock = normalizeSocketPath(env("PI_AGENTSH_MOCK_SUPERVISOR"));
@@ -3570,17 +3825,27 @@ async function attachOrStartUnserialized(
       state.status = "starting";
       setStatus(state, ctx);
       const started = await runAgentSHSessionStart(ctx);
-      const sock = metadataSocket(started);
+      const sock = metadataSocket(started.metadata);
+      const sessionId = metadataSessionId(started.metadata);
       if (!sock) throw new Error("Started AgentSH session did not report supervisor_sock");
-      await attachToSocket(
-        state,
-        "rest",
-        "agentsh-started",
-        sock,
-        ctx,
-        started,
-        expectedSessionId || metadataSessionId(started),
-      );
+      if (!sessionId) throw new Error("Started AgentSH session did not report session_id");
+      const binding: OwnedSessionBinding = { piSessionId, sessionId, socketPath: sock };
+      state.ownedSessionBinding = binding;
+      try {
+        await attachToSocket(
+          state,
+          "rest",
+          "agentsh-started",
+          sock,
+          ctx,
+          started.metadata,
+          expectedSessionId || sessionId,
+          { approvalToken: started.approvalToken, ownedSessionBinding: binding },
+        );
+      } catch (error) {
+        clearOwnedSessionBinding(state);
+        throw error;
+      }
       if (options.notifyOnSuccess)
         notify(ctx, `AgentSH REST supervisor started: ${state.sessionId || sock}`, "info");
       return;
@@ -4260,17 +4525,23 @@ export default function sandbox(pi: ExtensionAPI) {
     const clients = new Set([state.client, state.connectingClient]);
     await Promise.all(
       Array.from(clients, async (client) => {
-        if (!(client instanceof RestSupervisorClient)) return;
-        if (event.reason === "reload" && client.hasActiveSubagentRequests()) {
-          retainClientForSubagentReload(client);
+        if (!client || client.mode !== "rest") return;
+        const restClient = client as RestSupervisorClient;
+        if (event.reason === "reload" && restClient.getOwnedSessionBinding()) {
+          retainOwnedClientForReload(restClient);
           return;
         }
-        await client.dispose();
+        if (event.reason === "reload" && restClient.hasActiveSubagentRequests()) {
+          retainClientForSubagentReload(restClient);
+          return;
+        }
+        await restClient.dispose();
       }),
     );
     if (event.reason !== "reload") await disposeReloadRetainedClients();
     await queueLifecycle(state, async () => {
       resetConnection(state);
+      clearOwnedSessionBinding(state);
       if (state.ctx?.hasUI) state.ctx.ui.setStatus("sandbox", undefined);
       state.ctx = undefined;
     });
