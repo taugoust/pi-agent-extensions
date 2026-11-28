@@ -28,19 +28,24 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   accessSync,
+  chmodSync,
   closeSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
+  mkdirSync,
+  mkdtempSync,
   openSync,
+  readFileSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
 } from "node:fs";
 import * as http from "node:http";
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { posix as posixPath } from "node:path";
+import { join as pathJoin, posix as posixPath } from "node:path";
 import { Type } from "@sinclair/typebox";
 import {
   DEFAULT_MAX_BYTES,
@@ -328,6 +333,7 @@ type SupervisorState = {
   status: SupervisorStatus;
   lastError: string;
   sessionId: string;
+  approvalToken?: string;
   metadata?: SupervisorMetadata;
   pendingCount: number;
   pendingIds: Set<string>;
@@ -938,7 +944,36 @@ function parseJsonFromOutput(output: string) {
   }
 }
 
+function sessionStartFailure(code: number | null, stderr: string) {
+  const detail = stderr ? `: ${truncate(stderr, 1200)}` : "";
+  return new Error(`agentsh session start failed with code ${code}${detail}`);
+}
+
+function removePrivateSessionTokenDirectory(directory: string) {
+  try {
+    rmSync(directory, { recursive: true });
+  } catch {
+    throw new Error("Could not remove the private AgentSH control-token directory");
+  }
+}
+
+function createPrivateSessionTokenDirectory() {
+  const baseDirectory = pathJoin(getAgentDir(), "sandbox");
+  mkdirSync(baseDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(baseDirectory, 0o700);
+  const directory = mkdtempSync(pathJoin(baseDirectory, "agentsh-session-token-"));
+  try {
+    chmodSync(directory, 0o700);
+    return directory;
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 async function runAgentSHSessionStart(ctx: ExtensionContext) {
+  const tokenDirectory = createPrivateSessionTokenDirectory();
+  const tokenFile = pathJoin(tokenDirectory, "control-token");
   const bin = agentshBinEnv();
   const policy = policyEnv();
   const workspaceMode = workspaceModeEnv();
@@ -952,54 +987,66 @@ async function runAgentSHSessionStart(ctx: ExtensionContext) {
     effectiveSupervisorCwd(ctx),
     "--workspace-mode",
     workspaceMode,
+    "--control-token-file",
+    tokenFile,
     "--json",
   ];
 
-  return await new Promise<SupervisorMetadata>((resolve, reject) => {
-    const child = spawn(bin, args, {
-      cwd: effectiveSupervisorCwd(ctx),
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error(`Timed out starting AgentSH supervisor after ${START_TIMEOUT_MS}ms`));
-    }, START_TIMEOUT_MS);
+  try {
+    const metadata = await new Promise<SupervisorMetadata>((resolve, reject) => {
+      const child = spawn(bin, args, {
+        cwd: effectiveSupervisorCwd(ctx),
+        env: process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGTERM");
+        reject(new Error(`Timed out starting AgentSH supervisor after ${START_TIMEOUT_MS}ms`));
+      }, START_TIMEOUT_MS);
 
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString("utf8");
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code !== 0) {
+          reject(sessionStartFailure(code, stderr));
+          return;
+        }
+        try {
+          const metadata = normalizeStartMetadata(parseJsonFromOutput(stdout));
+          if (!metadataSocket(metadata))
+            throw new Error(
+              `agentsh session start JSON missing supervisor_sock: ${truncate(stdout, 1000)}`,
+            );
+          resolve(metadata);
+        } catch (error) {
+          reject(asError(error));
+        }
+      });
     });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString("utf8");
-    });
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code !== 0) {
-        reject(
-          new Error(
-            `agentsh session start failed with code ${code}${stderr ? `: ${truncate(stderr, 1200)}` : ""}`,
-          ),
-        );
-        return;
-      }
-      try {
-        const metadata = normalizeStartMetadata(parseJsonFromOutput(stdout));
-        if (!metadataSocket(metadata))
-          throw new Error(
-            `agentsh session start JSON missing supervisor_sock: ${truncate(stdout, 1000)}`,
-          );
-        resolve(metadata);
-      } catch (error) {
-        reject(asError(error));
-      }
-    });
-  });
+    chmodSync(tokenFile, 0o600);
+    const approvalToken = readFileSync(tokenFile, "utf8").trim();
+    if (!approvalToken) throw new Error("agentsh session start produced no control token");
+    removePrivateSessionTokenDirectory(tokenDirectory);
+    return { metadata, approvalToken };
+  } catch (error) {
+    try {
+      rmSync(tokenDirectory, { recursive: true, force: true });
+    } catch {
+      throw new Error("AgentSH session start failed and private token cleanup failed");
+    }
+    throw error;
+  }
 }
 
 function ringApprovalBell() {
@@ -1782,6 +1829,7 @@ class RestSupervisorClient {
   #reconnectInFlight?: Promise<SupervisorMetadata>;
   #lifecycleController = new AbortController();
   #activeSubagentRequests = 0;
+  #approvalToken?: string;
   #activeSubagentStreams = new Set<AbortController>();
   #subagentIdleWaiters = new Set<() => void>();
 
@@ -1789,7 +1837,9 @@ class RestSupervisorClient {
     readonly socketPath: string,
     seedMetadata?: SupervisorMetadata,
     private readonly connectionEvents: RestConnectionEvents = {},
+    approvalToken?: string,
   ) {
+    this.#approvalToken = approvalToken;
     this.#metadata = seedMetadata;
     this.#sessionId = metadataSessionId(seedMetadata);
     this.#expectedSessionId = this.#sessionId;
@@ -2219,7 +2269,10 @@ class RestSupervisorClient {
     const { signal, cleanup, didTimeout } = abortSignalFrom(options.signal, timeoutMs);
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const capabilityHeaders = childExecutionCapabilityHeaders(path);
-    const operatorHeaders = detachedOperatorHeaders(path, detachedControlToken());
+    const operatorHeaders = detachedOperatorHeaders(
+      path,
+      this.#approvalToken || detachedControlToken(),
+    );
     try {
       const response = await bufferedHttpRequest({
         request: { socketPath: this.socketPath, host: "unix", path },
@@ -3366,6 +3419,10 @@ function formatAutoStatus(state: SupervisorState) {
   return lines.join("\n");
 }
 
+function clearOwnedSessionToken(state: SupervisorState) {
+  state.approvalToken = undefined;
+}
+
 function resetConnection(state: SupervisorState) {
   state.watcher?.stop();
   state.watcher = undefined;
@@ -3456,6 +3513,7 @@ async function attachToSocket(
             socketPath,
             expectedSessionId ? { ...seedMetadata, session_id: expectedSessionId } : seedMetadata,
             connectionEvents,
+            state.approvalToken,
           );
   state.connectingClient = client;
   let metadata: SupervisorMetadata;
@@ -3531,6 +3589,7 @@ async function attachOrStartUnserialized(
   options: { notifyOnSuccess?: boolean; expectedSessionId?: string } = {},
 ) {
   if (state.shuttingDown) throw supervisorRequestAborted();
+  clearOwnedSessionToken(state);
   state.ctx = ctx;
   state.mode = agentSHSupervisorProtocol(state.startup);
   resetConnection(state);
@@ -3570,17 +3629,23 @@ async function attachOrStartUnserialized(
       state.status = "starting";
       setStatus(state, ctx);
       const started = await runAgentSHSessionStart(ctx);
-      const sock = metadataSocket(started);
+      const sock = metadataSocket(started.metadata);
       if (!sock) throw new Error("Started AgentSH session did not report supervisor_sock");
-      await attachToSocket(
-        state,
-        "rest",
-        "agentsh-started",
-        sock,
-        ctx,
-        started,
-        expectedSessionId || metadataSessionId(started),
-      );
+      state.approvalToken = started.approvalToken;
+      try {
+        await attachToSocket(
+          state,
+          "rest",
+          "agentsh-started",
+          sock,
+          ctx,
+          started.metadata,
+          expectedSessionId || metadataSessionId(started.metadata),
+        );
+      } catch (error) {
+        clearOwnedSessionToken(state);
+        throw error;
+      }
       if (options.notifyOnSuccess)
         notify(ctx, `AgentSH REST supervisor started: ${state.sessionId || sock}`, "info");
       return;
@@ -4271,6 +4336,7 @@ export default function sandbox(pi: ExtensionAPI) {
     if (event.reason !== "reload") await disposeReloadRetainedClients();
     await queueLifecycle(state, async () => {
       resetConnection(state);
+      clearOwnedSessionToken(state);
       if (state.ctx?.hasUI) state.ctx.ui.setStatus("sandbox", undefined);
       state.ctx = undefined;
     });

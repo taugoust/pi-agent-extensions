@@ -424,9 +424,14 @@ function clearAgentSHEnv() {
   delete process.env.PI_AGENTSH_BIN;
   delete process.env.PI_AGENTSH_ENABLE;
   delete process.env.LOCAL_START_SOCKET;
+  delete process.env.LOCAL_START_FAIL;
+  delete process.env.LOCAL_START_ARGS_FILE;
+  delete process.env.LOCAL_START_MODE_FILE;
+  delete process.env.LOCAL_START_TOKEN;
   delete process.env.AGENTSH_API_KEY;
   delete process.env.AGENTSH_APPROVER_API_KEY;
   delete process.env.AGENTSH_ADMIN_TOKEN;
+  delete process.env.AGENTSH_DETACHED_CONTROL_TOKEN;
   delete process.env.AGENTSH_CHILD_CAPABILITY;
   delete process.env.AUTHORIZATION;
   delete process.env.RECOVERY_CUSTOM_ENV;
@@ -971,8 +976,18 @@ async function main() {
           workspace: "/workspace",
           worktree: "/workspace",
         };
-      if (request.method === "GET" && request.url === "/api/v1/approvals") return approvals;
+      if (request.method === "GET" && request.url === "/api/v1/approvals") {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === "rest-env-control-token",
+          "attached session did not use its environment control token",
+        );
+        return approvals;
+      }
       if (request.method === "POST" && request.url === "/api/v1/approvals/rest-appr") {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === "rest-env-control-token",
+          "attached approval resolution omitted its environment control token",
+        );
         resolved = request;
         approvals = [];
         return {};
@@ -987,6 +1002,7 @@ async function main() {
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
     process.env.AGENTSH_SESSION_EVENT_URL = central.url;
     process.env.AGENTSH_SESSION_EVENT_TOKEN = "central-token";
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "rest-env-control-token";
     const pi = createPi();
     sandbox(pi);
     const ctx = createContext({ choices: ["Allow once"] });
@@ -1048,6 +1064,10 @@ async function main() {
       "central approval bridge was used without explicit opt-in",
     );
     await shutdownSession(pi);
+    assert(
+      process.env.AGENTSH_DETACHED_CONTROL_TOKEN === "rest-env-control-token",
+      "shutdown altered the attached session's environment token",
+    );
     await supervisor.close();
     await central.close();
   }
@@ -4623,17 +4643,40 @@ async function main() {
   {
     clearAgentSHEnv();
     const sessionId = "sess-local-start";
+    let expectedControlToken = "fixture-owned-control-token";
+    let ownedResolution;
     const supervisor = await withRestSupervisor(async (request) => {
       if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
         return { id: sessionId, session_id: sessionId };
       if (request.method === "GET" && request.url.endsWith("/network-enforcement"))
         return { requested: "none", readiness: "none", status: "none" };
-      if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+      if (request.method === "GET" && request.url === "/api/v1/approvals") {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === expectedControlToken,
+          "locally started session did not use its owned token for approvals",
+        );
+        return [];
+      }
+      if (request.method === "POST" && request.url === "/api/v1/approvals/owned-appr") {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === expectedControlToken,
+          "owned approval resolution omitted its session control token",
+        );
+        ownedResolution = request;
+        return {};
+      }
       return { statusCode: 404, body: {} };
     });
     process.env.PI_AGENTSH_ENABLE = "1";
     process.env.PI_AGENTSH_BIN = process.env.localStart;
     process.env.LOCAL_START_SOCKET = supervisor.socketPath;
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "externally-supplied-token";
+    process.env.LOCAL_START_TOKEN = "first-owned-control-token";
+    expectedControlToken = process.env.LOCAL_START_TOKEN;
+    const tokenPathFile = path.join(os.tmpdir(), "local-start-token-path");
+    const tokenModeFile = path.join(os.tmpdir(), "local-start-token-mode");
+    process.env.LOCAL_START_ARGS_FILE = tokenPathFile;
+    process.env.LOCAL_START_MODE_FILE = tokenModeFile;
     const pi = createPi();
     sandboxExtension(pi);
     assert(
@@ -4642,6 +4685,7 @@ async function main() {
     );
     subagent(pi);
     const ctx = createContext();
+    const initialRequestCount = supervisor.requests.length;
     await startSession(pi, ctx);
     assert(
       pi.toolRegistrations.filter((name) => name === "subagent").length === 1,
@@ -4652,11 +4696,70 @@ async function main() {
         globalThis.__AGENTSH_PI__.getSupervisorState().sessionId === sessionId,
       "local extension-owned startup did not attach its created session",
     );
+    await waitFor(
+      () =>
+        supervisor.requests
+          .slice(initialRequestCount)
+          .some((request) => request.url === "/api/v1/approvals"),
+      "locally started session did not poll approvals",
+    );
+    assert(
+      supervisor.requests
+        .slice(initialRequestCount)
+        .some(
+          (request) =>
+            request.url === "/api/v1/approvals" &&
+            request.headers["x-agentsh-detached-control-token"] === expectedControlToken,
+        ),
+      "initial approval poll did not use the owned control token",
+    );
+    const tokenPath = fs.readFileSync(tokenPathFile, "utf8").trim();
+    const tokenDirectory = path.dirname(tokenPath);
+    assert(
+      fs.readFileSync(tokenModeFile, "utf8").trim() === "700 600",
+      "token directory/file modes were not 700/600",
+    );
+    expectedControlToken = process.env.LOCAL_START_TOKEN;
+    const agentDir = process.env.PI_TEST_AGENT_DIR || "/tmp/pi-test-agent";
+    assert(
+      path.dirname(tokenDirectory) === path.join(agentDir, "sandbox"),
+      "token directory was not under the private AgentSH data directory",
+    );
+    assert(!fs.existsSync(tokenPath), "control-token file survived startup");
+    assert(!fs.existsSync(tokenDirectory), "token directory survived startup");
+    assert(
+      !supervisor.requests.some((request) =>
+        JSON.stringify({ url: request.url, body: request.body }).includes(expectedControlToken),
+      ),
+      "owned control token leaked into approval request records",
+    );
     assert(
       !pi.commands.has("sandbox-control"),
       "removed sandbox-control lifecycle command was registered",
     );
+    await globalThis.__AGENTSH_PI__.resolveApproval("owned-appr", {
+      decision: "approve",
+      scope: "once",
+      reason: "owned-token test",
+    });
+    assert(Boolean(ownedResolution), "owned approval resolution was not sent");
     await shutdownSession(pi);
+
+    process.env.LOCAL_START_FAIL = "1";
+    const failedTokenPathFile = path.join(os.tmpdir(), "failed-local-start-token-path");
+    process.env.LOCAL_START_ARGS_FILE = failedTokenPathFile;
+    const failedPi = createPi();
+    sandboxExtension(failedPi);
+    await startSession(failedPi, createContext());
+    const failedTokenPath = fs.readFileSync(failedTokenPathFile, "utf8").trim();
+    assert(
+      !fs.existsSync(path.dirname(failedTokenPath)),
+      "failed startup did not clean its owned token directory",
+    );
+    await shutdownSession(failedPi);
+    fs.rmSync(failedTokenPathFile, { force: true });
+    fs.rmSync(tokenPathFile, { force: true });
+    fs.rmSync(tokenModeFile, { force: true });
     await supervisor.close();
   }
 
