@@ -79,17 +79,23 @@ function fixture() {
     execute: (params) => tool.execute("test", params, undefined, undefined, ctx),
   };
 }
-test("registered goal_manage exposes saved list/start schema and dispatches through the owner service, not the current Goal", async () => {
+test("goal_manage creates paused saved goals and dispatches controls", async () => {
   const f = fixture();
   const calls = [];
   assert.match(JSON.stringify(f.tool.parameters), /"saved"/);
   assert.match(JSON.stringify(f.tool.parameters), /"list"/);
   assert.match(JSON.stringify(f.tool.parameters), /"start"/);
+  assert.equal(f.tool.parameters.properties.start, undefined);
   globalThis.__paeWorkflowsV1 = {
     protocol: 1,
     sessionId: "offline",
     async manageSavedGoal(params, ctx) {
       calls.push({ params, ctx });
+      if (params.action === "create")
+        return {
+          scope: "saved",
+          goal: { id: "created-id", status: "paused", child: null },
+        };
       return { scope: "saved", goals: [{ id: "saved-id", status: "paused", revision: 9 }] };
     },
   };
@@ -98,10 +104,20 @@ test("registered goal_manage exposes saved list/start schema and dispatches thro
     assert.equal(JSON.parse(plain(list)).goals[0].id, "saved-id");
     assert.equal(f.runtime.activeGoal, undefined);
     assert.equal(calls[0].ctx, f.ctx);
+    const created = await f.execute({
+      scope: "saved",
+      action: "create",
+      objective: "Paused saved goal",
+    });
+    const createdResult = JSON.parse(plain(created));
+    assert.equal(createdResult.goal.id, "created-id");
+    assert.equal(createdResult.goal.status, "paused");
+    assert.equal(createdResult.goal.child, null);
+    assert.ok(createdResult.message.trim().length > 0);
     const params = { scope: "saved", action: "start", goal_id: "saved-id" };
     await f.execute(params);
     assert.deepEqual(
-      calls[1].params,
+      calls[2].params,
       { ...params, request_id: "test" },
       "the tool call ID is the request ID",
     );
@@ -358,7 +374,6 @@ test("current-goal lifecycle actions take no IDs and reject a call when the goal
     f.create({ objective: "No ID contract.", request_id: "create", start: false });
     const goal = f.runtime.activeGoal,
       shape = { action: "resume" };
-    await assert.rejects(f.execute({ ...shape, start: true }), /start is create-only/);
     f.runtime.modelSeenGoal = { ...f.runtime.modelSeenGoal, revision: goal.revision - 1 };
     await assert.rejects(f.execute(shape), /changed since you last saw it/);
     assert.equal(f.runtime.activeGoal.revision, goal.revision, "rejected call changed nothing");

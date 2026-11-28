@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -56,6 +57,10 @@ function createPi() {
   };
 }
 
+function createFixtureSessionId() {
+  return "sandbox-check-" + randomUUID();
+}
+
 function createContext({
   choices = [],
   hasUI = true,
@@ -63,6 +68,7 @@ function createContext({
   model = { provider: "fixture-provider", id: "parent-main" },
   cwd = process.cwd(),
 } = {}) {
+  const sessionId = createFixtureSessionId();
   const statuses = [];
   const notifications = [];
   const selectCalls = [];
@@ -141,8 +147,8 @@ function createContext({
     customCalls,
     ui,
     sessionManager: {
-      getSessionId: () => "sandbox-check-session",
-      getSessionFile: () => process.env.TMPDIR + "/agent/sessions/sandbox-check.jsonl",
+      getSessionId: () => sessionId,
+      getSessionFile: () => process.env.TMPDIR + "/agent/sessions/" + sessionId + ".jsonl",
     },
     isIdle: () => false,
   };
