@@ -20,7 +20,6 @@ export type SavedGoalControl = {
   request_id?: string;
   objective?: string;
   steps?: { id?: string; text: string; status: string }[];
-  start?: boolean;
   token_budget?: number;
   summary?: string;
   task_evidence?: { task_id: string; evidence: string }[];
@@ -48,7 +47,7 @@ export async function manageSavedGoal(
   return service.manageSavedGoal(params, ctx, signal);
 }
 
-const CREATE_FIELDS = ["objective", "steps", "start", "token_budget"];
+const CREATE_FIELDS = ["objective", "steps", "token_budget"];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
@@ -83,6 +82,11 @@ function validNewSteps(steps: unknown) {
 export function validateSavedGoalControl(params: SavedGoalControl): void {
   const { action } = params;
   const create = action === "create";
+  if (create && "start" in params) {
+    throw new Error(
+      "Saved Goal was not created: omit start, then use a separate action:start call",
+    );
+  }
   const actionFields = create ? CREATE_FIELDS : EXISTING_GOAL_FIELDS;
   const allowed = ["action", "scope", "request_id", ...actionFields];
   if (Object.keys(params).some((key) => !allowed.includes(key))) {
@@ -135,11 +139,6 @@ function validateCreate(params: SavedGoalControl): void {
     typeof objective === "string" && objective.trim() && objective.length <= MAX_OBJECTIVE_LENGTH;
   if (!validObjective) {
     throw new Error("Saved-Goal creation requires a concise objective (maximum 320 characters)");
-  }
-  if (params.start !== undefined && params.start !== false) {
-    throw new Error(
-      "Saved-Goal creation is paused metadata only; use a separate explicit start action",
-    );
   }
   const validBudget = isIntegerIn(params.token_budget, 1, MAX_TOKEN_BUDGET);
   if (params.token_budget !== undefined && !validBudget) throw new Error("Invalid token_budget");
