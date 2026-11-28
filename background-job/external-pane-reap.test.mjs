@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { processStartToken } from "./tmux.js";
-import { reapPane } from "./external-pane.js";
+import { inspectPane, PaneAbsentError, PaneGoneError, reapPane } from "./external-pane.js";
 
 const expectedEnvironment = [
   "FAKE_TMUX_CALL_LOG",
@@ -110,7 +110,11 @@ if (args.includes("list-panes")) {
   process.stderr.write(errorText + extra + "\\n");
   process.exit(1);
 } else {
-  process.stderr.write(mode === "no-sessions" ? "no sessions\\n" : "can't find pane: %1\\n");
+  const errors = {
+    "no-sessions": "no sessions\\n",
+    "no-sessions-upper": "NO SESSIONS\\n",
+  };
+  process.stderr.write(errors[mode] ?? "can't find pane: %1\\n");
   process.exit(1);
 }
 `,
@@ -125,6 +129,11 @@ const identity = {
   created: "created",
   controlToken: "a".repeat(32),
 };
+function assertLegacyGone(error) {
+  assert(error instanceof PaneGoneError);
+  assert(!(error instanceof PaneAbsentError));
+  return true;
+}
 function recordedCalls() {
   return fs.readFile(process.env.FAKE_TMUX_CALL_LOG, "utf8");
 }
@@ -157,8 +166,11 @@ try {
   await assert.rejects(reapPane(tmux, identity));
   process.env.FAKE_TMUX_MODE = "malformed-list";
   await assert.rejects(reapPane(tmux, identity));
-  process.env.FAKE_TMUX_MODE = "no-sessions";
-  await assert.rejects(reapPane(tmux, identity));
+  for (const mode of ["no-sessions", "no-sessions-upper"]) {
+    process.env.FAKE_TMUX_MODE = mode;
+    await assert.rejects(inspectPane(tmux, identity.paneId, socket), assertLegacyGone);
+    await assert.rejects(reapPane(tmux, identity), assertLegacyGone);
+  }
   process.env.FAKE_TMUX_MODE = "wrong-socket";
   await assert.rejects(reapPane(tmux, identity));
   process.env.FAKE_TMUX_MODE = "extra-error";

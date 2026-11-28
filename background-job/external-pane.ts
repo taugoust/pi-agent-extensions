@@ -81,6 +81,11 @@ export function validatePaneIdentity(v: any): PaneIdentity {
     throw new Error("Invalid pane management token");
   return { ...v };
 }
+function isLegacyPaneGone(message: string): boolean {
+  return /can't find pane|no server running|no sessions|error connecting .*No such file/i.test(
+    message,
+  );
+}
 function isMissingPane(message: string, paneId: string | undefined): boolean {
   return paneId !== undefined && message.trim() === `can't find pane: ${paneId}`;
 }
@@ -114,6 +119,7 @@ async function run(tmux: string, args: string[], socket?: string): Promise<strin
     if (isMissingPane(stderr, target)) throw new PaneAbsentError("pane", message);
     if (isNoServerAtSocket(stderr, socket)) throw new PaneAbsentError("server", message);
     if (isMissingSocket(stderr, socket)) throw new PaneAbsentError("socket", message);
+    if (isLegacyPaneGone(message)) throw new PaneGoneError(message);
     throw new Error(`Could not inspect tmux: ${message}`);
   }
 }
@@ -302,9 +308,7 @@ async function requireGonePaneOnSameServer(tmux: string, id: PaneIdentity): Prom
   if (
     identities.some(
       (fields) =>
-        fields.length !== 2 ||
-        !/^[1-9][0-9]*$/.test(fields[0]!) ||
-        !/^%[0-9]+$/.test(fields[1]!),
+        fields.length !== 2 || !/^[1-9][0-9]*$/.test(fields[0]!) || !/^%[0-9]+$/.test(fields[1]!),
     )
   )
     throw new Error("Cannot verify missing pane on its saved tmux server");
