@@ -1,4 +1,5 @@
 # Formatters for `nix fmt` and the `format` check.
+{ pkgs, ... }:
 {
   projectRootFile = "flake.nix";
 
@@ -18,4 +19,33 @@
     "**/*.gen.tsx"
     "btw/candidate-runtime.ts"
   ];
+
+  # Lines stay within 100 characters. This runs after the formatters and fails on lines
+  # they can't wrap, such as long strings and comments.
+  settings.formatter.line-length = {
+    command = pkgs.writeShellScriptBin "line-length" ''
+      exec ${pkgs.python3.interpreter} ${./line-length.py} "$@"
+    '';
+    priority = 10;
+    includes = [
+      "*.cjs"
+      "*.inc"
+      "*.js"
+      "*.json"
+      "*.md"
+      "*.mjs"
+      "*.nix"
+      "*.py"
+      "*.qnt"
+      "*.sh"
+      "*.ts"
+      "*.tsx"
+    ];
+    # Generated files.
+    excludes = [
+      "**/*.gen.ts"
+      "**/*.gen.tsx"
+      "btw/candidate-runtime.ts"
+    ];
+  };
 }
