@@ -374,6 +374,34 @@ test("retained result reads its report artifact and repeated reap preserves it",
   }
 });
 
+test("history and read-only views release retained payloads after each read", () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.owner = record.owner;
+    for (const read of [
+      () => manager.taskList(record.owner),
+      () => manager.readonlyTaskList(record.owner),
+      () => manager.taskRecord(record.owner, record.children[0].taskId),
+      () => manager.readonlyTaskReport(record.owner, record.children[0].taskId),
+    ]) {
+      assert.ok(read());
+      assert.equal(manager.groups.has(record.id), false);
+      assert.equal(manager.savedGroups.has(record.id), false);
+      assert.equal(manager.retainedGroups.has(record.id), true);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("repeated gated reap keeps retained controls addressable", async () => {
   const { root } = fixture();
   try {
@@ -524,6 +552,8 @@ test("retained task history and highest resume attempt hydrate only matching gro
     const record = manager.taskRecord(prior.owner, stableTask);
     assert.equal(record.attempt, 2);
     assert.equal(record.history.length, 2);
+    assert.equal(manager.groups.size, 0);
+    manager.loadRetainedTaskHistory(prior.owner, stableTask);
     const current = manager.groups.get(latest.id);
     const currentChild = current.children[0];
     manager.groups.set(latest.id, {

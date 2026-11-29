@@ -3278,71 +3278,82 @@ export class TuiNativeManager {
       }
     return await deliverMode(targets);
   }
-  taskRecord(owner: string, taskId: string): any | undefined {
-    this.loadRetainedTaskHistory(owner, taskId);
-    const found = this.byChild(owner, taskId);
-    if (!found) return;
-    const { group: g, child: c } = found;
-    return {
-      taskId: c.taskId,
-      ownerSessionId: owner,
-      childId: c.childId,
-      attempt: c.attempt ?? 1,
-      spec: c.spec,
-      state: active(c) && c.state !== "waiting" ? "running" : "idle",
-      createdAt: g.createdAt,
-      updatedAt: g.createdAt,
-      checkpointed: (c.lastOutcome as any)?.state === "checkpointed",
-      requiresCompaction: c.requiresCompaction,
-      nextAction: (c.lastOutcome as any)?.next_action,
-      latestSummary: (c.lastOutcome as any)?.summary,
-      history: [...this.groups.values()]
-        .filter((group) => group.owner === owner)
-        .flatMap((group) =>
-          group.children
-            .filter((child) => child.taskId === taskId)
-            .map((child) => ({
-              attempt: child.attempt ?? 1,
-              childId: child.childId,
-              finishedAt: group.createdAt,
-              outcome: (child.lastOutcome as any)?.state,
-              execution: child.state,
-            })),
-        ),
-    };
+  private retainedView<T>(owner: string, read: () => T): T {
+    try {
+      return read();
+    } finally {
+      this.evictRetainedGroups(owner);
+    }
   }
-  /** Return only retained in-memory native task snapshots; never refresh/observe or write. */
+  taskRecord(owner: string, taskId: string): any | undefined {
+    return this.retainedView(owner, () => {
+      this.loadRetainedTaskHistory(owner, taskId);
+      const found = this.byChild(owner, taskId);
+      if (!found) return;
+      const { group: g, child: c } = found;
+      return {
+        taskId: c.taskId,
+        ownerSessionId: owner,
+        childId: c.childId,
+        attempt: c.attempt ?? 1,
+        spec: c.spec,
+        state: active(c) && c.state !== "waiting" ? "running" : "idle",
+        createdAt: g.createdAt,
+        updatedAt: g.createdAt,
+        checkpointed: (c.lastOutcome as any)?.state === "checkpointed",
+        requiresCompaction: c.requiresCompaction,
+        nextAction: (c.lastOutcome as any)?.next_action,
+        latestSummary: (c.lastOutcome as any)?.summary,
+        history: [...this.groups.values()]
+          .filter((group) => group.owner === owner)
+          .flatMap((group) =>
+            group.children
+              .filter((child) => child.taskId === taskId)
+              .map((child) => ({
+                attempt: child.attempt ?? 1,
+                childId: child.childId,
+                finishedAt: group.createdAt,
+                outcome: (child.lastOutcome as any)?.state,
+                execution: child.state,
+              })),
+          ),
+      };
+    });
+  }
+  /** Return retained native task snapshots without refresh, observation or writes. */
   readonlyTaskList(owner: string): any[] {
     if (this.owner !== owner) throw new Error("Native task snapshots belong to another Pi session");
-    this.loadRetainedGroups(owner);
-    return [...this.groups.values()]
-      .filter((g) => g.owner === owner)
-      .flatMap((g) =>
-        g.children.map((c) => {
-          const manifest = this.manifest(c);
-          return {
-            taskId: c.taskId,
-            childId: c.childId,
-            groupId: g.id,
-            runtimeId: manifest?.runtimeId ?? null,
-            attempt: c.attempt ?? 1,
-            status: c.state,
-            reaped: !!c.reaped,
-            title: this.canonicalTitle(c),
-            kind: "subagent",
-            needsAttention: active(c) && c.needsAttention === true,
-            ...(c.spec.verification?.length
-              ? { checks: taskChecks(c.spec.verification, c.verification as any) }
-              : {}),
-            summary:
-              typeof (c.lastOutcome as any)?.summary === "string"
-                ? (c.lastOutcome as any).summary.slice(0, 2000)
-                : undefined,
-            lastUpdated: null,
-            stale: true,
-          };
-        }),
-      );
+    return this.retainedView(owner, () => {
+      this.loadRetainedGroups(owner);
+      return [...this.groups.values()]
+        .filter((g) => g.owner === owner)
+        .flatMap((g) =>
+          g.children.map((c) => {
+            const manifest = this.manifest(c);
+            return {
+              taskId: c.taskId,
+              childId: c.childId,
+              groupId: g.id,
+              runtimeId: manifest?.runtimeId ?? null,
+              attempt: c.attempt ?? 1,
+              status: c.state,
+              reaped: !!c.reaped,
+              title: this.canonicalTitle(c),
+              kind: "subagent",
+              needsAttention: active(c) && c.needsAttention === true,
+              ...(c.spec.verification?.length
+                ? { checks: taskChecks(c.spec.verification, c.verification as any) }
+                : {}),
+              summary:
+                typeof (c.lastOutcome as any)?.summary === "string"
+                  ? (c.lastOutcome as any).summary.slice(0, 2000)
+                  : undefined,
+              lastUpdated: null,
+              stale: true,
+            };
+          }),
+        );
+    });
   }
   /** Verify only the requested inventory page. Retention snapshots remain stale;
    * authenticated live status is the sole freshness authority. Never refresh,
@@ -3680,87 +3691,92 @@ export class TuiNativeManager {
     if (this.owner !== owner) throw new Error("Native task snapshots belong to another Pi session");
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 48 * 1024)
       throw new Error("Invalid report byte limit");
-    const found = this.byChild(owner, taskId);
-    if (!found) return undefined;
-    const { group: g, child: c } = found;
-    let text = "";
-    let lastUpdated: string | null = null;
-    if (c.report) {
-      try {
-        const reportPath = resolve(c.report);
-        if (
-          !reportPath.startsWith(`${resolve(c.directory)}/`) ||
-          !/^report-[0-9]+-[a-f0-9]{16}\.json$/.test(
-            reportPath.slice(reportPath.lastIndexOf("/") + 1),
+    return this.retainedView(owner, () => {
+      this.loadRetainedTarget(owner, { task_id: taskId });
+      const found = this.byChild(owner, taskId);
+      if (!found) return undefined;
+      const { group: g, child: c } = found;
+      let text = "";
+      let lastUpdated: string | null = null;
+      if (c.report) {
+        try {
+          const reportPath = resolve(c.report);
+          if (
+            !reportPath.startsWith(`${resolve(c.directory)}/`) ||
+            !/^report-[0-9]+-[a-f0-9]{16}\.json$/.test(
+              reportPath.slice(reportPath.lastIndexOf("/") + 1),
+            )
           )
-        )
-          throw new Error("Invalid retained report identity");
-        const artifact = readPrivateJson(reportPath) as any;
-        // Report artifact shape is { sessionFile, assistant, contextTokens, contextWindow, timestamp }.
-        // Return text content only: no session path, model metadata, tool calls, or diagnostics.
-        if (
-          typeof artifact?.timestamp === "string" &&
-          Number.isFinite(Date.parse(artifact.timestamp))
-        )
-          lastUpdated = artifact.timestamp;
-        const assistant = artifact?.assistant;
-        text =
-          typeof assistant?.content === "string"
-            ? assistant.content
-            : Array.isArray(assistant?.content)
+            throw new Error("Invalid retained report identity");
+          const artifact = readPrivateJson(reportPath) as any;
+          // Reports retain session identity, assistant output and context metadata.
+          // Return text content only: no session path, model metadata, tool calls, or diagnostics.
+          if (
+            typeof artifact?.timestamp === "string" &&
+            Number.isFinite(Date.parse(artifact.timestamp))
+          )
+            lastUpdated = artifact.timestamp;
+          const assistant = artifact?.assistant;
+          text =
+            typeof assistant?.content === "string"
               ? assistant.content
-                  .filter((part: any) => part?.type === "text" && typeof part.text === "string")
-                  .map((part: any) => part.text)
-                  .join("\n")
-              : "";
-      } catch {}
-    }
-    if (!text.trim() && c.state === "completed") text = (c.lastOutcome as any)?.summary ?? "";
-    text = text
-      .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "")
-      .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
-      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-    const bounded = truncateUtf8(text, maxBytes);
-    text = bounded.text;
-    const truncated = bounded.truncated;
-    const manifest = this.manifest(c);
-    return {
-      taskId: c.taskId,
-      childId: c.childId,
-      groupId: g.id,
-      runtimeId: manifest?.runtimeId ?? null,
-      attempt: c.attempt ?? 1,
-      text,
-      truncated,
-      lastUpdated,
-      stale: true,
-    };
+              : Array.isArray(assistant?.content)
+                ? assistant.content
+                    .filter((part: any) => part?.type === "text" && typeof part.text === "string")
+                    .map((part: any) => part.text)
+                    .join("\n")
+                : "";
+        } catch {}
+      }
+      if (!text.trim() && c.state === "completed") text = (c.lastOutcome as any)?.summary ?? "";
+      text = text
+        .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "")
+        .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
+        .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+      const bounded = truncateUtf8(text, maxBytes);
+      text = bounded.text;
+      const truncated = bounded.truncated;
+      const manifest = this.manifest(c);
+      return {
+        taskId: c.taskId,
+        childId: c.childId,
+        groupId: g.id,
+        runtimeId: manifest?.runtimeId ?? null,
+        attempt: c.attempt ?? 1,
+        text,
+        truncated,
+        lastUpdated,
+        stale: true,
+      };
+    });
   }
   taskList(owner: string): any[] {
-    this.loadRetainedGroups(owner);
-    const tasks = new Map<string, any>();
-    // Load order is group-ID order, not chronology: keep each task's highest attempt, as byChild() does.
-    for (const g of this.groups.values())
-      if (g.owner === owner)
-        for (const c of g.children) {
-          if ((tasks.get(c.taskId)?.attempt ?? 0) > (c.attempt ?? 1)) continue;
-          tasks.set(c.taskId, {
-            task_id: c.taskId,
-            child_id: c.childId,
-            attempt: c.attempt ?? 1,
-            state: active(c) && c.state !== "waiting" ? "running" : "idle",
-            title: this.canonicalTitle(c),
-            outcome: (c.lastOutcome as any)?.state,
-            execution: c.state,
-            can_resume: !active(c),
-            checkpointed: (c.lastOutcome as any)?.state === "checkpointed",
-            requires_compaction: c.requiresCompaction,
-            summary: (c.lastOutcome as any)?.summary,
-            next_action: (c.lastOutcome as any)?.next_action,
-            updated_at: g.createdAt,
-          });
-        }
-    return [...tasks.values()].reverse().slice(0, 50);
+    return this.retainedView(owner, () => {
+      this.loadRetainedGroups(owner);
+      const tasks = new Map<string, any>();
+      // Group IDs are not chronological. Keep each task's highest attempt.
+      for (const g of this.groups.values())
+        if (g.owner === owner)
+          for (const c of g.children) {
+            if ((tasks.get(c.taskId)?.attempt ?? 0) > (c.attempt ?? 1)) continue;
+            tasks.set(c.taskId, {
+              task_id: c.taskId,
+              child_id: c.childId,
+              attempt: c.attempt ?? 1,
+              state: active(c) && c.state !== "waiting" ? "running" : "idle",
+              title: this.canonicalTitle(c),
+              outcome: (c.lastOutcome as any)?.state,
+              execution: c.state,
+              can_resume: !active(c),
+              checkpointed: (c.lastOutcome as any)?.state === "checkpointed",
+              requires_compaction: c.requiresCompaction,
+              summary: (c.lastOutcome as any)?.summary,
+              next_action: (c.lastOutcome as any)?.next_action,
+              updated_at: g.createdAt,
+            });
+          }
+      return [...tasks.values()].reverse().slice(0, 50);
+    });
   }
   async jobs(owner: string, taskId: string, params: unknown): Promise<any> {
     if (this.closed) throw new Error("Native TUI controller is closing");
