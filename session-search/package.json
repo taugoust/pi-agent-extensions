@@ -1,0 +1,9 @@
+{
+  "name": "pi-session-search",
+  "version": "1.6.1",
+  "license": "MIT",
+  "author": "Sam Painter",
+  "repository": "https://github.com/samfoy/pi-session-search",
+  "type": "module",
+  "upstreamCommit": "727d18d246fb7f4c47103be6f41e796cb85392b2"
+}
