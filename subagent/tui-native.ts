@@ -328,7 +328,8 @@ const reportText = (child: Child, report: any) =>
   messageText(report.assistant).trim() ||
   (child.lastOutcome as any)?.summary ||
   (child.state === "waiting"
-    ? "Worker turn is idle; task completion has not been reported. Await descendants or send an explicit followup."
+    ? "Worker turn is idle; task completion has not been reported. " +
+      "Await descendants or send an explicit followup."
     : "");
 const messageText = (message: any) =>
   typeof message?.content === "string"
@@ -1116,7 +1117,8 @@ export class TuiNativeManager {
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT" && !strictWorktrees) continue;
             throw new Error(
-              `Worktree ancestry session header unavailable: ${g.id}/${c.childId}: ${String(error)}`,
+              `Worktree ancestry session header unavailable: ${g.id}/${c.childId}: ` +
+                `${String(error)}`,
             );
           }
           try {
@@ -1130,7 +1132,8 @@ export class TuiNativeManager {
                 );
               if (strictWorktrees)
                 throw new Error(
-                  `Worktree ancestry session header unavailable (publication incomplete): ${g.id}/${c.childId}; wait for worker startup before cleanup`,
+                  `Worktree ancestry session header unavailable (publication incomplete): ` +
+                    `${g.id}/${c.childId}; wait for worker startup before cleanup`,
                 );
               continue; // No published identity, hence no ancestry/ownership grant.
             }
@@ -1863,7 +1866,8 @@ export class TuiNativeManager {
         const release = this.observerLease(owner);
         if (!release)
           throw new Error(
-            `Live descendant owner blocks worktree reap: ${owner}; recover/reap through its current controller`,
+            `Live descendant owner blocks worktree reap: ${owner}; ` +
+              `recover/reap through its current controller`,
           );
         leases.push(release);
       }
@@ -2218,7 +2222,9 @@ export class TuiNativeManager {
         text += `\nParent notification failed after ${failure.attempts} attempts. ${failure.error}`;
       }
       if (c.spec.verification?.length)
-        text += ` checks=${(c.verification as any)?.status ?? "unavailable"} accepted_delivery=${c.acceptedDelivery === true}`;
+        text +=
+          ` checks=${(c.verification as any)?.status ?? "unavailable"} ` +
+          `accepted_delivery=${c.acceptedDelivery === true}`;
       if (output && c.report) {
         try {
           text += `\n${reportText(c, readPrivateJson(c.report))}`;
@@ -2306,7 +2312,9 @@ export class TuiNativeManager {
             if (c.spec.verification?.length) {
               c.verification = this.retainedVerification(g, c);
               if (verificationFailedForDelivery(c))
-                c.error = `Runtime verification ${(c.verification as any)?.status}; accepted delivery blocked`;
+                c.error =
+                  `Runtime verification ${(c.verification as any)?.status}; ` +
+                  `accepted delivery blocked`;
             }
             c.state =
               c.error || report.assistant?.stopReason === "error"
@@ -2374,7 +2382,11 @@ export class TuiNativeManager {
             request_id: data.requestId,
             worker_epoch: m.workerEpoch,
           },
-          message: `Idle context warning for ${data.model}: idle ${data.idleMinutes}m, context ${data.contextPercent}%. Resolve with subagent operation=idle_decision child_id=${c.childId} request_id=${data.requestId} worker_epoch=${m.workerEpoch} choice=ignore|compact|cancel.`,
+          message:
+            `Idle context warning for ${data.model}: idle ${data.idleMinutes}m, ` +
+            `context ${data.contextPercent}%. Resolve with subagent operation=idle_decision ` +
+            `child_id=${c.childId} request_id=${data.requestId} ` +
+            `worker_epoch=${m.workerEpoch} choice=ignore|compact|cancel.`,
           requires_guidance: true,
           through_sequence: state.sequence,
         };
@@ -2400,7 +2412,9 @@ export class TuiNativeManager {
               ? "Worker command authority unavailable"
               : undefined;
         if (verificationFailedForDelivery(c))
-          c.error = `Runtime verification ${state.verification?.status ?? "unavailable"}; delivered claim is not accepted`;
+          c.error =
+            `Runtime verification ${state.verification?.status ?? "unavailable"}; ` +
+            `delivered claim is not accepted`;
         c.state =
           c.error || report.assistant?.stopReason === "error"
             ? "failed"
@@ -2429,7 +2443,8 @@ export class TuiNativeManager {
         c.requiresCompaction = false;
       }
       if (!state.active && state.parentCancelledIdle === true) c.state = "cancelled";
-      if (observationOnly) return; // Ancestor observation never consumes/reroutes notifications or dispatches work.
+      // Ancestor observation never consumes/reroutes notifications or dispatches work.
+      if (observationOnly) return;
       if (state.active) this.notifyActivity(g, c, state.sequence);
       const events = await callTuiWorker(
         m,
@@ -2450,7 +2465,11 @@ export class TuiNativeManager {
                 request_id: event.data?.requestId,
                 worker_epoch: m.workerEpoch,
               },
-              message: `Idle context decision request ${event.data?.requestId} ${event.kind === "idle_decision_resolved" ? "was resolved" : "was cancelled or expired"}.`,
+              message: `Idle context decision request ${event.data?.requestId} ${
+                event.kind === "idle_decision_resolved"
+                  ? "was resolved"
+                  : "was cancelled or expired"
+              }.`,
               requires_guidance: false,
               through_sequence: event.sequence,
             };
@@ -2599,11 +2618,18 @@ export class TuiNativeManager {
         throw new Error(`Resume compaction not confirmed: ${compacted.code}: ${compacted.message}`);
     }
     const task = c.resumeSessionFile
-      ? `Continue the retained session, not a new assignment. Latest parent instruction: ${c.resumeMessage ?? "Continue from the saved checkpoint."}`
+      ? `Continue the retained session, not a new assignment. ` +
+        `Latest parent instruction: ${c.resumeMessage ?? "Continue from the saved checkpoint."}`
       : g.mode === "chain"
         ? c.spec.task.replaceAll("{previous}", previous)
         : c.spec.task;
-    const prompt = `Task: ${task}\n\nAcceptance criteria: ${JSON.stringify(c.spec.acceptance ?? [])}\nReport useful findings with notify_parent and your outcome with task_outcome. A delivered outcome runs configured verification before completion; failures are reported back for correction. You may call verify to start configured checks explicitly; it does not itself claim delivery. The parent handles pane cleanup.`;
+    const prompt =
+      `Task: ${task}\n\nAcceptance criteria: ${JSON.stringify(c.spec.acceptance ?? [])}\n` +
+      `Report useful findings with notify_parent and your outcome with task_outcome. ` +
+      `A delivered outcome runs configured verification before completion; ` +
+      `failures are reported back for correction. ` +
+      `You may call verify to start configured checks explicitly; ` +
+      `it does not itself claim delivery. The parent handles pane cleanup.`;
     const accepted = await callTuiWorker(
       m,
       { operation: "prompt", mode: "steer", message: prompt },
@@ -2623,7 +2649,8 @@ export class TuiNativeManager {
       if (this.closed) return;
       for (const g of this.groups.values()) {
         if (g.owner !== owner) continue;
-        if (g.reaping) continue; // Read-only surfaces use the retained in-flight snapshot; do not race worker cleanup.
+        // Read-only surfaces use the retained in-flight snapshot; do not race worker cleanup.
+        if (g.reaping) continue;
         if (!g.background && g.parentOwnerToken !== this.processToken(process.pid) && !g.cancelled)
           await this.cancelGroup(g);
         if (!this.reapReserved && g.children.some((c) => c.state === "pending") && !g.cancelled) {
@@ -3068,7 +3095,8 @@ export class TuiNativeManager {
           g.guidanceYielded = true;
           this.save(g);
           return response(
-            `${this.text(g)}\nCoordinator guidance is waiting; use guidance list. Workers remain live.`,
+            `${this.text(g)}\n` +
+              `Coordinator guidance is waiting; use guidance list. Workers remain live.`,
             {
               operation: "start",
               job_id: g.id,
@@ -3357,7 +3385,8 @@ export class TuiNativeManager {
           targets.push({
             childId: c.childId,
             send: () => this.sendMode(g, c, m),
-            // Only the pane process's own identity proves a worker gone; a retained "lost" state alone does not.
+            // Only the pane process's own identity proves a worker gone;
+            // a retained "lost" state alone does not.
             stopped: async () =>
               !!m.panePid &&
               !!m.paneProcessToken &&
@@ -3874,7 +3903,8 @@ export class TuiNativeManager {
     if (!found) throw new Error("Task does not belong to this parent session");
     if (found.child.reaped)
       throw new Error(
-        "Child TUI was reaped. Its independent jobs are not implicitly cancelled; re-adopt their panes in a live Pi to manage them.",
+        "Child TUI was reaped. Its independent jobs are not implicitly cancelled; " +
+          "re-adopt their panes in a live Pi to manage them.",
       );
     const manifest = this.manifest(found.child);
     if (!manifest)
@@ -3889,7 +3919,8 @@ export class TuiNativeManager {
       );
     } catch {
       throw new Error(
-        "Child-local job control is unavailable. Jobs remain independent; reconnect the worker or re-adopt their panes in a live Pi.",
+        "Child-local job control is unavailable. Jobs remain independent; " +
+          "reconnect the worker or re-adopt their panes in a live Pi.",
       );
     }
     if (!result.ok) throw new Error(`Child-local job control ${result.code}: ${result.message}`);
@@ -3916,7 +3947,8 @@ export class TuiNativeManager {
         );
         if (inventory.inventoryErrors.length)
           throw new Error(
-            `Subagent inventory is unverifiable: ${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
+            `Subagent inventory is unverifiable: ` +
+              `${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
           );
         const groups = [...this.groups.values()].filter((g) => g.owner === owner);
         for (const g of groups) {
@@ -4007,7 +4039,10 @@ export class TuiNativeManager {
       throw new Error("Recently reaped managed worker identity is unavailable");
     return this.inspectWorktreeActivity(targetPath, justReaped ? [justReaped] : []);
   }
-  /** Read-only activity gate for provisioning; exemptions are authenticated supervisor attachments. */
+  /**
+   * Read-only activity gate for provisioning; exemptions are authenticated
+   * supervisor attachments.
+   */
   async worktreeReuseActivity(path: string, supervisors: WorktreeIdentity[]): Promise<boolean> {
     const fresh = new TuiNativeManager(this.root, this.disposition, () => false, this.groupLimit);
     if (fresh.inventoryErrors.length)
@@ -4036,7 +4071,8 @@ export class TuiNativeManager {
           manifest = this.manifest(child);
         } catch {
           throw new Error(
-            `Managed worker launch identity is unavailable for ${group.owner}/${group.id}/${child.childId}`,
+            `Managed worker launch identity is unavailable for ` +
+              `${group.owner}/${group.id}/${child.childId}`,
           );
         }
         if (
@@ -4048,7 +4084,8 @@ export class TuiNativeManager {
             manifest.attempt !== (child.attempt ?? 1))
         )
           throw new Error(
-            `Managed worker launch identity is unavailable for ${group.owner}/${group.id}/${child.childId}`,
+            `Managed worker launch identity is unavailable for ` +
+              `${group.owner}/${group.id}/${child.childId}`,
           );
         if (
           child.activityCwd !== undefined &&
@@ -4056,7 +4093,8 @@ export class TuiNativeManager {
           manifest.activityCwd !== child.activityCwd
         )
           throw new Error(
-            `Managed worker launch-time checkout identity changed for ${group.owner}/${group.id}/${child.childId}`,
+            `Managed worker launch-time checkout identity changed for ` +
+              `${group.owner}/${group.id}/${child.childId}`,
           );
         let activityCwd = child.activityCwd ?? manifest?.activityCwd;
         // Pre-activityCwd initial launches still have Pi's original physical cwd
@@ -4078,7 +4116,8 @@ export class TuiNativeManager {
         }
         if (!activityCwd || !isAbsolute(activityCwd))
           throw new Error(
-            `Managed worker launch-time checkout identity unavailable for ${group.owner}/${group.id}/${child.childId}`,
+            `Managed worker launch-time checkout identity unavailable for ` +
+              `${group.owner}/${group.id}/${child.childId}`,
           );
         if (child.activityCwd === undefined && manifest?.activityCwd) {
           child.activityCwd = activityCwd;
@@ -4092,17 +4131,20 @@ export class TuiNativeManager {
           physicalCwd = physicalPath(activityCwd);
         } catch {
           throw new Error(
-            `Managed worker physical checkout identity is unavailable for ${group.owner}/${group.id}/${child.childId}`,
+            `Managed worker physical checkout identity is unavailable for ` +
+              `${group.owner}/${group.id}/${child.childId}`,
           );
         }
         if (!physicalCwd.exists || physicalCwd.path !== activityCwd)
           throw new Error(
-            `Managed worker physical checkout identity is unavailable for ${group.owner}/${group.id}/${child.childId}`,
+            `Managed worker physical checkout identity is unavailable for ` +
+              `${group.owner}/${group.id}/${child.childId}`,
           );
         await this.observe(group, child, true);
         if (child.observationError)
           throw new Error(
-            `Managed worker activity is unavailable for ${group.owner}/${group.id}/${child.childId}: ${child.observationError}`,
+            `Managed worker activity is unavailable for ` +
+              `${group.owner}/${group.id}/${child.childId}: ${child.observationError}`,
           );
         if (child.reaped !== true || active(child)) return true;
       }
@@ -4299,7 +4341,8 @@ export class TuiNativeManager {
       );
       if (inventory.inventoryErrors.length)
         throw new Error(
-          `Subagent inventory is unverifiable: ${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
+          `Subagent inventory is unverifiable: ` +
+            `${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
         );
     }
     if (op === "list" || op === "tasks") this.loadRetainedGroups(owner);
@@ -4390,7 +4433,8 @@ export class TuiNativeManager {
             params.force === true ? { force: true, reason: params.reason } : {},
           );
           for (const c of descendant.children) {
-            if (c.report) readPrivateJson(c.report); // Require readable retained results before deletion.
+            // Require readable retained results before deletion.
+            if (c.report) readPrivateJson(c.report);
             await this.reapChild(
               descendant,
               c,
@@ -4614,7 +4658,8 @@ export class TuiNativeManager {
         const manifest = this.manifest(target);
         if (!manifest || target.reaped)
           throw new Error(`Verification unavailable for closed worker ${target.childId}`);
-        const requestId = `parent-verify:${manifest.workerEpoch}:${randomBytes(12).toString("hex")}`;
+        const requestId =
+          `parent-verify:${manifest.workerEpoch}:` + `${randomBytes(12).toString("hex")}`;
         const checked = await awaitTuiWorkerVerification(
           manifest,
           requestId,
@@ -4656,7 +4701,8 @@ export class TuiNativeManager {
         results
           .map(
             (result) =>
-              `${result.child_id}: ${result.verification?.status ?? "unavailable"}${result.timed_out ? " (verification wait timed out)" : ""}`,
+              `${result.child_id}: ${result.verification?.status ?? "unavailable"}` +
+              `${result.timed_out ? " (verification wait timed out)" : ""}`,
           )
           .join("\n"),
         { operation: op, job_id: g.id, results, pending, timed_out: timedOut, failed },
@@ -4693,7 +4739,8 @@ export class TuiNativeManager {
     if (op === "prompt" || op === "resume") {
       if (child?.spec.assignedGoal && op === "resume")
         throw new Error(
-          "Resume the linked Goal with goal_manage scope:saved; ordinary prompt steering remains available while active",
+          "Resume the linked Goal with goal_manage scope:saved; " +
+            "ordinary prompt steering remains available while active",
         );
       if (
         this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native") ||
@@ -4711,7 +4758,8 @@ export class TuiNativeManager {
         );
         if (goal.status !== "active")
           throw new Error(
-            "Goal execution is paused or final; use explicit saved-Goal lifecycle controls before new work",
+            "Goal execution is paused or final; " +
+              "use explicit saved-Goal lifecycle controls before new work",
           );
       }
       // A model checkpoint records progress, not measured context pressure.
@@ -4818,7 +4866,8 @@ export class TuiNativeManager {
       const result = response(
         this.text(g) +
           (retained.length
-            ? `\nRetained parent-owned worktrees (borrower detached; original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
+            ? `\nRetained parent-owned worktrees (borrower detached; ` +
+              `original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
             : ""),
         {
           operation: op,
@@ -4872,7 +4921,9 @@ export class TuiNativeManager {
         verification: c.verification,
         acceptedDelivery: c.acceptedDelivery,
         verificationWarning: verificationFailedForDelivery(c)
-          ? `Current runtime verification ${(c.verification as any)?.status ?? "unavailable"}; retained command evidence is historical, delivered claim is not accepted, accepted_delivery=false.`
+          ? `Current runtime verification ${(c.verification as any)?.status ?? "unavailable"}; ` +
+            `retained command evidence is historical, ` +
+            `delivered claim is not accepted, accepted_delivery=false.`
           : c.spec.verification?.length &&
               hasDeliveredClaim(c) &&
               (c.verification as any)?.status === "checking"

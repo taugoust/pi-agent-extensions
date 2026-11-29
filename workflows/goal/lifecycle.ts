@@ -32,9 +32,11 @@ import { hasAssistantToolCall } from "./safety.js";
 import { DEFAULT_GOAL_SETTINGS, readGoalSettings } from "./settings.js";
 
 const REMOVED_QUEUE_SETTING_WARNING =
-  "Ordered goal queue has been removed. Use /goal edit to reprioritize an active objective, or start /goal <objectives> if no active goal exists.";
+  "Ordered goal queue has been removed. Use /goal edit to reprioritize an active objective, or " +
+  "start /goal <objectives> if no active goal exists.";
 const REMOVED_PERSISTED_QUEUE_WARNING =
-  "Ordered goal queue has been removed. Start /goal <objectives> to continue with one merged objective, or use /goal clear to discard the old queue state.";
+  "Ordered goal queue has been removed. Start /goal <objectives> to continue with one merged " +
+  "objective, or use /goal clear to discard the old queue state.";
 
 interface GoalLifecycleOptions {
   settingsPath?: string;
@@ -124,7 +126,8 @@ export function registerGoalLifecycle(
         runtime.updateStatus(ctx, runtime.activeGoal);
         notifyTerminal(
           ctx.ui,
-          "Goal was paused during restore because another workflow is active in this session. Resume it after the other workflow ends.",
+          "Goal was paused during restore because another workflow is active in this session. " +
+            "Resume it after the other workflow ends.",
           "warning",
         );
         return;
@@ -830,7 +833,8 @@ export function registerGoalLifecycle(
     if (status === "usage_limited") {
       notifyTerminal(
         ctx.ui,
-        `Goal stopped after provider usage limit${details}. Run /goal resume when usage is available.`,
+        `Goal stopped after provider usage limit${details}. Run /goal resume when usage is ` +
+          `available.`,
         "warning",
       );
       return;

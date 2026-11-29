@@ -83,7 +83,8 @@ try {
   const quiet = "job-111111111111111111111111";
   const first = await startJob(
     quiet,
-    "sleep .4; printf 'stage one\\n'; sleep .4; printf 'stage two\\n'; sleep .4; printf 'stage three\\n'",
+    "sleep .4; printf 'stage one\\n'; sleep .4; printf 'stage two\\n'; sleep .4; printf 'stage " +
+      "three\\n'",
   );
   const watch = await watches.create(root, {
     job_id: quiet,

@@ -115,7 +115,10 @@ let
   assertPagerRemoved =
     names:
     if builtins.elem "pager" names then
-      throw "The pager extension was removed. Remove pager from extension selections; use native Pi scrolling, fullscreen, Ctrl+O or the external editor instead."
+      throw (
+        "The pager extension was removed. Remove pager from extension selections; "
+        + "use native Pi scrolling, fullscreen, Ctrl+O or the external editor instead."
+      )
     else
       true;
   # One dependency graph serves package composition and Home Manager installation.

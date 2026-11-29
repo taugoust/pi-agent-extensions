@@ -141,7 +141,10 @@ export function validateObjective(objective: string): string | undefined {
   const trimmed = objective.trim();
   if (!trimmed) return "Usage: /goal <goal_to_complete>";
   if (trimmed.length > MAX_OBJECTIVE_LENGTH) {
-    return `Goal objective is too long (${trimmed.length}/${MAX_OBJECTIVE_LENGTH} characters). Put long instructions in a file and reference it from /goal instead.`;
+    return (
+      `Goal objective is too long (${trimmed.length}/${MAX_OBJECTIVE_LENGTH} characters). ` +
+      `Put long instructions in a file and reference it from /goal instead.`
+    );
   }
   return undefined;
 }

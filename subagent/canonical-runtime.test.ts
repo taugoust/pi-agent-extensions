@@ -13,48 +13,52 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 const exec = promisify(execFile);
 const launcher = process.env.PI_TUI_TEST_PI;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-test("tmux rename uses fresh owned placement and never renames a promoted caller session", async () => {
-  const backend: any = new TuiWorkerTmux();
-  const calls: string[][] = [];
-  const original = { socketPath: "/owned/socket", sessionId: "$1", windowId: "@1", paneId: "%1" };
-  let placement = { ...original, sessionId: "$2", windowId: "@2" };
-  backend.inspect = async () => ({ dead: false, placement });
-  backend.run = async (_socket: string, args: string[]) => {
-    calls.push(args);
-    if (args[0] === "list-panes") return "%1";
-    if (args[0] === "show-option") return args[1] === "-wqv" ? "owned-group" : "1";
-    if (args[0] === "list-sessions") return "$1|old-name\n$2|human-name\n$3|human-name-2";
-    return "";
-  };
-  const manifest: any = {
-    execution: "tmux",
-    groupId: "owned-group",
-    presentation: "foreground-staged",
-    placement: original,
-  };
-  await backend.rename(manifest, "human-name");
-  assert.ok(calls.some((args) => args[0] === "rename-window" && args.includes("@2")));
-  assert.equal(
-    calls.some((args) => args[0] === "rename-session"),
-    false,
-  );
-  calls.length = 0;
-  await backend.rename(manifest, "other-child", false);
-  assert.equal(
-    calls.some((args) => args[0] === "rename-window" || args[0] === "rename-session"),
-    false,
-  );
-  calls.length = 0;
-  placement = original;
-  await backend.rename(manifest, "human-name");
-  assert.deepEqual(
-    calls.find((args) => args[0] === "rename-session"),
-    ["rename-session", "-t", "$1", "human-name-3"],
-  );
-});
+test(
+  "tmux rename uses fresh owned placement " + "and never renames a promoted caller session",
+  async () => {
+    const backend: any = new TuiWorkerTmux();
+    const calls: string[][] = [];
+    const original = { socketPath: "/owned/socket", sessionId: "$1", windowId: "@1", paneId: "%1" };
+    let placement = { ...original, sessionId: "$2", windowId: "@2" };
+    backend.inspect = async () => ({ dead: false, placement });
+    backend.run = async (_socket: string, args: string[]) => {
+      calls.push(args);
+      if (args[0] === "list-panes") return "%1";
+      if (args[0] === "show-option") return args[1] === "-wqv" ? "owned-group" : "1";
+      if (args[0] === "list-sessions") return "$1|old-name\n$2|human-name\n$3|human-name-2";
+      return "";
+    };
+    const manifest: any = {
+      execution: "tmux",
+      groupId: "owned-group",
+      presentation: "foreground-staged",
+      placement: original,
+    };
+    await backend.rename(manifest, "human-name");
+    assert.ok(calls.some((args) => args[0] === "rename-window" && args.includes("@2")));
+    assert.equal(
+      calls.some((args) => args[0] === "rename-session"),
+      false,
+    );
+    calls.length = 0;
+    await backend.rename(manifest, "other-child", false);
+    assert.equal(
+      calls.some((args) => args[0] === "rename-window" || args[0] === "rename-session"),
+      false,
+    );
+    calls.length = 0;
+    placement = original;
+    await backend.rename(manifest, "human-name");
+    assert.deepEqual(
+      calls.find((args) => args[0] === "rename-session"),
+      ["rename-session", "-t", "$1", "human-name-3"],
+    );
+  },
+);
 
 test(
-  "real native Pi keyboard rename updates canonical metadata and owned tmux alias without identity or visibility changes",
+  "real native Pi keyboard rename updates canonical metadata " +
+    "and owned tmux alias without identity or visibility changes",
   { skip: !launcher, timeout: 60000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-canonical-runtime-"));

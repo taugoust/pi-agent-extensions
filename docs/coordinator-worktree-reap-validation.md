@@ -70,7 +70,10 @@ result.
 Focused commands:
 
 ```sh
-node --experimental-transform-types --test shared/worktree-reap.integration.test.mjs shared/worktree-completion.test.ts shared/worktree-completion.integration.test.mjs
+node --experimental-transform-types --test \
+  shared/worktree-reap.integration.test.mjs \
+  shared/worktree-completion.test.ts \
+  shared/worktree-completion.integration.test.mjs
 ```
 
 Passed **44/44** shared lifecycle tests. The Nix subagent suite includes **179/179** passing
@@ -79,7 +82,8 @@ workflows-runtime passes **114/114**. The isolated native coordinator canary pas
 guarded root and preserves source/branch. Full task gate command passed:
 
 ```sh
-nix build .#checks.x86_64-linux.subagent .#checks.x86_64-linux.workflows-runtime .#checks.x86_64-linux.subagent-profiles --no-link --keep-going -L
+nix build .#checks.x86_64-linux.subagent .#checks.x86_64-linux.workflows-runtime \
+  .#checks.x86_64-linux.subagent-profiles --no-link --keep-going -L
 ```
 
 After parent review and separately authorized activation, use this disposable installed-runtime
@@ -104,7 +108,10 @@ state and synthetic providers; no user workers, accounts or paid inference are u
 ## Local guarded-service regression
 
 ```sh
-node --experimental-transform-types --test shared/worktree-reap.integration.test.mjs shared/worktree-completion.test.ts shared/worktree-completion.integration.test.mjs
+node --experimental-transform-types --test \
+  shared/worktree-reap.integration.test.mjs \
+  shared/worktree-completion.test.ts \
+  shared/worktree-completion.integration.test.mjs
 ```
 
 Passed **40/40** (15 reap integration tests and 25 existing completion tests). Evidence includes
@@ -117,7 +124,8 @@ force audit history/idempotency/capacity; and late inventory reconciliation.
 Task gate command:
 
 ```sh
-nix build .#checks.x86_64-linux.subagent .#checks.x86_64-linux.workflows-runtime .#checks.x86_64-linux.subagent-profiles --no-link --keep-going -L
+nix build .#checks.x86_64-linux.subagent .#checks.x86_64-linux.workflows-runtime \
+  .#checks.x86_64-linux.subagent-profiles --no-link --keep-going -L
 ```
 
 **Passed, exit 0**, against committed implementation `5546473760e5f94432eef7f5ebea6aca20403f65`:

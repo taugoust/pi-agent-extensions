@@ -96,7 +96,8 @@ between rough positions. Slight misalignment is invisible in the result.
 **Arrow (edge):**
 
 ```xml
-<mxCell id="4" value="" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" source="2" target="3" parent="1">
+<mxCell id="4" value="" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" source="2"
+  target="3" parent="1">
   <mxGeometry relative="1" as="geometry"/>
 </mxCell>
 ```
@@ -104,7 +105,8 @@ between rough positions. Slight misalignment is invisible in the result.
 **Labeled arrow:**
 
 ```xml
-<mxCell id="5" value="Yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" source="3" target="6" parent="1">
+<mxCell id="5" value="Yes" style="edgeStyle=orthogonalEdgeStyle;html=1;" edge="1" source="3"
+  target="6" parent="1">
   <mxGeometry relative="1" as="geometry"/>
 </mxCell>
 ```
@@ -254,13 +256,17 @@ container.
 ### Example: Architecture container with swimlane
 
 ```xml
-<mxCell id="svc1" value="User Service" style="swimlane;startSize=30;fillColor=#dae8fc;strokeColor=#6c8ebf;html=1;" vertex="1" parent="1">
+<mxCell id="svc1" value="User Service"
+  style="swimlane;startSize=30;fillColor=#dae8fc;strokeColor=#6c8ebf;html=1;" vertex="1"
+  parent="1">
   <mxGeometry x="100" y="100" width="300" height="200" as="geometry"/>
 </mxCell>
-<mxCell id="api1" value="REST API" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="svc1">
+<mxCell id="api1" value="REST API" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1"
+  parent="svc1">
   <mxGeometry x="20" y="40" width="120" height="60" as="geometry"/>
 </mxCell>
-<mxCell id="db1" value="Database" style="shape=cylinder3;whiteSpace=wrap;html=1;" vertex="1" parent="svc1">
+<mxCell id="db1" value="Database" style="shape=cylinder3;whiteSpace=wrap;html=1;" vertex="1"
+  parent="svc1">
   <mxGeometry x="160" y="40" width="120" height="60" as="geometry"/>
 </mxCell>
 ```
@@ -271,7 +277,8 @@ container.
 <mxCell id="grp1" value="" style="group;" vertex="1" parent="1">
   <mxGeometry x="100" y="100" width="300" height="200" as="geometry"/>
 </mxCell>
-<mxCell id="c1" value="Component A" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="grp1">
+<mxCell id="c1" value="Component A" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1"
+  parent="grp1">
   <mxGeometry x="10" y="10" width="120" height="60" as="geometry"/>
 </mxCell>
 ```
@@ -292,19 +299,24 @@ Pick `CANVAS_W = max_col * 180 + 300`. Choose lane colors from
 `#f5f5f5, #e8f4f8, #fff0e6, #e8f5e9, #fff9e6, #fce4ec` in that order.
 
 ```xml
-<mxCell id="lane1" value="Customer" style="swimlane;horizontal=0;startSize=110;fillColor=#f5f5f5;html=1;" vertex="1" parent="1">
+<mxCell id="lane1" value="Customer"
+  style="swimlane;horizontal=0;startSize=110;fillColor=#f5f5f5;html=1;" vertex="1" parent="1">
   <mxGeometry x="0" y="0" width="1800" height="150" as="geometry"/>
 </mxCell>
-<mxCell id="n1" value="Place Order" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="lane1">
+<mxCell id="n1" value="Place Order" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1"
+  parent="lane1">
   <mxGeometry x="120" y="45" width="140" height="60" as="geometry"/>
 </mxCell>
-<mxCell id="lane2" value="System" style="swimlane;horizontal=0;startSize=110;fillColor=#e8f4f8;html=1;" vertex="1" parent="1">
+<mxCell id="lane2" value="System"
+  style="swimlane;horizontal=0;startSize=110;fillColor=#e8f4f8;html=1;" vertex="1" parent="1">
   <mxGeometry x="0" y="150" width="1800" height="150" as="geometry"/>
 </mxCell>
-<mxCell id="n2" value="Validate" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="lane2">
+<mxCell id="n2" value="Validate" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1"
+  parent="lane2">
   <mxGeometry x="300" y="45" width="140" height="60" as="geometry"/>
 </mxCell>
-<mxCell id="e1" edge="1" parent="1" source="n1" target="n2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
+<mxCell id="e1" edge="1" parent="1" source="n1" target="n2"
+  style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
   <mxGeometry relative="1" as="geometry"/>
 </mxCell>
 ```
@@ -330,25 +342,33 @@ flattens hierarchy that should be nested. Treat each level as a swimlane contain
   stays the same.
 
 ```xml
-<mxCell id="vpc" value="VPC" style="swimlane;startSize=24;fillColor=#dae8fc;strokeColor=#6c8ebf;html=1;" vertex="1" parent="1">
+<mxCell id="vpc" value="VPC"
+  style="swimlane;startSize=24;fillColor=#dae8fc;strokeColor=#6c8ebf;html=1;" vertex="1"
+  parent="1">
   <mxGeometry x="0" y="0" width="720" height="360" as="geometry"/>
 </mxCell>
-<mxCell id="az1" value="AZ us-east-1a" style="swimlane;startSize=24;fillColor=#fff2cc;strokeColor=#d6b656;html=1;" vertex="1" parent="vpc">
+<mxCell id="az1" value="AZ us-east-1a"
+  style="swimlane;startSize=24;fillColor=#fff2cc;strokeColor=#d6b656;html=1;" vertex="1"
+  parent="vpc">
   <mxGeometry x="20" y="36" width="320" height="300" as="geometry"/>
 </mxCell>
 <mxCell id="web1" value="web-1" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="az1">
   <mxGeometry x="30" y="40" width="120" height="60" as="geometry"/>
 </mxCell>
-<mxCell id="db1" value="db-1" style="shape=cylinder3;whiteSpace=wrap;html=1;" vertex="1" parent="az1">
+<mxCell id="db1" value="db-1" style="shape=cylinder3;whiteSpace=wrap;html=1;" vertex="1"
+  parent="az1">
   <mxGeometry x="180" y="40" width="100" height="70" as="geometry"/>
 </mxCell>
-<mxCell id="az2" value="AZ us-east-1b" style="swimlane;startSize=24;fillColor=#fff2cc;strokeColor=#d6b656;html=1;" vertex="1" parent="vpc">
+<mxCell id="az2" value="AZ us-east-1b"
+  style="swimlane;startSize=24;fillColor=#fff2cc;strokeColor=#d6b656;html=1;" vertex="1"
+  parent="vpc">
   <mxGeometry x="360" y="36" width="340" height="300" as="geometry"/>
 </mxCell>
 <mxCell id="web2" value="web-2" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="az2">
   <mxGeometry x="30" y="40" width="120" height="60" as="geometry"/>
 </mxCell>
-<mxCell id="e1" edge="1" parent="1" source="web1" target="web2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
+<mxCell id="e1" edge="1" parent="1" source="web1" target="web2"
+  style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
   <mxGeometry relative="1" as="geometry"/>
 </mxCell>
 ```
@@ -372,22 +392,28 @@ swimlanes (which only group on one axis).
 - Cross-cell edges must use `parent="1"` (same rule as containers)
 
 ```xml
-<mxCell id="tbl" style="shape=table;childLayout=tableLayout;startSize=0;collapsible=0;fillColor=none;" vertex="1" parent="1">
+<mxCell id="tbl"
+  style="shape=table;childLayout=tableLayout;startSize=0;collapsible=0;fillColor=none;"
+  vertex="1" parent="1">
   <mxGeometry x="0" y="0" width="900" height="320" as="geometry"/>
 </mxCell>
-<mxCell id="r0" style="shape=tableRow;horizontal=0;startSize=0;collapsible=0;" vertex="1" parent="tbl">
+<mxCell id="r0" style="shape=tableRow;horizontal=0;startSize=0;collapsible=0;" vertex="1"
+  parent="tbl">
   <mxGeometry width="900" height="40" as="geometry"/>
 </mxCell>
 <mxCell id="h0" style="text;html=1;" vertex="1" parent="r0">
   <mxGeometry width="140" height="40" as="geometry"/>
 </mxCell>
-<mxCell id="h1" value="Order" style="text;align=center;fontStyle=1;fillColor=#e8e8e8;" vertex="1" parent="r0">
+<mxCell id="h1" value="Order" style="text;align=center;fontStyle=1;fillColor=#e8e8e8;"
+  vertex="1" parent="r0">
   <mxGeometry x="140" width="380" height="40" as="geometry"/>
 </mxCell>
-<mxCell id="h2" value="Fulfill" style="text;align=center;fontStyle=1;fillColor=#e8e8e8;" vertex="1" parent="r0">
+<mxCell id="h2" value="Fulfill" style="text;align=center;fontStyle=1;fillColor=#e8e8e8;"
+  vertex="1" parent="r0">
   <mxGeometry x="520" width="380" height="40" as="geometry"/>
 </mxCell>
-<mxCell id="r1" style="shape=tableRow;horizontal=0;startSize=0;collapsible=0;" vertex="1" parent="tbl">
+<mxCell id="r1" style="shape=tableRow;horizontal=0;startSize=0;collapsible=0;" vertex="1"
+  parent="tbl">
   <mxGeometry y="40" width="900" height="140" as="geometry"/>
 </mxCell>
 <mxCell id="a1" value="Customer" style="fillColor=#dae8fc;fontStyle=1;" vertex="1" parent="r1">
@@ -396,13 +422,15 @@ swimlanes (which only group on one axis).
 <mxCell id="c_cust_order" style="fillColor=none;" vertex="1" parent="r1">
   <mxGeometry x="140" width="380" height="140" as="geometry"/>
 </mxCell>
-<mxCell id="t_place" value="Place Order" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="c_cust_order">
+<mxCell id="t_place" value="Place Order" style="rounded=1;whiteSpace=wrap;html=1;"
+  vertex="1" parent="c_cust_order">
   <mxGeometry x="120" y="40" width="140" height="60" as="geometry"/>
 </mxCell>
 <mxCell id="c_cust_fulfill" style="fillColor=none;" vertex="1" parent="r1">
   <mxGeometry x="520" width="380" height="140" as="geometry"/>
 </mxCell>
-<mxCell id="r2" style="shape=tableRow;horizontal=0;startSize=0;collapsible=0;" vertex="1" parent="tbl">
+<mxCell id="r2" style="shape=tableRow;horizontal=0;startSize=0;collapsible=0;" vertex="1"
+  parent="tbl">
   <mxGeometry y="180" width="900" height="140" as="geometry"/>
 </mxCell>
 <mxCell id="a2" value="System" style="fillColor=#d5e8d4;fontStyle=1;" vertex="1" parent="r2">
@@ -411,19 +439,23 @@ swimlanes (which only group on one axis).
 <mxCell id="c_sys_order" style="fillColor=none;" vertex="1" parent="r2">
   <mxGeometry x="140" width="380" height="140" as="geometry"/>
 </mxCell>
-<mxCell id="t_validate" value="Validate" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="c_sys_order">
+<mxCell id="t_validate" value="Validate" style="rounded=1;whiteSpace=wrap;html=1;"
+  vertex="1" parent="c_sys_order">
   <mxGeometry x="120" y="40" width="140" height="60" as="geometry"/>
 </mxCell>
 <mxCell id="c_sys_fulfill" style="fillColor=none;" vertex="1" parent="r2">
   <mxGeometry x="520" width="380" height="140" as="geometry"/>
 </mxCell>
-<mxCell id="t_ship" value="Ship" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="c_sys_fulfill">
+<mxCell id="t_ship" value="Ship" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1"
+  parent="c_sys_fulfill">
   <mxGeometry x="120" y="40" width="140" height="60" as="geometry"/>
 </mxCell>
-<mxCell id="e1" edge="1" parent="1" source="t_place" target="t_validate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
+<mxCell id="e1" edge="1" parent="1" source="t_place" target="t_validate"
+  style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
   <mxGeometry relative="1" as="geometry"/>
 </mxCell>
-<mxCell id="e2" edge="1" parent="1" source="t_validate" target="t_ship" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
+<mxCell id="e2" edge="1" parent="1" source="t_validate" target="t_ship"
+  style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;">
   <mxGeometry relative="1" as="geometry"/>
 </mxCell>
 ```
@@ -518,7 +550,8 @@ Set `placeholders="1"` on the `<object>` to enable `%propertyName%` substitution
   <root>
     <mxCell id="0"/>
     <mxCell id="1" parent="0"/>
-    <object id="2" label="&lt;b&gt;%component%&lt;/b&gt;&lt;br&gt;Owner: %owner%&lt;br&gt;Status: %status%"
+    <object id="2"
+            label="&lt;b&gt;%component%&lt;/b&gt;&lt;br&gt;Owner: %owner%&lt;br&gt;Status: %status%"
             placeholders="1" component="Auth Service" owner="Team Backend" status="Active">
       <mxCell style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="1">
         <mxGeometry x="100" y="100" width="160" height="80" as="geometry"/>

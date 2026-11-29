@@ -80,7 +80,9 @@ const fs = require("fs");
 const zlib = require("zlib");
 const xml = fs.readFileSync(process.argv[1], "utf8");
 const compressed = zlib.deflateRawSync(encodeURIComponent(xml)).toString("base64");
-const payload = encodeURIComponent(JSON.stringify({ type: "xml", compressed: true, data: compressed }));
+const payload = encodeURIComponent(
+  JSON.stringify({ type: "xml", compressed: true, data: compressed }),
+);
 console.log("https://app.diagrams.net/?grid=0&pv=0&border=10&edit=_blank#create=" + payload);
 ' DIAGRAM.drawio)
 ```

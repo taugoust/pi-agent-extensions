@@ -55,7 +55,9 @@ export function selectSubagentBackend(
       : "";
   return {
     kind: "unavailable",
-    message: `AgentSH is configured but its subagent supervisor is unavailable${detail}; native fallback is disabled`,
+    message:
+      `AgentSH is configured but its subagent supervisor is unavailable${detail}; ` +
+      `native fallback is disabled`,
   };
 }
 

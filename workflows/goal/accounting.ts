@@ -55,7 +55,9 @@ export function formatTokenCount(value: number) {
   if (value < 1_000_000) {
     return `${Number.isInteger(value / 1_000) ? value / 1_000 : (value / 1_000).toFixed(1)}k`;
   }
-  return `${Number.isInteger(value / 1_000_000) ? value / 1_000_000 : (value / 1_000_000).toFixed(1)}m`;
+  return `${
+    Number.isInteger(value / 1_000_000) ? value / 1_000_000 : (value / 1_000_000).toFixed(1)
+  }m`;
 }
 
 export function isNonNegativeFiniteNumber(value: unknown): value is number {

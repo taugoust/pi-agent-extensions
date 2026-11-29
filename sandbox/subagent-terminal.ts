@@ -68,7 +68,11 @@ function sanitizedMessage(value: unknown): string | undefined {
   return truncateUTF8(visible, MAX_TERMINAL_MESSAGE_BYTES)
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(
-      /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|password|passwd|secret)\b\s*[:=]\s*[^\s,;]+/gi,
+      new RegExp(
+        String.raw`\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|` +
+          String.raw`cookie|password|passwd|secret)\b\s*[:=]\s*[^\s,;]+`,
+        "gi",
+      ),
       "$1=[redacted]",
     );
 }

@@ -53,7 +53,8 @@ export function validateLiveStatus(
   )
     throw new Error("Invalid live status envelope");
   const data = response.data;
-  if (matchesIdentity(data, manifest) === "legacy") return undefined; // Old loaded worker: retained transcript only.
+  // Old loaded worker: retained transcript only.
+  if (matchesIdentity(data, manifest) === "legacy") return undefined;
   if (
     !safeSequence(response.sequence) ||
     !safeSequence(data.sequence) ||
@@ -70,7 +71,9 @@ export function validateLiveStatus(
   return data;
 }
 
-/** Validate bounded event pagination and each event's epoch/sequence before projecting tool state. */
+/**
+ * Validate bounded event pagination and each event's epoch/sequence before projecting tool state.
+ */
 export function validateLiveEvents(
   response: TuiWorkerResponse,
   manifest: Pinned,

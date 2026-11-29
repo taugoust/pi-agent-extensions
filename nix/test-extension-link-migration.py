@@ -183,8 +183,14 @@ class MigrationTests(unittest.TestCase):
 
     def test_generated_activation_order_and_canonical_scope(self):
         text = Path(activation).read_text()
-        self.assertLess(text.index('"Activating %s" "piMigrateExtensionLinks"'), text.index('"Activating %s" "checkLinkTargets"'))
-        self.assertLess(text.index('"Activating %s" "checkLinkTargets"'), text.index('"Activating %s" "writeBoundary"'))
+        self.assertLess(
+            text.index('"Activating %s" "piMigrateExtensionLinks"'),
+            text.index('"Activating %s" "checkLinkTargets"'),
+        )
+        self.assertLess(
+            text.index('"Activating %s" "checkLinkTargets"'),
+            text.index('"Activating %s" "writeBoundary"'),
+        )
         self.assertIn(f'{root}/extensions/openai-accounts', contract['migration'])
         self.assertNotIn(f'{root}/extensions/accounts ', contract['migration'])
         for name in ('auth.json', 'settings.json', 'skills/', 'extensions/usage'):

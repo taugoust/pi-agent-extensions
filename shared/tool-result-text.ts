@@ -72,7 +72,9 @@ export function normalizedToolResultText(input: unknown): string {
               `${typeof block.name === "string" ? block.name + ": " : ""}${block.uri}`,
             );
           if (envelope(block)) return decode(block, depth + 1);
-          return `[unsupported content${typeof block.type === "string" ? `: ${bounded(block.type, 128)}` : ""}]`;
+          return `[unsupported content${
+            typeof block.type === "string" ? `: ${bounded(block.type, 128)}` : ""
+          }]`;
         })
         .join("\n");
       if (value.content.length > 128) output += "\n[truncated]";

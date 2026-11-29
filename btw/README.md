@@ -64,7 +64,11 @@ typecheck suites.
 From the repository root:
 
 ```sh
-nix build --impure --expr 'let f = builtins.getFlake (toString ./.); pkgs = import f.inputs.nixpkgs { system = builtins.currentSystem; }; in import ./nix/btw-terminal.nix { inherit pkgs; }' --out-link plans/btw-runtime-result
+nix build --impure \
+  --expr 'let f = builtins.getFlake (toString ./.); '\
+'pkgs = import f.inputs.nixpkgs { system = builtins.currentSystem; }; '\
+'in import ./nix/btw-terminal.nix { inherit pkgs; }' \
+  --out-link plans/btw-runtime-result
 cp -f plans/btw-runtime-result/candidate-runtime.ts btw/candidate-runtime.ts
 chmod u+w btw/candidate-runtime.ts
 mkdir -p btw/terminal-licenses

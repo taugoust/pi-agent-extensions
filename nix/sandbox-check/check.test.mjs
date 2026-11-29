@@ -3869,7 +3869,8 @@ async function main() {
     );
     assert(
       !renderedRunning.includes("(running...)"),
-      "collapsed running result regressed to a generic running placeholder despite completed progress",
+      "collapsed running result regressed to a generic running placeholder " +
+        "despite completed progress",
     );
 
     const mixedRunningDetails = {
@@ -4031,7 +4032,9 @@ async function main() {
                   retryable: false,
                   code: "E_NETHELPER_UNAVAILABLE",
                   message:
-                    'helper expired token=top-secret {"api_key":"json-secret"} ?access_token=query-secret Authorization: Bearer bearer-secret sk-live-providersecret ghp_githubsecret123456',
+                    'helper expired token=top-secret {"api_key":"json-secret"} ' +
+                    "?access_token=query-secret Authorization: Bearer bearer-secret " +
+                    "sk-live-providersecret ghp_githubsecret123456",
                 },
                 error: { code: "E_NETHELPER_UNAVAILABLE", message: "typed helper failure" },
                 exec_response: {
@@ -5815,7 +5818,8 @@ async function main() {
     );
     assert(
       renderedChoices.length === 6,
-      "command approval should show one-shot decisions, command-wide approval, two session grants, and one exact session denial",
+      "command approval should show one-shot decisions, command-wide approval, " +
+        "two session grants, and one exact session denial",
     );
     assert(
       renderedChoices[0].includes("Deny once"),
@@ -6200,9 +6204,10 @@ async function main() {
     );
     assert(
       !rendered.some((line) =>
-        /AgentSH approval requested|Fields:|ID:|Session:|scope_key|appr-directory|sess-test|command-debug-id/.test(
-          line,
-        ),
+        new RegExp(
+          "AgentSH approval requested|Fields:|ID:|Session:|scope_key|" +
+            "appr-directory|sess-test|command-debug-id",
+        ).test(line),
       ),
       "file approval exposed transport/debug metadata: " + JSON.stringify(rendered),
     );

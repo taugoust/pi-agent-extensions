@@ -42,7 +42,8 @@ export function nativeResultReport(
         `Accepted delivery: ${options.acceptedDelivery === true}`,
         "Retained command evidence: historical only",
         `Assistant stop reason: ${scalar(report?.assistant?.stopReason)}`,
-        "Full private report retained in the result artifact; structured verification is available in details.",
+        "Full private report retained in the result artifact; structured verification is " +
+          "available in details.",
       ].join("\n"),
     );
   }

@@ -98,12 +98,14 @@ export function parentJobBroker(sessionId: string): ParentJobBroker | undefined 
 export const JobParameters = Type.Object({
   action: Type.String({
     pattern:
-      "^(start|adopt|list|status|output|yield|signal|cancel|reap|watch|watches|events|ack|unwatch)$",
+      "^(start|adopt|list|status|output|yield|signal|cancel|reap|watch|watches|events|ack|" +
+      "unwatch)$",
   }),
   command: Type.Optional(
     Type.String({
       description:
-        "Shell command for start. stdout and stderr are captured in full, so run it unfiltered (no | tail, | grep or | sort) and read the result with action=output.",
+        "Shell command for start. stdout and stderr are captured in full, so run it unfiltered (" +
+        "no | tail, | grep or | sort) and read the result with action=output.",
     }),
   ),
   name: Type.Optional(Type.String({ maxLength: 80 })),
@@ -111,7 +113,8 @@ export const JobParameters = Type.Object({
     Type.String({
       pattern: "^job-[0-9a-f]{24}$",
       description:
-        "Owned job ID. Optional for yield: omit to snapshot this agent's jobs; unknown or unowned IDs fail.",
+        "Owned job ID. Optional for yield: omit to snapshot this agent's jobs; unknown or " +
+        "unowned IDs fail.",
     }),
   ),
   lines: Type.Optional(Type.Integer({ minimum: 1, maximum: 2000 })),
@@ -151,7 +154,8 @@ export const JobParameters = Type.Object({
     Type.String({
       pattern: "^(start|end)$",
       description:
-        "watch: start reading the log from its start or end. output: take lines from the start or end (default end).",
+        "watch: start reading the log from its start or end. output: take lines from the start " +
+        "or end (default end).",
     }),
   ),
   match: Type.Optional(

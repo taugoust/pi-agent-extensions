@@ -274,7 +274,8 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
                   name: "goal_complete",
                   arguments: {
                     summary:
-                      "Verified ordinary managed Goal lifecycle in the offline native integration fixture.",
+                      "Verified ordinary managed Goal lifecycle in the offline native " +
+                      "integration fixture.",
                   },
                 },
               ];

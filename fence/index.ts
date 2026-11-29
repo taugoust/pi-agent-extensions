@@ -184,7 +184,8 @@ export default function fence(pi: ExtensionAPI) {
     pi.events.emit("fence:waiting", undefined);
 
     const choice = await ctx.ui.select(
-      `⚠️  Write outside working directory:\n\n  ${targetDisplay}\n\n  (cwd: ${resolvedCwd})\n\nAllow?`,
+      `⚠️  Write outside working directory:\n\n  ${targetDisplay}\n\n  (cwd: ` +
+        `${resolvedCwd})\n\nAllow?`,
       ["Yes", "No"],
     );
 
@@ -193,7 +194,9 @@ export default function fence(pi: ExtensionAPI) {
     if (choice !== "Yes") {
       return {
         block: true,
-        reason: `Blocked by user — path is outside the working directory (${resolvedCwd}): ${targetDisplay}.`,
+        reason:
+          `Blocked by user — path is outside the working directory (${resolvedCwd}): ` +
+          `${targetDisplay}.`,
       };
     }
 

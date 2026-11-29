@@ -24,7 +24,8 @@ export async function switchToWorktree(
     if (result.cancelled) {
       ctx.ui.notify(
         stripTerminalControls(
-          `Workspace switch was cancelled. The prepared target session was retained at ${sessionPath}.`,
+          `Workspace switch was cancelled. The prepared target session was retained at ` +
+            `${sessionPath}.`,
         ),
         "info",
       );
@@ -34,7 +35,8 @@ export async function switchToWorktree(
   } catch (error) {
     const retained = sessionPath ? " The prepared target session was retained." : "";
     const message = stripTerminalControls(
-      `Could not switch Pi workspace to ${targetPath}.${retained} The worktree was retained. Retry from /worktree. ${formatError(error)}`,
+      `Could not switch Pi workspace to ${targetPath}.${retained} The worktree was retained. ` +
+        `Retry from /worktree. ${formatError(error)}`,
     );
     try {
       ctx.ui.notify(message, "error");

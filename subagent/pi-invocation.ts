@@ -28,7 +28,10 @@ const authority: Authority = {
   readManifest: (file) => JSON.parse(fs.readFileSync(file, "utf8")),
 };
 
-/** Follow only this process's immutable runtime and the declared Pi CLI; never PATH or PI_SUBAGENT_BIN. */
+/**
+ * Follow only this process's immutable runtime and the declared Pi CLI; never PATH or
+ * PI_SUBAGENT_BIN.
+ */
 export function guardedPiInvocation(
   args: string[],
   executable = "/proc/self/exe",

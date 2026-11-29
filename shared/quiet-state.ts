@@ -184,13 +184,16 @@ const COMPLETION_PREFIX =
 const JOB_COMPLETION_PREFIX =
   "Background job finished. Inspect its output, then reap it when no longer needed.\n";
 const MIXED_COMPLETION_PREFIX =
-  "Background work finished. Read each job’s output or subagent’s result, then reap it when no longer needed.\n";
+  "Background work finished. Read each job’s output or subagent’s result, then reap it when no " +
+  "longer needed.\n";
 const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained update.\n";
 /** Opening line of every wake message that contains watch alerts. */
 export const WATCH_ALERT_PREFIX =
   "Watch alert. Read the new events with background_job events, then ack them.\n";
 const GUIDANCE_PREFIX =
-  "Worker guidance is pending. For structured requests use guidance list and reply to the exact authenticated target; subagent operation=prompt with child_id is only for legacy notices, not an awaited guidance answer or permission.\n";
+  "Worker guidance is pending. For structured requests use guidance list and reply to the exact " +
+  "authenticated target; subagent operation=prompt with child_id is only for legacy notices, " +
+  "not an awaited guidance answer or permission.\n";
 
 // ---------------------------------------------------------------------------
 // Preferences: environment kill switch and declarative defaults
@@ -232,7 +235,17 @@ function clone<T>(value: T): T {
 function keyOf(data: QuietUpdate): string {
   const g = data.guidance;
   return g
-    ? `guidance:${revision([g.ownerSessionId, g.ownerRuntimeEpoch, g.taskId, g.childId, g.attempt, g.workerEpoch, g.workerRuntimeEpoch, g.requestId, g.goalId ?? null])}`
+    ? `guidance:${revision([
+        g.ownerSessionId,
+        g.ownerRuntimeEpoch,
+        g.taskId,
+        g.childId,
+        g.attempt,
+        g.workerEpoch,
+        g.workerRuntimeEpoch,
+        g.requestId,
+        g.goalId ?? null,
+      ])}`
     : `${data.kind}:${data.id}`;
 }
 function validUpdate(data: any): data is QuietUpdate {
@@ -693,7 +706,10 @@ function restoreControl(hub: Hub, data: any): void {
   hub.localDisabled = data.disabled;
   if (!data.disabled) hub.guidanceDisabled = false;
 }
-/** Backward compatibility: pre-remediation hidden messages count as delivered and must never replay. */
+/**
+ * Backward compatibility: pre-remediation hidden messages count as delivered and must never
+ * replay.
+ */
 function restoreLegacyMessage(hub: Hub, entry: any): void {
   for (const data of messageUpdates(entry) ?? []) {
     if (!validUpdate(data)) continue;
@@ -801,10 +817,12 @@ function notifyFailure(hub: Hub, diagnostic: Diagnostic, retry: boolean): void {
   if (!hub.ctx?.hasUI) return;
   const recovery = retry
     ? "Automatic bounded backoff."
-    : "Inspect guidance list and answer/dismiss, or retry-guidance with the exact key (may duplicate).";
+    : "Inspect guidance list and answer/dismiss, or retry-guidance with the exact key (may " +
+      "duplicate).";
   try {
     hub.ctx.ui.notify(
-      `Harness delivery: ${diagnostic.cause}; ${hub.pending.size} pending. Inspect /harness-state status. ${recovery} `,
+      `Harness delivery: ${diagnostic.cause}; ${hub.pending.size} pending. Inspect ` +
+        `/harness-state status. ${recovery} `,
       "warning",
     );
   } catch {}
@@ -989,7 +1007,8 @@ function readBrokerSnapshot(hub: Hub): QuietUpdate[] | undefined {
     reportFailure(hub, `Broker reconciliation failed: ${String(error)}`, []);
     return undefined;
   }
-  if (!updates) return undefined; // Startup/reload: never treat an unavailable snapshot as an empty broker.
+  if (!updates) return undefined; // Startup/reload: never treat an unavailable snapshot as an
+  // empty broker.
   updates = updates.filter(
     (u) => validUpdate(u) && u.guidance?.ownerSessionId === session(hub.ctx),
   );
@@ -1216,7 +1235,9 @@ function handleGuidanceSendError(hub: Hub, items: Item[], error: unknown): void 
   if (safe) for (const item of items) requeueUnsent(hub, item);
   reportFailure(
     hub,
-    `${safe ? "Transport rejected before acceptance" : "Uncertain guidance dispatch"}: ${String(error)}`,
+    `${
+      safe ? "Transport rejected before acceptance" : "Uncertain guidance " + "dispatch"
+    }: ${String(error)}`,
     items.map((item) => item.key),
     safe,
   );
@@ -1465,7 +1486,9 @@ function showNotifications(pi: any, ctx: any): void {
     .slice(-25)
     .map(
       (u, i) =>
-        `${i + 1}. ${u.requires_guidance ? "[guidance]" : "[finding]"} ${u.displayName ?? "Subagent"}: ${u.message ?? ""}`,
+        `${i + 1}. ${u.requires_guidance ? "[guidance]" : "[finding]"} ${
+          u.displayName ?? "Subage" + "nt"
+        }: ${u.message ?? ""}`,
     );
   const content = notes.length ? notes.join("\n") : "No retained child notifications.";
   pi.sendMessage(
@@ -1497,7 +1520,8 @@ function dismissGuidance(hub: Hub, ctx: any, parts: string[]): void {
     }
   }
   ctx.ui.notify(
-    `Dismissed ${consumed} pending guidance request(s)${scope === "all" ? "" : " for " + scope}; retained histories unchanged.`,
+    `Dismissed ${consumed} pending guidance request(s)${scope === "all" ? "" : " for " + scope}; ` +
+      `retained histories unchanged.`,
     "info",
   );
   refreshStatus(hub);
@@ -1509,7 +1533,8 @@ function disableQuietState(pi: any, hub: Hub, ctx: any): void {
   clearTimers(hub);
   pi.appendEntry(CONTROL_CUSTOM, { v: 1, disabled: true, at: Date.now() });
   ctx.ui.notify(
-    "harness-state disabled for this session. Re-enable with /harness-state enable. Env kill switch: PAE_QUIET_STATE_DISABLED=1",
+    "harness-state disabled for this session. Re-enable with /harness-state enable. Env kill " +
+      "switch: PAE_QUIET_STATE_DISABLED=1",
     "warning",
   );
   refreshStatus(hub);
@@ -1519,7 +1544,8 @@ function retryGuidance(hub: Hub, ctx: any, parts: string[]): void {
   const item = hub.pending.get(parts[1]);
   if (parts.length !== 2 || !item || latestReceipt(hub, item.key)?.state !== "dispatching") {
     ctx.ui.notify(
-      "Usage: /harness-state retry-guidance <exact uncertain receipt key>; inspect status and message history first (may duplicate a wake).",
+      "Usage: /harness-state retry-guidance <exact uncertain receipt key>; inspect status and " +
+        "message history first (may duplicate a wake).",
       "warning",
     );
     return;
@@ -1536,7 +1562,8 @@ function enableQuietState(pi: any, hub: Hub, ctx: any): void {
   hub.lastGuidanceAt = 0;
   pi.appendEntry(CONTROL_CUSTOM, { v: 1, disabled: false, at: Date.now() });
   ctx.ui.notify(
-    "harness-state completion/guidance wakeups enabled for this session. Uncertain dispatches still require explicit recovery.",
+    "harness-state completion/guidance wakeups enabled for this session. Uncertain dispatches " +
+      "still require explicit recovery.",
     "info",
   );
   refreshStatus(hub);
@@ -1913,7 +1940,8 @@ export function notifyParent(
 ) {
   if (!validNotificationParams(params))
     throw new Error(
-      "Invalid parent notification: concise message (1000 characters/2000 bytes) and optional requires_guidance boolean only",
+      "Invalid parent notification: concise message (1000 characters/2000 bytes) and optional " +
+        "requires_guidance boolean only",
     );
   if (!CHILD_ID_PATTERN.test(childId) || !toolCallId || toolCallId.length > 256)
     throw new Error("Invalid notification identity");

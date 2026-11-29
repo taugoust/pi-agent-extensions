@@ -50,7 +50,8 @@ function currentGoal(context) {
 const call = (name, args, id) => ({ type: "toolCall", id, name, arguments: args });
 
 test(
-  "actual Pi preserves generated task/status revisions through message_end and sibling usage checkpoints",
+  "actual Pi preserves generated task/status revisions through message_end and sibling usage " +
+    "checkpoints",
   { timeout: 15000 },
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "pi-goal-revision-"));
@@ -289,7 +290,9 @@ test(
       await session.setModel(models.getModel("goal-revision-test", "offline"));
       timer = setTimeout(() => session.abort(), 10000);
       await session.prompt(
-        "Exercise only this offline fixture: create the goal, verify its task, inspect status, explicitly rename its outcome to 'Verify the renamed offline fixture', then verify and complete it.",
+        "Exercise only this offline fixture: create the goal, verify its task, inspect status, " +
+          "explicitly rename its outcome to 'Verify the renamed offline fixture', then verify " +
+          "and complete it.",
       );
       await session.waitForIdle();
       assert.equal(

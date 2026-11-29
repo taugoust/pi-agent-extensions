@@ -105,5 +105,6 @@ for (const method of ["paneState", "inspect"]) {
   await assert.rejects(stillListed.backend[method]("job", launch), /ownership\/placement changed/);
 }
 console.log(
-  "tmux identity exit race: dead/missing accepted; PID/server/ownership replacement and unverifiable live state refused",
+  "tmux identity exit race: dead/missing accepted; PID/server/ownership replacement and " +
+    "unverifiable live state refused",
 );

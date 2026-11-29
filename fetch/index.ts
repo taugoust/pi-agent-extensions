@@ -37,7 +37,8 @@ try {
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BODY_BYTES = 5 * 1024 * 1024; // 5MB (download / outputPath)
 const DEFAULT_MAX_RESPONSE_TEXT = 100 * 1024; // 100KB text returned to LLM
-const MIN_READABILITY_CONTENT_LENGTH = 200; // Minimum chars for readability to be considered successful
+// Minimum chars for readability to be considered successful
+const MIN_READABILITY_CONTENT_LENGTH = 200;
 
 interface FetchDetails {
   backend: "native" | "agentsh";
@@ -131,7 +132,11 @@ function extractMainContentSimple(html: string): string {
     .replace(/<footer[\s\S]*?<\/footer>/gi, "")
     // Remove common sidebar/navigation class patterns
     .replace(
-      /<div[^>]*class="[^"]*(?:sidebar|nav-|navigation|menu|drawer|toc|breadcrumb|td-sidebar)[^"]*"[\s\S]*?<\/div>/gi,
+      new RegExp(
+        String.raw`<div[^>]*class="[^"]*(?:sidebar|nav-|navigation|menu|drawer|toc|` +
+          String.raw`breadcrumb|td-sidebar)[^"]*"[\s\S]*?<\/div>`,
+        "gi",
+      ),
       "",
     )
     // Remove common id patterns for navigation
@@ -156,7 +161,11 @@ function extractMainContentSimple(html: string): string {
 
   // Look for common content div patterns
   const contentMatch = processed.match(
-    /<div[^>]*(?:class|id)="[^"]*(?:content|main|article|post|entry|td-content)[^"]*"[\s\S]*?>([\s\S]*?)<\/div>/i,
+    new RegExp(
+      String.raw`<div[^>]*(?:class|id)="[^"]*(?:content|main|article|post|entry|` +
+        String.raw`td-content)[^"]*"[\s\S]*?>([\s\S]*?)<\/div>`,
+      "i",
+    ),
   );
   if (contentMatch) {
     return contentMatch[1];
@@ -218,7 +227,12 @@ function stripHtml(html: string): string {
       .replace(/<!--[\s\S]*?-->/g, "")
       // Block elements → newlines (before stripping tags)
       .replace(
-        /<\/?(p|div|br|hr|h[1-6]|li|tr|blockquote|pre|section|article|header|footer|nav|main|aside|details|summary|figcaption|figure|dl|dt|dd)[\s>][^>]*>/gi,
+        new RegExp(
+          String.raw`<\/?(p|div|br|hr|h[1-6]|li|tr|blockquote|pre|section|` +
+            String.raw`article|header|footer|nav|main|aside|details|summary|` +
+            String.raw`figcaption|figure|dl|dt|dd)[\s>][^>]*>`,
+          "gi",
+        ),
         "\n",
       )
       // Strip remaining tags
@@ -302,7 +316,8 @@ export default function fetchExtension(pi: ExtensionAPI) {
     name: "fetch",
     label: "Fetch",
     description:
-      "Make an HTTP request to a URL. Use this for fetching web pages, calling APIs, downloading text content, etc. " +
+      "Make an HTTP request to a URL. Use this for fetching web pages, calling APIs, downloading " +
+      "text content, etc. " +
       "Do NOT use bash/curl — use this tool instead for all HTTP requests.",
     parameters: Type.Object({
       url: Type.String({ description: "The URL to fetch" }),
@@ -337,7 +352,9 @@ export default function fetchExtension(pi: ExtensionAPI) {
       ),
       maxBodyBytes: Type.Optional(
         Type.Number({
-          description: `Maximum response body size in bytes before truncation (default: ${DEFAULT_MAX_BODY_BYTES})`,
+          description:
+            `Maximum response body size in bytes before truncation (default: ` +
+            `${DEFAULT_MAX_BODY_BYTES})`,
         }),
       ),
       outputPath: Type.Optional(
@@ -362,8 +379,10 @@ export default function fetchExtension(pi: ExtensionAPI) {
       readability: Type.Optional(
         Type.Boolean({
           description:
-            "Extract main article content only, removing navigation, sidebars, headers, and footers. " +
-            "Uses Mozilla Readability (Firefox Reader Mode algorithm) with fallback to simple extraction. " +
+            "Extract main article content only, removing navigation, sidebars, headers, and " +
+            "footers. " +
+            "Uses Mozilla Readability (Firefox Reader Mode algorithm) with fallback to simple " +
+            "extraction. " +
             "Best for blogs, articles, and documentation. " +
             "If extraction yields insufficient content, re-fetch with readability=false.",
         }),
@@ -440,7 +459,9 @@ export default function fetchExtension(pi: ExtensionAPI) {
           content: [
             {
               type: "text",
-              text: `HTTP ${transport.status} ${transport.statusText}\nSaved ${transport.bodyLength} bytes to ${transport.outputPath}`,
+              text:
+                `HTTP ${transport.status} ${transport.statusText}\nSaved ` +
+                `${transport.bodyLength} bytes to ${transport.outputPath}`,
             },
           ],
           details,
@@ -471,7 +492,10 @@ export default function fetchExtension(pi: ExtensionAPI) {
         }
         if (bodyText.length < MIN_READABILITY_CONTENT_LENGTH) {
           readabilityMethod = "failed";
-          readabilityWarning = `Readability extraction yielded only ${bodyText.length} chars (minimum: ${MIN_READABILITY_CONTENT_LENGTH}). Re-fetch with readability=false to get full page content.`;
+          readabilityWarning =
+            `Readability extraction yielded only ${bodyText.length} chars ` +
+            `(minimum: ${MIN_READABILITY_CONTENT_LENGTH}). Re-fetch with readability=false to ` +
+            `get full page content.`;
         }
       } else if (params.textOnly === true || (params.textOnly !== false && isHtml)) {
         bodyText = stripHtml(bodyText);

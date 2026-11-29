@@ -4,7 +4,10 @@ export const ACCOUNT_CONTROLS_KEY = "__paeAccountControlsV1" as const;
 /** Only OpenAI Codex is managed. Requests for any other provider are rejected unchanged. */
 export const ACCOUNT_PROVIDER_IDS = ["openai-codex"] as const;
 export type AccountProviderId = (typeof ACCOUNT_PROVIDER_IDS)[number];
-/** Lifetime-owned service on globalThis[ACCOUNT_CONTROLS_KEY], like the existing foreground service. */
+/**
+ * Lifetime-owned service on globalThis[ACCOUNT_CONTROLS_KEY], like the existing
+ * foreground service.
+ */
 export interface AccountControlsService {
   protocol: typeof ACCOUNT_CONTROLS_PROTOCOL;
   sessionId: string;
@@ -60,7 +63,10 @@ export interface AccountControlsSnapshot {
     /** Local binding only; never remote validity or quota status. */
     status: "local-binding-confirmed" | "unavailable" | "unknown";
     remoteEntitlement: "not-queried";
-    /** Hash of the verified OAuth account/user identity, not of a credential. Absent when unverified. */
+    /**
+     * Hash of the verified OAuth account/user identity, not of a credential. Absent when
+     * unverified.
+     */
     accountKey?: string;
     settingsUrl:
       | "https://platform.openai.com/settings/organization/usage"
@@ -136,7 +142,13 @@ export const ACCOUNT_SWITCH_IDEMPOTENCY_ORDER =
   "exact-intent-replay-before-selection-revision" as const;
 /** Public errors must not include raw provider or credential-store exception values. */
 export const ACCOUNT_CONTROLS_ERROR_POLICY = "redacted-safe-codes-only" as const;
-/** Runtime integrations should use ModelRegistry public provider/auth APIs. Any private compatibility access must be explicit and tested against installed Pi 1.0.0. */
+/**
+ * Runtime integrations should use ModelRegistry public provider/auth APIs. Any private
+ * compatibility access must be explicit and tested against installed Pi 1.0.0.
+ */
 export const ACCOUNT_CONTROLS_REGISTRY_POLICY = "public-provider-auth-api-preferred" as const;
-/** Restoring built-in default must restore the complete provider configuration snapshot, not only its API key. */
+/**
+ * Restoring built-in default must restore the complete provider configuration snapshot, not only
+ * its API key.
+ */
 export const ACCOUNT_CONTROLS_RESTORE_POLICY = "preserve-complete-provider-configuration" as const;

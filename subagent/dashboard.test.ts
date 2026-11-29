@@ -56,7 +56,9 @@ assert.equal(
 assert.match(watchResultText("unwatch", { watch_id: watchId }), /NOT been cancelled/);
 assert.match(
   readableTaskReport(
-    'Task outcome (model-reported): {"state":"partial","summary":"Still needs work","acceptance":[],"remaining":["test"],"next_action":"run tests"}\nRPC diagnostics: {"rawExit":{"code":0}}',
+    'Task outcome (model-reported): {"state":"partial","summary":"Still needs work",' +
+      '"acceptance":[],"remaining":["test"],' +
+      '"next_action":"run tests"}\nRPC diagnostics: {"rawExit":{"code":0}}',
   ),
   /Remaining: test/,
 );

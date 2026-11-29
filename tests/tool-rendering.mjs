@@ -192,5 +192,6 @@ for (const file of [
 if (process.env.TEST_TMUX && process.env.TEST_RUNNER)
   await jiti.import(join(source, "background-job/retention.test.mjs"));
 console.log(
-  "PASS real Pi composition: partial/final, final-only/reload, repaint, expansion, Unicode, intentional repeated lines, report order and retained presentation",
+  "PASS real Pi composition: partial/final, final-only/reload, repaint, expansion, Unicode, " +
+    "intentional repeated lines, report order and retained presentation",
 );

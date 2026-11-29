@@ -50,7 +50,9 @@ def generation_files(old_gen, profile):
     for generation in generations:
         try:
             generation = generation.resolve(strict=True)
-            if not re.fullmatch(r"/nix/store/[0-9a-z]{32}-home-manager-generation", str(generation)):
+            if not re.fullmatch(
+                r"/nix/store/[0-9a-z]{32}-home-manager-generation", str(generation)
+            ):
                 continue
             link = generation / "home-files"
             if not link.is_symlink():

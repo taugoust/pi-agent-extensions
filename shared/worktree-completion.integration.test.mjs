@@ -19,7 +19,10 @@ registerHooks({
     if (specifier === "@earendil-works/pi-coding-agent")
       return {
         shortCircuit: true,
-        url: `data:text/javascript,${encodeURIComponent("export const getAgentDir=()=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR; export const SessionManager={}")}`,
+        url: `data:text/javascript,${encodeURIComponent(
+          "export const getAgentDir=()" +
+            "=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR; export const SessionManager={}",
+        )}`,
       };
     if (specifier.endsWith(".js") && specifier.startsWith(".")) {
       try {
@@ -44,7 +47,8 @@ const { ownedWorktreeCompletionHost, worktreeHasActiveUsers, currentOwnerWorktre
 const { markWorktreeComplete: mark, cleanupCompletedWorktree: cleanup } =
   await import("./worktree-completion.ts");
 const { registerWorktreeCommand } = await import("../workflows/worktree/command.ts");
-// Restrict process inventory to processes created by these fixtures. No live session is inspected/deleted.
+// Restrict process inventory to processes created by these fixtures. No live session is
+// inspected/deleted.
 const fixturePids = new Set([String(process.pid)]),
   realReaddir = fs.readdir.bind(fs);
 fs.readdir = async (path, ...args) =>
@@ -159,16 +163,20 @@ async function fixture(action, branch = "pi/fixture") {
     await fs.rm(root, { recursive: true, force: true });
   }
 }
-test("real Git lifecycle removes legacy pi fixture checkout and completed branch; durable marker survives", () =>
-  fixture(async (f) => {
-    await mark(f.host, task, "Owner reviewed fixture output");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
-    assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
-    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
-    assert.equal((await ownedWorktrees(owner))[0].completion.decidedBySessionId, owner);
-    assert.ok(await fs.stat(f.repo));
-  }));
+test(
+  "real Git lifecycle removes legacy pi fixture checkout and completed branch; durable marker " +
+    "survives",
+  () =>
+    fixture(async (f) => {
+      await mark(f.host, task, "Owner reviewed fixture output");
+      assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+      await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+      assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
+      assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+      assert.equal((await ownedWorktrees(owner))[0].completion.decidedBySessionId, owner);
+      assert.ok(await fs.stat(f.repo));
+    }),
+);
 test("descriptive registered branch retains completion and cleanup identity checks", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Owner reviewed descriptive fixture output");
@@ -277,72 +285,76 @@ test("registry lock prevents concurrent mutation and preserves interrupted lock"
     );
     assert.ok(await fs.stat(lock));
   }));
-test("production completion flow confirms and uses verified owner session source, no Goal required", () =>
-  fixture(async (f) => {
-    let approved = false;
-    const notices = [];
-    const ctx = {
-      ...f.ctx,
-      hasUI: true,
-      waitForIdle: async () => {},
-      ui: { confirm: async () => approved, notify: (text) => notices.push(text) },
-    };
-    let command;
-    registerWorktreeCommand(
-      {
-        registerCommand: (name, spec) => {
-          assert.equal(name, "worktree");
-          command = spec;
+test(
+  "production completion flow confirms and uses verified owner session source, no Goal " +
+    "required",
+  () =>
+    fixture(async (f) => {
+      let approved = false;
+      const notices = [];
+      const ctx = {
+        ...f.ctx,
+        hasUI: true,
+        waitForIdle: async () => {},
+        ui: { confirm: async () => approved, notify: (text) => notices.push(text) },
+      };
+      let command;
+      registerWorktreeCommand(
+        {
+          registerCommand: (name, spec) => {
+            assert.equal(name, "worktree");
+            command = spec;
+          },
         },
-      },
-      {},
-      () => ({ signal: new AbortController().signal, isCurrent: () => true }),
-    );
-    globalThis.__paeHarnessReadOnlyV1 = {
-      protocol: 1,
-      subagents: {
+        {},
+        () => ({ signal: new AbortController().signal, isCurrent: () => true }),
+      );
+      globalThis.__paeHarnessReadOnlyV1 = {
         protocol: 1,
-        sessionId: owner,
-        list: async () => ({
-          state: "available",
+        subagents: {
+          protocol: 1,
           sessionId: owner,
-          stale: true,
-          items: [
-            {
+          list: async () => ({
+            state: "available",
+            sessionId: owner,
+            stale: true,
+            items: [
+              {
+                taskId: task,
+                childId: f.row.childId,
+                attempt: 1,
+                runtimeId: "fixture-runtime",
+                stale: true,
+              },
+            ],
+          }),
+          sessionSource: async (input) => {
+            assert.equal(input.sessionId, owner);
+            return {
               taskId: task,
               childId: f.row.childId,
               attempt: 1,
               runtimeId: "fixture-runtime",
-              stale: true,
-            },
-          ],
-        }),
-        sessionSource: async (input) => {
-          assert.equal(input.sessionId, owner);
-          return {
-            taskId: task,
-            childId: f.row.childId,
-            attempt: 1,
-            runtimeId: "fixture-runtime",
-            cwd: f.path,
-            status: "completed",
-            reaped: true,
-          };
+              cwd: f.path,
+              status: "completed",
+              reaped: true,
+            };
+          },
         },
-      },
-    };
-    try {
-      await command.handler(`complete ${task} Reviewed fixture`, ctx);
-      assert.equal((await ownedWorktrees(owner))[0].completion, undefined);
-      approved = true;
-      await command.handler(`complete ${task} Reviewed fixture`, ctx);
-      assert.equal((await ownedWorktrees(owner))[0].completion.phase, "marked");
-      await command.handler(`cleanup ${task}`, ctx);
-      assert.match(notices.at(-1), /cleaned/);
-    } finally {
-      delete globalThis.__paeHarnessReadOnlyV1;
-    }
-  }));
+      };
+      try {
+        await command.handler(`complete ${task} Reviewed fixture`, ctx);
+        assert.equal((await ownedWorktrees(owner))[0].completion, undefined);
+        approved = true;
+        await command.handler(`complete ${task} Reviewed fixture`, ctx);
+        assert.equal((await ownedWorktrees(owner))[0].completion.phase, "marked");
+        await command.handler(`cleanup ${task}`, ctx);
+        assert.match(notices.at(-1), /cleaned/);
+      } finally {
+        delete globalThis.__paeHarnessReadOnlyV1;
+      }
+    }),
+);
 test("EACCES proc reads allow cleanup and do not report an active user", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
@@ -443,27 +455,31 @@ test("branch checked out at another linked path blocks cleanup", () =>
     assert.match((await cleanup(f.host, task)).blockedReason, /identity changed/);
     assert.ok(await fs.stat(f.path));
   }));
-test("actual harness provisioning/release interoperates with completion and refuses completed resume", () =>
-  fixture(async (f) => {
-    await fs.writeFile(
-      join(process.env.PI_WORKTREE_FIXTURE_AGENT_DIR, "pi-worktree.json"),
-      JSON.stringify({ worktreeRoot: join(f.root, "managed") }),
-    );
-    const managedTask = "subagent-task-" + "c".repeat(24),
-      childId = "subagent-child-" + "d".repeat(24);
-    const child = {
-      taskId: managedTask,
-      childId,
-      spec: { task: "Disposable fixture", cwd: f.repo, worktree: { changes: "exclude" } },
-    };
-    await provisionWorktrees([child], owner, undefined, () => true);
-    assert.ok(child.spec.cwd.startsWith(f.root + "/"));
-    await mark(f.host, managedTask, "Reviewed provisioned fixture");
-    assert.match((await cleanup(f.host, managedTask)).blockedReason, /using/);
-    await assert.rejects(
-      provisionWorktrees([child], owner, undefined, () => true, true),
-      /Completed worktree cannot be resumed/,
-    );
-    await releaseWorktree(owner, managedTask, childId);
-    assert.equal((await cleanup(f.host, managedTask)).phase, "cleaned");
-  }));
+test(
+  "actual harness provisioning/release interoperates with completion and refuses completed " +
+    "resume",
+  () =>
+    fixture(async (f) => {
+      await fs.writeFile(
+        join(process.env.PI_WORKTREE_FIXTURE_AGENT_DIR, "pi-worktree.json"),
+        JSON.stringify({ worktreeRoot: join(f.root, "managed") }),
+      );
+      const managedTask = "subagent-task-" + "c".repeat(24),
+        childId = "subagent-child-" + "d".repeat(24);
+      const child = {
+        taskId: managedTask,
+        childId,
+        spec: { task: "Disposable fixture", cwd: f.repo, worktree: { changes: "exclude" } },
+      };
+      await provisionWorktrees([child], owner, undefined, () => true);
+      assert.ok(child.spec.cwd.startsWith(f.root + "/"));
+      await mark(f.host, managedTask, "Reviewed provisioned fixture");
+      assert.match((await cleanup(f.host, managedTask)).blockedReason, /using/);
+      await assert.rejects(
+        provisionWorktrees([child], owner, undefined, () => true, true),
+        /Completed worktree cannot be resumed/,
+      );
+      await releaseWorktree(owner, managedTask, childId);
+      assert.equal((await cleanup(f.host, managedTask)).phase, "cleaned");
+    }),
+);

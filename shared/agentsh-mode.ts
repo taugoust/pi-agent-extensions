@@ -3,7 +3,10 @@ export type AgentSHStartupProtocol = AgentSHSupervisorProtocol | "permission-gat
 export type AgentSHStartupKind = "native" | "guard-only" | "full" | "conflict";
 
 export type AgentSHStartupClassification = Readonly<{
-  /** Authority selected before extension startup. Full mode must never fall back to native side effects. */
+  /**
+   * Authority selected before extension startup. Full mode must never fall back to native side
+   * effects.
+   */
   kind: AgentSHStartupKind;
   /** Concrete transport selected by the startup environment, if one was supplied. */
   protocol: AgentSHStartupProtocol;

@@ -13,7 +13,9 @@ registerHooks({
       const code = specifier.includes("settings")
         ? "export function loadWorktreeSettings(){}"
         : specifier.includes("/git.ts")
-          ? "export const addWorktree=0,currentWorktreePath=0,defaultWorktreePath=0,listWorktrees=0,pathEntryExists=0,resolveCommit=0,unresolvableSymlinkAncestor=0,validateBranch=0"
+          ? "export const addWorktree=0,currentWorktreePath=0,defaultWorktreePath=0," +
+            "listWorktrees=0,pathEntryExists=0,resolveCommit=0,unresolvableSymlinkAncestor=0," +
+            "validateBranch=0"
           : 'export function getAgentDir(){throw Error("live registry forbidden")}';
       return { url: `data:text/javascript,${encodeURIComponent(code)}`, shortCircuit: true };
     }
@@ -86,10 +88,13 @@ async function projection(owned, actual = owner.physicalIdentity, commonDir = ow
     recordedWorktreeOwner,
   );
 }
-test("inventory requires physical identity and common directory; absent/legacy fail closed", async () => {
-  assert.deepEqual(await projection(owner), recordedWorktreeOwner(owner));
-  assert.equal(await projection(undefined), undefined);
-  assert.equal(await projection({ ...owner, physicalIdentity: undefined }), undefined);
-  assert.equal(await projection(owner, { ...owner.physicalIdentity, ino: "99" }), undefined);
-  assert.equal(await projection(owner, owner.physicalIdentity, "/different"), undefined);
-});
+test(
+  "inventory requires physical identity and common directory; absent/legacy fail " + "closed",
+  async () => {
+    assert.deepEqual(await projection(owner), recordedWorktreeOwner(owner));
+    assert.equal(await projection(undefined), undefined);
+    assert.equal(await projection({ ...owner, physicalIdentity: undefined }), undefined);
+    assert.equal(await projection(owner, { ...owner.physicalIdentity, ino: "99" }), undefined);
+    assert.equal(await projection(owner, owner.physicalIdentity, "/different"), undefined);
+  },
+);

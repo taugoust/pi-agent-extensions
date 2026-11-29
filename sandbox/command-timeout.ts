@@ -276,7 +276,8 @@ export function deriveCommandTimeoutBudget(input: {
   if (policy.approvalExtensionMs !== undefined) {
     if (policy.approvalExtensionMs > Number.MAX_SAFE_INTEGER - terminalResponseMarginMs) {
       throw new Error(
-        "AgentSH approval extension plus terminal/cleanup response margin exceeds the JavaScript safe-integer range",
+        "AgentSH approval extension plus terminal/cleanup response margin " +
+          "exceeds the JavaScript safe-integer range",
       );
     }
     transportSlackMs = Math.max(
@@ -300,13 +301,15 @@ export function deriveCommandTimeoutBudget(input: {
 
   if (executionTimeoutMs > Number.MAX_SAFE_INTEGER - transportSlackMs) {
     throw new Error(
-      "AgentSH command execution timeout plus transport slack exceeds the JavaScript safe-integer range",
+      "AgentSH command execution timeout plus transport slack " +
+        "exceeds the JavaScript safe-integer range",
     );
   }
   const transportTimeoutMs = executionTimeoutMs + transportSlackMs;
   if (transportTimeoutMs > MAX_NODE_TIMER_MS) {
     throw new Error(
-      `AgentSH command transport timeout must not exceed the Node.js timer limit of ${MAX_NODE_TIMER_MS}ms`,
+      `AgentSH command transport timeout must not exceed the Node.js timer limit ` +
+        `of ${MAX_NODE_TIMER_MS}ms`,
     );
   }
 
@@ -439,7 +442,10 @@ export class CommandTransportTimeoutError extends Error {
     readonly transportSlackMs: number,
   ) {
     super(
-      `AgentSH command transport timed out after ${transportTimeoutMs}ms while waiting for the buffered exec_bash response (derived execution budget ${executionTimeoutMs}ms; selected transport slack ${transportSlackMs}ms)`,
+      `AgentSH command transport timed out after ${transportTimeoutMs}ms ` +
+        `while waiting for the buffered exec_bash response ` +
+        `(derived execution budget ${executionTimeoutMs}ms; ` +
+        `selected transport slack ${transportSlackMs}ms)`,
     );
     this.name = "CommandTransportTimeoutError";
   }
@@ -487,15 +493,23 @@ export class CommandExecutionTimeoutError extends Error {
       );
     }
 
-    const clientBudget = `client-derived execution budget ${clientExecutionTimeoutMs}ms (source: ${clientExecutionTimeoutSource})`;
+    const clientBudget =
+      `client-derived execution budget ${clientExecutionTimeoutMs}ms ` +
+      `(source: ${clientExecutionTimeoutSource})`;
     let message: string;
     if (effectiveTimeoutMs === undefined) {
       const reportedSource = timeoutSource ? `; server-reported source: ${timeoutSource}` : "";
-      message = `AgentSH command execution timed out (effective server timeout unavailable${reportedSource}; ${clientBudget}; exit code 124)`;
+      message =
+        `AgentSH command execution timed out ` +
+        `(effective server timeout unavailable${reportedSource}; ${clientBudget}; exit code 124)`;
     } else if (timeoutSource) {
-      message = `AgentSH command execution timed out after ${effectiveTimeoutMs}ms (source: ${timeoutSource}, exit code 124)`;
+      message =
+        `AgentSH command execution timed out after ${effectiveTimeoutMs}ms ` +
+        `(source: ${timeoutSource}, exit code 124)`;
     } else {
-      message = `AgentSH command execution timed out after ${effectiveTimeoutMs}ms (server source unavailable; ${clientBudget}; exit code 124)`;
+      message =
+        `AgentSH command execution timed out after ${effectiveTimeoutMs}ms ` +
+        `(server source unavailable; ${clientBudget}; exit code 124)`;
     }
     if (options.serverMessage) message += `: ${options.serverMessage}`;
     super(message);

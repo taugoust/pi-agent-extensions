@@ -151,7 +151,9 @@ export function readRetainedSessionCwd(path: string): string {
   }
 }
 
-/** Read the newest bounded page by default; cursor is the exclusive end of an explicit older page. */
+/**
+ * Read the newest bounded page by default; cursor is the exclusive end of an explicit older page.
+ */
 export function readRetainedConversation(path: string, cursor?: number) {
   if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 0))
     throw new Error("Invalid conversation cursor");

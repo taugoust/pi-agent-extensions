@@ -287,7 +287,12 @@ export function spawnNativeSubagentProcess(
   if (fifo.error || fifo.status !== 0) {
     rmSync(channelDir, { recursive: true, force: true });
     throw new Error(
-      `could not create native subagent process-group control FIFO: ${fifo.error?.message ?? `exit=${fifo.status} signal=${fifo.signal} ${String(fifo.stderr ?? "").slice(0, 512)}`}`,
+      `could not create native subagent process-group control FIFO: ` +
+        `${
+          fifo.error?.message ??
+          `exit=${fifo.status} signal=${fifo.signal} ` +
+            `${String(fifo.stderr ?? "").slice(0, 512)}`
+        }`,
     );
   }
   let controlFd: number;
@@ -722,7 +727,8 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     if (!waitForResponse && this.controlReservations > 0) {
       throw new SubagentControlError(
         "busy",
-        "Another child control request is in progress; this prompt was not sent. Continue supervising rather than waiting on that request.",
+        "Another child control request is in progress; this prompt was not sent. Continue " +
+          "supervising rather than waiting on that request.",
         "native",
       );
     }
@@ -759,7 +765,10 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
         });
         return {
           accepted: true,
-          text: "Child prompt accepted; not waiting for the child to finish. Acceptance does not mean the message has been processed. Continue supervising and use status/output/result or bounded waits for progress.",
+          text:
+            "Child prompt accepted; not waiting for the child to finish. Acceptance does not " +
+            "mean the message has been processed. Continue supervising and use " +
+            "status/output/result or bounded waits for progress.",
         };
       }
       const guardedUpdate = onUpdate
@@ -783,7 +792,8 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       const timer = setTimeout(() => {
         const error = new SubagentControlError(
           "timeout",
-          "The native subagent child did not reach a terminal boundary before its bounded control deadline",
+          "The native subagent child did not reach a terminal boundary before its bounded " +
+            "control deadline",
           "native",
         );
         this.fail(error);
@@ -968,7 +978,8 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     if (disposition === "handled") {
       throw new SubagentControlError(
         "handled",
-        "The native subagent child handled the control prompt without starting an agent run; no child response is available",
+        "The native subagent child handled the control prompt without starting an agent run; no " +
+          "child response is available",
         "native",
       );
     }
@@ -1324,7 +1335,9 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     if (response.success !== true) {
       pending.reject(
         new Error(
-          `native subagent RPC ${pending.command} failed: ${String(response.error ?? "unknown error")}`,
+          `native subagent RPC ${pending.command} failed: ${String(
+            response.error ?? "unknown " + "error",
+          )}`,
         ),
       );
     } else {

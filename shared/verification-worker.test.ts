@@ -54,29 +54,33 @@ test("standalone shared reader preserves native identity without subagent runtim
   }
 });
 
-test("native verification manifest rejects wrong identity, placement, paths and unsupported headless execution", () => {
-  const f = fixture();
-  try {
-    for (const patch of [
-      { attempt: 0 },
-      { workerEpoch: "bad" },
-      { ownerSessionId: "" },
-      { execution: "rpc-headless" },
-      { presentation: "headless-foreground" },
-      { sessionFile: "/tmp/foreign-session" },
-      { controlSocket: "/tmp/foreign-control" },
-      { placement: { ...f.manifest.placement, ownershipNonce: "bad" } },
-      { panePid: process.pid },
-      { operatorCapabilityHash: "bad" },
-    ]) {
-      f.save({ ...f.manifest, ...patch });
-      assert.throws(() => readNativeVerificationManifest(f.path), JSON.stringify(patch));
+test(
+  "native verification manifest rejects wrong identity, placement, paths and unsupported " +
+    "headless execution",
+  () => {
+    const f = fixture();
+    try {
+      for (const patch of [
+        { attempt: 0 },
+        { workerEpoch: "bad" },
+        { ownerSessionId: "" },
+        { execution: "rpc-headless" },
+        { presentation: "headless-foreground" },
+        { sessionFile: "/tmp/foreign-session" },
+        { controlSocket: "/tmp/foreign-control" },
+        { placement: { ...f.manifest.placement, ownershipNonce: "bad" } },
+        { panePid: process.pid },
+        { operatorCapabilityHash: "bad" },
+      ]) {
+        f.save({ ...f.manifest, ...patch });
+        assert.throws(() => readNativeVerificationManifest(f.path), JSON.stringify(patch));
+      }
+      assert.throws(() => readNativeVerificationManifest(join(f.directory, "other.json")));
+    } finally {
+      f.close();
     }
-    assert.throws(() => readNativeVerificationManifest(join(f.directory, "other.json")));
-  } finally {
-    f.close();
-  }
-});
+  },
+);
 
 test("verification manifest reads are private, bounded, nofollow and strict UTF-8", () => {
   const f = fixture();

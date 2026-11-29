@@ -1042,7 +1042,8 @@ async function runInheritedChecks() {
     const hello = await read();
     assert(hello.type === "hello", "malformed test did not receive hello");
     socket.write(
-      '{"v":1,"v":1,"type":"hello","service":"agentsh-permission-gate","capabilities":["bash","resolve","cancel"]}\n',
+      '{"v":1,"v":1,"type":"hello","service":"agentsh-permission-gate",' +
+        '"capabilities":["bash","resolve","cancel"]}\n',
     );
   });
   assert(
@@ -1278,7 +1279,8 @@ async function runLegacyChecks() {
   );
   assert(
     activeBackgroundResult === undefined,
-    "active full AgentSH background start was blocked by the duplicate permission gate rather than its own backend guard",
+    "active full AgentSH background start was blocked by the duplicate permission gate " +
+      "rather than its own backend guard",
   );
   delete globalThis.__AGENTSH_PI__;
   delete process.env.PI_SUPERVISED;

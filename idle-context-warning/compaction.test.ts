@@ -97,33 +97,40 @@ function fixture(reason: SessionBeforeCompactEvent["reason"] = "manual") {
 }
 
 describe("idle compaction routing", () => {
-  it("preserves warm physical-model compaction and selected thinking without requiring a cheap selector", async () => {
-    const f = fixture();
-    f.ctx.thinkingLevel = "high";
-    f.event.branchEntries = [message(Date.now())];
-    expect(
-      await beforeCompact(f.event, f.ctx, () => ({ ...settings, cheapCompactionModel: null })),
-    ).toBeUndefined();
-    expect(f.calls).toHaveLength(0);
-    expect(f.ctx.thinkingLevel).toBe("high");
-  });
-  it("explicit admission Compact uses cheap thinking even if physical activity is warm", async () => {
-    const f = fixture();
-    f.ctx.thinkingLevel = "high";
-    f.event.branchEntries = [message(Date.now())];
-    (globalThis as any)[FORCE_CHEAP_COMPACTION_KEY] = {
-      sessionId: "unit-session",
-      token: "explicit",
-    };
-    try {
-      expect((await beforeCompact(f.event, f.ctx, () => settings))?.compaction).toBeDefined();
-      expect(f.calls[0].target).toBe(model);
-      expect(f.calls[0].options.reasoning).toBe("low");
+  it(
+    "preserves warm physical-model compaction and selected thinking without requiring a cheap " +
+      "selector",
+    async () => {
+      const f = fixture();
+      f.ctx.thinkingLevel = "high";
+      f.event.branchEntries = [message(Date.now())];
+      expect(
+        await beforeCompact(f.event, f.ctx, () => ({ ...settings, cheapCompactionModel: null })),
+      ).toBeUndefined();
+      expect(f.calls).toHaveLength(0);
       expect(f.ctx.thinkingLevel).toBe("high");
-    } finally {
-      delete (globalThis as any)[FORCE_CHEAP_COMPACTION_KEY];
-    }
-  });
+    },
+  );
+  it(
+    "explicit admission Compact uses cheap thinking even if physical activity is " + "warm",
+    async () => {
+      const f = fixture();
+      f.ctx.thinkingLevel = "high";
+      f.event.branchEntries = [message(Date.now())];
+      (globalThis as any)[FORCE_CHEAP_COMPACTION_KEY] = {
+        sessionId: "unit-session",
+        token: "explicit",
+      };
+      try {
+        expect((await beforeCompact(f.event, f.ctx, () => settings))?.compaction).toBeDefined();
+        expect(f.calls[0].target).toBe(model);
+        expect(f.calls[0].options.reasoning).toBe("low");
+        expect(f.ctx.thinkingLevel).toBe("high");
+      } finally {
+        delete (globalThis as any)[FORCE_CHEAP_COMPACTION_KEY];
+      }
+    },
+  );
   it("rejects virtual or guarded summary models without recursive dispatch", async () => {
     for (const target of [{ ...model, api: "pi-virtual" }]) {
       const f = fixture();
@@ -185,55 +192,59 @@ describe("idle compaction routing", () => {
     f.event.branchEntries = [];
     expect(await beforeCompact(f.event, f.ctx, () => settings)).toBeUndefined();
   });
-  it("rebinds legacy cheap selectors and prepares the current provider account on every summary dispatch", async () => {
-    const f = fixture();
-    let profile: any = {
-      version: 1,
-      ownerSessionId: "unit-session",
-      providerId: "cheap",
-      accountId: "a",
-      revision: 1,
-    };
-    let preparations = 0;
-    registerSessionRouting(f.ctx, {
-      file: "/tmp/unit-routing.json",
-      getProfile: () => profile,
-      prepareRequest: async () => {
-        preparations++;
-        return profile;
-      },
-    });
-    const routed: any[] = [];
-    f.ctx.modelRegistry.find = (provider: string, id: string) => {
-      routed.push([provider, id]);
-      return provider === profile.providerId && id === "family/model"
-        ? { ...model, provider }
-        : undefined;
-    };
-    const first = await beforeCompact(f.event, f.ctx, () => ({
-      ...settings,
-      cheapCompactionModel: "openai/family/model:high",
-    }));
-    expect(first?.compaction).toBeDefined();
-    expect(routed).toContainEqual(["cheap", "family/model"]);
-    expect(getSessionModelRequestProfile(f.calls[0].target)).toMatchObject({
-      providerId: "cheap",
-      accountId: "a",
-      revision: 1,
-    });
-    expect(JSON.stringify(f.calls[0].target)).not.toContain("accountId");
-    expect(preparations).toBeGreaterThanOrEqual(2);
-    profile = { ...profile, providerId: "codex", accountId: "b", revision: 2 };
-    f.ctx.model = { provider: "codex", id: "conversation" };
-    routed.length = 0;
-    const second = await beforeCompact(f.event, f.ctx, () => ({
-      ...settings,
-      cheapCompactionModel: "openai/family/model:high",
-    }));
-    expect(second?.compaction).toBeDefined();
-    expect(routed).toContainEqual(["codex", "family/model"]);
-    expect(preparations).toBeGreaterThanOrEqual(4);
-  });
+  it(
+    "rebinds legacy cheap selectors and prepares the current provider account on every summary " +
+      "dispatch",
+    async () => {
+      const f = fixture();
+      let profile: any = {
+        version: 1,
+        ownerSessionId: "unit-session",
+        providerId: "cheap",
+        accountId: "a",
+        revision: 1,
+      };
+      let preparations = 0;
+      registerSessionRouting(f.ctx, {
+        file: "/tmp/unit-routing.json",
+        getProfile: () => profile,
+        prepareRequest: async () => {
+          preparations++;
+          return profile;
+        },
+      });
+      const routed: any[] = [];
+      f.ctx.modelRegistry.find = (provider: string, id: string) => {
+        routed.push([provider, id]);
+        return provider === profile.providerId && id === "family/model"
+          ? { ...model, provider }
+          : undefined;
+      };
+      const first = await beforeCompact(f.event, f.ctx, () => ({
+        ...settings,
+        cheapCompactionModel: "openai/family/model:high",
+      }));
+      expect(first?.compaction).toBeDefined();
+      expect(routed).toContainEqual(["cheap", "family/model"]);
+      expect(getSessionModelRequestProfile(f.calls[0].target)).toMatchObject({
+        providerId: "cheap",
+        accountId: "a",
+        revision: 1,
+      });
+      expect(JSON.stringify(f.calls[0].target)).not.toContain("accountId");
+      expect(preparations).toBeGreaterThanOrEqual(2);
+      profile = { ...profile, providerId: "codex", accountId: "b", revision: 2 };
+      f.ctx.model = { provider: "codex", id: "conversation" };
+      routed.length = 0;
+      const second = await beforeCompact(f.event, f.ctx, () => ({
+        ...settings,
+        cheapCompactionModel: "openai/family/model:high",
+      }));
+      expect(second?.compaction).toBeDefined();
+      expect(routed).toContainEqual(["codex", "family/model"]);
+      expect(preparations).toBeGreaterThanOrEqual(4);
+    },
+  );
   it("cancels remaining native chunks rather than retargeting after a profile switch", async () => {
     const f = fixture();
     f.event.preparation.isSplitTurn = true;
@@ -311,43 +322,50 @@ describe("idle compaction routing", () => {
     const f = fixture();
     expect((await handlers.session_before_compact(f.event, f.ctx))?.compaction).toBeDefined();
   });
-  it("restored branches ignore newer user, tool, compaction, and cache-warming timestamps", async () => {
-    const f = fixture();
-    f.event.branchEntries.push(
-      ...([
-        { type: "message", message: { role: "user", timestamp: now } },
-        { type: "message", message: { role: "toolResult", timestamp: now } },
-        { type: "usage", kind: "cache_warm", timestamp: new Date(now).toISOString() },
-        { type: "compaction", timestamp: new Date(now).toISOString() },
-      ] as any[]),
-    );
-    const restored = JSON.parse(JSON.stringify(f.event.branchEntries));
-    f.event.branchEntries = restored;
-    expect((await beforeCompact(f.event, f.ctx, () => settings))?.compaction).toBeDefined();
-  });
+  it(
+    "restored branches ignore newer user, tool, compaction, and cache-warming " + "timestamps",
+    async () => {
+      const f = fixture();
+      f.event.branchEntries.push(
+        ...([
+          { type: "message", message: { role: "user", timestamp: now } },
+          { type: "message", message: { role: "toolResult", timestamp: now } },
+          { type: "usage", kind: "cache_warm", timestamp: new Date(now).toISOString() },
+          { type: "compaction", timestamp: new Date(now).toISOString() },
+        ] as any[]),
+      );
+      const restored = JSON.parse(JSON.stringify(f.event.branchEntries));
+      f.event.branchEntries = restored;
+      expect((await beforeCompact(f.event, f.ctx, () => settings))?.compaction).toBeDefined();
+    },
+  );
 });
 
 describe("exact model selectors", () => {
-  it("accepts provider-relative model IDs plus thinking levels, nested IDs and colon-bearing model IDs", () => {
-    expect(parseModelSelector("family:high")).toEqual({
-      provider: "",
-      id: "family",
-      thinking: "high",
-    });
-    for (const thinking of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
-      expect(parseModelSelector(`provider/family/model:${thinking}`)).toEqual({
-        provider: "provider",
-        id: "family/model",
-        thinking,
+  it(
+    "accepts provider-relative model IDs plus thinking levels, nested IDs and colon-bearing " +
+      "model IDs",
+    () => {
+      expect(parseModelSelector("family:high")).toEqual({
+        provider: "",
+        id: "family",
+        thinking: "high",
       });
-    }
-    expect(parseModelSelector("ollama/qwen:7b")).toEqual({
-      provider: "ollama",
-      id: "qwen:7b",
-      thinking: "low",
-    });
-    expect(parseModelSelector("ollama/qwen:7b:high").id).toBe("qwen:7b");
-  });
+      for (const thinking of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+        expect(parseModelSelector(`provider/family/model:${thinking}`)).toEqual({
+          provider: "provider",
+          id: "family/model",
+          thinking,
+        });
+      }
+      expect(parseModelSelector("ollama/qwen:7b")).toEqual({
+        provider: "ollama",
+        id: "qwen:7b",
+        thinking: "low",
+      });
+      expect(parseModelSelector("ollama/qwen:7b:high").id).toBe("qwen:7b");
+    },
+  );
   for (const selector of ["", "/model", "provider/", "provider/model high", false, 42]) {
     it(`rejects invalid selector ${JSON.stringify(selector)} without fallback`, async () => {
       const f = fixture();
@@ -363,29 +381,33 @@ describe("exact model selectors", () => {
 });
 
 describe("native summary semantics", () => {
-  it("preserves instructions, previous summary, boundary, usage, file tags, signal and output budget", async () => {
-    const f = fixture();
-    const result = (await beforeCompact(f.event, f.ctx, () => settings))!.compaction!;
-    expect(result.firstKeptEntryId).toBe("kept");
-    expect(result.tokensBefore).toBe(12345);
-    expect(result.usage).toEqual(usage);
-    expect(result.summary).toContain("<read-files>\nread.ts\n</read-files>");
-    expect(result.summary).toContain("<modified-files>\nedit.ts\n</modified-files>");
-    const prompt = JSON.stringify(f.calls[0].context);
-    expect(prompt).toContain("Earlier checkpoint");
-    expect(prompt).toContain("Preserve the deployment constraints");
-    expect(prompt).toContain("Keep this goal");
-    expect(f.calls[0].options).toMatchObject({
-      signal: f.controller.signal,
-      reasoning: "low",
-      cacheRetention: "none",
-    });
-    expect(result.details).toEqual({
-      readFiles: ["read.ts"],
-      modifiedFiles: ["edit.ts"],
-      idleContextNativeCompaction: 1,
-    });
-  });
+  it(
+    "preserves instructions, previous summary, boundary, usage, file tags, signal and output " +
+      "budget",
+    async () => {
+      const f = fixture();
+      const result = (await beforeCompact(f.event, f.ctx, () => settings))!.compaction!;
+      expect(result.firstKeptEntryId).toBe("kept");
+      expect(result.tokensBefore).toBe(12345);
+      expect(result.usage).toEqual(usage);
+      expect(result.summary).toContain("<read-files>\nread.ts\n</read-files>");
+      expect(result.summary).toContain("<modified-files>\nedit.ts\n</modified-files>");
+      const prompt = JSON.stringify(f.calls[0].context);
+      expect(prompt).toContain("Earlier checkpoint");
+      expect(prompt).toContain("Preserve the deployment constraints");
+      expect(prompt).toContain("Keep this goal");
+      expect(f.calls[0].options).toMatchObject({
+        signal: f.controller.signal,
+        reasoning: "low",
+        cacheRetention: "none",
+      });
+      expect(result.details).toEqual({
+        readFiles: ["read.ts"],
+        modifiedFiles: ["edit.ts"],
+        idleContextNativeCompaction: 1,
+      });
+    },
+  );
   it("keeps split-turn summaries separate and combines their usage", async () => {
     const f = fixture();
     f.event.preparation.isSplitTurn = true;
@@ -413,53 +435,57 @@ describe("native summary semantics", () => {
     expect(result.summary).toContain("Earlier checkpoint");
     expect(result.usage).toEqual(usage);
   });
-  it("restores cumulative files through real native preparation and cheap-to-normal transitions", async () => {
-    const f = fixture();
-    const first = (await beforeCompact(f.event, f.ctx, () => settings))!.compaction!;
-    const branch: any[] = [
-      {
-        type: "compaction",
-        id: "checkpoint",
-        parentId: null,
-        timestamp: new Date(old).toISOString(),
-        ...first,
-        firstKeptEntryId: "checkpoint",
-        fromHook: true,
-      },
-      {
-        type: "message",
-        id: "user",
-        parentId: "checkpoint",
-        timestamp: new Date(old).toISOString(),
-        message: { role: "user", content: "Further work", timestamp: old },
-      },
-      { ...message(), parentId: "user" },
-      {
-        type: "message",
-        id: "kept",
-        parentId: "assistant",
-        timestamp: new Date(now).toISOString(),
-        message: { role: "user", content: "New request", timestamp: now },
-      },
-    ];
-    for (const cheapCompactionModel of [settings.cheapCompactionModel, null]) {
-      f.event.branchEntries = branch;
-      f.event.preparation = prepareCompaction(branch, {
-        enabled: true,
-        reserveTokens: 10000,
-        keepRecentTokens: 1,
-      })!;
-      expect(f.event.preparation.fileOps.read.size).toBe(0); // Native fromHook exclusion.
-      const result = await beforeCompact(f.event, f.ctx, () => ({
-        ...settings,
-        cheapCompactionModel,
-      }));
-      expect([...f.event.preparation.fileOps.read]).toEqual(["read.ts"]);
-      expect([...f.event.preparation.fileOps.edited]).toEqual(["edit.ts"]);
-      if (cheapCompactionModel) expect(result?.compaction?.summary).toContain("read.ts");
-      else expect(result).toBeUndefined();
-    }
-  });
+  it(
+    "restores cumulative files through real native preparation and cheap-to-normal " +
+      "transitions",
+    async () => {
+      const f = fixture();
+      const first = (await beforeCompact(f.event, f.ctx, () => settings))!.compaction!;
+      const branch: any[] = [
+        {
+          type: "compaction",
+          id: "checkpoint",
+          parentId: null,
+          timestamp: new Date(old).toISOString(),
+          ...first,
+          firstKeptEntryId: "checkpoint",
+          fromHook: true,
+        },
+        {
+          type: "message",
+          id: "user",
+          parentId: "checkpoint",
+          timestamp: new Date(old).toISOString(),
+          message: { role: "user", content: "Further work", timestamp: old },
+        },
+        { ...message(), parentId: "user" },
+        {
+          type: "message",
+          id: "kept",
+          parentId: "assistant",
+          timestamp: new Date(now).toISOString(),
+          message: { role: "user", content: "New request", timestamp: now },
+        },
+      ];
+      for (const cheapCompactionModel of [settings.cheapCompactionModel, null]) {
+        f.event.branchEntries = branch;
+        f.event.preparation = prepareCompaction(branch, {
+          enabled: true,
+          reserveTokens: 10000,
+          keepRecentTokens: 1,
+        })!;
+        expect(f.event.preparation.fileOps.read.size).toBe(0); // Native fromHook exclusion.
+        const result = await beforeCompact(f.event, f.ctx, () => ({
+          ...settings,
+          cheapCompactionModel,
+        }));
+        expect([...f.event.preparation.fileOps.read]).toEqual(["read.ts"]);
+        expect([...f.event.preparation.fileOps.edited]).toEqual(["edit.ts"]);
+        if (cheapCompactionModel) expect(result?.compaction?.summary).toContain("read.ts");
+        else expect(result).toBeUndefined();
+      }
+    },
+  );
   it("does not adopt unknown extension details or reach past the latest compaction", async () => {
     const f = fixture();
     f.event.branchEntries.push(

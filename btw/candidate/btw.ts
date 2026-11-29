@@ -179,7 +179,12 @@ export async function loadBtwThinkingLevel(
 
   options.warn?.(
     sanitizeSingleLine(
-      `pi-btw settings ignored: ${settings.reason}; expected optional model "provider/model-id", omitted thinkingLevel for Same as main thread or thinkingLevel "${BTW_THINKING_LEVELS.join('" | "')}", boolean rememberThinkingLevelChanges, boolean fullscreenCopyOnSelect, layout "fullscreen" | "left-pane" | "right-pane", and sidePaneRatio from 0.2 to 0.8. Using current Pi thinking level.`,
+      `pi-btw settings ignored: ${settings.reason}; expected optional model ` +
+        `"provider/model-id", omitted thinkingLevel for Same as main thread or ` +
+        `thinkingLevel "${BTW_THINKING_LEVELS.join('" | "')}", ` +
+        `boolean rememberThinkingLevelChanges, boolean fullscreenCopyOnSelect, ` +
+        `layout "fullscreen" | "left-pane" | "right-pane", and sidePaneRatio from 0.2 to 0.8. ` +
+        `Using current Pi thinking level.`,
     ),
   );
   return currentThinkingLevel;
@@ -557,7 +562,8 @@ export async function runBtwThread({
         .catch((error: unknown) => {
           notifySafely(
             ctx,
-            `Thinking level changed to ${level}, but could not be remembered in pi-btw.json: ${formatError(error)}`,
+            `Thinking level changed to ${level}, but could not be remembered ` +
+              `in pi-btw.json: ${formatError(error)}`,
             "warning",
           );
         })
@@ -643,10 +649,13 @@ export async function chooseBringToMain(
 
   const latestSegments = buildQuickBringToMainSegments(thread.turns, { kind: "latest" });
   const entireSegments = buildQuickBringToMainSegments(thread.turns, { kind: "entire" });
-  const latestOption = `Latest question and answer  1 Q&A · ~${estimateBringToMainTokens(latestSegments)} tokens`;
+  const latestOption =
+    `Latest question and answer  1 Q&A · ` + `~${estimateBringToMainTokens(latestSegments)} tokens`;
   const fromOption = "From a question onward…  Choose a starting question";
   const exactOption = "Select exact text…  Lines or characters";
-  const entireOption = `Entire side thread  ${answered.length} Q&A · ~${estimateBringToMainTokens(entireSegments)} tokens`;
+  const entireOption =
+    `Entire side thread  ${answered.length} Q&A · ` +
+    `~${estimateBringToMainTokens(entireSegments)} tokens`;
   const cancelOption = "Cancel  Return to the side thread";
   let selectedScope: string | undefined;
 
@@ -835,7 +844,8 @@ export async function loadBringToMainDraft(
   summary: BtwBringToMainSummary,
 ): Promise<BtwBringToMainDelivery> {
   const describeContent = () =>
-    `${summary.messages} ${summary.messages === 1 ? "message" : "messages"} (~${summary.tokens} ${summary.tokens === 1 ? "token" : "tokens"})`;
+    `${summary.messages} ${summary.messages === 1 ? "message" : "messages"} ` +
+    `(~${summary.tokens} ${summary.tokens === 1 ? "token" : "tokens"})`;
   const existing = ctx.ui.getEditorText();
   if (!existing.trim()) {
     ctx.ui.setEditorText(draft);
@@ -860,7 +870,8 @@ export async function loadBringToMainDraft(
     if (action.value === appendOption) {
       ctx.ui.setEditorText(`${ctx.ui.getEditorText()}\n\n${draft}`);
       ctx.ui.notify(
-        `Appended ${describeContent()} to the existing main-editor draft. Review and submit when ready.`,
+        `Appended ${describeContent()} to the existing main-editor draft. ` +
+          `Review and submit when ready.`,
         "info",
       );
       return "loaded";

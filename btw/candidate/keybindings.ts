@@ -249,7 +249,8 @@ function resolveShortcutSnapshot(
     const selected = candidates[action];
     if (override !== undefined && !selected)
       warnings.push(
-        `${action}: configured shortcut is invalid or conflicts with a reserved action; using an available default.`,
+        `${action}: configured shortcut is invalid or conflicts with a reserved action; ` +
+          `using an available default.`,
       );
     const effective = selected
       ? [selected]
@@ -293,7 +294,10 @@ export function validateBtwShortcutEdit(
       (item === action && !resolved.keys[item].includes(normalizeBtwKey(value) ?? "")) ||
       (item !== action && previous.keys[item].some((key) => !resolved.keys[item].includes(key)))
     ) {
-      return `${item} conflicts with another BTW shortcut, editing, selection, search, scrolling, or copying. Choose a different key.`;
+      return (
+        `${item} conflicts with another BTW shortcut, editing, selection, search, ` +
+        `scrolling, or copying. Choose a different key.`
+      );
     }
   }
   return undefined;

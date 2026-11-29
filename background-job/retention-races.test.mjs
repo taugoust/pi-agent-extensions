@@ -688,7 +688,8 @@ try {
     "reap after cancel left the job",
   );
   console.log(
-    "background-job retention races passed: cross-process/dead-owner locks, reset-vs-expiry, no resurrection, snapshot completion, session preservation, reap waits for cancel",
+    "background-job retention races passed: cross-process/dead-owner locks, reset-vs-expiry, no " +
+      "resurrection, snapshot completion, session preservation, reap waits for cancel",
   );
 } finally {
   if (child) {

@@ -176,7 +176,9 @@ try {
   );
   assert.equal(events.filter((e) => e.type === "extension_error").length, 0);
   console.log(
-    "PASS actual native Pi RPC: canceled dispatches=1, tool executions=1, Wait cancelled exactly once, queued inputs preserved=2, explicit fresh signal clean, fresh tool executions=1",
+    "PASS actual native Pi RPC: canceled dispatches=1, tool executions=1, " +
+      "Wait cancelled exactly once, queued inputs preserved=2, " +
+      "explicit fresh signal clean, fresh tool executions=1",
   );
 } finally {
   child.stdin.end();

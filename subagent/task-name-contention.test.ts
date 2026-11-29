@@ -18,7 +18,8 @@ const identity = {
 
 for (const dropEvents of [false, true])
   test(
-    `real cross-process simultaneous claims and renames wait for live lock without losing aliases (notifications ${dropEvents ? "dropped" : "normal"})`,
+    `real cross-process simultaneous claims and renames wait for live lock without losing ` +
+      `aliases (notifications ${dropEvents ? "dropped" : "normal"})`,
     { timeout: 60000 },
     async () => {
       const root = await mkdtemp(join(tmpdir(), "pi-name-contention-"));

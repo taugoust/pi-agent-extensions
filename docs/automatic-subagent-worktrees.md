@@ -78,9 +78,23 @@ dynamically selected repositories; the top-level parent need not enumerate repos
 ## Parent-controlled reap and cleanup
 
 ```json
-{"operation":"reap","job_id":"subagent-job-…"}
-{"operation":"reap","job_id":"subagent-job-…","cleanup_worktree":true}
-{"operation":"reap","job_id":"subagent-job-…","force":true,"reason":"Preserve investigation evidence for later owner review"}
+{
+  "operation": "reap",
+  "job_id": "subagent-job-…"
+}
+
+{
+  "operation": "reap",
+  "job_id": "subagent-job-…",
+  "cleanup_worktree": true
+}
+
+{
+  "operation": "reap",
+  "job_id": "subagent-job-…",
+  "force": true,
+  "reason": "Preserve investigation evidence for later owner review"
+}
 ```
 
 Ordinary reap retains trees. `cleanup_worktree: true` explicitly requests guarded physical cleanup

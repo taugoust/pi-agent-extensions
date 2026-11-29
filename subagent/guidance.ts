@@ -120,7 +120,8 @@ export function validateGuidanceInput(input: GuidanceInput): void {
       !validInteractionInput(input.questionnaire)
     )
       throw new Error(
-        "Only human questionnaires may escalate; permission consent uses its existing authenticated channel",
+        "Only human questionnaires may escalate; " +
+          "permission consent uses its existing authenticated channel",
       );
   } else throw new Error("Invalid guidance kind; permission consent is not guidance");
 }
@@ -141,7 +142,10 @@ export function guidanceTarget(record: GuidanceRecord): GuidanceTarget {
  */
 export function guidanceHandle(record: GuidanceRecord): string {
   const { expectedRevision: _revision, ...request } = guidanceTarget(record);
-  return `guidance-${createHash("sha256").update(JSON.stringify(request)).digest("hex").slice(0, 24)}`;
+  return (
+    `guidance-` +
+    `${createHash("sha256").update(JSON.stringify(request)).digest("hex").slice(0, 24)}`
+  );
 }
 /** The target a handle resolves to: the answered revision for a settled request, so an exact
  * retry of the same reply stays idempotent, and the current revision otherwise. */

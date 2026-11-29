@@ -357,7 +357,9 @@ extensions have stopped.
 
 </details>
 <details>
-<summary><strong>background-job</strong> - Durable shell jobs in the calling agent's tmux window</summary>
+<summary>
+  <strong>background-job</strong> - Durable shell jobs in the calling agent's tmux window
+</summary>
 <br>
 
 - **Source**: `background-job/`
@@ -437,7 +439,9 @@ diagnostic.
 
 </details>
 <details>
-<summary><strong>permission-gate</strong> - AgentSH or legacy dangerous-command authorization</summary>
+<summary>
+  <strong>permission-gate</strong> - AgentSH or legacy dangerous-command authorization
+</summary>
 <br>
 
 - **Source**:
@@ -494,7 +498,9 @@ agentsh permission-gate run -- pi
 
 </details>
 <details>
-<summary><strong>slow-mode</strong> - Review gate for <code>write</code> and <code>edit</code> tool calls</summary>
+<summary>
+  <strong>slow-mode</strong> - Review gate for <code>write</code> and <code>edit</code> tool calls
+</summary>
 <br>
 
 - **Source**: [slow-mode/](https://github.com/taugoust/pi-agent-extensions/tree/main/slow-mode)
@@ -562,7 +568,10 @@ For writes (or if no external viewer), shows inline TUI diff:
 
 </details>
 <details>
-<summary><strong>fence</strong> - Block <code>write</code> and <code>edit</code> outside the working directory</summary>
+<summary>
+  <strong>fence</strong> - Block <code>write</code> and <code>edit</code> outside the working
+  directory
+</summary>
 <br>
 
 - **Source**: [fence/](https://github.com/taugoust/pi-agent-extensions/tree/main/fence)
@@ -639,7 +648,9 @@ Abort agent (default pi)
 
 </details>
 <details>
-<summary><strong>questionnaire</strong> - Interactive multi-question tool with tab navigation</summary>
+<summary>
+  <strong>questionnaire</strong> - Interactive multi-question tool with tab navigation
+</summary>
 <br>
 
 - **Source**:
@@ -802,7 +813,9 @@ Native fetch outputPath is restricted to /tmp/
 
 </details>
 <details>
-<summary><strong>pdf</strong> - Local or AgentSH-supervised PDF inspection beyond text extraction</summary>
+<summary>
+  <strong>pdf</strong> - Local or AgentSH-supervised PDF inspection beyond text extraction
+</summary>
 <br>
 
 - **Source**: [pdf/](https://github.com/taugoust/pi-agent-extensions/tree/main/pdf)
@@ -873,19 +886,75 @@ filesystem, process, network, and descendant enforcement.
 **Modes**:
 
 ```json
-{ "task": "Review README.md", "tools": ["read"] }
-{ "tasks": [{ "task": "Find model code", "tools": ["read", "grep", "find"] }] }
-{ "chain": [{ "task": "Find files" }, { "task": "Plan from: {previous}" }] }
-{ "task": "Run the slower investigation", "background": true }
+{
+  "task": "Review README.md",
+  "tools": ["read"]
+}
+
+{
+  "tasks": [{ "task": "Find model code", "tools": ["read", "grep", "find"] }]
+}
+
+{
+  "chain": [{ "task": "Find files" }, { "task": "Plan from: {previous}" }]
+}
+
+{
+  "task": "Run the slower investigation",
+  "background": true
+}
+
 { "operation": "yield" }
+
 { "operation": "yield", "job_id": "subagent-job-..." }
-{ "operation": "result", "job_id": "subagent-job-...", "child": 1, "offset": 0, "limit": 49152 }
-{ "operation": "prompt", "child_id": "subagent-child-...", "job_id": "subagent-job-...", "message": "Check the failing edge case", "control_mode": "steer" }
-{ "operation": "prompt", "child_id": "subagent-child-...", "message": "After that, summarize", "control_mode": "follow_up" }
-{ "operation": "prompt", "child_id": "subagent-child-...", "message": "Stop and investigate this instead", "control_mode": "interrupt" }
-{ "operation": "resume", "task_id": "subagent-task-...", "message": "Continue validation", "compact": false }
-{ "mode": "draft", "task": "Implement and commit the change in an isolated VM" }
-{ "mode": "draft", "action": "review", "draft_id": "session-..." }
+
+{
+  "operation": "result",
+  "job_id": "subagent-job-...",
+  "child": 1,
+  "offset": 0,
+  "limit": 49152
+}
+
+{
+  "operation": "prompt",
+  "child_id": "subagent-child-...",
+  "job_id": "subagent-job-...",
+  "message": "Check the failing edge case",
+  "control_mode": "steer"
+}
+
+{
+  "operation": "prompt",
+  "child_id": "subagent-child-...",
+  "message": "After that, summarize",
+  "control_mode": "follow_up"
+}
+
+{
+  "operation": "prompt",
+  "child_id": "subagent-child-...",
+  "message": "Stop and investigate this instead",
+  "control_mode": "interrupt"
+}
+
+{
+  "operation": "resume",
+  "task_id": "subagent-task-...",
+  "message": "Continue validation",
+  "compact": false
+}
+
+{
+  "mode": "draft",
+  "task": "Implement and commit the change in an isolated VM"
+}
+
+{
+  "mode": "draft",
+  "action": "review",
+  "draft_id": "session-..."
+}
 ```
 
 The tool keeps a flat parameter schema for provider compatibility; its field and operation
@@ -1399,7 +1468,9 @@ nested guard process.
 
 </details>
 <details>
-<summary><strong>subagent-finalizer</strong> - Finish child tasks before context compaction</summary>
+<summary>
+  <strong>subagent-finalizer</strong> - Finish child tasks before context compaction
+</summary>
 <br>
 
 - **Source**:
@@ -1448,7 +1519,9 @@ workspace and review state are bound to one target.
 
 </details>
 <details>
-<summary><strong>sandbox</strong> - AgentSH supervisor client, approval UI, and AgentSH-backed tools</summary>
+<summary>
+  <strong>sandbox</strong> - AgentSH supervisor client, approval UI, and AgentSH-backed tools
+</summary>
 <br>
 
 - **Source**: [sandbox/](https://github.com/taugoust/pi-agent-extensions/tree/main/sandbox)
@@ -1491,27 +1564,41 @@ canonically selected mock or real REST socket, or starts one with
 PI_AGENTSH_MOCK_SUPERVISOR=/path/to/mock.sock         # mock NDJSON mode
 AGENTSH_SESSION_SUPERVISOR=unix:///path/to/supervisor.sock # real Stage 1 REST mode
 AGENTSH_SESSION_ID=session-...                         # recommended with real attach
-PI_AGENTSH_ENABLE=1                                    # start detached REST supervisor if no socket env
+# start detached REST supervisor if no socket env
+PI_AGENTSH_ENABLE=1
 PI_AGENTSH_POLICY=pi-autonomous|pi-supervised          # default: pi-autonomous
 PI_AGENTSH_WORKSPACE_MODE=shadow|direct                # Stage 1 only; default: shadow
 PI_AGENTSH_BIN=agentsh                                 # default: agentsh
 PI_AGENTSH_READ_MODE=supervised                        # optional read override (mock and real REST)
 PI_AGENTSH_APPROVAL_CLIENT=central                     # opt into central detached approval bridge
-PI_AGENTSH_APPROVAL_BELL=1                             # ring once when an AgentSH decision prompt opens
-PI_AGENTSH_REQUIRE_NETWORK_ENFORCEMENT=strict           # refuse tools without live strict runtime evidence
-PI_AGENTSH_RECOVERY_COMMAND=/nix/store/.../bin/recover  # optional immutable wrapper-owned recovery executable
-PI_AGENTSH_LIFECYCLE_STATE=/private/.../state.json      # optional private canonical wrapper-owned state
+# ring once when an AgentSH decision prompt opens
+PI_AGENTSH_APPROVAL_BELL=1
+# refuse tools without live strict runtime evidence
+PI_AGENTSH_REQUIRE_NETWORK_ENFORCEMENT=strict
+# optional immutable wrapper-owned recovery executable
+PI_AGENTSH_RECOVERY_COMMAND=/nix/store/.../bin/recover
+# optional private canonical wrapper-owned state
+PI_AGENTSH_LIFECYCLE_STATE=/private/.../state.json
 PI_AGENTSH_RECOVERY_TIMEOUT_MS=300000                   # bounded explicit recovery request
-PI_AGENTSH_TOOL_REQUEST_TIMEOUT_MS=600000               # generic non-command REST tool request cap (default: 10m)
-PI_AGENTSH_APPROVAL_TIMEOUT_SLACK_MS=300000             # legacy command-slack default / direnv approval allowance
-PI_AGENTSH_CONNECT_TIMEOUT_MS=10000                     # connect timeout and modern terminal/cleanup margin
-PI_AGENTSH_COMMAND_EXECUTION_TIMEOUT_MS=14400000        # compatibility default/ceiling when metadata is absent (4h)
-PI_AGENTSH_COMMAND_TRANSPORT_SLACK_MS=310000             # command response slack baseline; modern server metadata may raise it
+# generic non-command REST tool request cap (default: 10m)
+PI_AGENTSH_TOOL_REQUEST_TIMEOUT_MS=600000
+# legacy command-slack default / direnv approval allowance
+PI_AGENTSH_APPROVAL_TIMEOUT_SLACK_MS=300000
+# connect timeout and modern terminal/cleanup margin
+PI_AGENTSH_CONNECT_TIMEOUT_MS=10000
+# compatibility default/ceiling when metadata is absent (4h)
+PI_AGENTSH_COMMAND_EXECUTION_TIMEOUT_MS=14400000
+# command response slack baseline; modern server metadata may raise it
+PI_AGENTSH_COMMAND_TRANSPORT_SLACK_MS=310000
 
-PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT=1                  # opt in to model-visible per-request timeout_ms; hidden by default
-PI_AGENTSH_SUBAGENT_EXECUTION_TIMEOUT_MS=7200000       # optional compatibility client ceiling; unset defers to AgentSH policy
-PI_AGENTSH_SUBAGENT_TRANSPORT_SLACK_MS=300000          # NDJSON deadline slack after an explicit child timeout (5m)
-PI_AGENTSH_SUBAGENT_TRANSPORT_TIMEOUT_MS=7500000       # optional transport floor; never shortens explicit execution + slack
+# opt in to model-visible per-request timeout_ms; hidden by default
+PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT=1
+# optional compatibility client ceiling; unset defers to AgentSH policy
+PI_AGENTSH_SUBAGENT_EXECUTION_TIMEOUT_MS=7200000
+# NDJSON deadline slack after an explicit child timeout (5m)
+PI_AGENTSH_SUBAGENT_TRANSPORT_SLACK_MS=300000
+# optional transport floor; never shortens explicit execution + slack
+PI_AGENTSH_SUBAGENT_TRANSPORT_TIMEOUT_MS=7500000
 ```
 
 **Mock NDJSON protocol**: newline-delimited JSON over a Unix socket. Requests have `id`, `op`, and
@@ -1712,7 +1799,8 @@ The extension exposes `globalThis.__AGENTSH_PI__` for owned extensions:
 
 ```sh
 SOCK=${TMPDIR:-/tmp}/pi-agentsh-mock.sock
-nix shell nixpkgs#nodejs --command node sandbox/mock-supervisor.mjs --socket "$SOCK" --fake-approval &
+nix shell nixpkgs#nodejs --command \
+  node sandbox/mock-supervisor.mjs --socket "$SOCK" --fake-approval &
 PI_AGENTSH_MOCK_SUPERVISOR="$SOCK" PI_AGENTSH_READ_MODE=supervised \
   pi --no-extensions -e ./sandbox/index.ts -e ./subagent/index.ts
 ```
@@ -1763,7 +1851,10 @@ retrying it asks the user for approval when policy allows it.
 
 </details>
 <details>
-<summary><strong>@marckrenn/pi-sub-core</strong> - Historical upstream integration (not in the current Nix registry)</summary>
+<summary>
+  <strong>@marckrenn/pi-sub-core</strong> - Historical upstream integration (not in the current
+  Nix registry)
+</summary>
 <br>
 
 - **Source**: [pi-sub upstream](https://github.com/marckrenn/pi-sub)
@@ -1776,7 +1867,10 @@ and APIs for status bar management.
 
 </details>
 <details>
-<summary><strong>@marckrenn/pi-sub-bar</strong> - Historical upstream integration (not in the current Nix registry)</summary>
+<summary>
+  <strong>@marckrenn/pi-sub-bar</strong> - Historical upstream integration (not in the current
+  Nix registry)
+</summary>
 <br>
 
 - **Source**: [pi-sub upstream](https://github.com/marckrenn/pi-sub)

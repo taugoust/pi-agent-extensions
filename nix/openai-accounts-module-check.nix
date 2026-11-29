@@ -70,5 +70,7 @@ pkgs.runCommand "openai-accounts-module-contract" { } ''
   test -f ${(files both).${"${root}/extensions/shared"}.source}/account-controls.ts
   test -f ${(files both).${accountPath}.source}/node_modules/proper-lockfile/package.json
   test -f ${(files both).${accountPath}.source}/node_modules/proper-lockfile/LICENSE
-  printf '%s\n' 'opt-in composition, canonical aliases, agentDir and credential non-ownership verified' > "$out"
+  printf '%s\n' \
+    'opt-in composition, canonical aliases, agentDir and credential non-ownership verified' \
+    > "$out"
 ''

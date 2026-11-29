@@ -356,7 +356,8 @@ function createBtwFullscreenTui(
 ): BtwFullscreenTui {
   if (!copyOnSelect && !manualSelectionCopySupported) {
     throw new Error(
-      "Manual fullscreen selection copying is unavailable in this Pi version; update Pi or enable automatic selection copying.",
+      "Manual fullscreen selection copying is unavailable in this Pi version; " +
+        "update Pi or enable automatic selection copying.",
     );
   }
   const styleSearchMatch = (text: string) =>
@@ -947,7 +948,8 @@ class BtwFullscreenHost<T> implements Component {
       .catch((error: unknown) => {
         if (!this.lifetimeController.signal.aborted) {
           const message = sanitizeSingleLine(
-            `Pi BTW pane width was not saved; the previous value remains active: ${formatError(error)}`,
+            `Pi BTW pane width was not saved; the previous value remains active: ` +
+              `${formatError(error)}`,
           );
           try {
             this.ctx.ui.notify(message, "error");

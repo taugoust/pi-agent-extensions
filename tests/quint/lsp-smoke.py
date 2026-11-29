@@ -62,7 +62,11 @@ threading.Thread(target=read_messages, daemon=True).start()
 try:
     source = pathlib.Path(sys.argv[1]).resolve()
     uri = source.as_uri()
-    send("initialize", {"processId": None, "rootUri": source.parent.as_uri(), "capabilities": {}}, 1)
+    send(
+        "initialize",
+        {"processId": None, "rootUri": source.parent.as_uri(), "capabilities": {}},
+        1,
+    )
     initialized = receive_until(lambda m: m.get("id") == 1)
     assert initialized["result"]["capabilities"]["hoverProvider"]
     send("initialized", {})

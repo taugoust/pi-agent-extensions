@@ -130,28 +130,31 @@ async function setup(t: any) {
   return { owner, worker, notices, execute };
 }
 
-test("registered worker guidance tool awaits real coordinator tool reply, not prompt acceptance", async (t) => {
-  const { worker, owner, notices, execute } = await setup(t);
-  const waiting = execute(worker, "request_guidance", { prompt: "Which helper?" });
-  const record = await notices.next();
-  const listed = await execute(owner, "guidance", { operation: "list" });
-  assert.match(listed.content[0].text, /Which helper/);
-  await execute(owner, "guidance", {
-    operation: "reply",
-    target: guidanceTarget(record),
-    replyId: "reply",
-    guidance: "Reuse existingHelper.",
-  });
-  assert.equal((await waiting).content[0].text, "Reuse existingHelper.");
-  await assert.rejects(
-    execute(owner, "guidance", {
-      operation: "human",
+test(
+  "registered worker guidance tool awaits real coordinator tool reply, " + "not prompt acceptance",
+  async (t) => {
+    const { worker, owner, notices, execute } = await setup(t);
+    const waiting = execute(worker, "request_guidance", { prompt: "Which helper?" });
+    const record = await notices.next();
+    const listed = await execute(owner, "guidance", { operation: "list" });
+    assert.match(listed.content[0].text, /Which helper/);
+    await execute(owner, "guidance", {
+      operation: "reply",
       target: guidanceTarget(record),
-      guidance: "model consent",
-    }),
-    /no model answer/,
-  );
-});
+      replyId: "reply",
+      guidance: "Reuse existingHelper.",
+    });
+    assert.equal((await waiting).content[0].text, "Reuse existingHelper.");
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "human",
+        target: guidanceTarget(record),
+        guidance: "model consent",
+      }),
+      /no model answer/,
+    );
+  },
+);
 
 /** Restart the owner runtime without letting it inherit the worker's binding. */
 async function restartOwner(owner: ReturnType<typeof harness>) {
@@ -194,111 +197,125 @@ test("a worker refuses a rebinding for a different worker", async (t) => {
 });
 
 for (const cancelled of [false, true])
-  test(`actual questionnaire ${cancelled ? "human Cancel" : "success"} returns from top level to exact worker waiter`, async (t) => {
+  test(
+    `actual questionnaire ${cancelled ? "human Cancel" : "success"} returns from top level ` +
+      `to exact worker waiter`,
+    async (t) => {
+      const { default: questionnaire } = await import("../questionnaire/index.ts");
+      const { worker, owner, notices, execute } = await setup(t);
+      questionnaire(worker.pi);
+      questionnaire(owner.pi);
+      const questions = [
+        {
+          id: "format",
+          prompt: "Which user-preferred format?",
+          options: [{ value: "compact", label: "Compact" }],
+          allowOther: false,
+        },
+      ];
+      const waiting = execute(worker, "questionnaire", { questions });
+      const record = await notices.next();
+      assert.equal(record.input.kind, "human");
+      let humanCalls = 0;
+      owner.ctx.executeTool = async (name: string, params: any, options: any) => {
+        assert.equal(name, "questionnaire");
+        humanCalls++;
+        // Simulate the root process's existing authenticated human interaction,
+        // isolated from the worker process global/environment in this one-process test.
+        const binding = process.env[GUIDANCE_ENV],
+          workerService = (globalThis as any)[GUIDANCE_HUMAN_KEY];
+        delete process.env[GUIDANCE_ENV];
+        delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
+        (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
+          protocol: 1,
+          mode: "headless",
+          workerEpoch: "root-human-ui",
+          request: async () => ({
+            kind: "questionnaire",
+            cancelled,
+            answers: cancelled ? [] : [{ id: "format", value: "compact", wasCustom: false }],
+          }),
+        };
+        try {
+          return { isError: false, result: await execute(owner, name, params, options.signal) };
+        } finally {
+          process.env[GUIDANCE_ENV] = binding;
+          (globalThis as any)[GUIDANCE_HUMAN_KEY] = workerService;
+          delete (globalThis as any)[WORKER_INTERACTIONS_KEY];
+        }
+      };
+      const settled = await execute(owner, "guidance", {
+        operation: "human",
+        target: guidanceTarget(record),
+      });
+      assert.equal(
+        JSON.parse(settled.content[0].text).status,
+        cancelled ? "cancelled" : "answered",
+      );
+      const result = await waiting;
+      assert.equal(humanCalls, 1);
+      assert.equal(result.details.cancelled, cancelled);
+      if (!cancelled) assert.equal(result.details.answers[0].value, "compact");
+      else {
+        assert.equal(result.isError, false);
+        assert.equal(result.details.cancelledByHuman, true);
+      }
+    },
+  );
+
+test(
+  "worker questionnaire deadline releases its real coordinator waiter " +
+    "without an answer or agent pause",
+  async (t) => {
     const { default: questionnaire } = await import("../questionnaire/index.ts");
     const { worker, owner, notices, execute } = await setup(t);
     questionnaire(worker.pi);
-    questionnaire(owner.pi);
-    const questions = [
-      {
-        id: "format",
-        prompt: "Which user-preferred format?",
-        options: [{ value: "compact", label: "Compact" }],
-        allowOther: false,
-      },
-    ];
-    const waiting = execute(worker, "questionnaire", { questions });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const waiting = execute(worker, "questionnaire", {
+      questions: [
+        {
+          id: "scope",
+          prompt: "Which scope?",
+          options: [{ value: "small", label: "Small" }],
+          allowOther: false,
+        },
+      ],
+    });
     const record = await notices.next();
-    assert.equal(record.input.kind, "human");
-    let humanCalls = 0;
-    owner.ctx.executeTool = async (name: string, params: any, options: any) => {
-      assert.equal(name, "questionnaire");
-      humanCalls++;
-      // Simulate the root process's existing authenticated human interaction,
-      // isolated from the worker process global/environment in this one-process test.
-      const binding = process.env[GUIDANCE_ENV],
-        workerService = (globalThis as any)[GUIDANCE_HUMAN_KEY];
-      delete process.env[GUIDANCE_ENV];
-      delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
-      (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
-        protocol: 1,
-        mode: "headless",
-        workerEpoch: "root-human-ui",
-        request: async () => ({
-          kind: "questionnaire",
-          cancelled,
-          answers: cancelled ? [] : [{ id: "format", value: "compact", wasCustom: false }],
-        }),
-      };
-      try {
-        return { isError: false, result: await execute(owner, name, params, options.signal) };
-      } finally {
-        process.env[GUIDANCE_ENV] = binding;
-        (globalThis as any)[GUIDANCE_HUMAN_KEY] = workerService;
-        delete (globalThis as any)[WORKER_INTERACTIONS_KEY];
-      }
-    };
-    const settled = await execute(owner, "guidance", {
+    owner.ctx.executeTool = async (_name: string, _params: unknown, options: any) =>
+      new Promise((resolve) => {
+        options.signal.addEventListener(
+          "abort",
+          () =>
+            resolve({
+              isError: true,
+              result: {
+                details: { cancelled: true },
+                content: [{ type: "text", text: "Questionnaire aborted" }],
+              },
+            }),
+          { once: true },
+        );
+      });
+    const human = execute(owner, "guidance", {
       operation: "human",
       target: guidanceTarget(record),
     });
-    assert.equal(JSON.parse(settled.content[0].text).status, cancelled ? "cancelled" : "answered");
+    const rejected = assert.rejects(human, /did not return a verified result/);
+    t.mock.timers.tick(300000);
     const result = await waiting;
-    assert.equal(humanCalls, 1);
-    assert.equal(result.details.cancelled, cancelled);
-    if (!cancelled) assert.equal(result.details.answers[0].value, "compact");
-    else {
-      assert.equal(result.isError, false);
-      assert.equal(result.details.cancelledByHuman, true);
-    }
-  });
-
-test("worker questionnaire deadline releases its real coordinator waiter without an answer or agent pause", async (t) => {
-  const { default: questionnaire } = await import("../questionnaire/index.ts");
-  const { worker, owner, notices, execute } = await setup(t);
-  questionnaire(worker.pi);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const waiting = execute(worker, "questionnaire", {
-    questions: [
-      {
-        id: "scope",
-        prompt: "Which scope?",
-        options: [{ value: "small", label: "Small" }],
-        allowOther: false,
-      },
-    ],
-  });
-  const record = await notices.next();
-  owner.ctx.executeTool = async (_name: string, _params: unknown, options: any) =>
-    new Promise((resolve) => {
-      options.signal.addEventListener(
-        "abort",
-        () =>
-          resolve({
-            isError: true,
-            result: {
-              details: { cancelled: true },
-              content: [{ type: "text", text: "Questionnaire aborted" }],
-            },
-          }),
-        { once: true },
-      );
-    });
-  const human = execute(owner, "guidance", { operation: "human", target: guidanceTarget(record) });
-  const rejected = assert.rejects(human, /did not return a verified result/);
-  t.mock.timers.tick(300000);
-  const result = await waiting;
-  assert.deepEqual(result.content, [{ type: "text", text: "Questionnaire timed out." }]);
-  assert.equal(result.details.timedOut, true);
-  assert.equal(result.details.cancelledByHuman, undefined);
-  assert.deepEqual(result.details.answers, []);
-  await rejected;
-  const listed = JSON.parse(
-    (await execute(owner, "guidance", { operation: "list" })).content[0].text,
-  );
-  assert.equal(listed.records[0].status, "cancelled");
-  assert.equal(listed.records[0].receipt, undefined);
-});
+    assert.deepEqual(result.content, [{ type: "text", text: "Questionnaire timed out." }]);
+    assert.equal(result.details.timedOut, true);
+    assert.equal(result.details.cancelledByHuman, undefined);
+    assert.deepEqual(result.details.answers, []);
+    await rejected;
+    const listed = JSON.parse(
+      (await execute(owner, "guidance", { operation: "list" })).content[0].text,
+    );
+    assert.equal(listed.records[0].status, "cancelled");
+    assert.equal(listed.records[0].receipt, undefined);
+  },
+);
 
 test("top-level timeout is never submitted as a human answer or cancellation", async (t) => {
   const { default: questionnaire } = await import("../questionnaire/index.ts");
@@ -367,88 +384,102 @@ test("unavailable top-level questionnaire is not fabricated as human cancellatio
   await waiting;
 });
 
-test("resolver never intercepts permissions/root human; stale/foreign/absent worker capability fails closed", async (t) => {
-  const { worker } = await setup(t);
-  const legacy = { protocol: 1, mode: "headless", workerEpoch: "legacy", request() {} };
-  (globalThis as any)[WORKER_INTERACTIONS_KEY] = legacy;
-  assert.equal(workerInteractionsService("permission"), legacy);
-  assert.notEqual(workerInteractionsService("questionnaire"), legacy);
-  const original = (globalThis as any)[GUIDANCE_HUMAN_KEY];
-  delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
-  assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
-  (globalThis as any)[GUIDANCE_HUMAN_KEY] = { ...original, isCurrentWorker: () => false };
-  assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
-  (globalThis as any)[GUIDANCE_HUMAN_KEY] = original;
-  worker.ctx.sessionManager.getSessionId = () => "foreign-session";
-  assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
-  worker.ctx.sessionManager.getSessionId = () => "worker-session";
-  const saved = process.env[GUIDANCE_ENV];
-  process.env[GUIDANCE_ENV] = "foreign-binding";
-  assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
-  delete process.env[GUIDANCE_ENV];
-  assert.equal(
-    workerInteractionsService("questionnaire"),
-    legacy,
-    "root keeps existing human lane",
-  );
-  process.env[GUIDANCE_ENV] = saved;
-  await worker.event("session_shutdown");
-  assert.equal((globalThis as any)[GUIDANCE_HUMAN_KEY], undefined);
-  assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
-});
+test(
+  "resolver never intercepts permissions/root human; " +
+    "stale/foreign/absent worker capability fails closed",
+  async (t) => {
+    const { worker } = await setup(t);
+    const legacy = { protocol: 1, mode: "headless", workerEpoch: "legacy", request() {} };
+    (globalThis as any)[WORKER_INTERACTIONS_KEY] = legacy;
+    assert.equal(workerInteractionsService("permission"), legacy);
+    assert.notEqual(workerInteractionsService("questionnaire"), legacy);
+    const original = (globalThis as any)[GUIDANCE_HUMAN_KEY];
+    delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
+    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    (globalThis as any)[GUIDANCE_HUMAN_KEY] = { ...original, isCurrentWorker: () => false };
+    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    (globalThis as any)[GUIDANCE_HUMAN_KEY] = original;
+    worker.ctx.sessionManager.getSessionId = () => "foreign-session";
+    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    worker.ctx.sessionManager.getSessionId = () => "worker-session";
+    const saved = process.env[GUIDANCE_ENV];
+    process.env[GUIDANCE_ENV] = "foreign-binding";
+    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    delete process.env[GUIDANCE_ENV];
+    assert.equal(
+      workerInteractionsService("questionnaire"),
+      legacy,
+      "root keeps existing human lane",
+    );
+    process.env[GUIDANCE_ENV] = saved;
+    await worker.event("session_shutdown");
+    assert.equal((globalThis as any)[GUIDANCE_HUMAN_KEY], undefined);
+    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+  },
+);
 
-test("new worker with absent owner cannot fall back to a direct human or ancestor lane", async (t) => {
-  const { execute } = await setup(t);
-  process.env[GUIDANCE_ENV] = guidanceLaunchEnvironment(identity("missing-owner"))[GUIDANCE_ENV];
-  const unavailable = harness("unavailable-worker");
-  guidanceWorker(unavailable.pi);
-  await unavailable.event("session_start");
-  let legacyCalls = 0;
-  (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
-    protocol: 1,
-    mode: "headless",
-    workerEpoch: "legacy",
-    request() {
-      legacyCalls++;
-    },
-  };
-  await assert.rejects(
-    execute(unavailable, "request_guidance", { prompt: "Implementation question" }),
-    /Owning coordinator guidance unavailable/,
-  );
-  await assert.rejects(
-    workerInteractionsService("questionnaire")!.request({
-      kind: "questionnaire",
-      questions: [{ id: "q", prompt: "Human preference?", options: [], allowOther: true }],
-    }),
-    /no child-to-human fallback/,
-  );
-  assert.equal(legacyCalls, 0);
-  await unavailable.event("session_shutdown");
-});
+test(
+  "new worker with absent owner cannot fall back " + "to a direct human or ancestor lane",
+  async (t) => {
+    const { execute } = await setup(t);
+    process.env[GUIDANCE_ENV] = guidanceLaunchEnvironment(identity("missing-owner"))[GUIDANCE_ENV];
+    const unavailable = harness("unavailable-worker");
+    guidanceWorker(unavailable.pi);
+    await unavailable.event("session_start");
+    let legacyCalls = 0;
+    (globalThis as any)[WORKER_INTERACTIONS_KEY] = {
+      protocol: 1,
+      mode: "headless",
+      workerEpoch: "legacy",
+      request() {
+        legacyCalls++;
+      },
+    };
+    await assert.rejects(
+      execute(unavailable, "request_guidance", { prompt: "Implementation question" }),
+      /Owning coordinator guidance unavailable/,
+    );
+    await assert.rejects(
+      workerInteractionsService("questionnaire")!.request({
+        kind: "questionnaire",
+        questions: [{ id: "q", prompt: "Human preference?", options: [], allowOther: true }],
+      }),
+      /no child-to-human fallback/,
+    );
+    assert.equal(legacyCalls, 0);
+    await unavailable.event("session_shutdown");
+  },
+);
 
-test("worker shutdown cancels actual structured promise; late coordinator reply rejected", async (t) => {
-  const { worker, owner, notices, execute } = await setup(t);
-  const waiting = execute(worker, "request_guidance", { prompt: "Implementation question" });
-  const record = await notices.next();
-  const rejected = assert.rejects(waiting, /cancelled/);
-  await worker.event("session_shutdown");
-  await rejected;
-  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
-  await assert.rejects(
-    execute(owner, "guidance", {
-      operation: "reply",
-      target: guidanceTarget(record),
-      replyId: "late",
-      guidance: "Too late",
-    }),
-    /revision|unavailable/,
-  );
-});
+test(
+  "worker shutdown cancels actual structured promise; " + "late coordinator reply rejected",
+  async (t) => {
+    const { worker, owner, notices, execute } = await setup(t);
+    const waiting = execute(worker, "request_guidance", { prompt: "Implementation question" });
+    const record = await notices.next();
+    const rejected = assert.rejects(waiting, /cancelled/);
+    await worker.event("session_shutdown");
+    await rejected;
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "reply",
+        target: guidanceTarget(record),
+        replyId: "late",
+        guidance: "Too late",
+      }),
+      /revision|unavailable/,
+    );
+  },
+);
 
 for (const mode of ["chain", "parallel"])
   for (const cancelled of [false, true])
-    test(`headless ${mode} guidance yield ${cancelled ? "honors cancellation before later launches" : "preserves waiter and later children"}`, async () => {
+    test(`headless ${mode} guidance yield ${
+      cancelled
+        ? "honors cancellation before later launches"
+        : "preserves waiter and later children"
+    }`, async () => {
       const { HeadlessForegroundManager } = await import("./headless-foreground.ts");
       const root = await mkdtemp(join(tmpdir(), "guidance-headless-")),
         notices = inbox();
@@ -549,84 +580,90 @@ for (const mode of ["chain", "parallel"])
       }
     });
 
-test("native TUI foreground yields with worker live, then exact reply resolves waiter", async () => {
-  const { TuiNativeManager } = await import("./tui-native.ts");
-  const root = await mkdtemp(join(tmpdir(), "guidance-tui-")),
-    notices = inbox();
-  const broker = new GuidanceBroker("tui-parent", join(root, "guidance"), notices.put);
-  await broker.start();
-  const manager: any = new TuiNativeManager(
-    join(root, "manager"),
-    () => "native",
-    () => true,
-    16,
-  );
-  manager.owner = "tui-parent";
-  const prior = {
-    launcher: process.env.PI_TUI_WORKER_LAUNCHER,
-    mode: process.env.PI_TUI_WORKER_LAUNCH_MODE,
-  };
-  process.env.PI_TUI_WORKER_LAUNCHER = "/fixture/not-executed";
-  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
-  manager.tmux.resolveCaller = async () => ({
-    socketPath: "/fixture/not-opened",
-    serverEpoch: "1",
-    sessionId: "$1",
-    windowId: "@1",
-    paneId: "%1",
-    ownershipNonce: "a".repeat(64),
-  });
-  let workerWait!: Promise<any>, child: any;
-  manager.refresh = async () => {
-    const group = [...manager.groups.values()][0] as any;
-    child = group.children[0];
-    child.state = "running";
-    child.started = true;
-    workerWait = requestGuidance(
-      broker.bind({
-        ownerSessionId: group.owner,
-        taskId: child.taskId,
-        childId: child.childId,
-        attempt: child.attempt,
-        workerEpoch: "tui-epoch",
-      }),
-      "tui-runtime",
-      { kind: "guidance", prompt: "Which helper?" },
+test(
+  "native TUI foreground yields with worker live, " + "then exact reply resolves waiter",
+  async () => {
+    const { TuiNativeManager } = await import("./tui-native.ts");
+    const root = await mkdtemp(join(tmpdir(), "guidance-tui-")),
+      notices = inbox();
+    const broker = new GuidanceBroker("tui-parent", join(root, "guidance"), notices.put);
+    await broker.start();
+    const manager: any = new TuiNativeManager(
+      join(root, "manager"),
+      () => "native",
+      () => true,
+      16,
     );
-  };
-  try {
-    const launch = manager.launch({ task: "implementation" }, "tui-parent", root);
-    const record = await notices.next();
-    const yielded = await launch;
-    assert.equal(yielded.details.guidance_waiting, true);
-    assert.equal(child.state, "running");
-    broker.reply(guidanceTarget(record), "tui-reply", { kind: "guidance", guidance: "Use helper" });
-    assert.equal((await workerWait).guidance, "Use helper");
-    child.state = "completed";
-    const group = [...manager.groups.values()][0] as any;
-    assert.equal(group.background, false, "guidance yield is not implicit background promotion");
-    let completions = 0;
-    manager.notify = (update: any) => {
-      if (update.completion) completions++;
-      return true;
+    manager.owner = "tui-parent";
+    const prior = {
+      launcher: process.env.PI_TUI_WORKER_LAUNCHER,
+      mode: process.env.PI_TUI_WORKER_LAUNCH_MODE,
     };
-    manager.notifyTerminal(group, child);
-    manager.notifyTerminal(group, child);
-    assert.equal(
-      completions,
-      1,
-      "early-return foreground completion must still notify coordinator exactly once",
-    );
-  } finally {
-    await broker.close();
-    await manager.shutdown(false);
-    await rm(root, { recursive: true, force: true });
-    if (prior.launcher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
-    else process.env.PI_TUI_WORKER_LAUNCHER = prior.launcher;
-    if (prior.mode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
-    else process.env.PI_TUI_WORKER_LAUNCH_MODE = prior.mode;
-  }
-});
+    process.env.PI_TUI_WORKER_LAUNCHER = "/fixture/not-executed";
+    process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+    manager.tmux.resolveCaller = async () => ({
+      socketPath: "/fixture/not-opened",
+      serverEpoch: "1",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "a".repeat(64),
+    });
+    let workerWait!: Promise<any>, child: any;
+    manager.refresh = async () => {
+      const group = [...manager.groups.values()][0] as any;
+      child = group.children[0];
+      child.state = "running";
+      child.started = true;
+      workerWait = requestGuidance(
+        broker.bind({
+          ownerSessionId: group.owner,
+          taskId: child.taskId,
+          childId: child.childId,
+          attempt: child.attempt,
+          workerEpoch: "tui-epoch",
+        }),
+        "tui-runtime",
+        { kind: "guidance", prompt: "Which helper?" },
+      );
+    };
+    try {
+      const launch = manager.launch({ task: "implementation" }, "tui-parent", root);
+      const record = await notices.next();
+      const yielded = await launch;
+      assert.equal(yielded.details.guidance_waiting, true);
+      assert.equal(child.state, "running");
+      broker.reply(guidanceTarget(record), "tui-reply", {
+        kind: "guidance",
+        guidance: "Use helper",
+      });
+      assert.equal((await workerWait).guidance, "Use helper");
+      child.state = "completed";
+      const group = [...manager.groups.values()][0] as any;
+      assert.equal(group.background, false, "guidance yield is not implicit background promotion");
+      let completions = 0;
+      manager.notify = (update: any) => {
+        if (update.completion) completions++;
+        return true;
+      };
+      manager.notifyTerminal(group, child);
+      manager.notifyTerminal(group, child);
+      assert.equal(
+        completions,
+        1,
+        "early-return foreground completion must still notify coordinator exactly once",
+      );
+    } finally {
+      await broker.close();
+      await manager.shutdown(false);
+      await rm(root, { recursive: true, force: true });
+      if (prior.launcher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+      else process.env.PI_TUI_WORKER_LAUNCHER = prior.launcher;
+      if (prior.mode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+      else process.env.PI_TUI_WORKER_LAUNCH_MODE = prior.mode;
+    }
+  },
+);
 
 test("all native launch paths explicitly bind guidance and activate worker tool", async () => {
   // Entrypoint contract coverage complements real shared-tool/socket tests above.

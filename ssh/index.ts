@@ -410,7 +410,9 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
     ) {
       return {
         block: true,
-        reason: `Full AgentSH mode is selected but its supervisor is unavailable; refusing native ${event.toolName} execution`,
+        reason:
+          `Full AgentSH mode is selected but its supervisor is unavailable; refusing ` +
+          `native ${event.toolName} execution`,
       };
     }
     if (disposition.kind === "full" || target.kind !== "ssh" || event.toolName !== "bash") return;
@@ -421,7 +423,9 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
     } catch (error) {
       return {
         block: true,
-        reason: `SSH Bash routing failed closed: ${error instanceof Error ? error.message : String(error)}`,
+        reason:
+          `SSH Bash routing failed closed: ` +
+          `${error instanceof Error ? error.message : String(error)}`,
       };
     }
   });
@@ -477,7 +481,8 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
     const replacement =
       target.kind === "ssh"
         ? sandboxBackendSelected()
-          ? `Current working directory: ${target.remoteCwd} (remote AgentSH sandbox over SSH: ${target.remote})`
+          ? `Current working directory: ${target.remoteCwd} (remote AgentSH sandbox over SSH: ` +
+            `${target.remote})`
           : `Current working directory: ${target.remoteCwd} (via SSH: ${target.remote})`
         : `Current working directory: ${target.cwd} (local AgentSH sandbox)`;
     return {

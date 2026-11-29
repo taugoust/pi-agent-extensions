@@ -104,35 +104,39 @@ function fixture() {
     },
   };
 }
-test("copied engine routes only to selected side model, separate routing, no main writes; streamed followups retain context", async () => {
-  const f = fixture(),
-    before = structuredClone(f.main),
-    r = f.request();
-  f.service.handle(r);
-  await turn();
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].model.id, "gpt-6-luna");
-  assert.notEqual(f.calls[0].options.sessionId, "parent");
-  assert.equal(f.calls[0].options.reasoning, "low");
-  assert.equal(f.calls[0].options.maxTokens, 4096);
-  assert.match(JSON.stringify(f.calls[0].context), /Main task context/);
-  assert.equal(f.snapshot(r.threadId).threads[0].partial, "Side ");
-  f.calls[0].finish();
-  await turn();
-  assert.equal(f.snapshot(r.threadId).threads[0].turns[0].answer, "Side answer");
-  f.main.push({
-    type: "message",
-    message: { role: "user", content: "Later main change" },
-  });
-  f.service.handle(f.request("send", { threadId: r.threadId, question: "Follow up" }));
-  await turn();
-  assert.equal(f.calls[1].options.sessionId, f.calls[0].options.sessionId);
-  assert.match(JSON.stringify(f.calls[1].context), /Side answer/);
-  assert.doesNotMatch(JSON.stringify(f.calls[1].context), /Later main change/);
-  assert.deepEqual(f.main.slice(0, 1), before);
-  f.service.dispose();
-  await turn();
-});
+test(
+  "copied engine routes only to selected side model, separate routing, no main writes; " +
+    "streamed followups retain context",
+  async () => {
+    const f = fixture(),
+      before = structuredClone(f.main),
+      r = f.request();
+    f.service.handle(r);
+    await turn();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].model.id, "gpt-6-luna");
+    assert.notEqual(f.calls[0].options.sessionId, "parent");
+    assert.equal(f.calls[0].options.reasoning, "low");
+    assert.equal(f.calls[0].options.maxTokens, 4096);
+    assert.match(JSON.stringify(f.calls[0].context), /Main task context/);
+    assert.equal(f.snapshot(r.threadId).threads[0].partial, "Side ");
+    f.calls[0].finish();
+    await turn();
+    assert.equal(f.snapshot(r.threadId).threads[0].turns[0].answer, "Side answer");
+    f.main.push({
+      type: "message",
+      message: { role: "user", content: "Later main change" },
+    });
+    f.service.handle(f.request("send", { threadId: r.threadId, question: "Follow up" }));
+    await turn();
+    assert.equal(f.calls[1].options.sessionId, f.calls[0].options.sessionId);
+    assert.match(JSON.stringify(f.calls[1].context), /Side answer/);
+    assert.doesNotMatch(JSON.stringify(f.calls[1].context), /Later main change/);
+    assert.deepEqual(f.main.slice(0, 1), before);
+    f.service.dispose();
+    await turn();
+  },
+);
 test("mutation replay is idempotent, conflicting replay and concurrent send rejected", async () => {
   const f = fixture(),
     r = f.request();
@@ -148,15 +152,21 @@ test("mutation replay is idempotent, conflicting replay and concurrent send reje
   f.service.dispose();
   await turn();
 });
-test("unavailable and virtual models never fallback; wrong identity and invalid fields rejected", () => {
-  const f = fixture();
-  for (const model of ["session-follow/astra", "missing/model"])
-    assert.throws(() => f.service.handle(f.request("start", { model })), /unavailable/);
-  assert.throws(() => f.service.handle({ ...f.request(), serviceEpoch: randomUUID() }), /identity/);
-  assert.throws(() => f.service.handle({ ...f.request(), evil: true }), /Invalid/);
-  assert.equal(f.calls.length, 0);
-  f.service.dispose();
-});
+test(
+  "unavailable and virtual models never fallback; wrong identity and invalid fields " + "rejected",
+  () => {
+    const f = fixture();
+    for (const model of ["session-follow/astra", "missing/model"])
+      assert.throws(() => f.service.handle(f.request("start", { model })), /unavailable/);
+    assert.throws(
+      () => f.service.handle({ ...f.request(), serviceEpoch: randomUUID() }),
+      /identity/,
+    );
+    assert.throws(() => f.service.handle({ ...f.request(), evil: true }), /Invalid/);
+    assert.equal(f.calls.length, 0);
+    f.service.dispose();
+  },
+);
 test("cancel/removal/shutdown abort only side requests and suppress late results", async () => {
   for (const action of ["cancel", "remove", "dispose"]) {
     const f = fixture(),
@@ -201,25 +211,28 @@ test("copied context is bounded and explicitly marks truncation", () => {
   assert.match(result, /Earlier context omitted/);
   assert.ok(result.length < 40100);
 });
-test("factory starts no service until session_start, reload cleanup cannot clear a newer service", async () => {
-  const handlers = new Map();
-  extension({ on: (name, fn) => handlers.set(name, fn), registerCommand() {} });
-  const f = fixture(),
-    previous = globalThis.__paeBtwV1;
-  delete globalThis.__paeBtwV1;
-  try {
-    assert.equal(globalThis.__paeBtwV1, undefined);
-    await handlers.get("session_start")({}, f.ctx);
-    const old = globalThis.__paeBtwV1;
-    assert.equal(old.sessionId, "parent");
-    const newer = { test: true };
-    globalThis.__paeBtwV1 = newer;
-    await handlers.get("session_shutdown")({});
-    assert.equal(globalThis.__paeBtwV1, newer);
-    assert.throws(() => old.handle({}), /changed/);
-  } finally {
-    f.service.dispose();
-    if (previous) globalThis.__paeBtwV1 = previous;
-    else delete globalThis.__paeBtwV1;
-  }
-});
+test(
+  "factory starts no service until session_start, reload cleanup cannot clear a newer " + "service",
+  async () => {
+    const handlers = new Map();
+    extension({ on: (name, fn) => handlers.set(name, fn), registerCommand() {} });
+    const f = fixture(),
+      previous = globalThis.__paeBtwV1;
+    delete globalThis.__paeBtwV1;
+    try {
+      assert.equal(globalThis.__paeBtwV1, undefined);
+      await handlers.get("session_start")({}, f.ctx);
+      const old = globalThis.__paeBtwV1;
+      assert.equal(old.sessionId, "parent");
+      const newer = { test: true };
+      globalThis.__paeBtwV1 = newer;
+      await handlers.get("session_shutdown")({});
+      assert.equal(globalThis.__paeBtwV1, newer);
+      assert.throws(() => old.handle({}), /changed/);
+    } finally {
+      f.service.dispose();
+      if (previous) globalThis.__paeBtwV1 = previous;
+      else delete globalThis.__paeBtwV1;
+    }
+  },
+);

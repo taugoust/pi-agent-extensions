@@ -138,7 +138,8 @@ export class TuiWorkerServer {
         this.state.verificationQuarantine = this.store.report(this.state.sequence + 1, {
           untrustedRuntimeVerification: prior,
           error:
-            "Verification identity/contract changed; retained for inspection only, never authorizes command replay or job cleanup",
+            "Verification identity/contract changed; retained for inspection only, never " +
+            "authorizes command replay or job cleanup",
         });
       }
       // Restart never replays a command. Existing owned jobs remain visible to ordinary cleanup.
@@ -595,7 +596,11 @@ export class TuiWorkerServer {
     this.state.lastReport = undefined;
     this.persist();
     return (
-      "One automatic continuation of the same assignment. Continue only the routine remaining work already authorized by the original task and acceptance criteria. No additional authority is granted. Stop and report blocked if external input, permissions, safety decisions or scope changes are needed. This budget is now exhausted; report an updated task_outcome before returning. Recorded next action (model-reported): " +
+      "One automatic continuation of the same assignment. Continue only the routine remaining " +
+      "work already authorized by the original task and acceptance criteria. No additional " +
+      "authority is granted. Stop and report blocked if external input, permissions, safety " +
+      "decisions or scope changes are needed. This budget is now exhausted; report an " +
+      "updated task_outcome before returning. Recorded next action (model-reported): " +
       outcome.next_action
     );
   }
@@ -893,7 +898,8 @@ export class TuiWorkerServer {
     )
       return fail(
         "verification_cleanup_incomplete",
-        "Unresolved verification dispatch/evidence blocks recursive reap; recover the supervised job output before removing its worker",
+        "Unresolved verification dispatch/evidence blocks recursive reap; recover the supervised " +
+          "job output before removing its worker",
       );
     if (r.operation === "prepare_reap" && r.force !== true && this.manifest.verification?.length) {
       const current = currentVerification(
@@ -967,7 +973,10 @@ export class TuiWorkerServer {
               code: "interrupt_incomplete",
               receipt: "failed",
               sequence: this.state.sequence,
-              message: `${incomplete}. Cancellation was requested; replacement was not dispatched. Same request ID returns this receipt without retrying. Inspect worker state, then use a new request ID to explicitly retry.`,
+              message:
+                `${incomplete}. Cancellation was requested; replacement was not ` +
+                `dispatched. Same request ID returns this receipt without retrying. Inspect ` +
+                `worker state, then use a new request ID to explicitly retry.`,
               data: { abortRequested: true, replacementDispatched: false },
             });
             this.state.receipts[receiptKey].response = response;
@@ -1265,7 +1274,8 @@ export class TuiWorkerServer {
     try {
       if (!this.adapter.prepareJobReap)
         throw new Error(
-          "Child-local job cleanup controller unavailable; keep worker alive and reload/recover its controller",
+          "Child-local job cleanup controller unavailable; keep worker alive and reload/recover " +
+            "its controller",
         );
       const goal = this.adapter.goalState?.();
       const allowFinishedWaiters =
@@ -1360,7 +1370,8 @@ export class TuiWorkerServer {
           /* Persistence failure never permits sealing or deletion. */
         }
       }
-      const message = `Worker reap refused: ${error instanceof Error ? error.message : String(error)}`;
+      const message =
+        `Worker reap refused: ` + `${error instanceof Error ? error.message : String(error)}`;
       const bytes = Buffer.from(message);
       let end = Math.min(bytes.length, 8192);
       while (end < bytes.length && end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
@@ -1552,7 +1563,12 @@ export class TuiWorkerServer {
           request = decodeTuiWorkerRequest(bytes.subarray(0, newline));
         } catch {
           socket.end(
-            `${JSON.stringify({ protocol: 1, ok: false, code: "invalid", message: "Invalid worker frame" })}\n`,
+            `${JSON.stringify({
+              protocol: 1,
+              ok: false,
+              code: "invalid",
+              message: "Invalid " + "worker frame",
+            })}\n`,
           );
           return;
         }
@@ -1563,7 +1579,13 @@ export class TuiWorkerServer {
           () => {
             if (!socket.destroyed)
               socket.end(
-                `${JSON.stringify(this.response(request, { ok: false, code: "ambiguous", message: "Worker dispatch failed; inspect retained state before retrying" }))}\n`,
+                `${JSON.stringify(
+                  this.response(request, {
+                    ok: false,
+                    code: "ambiguous",
+                    message: "Worker dispatch failed; inspect retained state before retrying",
+                  }),
+                )}\n`,
               );
           },
         );

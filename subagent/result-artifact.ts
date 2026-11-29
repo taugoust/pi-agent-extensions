@@ -65,7 +65,11 @@ function cleanText(value: unknown): string {
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(
-      /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|password|passwd|secret)\b\s*[:=]\s*[^\s,;]+/gi,
+      new RegExp(
+        String.raw`\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|` +
+          String.raw`password|passwd|secret)\b\s*[:=]\s*[^\s,;]+`,
+        "gi",
+      ),
       "$1=[redacted]",
     )
     .replace(
@@ -193,7 +197,8 @@ export function extractRetainedSubagentReports(source: unknown): RetainedSubagen
     const metadata = [
       ...(result?.task_outcome
         ? [
-            `Task outcome (model-reported, not independently verified): ${JSON.stringify(result.taskOutcome ?? result.task_outcome)}`,
+            `Task outcome (model-reported, not independently verified): ` +
+              `${JSON.stringify(result.taskOutcome ?? result.task_outcome)}`,
           ]
         : []),
       ...(result?.rpcDiagnostics
@@ -242,7 +247,10 @@ export function extractRetainedSubagentReports(source: unknown): RetainedSubagen
   return fallback ? [{ label: "result", text: fallback }] : [];
 }
 
-/** Keep complete reports available to the in-process background adopter without serializing them into Pi details. */
+/**
+ * Keep complete reports available to the in-process background adopter without serializing them
+ * into Pi details.
+ */
 export function attachRetainedReports<T extends object>(
   target: T,
   reports: RetainedSubagentReport[],

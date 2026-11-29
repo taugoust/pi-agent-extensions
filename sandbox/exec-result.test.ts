@@ -263,7 +263,8 @@ const failureTextCases: Array<{
     name: "queue timeout",
     failure: { source: "top-level", failureKind: "queue_timeout", message: "queue deadline" },
     expected:
-      "Command was not executed: it timed out waiting in the AgentSH execution queue. queue deadline",
+      "Command was not executed: it timed out waiting in the AgentSH execution queue. " +
+      "queue deadline",
   },
   {
     name: "queued cancellation",
@@ -313,7 +314,8 @@ const failureTextCases: Array<{
       code: "E_POLICY_DENIED",
     },
     expected:
-      "Command was not executed: AgentSH policy or approval denied it. E_POLICY_DENIED Retrying the command asks the user for approval when policy allows it.",
+      "Command was not executed: AgentSH policy or approval denied it. E_POLICY_DENIED " +
+      "Retrying the command asks the user for approval when policy allows it.",
   },
   {
     name: "pre-exec refusal",
@@ -324,7 +326,8 @@ const failureTextCases: Array<{
       message: "helper unavailable",
     },
     expected:
-      "Command was not executed: AgentSH pre-execution/helper enforcement failed. helper unavailable",
+      "Command was not executed: AgentSH pre-execution/helper enforcement failed. " +
+      "helper unavailable",
   },
   {
     name: "contradictory started pre-exec cleanup",
@@ -335,13 +338,17 @@ const failureTextCases: Array<{
       message: "cleanup failed",
     },
     expected:
-      "Command started, but AgentSH enforcement cleanup failed; side effects may have occurred and the command must not be replayed automatically. cleanup failed",
+      "Command started, but AgentSH enforcement cleanup failed; " +
+      "side effects may have occurred and the command must not be replayed automatically. " +
+      "cleanup failed",
   },
   {
     name: "post-start cleanup",
     failure: { source: "top-level", failureKind: "post_start_cleanup", message: "cleanup failed" },
     expected:
-      "Command started, but AgentSH cleanup failed; side effects may have occurred and the command must not be replayed automatically. cleanup failed",
+      "Command started, but AgentSH cleanup failed; " +
+      "side effects may have occurred and the command must not be replayed automatically. " +
+      "cleanup failed",
   },
   {
     name: "request validation",

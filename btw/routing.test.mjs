@@ -96,79 +96,86 @@ function setup({
     },
   };
 }
-test("Paseo service rebinds existing-thread follow-ups across providers and named account changes", async () => {
-  const { ctx, profile, dispatches, prepared, dispose } = setup();
-  try {
-    const service = createBtwService(ctx, "alpha/role");
-    const request = (operation, threadId, fields = {}) =>
-      service.handle({
-        operation,
-        sessionId: service.sessionId,
-        serviceEpoch: service.serviceEpoch,
-        ...(operation === "snapshot" ? {} : { requestId: randomUUID() }),
-        threadId,
-        ...fields,
+test(
+  "Paseo service rebinds existing-thread follow-ups across providers " +
+    "and named account changes",
+  async () => {
+    const { ctx, profile, dispatches, prepared, dispose } = setup();
+    try {
+      const service = createBtwService(ctx, "alpha/role");
+      const request = (operation, threadId, fields = {}) =>
+        service.handle({
+          operation,
+          sessionId: service.sessionId,
+          serviceEpoch: service.serviceEpoch,
+          ...(operation === "snapshot" ? {} : { requestId: randomUUID() }),
+          threadId,
+          ...fields,
+        });
+      const id = randomUUID();
+      request("start", id, { question: "first", model: "alpha/role", context: "none" });
+      await new Promise((r) => setTimeout(r, 10));
+      profile.providerId = "beta";
+      ctx.model = model("beta");
+      profile.accountId = "Named-B";
+      profile.revision++;
+      const currentSnapshot = request("snapshot", id);
+      assert.equal(currentSnapshot.threads[0].model, "beta/role");
+      assert.ok(currentSnapshot.models.includes("beta/role"));
+      const newId = randomUUID();
+      request("start", newId, {
+        question: "new provider thread",
+        model: "beta/role",
+        context: "none",
       });
-    const id = randomUUID();
-    request("start", id, { question: "first", model: "alpha/role", context: "none" });
-    await new Promise((r) => setTimeout(r, 10));
-    profile.providerId = "beta";
-    ctx.model = model("beta");
-    profile.accountId = "Named-B";
-    profile.revision++;
-    const currentSnapshot = request("snapshot", id);
-    assert.equal(currentSnapshot.threads[0].model, "beta/role");
-    assert.ok(currentSnapshot.models.includes("beta/role"));
-    const newId = randomUUID();
-    request("start", newId, {
-      question: "new provider thread",
-      model: "beta/role",
-      context: "none",
-    });
-    await new Promise((r) => setTimeout(r, 10));
-    request("send", id, { question: "follow-up" });
-    await new Promise((r) => setTimeout(r, 10));
-    profile.accountId = "Named-C";
-    profile.revision++;
-    request("send", id, { question: "account-only change" });
-    await new Promise((r) => setTimeout(r, 10));
-    profile.providerId = "alpha";
-    ctx.model = model("alpha");
-    profile.revision++;
-    request("send", id, { question: "reverse provider" });
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(
-      dispatches.map((d) => d.provider),
-      ["alpha", "beta", "beta", "beta", "alpha"],
-    );
-    assert.deepEqual(
-      dispatches.map((d) => d.binding?.accountId),
-      ["Named-A", "Named-B", "Named-B", "Named-C", "Named-C"],
-    );
-    assert.deepEqual(
-      prepared.map((p) => p.accountId),
-      ["Named-A", "Named-B", "Named-B", "Named-C", "Named-C"],
-    );
-    service.dispose();
-  } finally {
-    dispose();
-  }
-});
-test("a dispatch keeps its captured provider/account profile when routing changes in flight", async () => {
-  const { ctx, profile, dispose } = setup();
-  try {
-    const captured = await prepareSessionRoutingRequest(ctx);
-    profile.providerId = "beta";
-    profile.accountId = "Named-B";
-    profile.revision++;
-    const selector = (await import("../shared/session-routing.ts")).resolveSessionModelSelector(
-      ctx,
-      "alpha/role",
-      captured,
-    );
-    assert.equal(selector, "alpha/role");
-    assert.equal(captured.accountId, "Named-A");
-  } finally {
-    dispose();
-  }
-});
+      await new Promise((r) => setTimeout(r, 10));
+      request("send", id, { question: "follow-up" });
+      await new Promise((r) => setTimeout(r, 10));
+      profile.accountId = "Named-C";
+      profile.revision++;
+      request("send", id, { question: "account-only change" });
+      await new Promise((r) => setTimeout(r, 10));
+      profile.providerId = "alpha";
+      ctx.model = model("alpha");
+      profile.revision++;
+      request("send", id, { question: "reverse provider" });
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(
+        dispatches.map((d) => d.provider),
+        ["alpha", "beta", "beta", "beta", "alpha"],
+      );
+      assert.deepEqual(
+        dispatches.map((d) => d.binding?.accountId),
+        ["Named-A", "Named-B", "Named-B", "Named-C", "Named-C"],
+      );
+      assert.deepEqual(
+        prepared.map((p) => p.accountId),
+        ["Named-A", "Named-B", "Named-B", "Named-C", "Named-C"],
+      );
+      service.dispose();
+    } finally {
+      dispose();
+    }
+  },
+);
+test(
+  "a dispatch keeps its captured provider/account profile " + "when routing changes in flight",
+  async () => {
+    const { ctx, profile, dispose } = setup();
+    try {
+      const captured = await prepareSessionRoutingRequest(ctx);
+      profile.providerId = "beta";
+      profile.accountId = "Named-B";
+      profile.revision++;
+      const selector = (await import("../shared/session-routing.ts")).resolveSessionModelSelector(
+        ctx,
+        "alpha/role",
+        captured,
+      );
+      assert.equal(selector, "alpha/role");
+      assert.equal(captured.accountId, "Named-A");
+    } finally {
+      dispose();
+    }
+  },
+);

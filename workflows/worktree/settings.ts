@@ -284,7 +284,9 @@ function invalid(path: string, fallback: string, reason: string): LoadedWorktree
     path,
     effectiveRoot: fallback,
     source: "default",
-    warning: `${SETTINGS_FILE} ignored (${path}: ${reason}); using the safe default or last valid root without overwriting the file.`,
+    warning:
+      `${SETTINGS_FILE} ignored (${path}: ${reason}); using the safe default or last ` +
+      `valid root without overwriting the file.`,
   };
 }
 

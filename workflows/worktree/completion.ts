@@ -31,7 +31,16 @@ export async function completionFlow(
       action === "complete"
         ? "Mark owned worktree complete?"
         : "Clean up completed owned worktree?",
-      `${taskId}\n${record.path}\nBranch: ${record.branch}\n\n${action === "complete" ? `${reason}\n\nThis records the owner's judgment only; it does not infer a merge or delete anything.` : "Removes this harness-created checkout and its exact completed branch. Active users, remaining files (including ignored files), changed identity, retained evidence or explicit retention block cleanup. No force removal is permitted."}`,
+      `${taskId}\n${record.path}\nBranch: ${record.branch}\n\n` +
+        `${
+          action === "complete"
+            ? `${reason}\n\nThis records the owner's judgment only; ` +
+              "it does not infer a merge or delete anything."
+            : "Removes this harness-created " +
+              "checkout and its exact completed branch. Active users, remaining files (including " +
+              "ignored files), changed identity, retained evidence or explicit retention block " +
+              "cleanup. No force removal is permitted."
+        }`,
     ))
   )
     return;

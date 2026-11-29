@@ -1333,7 +1333,8 @@ export function createWorkflowService(
             (!Number.isSafeInteger(budget) || budget < 1 || budget > 1_000_000))
         )
           throw new Error(
-            "Provide an objective of 1–4000 characters and an optional budget between 1 and 1000000",
+            "Provide an objective of 1–4000 characters and an optional budget between 1 and " +
+              "1000000",
           );
       }
       if (r.action === "goal.add_task") {

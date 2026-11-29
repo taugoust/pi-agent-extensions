@@ -48,7 +48,9 @@ let
   old = make false { };
   current = make true { };
   disabled = make true { home.file."${root}/extensions/stamp".enable = false; };
-  redirected = make true { home.file."${root}/extensions/stamp".target = "custom/extensions/stamp"; };
+  redirected = make true {
+    home.file."${root}/extensions/stamp".target = "custom/extensions/stamp";
+  };
   oldGeneration = pkgs.runCommand "home-manager-generation" { } ''
     mkdir "$out"
     ln -s ${old.home-files} "$out/home-files"
@@ -73,7 +75,7 @@ assert !(current.home.file ? "${root}/extensions/accounts");
 assert
   !(lib.hasInfix "${root}/extensions/stamp" disabled.home.activation.piMigrateExtensionLinks.data);
 assert
-  !(lib.hasInfix "${root}/extensions/stamp" redirected.home.activation.piMigrateExtensionLinks.data);
+  !lib.hasInfix "${root}/extensions/stamp" redirected.home.activation.piMigrateExtensionLinks.data;
 pkgs.runCommand "extension-link-migration-check"
   {
     nativeBuildInputs = [

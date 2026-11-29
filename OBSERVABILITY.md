@@ -121,7 +121,12 @@ remain owned by Pi commands/settings files; this first remote panel is read-only
 ## Validation and remaining verification
 
 - Pure helper and integration tests:
-  `nix shell nixpkgs#bun --command bun test stamp progress cache-hit-monitor shared/observability.test.ts`.
+
+  ```sh
+  nix shell nixpkgs#bun --command bun test stamp progress cache-hit-monitor \
+    shared/observability.test.ts
+  ```
+
 - Real Pi runtime, deterministic provider, no network:
   `node --test shared/observability-runtime.mjs`.
 - Strict TypeScript check and `checks.<system>.observability` validate runtime imports/module

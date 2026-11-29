@@ -273,7 +273,10 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   spawnSubagent(params: JsonObject, options?: AgentSHSpawnSubagentOptions): Promise<unknown>;
   subagentAdapter?: AgentSHSubagentAdapter;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
-  /** Resolve a control-plane, real-workspace, shadow-worktree, or relative path to the supervisor-visible path. */
+  /**
+   * Resolve a control-plane, real-workspace, shadow-worktree, or relative path to the
+   * supervisor-visible path.
+   */
   toSupervisorPath(path: string, cwd?: string): string;
   getSupervisorMetadata(): AgentSHSupervisorMetadata | undefined;
   getSupervisorState(): {

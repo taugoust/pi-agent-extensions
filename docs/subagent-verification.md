@@ -55,8 +55,17 @@ still wait for execution to settle. No gates means `not-configured`, not a verif
 ungated delivery and ordinary cleanup remain supported. Retained results cannot substitute for a
 live verification credential.
 
-For exceptional abandonment, use
-`subagent({operation:"reap", job_id:"subagent-job-...", force:true, reason:"Why normal verification is being bypassed"})`.
+For exceptional abandonment, use this call:
+
+```js
+subagent({
+  operation: "reap",
+  job_id: "subagent-job-...",
+  force: true,
+  reason: "Why normal verification is being bypassed",
+});
+```
+
 `force` is a flag, not a separate command. Omitted `force` and `force:false` both take the normal
 gated path; `reason` is allowed only with `force:true`. The bypass is durably recorded and never
 changes failed checks into passed checks or grants accepted delivery. It bypasses **only** the

@@ -35,7 +35,10 @@ export function warningTitle(
   const percentage = Math.round(usage.percent);
   const tokens = usage.tokens == null ? "unknown" : Math.round(usage.tokens).toLocaleString();
   const window = usage.contextWindow.toLocaleString();
-  return `Model: ${model}\nLast model response: ${minutes} minutes ago\nContext: ${tokens} / ${window} tokens (${percentage}%). The model cache may have expired.`;
+  return (
+    `Model: ${model}\nLast model response: ${minutes} minutes ago\nContext: ${tokens} / ` +
+    `${window} tokens (${percentage}%). The model cache may have expired.`
+  );
 }
 
 export function shouldWarn(

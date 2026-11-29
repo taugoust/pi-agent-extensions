@@ -237,7 +237,9 @@ Offline deterministic checks (registry, real service with narrowly mocked legacy
 dependencies, and child seam with an injected engine):
 
 ```sh
-node --experimental-transform-types --test workflows/delegated-goals.test.ts workflows/delegated-service.test.mjs workflows/delegated-child.test.mjs workflows/delegated-restore.test.mjs
+node --experimental-transform-types --test \
+  workflows/delegated-goals.test.ts workflows/delegated-service.test.mjs \
+  workflows/delegated-child.test.mjs workflows/delegated-restore.test.mjs
 ```
 
 These tests do not launch Pi workers or call a model. They do not substitute for SDK/provider
@@ -305,7 +307,9 @@ contract.
 
 ```json
 {"scope":"saved","action":"list"}
-{"scope":"saved","action":"create","objective":"Fix coordinator visibility and lifecycle integration","steps":[{"text":"Verify normal task registration and steering","status":"pending"}]}
+{"scope":"saved","action":"create",
+  "objective":"Fix coordinator visibility and lifecycle integration",
+  "steps":[{"text":"Verify normal task registration and steering","status":"pending"}]}
 {"scope":"saved","action":"status","goal_id":"<existing saved ID>"}
 {"scope":"saved","action":"start","goal_id":"<existing saved ID>"}
 ```
@@ -392,7 +396,12 @@ After reload, an already-applied request has a stale revision and fails closed r
 another task: inspect status and do not blindly retry with a new revision/request ID.
 
 Fixture-only regressions:
-`node --experimental-transform-types --test workflows/saved-goal-tasks.test.ts workflows/delegated-service.test.mjs`.
+
+```sh
+node --experimental-transform-types --test \
+  workflows/saved-goal-tasks.test.ts workflows/delegated-service.test.mjs
+```
+
 Real offline Pi tool/schema regression:
 `node tests/saved-goal-checklist-runtime.mjs <installed-pi-package-directory>`. Neither touches
 active user Goals.
@@ -425,7 +434,7 @@ complete it. Supply a nonempty verification summary:
 ```json
 {
   "action": "complete",
-  "summary": "Verified the outcome and every required task with passing tests and inspected results."
+  "summary": "Verified the outcome and all required tasks with passing tests and inspected results."
 }
 ```
 
@@ -566,9 +575,14 @@ delivery and wait only when no independent parent work remains—not poll merely
 active.
 
 Installed-bundle verification:
-`PI_GOAL_TEST_SOURCE=/nix/store/...-pi-extension-bundle node tests/goal-wait-runtime.mjs <installed-pi-package>`
-exercises real Pi sessions with an offline scripted provider, without paid calls or changes to user
-goals.
+
+```sh
+PI_GOAL_TEST_SOURCE=/nix/store/...-pi-extension-bundle \
+  node tests/goal-wait-runtime.mjs <installed-pi-package>
+```
+
+This exercises real Pi sessions with an offline scripted provider, without paid calls or changes to
+user goals.
 
 ## Goal boundaries
 

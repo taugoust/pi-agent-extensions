@@ -45,7 +45,8 @@ export async function workspaceRepositories(
     if (scan.aborted) limited = true;
     if (limited)
       warnings.push(
-        "Repository discovery is partial or timed out; open a repository directly for a narrower view.",
+        "Repository discovery is partial or timed out; open a repository directly for a narrower " +
+          "view.",
       );
     return { active: undefined as string | undefined, roots, limited, warnings };
   };

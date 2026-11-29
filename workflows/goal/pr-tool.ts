@@ -27,7 +27,8 @@ export const GOAL_PR_EVENT_MESSAGE_TYPE = "goal-pr-event";
 const DESCRIPTION = [
   "Record a pull or merge request this goal produced, as host/owner/repo#number or its URL.",
   "The goal can only complete once all its PRs are merged with green CI.",
-  "While the goal waits, you are woken when a PR gets a review, comment, push, CI result, merge or close.",
+  "While the goal waits, you are woken when a PR gets a review, comment, push, CI result, merge " +
+    "or close.",
   "When a PR merges, the worktree it came from is completed and cleaned up.",
   "Set remove to true to drop a PR recorded by mistake.",
 ].join(" ");
@@ -58,13 +59,19 @@ export async function unmergedPrs(
 
   const closed = results.filter((result) => result.check.verdict === "closed");
   if (closed.length)
-    return `${closed.map((result) => describe(result.pr)).join(", ")} closed without merging; report the goal blocked with goal_blocked`;
+    return (
+      `${closed.map((result) => describe(result.pr)).join(", ")} closed without merging; ` +
+      `report the goal blocked with goal_blocked`
+    );
   const waiting = results.filter((result) => result.check.verdict !== "ok");
   if (!waiting.length) return undefined;
   const lines = waiting.map(
     ({ pr, check }) => `${describe(pr)}: ${check.state}, CI ${check.ci ?? "unknown"}`,
   );
-  return `these PRs are not merged with green CI yet: ${lines.join("; ")}. Wait for them with goal_wait`;
+  return (
+    `these PRs are not merged with green CI yet: ${lines.join("; ")}. Wait for them with ` +
+    `goal_wait`
+  );
 }
 
 /** Complete and clean up the coordinator's worktree that a merged PR came from.
@@ -85,10 +92,14 @@ async function completeMergedWorktree(
     await markWorktreeComplete(host, worktree.taskId, `PR merged: ${pr.url}`);
     const result = await cleanupCompletedWorktree(host, worktree.taskId);
     return result.blockedReason
-      ? `Its worktree ${worktree.path} is marked complete, but cleanup is blocked: ${result.blockedReason}`
+      ? `Its worktree ${worktree.path} is marked complete, but cleanup is blocked: ` +
+          `${result.blockedReason}`
       : `Its worktree ${worktree.path} is cleaned up.`;
   } catch (error) {
-    return `Its worktree could not be completed: ${error instanceof Error ? error.message : String(error)}`;
+    return (
+      `Its worktree could not be completed: ` +
+      `${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -97,7 +108,10 @@ function eventSummary(pr: GoalPr, event: PrEvent): string {
     case "merged":
       return `${describe(pr)} was merged.`;
     case "closed":
-      return `${describe(pr)} was closed without merging. Report the goal blocked with goal_blocked unless the user wants otherwise.`;
+      return (
+        `${describe(pr)} was closed without merging. Report the goal blocked with ` +
+        `goal_blocked unless the user wants otherwise.`
+      );
     case "review":
       return `${describe(pr)} got a review (${String(event.state ?? "unknown")}).`;
     case "comment":
@@ -201,7 +215,9 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
           content: [
             {
               type: "text",
-              text: `Recorded ${describe(pr)} (${pr.state}). The goal completes once its PRs are merged with green CI.`,
+              text:
+                `Recorded ${describe(pr)} (${pr.state}). The goal completes once its PRs are ` +
+                `merged with green CI.`,
             },
           ],
           details: { prs: next },

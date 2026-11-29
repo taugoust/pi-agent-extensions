@@ -10,7 +10,8 @@
  * - Ctrl+O opens the diff in an external viewer (nvim/vim/diff).
  * - After editing, the diff is regenerated and shown again for approval.
  * - Attached Paseo sessions receive approve/reject cards with the proposed content or diff.
- * - Esc opens a rejection-reason prompt; type a message to send back to the model, or just press Enter to reject silently.
+ * - Esc opens a rejection-reason prompt; type a message to send back to the model, or just
+ *   press Enter to reject silently.
  * - Toggle with /slow-mode command.
  * - Status bar shows "slow ■" when active.
  *
@@ -235,7 +236,9 @@ export default function slowMode(pi: ExtensionAPI) {
     // Add a note to the result indicating content was edited
     const note = {
       type: "text" as const,
-      text: `\n\n**Note:** Content was modified in slow mode review before applying (${lineDiffText}).`,
+      text:
+        `\n\n**Note:** Content was modified in slow mode review before applying ` +
+        `(${lineDiffText}).`,
     };
 
     return {
@@ -437,8 +440,10 @@ export default function slowMode(pi: ExtensionAPI) {
       if (!match.found) {
         throw new Error(
           normalizedEdits.length === 1
-            ? `Could not find the exact text in ${path}. The old text must match exactly including all whitespace and newlines.`
-            : `Could not find edits[${i}] in ${path}. The oldText must match exactly including all whitespace and newlines.`,
+            ? `Could not find the exact text in ${path}. The old text must match exactly ` +
+                `including all whitespace and newlines.`
+            : `Could not find edits[${i}] in ${path}. The oldText must match exactly including ` +
+                `all whitespace and newlines.`,
         );
       }
 
@@ -446,8 +451,10 @@ export default function slowMode(pi: ExtensionAPI) {
       if (occurrences > 1) {
         throw new Error(
           normalizedEdits.length === 1
-            ? `Found ${occurrences} occurrences of the text in ${path}. The text must be unique. Please provide more context to make it unique.`
-            : `Found ${occurrences} occurrences of edits[${i}] in ${path}. Each oldText must be unique. Please provide more context to make it unique.`,
+            ? `Found ${occurrences} occurrences of the text in ${path}. The text must be unique. ` +
+                `Please provide more context to make it unique.`
+            : `Found ${occurrences} occurrences of edits[${i}] in ${path}. Each oldText must be ` +
+                `unique. Please provide more context to make it unique.`,
         );
       }
 
@@ -483,7 +490,8 @@ export default function slowMode(pi: ExtensionAPI) {
     if (baseContent === newContent) {
       throw new Error(
         normalizedEdits.length === 1
-          ? `No changes made to ${path}. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected.`
+          ? `No changes made to ${path}. The replacement produced identical content. This might ` +
+              `indicate an issue with special characters or the text not existing as expected.`
           : `No changes made to ${path}. The replacements produced identical content.`,
       );
     }
@@ -1243,7 +1251,8 @@ export default function slowMode(pi: ExtensionAPI) {
             add(
               theme.fg(
                 "dim",
-                ` Enter approve • Esc reject with reason • Ctrl+E edit • Ctrl+O view diff • j/k u/d gg/G scroll`,
+                ` Enter approve • Esc reject with reason • Ctrl+E edit • Ctrl+O view diff • j/k ` +
+                  `u/d gg/G scroll`,
               ),
             );
           }

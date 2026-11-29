@@ -28,16 +28,22 @@ with tempfile.TemporaryDirectory(prefix="pi-foreground-reload-") as tmp:
     for folder in folders:
         (old_source / folder).mkdir(parents=True)
     # Previous source was healthy but predates this new shared module.
-    (old_source / "permission-gate/index.ts").write_text('''
+    (old_source / "permission-gate/index.ts").write_text(
+        '''
 export default function(pi) {
-  pi.registerCommand("permission-gate", { handler: async (_args, ctx) => ctx.ui.notify("OLD_GATE") });
+  pi.registerCommand("permission-gate", { handler: async (_args, ctx) => '''
+        '''ctx.ui.notify("OLD_GATE") });
 }
-''')
-    (old_source / "questionnaire/index.ts").write_text('''
+'''
+    )
+    (old_source / "questionnaire/index.ts").write_text(
+        '''
 export default function(pi) {
-  pi.registerCommand("questionnaire", { handler: async (_args, ctx) => ctx.ui.notify("OLD_QUESTIONNAIRE") });
+  pi.registerCommand("questionnaire", { handler: async (_args, ctx) => '''
+        '''ctx.ui.notify("OLD_QUESTIONNAIRE") });
 }
-''')
+'''
+    )
     for folder in folders:
         (live / folder).symlink_to(old_source / folder)
 
@@ -71,7 +77,10 @@ export default function(pi) {
     def command(name, expected=None):
         global buffered
         request_id = f"{name}-{time.monotonic_ns()}"
-        process.stdin.write((json.dumps({"id": request_id, "type": "prompt", "message": "/" + name}) + "\n").encode())
+        process.stdin.write(
+            (json.dumps({"id": request_id, "type": "prompt", "message": "/" + name})
+             + "\n").encode()
+        )
         process.stdin.flush()
         deadline = time.monotonic() + 15
         replied, observed = False, expected is None
@@ -91,9 +100,14 @@ export default function(pi) {
                 data = os.read(process.stdout.fileno(), 65536)
                 if not data:
                     stderr = process.stderr.read().decode("utf-8", errors="replace")
-                    raise AssertionError(f"Pi exited (returncode={process.poll()}): {stderr[-8000:]}")
+                    raise AssertionError(
+                        f"Pi exited (returncode={process.poll()}): {stderr[-8000:]}"
+                    )
                 buffered += data
-        raise AssertionError(f"{name}: reply={replied}, expected={expected}, observed={observed}; frames={observed_frames[-30:]!r}")
+        raise AssertionError(
+            f"{name}: reply={replied}, expected={expected}, observed={observed}; "
+            f"frames={observed_frames[-30:]!r}"
+        )
 
     try:
         command("permission-gate", "OLD_GATE")
@@ -108,7 +122,10 @@ export default function(pi) {
             link.symlink_to(new_source / folder)
         command("reloadtest")
         command("gateprobe", "GATE_PROBE_OK")
-        print("PASS: old .js import fails across symlink retarget; explicit .ts import reloads successfully")
+        print(
+            "PASS: old .js import fails across symlink retarget; "
+            "explicit .ts import reloads successfully"
+        )
     finally:
         process.terminate()
         process.communicate(timeout=5)

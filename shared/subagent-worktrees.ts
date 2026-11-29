@@ -285,7 +285,8 @@ export async function saveOwnedWorktree(record: OwnedWorktree) {
   const document = JSON.stringify(record);
   if (Buffer.byteLength(document) > 16384)
     throw new Error(
-      "Worktree ownership record exceeds the 16 KiB durable inventory limit; audit history was not dropped, so operator archival/review is required before retrying",
+      "Worktree ownership record exceeds the 16 KiB durable inventory limit; audit history was " +
+        "not dropped, so operator archival/review is required before retrying",
     );
   await fs.mkdir(registry(), { recursive: true, mode: 0o700 });
   const stat = await fs.lstat(registry());
@@ -454,7 +455,8 @@ async function acquireRepositoryAllocation(repository: string, signal?: AbortSig
         throw new Error("Repository allocation lock is unsafe; operator review required");
       if (Date.now() >= deadline)
         throw new Error(
-          "Repository allocation is locked; wait or review interrupted operation (stale locks are never stolen)",
+          "Repository allocation is locked; wait or review interrupted operation (stale locks " +
+            "are never stolen)",
         );
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -752,10 +754,11 @@ export function descriptiveWorktreeBranch(
 ): string {
   if (override !== undefined) return override;
   const task = spec.task.trim();
-  const intent =
-    /^(implement|add|create|build|introduce|fix|repair|resolve|upgrade|bump|update|document|docs|documentation)\b[\s:,-]*/i.exec(
-      task,
-    );
+  const intent = new RegExp(
+    String.raw`^(implement|add|create|build|introduce|fix|repair|resolve|upgrade|bump|update|` +
+      String.raw`document|docs|documentation)\b[\s:,-]*`,
+    "i",
+  ).exec(task);
   const intentWord = intent?.[1].toLowerCase();
   const prefix =
     intentWord && /^(implement|add|create|build|introduce)$/.test(intentWord)
@@ -810,7 +813,11 @@ async function canonicalFuturePath(path: string): Promise<string> {
   return join(await fs.realpath(ancestor), ...suffix);
 }
 function attachContext(child: Child, record: OwnedWorktree) {
-  const note = `[Isolated worktree]\nWork in ${record.path} on branch ${record.branch}. The source checkout ${record.repo} is separate and must remain unchanged. Treat paths referring to that checkout as references; make your edits in this worktree. Retain the worktree and branch for parent review; do not merge or remove them automatically.`;
+  const note =
+    `[Isolated worktree]\nWork in ${record.path} on branch ${record.branch}. The ` +
+    `source checkout ${record.repo} is separate and must remain unchanged. Treat paths referring ` +
+    `to that checkout as references; make your edits in this worktree. Retain the worktree and ` +
+    `branch for parent review; do not merge or remove them automatically.`;
   if (!child.spec.systemPrompt?.includes(note))
     child.spec.systemPrompt = [child.spec.systemPrompt, note].filter(Boolean).join("\n\n");
 }
@@ -831,7 +838,8 @@ function worktreeInfo(record: OwnedWorktree, borrowed = false): WorktreeInfo {
 async function validateReusableWorktree(record: OwnedWorktree, cwd: string, signal?: AbortSignal) {
   if (record.state !== "ready" || record.error || record.completion || record.reap || record.retain)
     throw new Error(
-      "Retained worktree is failed, completed, retained as evidence or being removed; owner review required",
+      "Retained worktree is failed, completed, retained as evidence or being removed; owner " +
+        "review required",
     );
   if (
     !record.physicalIdentity ||
@@ -952,7 +960,10 @@ async function borrowWorktree(
     attachContext(child, record);
   });
 }
-/** Preflight every requested tree before creating any; never mutate the parent's index or checkout. */
+/**
+ * Preflight every requested tree before creating any; never mutate the parent's index or
+ * checkout.
+ */
 export async function provisionWorktrees(
   children: Child[],
   owner: string,
@@ -1015,7 +1026,8 @@ async function provision(
       repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
     } catch (error) {
       throw new Error(
-        `Automatic worktree requires a Git repository cwd; discover/select its repository first, or set worktree:false for intentional non-Git work. ${String(error)}`,
+        `Automatic worktree requires a Git repository cwd; discover/select its repository first, ` +
+          `or set worktree:false for intentional non-Git work. ${String(error)}`,
       );
     }
     const commonDir = (
@@ -1026,7 +1038,8 @@ async function provision(
     const namespace = await canonicalFuturePath(
       resolve(settings.effectiveRoot, basename(mainPath)),
     );
-    // Ref names are repository-local; target paths are shared by repo basename under the physical configured root.
+    // Ref names are repository-local; target paths are shared by repo basename under the physical
+    // configured root.
     allocationKeys.push(commonDir, `target-namespace:${namespace}`);
   }
   const reserved = new Set(allocationKeys);
@@ -1038,7 +1051,8 @@ async function provision(
         repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
       } catch (error) {
         throw new Error(
-          `Automatic worktree requires a Git repository cwd; discover/select its repository first, or set worktree:false for intentional non-Git work. ${String(error)}`,
+          `Automatic worktree requires a Git repository cwd; discover/select its repository ` +
+            `first, or set worktree:false for intentional non-Git work. ${String(error)}`,
         );
       }
       const commonDir = (
@@ -1051,7 +1065,8 @@ async function provision(
       );
       if (!reserved.has(commonDir) || !reserved.has(`target-namespace:${namespace}`))
         throw new Error(
-          "Repository or worktree target namespace changed during allocation; retry after owner review",
+          "Repository or worktree target namespace changed during allocation; retry after owner " +
+            "review",
         );
     }
     return provisionUnlocked(
@@ -1101,7 +1116,8 @@ async function provisionUnlocked(
         const record = (await ownedWorktrees(owner)).find((row) => row.taskId === child.taskId);
         if (record?.completion)
           throw new Error(
-            "Completed worktree cannot be resumed; retained completion must be reviewed by its owner",
+            "Completed worktree cannot be resumed; retained completion must be reviewed by its " +
+              "owner",
           );
         if (record?.reap)
           throw new Error(
@@ -1155,7 +1171,8 @@ async function provisionUnlocked(
       repo = await currentWorktreePath(gitClient(), sourceCwd, signal);
     } catch (error) {
       throw new Error(
-        `Automatic worktree requires a Git repository cwd; discover/select its repository first, or set worktree:false for intentional non-Git work. ${String(error)}`,
+        `Automatic worktree requires a Git repository cwd; discover/select its repository first, ` +
+          `or set worktree:false for intentional non-Git work. ${String(error)}`,
       );
     }
     if (option === true) {
@@ -1185,7 +1202,8 @@ async function provisionUnlocked(
     );
     if (status && !choice.changes)
       throw new Error(
-        `Repository ${repo} has uncommitted changes. Set worktree.changes to "include" or "exclude".`,
+        `Repository ${repo} has uncommitted changes. Set worktree.changes to "include" or ` +
+          `"exclude".`,
       );
     const head = await resolveCommit(gitClient(), repo, "HEAD", signal);
     const base = await resolveCommit(gitClient(), repo, choice.base ?? "HEAD", signal);
@@ -1251,7 +1269,8 @@ async function provisionUnlocked(
     }
     if (!branch || !path)
       throw new Error(
-        `No safe branch/path available for ${baseBranch}; namespace conflicts or all bounded candidate paths are occupied`,
+        `No safe branch/path available for ${baseBranch}; namespace conflicts or all bounded ` +
+          `candidate paths are occupied`,
       );
     let ancestor = dirname(path);
     const pathSuffix = [basename(path)];
@@ -1307,7 +1326,8 @@ async function provisionUnlocked(
         );
         if (now && (!choice.changes || (choice.changes === "include" && !delta)))
           throw new Error(
-            "Repository became dirty during preparation; retry with an explicit include or exclude choice",
+            "Repository became dirty during preparation; retry with an explicit include or " +
+              "exclude choice",
           );
         if (
           delta &&
@@ -1319,7 +1339,8 @@ async function provisionUnlocked(
         created.push(record);
         if (signal?.aborted || !current()) throw new Error("Worktree launch context changed");
         // Repository-scoped allocation is held from ref/path inspection through this mutation.
-        // Any Git failure is ambiguous: retain this exact preparing record as failed and never re-plan.
+        // Any Git failure is ambiguous: retain this exact preparing record as failed and never
+        // re-plan.
         await addWorktree(
           gitClient(),
           record.repo,
@@ -1424,7 +1445,11 @@ async function provisionUnlocked(
         });
       });
     throw new Error(
-      `${error instanceof Error ? error.message : error}${created.length ? `; retained worktrees for inspection: ${created.map((row) => row.path).join(", ")}` : ""}`,
+      `${error instanceof Error ? error.message : error}${
+        created.length
+          ? `; retained worktrees ` + `for inspection: ${created.map((row) => row.path).join(", ")}`
+          : ""
+      }`,
     );
   }
 }

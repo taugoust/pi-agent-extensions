@@ -56,7 +56,9 @@ export function selectFetchBackend(
       : "";
   return {
     kind: "unavailable",
-    message: `AgentSH is configured but supervised fetch is unavailable${protocolDetail}${detail}; native fallback is disabled`,
+    message:
+      `AgentSH is configured but supervised fetch is ` +
+      `unavailable${protocolDetail}${detail}; native fallback is disabled`,
   };
 }
 
@@ -154,12 +156,17 @@ export async function executeAgentSHFetch(
   const transfer =
     request.method === "HEAD"
       ? `${curl.join(" ")} --output /dev/null 2>"$curl_error"\ncurl_status=$?\n: >"$body_file"`
-      : `${curl.join(" ")} 2>"$curl_error" | head -c ${maxPlusOne} >"$body_file"\npipeline_status=("\${PIPESTATUS[@]}")\ncurl_status=\${pipeline_status[0]}\nsink_status=\${pipeline_status[1]}\nif [ "$sink_status" -ne 0 ] && [ "$curl_status" -eq 0 ]; then curl_status=68; fi`;
+      : `${curl.join(" ")} 2>"$curl_error" | head -c ${maxPlusOne} >"$body_file"\n` +
+        `pipeline_status=("\${PIPESTATUS[@]}")\ncurl_status=\${pipeline_status[0]}\n` +
+        `sink_status=\${pipeline_status[1]}\n` +
+        `if [ "$sink_status" -ne 0 ] && [ "$curl_status" -eq 0 ]; then curl_status=68; fi`;
   const outputSetup = outputPath
-    ? `output_path=${shellQuote(outputPath)}\noutput_tmp=${shellQuote(`${outputPath}.pi-fetch.${token}.tmp`)}`
+    ? `output_path=${shellQuote(outputPath)}\n` +
+      `output_tmp=${shellQuote(`${outputPath}.pi-fetch.${token}.tmp`)}`
     : "output_path=\noutput_tmp=";
   const publish = outputPath
-    ? `if [ "$curl_status" -eq 0 ] && [ "$body_size" -le ${request.maxBodyBytes} ] && printf %s "$http_status" | grep -Eq '^2[0-9][0-9]$'; then
+    ? `if [ "$curl_status" -eq 0 ] && [ "$body_size" -le ${request.maxBodyBytes} ] && \
+printf %s "$http_status" | grep -Eq '^2[0-9][0-9]$'; then
   mkdir -p -- "$(dirname -- "$output_path")"
   : >"$output_tmp"
   chmod 600 "$output_tmp"
@@ -173,7 +180,8 @@ fi`
 if [ "$body_size" -gt ${request.maxBodyBytes} ]; then exit 65; fi
 if ! printf %s "$http_status" | grep -Eq '^2[0-9][0-9]$'; then exit 66; fi
 [ -z "$output_tmp" ] || exit 67`
-    : `if [ "$curl_status" -ne 0 ] && ! { [ "$curl_status" -eq 23 ] && [ "$body_size" -gt ${request.maxBodyBytes} ]; }; then exit "$curl_status"; fi`;
+    : `if [ "$curl_status" -ne 0 ] && ! { [ "$curl_status" -eq 23 ] && [ "$body_size" -gt ` +
+      `${request.maxBodyBytes} ]; }; then exit "$curl_status"; fi`;
   const command = `set -euo pipefail
 work_dir=$(mktemp -d)
 headers_file="$work_dir/headers"
@@ -190,10 +198,13 @@ body_size=$(wc -c <"$body_file" | tr -d ' ')
 header_size=$(wc -c <"$headers_file" | tr -d ' ')
 http_status=$(sed -n '1p' "$meta_file")
 effective_url=$(sed -n '2p' "$meta_file")
-if [ "$header_size" -le 65536 ]; then headers_b64=$(base64 <"$headers_file" | tr -d '\\r\\n'); else headers_b64=; fi
+if [ "$header_size" -le 65536 ]; then headers_b64=$(base64 <"$headers_file" | \
+tr -d '\\r\\n'); else headers_b64=; fi
 effective_b64=$(printf %s "$effective_url" | base64 | tr -d '\\r\\n')
 error_b64=$(base64 <"$curl_error" | tr -d '\\r\\n')
-printf '\\n%s%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' ${shellQuote(token)} "$curl_status" "$body_size" "$http_status" "$header_size" "$effective_b64" "$headers_b64" "$error_b64" >&2
+printf '\\n%s%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' ${shellQuote(token)} \
+"$curl_status" "$body_size" "$http_status" "$header_size" \
+"$effective_b64" "$headers_b64" "$error_b64" >&2
 ${publish}
 ${finalStatus}`;
 
@@ -237,7 +248,8 @@ ${finalStatus}`;
     );
   if (curlStatus !== 0 && !(curlStatus === 23 && tooLarge)) {
     throw new Error(
-      `AgentSH curl failed with code ${curlStatus}${curlError ? `: ${curlError.slice(0, 500)}` : ""}`,
+      `AgentSH curl failed with code ${curlStatus}` +
+        `${curlError ? `: ${curlError.slice(0, 500)}` : ""}`,
     );
   }
   const exitCode = Number(result.exitCode ?? result.exit_code ?? 0);

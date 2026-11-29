@@ -55,79 +55,85 @@ for (const status of ["completed", "failed", "cancelled"]) {
   });
 }
 
-test("opted-in legacy coordinator remains retained on normal reap without ancestry proof", async (t) => {
-  const childId = `subagent-child-${"b".repeat(24)}`,
-    taskId = `subagent-task-${"c".repeat(24)}`;
-  const f = await fixture(t, {
-    schemaVersion: 3,
-    children: [{ childId, taskId, label: "coordinator", cleanupWorktreesOnReap: true }],
-  });
-  await assert.rejects(
-    f.manager.reapNative(f.id, "owner"),
-    /cannot be proven.*retain the coordinator.*force:true/i,
-  );
-  await stat(f.state);
-  assert.equal((await f.manager.get(f.id)).status, "completed");
-  assert.deepEqual(await (await import("node:fs/promises")).readdir(f.root), ["jobs"]);
-});
+test(
+  "opted-in legacy coordinator remains retained on normal reap " + "without ancestry proof",
+  async (t) => {
+    const childId = `subagent-child-${"b".repeat(24)}`,
+      taskId = `subagent-task-${"c".repeat(24)}`;
+    const f = await fixture(t, {
+      schemaVersion: 3,
+      children: [{ childId, taskId, label: "coordinator", cleanupWorktreesOnReap: true }],
+    });
+    await assert.rejects(
+      f.manager.reapNative(f.id, "owner"),
+      /cannot be proven.*retain the coordinator.*force:true/i,
+    );
+    await stat(f.state);
+    assert.equal((await f.manager.get(f.id)).status, "completed");
+    assert.deepEqual(await (await import("node:fs/promises")).readdir(f.root), ["jobs"]);
+  },
+);
 
-test("forced opted-in legacy reap preserves durable uncertainty and known leftover identities", async (t) => {
-  const childId = `subagent-child-${"b".repeat(24)}`,
-    taskId = `subagent-task-${"c".repeat(24)}`;
-  const f = await fixture(t, {
-    schemaVersion: 3,
-    children: [{ childId, taskId, label: "coordinator", cleanupWorktreesOnReap: true }],
-  });
-  const sessionId = "12345678-1234-1234-1234-123456789abc";
-  const worktree = {
-    ownerSessionId: "owner",
-    taskId,
-    childId,
-    path: "/worktrees/retained",
-    repo: "/repo",
-    commonDir: "/repo/.git",
-    branch: "pi/coordinator-task",
-    physicalIdentity: { dev: "1", ino: "2", birthtimeMs: "3" },
-  };
-  const nestedWorktree = {
-    ownerSessionId: sessionId,
-    taskId: `subagent-task-${"d".repeat(24)}`,
-    childId: `subagent-child-${"e".repeat(24)}`,
-    path: "/worktrees/nested",
-    repo: "/repo",
-    commonDir: "/repo/.git",
-    branch: "pi/nested-task",
-  };
-  const result = await f.manager.reapNative(f.id, "owner", {
-    force: true,
-    reason: "retain after known ownership gap",
-    worktreeInventory: async () => ({
-      knownWorktrees: [worktree, nestedWorktree],
-      provenChildSessions: [{ taskId, childId, sessionId, provenance: "native-task-store" }],
-      uncertainty: ["nested session ancestry unavailable"],
-    }),
-  });
-  const audit = result.worktreeReapAudit!;
-  assert.equal(audit.cleanupAttempted, false);
-  assert.equal(audit.reason, "retain after known ownership gap");
-  assert.deepEqual(audit.knownWorktrees, [worktree, nestedWorktree]);
-  assert.deepEqual(audit.provenChildSessions, [
-    { taskId, childId, sessionId, provenance: "native-task-store" },
-  ]);
-  assert.ok(audit.uncertainty.some((item) => /ancestry/i.test(item)));
-  assert.ok(audit.uncertainty.includes("nested session ancestry unavailable"));
-  assert.equal((await stat(audit.auditPath)).mode & 0o777, 0o600);
-  const { auditPath, ...persistedAudit } = audit;
-  assert.deepEqual(JSON.parse(await readFile(auditPath, "utf8")), persistedAudit);
-  await assert.rejects(stat(f.directory), { code: "ENOENT" });
-  const reloaded = new BackgroundSubagentManager(f.root);
-  await reloaded.initialize();
-  assert.deepEqual(await reloaded.list("owner"), []);
-  assert.ok(
-    (await readFile(auditPath, "utf8")).includes(worktree.path),
-    "audit survives removal of legacy job storage and manager reload",
-  );
-});
+test(
+  "forced opted-in legacy reap preserves durable uncertainty " + "and known leftover identities",
+  async (t) => {
+    const childId = `subagent-child-${"b".repeat(24)}`,
+      taskId = `subagent-task-${"c".repeat(24)}`;
+    const f = await fixture(t, {
+      schemaVersion: 3,
+      children: [{ childId, taskId, label: "coordinator", cleanupWorktreesOnReap: true }],
+    });
+    const sessionId = "12345678-1234-1234-1234-123456789abc";
+    const worktree = {
+      ownerSessionId: "owner",
+      taskId,
+      childId,
+      path: "/worktrees/retained",
+      repo: "/repo",
+      commonDir: "/repo/.git",
+      branch: "pi/coordinator-task",
+      physicalIdentity: { dev: "1", ino: "2", birthtimeMs: "3" },
+    };
+    const nestedWorktree = {
+      ownerSessionId: sessionId,
+      taskId: `subagent-task-${"d".repeat(24)}`,
+      childId: `subagent-child-${"e".repeat(24)}`,
+      path: "/worktrees/nested",
+      repo: "/repo",
+      commonDir: "/repo/.git",
+      branch: "pi/nested-task",
+    };
+    const result = await f.manager.reapNative(f.id, "owner", {
+      force: true,
+      reason: "retain after known ownership gap",
+      worktreeInventory: async () => ({
+        knownWorktrees: [worktree, nestedWorktree],
+        provenChildSessions: [{ taskId, childId, sessionId, provenance: "native-task-store" }],
+        uncertainty: ["nested session ancestry unavailable"],
+      }),
+    });
+    const audit = result.worktreeReapAudit!;
+    assert.equal(audit.cleanupAttempted, false);
+    assert.equal(audit.reason, "retain after known ownership gap");
+    assert.deepEqual(audit.knownWorktrees, [worktree, nestedWorktree]);
+    assert.deepEqual(audit.provenChildSessions, [
+      { taskId, childId, sessionId, provenance: "native-task-store" },
+    ]);
+    assert.ok(audit.uncertainty.some((item) => /ancestry/i.test(item)));
+    assert.ok(audit.uncertainty.includes("nested session ancestry unavailable"));
+    assert.equal((await stat(audit.auditPath)).mode & 0o777, 0o600);
+    const { auditPath, ...persistedAudit } = audit;
+    assert.deepEqual(JSON.parse(await readFile(auditPath, "utf8")), persistedAudit);
+    await assert.rejects(stat(f.directory), { code: "ENOENT" });
+    const reloaded = new BackgroundSubagentManager(f.root);
+    await reloaded.initialize();
+    assert.deepEqual(await reloaded.list("owner"), []);
+    assert.ok(
+      (await readFile(auditPath, "utf8")).includes(worktree.path),
+      "audit survives removal of legacy job storage and manager reload",
+    );
+  },
+);
 
 for (const mutation of [
   { name: "active state", patch: { status: "running" } },
@@ -184,37 +190,43 @@ test("forced legacy reap refuses a replaced job directory after async inventory"
   await stat(f.state);
 });
 
-test("forced legacy reap requires a reason and rejects mismatched worktree identities into explicit uncertainty", async (t) => {
-  const childId = `subagent-child-${"b".repeat(24)}`,
-    taskId = `subagent-task-${"c".repeat(24)}`;
-  const f = await fixture(t, {
-    schemaVersion: 3,
-    children: [{ childId, taskId, label: "coordinator", cleanupWorktreesOnReap: true }],
-  });
-  await assert.rejects(
-    f.manager.reapNative(f.id, "owner", { force: true }),
-    /requires a non-empty audited reason/,
-  );
-  const result = await f.manager.reapNative(f.id, "owner", {
-    force: true,
-    reason: "uncertain inventory",
-    worktreeInventory: async () => ({
-      knownWorktrees: [
-        {
-          ownerSessionId: "owner",
-          taskId,
-          childId: `subagent-child-${"d".repeat(24)}`,
-          path: "/elsewhere",
-          repo: "/repo",
-          commonDir: "/repo/.git",
-          branch: "other",
-        },
-      ],
-    }),
-  });
-  assert.equal(result.worktreeReapAudit?.knownWorktrees.length, 0);
-  assert.ok(result.worktreeReapAudit?.uncertainty.some((item) => /could not be tied/i.test(item)));
-});
+test(
+  "forced legacy reap requires a reason " +
+    "and rejects mismatched worktree identities into explicit uncertainty",
+  async (t) => {
+    const childId = `subagent-child-${"b".repeat(24)}`,
+      taskId = `subagent-task-${"c".repeat(24)}`;
+    const f = await fixture(t, {
+      schemaVersion: 3,
+      children: [{ childId, taskId, label: "coordinator", cleanupWorktreesOnReap: true }],
+    });
+    await assert.rejects(
+      f.manager.reapNative(f.id, "owner", { force: true }),
+      /requires a non-empty audited reason/,
+    );
+    const result = await f.manager.reapNative(f.id, "owner", {
+      force: true,
+      reason: "uncertain inventory",
+      worktreeInventory: async () => ({
+        knownWorktrees: [
+          {
+            ownerSessionId: "owner",
+            taskId,
+            childId: `subagent-child-${"d".repeat(24)}`,
+            path: "/elsewhere",
+            repo: "/repo",
+            commonDir: "/repo/.git",
+            branch: "other",
+          },
+        ],
+      }),
+    });
+    assert.equal(result.worktreeReapAudit?.knownWorktrees.length, 0);
+    assert.ok(
+      result.worktreeReapAudit?.uncertainty.some((item) => /could not be tied/i.test(item)),
+    );
+  },
+);
 
 test("foreign sessions and AgentSH rejected without deleting storage", async (t) => {
   const native = await fixture(t);
@@ -298,15 +310,18 @@ for (const patch of [
   });
 }
 
-test("lost with living executor refuses cleanup; old native records are not auto-pruned", async (t) => {
-  const f = await fixture(t, {
-    status: "lost",
-    createdAt: "2000-01-01T00:00:00Z",
-    updatedAt: "2000-01-01T00:00:00Z",
-  });
-  await assert.rejects(f.manager.reapNative(f.id, "owner"), /may still be alive/);
-  await stat(f.state);
-});
+test(
+  "lost with living executor refuses cleanup; " + "old native records are not auto-pruned",
+  async (t) => {
+    const f = await fixture(t, {
+      status: "lost",
+      createdAt: "2000-01-01T00:00:00Z",
+      updatedAt: "2000-01-01T00:00:00Z",
+    });
+    await assert.rejects(f.manager.reapNative(f.id, "owner"), /may still be alive/);
+    await stat(f.state);
+  },
+);
 
 test(
   "reused PID is not the retained executor and is never signalled",

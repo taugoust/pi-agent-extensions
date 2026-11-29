@@ -62,114 +62,133 @@ async function fixture(
   }
 }
 
-test("pre-reap cleanup preserves bounded output before seal and deduplicates successful cleanup", async () => {
-  let cleanups = 0;
-  await fixture(
-    {
-      async prepareJobReap(preserve) {
-        cleanups++;
-        await preserve({
-          jobs: [{ job_id: "job-fixture", status: "completed", output: "useful result" }],
-        });
-        return () => {
-          throw new Error("successful seal must retain job reservation");
-        };
+test(
+  "pre-reap cleanup preserves bounded output before seal and deduplicates successful " + "cleanup",
+  async () => {
+    let cleanups = 0;
+    await fixture(
+      {
+        async prepareJobReap(preserve) {
+          cleanups++;
+          await preserve({
+            jobs: [{ job_id: "job-fixture", status: "completed", output: "useful result" }],
+          });
+          return () => {
+            throw new Error("successful seal must retain job reservation");
+          };
+        },
       },
-    },
-    async (server, store, manifest) => {
-      const result = await callTuiWorker(
-        manifest,
-        { operation: "prepare_reap" },
-        { requestId: "same" },
-      );
-      assert.equal(result.ok, true);
-      assert.deepEqual(
-        await callTuiWorker(manifest, { operation: "prepare_reap" }, { requestId: "same" }),
-        result,
-      );
-      assert.equal(cleanups, 1);
-      assert.equal(server.sealed, true);
-      assert.match(await readFile(store.readState().jobCleanup!.artifact, "utf8"), /useful result/);
-    },
-  );
-});
+      async (server, store, manifest) => {
+        const result = await callTuiWorker(
+          manifest,
+          { operation: "prepare_reap" },
+          { requestId: "same" },
+        );
+        assert.equal(result.ok, true);
+        assert.deepEqual(
+          await callTuiWorker(manifest, { operation: "prepare_reap" }, { requestId: "same" }),
+          result,
+        );
+        assert.equal(cleanups, 1);
+        assert.equal(server.sealed, true);
+        assert.match(
+          await readFile(store.readState().jobCleanup!.artifact, "utf8"),
+          /useful result/,
+        );
+      },
+    );
+  },
+);
 
-test("cleanup errors retain live control, expose blocking IDs, and allow same-ID repair/retry", async () => {
-  let fail = true;
-  await fixture(
-    {
-      async prepareJobReap(preserve) {
-        if (fail)
-          throw new Error(
-            "Active jobs remain: job-123; adopted jobs require explicit resolution: job-456",
-          );
-        await preserve({ jobs: [] });
-        return () => {};
+test(
+  "cleanup errors retain live control, expose blocking IDs, and allow same-ID " + "repair/retry",
+  async () => {
+    let fail = true;
+    await fixture(
+      {
+        async prepareJobReap(preserve) {
+          if (fail)
+            throw new Error(
+              "Active jobs remain: job-123; adopted jobs require explicit resolution: job-456",
+            );
+          await preserve({ jobs: [] });
+          return () => {};
+        },
+        async jobs() {
+          return { jobs: ["job-123"] };
+        },
       },
-      async jobs() {
-        return { jobs: ["job-123"] };
+      async (server, store, manifest, shutdowns) => {
+        const request = { operation: "prepare_reap" as const };
+        const response = await callTuiWorker(manifest, request, { requestId: "repairable" });
+        assert.equal(response.ok, false);
+        if (!response.ok) assert.match(response.message, /job-123.*job-456/);
+        assert.equal(server.sealed, false);
+        assert.equal(server.preparingReap, false);
+        assert.equal(store.readState().sealed, false);
+        assert.equal(shutdowns(), 0);
+        assert.equal(
+          (await callTuiWorker(manifest, { operation: "jobs", params: { action: "list" } })).ok,
+          true,
+        );
+        fail = false;
+        assert.equal(
+          (await callTuiWorker(manifest, request, { requestId: "repairable" })).ok,
+          true,
+        );
       },
-    },
-    async (server, store, manifest, shutdowns) => {
-      const request = { operation: "prepare_reap" as const };
-      const response = await callTuiWorker(manifest, request, { requestId: "repairable" });
-      assert.equal(response.ok, false);
-      if (!response.ok) assert.match(response.message, /job-123.*job-456/);
-      assert.equal(server.sealed, false);
-      assert.equal(server.preparingReap, false);
-      assert.equal(store.readState().sealed, false);
-      assert.equal(shutdowns(), 0);
-      assert.equal(
-        (await callTuiWorker(manifest, { operation: "jobs", params: { action: "list" } })).ok,
-        true,
-      );
-      fail = false;
-      assert.equal((await callTuiWorker(manifest, request, { requestId: "repairable" })).ok, true);
-    },
-  );
-});
+    );
+  },
+);
 
-test("human-start race during asynchronous cleanup aborts reservation, never seals or shuts down", async () => {
-  let enter!: () => void,
-    finish!: () => void,
-    releases = 0;
-  const entered = new Promise<void>((resolve) => {
-    enter = resolve;
-  });
-  const pending = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  await fixture(
-    {
-      async prepareJobReap(preserve) {
-        enter();
-        await pending;
-        await preserve({ jobs: [] });
-        return () => {
-          releases++;
-        };
+test(
+  "human-start race during asynchronous cleanup aborts reservation, never seals or shuts " + "down",
+  async () => {
+    let enter!: () => void,
+      finish!: () => void,
+      releases = 0;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await fixture(
+      {
+        async prepareJobReap(preserve) {
+          enter();
+          await pending;
+          await preserve({ jobs: [] });
+          return () => {
+            releases++;
+          };
+        },
       },
-    },
-    async (server, store, manifest, shutdowns) => {
-      const reap = callTuiWorker(manifest, { operation: "prepare_reap" });
-      await entered;
-      assert.equal(server.preparingReap, true);
-      assert.equal(
-        store.readState().sealed,
-        false,
-        "temporary reservation must not be persisted as shutdown seal",
-      );
-      assert.equal(server.running(true), false);
-      finish();
-      const result = await reap;
-      assert.equal(result.ok, false);
-      if (!result.ok) assert.match(result.message, /activity changed/);
-      assert.equal(releases, 1);
-      assert.equal(shutdowns(), 0);
-      assert.equal(server.running(true), true, "failed cleanup must not disable later human work");
-    },
-  );
-});
+      async (server, store, manifest, shutdowns) => {
+        const reap = callTuiWorker(manifest, { operation: "prepare_reap" });
+        await entered;
+        assert.equal(server.preparingReap, true);
+        assert.equal(
+          store.readState().sealed,
+          false,
+          "temporary reservation must not be persisted as shutdown seal",
+        );
+        assert.equal(server.running(true), false);
+        finish();
+        const result = await reap;
+        assert.equal(result.ok, false);
+        if (!result.ok) assert.match(result.message, /activity changed/);
+        assert.equal(releases, 1);
+        assert.equal(shutdowns(), 0);
+        assert.equal(
+          server.running(true),
+          true,
+          "failed cleanup must not disable later human work",
+        );
+      },
+    );
+  },
+);
 
 test("missing controller and absent preservation verification refuse safely", async () => {
   for (const adapter of [
@@ -356,46 +375,50 @@ test("opted coordinator cleans worktrees after jobs and before seal/shutdown", a
   );
 });
 
-test("worktree cleanup failure retains an opted-in coordinator for same-request repair", async () => {
-  let fail = true,
-    cleanups = 0,
-    shutdowns = 0;
-  await fixture(
-    {
-      async prepareJobReap(preserve) {
-        await preserve({ jobs: [] });
-        return () => {};
+test(
+  "worktree cleanup failure retains an opted-in coordinator for same-request " + "repair",
+  async () => {
+    let fail = true,
+      cleanups = 0,
+      shutdowns = 0;
+    await fixture(
+      {
+        async prepareJobReap(preserve) {
+          await preserve({ jobs: [] });
+          return () => {};
+        },
+        async prepareWorktreeReap(options) {
+          cleanups++;
+          assert.deepEqual(options, {});
+          if (fail) throw new Error("registry busy");
+          return { removed: [] };
+        },
+        shutdown() {
+          shutdowns++;
+        },
       },
-      async prepareWorktreeReap(options) {
-        cleanups++;
-        assert.deepEqual(options, {});
-        if (fail) throw new Error("registry busy");
-        return { removed: [] };
+      async (server, store, manifest) => {
+        // Install the policy in the server's already loaded manifest too, matching a
+        // profile-created launch.
+        (server as any).manifest.cleanupWorktreesOnReap = true;
+        const request = { operation: "prepare_reap" as const };
+        const first = await callTuiWorker(manifest, request, { requestId: "worktree-retry" });
+        assert.equal(first.ok, false);
+        if (!first.ok) assert.match(first.message, /registry busy/);
+        assert.equal(server.sealed, false);
+        assert.equal(server.preparingReap, false);
+        assert.equal(store.readState().sealed, false);
+        assert.equal(shutdowns, 0);
+        fail = false;
+        assert.equal(
+          (await callTuiWorker(manifest, request, { requestId: "worktree-retry" })).ok,
+          true,
+        );
+        assert.equal(cleanups, 2);
       },
-      shutdown() {
-        shutdowns++;
-      },
-    },
-    async (server, store, manifest) => {
-      // Install the policy in the server's already loaded manifest too, matching a profile-created launch.
-      (server as any).manifest.cleanupWorktreesOnReap = true;
-      const request = { operation: "prepare_reap" as const };
-      const first = await callTuiWorker(manifest, request, { requestId: "worktree-retry" });
-      assert.equal(first.ok, false);
-      if (!first.ok) assert.match(first.message, /registry busy/);
-      assert.equal(server.sealed, false);
-      assert.equal(server.preparingReap, false);
-      assert.equal(store.readState().sealed, false);
-      assert.equal(shutdowns, 0);
-      fail = false;
-      assert.equal(
-        (await callTuiWorker(manifest, request, { requestId: "worktree-retry" })).ok,
-        true,
-      );
-      assert.equal(cleanups, 2);
-    },
-  );
-});
+    );
+  },
+);
 
 test("force options reach policy cleanup without fabricating verification acceptance", async () => {
   let received: unknown;
@@ -466,73 +489,79 @@ test("activity racing asynchronous worktree cleanup prevents seal and shutdown",
   );
 });
 
-test("blocked policy cleanup preserves its full exact report without publishing a cleanup seal", async () => {
-  const report = {
-    remainingWorktrees: Array.from({ length: 120 }, (_, i) => ({
-      ownerSessionId: "nested-owner",
-      taskId: `task-${i}`,
-      childId: `child-${i}`,
-      path: `/fixture/${i}/${"x".repeat(80)}`,
-    })),
-  };
-  await fixture(
-    {
-      async prepareJobReap(preserve) {
-        await preserve({ jobs: [] });
-        return () => {};
+test(
+  "blocked policy cleanup preserves its full exact report without publishing a cleanup " + "seal",
+  async () => {
+    const report = {
+      remainingWorktrees: Array.from({ length: 120 }, (_, i) => ({
+        ownerSessionId: "nested-owner",
+        taskId: `task-${i}`,
+        childId: `child-${i}`,
+        path: `/fixture/${i}/${"x".repeat(80)}`,
+      })),
+    };
+    await fixture(
+      {
+        async prepareJobReap(preserve) {
+          await preserve({ jobs: [] });
+          return () => {};
+        },
+        async prepareWorktreeReap() {
+          throw Object.assign(new Error("blocked: " + "x".repeat(12000)), { report });
+        },
       },
-      async prepareWorktreeReap() {
-        throw Object.assign(new Error("blocked: " + "x".repeat(12000)), { report });
+      async (server, store, manifest, shutdowns) => {
+        server.manifest.cleanupWorktreesOnReap = true;
+        const result = await callTuiWorker(manifest, { operation: "prepare_reap" });
+        assert.equal(result.ok, false);
+        const path = (result.data as any)?.worktreeCleanupFailure;
+        assert.equal(typeof path, "string");
+        const retained = JSON.parse(await readFile(path, "utf8"));
+        assert.deepEqual(retained.report, report);
+        assert.equal(retained.worktreeCleanupFailed, true);
+        assert.equal(store.readState().jobCleanup, undefined);
+        assert.equal(server.sealed, false);
+        assert.equal(shutdowns(), 0);
       },
-    },
-    async (server, store, manifest, shutdowns) => {
-      server.manifest.cleanupWorktreesOnReap = true;
-      const result = await callTuiWorker(manifest, { operation: "prepare_reap" });
-      assert.equal(result.ok, false);
-      const path = (result.data as any)?.worktreeCleanupFailure;
-      assert.equal(typeof path, "string");
-      const retained = JSON.parse(await readFile(path, "utf8"));
-      assert.deepEqual(retained.report, report);
-      assert.equal(retained.worktreeCleanupFailed, true);
-      assert.equal(store.readState().jobCleanup, undefined);
-      assert.equal(server.sealed, false);
-      assert.equal(shutdowns(), 0);
-    },
-  );
-});
+    );
+  },
+);
 
-test("no-policy worker ignores optional worktree cleanup and true policy requires its callback", async () => {
-  let calls = 0;
-  await fixture(
-    {
-      async prepareJobReap(preserve) {
-        await preserve({ jobs: [] });
-        return () => {};
+test(
+  "no-policy worker ignores optional worktree cleanup and true policy requires its " + "callback",
+  async () => {
+    let calls = 0;
+    await fixture(
+      {
+        async prepareJobReap(preserve) {
+          await preserve({ jobs: [] });
+          return () => {};
+        },
+        async prepareWorktreeReap() {
+          calls++;
+          return {};
+        },
       },
-      async prepareWorktreeReap() {
-        calls++;
-        return {};
+      async (_server, _store, manifest) => {
+        assert.equal((await callTuiWorker(manifest, { operation: "prepare_reap" })).ok, true);
+        assert.equal(calls, 0);
       },
-    },
-    async (_server, _store, manifest) => {
-      assert.equal((await callTuiWorker(manifest, { operation: "prepare_reap" })).ok, true);
-      assert.equal(calls, 0);
-    },
-  );
-  await fixture(
-    {
-      async prepareJobReap(preserve) {
-        await preserve({ jobs: [] });
-        return () => {};
+    );
+    await fixture(
+      {
+        async prepareJobReap(preserve) {
+          await preserve({ jobs: [] });
+          return () => {};
+        },
       },
-    },
-    async (server, store, manifest) => {
-      (server as any).manifest.cleanupWorktreesOnReap = true;
-      const result = await callTuiWorker(manifest, { operation: "prepare_reap" });
-      assert.equal(result.ok, false);
-      if (!result.ok) assert.match(result.message, /Policy requires guarded worktree cleanup/);
-      assert.equal(server.sealed, false);
-      assert.equal(store.readState().sealed, false);
-    },
-  );
-});
+      async (server, store, manifest) => {
+        (server as any).manifest.cleanupWorktreesOnReap = true;
+        const result = await callTuiWorker(manifest, { operation: "prepare_reap" });
+        assert.equal(result.ok, false);
+        if (!result.ok) assert.match(result.message, /Policy requires guarded worktree cleanup/);
+        assert.equal(server.sealed, false);
+        assert.equal(store.readState().sealed, false);
+      },
+    );
+  },
+);

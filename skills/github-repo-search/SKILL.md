@@ -79,7 +79,8 @@ User request:
 Run:
 
 ```bash
-gh search code --repo PSPDFKit/PSPDFKit "DWS Processor API rate limit" --json path,repository,sha,url,textMatches
+gh search code --repo PSPDFKit/PSPDFKit "DWS Processor API rate limit" \
+  --json path,repository,sha,url,textMatches
 ```
 
 If the user chooses a result like `<path-from-results>`, deep read it:

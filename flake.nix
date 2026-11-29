@@ -50,8 +50,15 @@
         "x86_64-linux"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
-      treefmtFor = system: treefmt-nix.lib.evalModule nixpkgs.legacyPackages.${system} ./nix/treefmt.nix;
-      registry = import ./nix/extension-registry.nix { inherit self pi-mcp-adapter pi-openai-fast-mode; };
+      treefmtFor =
+        system:
+        let
+          systemPkgs = nixpkgs.legacyPackages.${system};
+        in
+        treefmt-nix.lib.evalModule systemPkgs ./nix/treefmt.nix;
+      registry = import ./nix/extension-registry.nix {
+        inherit self pi-mcp-adapter pi-openai-fast-mode;
+      };
     in
     {
       lib = {
@@ -115,7 +122,9 @@
                 doCheck = false;
                 doInstallCheck = false;
               });
-          pi-openai-fast-mode = pkgs.callPackage ./nix/pi-openai-fast-mode { src = pi-openai-fast-mode; };
+          pi-openai-fast-mode = pkgs.callPackage ./nix/pi-openai-fast-mode {
+            src = pi-openai-fast-mode;
+          };
           pi-mcp-adapter-src = pkgs.runCommand "pi-mcp-adapter-src" { } ''
             cp -R ${pi-mcp-adapter} "$out"
             chmod -R u+rwX "$out"
@@ -187,7 +196,9 @@
           auto = import ./nix/auto-check.nix { inherit self pkgs; };
           modal-editor = import ./nix/modal-editor-check.nix { inherit self pkgs; };
           idle-context-warning = import ./nix/idle-context-warning-check.nix { inherit self pkgs; };
-          openai-accounts-module = import ./nix/openai-accounts-module-check.nix { inherit self pkgs; };
+          openai-accounts-module = import ./nix/openai-accounts-module-check.nix {
+            inherit self pkgs;
+          };
           workflows-runtime = import ./nix/workflows-runtime-check.nix {
             inherit pkgs self;
             piPackage = self.packages.${system}.pi;
@@ -204,13 +215,19 @@
             extensionBundle = self.packages.${system}.default;
           };
           observability = import ./nix/observability-check.nix { inherit self pkgs; };
-          subagent = import ./nix/subagent-check.nix {
-            inherit self pkgs;
-            piPackage = if pkgs.stdenv.hostPlatform.isLinux then self.packages.${system}.pi else null;
-          };
+          subagent =
+            let
+              isLinux = pkgs.stdenv.hostPlatform.isLinux;
+            in
+            import ./nix/subagent-check.nix {
+              inherit self pkgs;
+              piPackage = if isLinux then self.packages.${system}.pi else null;
+            };
           subagent-finalizer = import ./nix/subagent-finalizer-check.nix { inherit self pkgs; };
           subagent-quint = import ./nix/subagent-quint-check.nix { inherit self pkgs; };
-          quint-language-server = import ./nix/quint-language-server-check.nix { inherit self pkgs; };
+          quint-language-server = import ./nix/quint-language-server-check.nix {
+            inherit self pkgs;
+          };
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           subagent-profiles = import ./nix/subagent-profiles-check.nix {

@@ -36,51 +36,55 @@ test("restart handshake never resumes an active restored wait or non-idle child"
   assert.equal(resumes, 1, "only the explicit paused/idle resume activates execution");
 });
 
-test("all legitimate stopped resumable states forward unchanged; budget rejection is not bypassed", async () => {
-  for (const status of ["paused", "blocked", "usage_limited", "budget_limited"] as const) {
-    const restored = {
-      goalId: "owned-goal",
-      status,
+test(
+  "all legitimate stopped resumable states forward unchanged; " +
+    "budget rejection is not bypassed",
+  async () => {
+    for (const status of ["paused", "blocked", "usage_limited", "budget_limited"] as const) {
+      const restored = {
+        goalId: "owned-goal",
+        status,
+        waiting: null,
+        executionStopped: true,
+        tokensUsed: 100,
+      };
+      const before = structuredClone(restored);
+      await resumeRestoredGoal(
+        async () => restored,
+        async () => ({ ...restored, status: "active", executionStopped: false }),
+      );
+      assert.deepEqual(
+        restored,
+        before,
+        "transport must not normalize away a safety pause or reset usage",
+      );
+      await assert.rejects(
+        resumeRestoredGoal(
+          async () => ({ ...restored, executionStopped: false }),
+          async () => {
+            throw new Error("must not dispatch");
+          },
+        ),
+        /resumable and idle/,
+      );
+    }
+    const limited = {
+      goalId: "budget-goal",
+      status: "budget_limited" as const,
       waiting: null,
       executionStopped: true,
       tokensUsed: 100,
     };
-    const before = structuredClone(restored);
-    await resumeRestoredGoal(
-      async () => restored,
-      async () => ({ ...restored, status: "active", executionStopped: false }),
-    );
-    assert.deepEqual(
-      restored,
-      before,
-      "transport must not normalize away a safety pause or reset usage",
-    );
     await assert.rejects(
       resumeRestoredGoal(
-        async () => ({ ...restored, executionStopped: false }),
+        async () => limited,
         async () => {
-          throw new Error("must not dispatch");
+          throw new Error("Goal token budget is still reached");
         },
       ),
-      /resumable and idle/,
+      /budget is still reached/,
     );
-  }
-  const limited = {
-    goalId: "budget-goal",
-    status: "budget_limited" as const,
-    waiting: null,
-    executionStopped: true,
-    tokensUsed: 100,
-  };
-  await assert.rejects(
-    resumeRestoredGoal(
-      async () => limited,
-      async () => {
-        throw new Error("Goal token budget is still reached");
-      },
-    ),
-    /budget is still reached/,
-  );
-  assert.equal(limited.tokensUsed, 100);
-  assert.equal(limited.status, "budget_limited");
-});
+    assert.equal(limited.tokensUsed, 100);
+    assert.equal(limited.status, "budget_limited");
+  },
+);

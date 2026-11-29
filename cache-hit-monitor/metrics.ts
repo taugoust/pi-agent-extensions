@@ -340,7 +340,9 @@ export function formatMonitorLines(view: CacheMonitorView): MonitorLine[] {
       { role: "title", text: "Prompt cache · waiting for provider cache usage" },
       {
         role: "dim",
-        text: "Hit = cacheRead / (input + cacheRead + cacheWrite). All-zero cache fields remain unknown until this provider reports cache activity.",
+        text:
+          "Hit = cacheRead / (input + cacheRead + cacheWrite). All-zero cache fields remain " +
+          "unknown until this provider reports cache activity.",
       },
     ];
   }
@@ -352,7 +354,9 @@ export function formatMonitorLines(view: CacheMonitorView): MonitorLine[] {
   const lines: MonitorLine[] = [
     {
       role: "title",
-      text: `Prompt cache${live} · request #${view.requestNumber} · ${sanitizeDisplayLabel(latest.provider)}/${sanitizeDisplayLabel(latest.model)}`,
+      text:
+        `Prompt cache${live} · request #${view.requestNumber} · ` +
+        `${sanitizeDisplayLabel(latest.provider)}/${sanitizeDisplayLabel(latest.model)}`,
     },
     {
       role: latest.hitRatePercent >= 80 ? "good" : latest.hitRatePercent >= 50 ? "warning" : "bad",
@@ -381,7 +385,8 @@ export function formatMonitorLines(view: CacheMonitorView): MonitorLine[] {
       text: [
         `Reuse vs #${comparison.previousRequestNumber}`,
         `eligible ${formatTokens(comparison.reusablePrefixTokens)}`,
-        `re-billed ${formatTokens(comparison.rebilledTokens)} (${formatNullablePercent(comparison.rebilledPercent)})`,
+        `re-billed ${formatTokens(comparison.rebilledTokens)} ` +
+          `(${formatNullablePercent(comparison.rebilledPercent)})`,
         `read Δ ${formatSignedTokens(comparison.cacheReadDelta)}`,
         comparison.modelChanged ? "model changed" : "same model",
         `start gap ${formatDuration(comparison.requestStartGapMs)}`,
@@ -390,7 +395,9 @@ export function formatMonitorLines(view: CacheMonitorView): MonitorLine[] {
   } else {
     lines.push({
       role: "dim",
-      text: "Reuse  no comparable request in the current cache epoch (session start or compaction boundary).",
+      text:
+        "Reuse  no comparable request in the current cache epoch (session start or " +
+        "compaction boundary).",
     });
   }
 
@@ -410,7 +417,9 @@ export function formatMonitorLines(view: CacheMonitorView): MonitorLine[] {
     },
     {
       role: "dim",
-      text: "Formula  hit=read/prompt · re-billed=max(0, min(previous prompt, current prompt) - current read); costs are estimates from reported/model rates.",
+      text:
+        "Formula  hit=read/prompt · re-billed=max(0, min(previous prompt, current prompt) - " +
+        "current read); costs are estimates from reported/model rates.",
     },
   );
   return lines;
@@ -427,7 +436,8 @@ function formatSessionLine(session: CacheAggregate): MonitorLine {
       `write ${formatTokens(session.cacheWrite)}`,
       `cost ${formatNullableMoney(session.promptCost)}`,
       `saved ~${formatNullableMoney(session.estimatedSavings)}`,
-      `re-billed ${formatTokens(session.rebilledTokens)} (~${formatNullableMoney(session.estimatedMissPremium)})`,
+      `re-billed ${formatTokens(session.rebilledTokens)} ` +
+        `(~${formatNullableMoney(session.estimatedMissPremium)})`,
     ].join("  ·  "),
   };
 }

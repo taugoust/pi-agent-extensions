@@ -604,7 +604,8 @@ export class BackgroundJobManager {
       const ended = result(
         "lost",
         null,
-        "Observed process ended or changed identity; exit status is unavailable (not a success assertion)",
+        "Observed process ended or changed identity; exit status is unavailable (not a success " +
+          "assertion)",
       );
       if (reconcile) await this.store.publishResult(id, ended);
       return { metadata, result: ended, status: "lost" };
@@ -992,7 +993,8 @@ export class BackgroundJobManager {
         result(
           "cancelled",
           null,
-          "The adopted tmux pane was cancelled and retained for inspection; explicit reap closes it. Independently detached work is outside that pane",
+          "The adopted tmux pane was cancelled and retained for inspection; explicit reap closes " +
+            "it. Independently detached work is outside that pane",
         ),
       );
       return await this.get(id);
@@ -1114,7 +1116,8 @@ export class BackgroundJobManager {
         .map((record) => record.metadata.id)
         .join(", ") +
       (records.length > 100
-        ? `; ${records.length - 100} more (${records.length} total); inspect the child job inventory`
+        ? `; ${records.length - 100} more (${records.length} total); inspect the child job ` +
+          `inventory`
         : "");
     if (blocked.length)
       throw new Error(

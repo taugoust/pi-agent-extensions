@@ -29,12 +29,19 @@ with tempfile.TemporaryDirectory(prefix="pi-completion-reload-") as tmp:
         # Expose the entrypoint's actual imported binding to the fixture, without
         # initializing the subagent launcher or changing production exports.
         entry = root / version / "subagent/index.ts"
-        entry.write_text(entry.read_text() + "\nexport { installQuietState as reloadProbe, requireAcceptance as acceptanceProbe, defaultSubagentModel as modelProbe, dispatchIdleDecision as idleDecisionProbe, validateSubagentDisplayName as displayNameProbe };\n")
+        entry.write_text(
+            entry.read_text()
+            + "\nexport { installQuietState as reloadProbe, requireAcceptance as acceptanceProbe, "
+            "defaultSubagentModel as modelProbe, dispatchIdleDecision as idleDecisionProbe, "
+            "validateSubagentDisplayName as displayNameProbe };\n"
+        )
     old_names = root / "old/subagent/tui-names.ts"
     old_names.write_text(old_names.read_text().replace(
         "export function validateSubagentDisplayName(", "function validateSubagentDisplayName("))
     old_config = root / "old/subagent/config.ts"
-    old_config.write_text(old_config.read_text().replace('defaultModel: "cheap"', 'defaultModel: "legacy-default"'))
+    old_config.write_text(
+        old_config.read_text().replace('defaultModel: "cheap"', 'defaultModel: "legacy-default"')
+    )
     old_outcome = root / "old/subagent/outcome.ts"
     old_outcome.write_text(old_outcome.read_text().replace(
         "export function requireAcceptance(", "function priorRequireAcceptance("))
@@ -51,7 +58,8 @@ export function notifyParent() { throw new Error("not used by this fixture"); }
     for folder in folders:
         (live / folder).symlink_to(root / "old" / folder)
     (extensions / "probe.ts").write_text(f'''
-import {{ reloadProbe, acceptanceProbe, modelProbe, idleDecisionProbe, displayNameProbe }} from {json.dumps(str(live / "subagent/index.ts"))};
+import {{ reloadProbe, acceptanceProbe, modelProbe, idleDecisionProbe, \
+displayNameProbe }} from {json.dumps(str(live / "subagent/index.ts"))};
 export default function(pi) {{
   let current;
   let sequence = 0;
@@ -62,13 +70,19 @@ export default function(pi) {{
   }} }}, 0);
   pi.registerCommand("probe", {{handler: async (_, ctx) => {{
     current = ctx;
-    quiet.enqueue(ctx, {{kind:"subagent", id:"reload-probe-" + (++sequence), completion:true, state:"completed"}});
+    quiet.enqueue(ctx, {{kind:"subagent", id:"reload-probe-" + (++sequence), \
+completion:true, state:"completed"}});
   }}}});
   pi.registerCommand("idleprobe", {{handler: async (_, ctx) => {{
-    const params = {{child_id:"subagent-child-" + "a".repeat(24), request_id:"idle:" + "b".repeat(32), worker_epoch:"c".repeat(32), choice:"compact"}};
+    const params = {{child_id:"subagent-child-" + "a".repeat(24), \
+request_id:"idle:" + "b".repeat(32), \
+worker_epoch:"c".repeat(32), choice:"compact"}};
     let received;
-    await idleDecisionProbe({{operation: async (actual, owner) => {{ received = {{actual, owner}}; return true; }} }}, params, "parent-session");
-    if (received.actual.worker_epoch !== params.worker_epoch || received.actual.request_id !== params.request_id || received.owner !== "parent-session") throw new Error("idle decision identity forwarding failed");
+    await idleDecisionProbe({{operation: async (actual, owner) => {{ received = {{actual, owner}}; \
+return true; }} }}, params, "parent-session");
+    if (received.actual.worker_epoch !== params.worker_epoch || \
+received.actual.request_id !== params.request_id || \
+received.owner !== "parent-session") throw new Error("idle decision identity forwarding failed");
     ctx.ui.notify("IDLE-FORWARD-OK");
   }}}});
   pi.registerCommand("modelprobe", {{handler: async (_, ctx) => {{ ctx.ui.notify(modelProbe); }}}});
@@ -83,7 +97,8 @@ export default function(pi) {{
   }}}});
   pi.registerCommand("nameprobe", {{handler: async (_, ctx) => {{
     if (typeof displayNameProbe !== "function") {{ ctx.ui.notify("OLD-NAMES"); return; }}
-    if (displayNameProbe("Chat controls repair") !== "Chat controls repair") throw new Error("canonical name lost");
+    if (displayNameProbe("Chat controls repair") !== "Chat controls repair") \
+throw new Error("canonical name lost");
     let rejected = false;
     try {{ displayNameProbe("one two three four five"); }} catch {{ rejected = true; }}
     if (!rejected) throw new Error("invalid display name accepted");
@@ -105,7 +120,11 @@ export default function(pi) {{
     def command(name, expected=None):
         global buffered
         request_id = f"{name}-{time.monotonic_ns()}"
-        process.stdin.write((json.dumps({"id": request_id, "type": "prompt", "message": "/" + name}) + "\n").encode())
+        process.stdin.write(
+            (
+                json.dumps({"id": request_id, "type": "prompt", "message": "/" + name}) + "\n"
+            ).encode()
+        )
         process.stdin.flush()
         deadline = time.monotonic() + 15
         replied, observed = False, expected is None
@@ -124,7 +143,9 @@ export default function(pi) {{
                 data = os.read(process.stdout.fileno(), 65536)
                 if not data:
                     stderr = process.stderr.read().decode("utf-8", errors="replace")
-                    raise AssertionError(f"Pi exited before replying (returncode={process.poll()}): {stderr[-8000:]}")
+                    raise AssertionError(
+                        f"Pi exited before replying (returncode={process.poll()}): {stderr[-8000:]}"
+                    )
                 buffered += data
         raise AssertionError(f"{name}: reply={replied}, expected={expected}, observed={observed}")
 

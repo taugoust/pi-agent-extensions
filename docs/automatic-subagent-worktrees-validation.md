@@ -19,7 +19,8 @@ disposable repository canary; no package is installed globally.
 Additional focused run:
 
 ```sh
-node --experimental-transform-types --test shared/automatic-worktrees.integration.test.mjs subagent/profiles.test.ts
+node --experimental-transform-types --test \
+  shared/automatic-worktrees.integration.test.mjs subagent/profiles.test.ts
 ```
 
 Passed **28/28**. Existing shared completion/reap/metadata regression run passed **48/48** before
@@ -64,7 +65,8 @@ ordinary-managed Goal refactor. Reproduced separately on **untouched
 `464117b67b0ac20755c42e23e6cdbc6872e18a0f`**:
 
 ```sh
-nix build "git+file://$PWD?rev=464117b67b0ac20755c42e23e6cdbc6872e18a0f#checks.x86_64-linux.subagent-profiles" \
+rev=464117b67b0ac20755c42e23e6cdbc6872e18a0f
+nix build "git+file://$PWD?rev=$rev#checks.x86_64-linux.subagent-profiles" \
   --no-link -L
 ```
 

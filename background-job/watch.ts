@@ -95,7 +95,8 @@ export class WatchManager {
       childId ??= job.metadata.childId;
       if (job.metadata.pane && !job.metadata.observed && !p.log_path)
         throw new Error(
-          "For stage alerts on a tmux pane, provide its append-only log_path. Pane lifetime and output are already tracked without a watcher.",
+          "For stage alerts on a tmux pane, provide its append-only log_path. Pane lifetime and " +
+            "output are already tracked without a watcher.",
         );
       resultPath = this.jobs.store.path(p.job_id, "result.json");
       jobLog = job.metadata.observed?.logPath ?? this.jobs.store.path(p.job_id, "output.log");

@@ -80,40 +80,43 @@ function assertNoRemovedFields(snapshot) {
   for (const field of REMOVED_USAGE_FIELDS) assert.equal(field in snapshot.usage, false, field);
 }
 
-test("Codex binding verification rejects custom origins and conflicting model Authorization", async () => {
-  const model = {
-    id: "fixture-codex",
-    provider: CODEX,
-    api: "openai-codex-responses",
-    baseUrl: CODEX_URL,
-  };
-  const resolved = (baseUrl, headers) => async () => ({
-    ok: true,
-    apiKey: "fixture-selected-codex",
-    baseUrl,
-    headers,
-  });
-  const override = { Authorization: "Bearer fixture-override" };
-  const ctx = {
-    modelRegistry: {
-      getAll: () => [model],
-      getApiKeyAndHeaders: resolved(model.baseUrl, override),
-    },
-  };
-  const adapter = { id: CODEX, displayName: "OpenAI Codex" };
-  const verify = () =>
-    verificationModule.verifyModelApiKeyAuth(
-      ctx,
-      adapter,
-      "fixture-selected-codex",
-      new AbortController().signal,
-    );
-  await assert.rejects(verify(), /conflicting authentication header/);
-  ctx.modelRegistry.getApiKeyAndHeaders = resolved("https://attacker.invalid/codex", {});
-  await assert.rejects(verify(), /official ChatGPT origin/);
-  ctx.modelRegistry.getApiKeyAndHeaders = resolved(model.baseUrl, {});
-  await verify();
-});
+test(
+  "Codex binding verification rejects custom origins and conflicting model " + "Authorization",
+  async () => {
+    const model = {
+      id: "fixture-codex",
+      provider: CODEX,
+      api: "openai-codex-responses",
+      baseUrl: CODEX_URL,
+    };
+    const resolved = (baseUrl, headers) => async () => ({
+      ok: true,
+      apiKey: "fixture-selected-codex",
+      baseUrl,
+      headers,
+    });
+    const override = { Authorization: "Bearer fixture-override" };
+    const ctx = {
+      modelRegistry: {
+        getAll: () => [model],
+        getApiKeyAndHeaders: resolved(model.baseUrl, override),
+      },
+    };
+    const adapter = { id: CODEX, displayName: "OpenAI Codex" };
+    const verify = () =>
+      verificationModule.verifyModelApiKeyAuth(
+        ctx,
+        adapter,
+        "fixture-selected-codex",
+        new AbortController().signal,
+      );
+    await assert.rejects(verify(), /conflicting authentication header/);
+    ctx.modelRegistry.getApiKeyAndHeaders = resolved("https://attacker.invalid/codex", {});
+    await assert.rejects(verify(), /official ChatGPT origin/);
+    ctx.modelRegistry.getApiKeyAndHeaders = resolved(model.baseUrl, {});
+    await verify();
+  },
+);
 
 async function fixture(options = {}) {
   const root = await mkdtemp(join(tmpdir(), "pae-openai-runtime-"));
@@ -538,54 +541,57 @@ async function dispose(f) {
   else process.env.PI_CODING_AGENT_DIR = f.previousAgentDir;
 }
 
-test("BTW inherits the parent named account and blocks switching during a side stream", async () => {
-  const { randomUUID } = await import("node:crypto");
-  const f = await fixture();
-  let btw, pause;
-  try {
-    const selected = await switchRequest(f, "alpha", randomUUID());
-    assert.equal(selected.ok, true);
-    const mainModel = f.ctx.model,
-      branch = structuredClone(f.branch);
-    btw = createBtwService(f.ctx);
-    pause = f.pauseProvider();
-    const threadId = randomUUID();
-    btw.handle({
-      operation: "start",
-      requestId: randomUUID(),
-      threadId,
-      sessionId: btw.sessionId,
-      serviceEpoch: btw.serviceEpoch,
-      model: `${CODEX}/${CHEAP}`,
-      question: "Side question",
-      context: "recent",
-    });
-    await pause.started;
-    const busy = await snapshotOf(f);
-    assert.equal(busy.busy, true);
-    const switched = await switchRequest(f, "beta", randomUUID(), busy.selectionRevision);
-    assert.equal(switched.ok, false);
-    assert.equal(switched.reason, "busy");
-    pause.release();
-    await new Promise((resolve) => setImmediate(resolve));
-    const snapshot = btw.handle({
-      operation: "snapshot",
-      sessionId: btw.sessionId,
-      serviceEpoch: btw.serviceEpoch,
-      threadId,
-    });
-    assert.equal(snapshot.threads[0].state, "idle");
-    assert.equal(f.codexDelegated.at(-1).id, CHEAP);
-    assert.equal(f.codexDelegated.at(-1).apiKey, ALPHA);
-    assert.equal(f.ctx.model, mainModel);
-    assert.deepEqual(structuredClone(f.branch), branch);
-    assert.equal(JSON.stringify(snapshot).includes(ALPHA), false);
-  } finally {
-    pause?.release();
-    btw?.dispose();
-    await dispose(f);
-  }
-});
+test(
+  "BTW inherits the parent named account and blocks switching during a side " + "stream",
+  async () => {
+    const { randomUUID } = await import("node:crypto");
+    const f = await fixture();
+    let btw, pause;
+    try {
+      const selected = await switchRequest(f, "alpha", randomUUID());
+      assert.equal(selected.ok, true);
+      const mainModel = f.ctx.model,
+        branch = structuredClone(f.branch);
+      btw = createBtwService(f.ctx);
+      pause = f.pauseProvider();
+      const threadId = randomUUID();
+      btw.handle({
+        operation: "start",
+        requestId: randomUUID(),
+        threadId,
+        sessionId: btw.sessionId,
+        serviceEpoch: btw.serviceEpoch,
+        model: `${CODEX}/${CHEAP}`,
+        question: "Side question",
+        context: "recent",
+      });
+      await pause.started;
+      const busy = await snapshotOf(f);
+      assert.equal(busy.busy, true);
+      const switched = await switchRequest(f, "beta", randomUUID(), busy.selectionRevision);
+      assert.equal(switched.ok, false);
+      assert.equal(switched.reason, "busy");
+      pause.release();
+      await new Promise((resolve) => setImmediate(resolve));
+      const snapshot = btw.handle({
+        operation: "snapshot",
+        sessionId: btw.sessionId,
+        serviceEpoch: btw.serviceEpoch,
+        threadId,
+      });
+      assert.equal(snapshot.threads[0].state, "idle");
+      assert.equal(f.codexDelegated.at(-1).id, CHEAP);
+      assert.equal(f.codexDelegated.at(-1).apiKey, ALPHA);
+      assert.equal(f.ctx.model, mainModel);
+      assert.deepEqual(structuredClone(f.branch), branch);
+      assert.equal(JSON.stringify(snapshot).includes(ALPHA), false);
+    } finally {
+      pause?.release();
+      btw?.dispose();
+      await dispose(f);
+    }
+  },
+);
 
 test("account controls reject openai and missing providerId without touching state", async () => {
   const f = await fixture();
@@ -863,433 +869,457 @@ test("Pi SDK gates Codex dispatch and cheap Luna compaction with the named grant
   }
 });
 
-test("stale Accounts routing callbacks fail closed before unregister on session replacement", async () => {
-  const f = await fixture();
-  try {
-    await f.fire("model_select", { model: f.role() });
-    f.sessionId = "replacement-session";
-    assert.throws(
-      () => routingModule.getSessionRoutingProfile(f.ctx),
-      /Accounts routing owner is stale/,
-    );
-    await f.fire("session_shutdown");
-    assert.equal(
-      routingModule.getSessionRoutingProfile(f.ctx),
-      undefined,
-      "shutdown unregisters Accounts ownership and retains no stale profile",
-    );
-  } finally {
-    await dispose(f);
-  }
-});
-
-test("failed routing history publication revokes descriptor and blocks main/helper routing", async () => {
-  const f = await fixture();
-  try {
-    const append = f.ctx.sessionManager.appendCustomEntry;
-    f.ctx.sessionManager.appendCustomEntry = function (customType, data) {
-      if (customType === "pi-session-routing-profile")
-        throw new Error("fixture history write failure");
-      return append.call(this, customType, data);
-    };
-    const switched = await switchRequest(f, "alpha", "routing-publication-fails");
-    assert.equal(switched.ok, false);
-    assert.equal(switched.reason, "activation-failed");
-    assert.throws(() =>
-      routingModule.readSessionRoutingProfile(
-        routingModule.routingProfilePath(f.root, f.sessionId),
-        f.sessionId,
-      ),
-    );
-    assert.throws(() => resolveSessionProvider(f.ctx), /routing is unavailable/);
-    assert.equal((await dispatch(f)).stopReason, "error");
-    assert.equal(f.codexDelegated.length, 0);
-  } finally {
-    await dispose(f);
-  }
-});
-
-test("physical model selection publishes credential-free session routing and switches revise it", async () => {
-  const f = await fixture();
-  try {
-    await f.fire("model_select", { model: f.role() });
-    const profile = routingModule.getSessionRoutingProfile(f.ctx);
-    assert.equal(profile.providerId, CODEX);
-    assert.equal(profile.accountId, null);
-    assert.equal(profile.ownerSessionId, f.sessionId);
-    const file = routingModule.routingProfilePath(f.root, f.sessionId);
-    const persisted = routingModule.readSessionRoutingProfile(file, f.sessionId);
-    assert.deepEqual(persisted, profile);
-    const changed = await switchRequest(f, "alpha", "routing-account-alpha");
-    assert.equal(changed.ok, true);
-    const updated = routingModule.getSessionRoutingProfile(f.ctx);
-    assert.equal(updated.accountId, "alpha");
-    assert.ok(updated.revision > profile.revision);
-    assert.equal(JSON.stringify(updated).includes(ALPHA), false);
-    assertNoRemovedFields(await snapshotOf(f));
-    const routeEntries = f.entries.filter(
-      (entry) => entry.customType === "pi-session-routing-profile",
-    );
-    assert.ok(routeEntries.length > 0);
-  } finally {
-    await dispose(f);
-  }
-});
-
-test("retained helper requests inherit the parent's named account without credential IPC", async () => {
-  const parent = await fixture();
-  let child, pause;
-  const previousFile = process.env[SESSION_ROUTING_FILE_ENV];
-  const previousOwner = process.env[SESSION_ROUTING_OWNER_ENV];
-  const asParent = async (action) => {
-    const active = globalThis.__paeAccountControlsV1;
-    globalThis.__paeAccountControlsV1 = parent.service;
+test(
+  "stale Accounts routing callbacks fail closed before unregister on session " + "replacement",
+  async () => {
+    const f = await fixture();
     try {
-      return await action();
+      await f.fire("model_select", { model: f.role() });
+      f.sessionId = "replacement-session";
+      assert.throws(
+        () => routingModule.getSessionRoutingProfile(f.ctx),
+        /Accounts routing owner is stale/,
+      );
+      await f.fire("session_shutdown");
+      assert.equal(
+        routingModule.getSessionRoutingProfile(f.ctx),
+        undefined,
+        "shutdown unregisters Accounts ownership and retains no stale profile",
+      );
     } finally {
-      globalThis.__paeAccountControlsV1 = active;
+      await dispose(f);
     }
-  };
-  try {
-    await parent.fire("model_select", { model: parent.role() });
-    assert.equal((await switchRequest(parent, "alpha", "parent-route-alpha")).ok, true);
-    process.env[SESSION_ROUTING_FILE_ENV] = routingModule.routingProfilePath(
-      parent.root,
-      parent.sessionId,
-    );
-    process.env[SESSION_ROUTING_OWNER_ENV] = parent.sessionId;
-    child = await fixture({ store: parent.store, sessionId: "retained-helper-session" });
-    assert.equal(child.ctx.model.provider, CODEX);
-    assert.equal(child.ctx.model.id, ROLE);
-    const profile = await prepareSessionRoutingRequest(child.ctx);
-    assert.equal(profile.providerId, CODEX);
-    assert.equal(profile.accountId, "alpha");
-    assert.equal(JSON.stringify(profile).includes(ALPHA), false);
-    assert.equal(JSON.stringify(profile).includes("Authorization"), false);
-    const childSnapshot = await snapshotOf(child);
-    assert.equal(childSnapshot.busy, false);
-    assert.equal(childSnapshot.canSwitch, true);
-    assert.equal(childSnapshot.inheritance, "inherited");
-    assert.equal((await prepareSessionRoutingRequest(child.ctx)).accountId, "alpha");
-    const boundAlphaModel = bindSessionModelRequest(child.role(), profile);
-    assert.equal(JSON.stringify(boundAlphaModel).includes(ALPHA), false);
-    assert.equal(
-      (await asParent(() => switchRequest(parent, "beta", "parent-route-beta", 1))).ok,
-      true,
-    );
-    const refreshedSnapshot = await snapshotOf(child);
-    assert.equal(
-      refreshedSnapshot.currentAccountId,
-      "beta",
-      "idle helper snapshots refresh inherited account state",
-    );
-    const beforeStale = child.codexDelegated.length;
-    assert.equal((await dispatch(child, boundAlphaModel)).stopReason, "error");
-    assert.equal(
-      child.codexDelegated.length,
-      beforeStale,
-      "stale bound account is rejected before provider dispatch",
-    );
-    const nextProfile = await prepareSessionRoutingRequest(child.ctx);
-    assert.equal(nextProfile.accountId, "beta");
-    assert.ok(nextProfile.revision > profile.revision);
-    const boundBetaModel = bindSessionModelRequest(child.role(), nextProfile);
-    const finalAuthPause = child.pauseFinalAuth();
-    const beforeFinalCheck = child.codexDelegated.length;
-    const staleAtPayload = dispatch(child, boundBetaModel);
-    await finalAuthPause.started;
-    assert.equal(
-      (await asParent(() => switchRequest(parent, "alpha", "parent-route-alpha-at-payload", 2))).ok,
-      true,
-    );
-    finalAuthPause.release();
-    assert.equal((await staleAtPayload).stopReason, "error");
-    assert.equal(
-      child.codexDelegated.length,
-      beforeFinalCheck,
-      "onPayload rejects changed route before provider dispatch",
-    );
-    const heldProfile = await prepareSessionRoutingRequest(child.ctx);
-    const heldModel = bindSessionModelRequest(child.role(), heldProfile);
-    pause = child.pauseProvider();
-    const heldStream = dispatch(child, heldModel);
-    await pause.started;
-    const busyChild = await snapshotOf(child);
-    assert.equal(busyChild.busy, true);
-    const deniedSwitch = await switchRequest(
-      child,
-      "beta",
-      "child-inflight-cannot-reroute",
-      busyChild.selectionRevision,
-    );
-    assert.equal(deniedSwitch.ok, false);
-    assert.equal(deniedSwitch.reason, "busy");
-    const deniedClear = await child.service.switchAccount({
-      protocol: 1,
-      providerId: CODEX,
-      requestId: "child-inflight-cannot-clear",
-      expectedSessionId: child.sessionId,
-      expectedServiceEpoch: busyChild.serviceEpoch,
-      expectedSelectionRevision: busyChild.selectionRevision,
-      accountId: null,
-      inherit: true,
-    });
-    assert.equal(deniedClear.ok, false);
-    assert.equal(deniedClear.reason, "busy");
-    assert.equal(
-      (await asParent(() => switchRequest(parent, "beta", "parent-route-beta-again", 3))).ok,
-      true,
-    );
-    pause.release();
-    assert.equal((await heldStream).stopReason, "stop");
-    assert.equal(
-      child.codexDelegated.at(-1).apiKey,
-      ALPHA,
-      "already-dispatched helper request retains captured credentials",
-    );
-    pause = undefined;
-    const fresh = await dispatch(
-      child,
-      bindSessionModelRequest(child.role(), await prepareSessionRoutingRequest(child.ctx)),
-    );
-    assert.equal(fresh.stopReason, "stop");
-    assert.equal(child.codexDelegated.at(-1).apiKey, BETA);
-  } finally {
-    pause?.release();
-    if (previousFile === undefined) delete process.env[SESSION_ROUTING_FILE_ENV];
-    else process.env[SESSION_ROUTING_FILE_ENV] = previousFile;
-    if (previousOwner === undefined) delete process.env[SESSION_ROUTING_OWNER_ENV];
-    else process.env[SESSION_ROUTING_OWNER_ENV] = previousOwner;
-    if (child) await dispose(child);
-    await dispose(parent);
-  }
-});
+  },
+);
 
-test("a Codex child of a session on plain openai fails closed instead of using either login", async () => {
-  const parent = await fixture({ openaiSession: true });
-  let child;
-  const previousFile = process.env[SESSION_ROUTING_FILE_ENV];
-  const previousOwner = process.env[SESSION_ROUTING_OWNER_ENV];
-  try {
-    assert.equal(routingModule.getSessionRoutingProfile(parent.ctx).providerId, "openai");
-    process.env[SESSION_ROUTING_FILE_ENV] = routingModule.routingProfilePath(
-      parent.root,
-      parent.sessionId,
-    );
-    process.env[SESSION_ROUTING_OWNER_ENV] = parent.sessionId;
-    child = await fixture({ store: parent.store, sessionId: "codex-child-of-openai" });
-    assert.equal(child.startupError, undefined);
-    assert.equal(child.ctx.model.provider, CODEX);
-    const result = await dispatch(child);
-    assert.equal(result.stopReason, "error");
-    assert.equal(child.codexDelegated.length + child.openaiDelegated.length, 0);
-  } finally {
-    if (previousFile === undefined) delete process.env[SESSION_ROUTING_FILE_ENV];
-    else process.env[SESSION_ROUTING_FILE_ENV] = previousFile;
-    if (previousOwner === undefined) delete process.env[SESSION_ROUTING_OWNER_ENV];
-    else process.env[SESSION_ROUTING_OWNER_ENV] = previousOwner;
-    if (child) await dispose(child);
-    await dispose(parent);
-  }
-});
+test(
+  "failed routing history publication revokes descriptor and blocks main/helper " + "routing",
+  async () => {
+    const f = await fixture();
+    try {
+      const append = f.ctx.sessionManager.appendCustomEntry;
+      f.ctx.sessionManager.appendCustomEntry = function (customType, data) {
+        if (customType === "pi-session-routing-profile")
+          throw new Error("fixture history write failure");
+        return append.call(this, customType, data);
+      };
+      const switched = await switchRequest(f, "alpha", "routing-publication-fails");
+      assert.equal(switched.ok, false);
+      assert.equal(switched.reason, "activation-failed");
+      assert.throws(() =>
+        routingModule.readSessionRoutingProfile(
+          routingModule.routingProfilePath(f.root, f.sessionId),
+          f.sessionId,
+        ),
+      );
+      assert.throws(() => resolveSessionProvider(f.ctx), /routing is unavailable/);
+      assert.equal((await dispatch(f)).stopReason, "error");
+      assert.equal(f.codexDelegated.length, 0);
+    } finally {
+      await dispose(f);
+    }
+  },
+);
 
-test("child overrides govern only their subtree, survive reload and clear separately from default", async () => {
-  const saved = {
-    file: process.env[SESSION_ROUTING_FILE_ENV],
-    owner: process.env[SESSION_ROUTING_OWNER_ENV],
-    service: globalThis.__paeAccountControlsV1,
-  };
-  const all = [];
-  const scope = async (f, parent, action) => {
-    if (parent) {
+test(
+  "physical model selection publishes credential-free session routing and switches revise " + "it",
+  async () => {
+    const f = await fixture();
+    try {
+      await f.fire("model_select", { model: f.role() });
+      const profile = routingModule.getSessionRoutingProfile(f.ctx);
+      assert.equal(profile.providerId, CODEX);
+      assert.equal(profile.accountId, null);
+      assert.equal(profile.ownerSessionId, f.sessionId);
+      const file = routingModule.routingProfilePath(f.root, f.sessionId);
+      const persisted = routingModule.readSessionRoutingProfile(file, f.sessionId);
+      assert.deepEqual(persisted, profile);
+      const changed = await switchRequest(f, "alpha", "routing-account-alpha");
+      assert.equal(changed.ok, true);
+      const updated = routingModule.getSessionRoutingProfile(f.ctx);
+      assert.equal(updated.accountId, "alpha");
+      assert.ok(updated.revision > profile.revision);
+      assert.equal(JSON.stringify(updated).includes(ALPHA), false);
+      assertNoRemovedFields(await snapshotOf(f));
+      const routeEntries = f.entries.filter(
+        (entry) => entry.customType === "pi-session-routing-profile",
+      );
+      assert.ok(routeEntries.length > 0);
+    } finally {
+      await dispose(f);
+    }
+  },
+);
+
+test(
+  "retained helper requests inherit the parent's named account without credential " + "IPC",
+  async () => {
+    const parent = await fixture();
+    let child, pause;
+    const previousFile = process.env[SESSION_ROUTING_FILE_ENV];
+    const previousOwner = process.env[SESSION_ROUTING_OWNER_ENV];
+    const asParent = async (action) => {
+      const active = globalThis.__paeAccountControlsV1;
+      globalThis.__paeAccountControlsV1 = parent.service;
+      try {
+        return await action();
+      } finally {
+        globalThis.__paeAccountControlsV1 = active;
+      }
+    };
+    try {
+      await parent.fire("model_select", { model: parent.role() });
+      assert.equal((await switchRequest(parent, "alpha", "parent-route-alpha")).ok, true);
       process.env[SESSION_ROUTING_FILE_ENV] = routingModule.routingProfilePath(
         parent.root,
         parent.sessionId,
       );
       process.env[SESSION_ROUTING_OWNER_ENV] = parent.sessionId;
-    } else {
-      delete process.env[SESSION_ROUTING_FILE_ENV];
-      delete process.env[SESSION_ROUTING_OWNER_ENV];
-    }
-    if (f) {
-      globalThis.__paeAccountControlsV1 = f.service;
-      process.env.PI_CODING_AGENT_DIR = f.root;
-    }
-    return action();
-  };
-  const create = async (id, parent) =>
-    scope(undefined, parent, async () => {
-      const f = await fixture({ sessionId: id, ...(parent ? { store: parent.store } : {}) });
-      all.push(f);
-      assert.equal(f.startupError, undefined);
-      return f;
-    });
-  const route = (f, parent) => scope(f, parent, () => prepareSessionRoutingRequest(f.ctx));
-  const choose = (f, parent, accountId, inherit = false) =>
-    scope(f, parent, async () => {
-      const snapshot = await snapshotOf(f);
-      const result = await f.service.switchAccount({
+      child = await fixture({ store: parent.store, sessionId: "retained-helper-session" });
+      assert.equal(child.ctx.model.provider, CODEX);
+      assert.equal(child.ctx.model.id, ROLE);
+      const profile = await prepareSessionRoutingRequest(child.ctx);
+      assert.equal(profile.providerId, CODEX);
+      assert.equal(profile.accountId, "alpha");
+      assert.equal(JSON.stringify(profile).includes(ALPHA), false);
+      assert.equal(JSON.stringify(profile).includes("Authorization"), false);
+      const childSnapshot = await snapshotOf(child);
+      assert.equal(childSnapshot.busy, false);
+      assert.equal(childSnapshot.canSwitch, true);
+      assert.equal(childSnapshot.inheritance, "inherited");
+      assert.equal((await prepareSessionRoutingRequest(child.ctx)).accountId, "alpha");
+      const boundAlphaModel = bindSessionModelRequest(child.role(), profile);
+      assert.equal(JSON.stringify(boundAlphaModel).includes(ALPHA), false);
+      assert.equal(
+        (await asParent(() => switchRequest(parent, "beta", "parent-route-beta", 1))).ok,
+        true,
+      );
+      const refreshedSnapshot = await snapshotOf(child);
+      assert.equal(
+        refreshedSnapshot.currentAccountId,
+        "beta",
+        "idle helper snapshots refresh inherited account state",
+      );
+      const beforeStale = child.codexDelegated.length;
+      assert.equal((await dispatch(child, boundAlphaModel)).stopReason, "error");
+      assert.equal(
+        child.codexDelegated.length,
+        beforeStale,
+        "stale bound account is rejected before provider dispatch",
+      );
+      const nextProfile = await prepareSessionRoutingRequest(child.ctx);
+      assert.equal(nextProfile.accountId, "beta");
+      assert.ok(nextProfile.revision > profile.revision);
+      const boundBetaModel = bindSessionModelRequest(child.role(), nextProfile);
+      const finalAuthPause = child.pauseFinalAuth();
+      const beforeFinalCheck = child.codexDelegated.length;
+      const staleAtPayload = dispatch(child, boundBetaModel);
+      await finalAuthPause.started;
+      assert.equal(
+        (await asParent(() => switchRequest(parent, "alpha", "parent-route-alpha-at-payload", 2)))
+          .ok,
+        true,
+      );
+      finalAuthPause.release();
+      assert.equal((await staleAtPayload).stopReason, "error");
+      assert.equal(
+        child.codexDelegated.length,
+        beforeFinalCheck,
+        "onPayload rejects changed route before provider dispatch",
+      );
+      const heldProfile = await prepareSessionRoutingRequest(child.ctx);
+      const heldModel = bindSessionModelRequest(child.role(), heldProfile);
+      pause = child.pauseProvider();
+      const heldStream = dispatch(child, heldModel);
+      await pause.started;
+      const busyChild = await snapshotOf(child);
+      assert.equal(busyChild.busy, true);
+      const deniedSwitch = await switchRequest(
+        child,
+        "beta",
+        "child-inflight-cannot-reroute",
+        busyChild.selectionRevision,
+      );
+      assert.equal(deniedSwitch.ok, false);
+      assert.equal(deniedSwitch.reason, "busy");
+      const deniedClear = await child.service.switchAccount({
         protocol: 1,
         providerId: CODEX,
-        requestId: `subtree-${Math.random()}`,
-        expectedSessionId: f.sessionId,
-        expectedServiceEpoch: snapshot.serviceEpoch,
-        expectedSelectionRevision: snapshot.selectionRevision,
-        accountId,
-        ...(inherit ? { inherit: true } : {}),
+        requestId: "child-inflight-cannot-clear",
+        expectedSessionId: child.sessionId,
+        expectedServiceEpoch: busyChild.serviceEpoch,
+        expectedSelectionRevision: busyChild.selectionRevision,
+        accountId: null,
+        inherit: true,
       });
-      assert.equal(result.ok, true, JSON.stringify(result));
-      return result;
-    });
-  try {
-    const root = await create("subtree-root");
-    await choose(root, undefined, "alpha");
-    const child = await create("subtree-child", root);
-    const inheritedBranch = [...child.branch];
-    const sibling = await create("subtree-sibling", root);
-    const grandchild = await create("subtree-grandchild", child);
-    assert.equal((await route(grandchild, child)).accountId, "alpha");
-    await choose(child, root, "Work");
-    assert.equal(child.ctx.model.provider, CODEX);
-    assert.equal((await route(root)).accountId, "alpha");
-    assert.equal((await route(sibling, root)).accountId, "alpha");
-    assert.equal((await route(grandchild, child)).accountId, "Work");
-    const nativeRole = grandchild.ctx.model;
-    const response = await scope(grandchild, child, () => dispatch(grandchild, nativeRole));
-    assert.equal(response.stopReason, "stop", JSON.stringify(response));
-    assert.equal(
-      grandchild.ctx.model,
-      nativeRole,
-      "inherited routing never replaces native role identity",
-    );
-    assert.equal(grandchild.codexDelegated.at(-1).apiKey, WORK);
-    const future = await create("subtree-future", child);
-    assert.equal((await route(future, child)).accountId, "Work");
-    await choose(root, undefined, "beta");
-    assert.equal((await route(child, root)).accountId, "Work");
-    assert.equal((await route(sibling, root)).accountId, "beta");
-    await scope(child, undefined, () => child.fire("session_start"));
-    assert.equal(
-      (await route(child, root)).accountId,
-      "Work",
-      "local override survives extension reload",
-    );
-    const nativeSelect = grandchild.ctx.ui.select;
-    let choices = ["Restore default Pi login", "Close"];
-    grandchild.ctx.ui.select = async (_title, options) => {
-      const answer = choices.shift();
-      assert.ok(options.includes(answer), answer);
-      return answer;
-    };
-    const openMenu = () =>
-      scope(grandchild, child, () =>
-        grandchild.commands.get("accounts").handler("", grandchild.ctx),
+      assert.equal(deniedClear.ok, false);
+      assert.equal(deniedClear.reason, "busy");
+      assert.equal(
+        (await asParent(() => switchRequest(parent, "beta", "parent-route-beta-again", 3))).ok,
+        true,
       );
-    await openMenu();
-    assert.equal(
-      (await route(grandchild, child)).accountId,
-      null,
-      "native TUI default is an explicit built-in login choice",
-    );
-    await choose(child, root, null, true);
-    assert.equal((await route(child, root)).accountId, "beta");
-    const firstClearProfile = await route(future, child);
-    assert.equal(firstClearProfile.accountId, "beta");
-    const earlierClearBranch = [...child.branch];
-    await choose(child, root, "Work");
-    const overrideProfile = await route(future, child);
-    assert.equal(overrideProfile.accountId, "Work");
-    assert.ok(overrideProfile.revision > firstClearProfile.revision);
-    await choose(child, root, null, true);
-    const laterClearProfile = await route(future, child);
-    assert.ok(laterClearProfile.revision > overrideProfile.revision);
-    child.branch = inheritedBranch;
-    await scope(child, undefined, () => child.fire("session_tree"));
-    const restoredInherited = await route(future, child);
-    assert.equal(restoredInherited.accountId, "beta");
-    assert.ok(
-      restoredInherited.revision > laterClearProfile.revision,
-      "restoring an earlier inherited branch publishes a fresh epoch for existing descendants",
-    );
-    child.branch = earlierClearBranch;
-    await scope(child, undefined, () => child.fire("session_tree"));
-    const restoredClear = await route(future, child);
-    assert.equal(restoredClear.accountId, "beta");
-    assert.ok(
-      restoredClear.revision > restoredInherited.revision,
-      "historical clear offset is intent, never a replayable publication epoch",
-    );
-    await scope(child, undefined, () => child.fire("session_start"));
-    const resumedInherited = await route(future, child);
-    assert.equal(resumedInherited.ownerSessionId, restoredClear.ownerSessionId);
-    assert.equal(resumedInherited.providerId, restoredClear.providerId);
-    assert.equal(resumedInherited.accountId, "beta");
-    assert.ok(
-      resumedInherited.revision > restoredClear.revision,
-      "resume preserves auth scope but advances the restored inheritance epoch",
-    );
-    assert.equal(
-      (await route(grandchild, child)).accountId,
-      null,
-      "grandchild explicit default survives parent clear and history restore",
-    );
-    choices = ["Follow parent account", "Close"];
-    await openMenu();
-    grandchild.ctx.ui.select = nativeSelect;
-    assert.equal((await route(grandchild, child)).accountId, "beta");
-    await scope(grandchild, undefined, () => grandchild.fire("session_start"));
-    assert.equal(
-      (await route(grandchild, child)).accountId,
-      "beta",
-      "clear persists through reload",
-    );
-    await choose(root, undefined, "alpha");
-    assert.equal(
-      (await route(grandchild, child)).accountId,
-      "alpha",
-      "cleared chain follows later ancestor changes",
-    );
-    await route(child, root);
-    const stableRoot = await route(root);
-    const rootFile = routingModule.routingProfilePath(root.root, root.sessionId);
-    const regressed = { ...stableRoot, revision: stableRoot.revision - 1 };
-    routingModule.writeSessionRoutingProfile(rootFile, regressed);
-    try {
-      const restart = scope(child, undefined, () => child.fire("session_start"));
-      await assert.rejects(
-        restart,
-        /regressed/,
-        "fresh branch epochs must not mask an actually regressed ancestor descriptor",
+      pause.release();
+      assert.equal((await heldStream).stopReason, "stop");
+      assert.equal(
+        child.codexDelegated.at(-1).apiKey,
+        ALPHA,
+        "already-dispatched helper request retains captured credentials",
       );
+      pause = undefined;
+      const fresh = await dispatch(
+        child,
+        bindSessionModelRequest(child.role(), await prepareSessionRoutingRequest(child.ctx)),
+      );
+      assert.equal(fresh.stopReason, "stop");
+      assert.equal(child.codexDelegated.at(-1).apiKey, BETA);
     } finally {
-      routingModule.writeSessionRoutingProfile(rootFile, stableRoot);
+      pause?.release();
+      if (previousFile === undefined) delete process.env[SESSION_ROUTING_FILE_ENV];
+      else process.env[SESSION_ROUTING_FILE_ENV] = previousFile;
+      if (previousOwner === undefined) delete process.env[SESSION_ROUTING_OWNER_ENV];
+      else process.env[SESSION_ROUTING_OWNER_ENV] = previousOwner;
+      if (child) await dispose(child);
+      await dispose(parent);
     }
-    await scope(child, undefined, () => child.fire("session_start"));
-    assert.equal((await route(future, child)).accountId, "alpha");
-  } finally {
-    for (const f of all.reverse()) await dispose(f);
-    if (saved.file === undefined) delete process.env[SESSION_ROUTING_FILE_ENV];
-    else process.env[SESSION_ROUTING_FILE_ENV] = saved.file;
-    if (saved.owner === undefined) delete process.env[SESSION_ROUTING_OWNER_ENV];
-    else process.env[SESSION_ROUTING_OWNER_ENV] = saved.owner;
-    globalThis.__paeAccountControlsV1 = saved.service;
-  }
-});
+  },
+);
 
-test("Codex switch preflight leaves account and openai model unchanged without a Codex role model", async () => {
-  const f = await fixture({ noCodexRoleModel: true });
-  try {
-    await new Promise((resolve) => setImmediate(resolve));
-    const rejected = await switchRequest(f, "Work", "no-matching-codex-role", 0);
-    assert.equal(rejected.ok, false);
-    assert.equal(rejected.reason, "activation-failed");
-    assert.equal(rejected.snapshot.selectionRevision, 0);
-    assert.equal(f.ctx.model.provider, "openai");
-    assert.equal(routingModule.getSessionRoutingProfile(f.ctx).providerId, "openai");
-  } finally {
-    await dispose(f);
-  }
-});
+test(
+  "a Codex child of a session on plain openai fails closed instead of using either " + "login",
+  async () => {
+    const parent = await fixture({ openaiSession: true });
+    let child;
+    const previousFile = process.env[SESSION_ROUTING_FILE_ENV];
+    const previousOwner = process.env[SESSION_ROUTING_OWNER_ENV];
+    try {
+      assert.equal(routingModule.getSessionRoutingProfile(parent.ctx).providerId, "openai");
+      process.env[SESSION_ROUTING_FILE_ENV] = routingModule.routingProfilePath(
+        parent.root,
+        parent.sessionId,
+      );
+      process.env[SESSION_ROUTING_OWNER_ENV] = parent.sessionId;
+      child = await fixture({ store: parent.store, sessionId: "codex-child-of-openai" });
+      assert.equal(child.startupError, undefined);
+      assert.equal(child.ctx.model.provider, CODEX);
+      const result = await dispatch(child);
+      assert.equal(result.stopReason, "error");
+      assert.equal(child.codexDelegated.length + child.openaiDelegated.length, 0);
+    } finally {
+      if (previousFile === undefined) delete process.env[SESSION_ROUTING_FILE_ENV];
+      else process.env[SESSION_ROUTING_FILE_ENV] = previousFile;
+      if (previousOwner === undefined) delete process.env[SESSION_ROUTING_OWNER_ENV];
+      else process.env[SESSION_ROUTING_OWNER_ENV] = previousOwner;
+      if (child) await dispose(child);
+      await dispose(parent);
+    }
+  },
+);
+
+test(
+  "child overrides govern only their subtree, survive reload and clear separately from " +
+    "default",
+  async () => {
+    const saved = {
+      file: process.env[SESSION_ROUTING_FILE_ENV],
+      owner: process.env[SESSION_ROUTING_OWNER_ENV],
+      service: globalThis.__paeAccountControlsV1,
+    };
+    const all = [];
+    const scope = async (f, parent, action) => {
+      if (parent) {
+        process.env[SESSION_ROUTING_FILE_ENV] = routingModule.routingProfilePath(
+          parent.root,
+          parent.sessionId,
+        );
+        process.env[SESSION_ROUTING_OWNER_ENV] = parent.sessionId;
+      } else {
+        delete process.env[SESSION_ROUTING_FILE_ENV];
+        delete process.env[SESSION_ROUTING_OWNER_ENV];
+      }
+      if (f) {
+        globalThis.__paeAccountControlsV1 = f.service;
+        process.env.PI_CODING_AGENT_DIR = f.root;
+      }
+      return action();
+    };
+    const create = async (id, parent) =>
+      scope(undefined, parent, async () => {
+        const f = await fixture({ sessionId: id, ...(parent ? { store: parent.store } : {}) });
+        all.push(f);
+        assert.equal(f.startupError, undefined);
+        return f;
+      });
+    const route = (f, parent) => scope(f, parent, () => prepareSessionRoutingRequest(f.ctx));
+    const choose = (f, parent, accountId, inherit = false) =>
+      scope(f, parent, async () => {
+        const snapshot = await snapshotOf(f);
+        const result = await f.service.switchAccount({
+          protocol: 1,
+          providerId: CODEX,
+          requestId: `subtree-${Math.random()}`,
+          expectedSessionId: f.sessionId,
+          expectedServiceEpoch: snapshot.serviceEpoch,
+          expectedSelectionRevision: snapshot.selectionRevision,
+          accountId,
+          ...(inherit ? { inherit: true } : {}),
+        });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        return result;
+      });
+    try {
+      const root = await create("subtree-root");
+      await choose(root, undefined, "alpha");
+      const child = await create("subtree-child", root);
+      const inheritedBranch = [...child.branch];
+      const sibling = await create("subtree-sibling", root);
+      const grandchild = await create("subtree-grandchild", child);
+      assert.equal((await route(grandchild, child)).accountId, "alpha");
+      await choose(child, root, "Work");
+      assert.equal(child.ctx.model.provider, CODEX);
+      assert.equal((await route(root)).accountId, "alpha");
+      assert.equal((await route(sibling, root)).accountId, "alpha");
+      assert.equal((await route(grandchild, child)).accountId, "Work");
+      const nativeRole = grandchild.ctx.model;
+      const response = await scope(grandchild, child, () => dispatch(grandchild, nativeRole));
+      assert.equal(response.stopReason, "stop", JSON.stringify(response));
+      assert.equal(
+        grandchild.ctx.model,
+        nativeRole,
+        "inherited routing never replaces native role identity",
+      );
+      assert.equal(grandchild.codexDelegated.at(-1).apiKey, WORK);
+      const future = await create("subtree-future", child);
+      assert.equal((await route(future, child)).accountId, "Work");
+      await choose(root, undefined, "beta");
+      assert.equal((await route(child, root)).accountId, "Work");
+      assert.equal((await route(sibling, root)).accountId, "beta");
+      await scope(child, undefined, () => child.fire("session_start"));
+      assert.equal(
+        (await route(child, root)).accountId,
+        "Work",
+        "local override survives extension reload",
+      );
+      const nativeSelect = grandchild.ctx.ui.select;
+      let choices = ["Restore default Pi login", "Close"];
+      grandchild.ctx.ui.select = async (_title, options) => {
+        const answer = choices.shift();
+        assert.ok(options.includes(answer), answer);
+        return answer;
+      };
+      const openMenu = () =>
+        scope(grandchild, child, () =>
+          grandchild.commands.get("accounts").handler("", grandchild.ctx),
+        );
+      await openMenu();
+      assert.equal(
+        (await route(grandchild, child)).accountId,
+        null,
+        "native TUI default is an explicit built-in login choice",
+      );
+      await choose(child, root, null, true);
+      assert.equal((await route(child, root)).accountId, "beta");
+      const firstClearProfile = await route(future, child);
+      assert.equal(firstClearProfile.accountId, "beta");
+      const earlierClearBranch = [...child.branch];
+      await choose(child, root, "Work");
+      const overrideProfile = await route(future, child);
+      assert.equal(overrideProfile.accountId, "Work");
+      assert.ok(overrideProfile.revision > firstClearProfile.revision);
+      await choose(child, root, null, true);
+      const laterClearProfile = await route(future, child);
+      assert.ok(laterClearProfile.revision > overrideProfile.revision);
+      child.branch = inheritedBranch;
+      await scope(child, undefined, () => child.fire("session_tree"));
+      const restoredInherited = await route(future, child);
+      assert.equal(restoredInherited.accountId, "beta");
+      assert.ok(
+        restoredInherited.revision > laterClearProfile.revision,
+        "restoring an earlier inherited branch publishes a fresh epoch for existing descendants",
+      );
+      child.branch = earlierClearBranch;
+      await scope(child, undefined, () => child.fire("session_tree"));
+      const restoredClear = await route(future, child);
+      assert.equal(restoredClear.accountId, "beta");
+      assert.ok(
+        restoredClear.revision > restoredInherited.revision,
+        "historical clear offset is intent, never a replayable publication epoch",
+      );
+      await scope(child, undefined, () => child.fire("session_start"));
+      const resumedInherited = await route(future, child);
+      assert.equal(resumedInherited.ownerSessionId, restoredClear.ownerSessionId);
+      assert.equal(resumedInherited.providerId, restoredClear.providerId);
+      assert.equal(resumedInherited.accountId, "beta");
+      assert.ok(
+        resumedInherited.revision > restoredClear.revision,
+        "resume preserves auth scope but advances the restored inheritance epoch",
+      );
+      assert.equal(
+        (await route(grandchild, child)).accountId,
+        null,
+        "grandchild explicit default survives parent clear and history restore",
+      );
+      choices = ["Follow parent account", "Close"];
+      await openMenu();
+      grandchild.ctx.ui.select = nativeSelect;
+      assert.equal((await route(grandchild, child)).accountId, "beta");
+      await scope(grandchild, undefined, () => grandchild.fire("session_start"));
+      assert.equal(
+        (await route(grandchild, child)).accountId,
+        "beta",
+        "clear persists through reload",
+      );
+      await choose(root, undefined, "alpha");
+      assert.equal(
+        (await route(grandchild, child)).accountId,
+        "alpha",
+        "cleared chain follows later ancestor changes",
+      );
+      await route(child, root);
+      const stableRoot = await route(root);
+      const rootFile = routingModule.routingProfilePath(root.root, root.sessionId);
+      const regressed = { ...stableRoot, revision: stableRoot.revision - 1 };
+      routingModule.writeSessionRoutingProfile(rootFile, regressed);
+      try {
+        const restart = scope(child, undefined, () => child.fire("session_start"));
+        await assert.rejects(
+          restart,
+          /regressed/,
+          "fresh branch epochs must not mask an actually regressed ancestor descriptor",
+        );
+      } finally {
+        routingModule.writeSessionRoutingProfile(rootFile, stableRoot);
+      }
+      await scope(child, undefined, () => child.fire("session_start"));
+      assert.equal((await route(future, child)).accountId, "alpha");
+    } finally {
+      for (const f of all.reverse()) await dispose(f);
+      if (saved.file === undefined) delete process.env[SESSION_ROUTING_FILE_ENV];
+      else process.env[SESSION_ROUTING_FILE_ENV] = saved.file;
+      if (saved.owner === undefined) delete process.env[SESSION_ROUTING_OWNER_ENV];
+      else process.env[SESSION_ROUTING_OWNER_ENV] = saved.owner;
+      globalThis.__paeAccountControlsV1 = saved.service;
+    }
+  },
+);
+
+test(
+  "Codex switch preflight leaves account and openai model unchanged without a Codex role " +
+    "model",
+  async () => {
+    const f = await fixture({ noCodexRoleModel: true });
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      const rejected = await switchRequest(f, "Work", "no-matching-codex-role", 0);
+      assert.equal(rejected.ok, false);
+      assert.equal(rejected.reason, "activation-failed");
+      assert.equal(rejected.snapshot.selectionRevision, 0);
+      assert.equal(f.ctx.model.provider, "openai");
+      assert.equal(routingModule.getSessionRoutingProfile(f.ctx).providerId, "openai");
+    } finally {
+      await dispose(f);
+    }
+  },
+);
 
 test("/accounts leaves selection unchanged when Codex has no exact role model", async () => {
   const f = await fixture({ noCodexRoleModel: true });
@@ -1307,22 +1337,25 @@ test("/accounts leaves selection unchanged when Codex has no exact role model", 
   }
 });
 
-test("/accounts Codex selection moves the session to openai-codex with the same role model ID", async () => {
-  const f = await fixture({ openaiSession: true });
-  try {
-    const roleModelId = f.ctx.model.id;
-    assert.equal(f.ctx.model.provider, "openai");
-    const choices = ["Switch account", "Work", "Close"];
-    f.ctx.ui.select = async () => choices.shift();
-    await f.commands.get("accounts").handler("", f.ctx);
-    assert.equal(f.ctx.model.provider, CODEX, JSON.stringify(f.notices));
-    assert.equal(f.ctx.model.id, roleModelId);
-    assert.equal(routingModule.getSessionRoutingProfile(f.ctx).providerId, CODEX);
-    assert.equal(routingModule.getSessionRoutingProfile(f.ctx).accountId, "Work");
-  } finally {
-    await dispose(f);
-  }
-});
+test(
+  "/accounts Codex selection moves the session to openai-codex with the same role model " + "ID",
+  async () => {
+    const f = await fixture({ openaiSession: true });
+    try {
+      const roleModelId = f.ctx.model.id;
+      assert.equal(f.ctx.model.provider, "openai");
+      const choices = ["Switch account", "Work", "Close"];
+      f.ctx.ui.select = async () => choices.shift();
+      await f.commands.get("accounts").handler("", f.ctx);
+      assert.equal(f.ctx.model.provider, CODEX, JSON.stringify(f.notices));
+      assert.equal(f.ctx.model.id, roleModelId);
+      assert.equal(routingModule.getSessionRoutingProfile(f.ctx).providerId, CODEX);
+      assert.equal(routingModule.getSessionRoutingProfile(f.ctx).accountId, "Work");
+    } finally {
+      await dispose(f);
+    }
+  },
+);
 
 test("independent Pi ModelRuntime instances do not share selected credentials", async () => {
   const left = await fixture();
@@ -1377,91 +1410,100 @@ test("explicit default replays exactly while clear-inheritance reuse is a confli
   }
 });
 
-test("Codex default account proof is withheld under runtime, environment and API-key overrides", async () => {
-  const registered = await fixture({ codexApiKeyOverride: "fixture-registered-override" });
-  let noStored;
-  try {
-    const snapshot = await snapshotOf(registered);
-    assert.equal(snapshot.usage.accountKey, undefined);
-    assert.equal(snapshot.usage.status, "unknown");
-  } finally {
-    await dispose(registered);
-  }
-  const priorKey = process.env.OPENAI_API_KEY;
-  process.env.OPENAI_API_KEY = "fixture-environment-key";
-  try {
-    noStored = await fixture({ codexPersonalAuth: false });
-    await writeFile(
-      join(noStored.root, "models.json"),
-      JSON.stringify({
-        providers: { [CODEX]: { apiKey: "${OPENAI_API_KEY}" } },
-      }),
-      { mode: 0o600 },
-    );
-    const environment = await snapshotOf(noStored);
-    assert.equal(environment.usage.accountKey, undefined);
-    assert.equal(environment.usage.status, "unknown");
-    await noStored.runtime.setRuntimeApiKey(CODEX, "fixture-runtime-override");
-    const runtime = await snapshotOf(noStored);
-    assert.equal(runtime.usage.accountKey, undefined);
-    assert.equal(runtime.usage.status, "unknown");
-  } finally {
-    if (noStored) await dispose(noStored);
-    if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = priorKey;
-  }
-});
+test(
+  "Codex default account proof is withheld under runtime, environment and API-key " + "overrides",
+  async () => {
+    const registered = await fixture({ codexApiKeyOverride: "fixture-registered-override" });
+    let noStored;
+    try {
+      const snapshot = await snapshotOf(registered);
+      assert.equal(snapshot.usage.accountKey, undefined);
+      assert.equal(snapshot.usage.status, "unknown");
+    } finally {
+      await dispose(registered);
+    }
+    const priorKey = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "fixture-environment-key";
+    try {
+      noStored = await fixture({ codexPersonalAuth: false });
+      await writeFile(
+        join(noStored.root, "models.json"),
+        JSON.stringify({
+          providers: { [CODEX]: { apiKey: "${OPENAI_API_KEY}" } },
+        }),
+        { mode: 0o600 },
+      );
+      const environment = await snapshotOf(noStored);
+      assert.equal(environment.usage.accountKey, undefined);
+      assert.equal(environment.usage.status, "unknown");
+      await noStored.runtime.setRuntimeApiKey(CODEX, "fixture-runtime-override");
+      const runtime = await snapshotOf(noStored);
+      assert.equal(runtime.usage.accountKey, undefined);
+      assert.equal(runtime.usage.status, "unknown");
+    } finally {
+      if (noStored) await dispose(noStored);
+      if (priorKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = priorKey;
+    }
+  },
+);
 
-test("Codex native stream dispatch uses the selected Work OAuth grant, not the personal default", async () => {
-  const f = await fixture();
-  try {
-    const before = await snapshotOf(f);
-    assert.equal(before.usage.status, "local-binding-confirmed");
-    const personalKey = before.usage.accountKey;
-    const defaultConfig = f.registry.getRegisteredProviderConfig(CODEX);
-    const authBefore = await readFile(join(f.root, "auth.json"), "utf8");
-    const changed = await switchRequest(f, "Work", "codex-work", 0);
-    assert.equal(changed.ok, true, JSON.stringify(changed));
-    assert.notEqual(changed.snapshot.usage.accountKey, personalKey);
-    const model = f.registry.find(CODEX, f.codexModel.id);
-    const result = await dispatch(f, model);
-    assert.equal(result.stopReason, "stop", JSON.stringify(result));
-    assert.equal(f.codexDelegated.at(-1).apiKey, WORK);
-    assert.equal(f.codexDelegated.at(-1).baseUrl, CODEX_URL);
-    assert.doesNotMatch(JSON.stringify(changed.snapshot), /fixture-work|fixture-personal/);
-    const headers = f.registry.getRegisteredProviderConfig(CODEX).headers;
-    assert.equal(headers["X-Codex-Config"], "preserved");
-    const restored = await switchRequest(f, null, "codex-default", 1);
-    assert.equal(restored.ok, true);
-    assert.equal(restored.snapshot.usage.accountKey, personalKey);
-    assertNoRemovedFields(restored.snapshot);
-    const defaultResult = await dispatch(f, model);
-    assert.equal(defaultResult.stopReason, "stop", JSON.stringify(defaultResult));
-    assert.equal(f.codexDelegated.at(-1).apiKey, PERSONAL);
-    assert.equal(f.registry.getRegisteredProviderConfig(CODEX).baseUrl, CODEX_URL);
-    assert.deepEqual(f.registry.getRegisteredProviderConfig(CODEX), defaultConfig);
-    assert.equal(await readFile(join(f.root, "auth.json"), "utf8"), authBefore);
-  } finally {
-    await dispose(f);
-  }
-});
+test(
+  "Codex native stream dispatch uses the selected Work OAuth grant, not the personal " + "default",
+  async () => {
+    const f = await fixture();
+    try {
+      const before = await snapshotOf(f);
+      assert.equal(before.usage.status, "local-binding-confirmed");
+      const personalKey = before.usage.accountKey;
+      const defaultConfig = f.registry.getRegisteredProviderConfig(CODEX);
+      const authBefore = await readFile(join(f.root, "auth.json"), "utf8");
+      const changed = await switchRequest(f, "Work", "codex-work", 0);
+      assert.equal(changed.ok, true, JSON.stringify(changed));
+      assert.notEqual(changed.snapshot.usage.accountKey, personalKey);
+      const model = f.registry.find(CODEX, f.codexModel.id);
+      const result = await dispatch(f, model);
+      assert.equal(result.stopReason, "stop", JSON.stringify(result));
+      assert.equal(f.codexDelegated.at(-1).apiKey, WORK);
+      assert.equal(f.codexDelegated.at(-1).baseUrl, CODEX_URL);
+      assert.doesNotMatch(JSON.stringify(changed.snapshot), /fixture-work|fixture-personal/);
+      const headers = f.registry.getRegisteredProviderConfig(CODEX).headers;
+      assert.equal(headers["X-Codex-Config"], "preserved");
+      const restored = await switchRequest(f, null, "codex-default", 1);
+      assert.equal(restored.ok, true);
+      assert.equal(restored.snapshot.usage.accountKey, personalKey);
+      assertNoRemovedFields(restored.snapshot);
+      const defaultResult = await dispatch(f, model);
+      assert.equal(defaultResult.stopReason, "stop", JSON.stringify(defaultResult));
+      assert.equal(f.codexDelegated.at(-1).apiKey, PERSONAL);
+      assert.equal(f.registry.getRegisteredProviderConfig(CODEX).baseUrl, CODEX_URL);
+      assert.deepEqual(f.registry.getRegisteredProviderConfig(CODEX), defaultConfig);
+      assert.equal(await readFile(join(f.root, "auth.json"), "utf8"), authBefore);
+    } finally {
+      await dispose(f);
+    }
+  },
+);
 
-test("deleted Codex Work account blocks dispatch instead of falling back to the personal grant", async () => {
-  const f = await fixture();
-  try {
-    await new Promise((resolve) => setImmediate(resolve));
-    const selected = await switchRequest(f, "Work", "codex-select-work", 0);
-    assert.equal(selected.ok, true, JSON.stringify(selected));
-    const calls = f.codexDelegated.length;
-    await f.store.updateProvider(CODEX, (state) => ({ ...state, accounts: {} }));
-    const result = await dispatch(f, f.registry.find(CODEX, f.codexModel.id));
-    assert.equal(result.stopReason, "error");
-    assert.equal(f.codexDelegated.length, calls);
-    assert.notEqual(await f.registry.getApiKeyForProvider(CODEX), PERSONAL);
-  } finally {
-    await dispose(f);
-  }
-});
+test(
+  "deleted Codex Work account blocks dispatch instead of falling back to the personal " + "grant",
+  async () => {
+    const f = await fixture();
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      const selected = await switchRequest(f, "Work", "codex-select-work", 0);
+      assert.equal(selected.ok, true, JSON.stringify(selected));
+      const calls = f.codexDelegated.length;
+      await f.store.updateProvider(CODEX, (state) => ({ ...state, accounts: {} }));
+      const result = await dispatch(f, f.registry.find(CODEX, f.codexModel.id));
+      assert.equal(result.stopReason, "error");
+      assert.equal(f.codexDelegated.length, calls);
+      assert.notEqual(await f.registry.getApiKeyForProvider(CODEX), PERSONAL);
+    } finally {
+      await dispose(f);
+    }
+  },
+);
 
 test("Codex gate blocks an Authorization override changed during payload validation", async () => {
   const f = await fixture();
@@ -1519,17 +1561,20 @@ test("busy Codex dispatch blocks switching without leaking the selected identity
   }
 });
 
-test("a separately registered native openai provider is left alone and does not block Codex", async () => {
-  const f = await fixture({ customNativeProvider: true });
-  try {
-    assert.equal(f.startupError, undefined);
-    assert.equal(f.registry.getRegisteredNativeProvider("openai"), f.nativeBeforeExtension);
-    assert.deepEqual(f.registry.getRegisteredProviderConfig("openai"), f.configBeforeExtension);
-    assert.equal((await snapshotOf(f)).providerId, CODEX);
-  } finally {
-    await dispose(f);
-  }
-});
+test(
+  "a separately registered native openai provider is left alone and does not block " + "Codex",
+  async () => {
+    const f = await fixture({ customNativeProvider: true });
+    try {
+      assert.equal(f.startupError, undefined);
+      assert.equal(f.registry.getRegisteredNativeProvider("openai"), f.nativeBeforeExtension);
+      assert.deepEqual(f.registry.getRegisteredProviderConfig("openai"), f.configBeforeExtension);
+      assert.equal((await snapshotOf(f)).providerId, CODEX);
+    } finally {
+      await dispose(f);
+    }
+  },
+);
 
 test("a separately registered native Codex provider is rejected without replacement", async () => {
   const f = await fixture({ customNativeCodexProvider: true });
@@ -1663,89 +1708,92 @@ test("request gate fails closed when the selected account disappears", async () 
   }
 });
 
-test("service serializes competing revisions, rejects busy-after-await, replays exact IDs", async () => {
-  const f = await fixture();
-  try {
-    let pauseNext = false;
-    let entered, release;
-    const enteredPromise = new Promise((resolve) => {
-      entered = resolve;
-    });
-    const gate = new Promise((resolve) => {
-      release = resolve;
-    });
-    const readProvider = f.store.readProviderAsync.bind(f.store);
-    f.store.readProviderAsync = async (...args) => {
-      if (pauseNext) {
-        pauseNext = false;
-        entered();
-        await gate;
-      }
-      return readProvider(...args);
-    };
-    pauseNext = true;
-    const a = switchRequest(f, "alpha", "concurrent-a", 0);
-    await enteredPromise;
-    const b = switchRequest(f, "beta", "concurrent-b", 0);
-    release();
-    const [first, second] = await Promise.all([a, b]);
-    assert.equal(first.ok, true);
-    assert.equal(second.ok, false);
-    assert.equal(second.reason, "stale-selection");
-    assert.equal(first.snapshot.selectionRevision, 1);
-    assert.deepEqual(await switchRequest(f, "alpha", "concurrent-a", 0), first);
-    const conflict = await switchRequest(f, "beta", "concurrent-a", 0);
-    assert.equal(conflict.reason, "request-id-conflict");
+test(
+  "service serializes competing revisions, rejects busy-after-await, replays exact " + "IDs",
+  async () => {
+    const f = await fixture();
+    try {
+      let pauseNext = false;
+      let entered, release;
+      const enteredPromise = new Promise((resolve) => {
+        entered = resolve;
+      });
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      const readProvider = f.store.readProviderAsync.bind(f.store);
+      f.store.readProviderAsync = async (...args) => {
+        if (pauseNext) {
+          pauseNext = false;
+          entered();
+          await gate;
+        }
+        return readProvider(...args);
+      };
+      pauseNext = true;
+      const a = switchRequest(f, "alpha", "concurrent-a", 0);
+      await enteredPromise;
+      const b = switchRequest(f, "beta", "concurrent-b", 0);
+      release();
+      const [first, second] = await Promise.all([a, b]);
+      assert.equal(first.ok, true);
+      assert.equal(second.ok, false);
+      assert.equal(second.reason, "stale-selection");
+      assert.equal(first.snapshot.selectionRevision, 1);
+      assert.deepEqual(await switchRequest(f, "alpha", "concurrent-a", 0), first);
+      const conflict = await switchRequest(f, "beta", "concurrent-a", 0);
+      assert.equal(conflict.reason, "request-id-conflict");
 
-    let pauseBusy = false;
-    let busyEntered, releaseBusy;
-    const busyEnteredPromise = new Promise((resolve) => {
-      busyEntered = resolve;
-    });
-    const busyGate = new Promise((resolve) => {
-      releaseBusy = resolve;
-    });
-    f.store.readProviderAsync = async (...args) => {
-      if (pauseBusy) {
-        pauseBusy = false;
-        busyEntered();
-        await busyGate;
-      }
-      return readProvider(...args);
-    };
-    pauseBusy = true;
-    const busySwitch = switchRequest(f, "beta", "became-busy", 1);
-    await busyEnteredPromise;
-    f.idle = false;
-    releaseBusy();
-    const rejected = await busySwitch;
-    assert.equal(rejected.ok, false);
-    assert.equal(rejected.reason, "busy");
-    assert.equal(rejected.snapshot.selectionRevision, 1);
-    f.idle = true;
+      let pauseBusy = false;
+      let busyEntered, releaseBusy;
+      const busyEnteredPromise = new Promise((resolve) => {
+        busyEntered = resolve;
+      });
+      const busyGate = new Promise((resolve) => {
+        releaseBusy = resolve;
+      });
+      f.store.readProviderAsync = async (...args) => {
+        if (pauseBusy) {
+          pauseBusy = false;
+          busyEntered();
+          await busyGate;
+        }
+        return readProvider(...args);
+      };
+      pauseBusy = true;
+      const busySwitch = switchRequest(f, "beta", "became-busy", 1);
+      await busyEnteredPromise;
+      f.idle = false;
+      releaseBusy();
+      const rejected = await busySwitch;
+      assert.equal(rejected.ok, false);
+      assert.equal(rejected.reason, "busy");
+      assert.equal(rejected.snapshot.selectionRevision, 1);
+      f.idle = true;
 
-    const oldSessionId = f.sessionId;
-    f.sessionId = "session-two";
-    await f.fire("session_start");
-    assert.equal(f.service.sessionId, "session-two");
-    await f.fire("before_agent_start", { prompt: "new session" });
-    await assert.rejects(snapshotOf(f, oldSessionId), /stale-session/);
-    const next = await snapshotOf(f, "session-two");
-    assert.equal(next.defaultSelected, true);
-    const staleReplay = await f.service.switchAccount({
-      protocol: 1,
-      providerId: CODEX,
-      requestId: "concurrent-a",
-      expectedSessionId: oldSessionId,
-      expectedServiceEpoch: f.initial.serviceEpoch,
-      expectedSelectionRevision: 0,
-      accountId: "alpha",
-    });
-    assert.equal(staleReplay.reason, "stale-session");
-  } finally {
-    await dispose(f);
-  }
-});
+      const oldSessionId = f.sessionId;
+      f.sessionId = "session-two";
+      await f.fire("session_start");
+      assert.equal(f.service.sessionId, "session-two");
+      await f.fire("before_agent_start", { prompt: "new session" });
+      await assert.rejects(snapshotOf(f, oldSessionId), /stale-session/);
+      const next = await snapshotOf(f, "session-two");
+      assert.equal(next.defaultSelected, true);
+      const staleReplay = await f.service.switchAccount({
+        protocol: 1,
+        providerId: CODEX,
+        requestId: "concurrent-a",
+        expectedSessionId: oldSessionId,
+        expectedServiceEpoch: f.initial.serviceEpoch,
+        expectedSelectionRevision: 0,
+        accountId: "alpha",
+      });
+      assert.equal(staleReplay.reason, "stale-session");
+    } finally {
+      await dispose(f);
+    }
+  },
+);
 
 test("credential management refuses RPC/Paseo UI mode without secret prompts", async () => {
   const f = await fixture();

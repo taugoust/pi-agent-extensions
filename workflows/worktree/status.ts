@@ -165,7 +165,8 @@ export function formatWorktreeStatusCard(
     `Working tree: ${workingState}`,
     `Upstream: ${upstream}`,
     lastCommit
-      ? `Last commit: ${safeDisplay(lastCommit.committedAt)} · ${safeDisplay(lastCommit.subject || "(no subject)")}`
+      ? `Last commit: ${safeDisplay(lastCommit.committedAt)} · ` +
+        `${safeDisplay(lastCommit.subject || "(no subject)")}`
       : "Last commit: unavailable",
     "Snapshot: local Git state; no fetch performed; removal uses stricter checks.",
   ];
@@ -174,7 +175,9 @@ export function formatWorktreeStatusCard(
     label,
     description: path,
     statusText: `${statePrefix}${workingState}`,
-    searchText: `${label} ${path} ${identity.join(" ")} ${workingState} ${safeDisplay(snapshot.upstream ?? "")}`,
+    searchText:
+      `${label} ${path} ${identity.join(" ")} ${workingState} ` +
+      `${safeDisplay(snapshot.upstream ?? "")}`,
     details,
   };
 }

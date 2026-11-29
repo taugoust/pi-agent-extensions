@@ -140,7 +140,9 @@ export function installGuidance(
           limit = params.limit ?? 2;
         result = {
           history:
-            "Older terminal records are retained in coordinator-guidance-history-v1 session entries, never reconstructed as waiters.",
+            "Older terminal records are retained in " +
+            "coordinator-guidance-history-v1 session entries, " +
+            "never reconstructed as waiters.",
           records: records
             .slice(offset, offset + limit)
             .map((record) => ({ handle: guidanceHandle(record), ...record })),
@@ -152,7 +154,8 @@ export function installGuidance(
           throw new Error("Pagination fields are list-only");
         if (!!params.handle === !!params.target)
           throw new Error(
-            "Give the request's handle from guidance list (or, for compatibility, its exact target), not both",
+            "Give the request's handle from guidance list " +
+              "(or, for compatibility, its exact target), not both",
           );
         // The handle resolves to the full authenticated target server-side; the broker still checks
         // owner, attempt, epochs and revision exactly as for an explicit target.
@@ -194,7 +197,8 @@ export function installGuidance(
                 (details.cancelled && details.cancelledByHuman !== true)
               )
                 throw new Error(
-                  "Top-level questionnaire did not return a verified result; request remains pending",
+                  "Top-level questionnaire did not return a verified result; " +
+                    "request remains pending",
                 );
               return {
                 kind: "questionnaire",

@@ -46,8 +46,10 @@ const LEGACY_PRE_EXEC_CODES = new Set([
   "E_COMMAND_START_FAILED",
   "E_PRE_EXEC_FAILED",
 ]);
-const SEMANTIC_EXEC_CODES =
-  /^(?:E_(?:COMMAND|EXEC|QUEUE|POLICY|APPROVAL|NETHELPER|PRE_EXEC|REQUEST|CANCEL|TIMEOUT)_[A-Z0-9_]+)$/;
+const SEMANTIC_EXEC_CODES = new RegExp(
+  "^(?:E_(?:COMMAND|EXEC|QUEUE|POLICY|APPROVAL|NETHELPER|PRE_EXEC|REQUEST|CANCEL|TIMEOUT)_" +
+    "[A-Z0-9_]+)$",
+);
 
 function truncate(text: string, max = 1800) {
   return text.length <= max ? text : text.slice(0, max - 1) + "…";
@@ -71,15 +73,28 @@ function redactSensitiveText(value: string) {
       "$1[REDACTED]",
     )
     .replace(
-      /(["']?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|credential|password)["']?\s*[:=]\s*)(["'])[^"'\r\n]*\2/gi,
+      new RegExp(
+        String.raw`(["']?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|` +
+          String.raw`token|secret|credential|password)["']?\s*[:=]\s*)(["'])[^"'\r\n]*\2`,
+        "gi",
+      ),
       "$1$2[REDACTED]$2",
     )
     .replace(
-      /\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|credential|password)\s*[:=]\s*[^\s,;}&]+/gi,
+      new RegExp(
+        String.raw`\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|` +
+          String.raw`token|secret|credential|password)\s*[:=]\s*[^\s,;}&]+`,
+        "gi",
+      ),
       "$1=[REDACTED]",
     )
     .replace(
-      /\b(sk-(?:live|test|proj)-[A-Za-z0-9_-]+|sk-ant-[A-Za-z0-9_-]+|gh[opusr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/g,
+      new RegExp(
+        String.raw`\b(sk-(?:live|test|proj)-[A-Za-z0-9_-]+|sk-ant-[A-Za-z0-9_-]+|` +
+          String.raw`gh[opusr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|` +
+          String.raw`AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b`,
+        "g",
+      ),
       "[REDACTED]",
     );
 }
@@ -225,7 +240,10 @@ export function execFailureText(failure: NormalizedExecFailure, exitCode: number
   const message = failure.message || failure.code || "AgentSH refused the command";
   switch (failure.failureKind) {
     case "queue_timeout":
-      return `Command was not executed: it timed out waiting in the AgentSH execution queue. ${message}`;
+      return (
+        `Command was not executed: it timed out waiting in the AgentSH execution queue. ` +
+        `${message}`
+      );
     case "caller_cancellation":
       return failure.commandStarted === false
         ? `Command was not executed: the queued request was cancelled. ${message}`
@@ -235,13 +253,21 @@ export function execFailureText(failure: NormalizedExecFailure, exitCode: number
         ? `Command was not executed: its deadline expired before start. ${message}`
         : `Command timed out after it started. ${message}`;
     case "policy_or_approval_denial":
-      return `Command was not executed: AgentSH policy or approval denied it. ${message} Retrying the command asks the user for approval when policy allows it.`;
+      return (
+        `Command was not executed: AgentSH policy or approval denied it. ${message} ` +
+        `Retrying the command asks the user for approval when policy allows it.`
+      );
     case "pre_exec_enforcement":
       return failure.commandStarted === true
-        ? `Command started, but AgentSH enforcement cleanup failed; side effects may have occurred and the command must not be replayed automatically. ${message}`
+        ? `Command started, but AgentSH enforcement cleanup failed; ` +
+            `side effects may have occurred and the command must not be replayed ` +
+            `automatically. ${message}`
         : `Command was not executed: AgentSH pre-execution/helper enforcement failed. ${message}`;
     case "post_start_cleanup":
-      return `Command started, but AgentSH cleanup failed; side effects may have occurred and the command must not be replayed automatically. ${message}`;
+      return (
+        `Command started, but AgentSH cleanup failed; side effects may have occurred ` +
+        `and the command must not be replayed automatically. ${message}`
+      );
     case "request_validation":
     case "command_start":
       return `Command was not executed: ${message}`;

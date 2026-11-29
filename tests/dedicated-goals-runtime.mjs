@@ -11,7 +11,8 @@ const source = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const raw = process.env.PI_DEDICATED_TEST_PI;
 assert.ok(
   raw && /^\/nix\/store\/[^/]+\/.+/.test(raw),
-  "Set PI_DEDICATED_TEST_PI to an immutable raw Pi executable under /nix/store (not an AgentSH wrapper)",
+  "Set PI_DEDICATED_TEST_PI to an immutable raw Pi executable under /nix/store (not an AgentSH " +
+    "wrapper)",
 );
 const root = await mkdtemp(join(tmpdir(), "pi-goals-runtime-"));
 const copied = join(root, "source"),
@@ -23,7 +24,8 @@ let child,
   keep = false,
   lastSnapshot;
 const confirmations = [];
-const provider = String.raw`
+const provider =
+  String.raw`
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { appendFileSync, existsSync } from "node:fs";
 export default function fakeProvider(pi) {
@@ -32,24 +34,35 @@ export default function fakeProvider(pi) {
   pi.registerProvider("harness-test", {
     api: "openai-responses", apiKey: "test-only", baseUrl: "http://127.0.0.1:1",
     models: [{ id: "gpt-6.1-sol", name: "Isolated fake Sol", reasoning: false, input: ["text"],
-      contextWindow: 128000, maxTokens: 4096, cost: { input:0, output:0, cacheRead:0, cacheWrite:0 } }],
+      contextWindow: 128000, maxTokens: 4096, cost: { input:0, output:0, cacheRead:0, ` +
+  String.raw`cacheWrite:0 } }],
     streamSimple(model, context, options) {
       calls++;
       const isChild = process.env.PI_DEDICATED_GOAL_CHILD === "1";
-      const goal = ctx?.sessionManager.getBranch().findLast(e => e.type === "custom" && e.customType === "goal-state")?.data?.goal;
-      appendFileSync(process.env.TEST_CALLS, JSON.stringify({ pid: process.pid, isChild, model: model.id, provider: model.provider,
-        goalId: goal?.id ?? null, activationId: goal?.activationId ?? null, goalText: goal?.text ?? null, calls, activated:globalThis.__fixtureActivation===true, limits:globalThis.__paeDelegatedChildGoalV1?.snapshot().limits, sessionId: ctx?.sessionManager.getSessionId() }) + "\n");
-      if(isChild && globalThis.__fixtureActivation!==true) throw new Error("Automatic child model call before explicit structured activation");
+      const goal = ctx?.sessionManager.getBranch().findLast(e => e.type === "custom" && ` +
+  String.raw`e.customType === "goal-state")?.data?.goal;
+      appendFileSync(process.env.TEST_CALLS, JSON.stringify({ pid: process.pid, isChild, model: ` +
+  String.raw`model.id, provider: model.provider,
+        goalId: goal?.id ?? null, activationId: goal?.activationId ?? null, goalText: goal?.text ` +
+  String.raw`?? null, calls, activated:globalThis.__fixtureActivation===true, ` +
+  String.raw`limits:globalThis.__paeDelegatedChildGoalV1?.snapshot().limits, sessionId: ` +
+  String.raw`ctx?.sessionManager.getSessionId() }) + "\n");
+      if(isChild && globalThis.__fixtureActivation!==true) throw new Error("Automatic child ` +
+  String.raw`model call before explicit structured activation");
       const stream = createAssistantMessageEventStream();
-      const response = { role:"assistant", api:"openai-responses", provider:"harness-test", model:model.id,
+      const response = { role:"assistant", api:"openai-responses", provider:"harness-test", ` +
+  String.raw`model:model.id,
         timestamp:Date.now(), stopReason:"stop", content:[{type:"text", text:"Fixture waiting."}],
-        usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}} };
+        usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,` +
+  String.raw`cacheRead:0,cacheWrite:0,total:0}} };
       let finished = false;
       const finish = aborted => {
         if (finished) return; finished = true;
-        if (aborted) { response.stopReason = "aborted"; response.errorMessage = "isolated fixture aborted";
+        if (aborted) { response.stopReason = "aborted"; response.errorMessage = "isolated ` +
+  String.raw`fixture aborted";
           stream.push({type:"error",reason:"aborted",error:response}); }
-        else { stream.push({type:"start",partial:response}); stream.push({type:"done",reason:response.stopReason,message:response}); }
+        else { stream.push({type:"start",partial:response}); stream.push({type:"done",` +
+  String.raw`reason:response.stopReason,message:response}); }
         stream.end(response);
       };
       options.signal?.addEventListener("abort", () => finish(true), {once:true});
@@ -57,18 +70,40 @@ export default function fakeProvider(pi) {
         if (!goal?.id) throw new Error("Child model call lacks actual active Goal identity");
         if (goal.text.includes("Question workflow")) {
           response.stopReason="toolUse";
-          if(calls===1) response.content=[{type:"toolCall",id:"reference-"+process.pid,name:"goal_reference",arguments:{title:"Registered fixture evidence",target:"artifact.txt",role:"source"}}];
-          else if(calls===2) { const reference=ctx.sessionManager.getBranch().findLast(e=>e.type==="message"&&e.message?.role==="toolResult"&&e.message.toolName==="goal_reference"&&!e.message.isError)?.message.details?.reference_id;if(!reference)throw Error("Actual goal_reference tool did not register evidence");response.content=[{type:"toolCall",id:"question-"+process.pid,name:"questionnaire",arguments:{questions:[{id:"direction",prompt:"Use the tested design?",options:[{value:"yes",label:"Yes"},{value:"no",label:"No"}],allowOther:false,attachmentIds:[reference]}]}}]; }
-          else if(calls===3) response.content=[{type:"toolCall",id:"activity-"+process.pid,name:"notify_parent",arguments:{message:"Explicit fixture activity after the user's answer"}}];
-          else response.content=[{type:"toolCall",id:"question-complete-"+process.pid,name:"goal_complete",arguments:{summary:"Verified authenticated goal question answer"}}];
+          if(calls===1) response.content=[{type:"toolCall",id:"reference-"+process.pid,` +
+  String.raw`name:"goal_reference",arguments:{title:"Registered fixture evidence",` +
+  String.raw`target:"artifact.txt",role:"source"}}];
+          else if(calls===2) { const reference=ctx.sessionManager.getBranch().findLast(` +
+  String.raw`e=>e.type==="message"&&e.message?.role==="toolResult"&&` +
+  String.raw`e.message.toolName==="goal_reference"&&!e.message.isError)` +
+  String.raw`?.message.details?.reference_id;if(!reference)throw Error("Actual ` +
+  String.raw`goal_reference tool did not register evidence");response.content=[{` +
+  String.raw`type:"toolCall",id:"question-"+process.pid,name:"questionnaire",` +
+  String.raw`arguments:{questions:[{id:"direction",prompt:"Use the tested design?",` +
+  String.raw`options:[{value:"yes",label:"Yes"},{value:"no",label:"No"}],` +
+  String.raw`allowOther:false,attachmentIds:[reference]}]}}]; }
+          else if(calls===3) response.content=[{type:"toolCall",id:"activity-"+process.pid,` +
+  String.raw`name:"notify_parent",arguments:{message:"Explicit fixture activity after ` +
+  String.raw`the user's answer"}}];
+          else response.content=[{type:"toolCall",id:"question-complete-"+process.pid,` +
+  String.raw`name:"goal_complete",arguments:{summary:"Verified authenticated goal ` +
+  String.raw`question answer"}}];
         } else if (goal.text.includes("pause-race") && calls === 1) {
-          response.stopReason="toolUse";response.content=[{type:"toolCall",id:"race-"+process.pid,name:"goal_complete",arguments:{summary:"Verified owned pause/completion race"}}];
+          response.stopReason="toolUse";response.content=[{type:"toolCall",` +
+  String.raw`id:"race-"+process.pid,name:"goal_complete",arguments:{summary:"Verified ` +
+  String.raw`owned pause/completion race"}}];
         } else if (goal.text.includes("independent") && calls === 1) {
-          response.stopReason="toolUse"; response.content=[{type:"toolCall",id:"complete-"+process.pid+"-"+calls,name:"goal_complete",arguments:{summary:"Verified isolated deterministic child completion"}}];
+          response.stopReason="toolUse"; response.content=[{type:"toolCall",` +
+  String.raw`id:"complete-"+process.pid+"-"+calls,name:"goal_complete",arguments:{` +
+  String.raw`summary:"Verified isolated deterministic child completion"}}];
         } else if (!goal.text.includes("independent") && calls === 1) {
-          response.stopReason="toolUse"; response.content=[{type:"toolCall",id:"wait-"+process.pid,name:"goal_wait",arguments:{reason:"isolated test explicit wake"}}];
+          response.stopReason="toolUse"; response.content=[{type:"toolCall",` +
+  String.raw`id:"wait-"+process.pid,name:"goal_wait",arguments:{reason:"isolated test ` +
+  String.raw`explicit wake"}}];
         }
-        if(goal.text.includes("pause-race")&&calls===1)void(async()=>{while(!finished&&!existsSync(process.env.TEST_PAUSE_RELEASE))await new Promise(resolve=>setTimeout(resolve,5));if(!finished)finish(false);})();
+        if(goal.text.includes("pause-race")&&calls===1)void(async()=>{while(!finished&&` +
+  String.raw`!existsSync(process.env.TEST_PAUSE_RELEASE))await new Promise(` +
+  String.raw`resolve=>setTimeout(resolve,5));if(!finished)finish(false);})();
         else queueMicrotask(() => finish(false));
       }
       return stream;
@@ -76,7 +111,8 @@ export default function fakeProvider(pi) {
   });
 }
 `;
-const parent = String.raw`
+const parent =
+  String.raw`
 import workflows from "./workflows/index.ts";
 import subagent from "./subagent/index.ts";
 import progress from "./progress/index.ts";
@@ -93,19 +129,26 @@ export default function fixture(pi) {
       socket.on("error",()=>{});
       socket.on("data", chunk => { data+=chunk; if (!data.includes("\n")) return;
         const input=JSON.parse(data.slice(0,data.indexOf("\n")));
-        if(input.fixture === "deny-goal-complete") { pi.setActiveTools(allowedTools.filter(name=>name!=="goal_complete")); socket.end(JSON.stringify({ok:true,result:{}})+"\n");return; }
+        if(input.fixture === "deny-goal-complete") { pi.setActiveTools(allowedTools.filter(` +
+  String.raw`name=>name!=="goal_complete")); socket.end(JSON.stringify({ok:true,result:{}` +
+  String.raw`})+"\n");return; }
         if(input.fixture === "hide-completion") {
           const executor=globalThis.__paeDelegatedGoalExecutorV1, observe=executor.observe;
-          executor.observe=entry=>entry.text.includes("independent second")?Promise.resolve(null):observe(entry);
+          executor.observe=entry=>entry.text.includes("independent second")?Promise.resolve(null)` +
+  String.raw`:observe(entry);
           socket.end(JSON.stringify({ok:true,result:{}})+"\n");return;
         }
-        if(input.fixture === "restore-tools") { pi.setActiveTools(allowedTools); socket.end(JSON.stringify({ok:true,result:{}})+"\n");return; }
+        if(input.fixture === "restore-tools") { pi.setActiveTools(allowedTools); socket.end(` +
+  String.raw`JSON.stringify({ok:true,result:{}})+"\n");return; }
         const service=globalThis.__paeWorkflowsV1;
         const request={...input,sessionId:service.sessionId,serviceEpoch:service.serviceEpoch};
-        Promise.resolve(service.handle(request)).then(result=>socket.end(JSON.stringify({ok:true,result})+"\n"),error=>socket.end(JSON.stringify({ok:false,error:error.message})+"\n"));
+        Promise.resolve(service.handle(request)).then(result=>socket.end(JSON.stringify({ok:true,` +
+  String.raw`result})+"\n"),error=>socket.end(JSON.stringify({ok:false,` +
+  String.raw`error:error.message})+"\n"));
       });
     });
-    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(process.env.TEST_SOCKET,resolve);});
+    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(` +
+  String.raw`process.env.TEST_SOCKET,resolve);});
   });
   pi.on("session_shutdown",async()=>{server?.close();});
 }
@@ -162,7 +205,9 @@ async function until(fn, description, timeout = 30_000) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(
-    `${description}: ${last?.message ?? "timeout"}\n${JSON.stringify(lastSnapshot)}\n${output.slice(-5000)}`,
+    `${description}: ${
+      last?.message ?? "timeout" + ""
+    }\n${JSON.stringify(lastSnapshot)}\n${output.slice(-5000)}`,
   );
 }
 const snapshot = () => rpc({ operation: "snapshot" });
@@ -228,7 +273,8 @@ export default async function(pi) {
           while(Date.now()<deadline) {
             const terminal=service.snapshot();
             if(terminal.goal?.status==="complete") {
-              appendFileSync(process.env.TEST_RECEIPTS,JSON.stringify({operation:name,status:"complete",childGoalId:terminal.childGoalId})+"\n");
+              appendFileSync(process.env.TEST_RECEIPTS,JSON.stringify({operation:name,` +
+      String.raw`status:"complete",childGoalId:terminal.childGoalId})+"\n");
               return terminal;
             }
             await new Promise(resolve=>setTimeout(resolve,5));
@@ -305,7 +351,8 @@ export default async function(pi) {
         "--session",
         join(root, "parent.jsonl"),
         "--tools",
-        "read,bash,edit,write,goal_manage,goal_complete,goal_blocked,goal_wait,update_progress,questionnaire,goal_reference",
+        "read,bash,edit,write,goal_manage,goal_complete,goal_blocked,goal_wait,update_progress," +
+          "questionnaire,goal_reference",
       ],
       { cwd, env, stdio: ["pipe", "pipe", "pipe"] },
     );
@@ -618,7 +665,8 @@ export default async function(pi) {
     assert.equal(
       activated.tokenBudget,
       2000,
-      "budget-limited resume uses explicitly authorized increased metadata budget, never resets usage",
+      "budget-limited resume uses explicitly authorized increased metadata budget, never resets " +
+        "usage",
     );
     state = await settle(
       await mutate("goals.pause", {

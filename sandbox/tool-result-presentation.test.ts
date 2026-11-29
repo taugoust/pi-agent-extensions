@@ -87,7 +87,9 @@ assert.deepEqual(Object.keys(presentationModule).sort(), [
     [
       {
         type: "text",
-        text: `partial line\n\n[Current line exceeds the ${formatSize(123)} read limit. Use supervised bash with a byte-range command to inspect the remainder.]`,
+        text:
+          `partial line\n\n[Current line exceeds the ${formatSize(123)} read limit. ` +
+          `Use supervised bash with a byte-range command to inspect the remainder.]`,
       },
     ],
   );
@@ -113,7 +115,8 @@ const theme = {
   const call = renderSandboxEditToolCall(args, theme, { state });
   assert.equal(state.callComponent, call);
   assert.deepEqual(call.render(120), [
-    "<bg:toolPendingBg><fg:toolTitle><bold>edit</bold></fg:toolTitle> <fg:accent>src/file.ts</fg:accent></bg:toolPendingBg>",
+    "<bg:toolPendingBg><fg:toolTitle><bold>edit</bold></fg:toolTitle> " +
+      "<fg:accent>src/file.ts</fg:accent></bg:toolPendingBg>",
   ]);
 
   const diff = "--- a\n+++ b\n@@\n-old\n+new";
@@ -133,7 +136,8 @@ const theme = {
   const renderedCall = call.render(120);
   assert.equal(
     renderedCall[0],
-    "<bg:toolSuccessBg><fg:toolTitle><bold>edit</bold></fg:toolTitle> <fg:accent>src/file.ts</fg:accent></bg:toolSuccessBg>",
+    "<bg:toolSuccessBg><fg:toolTitle><bold>edit</bold></fg:toolTitle> " +
+      "<fg:accent>src/file.ts</fg:accent></bg:toolSuccessBg>",
   );
   assert.equal(renderedCall[1], "<bg:toolSuccessBg></bg:toolSuccessBg>");
   assert.ok(renderedCall.includes("<bg:toolSuccessBg>@@</bg:toolSuccessBg>"));

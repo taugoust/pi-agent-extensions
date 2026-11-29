@@ -320,7 +320,9 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       break;
     }
     default:
-      title = `${kind === "approval" ? "Allow this operation" : `Allow this ${kind.replace(/_/g, " ")}`}?`;
+      title = `${
+        kind === "approval" ? "Allow this operation" : `Allow this ${kind.replace(/_/g, " ")}`
+      }?`;
       if (target) details.push(target);
       break;
   }
@@ -416,7 +418,9 @@ function sessionScopeLabel(
     case "file-tree":
       return `${verb} ${scopePathLabel(path, true)} for session`;
     case "directory":
-      return `${verb} ${scopePathLabel(path, option.scope_prefix === true)} for session${option.scope_prefix ? "" : " (one level)"}`;
+      return `${verb} ${scopePathLabel(path, option.scope_prefix === true)} for session${
+        option.scope_prefix ? "" : " (one level)"
+      }`;
     case "command":
       if (commandScopeIsExact(option)) return `${verb} this exact invocation for session`;
       return `${verb} any ${commandScopeExecutable(approval, option)} invocation for session`;
@@ -468,7 +472,9 @@ export function approvalChoices(approval: ApprovalRequest): ApprovalChoice[] {
         ...destination,
         decision: "approve",
         scope: "session",
-        reason: `approved for session network destination: ${destination.scope_label || destination.scope_key || approvalTitle(approval)} in parent Pi`,
+        reason: `approved for session network destination: ${
+          destination.scope_label || destination.scope_key || approvalTitle(approval)
+        } in parent Pi`,
         label: "Allow for session",
       });
     }

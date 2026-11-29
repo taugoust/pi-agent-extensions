@@ -319,7 +319,10 @@ test(
         assert.equal(text(first).includes("{"), false);
         assert.match(
           text(timed),
-          /^Waiting\. Continues by itself at \d\d:\d\d UTC \(deadline set\).*Requested 1 ms; clamped to 10 s\.$/,
+          new RegExp(
+            String.raw`^Waiting\. Continues by itself at \d\d:\d\d UTC \(deadline set\).*` +
+              String.raw`Requested 1 ms; clamped to 10 s\.$`,
+          ),
         );
         assert.match(text(repeated), /\(earlier deadline kept\)/);
         assert.ok(text(updated).length < 200, text(updated));
@@ -489,7 +492,8 @@ test(
 );
 
 test(
-  "user interruption clears waiting before provider; paused goals stay paused; explicit resume and completion work",
+  "user interruption clears waiting before provider; paused goals stay paused; explicit resume " +
+    "and completion work",
   { timeout: 15000 },
   () =>
     isolated(async (directory) => {
@@ -563,7 +567,8 @@ test(
 );
 
 test(
-  "deadline dispatch is one-shot, stale timer is cancelled, and live limits still stop waiting goals",
+  "deadline dispatch is one-shot, stale timer is cancelled, and live limits still stop waiting " +
+    "goals",
   { timeout: 15000 },
   () =>
     isolated(async (directory) => {

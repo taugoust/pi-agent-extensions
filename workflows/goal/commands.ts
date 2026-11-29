@@ -60,7 +60,8 @@ export class GoalCommandController {
     if (existingGoal) {
       const shouldReplace = await ctx.ui.confirm(
         "Replace goal?",
-        `Current goal: ${safeGoalMenuText(existingGoal.text, 4_000)}\n\nNew goal: ${safeGoalMenuText(objective, 4_000)}`,
+        `Current goal: ${safeGoalMenuText(existingGoal.text, 4_000)}\n\nNew goal: ` +
+          `${safeGoalMenuText(objective, 4_000)}`,
       );
       if (!shouldReplace) {
         notifyTerminal(ctx.ui, `Goal kept: ${existingGoal.text}`, "info");
@@ -186,11 +187,14 @@ export class GoalCommandController {
       `${existingGoal ? "Goal replaced" : "Goal started"}: ${objective}. ${
         startedGoal.tokenBudget === undefined
           ? ""
-          : `Token budget: ${formatTokenCount(startedGoal.tokenBudget)} cumulative; the final model call may exceed it. `
+          : `Token budget: ${formatTokenCount(startedGoal.tokenBudget)} cumulative; the final ` +
+            `model call may exceed it. `
       }${
         automaticLimit === null
-          ? "Automatic work is Unlimited; tool loops may consume substantial tokens and provider cost. Open /goal to monitor."
-          : `Automatic work pauses after ${automaticLimit} responses; open /goal to monitor progress.`
+          ? "Automatic work is Unlimited; tool loops may consume substantial tokens and provider " +
+            "cost. Open /goal to monitor."
+          : `Automatic work pauses after ${automaticLimit} responses; open /goal to monitor ` +
+            `progress.`
       }`,
       automaticLimit === null ? "warning" : "info",
     );
@@ -228,7 +232,8 @@ export class GoalCommandController {
     if (!isResumableGoalStatus(this.runtime.activeGoal.status)) {
       notifyTerminal(
         ctx.ui,
-        `Goal is ${this.runtime.activeGoal.status}; only paused, blocked, usage-limited, or budget-limited goals can be resumed.`,
+        `Goal is ${this.runtime.activeGoal.status}; only paused, blocked, usage-limited, or ` +
+          `budget-limited goals can be resumed.`,
         "warning",
       );
       return;
@@ -305,7 +310,8 @@ export class GoalCommandController {
       `Goal resumed from ${stoppedStatusLabel(stoppedStatus)}: ${resumedGoal.text}. ${
         automaticLimit === null
           ? "Automatic work remains Unlimited; goal progress and cumulative usage are preserved."
-          : `The automatic-work counter will reset to 0 of ${automaticLimit} when the resumed prompt starts; goal progress and cumulative usage are preserved.`
+          : `The automatic-work counter will reset to 0 of ${automaticLimit} when the resumed ` +
+            `prompt starts; goal progress and cumulative usage are preserved.`
       }`,
       automaticLimit === null ? "warning" : "info",
     );
@@ -397,7 +403,8 @@ export class GoalCommandController {
     ) {
       notifyTerminal(
         ctx.ui,
-        `Goal token budget is still reached: ${formatBudget(currentGoal)}. Raise the budget above current usage before editing.`,
+        `Goal token budget is still reached: ${formatBudget(currentGoal)}. Raise the budget ` +
+          `above current usage before editing.`,
         "warning",
       );
       return;
@@ -525,8 +532,10 @@ export class GoalCommandController {
     if (!legacy) return "Usage: /goal <objective>\nNo goal is currently set.";
     return [
       "Ordered goal queue has been removed.",
-      `Legacy queue state with ${legacy.retainedGoals} retained ${legacy.retainedGoals === 1 ? "goal" : "goals"} will not run automatically.`,
-      "Use /goal edit to reprioritize an active objective, start /goal <objectives>, or use /goal clear to discard the old queue state.",
+      `Legacy queue state with ${legacy.retainedGoals} retained ` +
+        `${legacy.retainedGoals === 1 ? "goal" : "goals"} will not run automatically.`,
+      "Use /goal edit to reprioritize an active objective, start /goal <objectives>, or use " +
+        "/goal clear to discard the old queue state.",
       'Example objective: "task b is complete; do task a next, then task c and task d."',
     ].join("\n");
   }
@@ -534,7 +543,8 @@ export class GoalCommandController {
   private reportGoalStatus(ctx: StatusContext, message: string) {
     if (ctx.mode === "print" || ctx.mode === "json") {
       throw new Error(
-        `/goal status is unavailable in ${ctx.mode} mode because Pi does not expose an extension-command output channel. Use TUI or RPC mode.`,
+        `/goal status is unavailable in ${ctx.mode} mode because Pi does not expose an ` +
+          `extension-command output channel. Use TUI or RPC mode.`,
       );
     }
     notifyTerminal(ctx.ui, message, "info");

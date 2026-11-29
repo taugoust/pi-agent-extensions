@@ -49,7 +49,12 @@ export default function(pi) {
     def command(name, expected=None):
         global buffered
         request_id = f"{name}-{time.monotonic_ns()}"
-        process.stdin.write((json.dumps({"id": request_id, "type": "prompt", "message": "/" + name}) + "\n").encode())
+        process.stdin.write(
+            (
+                json.dumps({"id": request_id, "type": "prompt", "message": "/" + name})
+                + "\n"
+            ).encode()
+        )
         process.stdin.flush()
         deadline = time.monotonic() + 15
         replied = False
@@ -69,7 +74,9 @@ export default function(pi) {
                 data = os.read(process.stdout.fileno(), 65536)
                 assert data, "Pi exited before replying"
                 buffered += data
-        raise AssertionError(f"{name}: response={replied}, expected={expected}, observed={observed}")
+        raise AssertionError(
+            f"{name}: response={replied}, expected={expected}, observed={observed}"
+        )
 
     try:
         pid = process.pid

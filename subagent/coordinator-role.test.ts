@@ -34,19 +34,23 @@ test("new dedicated coordinator uses the expensive tier; explicit selection wins
   }
 });
 
-test("dedicated Resume retains explicit model, instructions and tool policy without profile discovery", async () => {
-  const retained = {
-    model: "legacy-provider/gpt-6-astra:low",
-    systemPrompt: "retained coordinator",
-    tools: ["read"],
-  };
-  assert.equal(
-    await resolveCoordinatorRole(retained, async () => {
-      throw new Error("changed/broken profile must not affect Resume");
-    }),
-    retained,
-  );
-});
+test(
+  "dedicated Resume retains explicit model, instructions and tool policy " +
+    "without profile discovery",
+  async () => {
+    const retained = {
+      model: "legacy-provider/gpt-6-astra:low",
+      systemPrompt: "retained coordinator",
+      tools: ["read"],
+    };
+    assert.equal(
+      await resolveCoordinatorRole(retained, async () => {
+        throw new Error("changed/broken profile must not affect Resume");
+      }),
+      retained,
+    );
+  },
+);
 
 test("new coordinator discovery failures are not replaced with a hardcoded model", async () => {
   await assert.rejects(

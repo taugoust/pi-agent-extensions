@@ -105,7 +105,8 @@ export default function btw(pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => dispose());
   pi.registerCommand("btw", {
     description:
-      "Open the terminal BTW manager, or ask a side question without changing the main conversation",
+      "Open the terminal BTW manager, or ask a side question without changing the main " +
+      "conversation",
     handler: async (args, ctx) => {
       if (!ctx.hasUI) return;
       if (ctx.mode === "tui") {

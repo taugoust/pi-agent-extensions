@@ -40,7 +40,9 @@ export function requireAcceptance(value: unknown): string[] {
   const criteria = validateAcceptance(value);
   if (!criteria.length)
     throw new Error(
-      "New delegation requires acceptance: supply 1–16 explicit, task-specific, verifiable completion criteria. No worker was launched. Retained legacy tasks may still be resumed without adding requirements.",
+      "New delegation requires acceptance: supply 1–16 explicit, task-specific, verifiable " +
+        "completion criteria. No worker was launched. Retained legacy tasks may still be resumed " +
+        "without adding requirements.",
     );
   if (new Set(criteria.map((v) => v.trim())).size !== criteria.length)
     throw new Error("Duplicate acceptance criteria");

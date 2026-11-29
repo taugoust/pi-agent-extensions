@@ -22,7 +22,8 @@ const root = await mkdtemp(join(tmpdir(), "pi-goal-routing-")),
 let child,
   output = "",
   keep = false;
-const provider = String.raw`
+const provider =
+  String.raw`
 import {createAssistantMessageEventStream} from "@earendil-works/pi-ai";
 import {appendFileSync} from "node:fs";
 export default function(pi){let ctx;pi.on("session_start",async(_e,c)=>{ctx=c;});
@@ -41,10 +42,17 @@ selectedAccount:options.apiKey===process.env.TEST_ALPHA_KEY,
 wrongDefault:wrongKeys.includes(options.apiKey),
 model:model.id,provider:model.provider,goalId:goal?.id})+"\n");
 if(!goal?.id)throw new Error("Unexpected parent model execution");
-const message={role:"assistant",api:"openai-codex-responses",provider:model.provider,model:model.id,timestamp:Date.now(),stopReason:"toolUse",content:[{type:"toolCall",id:"complete-"+process.pid,name:"goal_complete",arguments:{summary:"Verified inherited selected named account offline"}}],usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
-const stream=createAssistantMessageEventStream();queueMicrotask(()=>{stream.push({type:"start",partial:message});stream.push({type:"done",reason:"toolUse",message});stream.end(message);});return stream;}});}
+const message={role:"assistant",api:"openai-codex-responses",provider:model.provider,` +
+  String.raw`model:model.id,timestamp:Date.now(),stopReason:"toolUse",content:[{type:"toolCall",` +
+  String.raw`id:"complete-"+process.pid,name:"goal_complete",arguments:{summary:"Verified ` +
+  String.raw`inherited selected named account offline"}}],usage:{input:1,output:1,cacheRead:0,` +
+  String.raw`cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
+const stream=createAssistantMessageEventStream();queueMicrotask(()=>{stream.push({type:"start",` +
+  String.raw`partial:message});stream.push({type:"done",reason:"toolUse",message});stream.end(` +
+  String.raw`message);});return stream;}});}
 `;
-const parent = String.raw`
+const parent =
+  String.raw`
 import provider from "./fake-provider.ts";
 import accounts from "./openai-accounts/accounts.ts";
 import workflows from "./workflows/index.ts";
@@ -52,10 +60,18 @@ import subagent from "./subagent/index.ts";
 import progress from "./progress/index.ts";
 import {getSessionRoutingProfile} from "./shared/session-routing.ts";
 import {createServer} from "node:net";
-export default function(pi){provider(pi);accounts(pi);progress(pi);workflows(pi);subagent(pi);let server;
-pi.on("session_start",async(_e,ctx)=>{server=createServer(socket=>{socket.setEncoding("utf8");let text="";socket.on("error",()=>{});socket.on("data",chunk=>{text+=chunk;if(!text.includes("\n"))return;const r=JSON.parse(text.slice(0,text.indexOf("\n")));const service=globalThis.__paeWorkflowsV1;
-const run=async()=>r.fixture==="route"?getSessionRoutingProfile(ctx):await service.handle({...r,sessionId:service.sessionId,serviceEpoch:service.serviceEpoch});
-run().then(result=>socket.end(JSON.stringify({ok:true,result})+"\n"),error=>socket.end(JSON.stringify({ok:false,error:error.message})+"\n"));});});await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(process.env.TEST_SOCKET,resolve);});});pi.on("session_shutdown",async()=>server?.close());}
+export default function(pi){provider(pi);accounts(pi);progress(pi);workflows(pi);subagent(pi);` +
+  String.raw`let server;
+pi.on("session_start",async(_e,ctx)=>{server=createServer(socket=>{socket.setEncoding("utf8");` +
+  String.raw`let text="";socket.on("error",()=>{});socket.on("data",chunk=>{text+=chunk;if(` +
+  String.raw`!text.includes("\n"))return;const r=JSON.parse(text.slice(0,text.indexOf("\n")));` +
+  String.raw`const service=globalThis.__paeWorkflowsV1;
+const run=async()=>r.fixture==="route"?getSessionRoutingProfile(ctx):await service.handle({...r,` +
+  String.raw`sessionId:service.sessionId,serviceEpoch:service.serviceEpoch});
+run().then(result=>socket.end(JSON.stringify({ok:true,result})+"\n"),error=>socket.end(` +
+  String.raw`JSON.stringify({ok:false,error:error.message})+"\n"));});});await new Promise((` +
+  String.raw`resolve,reject)=>{server.once("error",reject);server.listen(process.env.TEST_SOCKET,` +
+  String.raw`resolve);});});pi.on("session_shutdown",async()=>server?.close());}
 `;
 async function rpc(r) {
   return await new Promise((resolve, reject) => {
@@ -128,7 +144,8 @@ try {
   );
   await writeFile(
     join(source, "subagent", "goal-worker.ts"),
-    'import provider from "../fake-provider.ts";import worker from "./goal-worker-real.ts";export default function(pi){provider(pi);worker(pi);}\n',
+    'import provider from "../fake-provider.ts";import worker from "./goal-worker-real.ts";' +
+      "export default function(pi){provider(pi);worker(pi);}\n",
   );
   const settings = {
     defaultProvider: "openai-codex",

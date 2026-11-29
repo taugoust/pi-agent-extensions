@@ -273,7 +273,9 @@ try {
   await rpc("prompt", { message: "/feedback_network" });
   assert.ok(uiRequests().some((event) => event.message === "network-final:0"));
   console.log(
-    "PASS Node/native Pi: command outcomes, scoped notifications, handled/started/queued admission before generation, terminal-dialog policy, zero live provider/network calls",
+    "PASS Node/native Pi: command outcomes, scoped notifications, " +
+      "handled/started/queued admission before generation, " +
+      "terminal-dialog policy, zero live provider/network calls",
   );
 } finally {
   child.stdin.end();

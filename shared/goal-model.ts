@@ -3,7 +3,8 @@ import { validateProgressArguments, type ProgressStep } from "./goal-checklist.t
 
 /** Canonical execution record shared by the session engine and saved-goal registry adapters.
  * Catalog/ownership metadata is intentionally not part of this execution record; adapters map
- * catalog revisions and ownership fences separately rather than treating projections as execution state.
+ * catalog revisions and ownership fences separately rather than treating projections as
+ * execution state.
  */
 export type GoalStatus =
   | "active"
@@ -153,7 +154,10 @@ export function mergeGoalChecklist(
   return validateProgressArguments({ steps: next }).steps;
 }
 
-/** Shared accounting update; token total is cumulative session usage minus the original baseline. */
+/**
+ * Shared accounting update; token total is cumulative session usage minus the original
+ * baseline.
+ */
 export function updateGoalRecordAccounting<T extends GoalAccountingRecord>(
   goal: T,
   totalTokens: number,

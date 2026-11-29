@@ -118,7 +118,8 @@ export async function resolveLocalPlacement(tmux: string): Promise<JobPlacement>
   const pane = process.env.TMUX_PANE;
   if (!socket || !pane)
     throw new Error(
-      "background_job start requires Pi to run inside tmux (TMUX and TMUX_PANE); no private visible-job fallback is permitted",
+      "background_job start requires Pi to run inside tmux (TMUX and TMUX_PANE); no private " +
+        "visible-job fallback is permitted",
     );
   return await placementAt(tmux, socket, pane);
 }
@@ -223,7 +224,9 @@ export class TmuxBackend implements JobProcessBackend {
     if (!options?.infrastructure) {
       const placement = options?.placement ?? (await resolveLocalPlacement(this.tmuxPath));
       await validatePlacement(this.tmuxPath, placement);
-      const runnerCommand = `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ${quote(shell)} 1048576`;
+      const runnerCommand =
+        `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ` +
+        `${quote(shell)} 1048576`;
       const intentPath = `${jobDir}/launch-intent.json`;
       const nonce = randomBytes(32).toString("hex");
       const ownerStart = (await processStartToken(process.pid)).replace("linux-proc:", "");
@@ -234,7 +237,9 @@ export class TmuxBackend implements JobProcessBackend {
       );
       const serverPid = Number(serverIdentity.stdout.trim());
       const serverStart = (await processStartToken(serverPid)).replace("linux-proc:", "");
-      const command = `PASEO_BACKGROUND_JOB_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.${nonce} ${runnerCommand}`;
+      const command =
+        `PASEO_BACKGROUND_JOB_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.${nonce} ` +
+        `${runnerCommand}`;
       // Publish presentation evidence before tmux can expose the new pane.
       // This never grants control authority; that still uses the launch token.
       const intent = {
@@ -346,7 +351,9 @@ export class TmuxBackend implements JobProcessBackend {
     let exists = await this.sessionExists();
     if (!exists) await this.removeStaleSocket();
     const format = "#{window_id}|#{pane_id}|#{pane_pid}";
-    const command = `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ${quote(shell)} 1048576`;
+    const command =
+      `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ` +
+      `${quote(shell)} 1048576`;
     const ownershipToken = randomBytes(16).toString("hex");
     const args = exists
       ? ["new-window", "-d", "-P", "-F", format, "-t", `${SESSION}:`, "-n", id, "-c", cwd, command]
@@ -403,7 +410,9 @@ export class TmuxBackend implements JobProcessBackend {
       pid < 1
     )
       return;
-    const guard = `#{&&:#{==:#{@pi_background_job_id},${id}},#{&&:#{==:#{@pi_background_job_token},${ownershipToken}},#{&&:#{==:#{pane_pid},${pid}},#{==:#{window_id},${windowId}}}}}`;
+    const guard =
+      `#{&&:#{==:#{@pi_background_job_id},${id}},#{&&:#{==:#{@pi_background_job_token` +
+      `},${ownershipToken}},#{&&:#{==:#{pane_pid},${pid}},#{==:#{window_id},${windowId}}}}}`;
     await this.run(
       [
         "if-shell",
@@ -575,7 +584,8 @@ export class TmuxBackend implements JobProcessBackend {
         "-p",
         "-t",
         launch.paneId,
-        "#{@pi_background_job_id}|#{pane_dead}|#{pane_pid}|#{@pi_background_job_token}|#{session_id}|#{window_id}|#{pid}|#{@pi_background_job_start_token}",
+        "#{@pi_background_job_id}|#{pane_dead}|#{pane_pid}|#{@pi_background_job_token}|#{session_" +
+          "id}|#{window_id}|#{pid}|#{@pi_background_job_start_token}",
       ],
       true,
       socket,
@@ -621,7 +631,8 @@ export class TmuxBackend implements JobProcessBackend {
     if (deadRaw === "0") {
       if (exitRecheck)
         throw new Error(
-          "Saved tmux pane start identity unavailable after exit recheck; refusing replacement work",
+          "Saved tmux pane start identity unavailable after exit recheck; refusing replacement " +
+            "work",
         );
       let current: string;
       try {
@@ -728,6 +739,9 @@ export class TmuxBackend implements JobProcessBackend {
   }
 
   attachCommand(launch?: JobLaunch): string {
-    return `tmux -S ${quote(launch?.socketPath ?? this.store.socketPath)} attach-session -t ${quote(launch?.sessionId ?? SESSION)}`;
+    return (
+      `tmux -S ${quote(launch?.socketPath ?? this.store.socketPath)} attach-session -t ` +
+      `${quote(launch?.sessionId ?? SESSION)}`
+    );
   }
 }

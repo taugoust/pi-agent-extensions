@@ -54,12 +54,16 @@ try {
   const pid = await call("display-message", "-p", "-t", pane, "#{pane_pid}");
   const untouchedPid = await call("display-message", "-p", "-t", untouched, "#{pane_pid}");
   const makeController = (session) => `
- import {BackgroundJobManager} from ${JSON.stringify(new URL("./manager.js", import.meta.url).href)};
+ import {BackgroundJobManager} from \
+${JSON.stringify(new URL("./manager.js", import.meta.url).href)};
  import {JobStore} from ${JSON.stringify(new URL("./store.js", import.meta.url).href)};
  import {TmuxBackend} from ${JSON.stringify(new URL("./tmux.js", import.meta.url).href)};
  const store=new JobStore(${JSON.stringify(state)},${JSON.stringify(runtime)});
- const manager=new BackgroundJobManager(store,new TmuxBackend(store,${JSON.stringify(tmux)},process.execPath,${JSON.stringify(runner)}));
- const r=await manager.adoptPane({paneId:${JSON.stringify(pane)},socket:${JSON.stringify(socket)},cwd:${JSON.stringify(root)},sessionId:${JSON.stringify(session)},name:'Existing build'});
+ const manager=new BackgroundJobManager(store,new TmuxBackend(store,${JSON.stringify(tmux)},\
+process.execPath,${JSON.stringify(runner)}));
+ const r=await manager.adoptPane({paneId:${JSON.stringify(pane)},\
+socket:${JSON.stringify(socket)},cwd:${JSON.stringify(root)},\
+sessionId:${JSON.stringify(session)},name:'Existing build'});
  console.log(r.metadata.id);`;
   const first = await exec(
     process.execPath,
@@ -218,7 +222,8 @@ try {
     "identity mismatch cancelled replacement work",
   );
   console.log(
-    "LIVE pane adoption: no restart, parent exit/re-registration, idempotence, output/wait, signal/cancel, identity guards and unrelated-pane preservation passed",
+    "LIVE pane adoption: no restart, parent exit/re-registration, idempotence, output/wait, " +
+      "signal/cancel, identity guards and unrelated-pane preservation passed",
   );
 } finally {
   await exec(tmux, ["-S", socket, "kill-server"]).catch(() => {});

@@ -159,7 +159,8 @@ try {
   assert.equal(
     geometryDone.record.status,
     "completed",
-    `geometry job did not complete: ${JSON.stringify(geometryDone.record.result)} ${(await geometryManager.output(geometryJob.metadata.id)).text}`,
+    `geometry job did not complete: ${JSON.stringify(geometryDone.record.result)} ` +
+      `${(await geometryManager.output(geometryJob.metadata.id)).text}`,
   );
   assert.equal(
     fs.readFileSync(geometryMarker, "utf8"),
@@ -230,7 +231,8 @@ try {
       "bash",
       [
         "-c",
-        `IFS= read -r gate <&3 || exit 125; [ \\"$gate\\" = valid-nonce ] || exit 125; exec bash -c 'touch ${marker}'`,
+        `IFS= read -r gate <&3 || exit 125; [ \\"$gate\\" = valid-nonce ] || exit 125; exec bash ` +
+          `-c 'touch ${marker}'`,
       ],
       { stdio: ["ignore", "ignore", "ignore", "pipe"] },
     );

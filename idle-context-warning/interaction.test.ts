@@ -708,46 +708,49 @@ describe("provider-independent admission", () => {
     ).toBe(true);
     expect(f.savedSubmissions().at(-1)).toMatchObject({ state: "failed", text: "send once" });
   });
-  it("keeps a stale dispatch rejection recoverable without writing to the new context", async () => {
-    const f = fixture();
-    let rejectDispatch!: (error: Error) => void;
-    let markStarted!: () => void;
-    const started = new Promise<void>((resolve) => (markStarted = resolve));
-    f.pi.submitUserMessage = () =>
-      new Promise((_resolve: any, reject: (error: Error) => void) => {
-        rejectDispatch = reject;
-        markStarted();
-      });
-    const diagnostics: string[] = [];
-    const originalWrite = process.stderr.write;
-    (process.stderr as any).write = (chunk: unknown) => {
-      diagnostics.push(String(chunk));
-      return true;
-    };
-    try {
-      await f.emit("input", { source: "interactive", text: "recover after switch" });
-      await started;
-      const released = f.savedSubmissions().at(-1);
-      expect(released.state).toBe("released");
-      const savedCount = f.savedSubmissions().length;
-      f.setSession("replacement-session");
-      rejectDispatch(new Error("transport offline"));
-      await tick();
-      expect(f.savedSubmissions()).toHaveLength(savedCount);
-      expect(f.savedSubmissions().some((item: any) => item.state === "failed")).toBe(false);
-      expect(diagnostics.join("")).toContain("Original session test");
-      expect(diagnostics.join("")).toContain(released.id);
-      expect(diagnostics.join("")).toContain("transport offline");
-      await f.commands["idle-context"].handler("recover", f.ctx);
-      expect(f.editorText()).toBe("");
-      await f.commands["idle-context"].handler(`recover ${released.id}`, f.ctx);
-      expect(f.editorText()).toBe("recover after switch");
-      expect(f.notices.at(-1)[0]).toContain("may already have been delivered");
-      expect(f.sent).toHaveLength(0);
-    } finally {
-      (process.stderr as any).write = originalWrite;
-    }
-  });
+  it(
+    "keeps a stale dispatch rejection recoverable without writing to the new " + "context",
+    async () => {
+      const f = fixture();
+      let rejectDispatch!: (error: Error) => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => (markStarted = resolve));
+      f.pi.submitUserMessage = () =>
+        new Promise((_resolve: any, reject: (error: Error) => void) => {
+          rejectDispatch = reject;
+          markStarted();
+        });
+      const diagnostics: string[] = [];
+      const originalWrite = process.stderr.write;
+      (process.stderr as any).write = (chunk: unknown) => {
+        diagnostics.push(String(chunk));
+        return true;
+      };
+      try {
+        await f.emit("input", { source: "interactive", text: "recover after switch" });
+        await started;
+        const released = f.savedSubmissions().at(-1);
+        expect(released.state).toBe("released");
+        const savedCount = f.savedSubmissions().length;
+        f.setSession("replacement-session");
+        rejectDispatch(new Error("transport offline"));
+        await tick();
+        expect(f.savedSubmissions()).toHaveLength(savedCount);
+        expect(f.savedSubmissions().some((item: any) => item.state === "failed")).toBe(false);
+        expect(diagnostics.join("")).toContain("Original session test");
+        expect(diagnostics.join("")).toContain(released.id);
+        expect(diagnostics.join("")).toContain("transport offline");
+        await f.commands["idle-context"].handler("recover", f.ctx);
+        expect(f.editorText()).toBe("");
+        await f.commands["idle-context"].handler(`recover ${released.id}`, f.ctx);
+        expect(f.editorText()).toBe("recover after switch");
+        expect(f.notices.at(-1)[0]).toContain("may already have been delivered");
+        expect(f.sent).toHaveLength(0);
+      } finally {
+        (process.stderr as any).write = originalWrite;
+      }
+    },
+  );
   it("explicit Compact waits for a matching persisted receipt, no selection change", async () => {
     const f = fixture("Compact");
     const model = f.ctx.model;

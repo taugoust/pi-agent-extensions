@@ -15,7 +15,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 test(
-  "actual root subagent tool: guarded/native launch, crash hydration, group control, explicit resume and reap",
+  "actual root subagent tool: guarded/native launch, crash hydration, group control, explicit " +
+    "resume and reap",
   { skip: !launcher, timeout: 360_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-root-"));
@@ -206,7 +207,10 @@ test(
         .split("\n")
         .filter(Boolean))
         console.error(
-          `FIXTURE_PANE ${pane}\n${await tmux("capture-pane", "-p", "-S", "-100", "-t", pane).catch(() => "unavailable")}`,
+          `FIXTURE_PANE ` +
+            `${pane}\n${await tmux("capture-pane", "-p", "-S", "-100", "-t", pane).catch(
+              () => "unavailable",
+            )}`,
         );
       console.error("ROOT_TEST_FAILURE", error);
       throw error;

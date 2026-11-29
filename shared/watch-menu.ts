@@ -14,7 +14,10 @@ export async function watchMenu(
     }
     const labels = watches.map(
       (w: any, i: number) =>
-        `${i + 1}. ${w.status === "running" ? "Watching" : uiText(w.status)} · ${uiText(w.label || w.log_path, 90)}`,
+        `${i + 1}. ${w.status === "running" ? "Watching" : uiText(w.status)} · ${uiText(
+          w.label || w.log_path,
+          90,
+        )}`,
     );
     const selected = await taskChoice(
       ctx,

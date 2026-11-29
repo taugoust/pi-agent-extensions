@@ -131,22 +131,25 @@ test("loads nested canonical settings read-only", async (t) => {
   assert.equal(await readFile(canonical, "utf8"), source);
 });
 
-test("ignores valid and invalid pi-todo.json files when canonical settings are absent", async (t) => {
-  const directory = await temporaryDirectory(t);
-  const canonical = join(directory, "pi-progress.json");
-  const legacy = join(directory, "pi-todo.json");
-  for (const source of ['{"widget":{"enabled":false}}', "{invalid"]) {
-    await writeFile(legacy, source, "utf8");
-    assert.deepEqual(await loadProgressSettings(canonical), {
-      kind: "missing",
-      path: canonical,
-      settings: { ...DEFAULT_PROGRESS_SETTINGS },
-    });
-    assert.equal(await readFile(legacy, "utf8"), source);
-    await assert.rejects(access(canonical));
-    assert.deepEqual(await readdir(directory), ["pi-todo.json"]);
-  }
-});
+test(
+  "ignores valid and invalid pi-todo.json files when canonical settings are " + "absent",
+  async (t) => {
+    const directory = await temporaryDirectory(t);
+    const canonical = join(directory, "pi-progress.json");
+    const legacy = join(directory, "pi-todo.json");
+    for (const source of ['{"widget":{"enabled":false}}', "{invalid"]) {
+      await writeFile(legacy, source, "utf8");
+      assert.deepEqual(await loadProgressSettings(canonical), {
+        kind: "missing",
+        path: canonical,
+        settings: { ...DEFAULT_PROGRESS_SETTINGS },
+      });
+      assert.equal(await readFile(legacy, "utf8"), source);
+      await assert.rejects(access(canonical));
+      assert.deepEqual(await readdir(directory), ["pi-todo.json"]);
+    }
+  },
+);
 
 test("an invalid canonical file reports its error without reading pi-todo.json", async (t) => {
   const directory = await temporaryDirectory(t);
@@ -193,39 +196,42 @@ test("loads canonical UTF-8 BOM settings without rewriting bytes", async (t) => 
   assert.deepEqual(await readFile(canonical), document);
 });
 
-test("rejects malformed, invalid, oversized, non-regular, symlink, and non-UTF-8 canonical files", async (t) => {
-  const directory = await temporaryDirectory(t);
-  const canonical = join(directory, "pi-progress.json");
+test(
+  "rejects malformed, invalid, oversized, non-regular, symlink, and non-UTF-8 canonical " + "files",
+  async (t) => {
+    const directory = await temporaryDirectory(t);
+    const canonical = join(directory, "pi-progress.json");
 
-  const cases: Array<{ source: string | Buffer; pattern: RegExp }> = [
-    { source: "{invalid", pattern: /invalid JSON/u },
-    { source: '{"maxVisibleItems":0}', pattern: /shape or values/u },
-    { source: "x".repeat(MAX_PROGRESS_SETTINGS_BYTES + 1), pattern: /exceeds/u },
-    { source: Buffer.from([0xc3, 0x28]), pattern: /UTF-8/u },
-  ];
-  for (const fixture of cases) {
-    await writeFile(canonical, fixture.source);
-    const before = await readFile(canonical);
-    const result = await loadProgressSettings(canonical);
+    const cases: Array<{ source: string | Buffer; pattern: RegExp }> = [
+      { source: "{invalid", pattern: /invalid JSON/u },
+      { source: '{"maxVisibleItems":0}', pattern: /shape or values/u },
+      { source: "x".repeat(MAX_PROGRESS_SETTINGS_BYTES + 1), pattern: /exceeds/u },
+      { source: Buffer.from([0xc3, 0x28]), pattern: /UTF-8/u },
+    ];
+    for (const fixture of cases) {
+      await writeFile(canonical, fixture.source);
+      const before = await readFile(canonical);
+      const result = await loadProgressSettings(canonical);
+      assert.equal(result.kind, "invalid");
+      assert.match(result.kind === "invalid" ? result.issue : "", fixture.pattern);
+      assert.deepEqual(await readFile(canonical), before);
+    }
+
+    const directoryPath = join(directory, "settings-directory");
+    await mkdir(directoryPath);
+    let result = await loadProgressSettings(directoryPath);
     assert.equal(result.kind, "invalid");
-    assert.match(result.kind === "invalid" ? result.issue : "", fixture.pattern);
-    assert.deepEqual(await readFile(canonical), before);
-  }
+    assert.match(result.kind === "invalid" ? result.issue : "", /regular file/u);
 
-  const directoryPath = join(directory, "settings-directory");
-  await mkdir(directoryPath);
-  let result = await loadProgressSettings(directoryPath);
-  assert.equal(result.kind, "invalid");
-  assert.match(result.kind === "invalid" ? result.issue : "", /regular file/u);
-
-  const target = join(directory, "target.json");
-  const link = join(directory, "link.json");
-  await writeFile(target, "{}", "utf8");
-  await symlink(target, link);
-  result = await loadProgressSettings(link);
-  assert.equal(result.kind, "invalid");
-  assert.match(result.kind === "invalid" ? result.issue : "", /symbolic links/u);
-});
+    const target = join(directory, "target.json");
+    const link = join(directory, "link.json");
+    await writeFile(target, "{}", "utf8");
+    await symlink(target, link);
+    result = await loadProgressSettings(link);
+    assert.equal(result.kind, "invalid");
+    assert.match(result.kind === "invalid" ? result.issue : "", /symbolic links/u);
+  },
+);
 
 test("ignores symlinked pi-todo.json without creating canonical settings", async (t) => {
   const directory = await temporaryDirectory(t);
@@ -279,124 +285,145 @@ test("normalization is pure and independent of even malformed declarative defaul
   await assert.rejects(access(paths.canonical));
 });
 
-test("effective loading applies builtins then declarative defaults then explicit nested and flat preferences", async (t) => {
-  const paths = await isolatedDefaults(t);
-  const declarative =
-    '{"enabled":false,"displayMode":"expanded","showCompleted":false,"maxVisibleItems":8}';
-  await writeFile(paths.defaults, declarative);
-  assert.deepEqual(await loadProgressSettings(), {
-    kind: "missing",
-    path: paths.canonical,
-    settings: {
-      enabled: false,
-      displayMode: "expanded",
-      showCompleted: false,
-      maxVisibleItems: 8,
-      showProgress: true,
-    },
-  });
-  await assert.rejects(access(paths.canonical));
-  const preferences =
-    '{"widget":{"enabled":true,"displayMode":"collapsed","maxVisibleItems":2},"maxVisibleItems":5}';
-  await writeFile(paths.canonical, preferences);
-  const result = await loadProgressSettings();
-  assert.equal(result.kind, "loaded");
-  assert.deepEqual(result.settings, {
-    enabled: true,
-    displayMode: "collapsed",
-    showCompleted: false,
-    maxVisibleItems: 5,
-    showProgress: true,
-  });
-  assert.equal(await readFile(paths.defaults, "utf8"), declarative);
-  assert.equal(await readFile(paths.canonical, "utf8"), preferences);
-});
-
-test("saving writes only explicit preferences, never resolved declarative or builtin fields", async (t) => {
-  const paths = await isolatedDefaults(t);
-  const declarative = '{"enabled":false,"displayMode":"expanded","maxVisibleItems":8}';
-  await writeFile(paths.defaults, declarative);
-  const effective = await saveProgressSettings({ showCompleted: false });
-  assert.deepEqual(effective, {
-    enabled: false,
-    displayMode: "expanded",
-    maxVisibleItems: 8,
-    showCompleted: false,
-    showProgress: true,
-  });
-  assert.deepEqual(JSON.parse(await readFile(paths.canonical, "utf8")), { showCompleted: false });
-  assert.equal(await readFile(paths.defaults, "utf8"), declarative);
-  assert.deepEqual((await readdir(paths.directory)).sort(), ["defaults", "pi-progress.json"]);
-  // Existing explicit/unknown fields survive; inherited fields still do not leak.
-  await writeFile(paths.canonical, '{"widget":{"enabled":true},"future":{"preserve":1}}');
-  await saveProgressSettings({ showCompleted: false });
-  assert.deepEqual(JSON.parse(await readFile(paths.canonical, "utf8")), {
-    widget: { enabled: true },
-    future: { preserve: 1 },
-    showCompleted: false,
-  });
-});
-
-test("changed declarative defaults continue affecting only unoverridden fields after a save", async (t) => {
-  const paths = await isolatedDefaults(t);
-  await writeFile(paths.defaults, '{"displayMode":"expanded","enabled":false,"maxVisibleItems":8}');
-  await saveProgressSettings({ displayMode: "collapsed" });
-  const preferences = await readFile(paths.canonical, "utf8");
-  await writeFile(
-    paths.defaults,
-    '{"displayMode":"adaptive","enabled":true,"maxVisibleItems":2,"showProgress":false}',
-  );
-  assert.deepEqual((await loadProgressSettings()).settings, {
-    enabled: true,
-    displayMode: "collapsed",
-    maxVisibleItems: 2,
-    showCompleted: true,
-    showProgress: false,
-  });
-  assert.equal(await readFile(paths.canonical, "utf8"), preferences);
-});
-
-test("malformed declarative JSON or values fail closed without changing preferences or defaults", async (t) => {
-  const paths = await isolatedDefaults(t);
-  const preferences = '{"showCompleted":false}';
-  for (const declarative of ["{", "[]", '{"displayMode":"invalid"}', '{"enabled":"yes"}']) {
+test(
+  "effective loading applies builtins then declarative defaults then explicit nested and flat " +
+    "preferences",
+  async (t) => {
+    const paths = await isolatedDefaults(t);
+    const declarative =
+      '{"enabled":false,"displayMode":"expanded","showCompleted":false,"maxVisibleItems":8}';
     await writeFile(paths.defaults, declarative);
-    await writeFile(paths.canonical, preferences);
-    await assert.rejects(loadProgressSettings());
-    await assert.rejects(saveProgressSettings({ showProgress: false }));
-    assert.equal(await readFile(paths.canonical, "utf8"), preferences);
-    assert.equal(await readFile(paths.defaults, "utf8"), declarative);
-    assert.deepEqual((await readdir(paths.directory)).sort(), ["defaults", "pi-progress.json"]);
-  }
-  await rm(paths.canonical);
-  await writeFile(paths.defaults, "{");
-  await assert.rejects(loadProgressSettings());
-  await assert.rejects(saveProgressSettings({ enabled: false }));
-  await assert.rejects(access(paths.canonical));
-});
-
-test("malformed preferences report invalid and refuse saves without materializing effective defaults", async (t) => {
-  const paths = await isolatedDefaults(t);
-  const declarative = '{"enabled":false,"maxVisibleItems":4}';
-  await writeFile(paths.defaults, declarative);
-  for (const preferences of ["{", "null", '{"showCompleted":"yes"}']) {
+    assert.deepEqual(await loadProgressSettings(), {
+      kind: "missing",
+      path: paths.canonical,
+      settings: {
+        enabled: false,
+        displayMode: "expanded",
+        showCompleted: false,
+        maxVisibleItems: 8,
+        showProgress: true,
+      },
+    });
+    await assert.rejects(access(paths.canonical));
+    const preferences =
+      '{"widget":{"enabled":true,"displayMode":"collapsed","maxVisibleItems":2},' +
+      '"maxVisibleItems":5}';
     await writeFile(paths.canonical, preferences);
     const result = await loadProgressSettings();
-    assert.equal(result.kind, "invalid");
+    assert.equal(result.kind, "loaded");
     assert.deepEqual(result.settings, {
-      ...DEFAULT_PROGRESS_SETTINGS,
-      enabled: false,
-      maxVisibleItems: 4,
+      enabled: true,
+      displayMode: "collapsed",
+      showCompleted: false,
+      maxVisibleItems: 5,
+      showProgress: true,
     });
-    await assert.rejects(
-      saveProgressSettings({ showCompleted: true }),
-      /Cannot save invalid settings/,
-    );
+    assert.equal(await readFile(paths.defaults, "utf8"), declarative);
     assert.equal(await readFile(paths.canonical, "utf8"), preferences);
+  },
+);
+
+test(
+  "saving writes only explicit preferences, never resolved declarative or builtin " + "fields",
+  async (t) => {
+    const paths = await isolatedDefaults(t);
+    const declarative = '{"enabled":false,"displayMode":"expanded","maxVisibleItems":8}';
+    await writeFile(paths.defaults, declarative);
+    const effective = await saveProgressSettings({ showCompleted: false });
+    assert.deepEqual(effective, {
+      enabled: false,
+      displayMode: "expanded",
+      maxVisibleItems: 8,
+      showCompleted: false,
+      showProgress: true,
+    });
+    assert.deepEqual(JSON.parse(await readFile(paths.canonical, "utf8")), { showCompleted: false });
     assert.equal(await readFile(paths.defaults, "utf8"), declarative);
     assert.deepEqual((await readdir(paths.directory)).sort(), ["defaults", "pi-progress.json"]);
-  }
-});
+    // Existing explicit/unknown fields survive; inherited fields still do not leak.
+    await writeFile(paths.canonical, '{"widget":{"enabled":true},"future":{"preserve":1}}');
+    await saveProgressSettings({ showCompleted: false });
+    assert.deepEqual(JSON.parse(await readFile(paths.canonical, "utf8")), {
+      widget: { enabled: true },
+      future: { preserve: 1 },
+      showCompleted: false,
+    });
+  },
+);
+
+test(
+  "changed declarative defaults continue affecting only unoverridden fields after a " + "save",
+  async (t) => {
+    const paths = await isolatedDefaults(t);
+    await writeFile(
+      paths.defaults,
+      '{"displayMode":"expanded","enabled":false,"maxVisibleItems":8}',
+    );
+    await saveProgressSettings({ displayMode: "collapsed" });
+    const preferences = await readFile(paths.canonical, "utf8");
+    await writeFile(
+      paths.defaults,
+      '{"displayMode":"adaptive","enabled":true,"maxVisibleItems":2,"showProgress":false}',
+    );
+    assert.deepEqual((await loadProgressSettings()).settings, {
+      enabled: true,
+      displayMode: "collapsed",
+      maxVisibleItems: 2,
+      showCompleted: true,
+      showProgress: false,
+    });
+    assert.equal(await readFile(paths.canonical, "utf8"), preferences);
+  },
+);
+
+test(
+  "malformed declarative JSON or values fail closed without changing preferences or " + "defaults",
+  async (t) => {
+    const paths = await isolatedDefaults(t);
+    const preferences = '{"showCompleted":false}';
+    for (const declarative of ["{", "[]", '{"displayMode":"invalid"}', '{"enabled":"yes"}']) {
+      await writeFile(paths.defaults, declarative);
+      await writeFile(paths.canonical, preferences);
+      await assert.rejects(loadProgressSettings());
+      await assert.rejects(saveProgressSettings({ showProgress: false }));
+      assert.equal(await readFile(paths.canonical, "utf8"), preferences);
+      assert.equal(await readFile(paths.defaults, "utf8"), declarative);
+      assert.deepEqual((await readdir(paths.directory)).sort(), ["defaults", "pi-progress.json"]);
+    }
+    await rm(paths.canonical);
+    await writeFile(paths.defaults, "{");
+    await assert.rejects(loadProgressSettings());
+    await assert.rejects(saveProgressSettings({ enabled: false }));
+    await assert.rejects(access(paths.canonical));
+  },
+);
+
+test(
+  "malformed preferences report invalid and refuse saves without materializing effective " +
+    "defaults",
+  async (t) => {
+    const paths = await isolatedDefaults(t);
+    const declarative = '{"enabled":false,"maxVisibleItems":4}';
+    await writeFile(paths.defaults, declarative);
+    for (const preferences of ["{", "null", '{"showCompleted":"yes"}']) {
+      await writeFile(paths.canonical, preferences);
+      const result = await loadProgressSettings();
+      assert.equal(result.kind, "invalid");
+      assert.deepEqual(result.settings, {
+        ...DEFAULT_PROGRESS_SETTINGS,
+        enabled: false,
+        maxVisibleItems: 4,
+      });
+      await assert.rejects(
+        saveProgressSettings({ showCompleted: true }),
+        /Cannot save invalid settings/,
+      );
+      assert.equal(await readFile(paths.canonical, "utf8"), preferences);
+      assert.equal(await readFile(paths.defaults, "utf8"), declarative);
+      assert.deepEqual((await readdir(paths.directory)).sort(), ["defaults", "pi-progress.json"]);
+    }
+  },
+);
 
 test("honors cancellation before canonical reads", async (t) => {
   const directory = await temporaryDirectory(t);

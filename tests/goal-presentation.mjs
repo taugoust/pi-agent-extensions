@@ -177,173 +177,198 @@ for (const objective of [
   'Quotes: "yes"; path \\tmp; emoji ✓!',
   'First line.\nSecond line: "Objective:" — done?',
 ]) {
-  test(`registered renderers preserve contract, objective punctuation: ${JSON.stringify(objective)}`, async () => {
-    const f = fixture();
-    try {
-      await assert.rejects(
-        f.execute({ action: "create", objective, request_id: "create", start: false }),
-        /update_progress action:create/,
-      );
-      f.create({ objective, request_id: "create", start: false });
-      for (const action of ["status", "update", "resume", "pause", "clear"]) {
-        const previous = f.runtime.activeGoal;
-        const args = { action, ...(action === "update" ? { objective } : {}) };
-        assert.equal(text(f.tool.renderCall(args, theme, context(args))), `Goal manage ${action}`);
-        const result = await f.execute(args);
-        const goal = f.runtime.activeGoal;
-        if (action === "pause" || action === "clear") {
-          assert.equal(
-            plain(result),
-            action === "pause"
-              ? "Goal paused. Wait for explicit resume."
-              : "Goal cleared and retained in history; not marked complete.",
-          );
-          assert.equal(result.details.goalId, previous.id);
-          assert.equal(result.terminate, action === "pause");
-        } else {
-          const payload = JSON.parse(plain(result));
-          assert.equal(payload.revision, goal.revision);
-          if (action === "create") assert.equal(payload.goalId, goal.id);
-          else {
-            assert.equal(payload.id, goal.id);
-            assert.equal(payload.objective, objective);
-            assert.deepEqual(result.details.goal.tasks, []);
-          }
-        }
-        const snapshot = structuredClone(result);
-        assert.deepEqual(result.details.presentation, {
-          version: 1,
-          tool: "goal_manage",
-          action,
-          objective,
-        });
-        for (const expanded of [false, true]) {
-          const visible = text(
-            f.tool.renderResult(result, { expanded, isPartial: false }, theme, context(args)),
-          );
-          assert.equal(visible, `Objective: ${objective}`);
-          for (const forbidden of [
-            previous?.id,
-            goal?.id,
-            "Required tasks",
-            "update_progress",
-            "user_authorized",
-          ].filter(Boolean))
-            assert.equal(visible.includes(forbidden), false);
-        }
-        assert.deepEqual(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))), {
-          text: `Objective: ${objective}`,
-          isError: false,
-        });
-        assert.deepEqual(
-          result,
-          snapshot,
-          "Rendering never mutates full machine-facing content/details/terminate",
+  test(
+    `registered renderers preserve contract, objective ` +
+      `punctuation: ${JSON.stringify(objective)}`,
+    async () => {
+      const f = fixture();
+      try {
+        await assert.rejects(
+          f.execute({ action: "create", objective, request_id: "create", start: false }),
+          /update_progress action:create/,
         );
+        f.create({ objective, request_id: "create", start: false });
+        for (const action of ["status", "update", "resume", "pause", "clear"]) {
+          const previous = f.runtime.activeGoal;
+          const args = { action, ...(action === "update" ? { objective } : {}) };
+          assert.equal(
+            text(f.tool.renderCall(args, theme, context(args))),
+            `Goal manage ${action}`,
+          );
+          const result = await f.execute(args);
+          const goal = f.runtime.activeGoal;
+          if (action === "pause" || action === "clear") {
+            assert.equal(
+              plain(result),
+              action === "pause"
+                ? "Goal paused. Wait for explicit resume."
+                : "Goal cleared and retained in history; not marked complete.",
+            );
+            assert.equal(result.details.goalId, previous.id);
+            assert.equal(result.terminate, action === "pause");
+          } else {
+            const payload = JSON.parse(plain(result));
+            assert.equal(payload.revision, goal.revision);
+            if (action === "create") assert.equal(payload.goalId, goal.id);
+            else {
+              assert.equal(payload.id, goal.id);
+              assert.equal(payload.objective, objective);
+              assert.deepEqual(result.details.goal.tasks, []);
+            }
+          }
+          const snapshot = structuredClone(result);
+          assert.deepEqual(result.details.presentation, {
+            version: 1,
+            tool: "goal_manage",
+            action,
+            objective,
+          });
+          for (const expanded of [false, true]) {
+            const visible = text(
+              f.tool.renderResult(result, { expanded, isPartial: false }, theme, context(args)),
+            );
+            assert.equal(visible, `Objective: ${objective}`);
+            for (const forbidden of [
+              previous?.id,
+              goal?.id,
+              "Required tasks",
+              "update_progress",
+              "user_authorized",
+            ].filter(Boolean))
+              assert.equal(visible.includes(forbidden), false);
+          }
+          assert.deepEqual(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))), {
+            text: `Objective: ${objective}`,
+            isError: false,
+          });
+          assert.deepEqual(
+            result,
+            snapshot,
+            "Rendering never mutates full machine-facing content/details/terminate",
+          );
+        }
+        assert.equal(f.runtime.activeGoal, undefined);
+        const empty = await f.execute({ action: "status" });
+        assert.equal(
+          text(f.tool.renderResult(empty, {}, theme, context({ action: "status" }))),
+          "No current goal.",
+        );
+      } finally {
+        f.runtime.releaseWorkflow();
       }
-      assert.equal(f.runtime.activeGoal, undefined);
-      const empty = await f.execute({ action: "status" });
-      assert.equal(
-        text(f.tool.renderResult(empty, {}, theme, context({ action: "status" }))),
-        "No current goal.",
-      );
-    } finally {
-      f.runtime.releaseWorkflow();
-    }
-  });
+    },
+  );
 }
 
-test("paused completion presentation preserves verification evidence without exposing machine controls", async () => {
-  const f = fixture();
-  const objective = "Verified paused outcome.";
-  f.create({
-    objective,
-    request_id: "create",
-    start: false,
-    steps: [{ text: "Verify", status: "completed" }],
-  });
-  const previous = f.runtime.activeGoal;
-  const args = { action: "complete", summary: "Verified all requirements with passing tests." };
-  try {
-    assert.ok(
-      f.tool.parameters.properties.action.anyOf.some((action) => action.const === "complete"),
-    );
-    assert.equal(f.tool.parameters.properties.summary.maxLength, 4000);
-    assert.equal(text(f.tool.renderCall(args, theme, context(args))), "Goal manage complete");
-    const result = await f.execute(args),
-      snapshot = structuredClone(result);
-    assert.equal(plain(result), `Goal complete: ${args.summary}`);
-    assert.equal(result.details.summary, args.summary);
-    assert.equal(result.details.goal_id, previous.id);
-    assert.equal(result.terminate, true);
-    assert.equal(f.runtime.activeGoal, undefined);
-    assert.deepEqual(result.details.presentation, {
-      version: 1,
-      tool: "goal_manage",
-      action: "complete",
+test(
+  "paused completion presentation preserves verification evidence without exposing machine " +
+    "controls",
+  async () => {
+    const f = fixture();
+    const objective = "Verified paused outcome.";
+    f.create({
       objective,
+      request_id: "create",
+      start: false,
+      steps: [{ text: "Verify", status: "completed" }],
     });
-    for (const expanded of [false, true])
-      assert.equal(
-        text(f.tool.renderResult(result, { expanded }, theme, context(args))),
-        `Objective: ${objective}`,
+    const previous = f.runtime.activeGoal;
+    const args = { action: "complete", summary: "Verified all requirements with passing tests." };
+    try {
+      assert.ok(
+        f.tool.parameters.properties.action.anyOf.some((action) => action.const === "complete"),
       );
-    assert.deepEqual(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))), {
-      text: `Objective: ${objective}`,
-      isError: false,
-    });
-    assert.deepEqual(result, snapshot);
-  } finally {
-    f.runtime.clearCompletionStatusTimer();
-  }
-});
+      assert.equal(f.tool.parameters.properties.summary.maxLength, 4000);
+      assert.equal(text(f.tool.renderCall(args, theme, context(args))), "Goal manage complete");
+      const result = await f.execute(args),
+        snapshot = structuredClone(result);
+      assert.equal(plain(result), `Goal complete: ${args.summary}`);
+      assert.equal(result.details.summary, args.summary);
+      assert.equal(result.details.goal_id, previous.id);
+      assert.equal(result.terminate, true);
+      assert.equal(f.runtime.activeGoal, undefined);
+      assert.deepEqual(result.details.presentation, {
+        version: 1,
+        tool: "goal_manage",
+        action: "complete",
+        objective,
+      });
+      for (const expanded of [false, true])
+        assert.equal(
+          text(f.tool.renderResult(result, { expanded }, theme, context(args))),
+          `Objective: ${objective}`,
+        );
+      assert.deepEqual(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))), {
+        text: `Objective: ${objective}`,
+        isError: false,
+      });
+      assert.deepEqual(result, snapshot);
+    } finally {
+      f.runtime.clearCompletionStatusTimer();
+    }
+  },
+);
 
-test("errors override structured objective; missing objective is never fabricated from arguments", async () => {
-  const f = fixture();
-  const args = { action: "resume", goal_id: "stale-id", objective: "Do not display me" };
-  await assert.rejects(f.execute(args), /require scope:saved/);
-  const result = {
-    content: [{ type: "text", text: "Goal changed; get status and use the current goal_id" }],
-    details: {
-      goal: { objective: "Not success" },
-      presentation: { version: 1, tool: "goal_manage", action: "resume", objective: "Not success" },
-    },
-  };
-  for (const errorSource of ["context", "result"]) {
-    const errorResult = { ...result, ...(errorSource === "result" ? { isError: true } : {}) };
-    const snapshot = structuredClone(errorResult);
+test(
+  "errors override structured objective; missing objective is never fabricated from " + "arguments",
+  async () => {
+    const f = fixture();
+    const args = { action: "resume", goal_id: "stale-id", objective: "Do not display me" };
+    await assert.rejects(f.execute(args), /require scope:saved/);
+    const result = {
+      content: [{ type: "text", text: "Goal changed; get status and use the current goal_id" }],
+      details: {
+        goal: { objective: "Not success" },
+        presentation: {
+          version: 1,
+          tool: "goal_manage",
+          action: "resume",
+          objective: "Not success",
+        },
+      },
+    };
+    for (const errorSource of ["context", "result"]) {
+      const errorResult = { ...result, ...(errorSource === "result" ? { isError: true } : {}) };
+      const snapshot = structuredClone(errorResult);
+      assert.equal(
+        text(f.tool.renderResult(errorResult, {}, theme, context(args, errorSource === "context"))),
+        plain(result),
+      );
+      assert.equal(
+        normalizeGoalManageDisplay(errorResult, errorSource === "context").isError,
+        true,
+      );
+      assert.deepEqual(errorResult, snapshot);
+    }
+    for (const details of [
+      undefined,
+      {},
+      { goal: null },
+      { goal: { objective: "" } },
+      { goal: { objective: "  " } },
+      { presentation: { version: 1, tool: "goal_manage", action: "resume" } },
+    ]) {
+      const missing = {
+        content: [{ type: "text", text: "Missing objective diagnostic" }],
+        details,
+      };
+      assert.equal(
+        text(f.tool.renderResult(missing, { expanded: true }, theme, context(args))),
+        plain(missing),
+      );
+    }
+    for (const args of [{}, { action: "res" }, { action: "status\nsecret" }])
+      assert.equal(text(f.tool.renderCall(args, theme, context(args))), "Goal manage");
+    // Older structured results still render without regex-parsing their machine contract.
     assert.equal(
-      text(f.tool.renderResult(errorResult, {}, theme, context(args, errorSource === "context"))),
-      plain(result),
+      normalizeGoalManageDisplay({
+        content: result.content,
+        details: { goal: { objective: "Legacy goal." } },
+      }).text,
+      "Objective: Legacy goal.",
     );
-    assert.equal(normalizeGoalManageDisplay(errorResult, errorSource === "context").isError, true);
-    assert.deepEqual(errorResult, snapshot);
-  }
-  for (const details of [
-    undefined,
-    {},
-    { goal: null },
-    { goal: { objective: "" } },
-    { goal: { objective: "  " } },
-    { presentation: { version: 1, tool: "goal_manage", action: "resume" } },
-  ]) {
-    const missing = { content: [{ type: "text", text: "Missing objective diagnostic" }], details };
-    assert.equal(
-      text(f.tool.renderResult(missing, { expanded: true }, theme, context(args))),
-      plain(missing),
-    );
-  }
-  for (const args of [{}, { action: "res" }, { action: "status\nsecret" }])
-    assert.equal(text(f.tool.renderCall(args, theme, context(args))), "Goal manage");
-  // Older structured results still render without regex-parsing their machine contract.
-  assert.equal(
-    normalizeGoalManageDisplay({
-      content: result.content,
-      details: { goal: { objective: "Legacy goal." } },
-    }).text,
-    "Objective: Legacy goal.",
-  );
-});
+  },
+);
 
 test("required task IDs and full control contract remain machine-facing only", async () => {
   const f = fixture();
@@ -368,20 +393,24 @@ test("required task IDs and full control contract remain machine-facing only", a
   assert.deepEqual(result, snapshot);
 });
 
-test("current-goal lifecycle actions take no IDs and reject a call when the goal changed since last seen", async () => {
-  const f = fixture();
-  try {
-    f.create({ objective: "No ID contract.", request_id: "create", start: false });
-    const goal = f.runtime.activeGoal,
-      shape = { action: "resume" };
-    f.runtime.modelSeenGoal = { ...f.runtime.modelSeenGoal, revision: goal.revision - 1 };
-    await assert.rejects(f.execute(shape), /changed since you last saw it/);
-    assert.equal(f.runtime.activeGoal.revision, goal.revision, "rejected call changed nothing");
-    // The rejection showed the current state, so a deliberate retry goes through.
-    await f.execute(shape);
-    assert.equal(f.runtime.activeGoal.status, "active");
-    await assert.rejects(f.execute(shape), /already active/);
-  } finally {
-    f.runtime.releaseWorkflow();
-  }
-});
+test(
+  "current-goal lifecycle actions take no IDs and reject a call when the goal changed since " +
+    "last seen",
+  async () => {
+    const f = fixture();
+    try {
+      f.create({ objective: "No ID contract.", request_id: "create", start: false });
+      const goal = f.runtime.activeGoal,
+        shape = { action: "resume" };
+      f.runtime.modelSeenGoal = { ...f.runtime.modelSeenGoal, revision: goal.revision - 1 };
+      await assert.rejects(f.execute(shape), /changed since you last saw it/);
+      assert.equal(f.runtime.activeGoal.revision, goal.revision, "rejected call changed nothing");
+      // The rejection showed the current state, so a deliberate retry goes through.
+      await f.execute(shape);
+      assert.equal(f.runtime.activeGoal.status, "active");
+      await assert.rejects(f.execute(shape), /already active/);
+    } finally {
+      f.runtime.releaseWorkflow();
+    }
+  },
+);

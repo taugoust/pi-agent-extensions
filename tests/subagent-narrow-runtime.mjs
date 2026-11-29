@@ -43,27 +43,43 @@ try {
     join(repo, "shared", "delegated-goal-policy.ts"),
     join(root, "registry-control", "shared", "delegated-goal-policy.ts"),
   );
-  const fixture = String.raw`
+  const fixture =
+    String.raw`
 import {Type} from "@sinclair/typebox";
 import {writeFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {DelegatedGoalRegistry} from "./registry-control/workflows/delegated-goals.ts";
 export default function(pi) {
-  pi.registerProvider("harness-test",{api:"openai-responses",apiKey:"test-only",baseUrl:"http://127.0.0.1:1",models:[{id:"gpt-6.1-sol",name:"Narrow fake Sol",reasoning:false,input:["text"],contextWindow:128000,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}],streamSimple(){throw new Error("Narrow smoke must not invoke a model");}});
+  pi.registerProvider("harness-test",{api:"openai-responses",apiKey:"test-only",` +
+    String.raw`baseUrl:"http://127.0.0.1:1",models:[{id:"gpt-6.1-sol",name:"Narrow fake Sol",` +
+    String.raw`reasoning:false,input:["text"],contextWindow:128000,maxTokens:4096,cost:{input:0,` +
+    String.raw`output:0,cacheRead:0,cacheWrite:0}}],streamSimple(){throw new Error("Narrow smoke ` +
+    String.raw`must not invoke a model");}});
   // Test-only capability names avoid masking a missing-source error with a
   // missing-tool error. These do not install any Goal/progress implementation.
-  for(const name of ["goal_manage","goal_complete","goal_blocked","goal_wait","update_progress"])pi.registerTool({name,label:name,description:"Fixture capability name only",parameters:Type.Object({}),async execute(){throw new Error("Fixture must not execute a tool");}});
+  for(const name of ["goal_manage","goal_complete","goal_blocked","goal_wait","update_progress"])` +
+    String.raw`pi.registerTool({name,label:name,description:"Fixture capability name only",` +
+    String.raw`parameters:Type.Object({}),async execute(){throw new Error("Fixture must not ` +
+    String.raw`execute a tool");}});
   pi.on("session_start",async(_event,ctx)=>{
     const executor=globalThis.__paeDelegatedGoalExecutorV1;
     const reason=executor.executionUnavailableReason();let rejected;
-    try{await executor.start({id:"narrow-unstarted",text:"must never launch",child:null});}catch(error){rejected=error.message;}
+    try{await executor.start({id:"narrow-unstarted",text:"must never launch",child:null});}catch(` +
+    String.raw`error){rejected=error.message;}
     let journalWrites=0,registryRejected;
     const owner=ctx.sessionManager.getSessionId();
-    const registry=new DelegatedGoalRegistry(owner,executor,()=>{},undefined,{save:()=>{journalWrites++;}});
-    const created=await registry.mutate(owner,{action:"goals.create",requestId:randomUUID(),expectedGoalId:null,objective:"Narrow preflight only"});
+    const registry=new DelegatedGoalRegistry(owner,executor,()=>{},undefined,{save:()=>{` +
+    String.raw`journalWrites++;}});
+    const created=await registry.mutate(owner,{action:"goals.create",requestId:randomUUID(),` +
+    String.raw`expectedGoalId:null,objective:"Narrow preflight only"});
     const entry=created.entries[0];
-    try{await registry.mutate(owner,{action:"goals.start",requestId:randomUUID(),expectedGoalId:entry.id,expectedEntryRevision:entry.revision});}catch(error){registryRejected=error.message;}
-    writeFileSync(process.env.TEST_RESULT,JSON.stringify({available:executor.executionAvailable(),reason,rejected,registryRejected,journalWrites,linkedChild:registry.snapshot().entries[0].child,workflowsRegistered:!!globalThis.__paeWorkflowsV1,childRegistered:!!globalThis.__paeDelegatedChildGoalV1}));
+    try{await registry.mutate(owner,{action:"goals.start",requestId:randomUUID(),` +
+    String.raw`expectedGoalId:entry.id,expectedEntryRevision:entry.revision});}catch(error){` +
+    String.raw`registryRejected=error.message;}
+    writeFileSync(process.env.TEST_RESULT,JSON.stringify({available:executor.executionAvailable()` +
+    String.raw`,reason,rejected,registryRejected,journalWrites,linkedChild:registry.snapshot()` +
+    String.raw`.entries[0].child,workflowsRegistered:!!globalThis.__paeWorkflowsV1,` +
+    String.raw`childRegistered:!!globalThis.__paeDelegatedChildGoalV1}));
   });
 }
 `;
@@ -150,7 +166,8 @@ export default function(pi) {
     "subagent-finalizer",
   ]);
   console.log(
-    "actual subagent-only narrow bundle import passed; preflight refused without launch/auto-registration",
+    "actual subagent-only narrow bundle import passed; preflight refused without " +
+      "launch/auto-registration",
     { missing },
   );
 } catch (error) {

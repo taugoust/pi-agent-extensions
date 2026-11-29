@@ -152,7 +152,9 @@ export async function inspectPane(
   if (!info.isSocket() || info.uid !== process.getuid?.())
     throw new Error("tmux_socket must be a same-user Unix socket");
   const format =
-    "#{pid}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{pane_dead_status}|#{pane_created}|#{pane_current_path}|#{@pi_managed_job_token}|#{@pi_managed_job_owner}|#{@paseo_pi_agent_pid}|#{session_id}|#{window_id}";
+    "#{pid}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{pane_dead_status}|#{pane_created}|#{pane_curren" +
+    "t_path}|#{@pi_managed_job_token}|#{@pi_managed_job_owner}|#{@paseo_pi_agent_pid}|#{session" +
+    "_id}|#{window_id}";
   const fields = (await run(tmux, ["display-message", "-p", "-t", paneId, format], canonical))
     .replace(/\n$/, "")
     .split("|");
@@ -294,7 +296,8 @@ export async function claimPane(
   await guardedPaneCommand(
     tmux,
     pane.identity,
-    `set-option -p -t ${pane.identity.paneId} @pi_managed_job_owner ${owner} ; set-option -p -t ${pane.identity.paneId} @pi_managed_job_token ${controlToken}`,
+    `set-option -p -t ${pane.identity.paneId} @pi_managed_job_owner ${owner} ; set-option -p -t ` +
+      `${pane.identity.paneId} @pi_managed_job_token ${controlToken}`,
   );
   const claimed = { ...pane.identity, controlToken };
   requireSamePane(claimed, await inspectPane(tmux, claimed.paneId, claimed.socket));
@@ -342,7 +345,8 @@ export async function cancelPane(tmux: string, id: PaneIdentity): Promise<void> 
   await guardedPaneCommand(
     tmux,
     id,
-    `set-option -p -t ${id.paneId} remain-on-exit on ; set-option -p -t ${id.paneId} remain-on-exit-format ''`,
+    `set-option -p -t ${id.paneId} remain-on-exit on ; set-option -p -t ${id.paneId} ` +
+      `remain-on-exit-format ''`,
   );
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     pane = await inspectPane(tmux, id.paneId, id.socket);

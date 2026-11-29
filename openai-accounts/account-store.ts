@@ -367,7 +367,10 @@ export async function migrateLegacyCodexAccountsFile(
     enforcePrivateRegularFile(legacyPath);
     return {
       status,
-      notice: `${LEGACY_CODEX_ACCOUNTS_FILE} was copied into ${ACCOUNTS_FILE}. The private legacy file was retained for rollback but may become stale after OAuth refresh; do not load both extensions together.`,
+      notice:
+        `${LEGACY_CODEX_ACCOUNTS_FILE} was copied into ${ACCOUNTS_FILE}. The private ` +
+        `legacy file was retained for rollback but may become stale after OAuth refresh; do not ` +
+        `load both extensions together.`,
     };
   });
 }
@@ -422,7 +425,14 @@ function migrateLegacyCodexAccountsFileSync(
     enforcePrivateRegularFile(legacyPath);
     return {
       status,
-      notice: `${legacyPath.endsWith(OLDEST_CODEX_ACCOUNTS_FILE) ? OLDEST_CODEX_ACCOUNTS_FILE : LEGACY_CODEX_ACCOUNTS_FILE} was copied into ${ACCOUNTS_FILE}. The private legacy file was retained for rollback but may become stale after OAuth refresh; do not load both extensions together.`,
+      notice:
+        `${
+          legacyPath.endsWith(OLDEST_CODEX_ACCOUNTS_FILE)
+            ? OLDEST_CODEX_ACCOUNTS_FILE
+            : LEGACY_CODEX_ACCOUNTS_FILE
+        } was copied into ${ACCOUNTS_FILE}. ` +
+        "The private legacy file was retained for rollback but may become stale after OAuth " +
+        "refresh; do not load both extensions together.",
     };
   });
 }

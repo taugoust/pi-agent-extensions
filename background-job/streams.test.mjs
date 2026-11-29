@@ -171,7 +171,8 @@ try {
     "verification pin changed ordinary job retention or reaped pinned evidence",
   );
   console.log(
-    "stream capture, combined order, stdout-only failure, stderr-only success, per-stream bounds, legacy-unavailable and verification retention pin passed",
+    "stream capture, combined order, stdout-only failure, stderr-only success, per-stream " +
+      "bounds, legacy-unavailable and verification retention pin passed",
   );
 } finally {
   await rm(root, { recursive: true, force: true });

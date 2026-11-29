@@ -371,7 +371,8 @@ export async function discoverAgentProfiles(options: {
         throw new Error(`Agent profile scan exceeds ${MAX_PROFILE_TOTAL_BYTES} bytes`);
       if (layerNames.has(profile.name))
         throw new Error(
-          `Duplicate agent profile name '${profile.name}' in ${layer.source} scope (including '${file.filePath}')`,
+          `Duplicate agent profile name '${profile.name}' in ${layer.source} scope (including ` +
+            `'${file.filePath}')`,
         );
       layerNames.add(profile.name);
       found.push(profile);
@@ -392,7 +393,9 @@ export interface AgentProfileLaunchInput {
   [key: string]: unknown;
 }
 
-/** Resolve a profile as a plain launch-input overlay; runtime authorization remains authoritative. */
+/**
+ * Resolve a profile as a plain launch-input overlay; runtime authorization remains authoritative.
+ */
 export function resolveAgentProfileLaunch<T extends AgentProfileLaunchInput>(
   input: T,
   profiles: readonly AgentProfile[],

@@ -102,7 +102,9 @@ export default function commandFeedbackFixture(pi: any) {
         "info",
       );
       ctx.ui.notify(
-        `model-admission:${(await pi.submitUserMessage("model-queued", { deliverAs: "followUp" })).disposition}`,
+        `model-admission:${
+          (await pi.submitUserMessage("model-queued", { deliverAs: "followUp" })).disposition
+        }`,
         "info",
       );
     },

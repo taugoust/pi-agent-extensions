@@ -48,7 +48,10 @@ const modelSelector = (value: unknown) => {
   }
 };
 
-/** Whether a sandbox.json value is valid for the field. Null classifierModel means the session model. */
+/**
+ * Whether a sandbox.json value is valid for the field. Null classifierModel means the session
+ * model.
+ */
 export function validSandboxPreference(field: string, value: unknown): boolean {
   if (booleanFields.has(field)) return typeof value === "boolean";
   if (field === "classifierModel") return value === null || modelSelector(value);

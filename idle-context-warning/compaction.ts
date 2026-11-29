@@ -137,7 +137,8 @@ export async function beforeCompact(
           !sameRoutingProfile(requestProfile, profile)
         )
           throw new Error(
-            "Session routing changed during compaction; cancel and retry so native chunk planning uses matching model limits",
+            "Session routing changed during compaction; cancel and retry so native chunk " +
+              "planning uses matching model limits",
           );
       };
       await assertCurrent();

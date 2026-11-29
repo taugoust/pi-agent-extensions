@@ -231,14 +231,22 @@ export default function questionnaire(
     name: "questionnaire",
     label: "Questionnaire",
     description:
-      "Ask the user one or more explicit questions instead of guessing. Use this whenever missing information could materially affect correctness, implementation, scope, risk, user preference, or whether to proceed. For single questions, shows a simple option list. For multiple questions, shows a tab-based interface.",
+      "Ask the user one or more explicit questions instead of guessing. Use this whenever " +
+      "missing information could materially affect correctness, implementation, scope, risk, " +
+      "user preference, or whether to proceed. For single questions, shows a simple option " +
+      "list. For multiple questions, shows a tab-based interface.",
     promptSnippet:
-      "questionnaire: Ask the user structured questions when assumptions would affect correctness or scope.",
+      "questionnaire: Ask the user structured questions when assumptions would affect " +
+      "correctness or scope.",
     promptGuidelines: [
-      "Use questionnaire instead of guessing when requirements, preferences, risk tolerance, or go/no-go decisions are unclear.",
-      "Prefer a short questionnaire before irreversible, broad, destructive, expensive, or highly opinionated work.",
-      "Do not ask questions just to avoid routine work; ask only when the answer would change the result.",
-      "Offer clear options and include an 'other' option when the user may need to provide a custom answer.",
+      "Use questionnaire instead of guessing when requirements, preferences, risk tolerance, or " +
+        "go/no-go decisions are unclear.",
+      "Prefer a short questionnaire before irreversible, broad, destructive, expensive, or " +
+        "highly opinionated work.",
+      "Do not ask questions just to avoid routine work; ask only when the answer would change " +
+        "the result.",
+      "Offer clear options and include an 'other' option when the user may need to provide a " +
+        "custom answer.",
     ],
     parameters: QuestionnaireParams,
 
@@ -368,7 +376,11 @@ export default function questionnaire(
                     text: answers
                       .map(
                         (a) =>
-                          `${a.id}: ${a.wasCustom ? `user wrote: ${a.label}` : `user selected: ${a.index}. ${a.label}`}`,
+                          `${a.id}: ${
+                            a.wasCustom
+                              ? `user wrote: ${a.label}`
+                              : `user selected: ${a.index}. ${a.label}`
+                          }`,
                       )
                       .join("\n"),
                   },
@@ -394,7 +406,8 @@ export default function questionnaire(
 
           const isMulti = questions.length > 1;
           const totalTabs = questions.length + 1; // questions + Submit
-          const questionnaireId = `questionnaire-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+          const questionnaireId =
+            `questionnaire-${Date.now()}` + `-${Math.random().toString(36).slice(2, 10)}`;
 
           await publishQuestionnaireEvent(
             "agent.question.pending",
@@ -800,7 +813,9 @@ export default function questionnaire(
               content: [
                 {
                   type: "text",
-                  text: "Questionnaire interaction unavailable; no human answer or cancellation recorded",
+                  text:
+                    "Questionnaire interaction unavailable; no human answer or cancellation " +
+                    "recorded",
                 },
               ],
               details: result,

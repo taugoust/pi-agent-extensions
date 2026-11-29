@@ -154,50 +154,54 @@ test("intermediate reap names its idle waiting descendant without cancelling it"
   }
 });
 
-test("ancestry observation waits for a published startup header; strict cleanup and malformed/oversized headers fail closed", async () => {
-  const f = await fixture();
-  try {
-    for (const partial of ["", '{"type":"session","id":"not-yet-published"}']) {
-      await writeFile(f.manifests[0].sessionFile, partial, { mode: 0o600 });
-      assert.deepEqual(
-        f.manager.descendantGroups("session-0"),
-        [],
-        "partial header grants no descendant reachability",
+test(
+  "ancestry observation waits for a published startup header; strict cleanup and " +
+    "malformed/oversized headers fail closed",
+  async () => {
+    const f = await fixture();
+    try {
+      for (const partial of ["", '{"type":"session","id":"not-yet-published"}']) {
+        await writeFile(f.manifests[0].sessionFile, partial, { mode: 0o600 });
+        assert.deepEqual(
+          f.manager.descendantGroups("session-0"),
+          [],
+          "partial header grants no descendant reachability",
+        );
+        assert.throws(
+          () => f.manager.descendantGroups("session-0", undefined, undefined, true),
+          /session header unavailable.*publication incomplete/,
+        );
+      }
+      await writeFile(
+        f.manifests[0].sessionFile,
+        JSON.stringify({ type: "session", id: "session-1" }) + "\n",
+        { mode: 0o600 },
       );
-      assert.throws(
-        () => f.manager.descendantGroups("session-0", undefined, undefined, true),
-        /session header unavailable.*publication incomplete/,
-      );
-    }
-    await writeFile(
-      f.manifests[0].sessionFile,
-      JSON.stringify({ type: "session", id: "session-1" }) + "\n",
-      { mode: 0o600 },
-    );
-    assert.equal(f.manager.descendantGroups("session-0").length, 2);
-    assert.equal(f.manager.descendantGroups("session-0", undefined, undefined, true).length, 2);
-    for (const malformed of ['{"secret":"must-not-leak"\n', "{}\n", "null\n"]) {
-      await writeFile(f.manifests[0].sessionFile, malformed, { mode: 0o600 });
+      assert.equal(f.manager.descendantGroups("session-0").length, 2);
+      assert.equal(f.manager.descendantGroups("session-0", undefined, undefined, true).length, 2);
+      for (const malformed of ['{"secret":"must-not-leak"\n', "{}\n", "null\n"]) {
+        await writeFile(f.manifests[0].sessionFile, malformed, { mode: 0o600 });
+        for (const strict of [false, true])
+          assert.throws(
+            () => f.manager.descendantGroups("session-0", undefined, undefined, strict),
+            (error) => {
+              assert.match(String(error), /Invalid descendant session header/);
+              assert.doesNotMatch(String(error), /must-not-leak/);
+              return true;
+            },
+          );
+      }
+      await writeFile(f.manifests[0].sessionFile, "x".repeat(8192), { mode: 0o600 });
       for (const strict of [false, true])
         assert.throws(
           () => f.manager.descendantGroups("session-0", undefined, undefined, strict),
-          (error) => {
-            assert.match(String(error), /Invalid descendant session header/);
-            assert.doesNotMatch(String(error), /must-not-leak/);
-            return true;
-          },
+          /header exceeds safe read limit/,
         );
+    } finally {
+      await f.close();
     }
-    await writeFile(f.manifests[0].sessionFile, "x".repeat(8192), { mode: 0o600 });
-    for (const strict of [false, true])
-      assert.throws(
-        () => f.manager.descendantGroups("session-0", undefined, undefined, strict),
-        /header exceeds safe read limit/,
-      );
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
 test("reaped native Goal pauses and completes with retained worker identity", async () => {
   const f = await fixture();
@@ -573,69 +577,73 @@ test(
   },
 );
 
-test("reserved worktree inventory follows exact session ancestry including nested headless and excludes foreign owners", async () => {
-  const f = await fixture();
-  const foreground: any = new HeadlessForegroundManager(
-    f.root,
-    () => "native",
-    () => false,
-    16,
-  );
-  try {
-    const digit = "e".repeat(24),
-      childId = `subagent-child-${digit}`,
-      taskId = `subagent-task-${digit}`;
-    const group = {
-      version: 1,
-      id: `subagent-job-${digit}`,
-      owner: "session-2",
-      ownerToken: "fixture",
-      createdAt: new Date().toISOString(),
-      mode: "single",
-      cancelled: false,
-      launchMode: "none",
-      launcher: "unused",
-      children: [
-        {
-          childId,
-          taskId,
-          attempt: 1,
-          directory: join(f.root, "workers", digit),
-          spec: { task: "nested flat fixture", cwd: f.root },
-          status: "reaped",
-          reaped: true,
-          started: true,
-          ownerToken: "fixture",
-          operatorCapability: "e".repeat(64),
-        },
-      ],
-    };
-    atomicPrivateJson(join(f.root, "headless-groups", `${group.id}.json`), group);
-    f.manager.reapReserved = true;
-    foreground.owner = "session-0";
-    foreground.reapReserved = true;
-    const owners = f.manager.worktreeReapOwners("session-0");
-    assert.deepEqual(owners, ["session-0", "session-1", "session-2", "session-3"]);
-    const native = f.manager.worktreeReapTargets("session-0");
-    assert.deepEqual(
-      native.map((row: any) => row.childId),
-      f.manifests.slice(0, 3).map((row) => row.childId),
+test(
+  "reserved worktree inventory follows exact session ancestry including nested headless and " +
+    "excludes foreign owners",
+  async () => {
+    const f = await fixture();
+    const foreground: any = new HeadlessForegroundManager(
+      f.root,
+      () => "native",
+      () => false,
+      16,
     );
-    assert.equal(native.at(-1).reaped, false, "live nested child remains a cleanup blocker");
-    const flat = foreground.worktreeReapTargets("session-0", owners);
-    assert.deepEqual(flat, [
-      { ownerSessionId: "session-2", taskId, childId, reaped: true, attempt: 1 },
-    ]);
-    assert.ok(!native.some((row: any) => row.ownerSessionId === "unrelated"));
-    await rm(f.manifests[1].sessionFile);
-    assert.throws(() => f.manager.worktreeReapOwners("session-0"), /session header unavailable/);
-  } finally {
-    f.manager.reapReserved = false;
-    foreground.reapReserved = false;
-    await foreground.shutdown(false);
-    await f.close();
-  }
-});
+    try {
+      const digit = "e".repeat(24),
+        childId = `subagent-child-${digit}`,
+        taskId = `subagent-task-${digit}`;
+      const group = {
+        version: 1,
+        id: `subagent-job-${digit}`,
+        owner: "session-2",
+        ownerToken: "fixture",
+        createdAt: new Date().toISOString(),
+        mode: "single",
+        cancelled: false,
+        launchMode: "none",
+        launcher: "unused",
+        children: [
+          {
+            childId,
+            taskId,
+            attempt: 1,
+            directory: join(f.root, "workers", digit),
+            spec: { task: "nested flat fixture", cwd: f.root },
+            status: "reaped",
+            reaped: true,
+            started: true,
+            ownerToken: "fixture",
+            operatorCapability: "e".repeat(64),
+          },
+        ],
+      };
+      atomicPrivateJson(join(f.root, "headless-groups", `${group.id}.json`), group);
+      f.manager.reapReserved = true;
+      foreground.owner = "session-0";
+      foreground.reapReserved = true;
+      const owners = f.manager.worktreeReapOwners("session-0");
+      assert.deepEqual(owners, ["session-0", "session-1", "session-2", "session-3"]);
+      const native = f.manager.worktreeReapTargets("session-0");
+      assert.deepEqual(
+        native.map((row: any) => row.childId),
+        f.manifests.slice(0, 3).map((row) => row.childId),
+      );
+      assert.equal(native.at(-1).reaped, false, "live nested child remains a cleanup blocker");
+      const flat = foreground.worktreeReapTargets("session-0", owners);
+      assert.deepEqual(flat, [
+        { ownerSessionId: "session-2", taskId, childId, reaped: true, attempt: 1 },
+      ]);
+      assert.ok(!native.some((row: any) => row.ownerSessionId === "unrelated"));
+      await rm(f.manifests[1].sessionFile);
+      assert.throws(() => f.manager.worktreeReapOwners("session-0"), /session header unavailable/);
+    } finally {
+      f.manager.reapReserved = false;
+      foreground.reapReserved = false;
+      await foreground.shutdown(false);
+      await f.close();
+    }
+  },
+);
 
 test("parent worktree reconciliation refuses a live recovered owner even when forced", async () => {
   const f = await fixture();
@@ -655,33 +663,36 @@ test("parent worktree reconciliation refuses a live recovered owner even when fo
   }
 });
 
-test("tasks presentation retains descendant blockers and IDs without granting resume authority", () => {
-  const descendants = [
-    {
-      job_id: "nested-job",
-      children: [
-        {
-          child_id: "nested-child",
-          task_id: "nested-task",
-          status: "running",
-          task: "nested blocker",
-          reaped: false,
-        },
-        { task_id: "old-task", status: "completed", task: "old reaped", reaped: true },
-      ],
-    },
-  ];
-  const text = taskListText(
-    [{ task_id: "direct", title: "direct task", state: "running", attempt: 1 }],
-    true,
-    descendants,
-  );
-  assert.match(text, /direct task/);
-  assert.match(text, /Descendant · running · nested blocker/);
-  for (const id of ["nested-job", "nested-child", "nested-task"]) assert.ok(text.includes(id));
-  assert.doesNotMatch(text, /old reaped/);
-  assert.match(taskListText([], false, descendants), /Descendant · running · nested blocker/);
-});
+test(
+  "tasks presentation retains descendant blockers and IDs without granting resume " + "authority",
+  () => {
+    const descendants = [
+      {
+        job_id: "nested-job",
+        children: [
+          {
+            child_id: "nested-child",
+            task_id: "nested-task",
+            status: "running",
+            task: "nested blocker",
+            reaped: false,
+          },
+          { task_id: "old-task", status: "completed", task: "old reaped", reaped: true },
+        ],
+      },
+    ];
+    const text = taskListText(
+      [{ task_id: "direct", title: "direct task", state: "running", attempt: 1 }],
+      true,
+      descendants,
+    );
+    assert.match(text, /direct task/);
+    assert.match(text, /Descendant · running · nested blocker/);
+    for (const id of ["nested-job", "nested-child", "nested-task"]) assert.ok(text.includes(id));
+    assert.doesNotMatch(text, /old reaped/);
+    assert.match(taskListText([], false, descendants), /Descendant · running · nested blocker/);
+  },
+);
 
 test("headless cleanup skips only provably never-launched cancelled successors", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-unlaunched-clean-"));
@@ -763,163 +774,175 @@ test("headless cleanup skips only provably never-launched cancelled successors",
   }
 });
 
-test("root discovers multilevel orphan, blocks active ancestor reap, reconciles settlement and retains result", async () => {
-  const f = await fixture();
-  try {
-    const listing = await f.manager.operation({ operation: "list" }, "session-0");
-    assert.equal(listing.details.descendants.length, 2);
-    const leaf = listing.details.descendants.find((group: any) => group.job_id === f.groups[2].id);
-    assert.ok(leaf, "descendant job identity remains structured, not a human-facing alias");
-    assert.equal(leaf.children[0].child_id, f.manifests[2].childId);
-    assert.equal(leaf.children[0].task_id, f.manifests[2].taskId);
-    // The model only sees the text, so it must carry the IDs needed to steer.
-    const descendant = listing.content[0].text
-      .split("\n")
-      .findIndex((line: string) => line.startsWith("Descendant: single running (background)"));
-    const lines = listing.content[0].text.split("\n");
-    assert.ok(descendant >= 0);
-    assert.ok(lines[descendant].includes(`job_id=${f.groups[2].id}`));
-    assert.ok(lines[descendant + 1].startsWith("1. fixture running"));
-    assert.ok(lines[descendant + 1].includes(`child_id=${f.manifests[2].childId}`));
-    await assert.rejects(
-      f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0"),
-      /Active descendants/,
-    );
-    assert.deepEqual(f.reaped, []);
-    await f.server.outcome({
-      version: 1,
-      state: "delivered",
-      summary: "Done",
-      acceptance: [{ criterion: "fixture", status: "passed", evidence: "test" }],
-      artifacts: [],
-      remaining: [],
-    });
-    await assert.rejects(
-      f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0"),
-      /Active descendants/,
-    );
-    f.server.settled({
-      assistant: { stopReason: "stop", content: [{ type: "text", text: "leaf final answer" }] },
-    });
-    const done = await f.manager.operation({ operation: "list" }, "session-0");
-    assert.equal(done.details.descendants[1].children[0].status, "completed");
-    const saved: any = readPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`));
-    assert.equal(
-      saved.children[0].state,
-      "completed",
-      "stopped-parent state must be reconciled durably",
-    );
-    assert.equal(
-      saved.children[0].notifiedSequence,
-      0,
-      "root must not consume child notifications",
-    );
-    await f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0");
-    assert.deepEqual(f.reaped, [f.manifests[2].childId]);
-    const result = await f.manager.operation(
-      { operation: "result", job_id: f.groups[2].id },
-      "session-0",
-    );
-    assert.equal(result.content[0].text, "leaf final answer");
-    const unrelated: any = readPrivateJson(join(f.root, "groups", `${f.groups[3].id}.json`));
-    assert.equal(unrelated.children[0].state, "running");
-    for (const operation of ["status", "result", "reap", "prompt"]) {
+test(
+  "root discovers multilevel orphan, blocks active ancestor reap, reconciles settlement and " +
+    "retains result",
+  async () => {
+    const f = await fixture();
+    try {
+      const listing = await f.manager.operation({ operation: "list" }, "session-0");
+      assert.equal(listing.details.descendants.length, 2);
+      const leaf = listing.details.descendants.find(
+        (group: any) => group.job_id === f.groups[2].id,
+      );
+      assert.ok(leaf, "descendant job identity remains structured, not a human-facing alias");
+      assert.equal(leaf.children[0].child_id, f.manifests[2].childId);
+      assert.equal(leaf.children[0].task_id, f.manifests[2].taskId);
+      // The model only sees the text, so it must carry the IDs needed to steer.
+      const descendant = listing.content[0].text
+        .split("\n")
+        .findIndex((line: string) => line.startsWith("Descendant: single running (background)"));
+      const lines = listing.content[0].text.split("\n");
+      assert.ok(descendant >= 0);
+      assert.ok(lines[descendant].includes(`job_id=${f.groups[2].id}`));
+      assert.ok(lines[descendant + 1].startsWith("1. fixture running"));
+      assert.ok(lines[descendant + 1].includes(`child_id=${f.manifests[2].childId}`));
       await assert.rejects(
-        f.manager.operation({ operation, job_id: f.groups[3].id }, "session-0"),
+        f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0"),
+        /Active descendants/,
+      );
+      assert.deepEqual(f.reaped, []);
+      await f.server.outcome({
+        version: 1,
+        state: "delivered",
+        summary: "Done",
+        acceptance: [{ criterion: "fixture", status: "passed", evidence: "test" }],
+        artifacts: [],
+        remaining: [],
+      });
+      await assert.rejects(
+        f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0"),
+        /Active descendants/,
+      );
+      f.server.settled({
+        assistant: { stopReason: "stop", content: [{ type: "text", text: "leaf final answer" }] },
+      });
+      const done = await f.manager.operation({ operation: "list" }, "session-0");
+      assert.equal(done.details.descendants[1].children[0].status, "completed");
+      const saved: any = readPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`));
+      assert.equal(
+        saved.children[0].state,
+        "completed",
+        "stopped-parent state must be reconciled durably",
+      );
+      assert.equal(
+        saved.children[0].notifiedSequence,
+        0,
+        "root must not consume child notifications",
+      );
+      await f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0");
+      assert.deepEqual(f.reaped, [f.manifests[2].childId]);
+      const result = await f.manager.operation(
+        { operation: "result", job_id: f.groups[2].id },
+        "session-0",
+      );
+      assert.equal(result.content[0].text, "leaf final answer");
+      const unrelated: any = readPrivateJson(join(f.root, "groups", `${f.groups[3].id}.json`));
+      assert.equal(unrelated.children[0].state, "running");
+      for (const operation of ["status", "result", "reap", "prompt"]) {
+        await assert.rejects(
+          f.manager.operation({ operation, job_id: f.groups[3].id }, "session-0"),
+          /different Pi session/,
+        );
+      }
+      await assert.rejects(
+        f.manager.operation(
+          { operation: "prompt", child_id: f.manifests[2].childId, message: "do work" },
+          "session-0",
+        ),
         /different Pi session/,
       );
+    } finally {
+      await f.close();
     }
-    await assert.rejects(
-      f.manager.operation(
-        { operation: "prompt", child_id: f.manifests[2].childId, message: "do work" },
-        "session-0",
-      ),
-      /different Pi session/,
-    );
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("selecting a reaped intermediate ancestor still blocks and then recovers its nested orphan", async () => {
-  const f = await fixture();
-  try {
-    await assert.rejects(
-      f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0"),
-      /Active descendants/,
-    );
-    assert.deepEqual(f.reaped, []);
-    f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
-    await f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0");
-    assert.deepEqual(f.reaped, [f.manifests[2].childId]);
-  } finally {
-    await f.close();
-  }
-});
-
-test("live multilevel cleanup preserves every result and seals descendants before their parents", async () => {
-  const f = await fixture();
-  const managers: any[] = [],
-    servers: TuiWorkerServer[] = [];
-  try {
-    for (const group of f.groups.slice(0, 3)) {
-      group.children[0].reaped = false;
-      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
-    }
-    const order: string[] = [];
-    for (let i = 0; i < 4; i++) {
-      const manager: any = new TuiNativeManager(
-        f.root,
-        () => "native",
-        () => true,
-        16,
+test(
+  "selecting a reaped intermediate ancestor still blocks and then recovers its nested " + "orphan",
+  async () => {
+    const f = await fixture();
+    try {
+      await assert.rejects(
+        f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0"),
+        /Active descendants/,
       );
-      manager.owner = `session-${i}`;
-      manager.tmux.reap = async (manifest: any) => {
-        const result = await callTuiWorker(manifest, { operation: "prepare_reap" });
-        assert.equal(result.ok, true, JSON.stringify(result));
-        const state = new TuiWorkerStore(
-          join(f.root, "workers", String(i + 1).repeat(24)),
-        ).readState();
-        assert.equal(state.sealed, true);
-        assert.ok((readPrivateJson(state.jobCleanup!.artifact) as any).report);
-        order.push(manifest.childId);
-      };
-      managers.push(manager);
+      assert.deepEqual(f.reaped, []);
+      f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
+      await f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0");
+      assert.deepEqual(f.reaped, [f.manifests[2].childId]);
+    } finally {
+      await f.close();
     }
-    for (let i = 0; i < 2; i++) {
-      const server = new TuiWorkerServer(f.stores[i], {
-        isIdle: () => true,
-        send() {},
-        abort() {},
-        shutdown() {},
-        recursiveCleanup: true,
-        prepareJobReap: (preserve) => managers[i + 1].prepareReap(`session-${i + 1}`, preserve),
+  },
+);
+
+test(
+  "live multilevel cleanup preserves every result and seals descendants before their " + "parents",
+  async () => {
+    const f = await fixture();
+    const managers: any[] = [],
+      servers: TuiWorkerServer[] = [];
+    try {
+      for (const group of f.groups.slice(0, 3)) {
+        group.children[0].reaped = false;
+        atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+      }
+      const order: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const manager: any = new TuiNativeManager(
+          f.root,
+          () => "native",
+          () => true,
+          16,
+        );
+        manager.owner = `session-${i}`;
+        manager.tmux.reap = async (manifest: any) => {
+          const result = await callTuiWorker(manifest, { operation: "prepare_reap" });
+          assert.equal(result.ok, true, JSON.stringify(result));
+          const state = new TuiWorkerStore(
+            join(f.root, "workers", String(i + 1).repeat(24)),
+          ).readState();
+          assert.equal(state.sealed, true);
+          assert.ok((readPrivateJson(state.jobCleanup!.artifact) as any).report);
+          order.push(manifest.childId);
+        };
+        managers.push(manager);
+      }
+      for (let i = 0; i < 2; i++) {
+        const server = new TuiWorkerServer(f.stores[i], {
+          isIdle: () => true,
+          send() {},
+          abort() {},
+          shutdown() {},
+          recursiveCleanup: true,
+          prepareJobReap: (preserve) => managers[i + 1].prepareReap(`session-${i + 1}`, preserve),
+        });
+        await server.start();
+        server.settled({ assistant: { stopReason: "stop", content: `result-${i}` } });
+        servers.push(server);
+      }
+      (f.server as any).adapter.prepareJobReap = (preserve: any) =>
+        managers[3].prepareReap("session-3", preserve);
+      f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
+      let rootReport: any;
+      const release = await managers[0].prepareReap("session-0", async (report: any) => {
+        rootReport = report;
       });
-      await server.start();
-      server.settled({ assistant: { stopReason: "stop", content: `result-${i}` } });
-      servers.push(server);
+      assert.equal(rootReport.results[0].report.assistant.content, "result-0");
+      assert.deepEqual(order, [
+        f.manifests[2].childId,
+        f.manifests[1].childId,
+        f.manifests[0].childId,
+      ]);
+      release();
+    } finally {
+      for (const server of servers) await server.close();
+      for (const manager of managers) await manager.shutdown(false);
+      await f.close();
     }
-    (f.server as any).adapter.prepareJobReap = (preserve: any) =>
-      managers[3].prepareReap("session-3", preserve);
-    f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
-    let rootReport: any;
-    const release = await managers[0].prepareReap("session-0", async (report: any) => {
-      rootReport = report;
-    });
-    assert.equal(rootReport.results[0].report.assistant.content, "result-0");
-    assert.deepEqual(order, [
-      f.manifests[2].childId,
-      f.manifests[1].childId,
-      f.manifests[0].childId,
-    ]);
-    release();
-  } finally {
-    for (const server of servers) await server.close();
-    for (const manager of managers) await manager.shutdown(false);
-    await f.close();
-  }
-});
+  },
+);
 
 test("old live worker cannot be stopped by reap without recursive cleanup capability", async () => {
   const f = await fixture();
@@ -968,96 +991,105 @@ test("live descendant owner prevents persistence and ancestor takeover", async (
   }
 });
 
-test("corrupt retained inventory cannot authorize ancestor cleanup or escape the worker root", async () => {
-  const f = await fixture();
-  try {
-    f.server.settled({ assistant: { stopReason: "stop", content: "done" } });
-    const corrupt = structuredClone(f.groups[2]);
-    corrupt.children[0].directory = join(f.root, "workers", "..", "outside", "3".repeat(24));
-    atomicPrivateJson(join(f.root, "groups", `${corrupt.id}.json`), corrupt);
-    await assert.rejects(
-      f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0"),
-      /inventory is unverifiable/,
-    );
-    await assert.rejects(
-      f.manager.prepareReap("session-0", async () => {}),
-      /inventory is unverifiable/,
-    );
-    assert.deepEqual(f.reaped, []);
-    assert.equal(f.manager.reapReserved, false);
-  } finally {
-    await f.close();
-  }
-});
+test(
+  "corrupt retained inventory cannot authorize ancestor cleanup or escape the worker " + "root",
+  async () => {
+    const f = await fixture();
+    try {
+      f.server.settled({ assistant: { stopReason: "stop", content: "done" } });
+      const corrupt = structuredClone(f.groups[2]);
+      corrupt.children[0].directory = join(f.root, "workers", "..", "outside", "3".repeat(24));
+      atomicPrivateJson(join(f.root, "groups", `${corrupt.id}.json`), corrupt);
+      await assert.rejects(
+        f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0"),
+        /inventory is unverifiable/,
+      );
+      await assert.rejects(
+        f.manager.prepareReap("session-0", async () => {}),
+        /inventory is unverifiable/,
+      );
+      assert.deepEqual(f.reaped, []);
+      assert.equal(f.manager.reapReserved, false);
+    } finally {
+      await f.close();
+    }
+  },
+);
 
-test("headless descendants block cleanup while active and preserve terminal results before reap", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-headless-clean-"));
-  const manager: any = new HeadlessForegroundManager(
-    root,
-    () => "native",
-    () => true,
-    16,
-  );
-  manager.owner = "owner";
-  const child = { childId: "child", taskId: "task", status: "running", directory: root };
-  const group = { id: "group", owner: "owner", children: [child] };
-  manager.groups.set("group", group);
-  manager.observe = async () => {};
-  manager.manifest = () => ({ execution: "rpc-headless" });
-  manager.persist = () => {};
-  let retained = false,
-    reaps = 0;
-  manager.sealAndReap = async () => {
-    assert.equal(retained, true);
-    reaps++;
-  };
-  try {
-    await assert.rejects(
-      manager.prepareReap("owner", async () => {}),
-      /Active foreground descendants/,
+test(
+  "headless descendants block cleanup while active and preserve terminal results before " + "reap",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-headless-clean-"));
+    const manager: any = new HeadlessForegroundManager(
+      root,
+      () => "native",
+      () => true,
+      16,
     );
-    assert.equal(reaps, 0);
-    assert.equal(manager.reapReserved, false);
-    child.status = "completed";
-    const release = await manager.prepareReap("owner", async () => {
-      retained = true;
-    });
-    assert.equal(reaps, 1);
-    await assert.rejects(manager.operation({ operation: "reap" }, "owner"), /cleanup reserved/);
-    release();
-    assert.equal(manager.reapReserved, false);
-  } finally {
-    await manager.shutdown(false);
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("local native cleanup reserves delegation and preserves results before recursive reap", async () => {
-  const f = await fixture();
-  try {
-    f.manager.owner = "session-2";
-    await assert.rejects(
-      f.manager.prepareReap("session-2", async () => {}),
-      /Active descendant/,
-    );
-    assert.equal(f.manager.reapReserved, false);
-    f.server.settled({ assistant: { stopReason: "stop", content: "done" } });
-    let preserved = false;
-    f.manager.tmux.reap = async () => {
-      assert.equal(preserved, true);
+    manager.owner = "owner";
+    const child = { childId: "child", taskId: "task", status: "running", directory: root };
+    const group = { id: "group", owner: "owner", children: [child] };
+    manager.groups.set("group", group);
+    manager.observe = async () => {};
+    manager.manifest = () => ({ execution: "rpc-headless" });
+    manager.persist = () => {};
+    let retained = false,
+      reaps = 0;
+    manager.sealAndReap = async () => {
+      assert.equal(retained, true);
+      reaps++;
     };
-    const release = await f.manager.prepareReap("session-2", async (report: any) => {
-      assert.equal(report.results[0].report.assistant.content, "done");
-      preserved = true;
-    });
-    await assert.rejects(
-      f.manager.operation({ operation: "prompt", child_id: f.manifests[2].childId }, "session-2"),
-      /cleanup reserved/,
-    );
-    assert.equal(f.manager.reapReserved, true);
-    release();
-    assert.equal(f.manager.reapReserved, false);
-  } finally {
-    await f.close();
-  }
-});
+    try {
+      await assert.rejects(
+        manager.prepareReap("owner", async () => {}),
+        /Active foreground descendants/,
+      );
+      assert.equal(reaps, 0);
+      assert.equal(manager.reapReserved, false);
+      child.status = "completed";
+      const release = await manager.prepareReap("owner", async () => {
+        retained = true;
+      });
+      assert.equal(reaps, 1);
+      await assert.rejects(manager.operation({ operation: "reap" }, "owner"), /cleanup reserved/);
+      release();
+      assert.equal(manager.reapReserved, false);
+    } finally {
+      await manager.shutdown(false);
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "local native cleanup reserves delegation and preserves results before recursive " + "reap",
+  async () => {
+    const f = await fixture();
+    try {
+      f.manager.owner = "session-2";
+      await assert.rejects(
+        f.manager.prepareReap("session-2", async () => {}),
+        /Active descendant/,
+      );
+      assert.equal(f.manager.reapReserved, false);
+      f.server.settled({ assistant: { stopReason: "stop", content: "done" } });
+      let preserved = false;
+      f.manager.tmux.reap = async () => {
+        assert.equal(preserved, true);
+      };
+      const release = await f.manager.prepareReap("session-2", async (report: any) => {
+        assert.equal(report.results[0].report.assistant.content, "done");
+        preserved = true;
+      });
+      await assert.rejects(
+        f.manager.operation({ operation: "prompt", child_id: f.manifests[2].childId }, "session-2"),
+        /cleanup reserved/,
+      );
+      assert.equal(f.manager.reapReserved, true);
+      release();
+      assert.equal(f.manager.reapReserved, false);
+    } finally {
+      await f.close();
+    }
+  },
+);

@@ -490,7 +490,8 @@ async function profileContractCheck() {
     await mkdir(agents);
     await writeFile(
       path.join(agents, "fixture.md"),
-      "---\nname: fixture\ndescription: Contract fixture\nmodel: fixture-model\nthinking: high\ntools: read, bash\ncleanupWorktreesOnReap: true\n---\nPROFILE_INSTRUCTIONS\n",
+      "---\nname: fixture\ndescription: Contract fixture\nmodel: fixture-model\nthinking: high\n" +
+        "tools: read, bash\ncleanupWorktreesOnReap: true\n---\nPROFILE_INSTRUCTIONS\n",
     );
     const ctx = { cwd: root, isProjectTrusted: () => false };
     const task = {

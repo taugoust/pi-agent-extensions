@@ -69,69 +69,73 @@ async function activeSavedGoal() {
   return { state, entry: state.entries[0] };
 }
 
-test("Pause racing exact owned completion preserves complete/delivery and never downgrades to paused", async () => {
-  let wrongId = true,
-    stops = 0,
-    evidence: ChildGoalSnapshot | undefined;
-  const executor = createDelegatedGoalExecutor({
-    sessionId: "s",
-    runtimeId: "r",
-    async launch() {
-      return {
-        model: "gpt-6.1-sol",
-        identity: {
-          sessionId: "s",
-          runtimeId: "r",
-          taskId: "task",
-          childId: "child",
-          jobId: "job",
-          attempt: 1,
-          workerEpoch: "epoch",
-        },
-        async start() {
-          return {
-            goalId: "owned-contract",
-            status: "active",
-            executionStopped: false,
-            waiting: null,
-          };
-        },
-        async resume() {
-          throw new Error("not called");
-        },
-        async pause() {
-          return {
-            goalId: wrongId ? "foreign" : "owned-contract",
-            status: "complete",
-            executionStopped: false,
-            waiting: null,
-            summary: "Verified exact completion before Pause receipt",
-          };
-        },
-        async observe() {
-          throw new Error("completed worker already stopped");
-        },
-        async stop(completed) {
-          stops++;
-          evidence = completed;
-        },
-      };
-    },
-  });
-  const entry = { id: "parent", child: null } as DelegatedGoalEntry;
-  entry.child = await executor.start(entry);
-  await assert.rejects(executor.pause(entry), /Invalid dedicated child goal observation/);
-  assert.equal(stops, 0);
-  wrongId = false;
-  await executor.pause(entry);
-  assert.equal(stops, 1);
-  assert.equal(evidence?.status, "complete");
-  const observed = await executor.observe(entry);
-  assert.equal(observed?.status, "complete");
-  assert.equal(observed?.executionStopped, true);
-  await executor.pause(entry);
-  assert.equal(stops, 1, "replayed Pause cannot cancel verified completion");
-});
+test(
+  "Pause racing exact owned completion preserves complete/delivery " +
+    "and never downgrades to paused",
+  async () => {
+    let wrongId = true,
+      stops = 0,
+      evidence: ChildGoalSnapshot | undefined;
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "s",
+      runtimeId: "r",
+      async launch() {
+        return {
+          model: "gpt-6.1-sol",
+          identity: {
+            sessionId: "s",
+            runtimeId: "r",
+            taskId: "task",
+            childId: "child",
+            jobId: "job",
+            attempt: 1,
+            workerEpoch: "epoch",
+          },
+          async start() {
+            return {
+              goalId: "owned-contract",
+              status: "active",
+              executionStopped: false,
+              waiting: null,
+            };
+          },
+          async resume() {
+            throw new Error("not called");
+          },
+          async pause() {
+            return {
+              goalId: wrongId ? "foreign" : "owned-contract",
+              status: "complete",
+              executionStopped: false,
+              waiting: null,
+              summary: "Verified exact completion before Pause receipt",
+            };
+          },
+          async observe() {
+            throw new Error("completed worker already stopped");
+          },
+          async stop(completed) {
+            stops++;
+            evidence = completed;
+          },
+        };
+      },
+    });
+    const entry = { id: "parent", child: null } as DelegatedGoalEntry;
+    entry.child = await executor.start(entry);
+    await assert.rejects(executor.pause(entry), /Invalid dedicated child goal observation/);
+    assert.equal(stops, 0);
+    wrongId = false;
+    await executor.pause(entry);
+    assert.equal(stops, 1);
+    assert.equal(evidence?.status, "complete");
+    const observed = await executor.observe(entry);
+    assert.equal(observed?.status, "complete");
+    assert.equal(observed?.executionStopped, true);
+    await executor.pause(entry);
+    assert.equal(stops, 1, "replayed Pause cannot cancel verified completion");
+  },
+);
 
 for (const status of ["blocked", "usage_limited", "budget_limited"] as const)
   test(`Pause reconciles owned ${status} without intent fence`, async () => {

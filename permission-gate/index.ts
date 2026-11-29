@@ -1089,7 +1089,9 @@ function childPromptMetadata(
   request: SubagentPermissionRequest,
 ): PromptMetadata {
   const task = truncateUTF8(safePromptText(request.task).replace(/\s+/g, " "), 512);
-  const origin = `Requested by native subagent ${safePromptText(request.label)}${task ? `\nTask: ${task}` : ""}`;
+  const origin = `Requested by native subagent ${safePromptText(request.label)}${
+    task ? `\nTask: ${task}` : ""
+  }`;
   return {
     ...metadata,
     message: metadata.message ? `${origin}\n${metadata.message}` : origin,
@@ -1420,14 +1422,17 @@ export default function permissionGate(pi: ExtensionAPI) {
         } catch (error) {
           gateStatus(ctx, "error");
           ctx.ui.notify(
-            `Permission prompt mode unavailable; full AgentSH sandbox policy is unchanged: ${boundedError(error)}`,
+            `Permission prompt mode unavailable; full AgentSH sandbox policy is unchanged: ` +
+              `${boundedError(error)}`,
             "error",
           );
           return;
         }
         gateStatus(ctx, failure ? "error" : "ready");
         ctx.ui.notify(
-          `AgentSH permission prompts ${promptsEnabled() ? "on" : "off"} for this session; child workers are updated next and reported separately. Authorization remains mandatory.` +
+          `AgentSH permission prompts ${promptsEnabled() ? "on" : "off"} for this session; ` +
+            "child workers are updated next and reported separately. " +
+            "Authorization remains mandatory." +
             (failure ? ` Failed closed: ${boundedError(failure)}` : ""),
           failure ? "error" : "info",
         );
@@ -1438,7 +1443,8 @@ export default function permissionGate(pi: ExtensionAPI) {
         ctx.ui.setStatus("permission-gate", undefined);
         ctx.ui.notify(
           unavailable
-            ? "Full AgentSH mode is selected but its supervisor is unavailable; native Bash is blocked"
+            ? "Full AgentSH mode is selected but its supervisor is unavailable; native Bash is " +
+                "blocked"
             : "Legacy permission prompts are suppressed because AgentSH owns this session",
           unavailable ? "error" : "info",
         );
@@ -1501,7 +1507,8 @@ export default function permissionGate(pi: ExtensionAPI) {
             if (client.failure) throw client.failure;
             if (runtimeDisposition().kind !== "guard-only") {
               throw new Error(
-                "Parent AgentSH Permission Gate ceased to be the sole command authority before child authorization commit",
+                "Parent AgentSH Permission Gate ceased to be the sole command authority before " +
+                  "child authorization commit",
               );
             }
           },
@@ -1595,7 +1602,8 @@ export default function permissionGate(pi: ExtensionAPI) {
         return {
           block: true,
           reason:
-            "Conflicting AgentSH guard-only and full-supervisor authorities were selected; refusing command execution",
+            "Conflicting AgentSH guard-only and full-supervisor authorities were selected; " +
+            "refusing command execution",
         };
       }
       gateStatus(ctx, "waiting");
@@ -1631,7 +1639,8 @@ export default function permissionGate(pi: ExtensionAPI) {
           return {
             block: true,
             reason:
-              "AgentSH Permission Gate allowed the command intent, but full AgentSH mode is unavailable; refusing native command execution",
+              "AgentSH Permission Gate allowed the command intent, but full AgentSH mode is " +
+              "unavailable; refusing native command execution",
           };
         }
         authorizeBackgroundStart(event, command, ctx.cwd);
@@ -1655,7 +1664,8 @@ export default function permissionGate(pi: ExtensionAPI) {
       return {
         block: true,
         reason:
-          "Full AgentSH mode is selected but its supervisor is unavailable; refusing native command execution",
+          "Full AgentSH mode is selected but its supervisor is unavailable; refusing native " +
+          "command execution",
       };
     }
     if (disposition.kind === "full" || legacySuppressed()) {
@@ -1690,7 +1700,9 @@ export default function permissionGate(pi: ExtensionAPI) {
     pi.events.emit("permission-gate:waiting");
     let choice: string | undefined;
     try {
-      const title = `⚠️  Dangerous command detected (${safePromptText(labels)}):\n\n  ${safePromptText(command)}\n\nAllow?`;
+      const title =
+        `⚠️  Dangerous command detected (${safePromptText(labels)}):\n\n  ` +
+        `${safePromptText(command)}\n\nAllow?`;
       const options = ["Yes", "No"];
       const localSelect = (signal: AbortSignal) => ctx.ui.select(title, options, { signal });
       const remote = paseoRemoteSelect(title, options, localSelect, ctx.signal);

@@ -34,7 +34,10 @@ if len(candidates) != 1:
 source = candidates[0].read_text()
 for start, end in [
     ("async function runLoop(", "function declareToolChanges("),
-    ("async function streamAssistantResponse(", "async function failToolCallsFromTruncatedMessage("),
+    (
+        "async function streamAssistantResponse(",
+        "async function failToolCallsFromTruncatedMessage(",
+    ),
     ("createLoopConfig(options = {})", "async runWithLifecycle("),
     ("async runWithLifecycle(", "async handleRunFailure("),
     ("async _runAgentPrompt(", "async _handlePostAgentRun("),
@@ -51,4 +54,7 @@ with tempfile.TemporaryDirectory(prefix="pi-native-cancellation-", dir=source_ro
     shutil.copytree(chunks, destination)
     (destination / candidates[0].name).write_text(source)
     subprocess.run(["node", str(test), str(fixture), "bundle", "patched"], check=True, timeout=30)
-print("PASS behavior of cancellation functions extracted from the shipped native executable", flush=True)
+print(
+    "PASS behavior of cancellation functions extracted from the shipped native executable",
+    flush=True,
+)

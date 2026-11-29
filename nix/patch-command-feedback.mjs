@@ -19,7 +19,8 @@ function insertMethods(text, start, end, label) {
 }
 // One implementation for the unbundled Node SDK and the native bundle: class
 // method names are preserved by the release minifier. No legacy method changes.
-const methods = `
+const methods =
+  `
     async dispatchExtensionCommand(name, args = "", options = {}) {
         const runner = this._extensionRunner;
         const command = runner.getCommand(name);
@@ -31,11 +32,13 @@ const methods = `
         const localNotify = ui.notify.bind(ui);
         const dispatchNotify = (message, type = "info") => {
             if (observing) {
-                try { if (this._extensionRunner !== runner) observing = false; runner.assertActive(); }
+                try { if (this._extensionRunner !== runner) observing = false; ` +
+  `runner.assertActive(); }
                 catch { observing = false; }
                 if (observing) {
                     notifications.push({ message, type });
-                    try { options.onNotify?.(message, type); } catch { /* Observers cannot fail commands. */ }
+                    try { options.onNotify?.(message, type); } catch { ` +
+  `/* Observers cannot fail commands. */ }
                 }
             }
             localNotify(message, type);
@@ -44,8 +47,10 @@ const methods = `
             enumerable: true,
             value: new Proxy(ui, { get(target, property) {
                 if (property === "notify") return dispatchNotify;
-                if (options.allowDialogs === false && ["select", "input", "confirm", "editor", "custom"].includes(property))
-                    return () => { throw new Error("This command requires terminal UI and cannot continue through Paseo."); };
+                if (options.allowDialogs === false && ` +
+  `["select", "input", "confirm", "editor", "custom"].includes(property))
+                    return () => { throw new Error(` +
+  `"This command requires terminal UI and cannot continue through Paseo."); };
                 const value = Reflect.get(target, property, target);
                 return typeof value === "function" ? value.bind(target) : value;
             } }),
@@ -54,7 +59,8 @@ const methods = `
             await command.handler(args, ctx);
             return { status: "completed", notifications };
         } catch (error) {
-            return { status: "failed", error: { message: error instanceof Error ? error.message : String(error) }, notifications };
+            return { status: "failed", error: { message: ` +
+  `error instanceof Error ? error.message : String(error) }, notifications };
         } finally { observing = false; }
     }
     submitUserMessage(content, options = {}) {
@@ -89,27 +95,49 @@ function patchNode(core) {
   loader = replaceOnce(
     loader,
     "        sendUserMessage: notInitialized,\n",
-    "        sendUserMessage: notInitialized,\n        dispatchExtensionCommand: notInitialized,\n        submitUserMessage: notInitialized,\n",
+    "        sendUserMessage: notInitialized,\n" +
+      "        dispatchExtensionCommand: notInitialized,\n" +
+      "        submitUserMessage: notInitialized,\n",
     "Node runtime stubs",
   );
   loader = replaceOnce(
     loader,
-    "        sendUserMessage(content, options) {\n            assertActive();\n            runtime.sendUserMessage(content, options);\n        },\n",
-    '        sendUserMessage(content, options) {\n            assertActive();\n            runtime.sendUserMessage(content, options);\n        },\n        dispatchExtensionCommand(name, args = "", options = {}) {\n            assertActive();\n            return runtime.dispatchExtensionCommand(name, args, options);\n        },\n        submitUserMessage(content, options) {\n            assertActive();\n            return runtime.submitUserMessage(content, options);\n        },\n',
+    "        sendUserMessage(content, options) {\n" +
+      "            assertActive();\n" +
+      "            runtime.sendUserMessage(content, options);\n" +
+      "        },\n",
+    "        sendUserMessage(content, options) {\n" +
+      "            assertActive();\n" +
+      "            runtime.sendUserMessage(content, options);\n" +
+      "        },\n" +
+      '        dispatchExtensionCommand(name, args = "", options = {}) {\n' +
+      "            assertActive();\n" +
+      "            return runtime.dispatchExtensionCommand(name, args, options);\n" +
+      "        },\n" +
+      "        submitUserMessage(content, options) {\n" +
+      "            assertActive();\n" +
+      "            return runtime.submitUserMessage(content, options);\n" +
+      "        },\n",
     "Node API methods",
   );
   let runner = read(`${core}/extensions/runner.js`);
   runner = replaceOnce(
     runner,
     "        this.runtime.sendUserMessage = actions.sendUserMessage;\n",
-    "        this.runtime.sendUserMessage = actions.sendUserMessage;\n        this.runtime.dispatchExtensionCommand = actions.dispatchExtensionCommand;\n        this.runtime.submitUserMessage = actions.submitUserMessage;\n",
+    "        this.runtime.sendUserMessage = actions.sendUserMessage;\n" +
+      "        this.runtime.dispatchExtensionCommand = actions.dispatchExtensionCommand;\n" +
+      "        this.runtime.submitUserMessage = actions.submitUserMessage;\n",
     "Node runtime bindings",
   );
   let session = read(`${core}/agent-session.js`);
   session = replaceOnce(
     session,
     "            appendEntry: (customType, data) => {\n",
-    "            dispatchExtensionCommand: (name, args, options) => this.dispatchExtensionCommand(name, args, options),\n            submitUserMessage: (content, options) => this.submitUserMessage(content, options),\n            appendEntry: (customType, data) => {\n",
+    "            dispatchExtensionCommand: (name, args, options) => " +
+      "this.dispatchExtensionCommand(name, args, options),\n" +
+      "            submitUserMessage: (content, options) => " +
+      "this.submitUserMessage(content, options),\n" +
+      "            appendEntry: (customType, data) => {\n",
     "Node session actions",
   );
   session = insertMethods(
@@ -128,26 +156,49 @@ function patchBundle(path) {
   let bundle = read(path);
   bundle = replaceOnce(
     bundle,
-    "runtime={sendMessage:notInitialized,sendUserMessage:notInitialized,appendEntry:notInitialized,",
-    "runtime={sendMessage:notInitialized,sendUserMessage:notInitialized,dispatchExtensionCommand:notInitialized,submitUserMessage:notInitialized,appendEntry:notInitialized,",
+    "runtime={sendMessage:notInitialized,sendUserMessage:notInitialized," +
+      "appendEntry:notInitialized,",
+    "runtime={sendMessage:notInitialized,sendUserMessage:notInitialized," +
+      "dispatchExtensionCommand:notInitialized,submitUserMessage:notInitialized," +
+      "appendEntry:notInitialized,",
     "Bun runtime stubs",
   );
   bundle = replaceOnce(
     bundle,
-    "sendUserMessage(content,options){assertActive(),runtime.sendUserMessage(content,options)},appendEntry(customType,data){",
-    'sendUserMessage(content,options){assertActive(),runtime.sendUserMessage(content,options)},dispatchExtensionCommand(name,args="",options={}){return assertActive(),runtime.dispatchExtensionCommand(name,args,options)},submitUserMessage(content,options){return assertActive(),runtime.submitUserMessage(content,options)},appendEntry(customType,data){',
+    "sendUserMessage(content,options){assertActive()," +
+      "runtime.sendUserMessage(content,options)},appendEntry(customType,data){",
+    "sendUserMessage(content,options){assertActive()," +
+      "runtime.sendUserMessage(content,options)}," +
+      'dispatchExtensionCommand(name,args="",options={}){' +
+      "return assertActive(),runtime.dispatchExtensionCommand(name,args,options)}," +
+      "submitUserMessage(content,options){" +
+      "return assertActive(),runtime.submitUserMessage(content,options)}," +
+      "appendEntry(customType,data){",
     "Bun API methods",
   );
   bundle = replaceOnce(
     bundle,
-    "this.runtime.sendUserMessage=actions.sendUserMessage,this.runtime.appendEntry=actions.appendEntry,",
-    "this.runtime.sendUserMessage=actions.sendUserMessage,this.runtime.dispatchExtensionCommand=actions.dispatchExtensionCommand,this.runtime.submitUserMessage=actions.submitUserMessage,this.runtime.appendEntry=actions.appendEntry,",
+    "this.runtime.sendUserMessage=actions.sendUserMessage," +
+      "this.runtime.appendEntry=actions.appendEntry,",
+    "this.runtime.sendUserMessage=actions.sendUserMessage," +
+      "this.runtime.dispatchExtensionCommand=actions.dispatchExtensionCommand," +
+      "this.runtime.submitUserMessage=actions.submitUserMessage," +
+      "this.runtime.appendEntry=actions.appendEntry,",
     "Bun runtime bindings",
   );
   bundle = replaceOnce(
     bundle,
-    'sendUserMessage:(content,options)=>{this.sendUserMessage(content,options).catch(err=>{runner.emitError({extensionPath:"<runtime>",event:"send_user_message",error:err instanceof Error?err.message:String(err)})})},appendEntry:(customType,data)=>{',
-    'sendUserMessage:(content,options)=>{this.sendUserMessage(content,options).catch(err=>{runner.emitError({extensionPath:"<runtime>",event:"send_user_message",error:err instanceof Error?err.message:String(err)})})},dispatchExtensionCommand:(name,args,options)=>this.dispatchExtensionCommand(name,args,options),submitUserMessage:(content,options)=>this.submitUserMessage(content,options),appendEntry:(customType,data)=>{',
+    "sendUserMessage:(content,options)=>{this.sendUserMessage(content,options)" +
+      '.catch(err=>{runner.emitError({extensionPath:"<runtime>",' +
+      'event:"send_user_message",error:err instanceof Error?err.message:String(err)})})},' +
+      "appendEntry:(customType,data)=>{",
+    "sendUserMessage:(content,options)=>{this.sendUserMessage(content,options)" +
+      '.catch(err=>{runner.emitError({extensionPath:"<runtime>",' +
+      'event:"send_user_message",error:err instanceof Error?err.message:String(err)})})},' +
+      "dispatchExtensionCommand:(name,args,options)=>" +
+      "this.dispatchExtensionCommand(name,args,options)," +
+      "submitUserMessage:(content,options)=>this.submitUserMessage(content,options)," +
+      "appendEntry:(customType,data)=>{",
     "Bun session actions",
   );
   return [
@@ -165,25 +216,33 @@ function patchTypes(path) {
   types = replaceOnce(
     types,
     "export interface ExtensionAPI {\n",
-    `export type ExtensionCommandNotification = { message: string; type: "info" | "warning" | "error" };
+    `export type ExtensionCommandNotification = ` +
+      `{ message: string; type: "info" | "warning" | "error" };
 export type ExtensionCommandDispatchResult =
     | { status: "completed"; notifications: ExtensionCommandNotification[] }
-    | { status: "failed"; error: { message: string }; notifications: ExtensionCommandNotification[] }
+    | { status: "failed"; error: { message: string }; ` +
+      `notifications: ExtensionCommandNotification[] }
     | { status: "not_found"; notifications: [] };
 export interface ExtensionAPI {
 `,
     "result types",
   );
   const anchor =
-    '    /** Register a custom command. */\n    registerCommand(name: string, options: Omit<RegisteredCommand, "name" | "sourceInfo">): void;\n';
+    "    /** Register a custom command. */\n" +
+    "    registerCommand(name: string, options: Omit<RegisteredCommand, " +
+    '"name" | "sourceInfo">): void;\n';
   types = replaceOnce(
     types,
     anchor,
     anchor +
       `    /** Await an extension command's actual outcome, with invocation-scoped UI policy. */
-    dispatchExtensionCommand(name: string, args?: string, options?: { allowDialogs?: boolean; onNotify?: (message: string, type: "info" | "warning" | "error") => void }): Promise<ExtensionCommandDispatchResult>;
+    dispatchExtensionCommand(name: string, args?: string, options?: { allowDialogs?: boolean; ` +
+      `onNotify?: (message: string, type: "info" | "warning" | "error") => void }): ` +
+      `Promise<ExtensionCommandDispatchResult>;
     /** Await prompt admission, not generation. Input hooks may consume the message. */
-    submitUserMessage(content: string | (TextContent | ImageContent)[], options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean }): Promise<{ disposition: "handled" | "queued" | "started" }>;
+    submitUserMessage(content: string | (TextContent | ImageContent)[], options?: ` +
+      `{ deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean }): ` +
+      `Promise<{ disposition: "handled" | "queued" | "started" }>;
 `,
     "API method types",
   );
@@ -192,7 +251,8 @@ export interface ExtensionAPI {
 const core = [
   "dist/core",
   "node_modules/@earendil-works/pi-coding-agent/dist/core",
-  "node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-coding-agent/dist/core",
+  "node_modules/@earendil-works/pi-coding-agent/node_modules/" +
+    "@earendil-works/pi-coding-agent/dist/core",
 ].find((candidate) => existsSync(join(root, candidate, "agent-session.js")));
 if (!core) throw new Error("Command feedback patch: SDK dist/core not found");
 const types = `${core}/extensions/types.d.ts`;

@@ -8,10 +8,49 @@ orchestration system.
 
 ```json
 {"operation":"profiles"}
-{"agent":"scout","task":"Locate the account-switching entry points without editing files","acceptance":["Report exact paths and the relevant control flow"]}
-{"agent":"reviewer","task":"Review the current diff","acceptance":["Report concrete findings with file/line evidence, or explicitly report none"],"background":true}
-{"tasks":[{"agent":"scout","task":"Inspect the parser","acceptance":["Identify parsing boundaries"]},{"agent":"oracle","task":"Assess the proposed trust policy","acceptance":["Identify material risks and a safe recommendation"]}]}
-{"chain":[{"agent":"scout","task":"Locate the implementation seam","acceptance":["Return exact paths"]},{"agent":"reviewer","task":"Review this seam: {previous}","acceptance":["Report correctness and security risks"]}]}
+
+{
+  "agent": "scout",
+  "task": "Locate the account-switching entry points without editing files",
+  "acceptance": ["Report exact paths and the relevant control flow"]
+}
+
+{
+  "agent": "reviewer",
+  "task": "Review the current diff",
+  "acceptance": ["Report concrete findings with file/line evidence, or explicitly report none"],
+  "background": true
+}
+
+{
+  "tasks": [
+    {
+      "agent": "scout",
+      "task": "Inspect the parser",
+      "acceptance": ["Identify parsing boundaries"]
+    },
+    {
+      "agent": "oracle",
+      "task": "Assess the proposed trust policy",
+      "acceptance": ["Identify material risks and a safe recommendation"]
+    }
+  ]
+}
+
+{
+  "chain": [
+    {
+      "agent": "scout",
+      "task": "Locate the implementation seam",
+      "acceptance": ["Return exact paths"]
+    },
+    {
+      "agent": "reviewer",
+      "task": "Review this seam: {previous}",
+      "acceptance": ["Report correctness and security risks"]
+    }
+  ]
+}
 ```
 
 `agent` selects a profile. `name` remains an independent tmux/display label; setting `name: "scout"`

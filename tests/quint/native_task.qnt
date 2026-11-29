@@ -76,7 +76,8 @@ module native_task {
     all {
       state' = state,
       command' = cmd("verifyStopped", child, 0, attempt, "", 0, "",
-        if (child == state.child and attempt == state.attempt and not(state.running)) "ok" else "rejected")
+        if (child == state.child and attempt == state.attempt
+            and not(state.running)) "ok" else "rejected")
     }
   }
 
