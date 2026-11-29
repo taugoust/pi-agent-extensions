@@ -120,6 +120,17 @@ printf '%s\n' \
   '{ "name": "@earendil-works/pi-ai", "type": "module", "main": "./index.js" }' \
   >"$piAi/package.json"
 cp "$fixtureRoot/pi-ai-stub.mjs" "$piAi/index.js"
+# Loading subagent/index.ts directly also needs its render and schema packages.
+piTui="$workdir/out/node_modules/@mariozechner/pi-tui"
+mkdir -p "$piTui"
+printf '%s\n' '{ "name": "@mariozechner/pi-tui", "type": "module", "main": "./index.js" }' \
+  >"$piTui/package.json"
+cp "$fixtureRoot/pi-tui-stub.mjs" "$piTui/index.js"
+typebox="$workdir/out/node_modules/@sinclair/typebox"
+mkdir -p "$typebox"
+printf '%s\n' '{ "name": "@sinclair/typebox", "type": "module", "main": "./index.js" }' \
+  >"$typebox/package.json"
+cp "$fixtureRoot/typebox-stub.mjs" "$typebox/index.js"
 export PI_SUBAGENT_TEST_AGENT_DIR="$workdir/isolated-agent"
 mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
@@ -201,6 +212,7 @@ runtimeTests=(
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/headless-foreground.test.ts
+  subagent/late-session-start.test.ts
   subagent/session-source.test.ts
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts

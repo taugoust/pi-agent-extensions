@@ -1,3 +1,13 @@
+// subagent/index.ts still imports these through the legacy package name.
+export { getAgentDir } from "@earendil-works/pi-coding-agent";
+export function getMarkdownTheme() {
+  return {};
+}
+export class SessionManager {
+  static open() {
+    throw new Error("Retained sessions are unavailable in this test double");
+  }
+}
 export function createBashTool() {
   return {
     name: "bash",
