@@ -11,6 +11,7 @@ cp -r "$src"/sandbox "$srcdir/"
 cp -r "$src"/subagent "$srcdir/"
 cp -r "$src"/shared "$srcdir/"
 cp -r "$src"/workflows "$srcdir/"
+cp -r "$src"/background-job "$srcdir/"
 substituteInPlace "$srcdir/shared/extension-defaults.ts" \
   --replace-fail 'from "./extension-config-manifest.json";' \
   'from "./extension-config-manifest.json" with { type: "json" };'
