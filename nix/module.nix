@@ -313,7 +313,12 @@ in
           sandbox.classifierModel = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = "cheap";
-            description = "Model[:thinking] that judges AgentSH approvals: a tier (cheap, expensive, superintelligence) or a model ID on the conversation's provider, or an explicit provider/model. Null uses the session model.";
+            description = ''
+              Model[:thinking] that judges AgentSH approvals.
+              A tier (cheap, expensive, superintelligence) or model ID uses the
+              conversation's provider.
+              An explicit provider/model is kept. Null uses the session model.
+            '';
           };
           idle-context-warning = {
             idleMinutes = lib.mkOption {

@@ -1779,7 +1779,7 @@ Each automatic answer shows a notification, reaches AgentSH with the reason
 
 ```sh
 PI_AGENTSH_AUTO_APPROVALS=0                      # turn automatic approvals off (default: on)
-PI_AGENTSH_CLASSIFIER_MODEL=cheap                # tier, model or provider/model (default: the session model)
+PI_AGENTSH_CLASSIFIER_MODEL=cheap                # default: the session model
 PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS=a/x,cheap  # tried when a model can't be reached
 PI_AGENTSH_CLASSIFIER_TIMEOUT_MS=20000           # per model attempt
 ```
