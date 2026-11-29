@@ -45,6 +45,12 @@ export interface JobProcessBackend {
   attachCommand(launch?: JobLaunch): string;
 }
 
+// A process that exits while /proc/<pid>/stat is read fails with ENOENT or ESRCH.
+function procEntryGone(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH");
+}
+
 export async function processStartToken(pid: number): Promise<string> {
   if (process.platform === "linux") {
     const { readFile } = await import("node:fs/promises");
@@ -641,8 +647,7 @@ export class TmuxBackend implements JobProcessBackend {
         // A live tmux snapshot can precede runner exit and /proc removal.
         // Reobserve once, authenticating the server and every pane option again.
         // Only a dead/missing pane proves this race; never trust stale live data.
-        if (process.platform !== "linux" || (error as NodeJS.ErrnoException).code !== "ENOENT")
-          throw error;
+        if (!procEntryGone(error)) throw error;
         return this.inspect(id, launch, true);
       }
       if (current !== launch.paneStartToken)
@@ -686,12 +691,21 @@ export class TmuxBackend implements JobProcessBackend {
       }
       const current = await this.inspect(id, launch);
       if (current.exists && !current.dead) {
-        if ((await processStartToken(launch.panePid)) !== launch.paneStartToken)
-          throw new Error("Pane process changed during cancellation");
+        let token: string | undefined;
         try {
-          process.kill(launch.panePid, "SIGKILL");
+          token = await this.identityToken(launch.panePid);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          // The runner exited after the last live snapshot, so nothing is left to kill.
+          if (!procEntryGone(error)) throw error;
+        }
+        if (token !== undefined) {
+          if (token !== launch.paneStartToken)
+            throw new Error("Pane process changed during cancellation");
+          try {
+            process.kill(launch.panePid, "SIGKILL");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          }
         }
       }
     }

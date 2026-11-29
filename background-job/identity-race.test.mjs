@@ -48,14 +48,16 @@ function fixture(second = snapshot("1"), tokenError = "ENOENT") {
   return { backend, counts: () => [reads, serverReads] };
 }
 for (const method of ["paneState", "inspect"]) {
-  for (const [second, expected] of [
-    [snapshot("1"), { exists: true, dead: true, panePid: 200 }],
-    [missing, { exists: false }],
-  ]) {
-    const f = fixture(second);
-    assert.deepEqual(await f.backend[method]("job", launch), expected);
-    assert.deepEqual(f.counts(), [2, 2]);
-  }
+  // The runner can exit while its stat file is open, which reads as ESRCH.
+  for (const gone of ["ENOENT", "ESRCH"])
+    for (const [second, expected] of [
+      [snapshot("1"), { exists: true, dead: true, panePid: 200 }],
+      [missing, { exists: false }],
+    ]) {
+      const f = fixture(second, gone);
+      assert.deepEqual(await f.backend[method]("job", launch), expected);
+      assert.deepEqual(f.counts(), [2, 2]);
+    }
   for (const changes of [
     { pid: 201 },
     { owner: "other" },
@@ -75,9 +77,11 @@ for (const method of ["paneState", "inspect"]) {
   }
   const unavailable = fixture({ code: 1, stdout: "", stderr: "server unavailable" });
   await assert.rejects(unavailable.backend[method]("job", launch), /Cannot verify missing/);
-  const live = fixture(snapshot());
-  await assert.rejects(live.backend[method]("job", launch), /unavailable after exit recheck/);
-  assert.deepEqual(live.counts(), [2, 2], "reobservation is bounded");
+  for (const gone of ["ENOENT", "ESRCH"]) {
+    const live = fixture(snapshot(), gone);
+    await assert.rejects(live.backend[method]("job", launch), /unavailable after exit recheck/);
+    assert.deepEqual(live.counts(), [2, 2], "reobservation is bounded");
+  }
   const server = fixture();
   let calls = 0;
   server.backend.identityToken = async (pid) => {
@@ -103,6 +107,23 @@ for (const method of ["paneState", "inspect"]) {
   stillListed.backend.run = async (args, ...rest) =>
     args[0] === "list-panes" ? { code: 0, stdout: "%1", stderr: "" } : run2(args, ...rest);
   await assert.rejects(stillListed.backend[method]("job", launch), /ownership\/placement changed/);
+}
+// Cancellation finds the pane live, then the runner exits before its /proc read.
+for (const gone of ["ENOENT", "ESRCH"]) {
+  const backend = new TmuxBackend({ socketPath: "/fixture" }, "", "", "");
+  backend.inspect = async () => ({ exists: true, dead: false, panePid: 200 });
+  backend.identityToken = async () => {
+    throw Object.assign(new Error("proc unavailable"), { code: gone });
+  };
+  const kill = process.kill;
+  const signals = [];
+  process.kill = (pid, signal) => void signals.push([pid, signal]);
+  try {
+    await backend.kill("job", launch);
+  } finally {
+    process.kill = kill;
+  }
+  assert.deepEqual(signals, [[200, "SIGUSR2"]], "an exited runner is not sent SIGKILL");
 }
 console.log(
   "tmux identity exit race: dead/missing accepted; PID/server/ownership replacement and " +

@@ -575,6 +575,39 @@ try {
     failed.record.status === "failed" && failed.record.result?.exitCode === 7,
     "nonzero exit was not preserved",
   );
+  // tmux still reports the pane live, then the runner publishes its result and
+  // exits while /proc/<pid>/stat is read, which fails with ESRCH (#153).
+  {
+    const id = failing.metadata.id;
+    const resultPath = store.path(id, "result.json");
+    const heldPath = `${resultPath}.held`;
+    fs.renameSync(resultPath, heldPath);
+    const { run, identityToken } = backend;
+    let stale = true;
+    backend.run = async (args, ...rest) => {
+      const answer = await run.call(backend, args, ...rest);
+      if (!stale || args[0] !== "display-message") return answer;
+      stale = false;
+      const fields = answer.stdout.split("|");
+      fields[1] = "0";
+      return { ...answer, stdout: fields.join("|") };
+    };
+    backend.identityToken = async (pid) => {
+      if (pid !== failing.launch.panePid) return await identityToken.call(backend, pid);
+      fs.renameSync(heldPath, resultPath);
+      throw Object.assign(new Error("ESRCH: no such process, read"), { code: "ESRCH" });
+    };
+    try {
+      const raced = await manager.get(id, false);
+      assert(
+        raced.status === "failed" && raced.result?.exitCode === 7,
+        `ESRCH during the /proc read hid the exit status: ${JSON.stringify(raced)}`,
+      );
+    } finally {
+      backend.run = run;
+      backend.identityToken = identityToken;
+    }
+  }
 
   const noisy = await manager.start({
     command: "head -c 2000000 /dev/zero | tr '\\0' x; printf '\\nend\\n'",
