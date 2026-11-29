@@ -11,6 +11,27 @@ type ApprovalActor = {
   task?: string;
 };
 
+export type ApprovalOriginProcess = {
+  pid: number;
+  ppid?: number;
+  comm?: string;
+  exe?: string;
+  args?: string[];
+};
+
+/** Who triggered an approval, as reported by AgentSH. Every field is optional. */
+export type ApprovalOrigin = {
+  command_id?: string;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  pid?: number;
+  processes?: ApprovalOriginProcess[];
+  actor?: ApprovalActor | JsonObject;
+  subagent_id?: string;
+  tool_call_id?: string;
+};
+
 export type ApprovalRequest = {
   id: string;
   created_at?: string;
@@ -23,6 +44,7 @@ export type ApprovalRequest = {
   message?: string;
   actor?: ApprovalActor | JsonObject;
   fields?: Record<string, unknown>;
+  origin?: ApprovalOrigin;
 };
 
 export type ApprovalResolution = {
@@ -58,7 +80,9 @@ export function approvalTitle(a: ApprovalRequest) {
 export function approvalActor(a: ApprovalRequest): ApprovalRequest["actor"] {
   if (a.actor && typeof a.actor === "object") return a.actor;
   const nested = a.fields?.actor;
-  return nested && typeof nested === "object" ? (nested as JsonObject) : undefined;
+  if (nested && typeof nested === "object") return nested as JsonObject;
+  const origin = a.origin?.actor;
+  return origin && typeof origin === "object" ? origin : undefined;
 }
 
 function formatActor(actor: ApprovalRequest["actor"]) {
