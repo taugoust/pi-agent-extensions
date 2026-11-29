@@ -63,6 +63,16 @@ let
     sandbox = { inherit (cfg.extensions.sandbox) classifierModel; };
     subagent = modelDefaults;
     workflows.goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+    knowledge-search = {
+      inherit (cfg.extensions.knowledge-search)
+        directories
+        extensions
+        exclude
+        dimensions
+        overview
+        embedding
+        ;
+    };
   };
   extensionSettings =
     name:
@@ -358,6 +368,98 @@ in
                 + "Per-goal overrides and mutable user settings take precedence.";
             }
           );
+          knowledge-search = {
+            directories = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Directories containing searchable knowledge files.";
+            };
+            extensions = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [
+                ".md"
+                ".txt"
+              ];
+              description = "File extensions indexed by knowledge-search.";
+            };
+            exclude = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [
+                "node_modules"
+                ".git"
+                ".obsidian"
+                ".trash"
+              ];
+              description = "Directory names excluded from knowledge indexing.";
+            };
+            dimensions = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = 1536;
+              description = "Embedding vector dimensions.";
+            };
+            overview = lib.mkOption {
+              type = lib.types.submodule {
+                options = {
+                  inject = boolOption true "Inject a knowledge directory overview into context.";
+                  maxDepth = lib.mkOption {
+                    type = lib.types.ints.between 0 10;
+                    default = 2;
+                    description = "Maximum folder depth in the injected overview.";
+                  };
+                  maxFoldersPerDir = lib.mkOption {
+                    type = lib.types.ints.between 1 100;
+                    default = 20;
+                    description = "Maximum folders shown per directory.";
+                  };
+                  maxKeywordsPerFolder = lib.mkOption {
+                    type = lib.types.ints.between 0 20;
+                    default = 5;
+                    description = "Maximum keywords shown per overview folder.";
+                  };
+                };
+              };
+              default = { };
+              description = "Bounds and injection behavior for the knowledge overview.";
+            };
+            embedding = lib.mkOption {
+              type = lib.types.nullOr (
+                lib.types.submodule {
+                  options = {
+                    type = lib.mkOption {
+                      type = lib.types.enum [
+                        "openai"
+                        "openai-compatible"
+                        "ollama"
+                      ];
+                      description = "Embedding provider implementation.";
+                    };
+                    model = lib.mkOption {
+                      type = lib.types.str;
+                      default = "text-embedding-3-small";
+                      description = "Embedding model identifier.";
+                    };
+                    baseUrl = lib.mkOption {
+                      type = lib.types.nullOr lib.types.str;
+                      default = null;
+                      description = "Optional embedding provider base URL.";
+                    };
+                    url = lib.mkOption {
+                      type = lib.types.nullOr lib.types.str;
+                      default = null;
+                      description = "Optional Ollama endpoint URL.";
+                    };
+                    apiKeyEnv = lib.mkOption {
+                      type = lib.types.str;
+                      default = "OPENAI_API_KEY";
+                      description = "Environment variable containing the provider API key.";
+                    };
+                  };
+                }
+              );
+              default = null;
+              description = "Optional embedding provider; null disables semantic embeddings.";
+            };
+          };
           btw.model = stringOption "cheap" (
             "Model for Paseo side conversations: a tier (cheap, expensive, superintelligence) "
             + "or a model ID, always on the session's provider. "

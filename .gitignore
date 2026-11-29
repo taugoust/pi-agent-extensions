@@ -4,6 +4,7 @@ node_modules/
 !openai-accounts/node_modules/
 !openai-accounts/node_modules/**
 package-lock.json
+!knowledge-search/package-lock.json
 
 # Temporary files
 *.log

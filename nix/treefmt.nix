@@ -15,6 +15,7 @@
   settings.global.excludes = [ "**/node_modules/**" ];
 
   settings.formatter.oxfmt.excludes = [
+    "**/package-lock.json"
     "**/*.gen.ts"
     "**/*.gen.tsx"
     "btw/candidate-runtime.ts"
@@ -43,6 +44,7 @@
     ];
     # Generated files.
     excludes = [
+      "**/package-lock.json"
       "**/*.gen.ts"
       "**/*.gen.tsx"
       "btw/candidate-runtime.ts"

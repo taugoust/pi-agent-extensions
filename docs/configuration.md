@@ -168,6 +168,55 @@ default `false`. `/fast` still toggles it.
 `quietState.enable`, default `true`, turns on quiet background-state delivery. The
 `PAE_QUIET_STATE_DISABLED` environment variable wins over it.
 
+### knowledge-search
+
+Search local Markdown and text files with `knowledge_search`, and read notes with `kb_read`. Nothing
+is indexed until you set directories. Keyword search needs no API key or embedding server. See
+[Knowledge search](../knowledge-search/README.md) for the full settings and command reference.
+
+```nix
+programs.pi.extensions.knowledge-search = {
+  enable = true;
+  directories = [ "/home/theo/Notes" ];
+  extensions = [ ".md" ".txt" ];
+  exclude = [ ".git" "node_modules" ".obsidian" ".trash" ];
+  overview.inject = true;
+  embedding = null; # keyword search only
+};
+```
+
+Named options and `.settings` write `defaults/knowledge-search.json`. Unlike extensions with mutable
+preferences, this extension reads only these defaults. It never runs interactive setup or edits
+configuration. `directories` defaults to `[]`. `extensions` and `exclude` default to the values
+above. `dimensions` defaults to `1536`.
+
+`overview` also takes `maxDepth` (default `2`), `maxFoldersPerDir` (`20`) and `maxKeywordsPerFolder`
+(`5`). For embeddings, set `embedding.type` to `openai`, `openai-compatible` or `ollama`, with the
+provider's model and endpoint. `embedding.apiKeyEnv` names an environment variable; never put a key
+in Nix settings. Provider failures leave keyword search available. Enabling a remote embedder sends
+note chunks and search queries to that provider.
+
+For a local Ollama instance, for example:
+
+```nix
+programs.pi.extensions.knowledge-search = {
+  enable = true;
+  directories = [ "/home/theo/Notes" ];
+  dimensions = 768;
+  embedding = {
+    type = "ollama";
+    model = "nomic-embed-text";
+    url = "http://localhost:11434";
+  };
+};
+```
+
+Choose dimensions that match your embedding model. Use `/knowledge-reindex` after editing notes, and
+`/knowledge-overview` to request a fresh directory summary.
+
+Keep `XDG_STATE_HOME` on local disk. The index lives under `pi/knowledge-search` there, outside the
+notes and agent directory. NFS index paths are rejected. Notes themselves may live on NFS.
+
 ### Extensions without settings
 
 Fetch, SSH, questionnaire and similar extensions only need `enable`. Their inputs come from tool
