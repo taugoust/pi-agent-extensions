@@ -135,6 +135,12 @@ Reservations are local to the worker process, not coordination authority for arb
 processes deliberately reusing its session ID. Unreadable/corrupt inventory fails closed rather than
 guessing ownership.
 
+Retained Goal ownership, details and stop proofs hydrate the target and its attempt history before
+checking identity. Completed read views release those payloads again. Worker deletion first renames
+an eligible directory into a private quarantine inside `workers`. Its signed group receipt and
+physical directory identity authorize cleanup after a crash, even when the manifest or report was
+already removed. Unknown or replaced quarantine directories never authorize deletion.
+
 ## Trusted child-local Jobs dashboard
 
 With parent authorization, `background-job/index.ts` now publishes a distinct in-process `__paeLocalJobControllerV1` (`shared/background-job.ts`). It is bound to the actual current Pi session, checks session lifetime on every call, and invokes the ordinary local job tool with its existing `assertOwned` checks. The original delegated parent broker is unchanged. There is no foreign-session argument, delegated child override, model-supplied scope or new shell authority.

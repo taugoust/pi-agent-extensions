@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
@@ -326,8 +327,8 @@ test("partial cleanup failure retains a signed retry marker and retries safely",
       16,
     );
     const remove = manager.removeRetainedWorkerDirectory.bind(manager);
-    manager.removeRetainedWorkerDirectory = (path: string) => {
-      remove(path);
+    manager.removeRetainedWorkerDirectory = (path: string, proof: any) => {
+      remove(path, proof);
       throw new Error("simulated crash after worker deletion");
     };
 
@@ -342,6 +343,97 @@ test("partial cleanup failure retains a signed retry marker and retries safely",
     manager.removeRetainedWorkerDirectory = remove;
     assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [record.id]);
     assert.equal(existsSync(record.children[0].directory), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("quarantine resumes interrupted removal without touching live dirs", async () => {
+  for (const partial of [false, true]) {
+    const { root } = fixture();
+    try {
+      const record = durableWorker(root, group(root, 1));
+      const live = durableWorker(
+        root,
+        group(root, 2, {
+          child: { reaped: false, state: "running" },
+        }),
+      );
+      const sentinel = join(live.children[0].directory, "live.txt");
+      writeFileSync(sentinel, "keep live files", { mode: 0o600 });
+      persist(root, record);
+      persist(root, live);
+      const manager: any = new TuiNativeManager(
+        root,
+        () => "native",
+        () => false,
+        16,
+      );
+      manager.removeQuarantinedWorkerDirectory = (path: string) => {
+        assert.equal(existsSync(record.children[0].directory), false);
+        if (partial) {
+          rmSync(join(path, "manifest.json"));
+          rmSync(join(path, basename(record.children[0].report)));
+        }
+        throw new Error("simulated interrupted quarantine deletion");
+      };
+      await assert.rejects(manager.cleanupExpiredGroups(expiry));
+      const pending = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+      const quarantine = manager.quarantineWorkerPath(pending.cleanupPending.workers[0]);
+      assert.equal(lstatSync(quarantine).isDirectory(), true);
+      assert.equal(existsSync(join(quarantine, "manifest.json")), !partial);
+      await manager.shutdown(false);
+      const restarted: any = new TuiNativeManager(
+        root,
+        () => "native",
+        () => false,
+        16,
+      );
+      assert.deepEqual(await restarted.cleanupExpiredGroups(expiry), [record.id]);
+      assert.equal(existsSync(quarantine), false);
+      assert.equal(existsSync(record.children[0].directory), false);
+      assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), false);
+      assert.equal(readFileSync(sentinel, "utf8"), "keep live files");
+      assert.equal(existsSync(join(live.children[0].directory, "manifest.json")), true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("quarantine retries do not follow a replacement symlink", async () => {
+  const { root } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.removeQuarantinedWorkerDirectory = () => {
+      throw new Error("simulated crash after rename");
+    };
+    await assert.rejects(manager.cleanupExpiredGroups(expiry));
+    const pending = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    const quarantine = manager.quarantineWorkerPath(pending.cleanupPending.workers[0]);
+    const victim = join(root, "live-victim");
+    mkdirSync(victim, { mode: 0o700 });
+    const sentinel = join(victim, "live.txt");
+    writeFileSync(sentinel, "preserve", { mode: 0o600 });
+    rmSync(quarantine, { recursive: true });
+    symlinkSync(victim, quarantine);
+    const restarted: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    assert.deepEqual(await restarted.cleanupExpiredGroups(expiry), []);
+    assert.equal(lstatSync(quarantine).isSymbolicLink(), true);
+    assert.equal(readFileSync(sentinel, "utf8"), "preserve");
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -913,8 +1005,8 @@ test("signed partial-delete proof cannot authorize modified child identities", a
       16,
     );
     const remove = manager.removeRetainedWorkerDirectory.bind(manager);
-    manager.removeRetainedWorkerDirectory = (path: string) => {
-      remove(path);
+    manager.removeRetainedWorkerDirectory = (path: string, proof: any) => {
+      remove(path, proof);
       throw new Error("simulated crash after deletion");
     };
     await assert.rejects(manager.cleanupExpiredGroups(expiry), /simulated crash/);

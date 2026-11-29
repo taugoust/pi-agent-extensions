@@ -38,6 +38,7 @@ import {
   unlinkSync,
   openSync,
   closeSync,
+  fsyncSync,
   readSync,
   constants,
   lstatSync,
@@ -1430,8 +1431,73 @@ export class TuiNativeManager {
       return key;
     }
   }
-  private removeRetainedWorkerDirectory(path: string): void {
+  private quarantineWorkerPath(worker: RetainedWorkerProof): string {
+    return join(
+      this.root,
+      "workers",
+      `.retired-${basename(worker.directory)}-${worker.workerEpoch}`,
+    );
+  }
+  private retainedPathInfo(path: string) {
+    try {
+      return lstatSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+  private retainedWorkerLocation(worker: RetainedWorkerProof) {
+    const workers = join(this.root, "workers");
+    if (
+      !/^[a-f0-9]{24}$/.test(basename(worker.directory)) ||
+      !/^[a-f0-9]{32}$/.test(worker.workerEpoch) ||
+      worker.directory !== join(workers, basename(worker.directory))
+    )
+      throw new Error("Invalid retained worker deletion path");
+    const quarantine = this.quarantineWorkerPath(worker);
+    const originalInfo = this.retainedPathInfo(worker.directory);
+    const quarantineInfo = this.retainedPathInfo(quarantine);
+    if (originalInfo && quarantineInfo)
+      throw new Error("Retained worker deletion has conflicting directories");
+    const info = originalInfo ?? quarantineInfo;
+    if (!info) return undefined;
+    const path = originalInfo ? worker.directory : quarantine;
+    privateDirectory(path);
+    if (
+      !info.isDirectory() ||
+      info.isSymbolicLink() ||
+      String(info.dev) !== worker.directoryDev ||
+      String(info.ino) !== worker.directoryIno ||
+      realpathSync(path) !== path
+    )
+      throw new Error("Retained worker deletion directory identity changed");
+    return { path, quarantined: !originalInfo };
+  }
+  private syncWorkerDirectories(): void {
+    const fd = openSync(join(this.root, "workers"), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  private removeQuarantinedWorkerDirectory(path: string, worker: RetainedWorkerProof): void {
+    const current = this.retainedWorkerLocation(worker);
+    if (!current || !current.quarantined || current.path !== path)
+      throw new Error("Retained worker quarantine identity changed");
     rmSync(path, { recursive: true });
+    this.syncWorkerDirectories();
+  }
+  private removeRetainedWorkerDirectory(path: string, worker: RetainedWorkerProof): void {
+    if (path !== worker.directory) throw new Error("Retained worker deletion path changed");
+    const location = this.retainedWorkerLocation(worker);
+    if (!location) return;
+    const quarantine = this.quarantineWorkerPath(worker);
+    if (!location.quarantined) {
+      renameSync(location.path, quarantine);
+      this.syncWorkerDirectories();
+    }
+    this.removeQuarantinedWorkerDirectory(quarantine, worker);
   }
   private cleanupSnapshot(group: Group): string {
     const snapshot = { ...group };
@@ -1487,22 +1553,13 @@ export class TuiNativeManager {
         if (existsSync(child.directory)) return false;
         continue;
       }
-      if (!existsSync(child.directory)) continue;
       const expected = group.cleanupPending.workers.find(
         (worker) => worker.childId === child.childId,
       );
       try {
-        privateDirectory(child.directory);
-        const info = lstatSync(child.directory);
-        if (
-          !expected ||
-          !info.isDirectory() ||
-          info.isSymbolicLink() ||
-          String(info.dev) !== expected.directoryDev ||
-          String(info.ino) !== expected.directoryIno ||
-          realpathSync(child.directory) !== child.directory
-        )
-          return false;
+        if (!expected) return false;
+        const location = this.retainedWorkerLocation(expected);
+        if (!location || location.quarantined) continue;
         if (child.report) this.retainedArtifact(child, child.report, "report");
         else if (!child.error && !["cancelled", "failed", "lost"].includes(child.state))
           return false;
@@ -1605,7 +1662,12 @@ export class TuiNativeManager {
               )
             )
               continue;
-            const candidateDirectories = new Set(group.children.map((child) => child.directory));
+            const candidateDirectories = new Set([
+              ...group.children.map((child) => child.directory),
+              ...(group.cleanupPending?.workers.map((worker) =>
+                this.quarantineWorkerPath(worker),
+              ) ?? []),
+            ]);
             if (
               (await this.hasWorktreeRegistryDependency(group)) ||
               this.hasGoalDependency(group) ||
@@ -1689,8 +1751,8 @@ export class TuiNativeManager {
               )
                 throw new Error("Retained worker directory changed at deletion boundary");
             }
-            for (const child of group.children)
-              if (existsSync(child.directory)) this.removeRetainedWorkerDirectory(child.directory);
+            for (const worker of pending.workers)
+              this.removeRetainedWorkerDirectory(worker.directory, worker);
             unlinkSync(join(groupsDirectory, name));
             removed.push(group.id);
             this.forgetGroup(group.id);
@@ -3043,8 +3105,15 @@ export class TuiNativeManager {
       this.foregroundWaits.delete(g.id);
     }
   }
+  private loadRetainedGoal(owner: string, child: DelegatedGoalChild): void {
+    this.loadRetainedTarget(owner, { job_id: child.jobId });
+    this.loadRetainedTaskHistory(owner, child.taskId);
+  }
   ownsGoalGroup(owner: string, child: DelegatedGoalChild) {
-    return !!this.owned(owner, child.jobId);
+    return this.retainedView(owner, () => {
+      this.loadRetainedGoal(owner, child);
+      return !!this.owned(owner, child.jobId);
+    });
   }
   goalDetails(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
@@ -3066,22 +3135,25 @@ export class TuiNativeManager {
     retained = false,
   ) {
     if (this.closed || this.owner !== owner) throw new Error("Managed Goal owner context changed");
-    const g = this.owned(owner, child.jobId),
-      c = g?.children.find((c) => c.childId === child.childId);
-    if (
-      !g ||
-      !c ||
-      c.taskId !== child.taskId ||
-      c.attempt !== child.attempt ||
-      (c.reaped && !retained)
-    )
-      throw new Error("Managed Goal task/attempt changed");
-    if (this.byChild(owner, child.taskId)?.child !== c)
-      throw new Error("Managed Goal has a successor attempt");
-    const m = this.manifest(c);
-    if (!m?.assignedGoal || m.assignedGoal.entryId !== entryId)
-      throw new Error("Managed Goal assignment changed");
-    return { g, c, m };
+    return this.retainedView(owner, () => {
+      this.loadRetainedGoal(owner, child);
+      const g = this.owned(owner, child.jobId),
+        c = g?.children.find((c) => c.childId === child.childId);
+      if (
+        !g ||
+        !c ||
+        c.taskId !== child.taskId ||
+        c.attempt !== child.attempt ||
+        (c.reaped && !retained)
+      )
+        throw new Error("Managed Goal task/attempt changed");
+      if (!this.isCurrentTaskAttempt(owner, g, c))
+        throw new Error("Managed Goal has a successor attempt");
+      const m = this.manifest(c);
+      if (!m?.assignedGoal || m.assignedGoal.entryId !== entryId)
+        throw new Error("Managed Goal assignment changed");
+      return { g, c, m };
+    });
   }
   async goalIsLive(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
@@ -3151,6 +3223,7 @@ export class TuiNativeManager {
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
       throw new Error("Ordinary delegation authority unavailable");
     if (previous) {
+      this.loadRetainedGoal(owner, previous);
       const existing = this.owned(owner, previous.jobId);
       if (existing) {
         const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
