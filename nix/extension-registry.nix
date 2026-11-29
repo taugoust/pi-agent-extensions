@@ -15,6 +15,7 @@ let
     "fetch"
     "idle-context-warning"
     "knowledge-search"
+    "memory"
     "openai-accounts"
     "openai-usage"
     "stamp"
