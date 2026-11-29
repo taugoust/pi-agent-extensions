@@ -88,8 +88,7 @@ test("headless reap RPC budget includes configured verification and job cleanup"
   store.writeManifest(manifest);
   let stopped = false;
   let verificationStarts = 0;
-  let cleanupStartedAt = 0;
-  let cleanupFinishedAt = 0;
+  let cleanupFinished = false;
   const jobId = `job-${"6".repeat(24)}`;
   const verificationJobs = {
     async start() {
@@ -121,9 +120,8 @@ test("headless reap RPC budget includes configured verification and job cleanup"
     abort() {},
     recursiveCleanup: true,
     async prepareJobReap(preserve) {
-      cleanupStartedAt = Date.now();
       await new Promise((resolve) => setTimeout(resolve, 350));
-      cleanupFinishedAt = Date.now();
+      cleanupFinished = true;
       await preserve({ jobs: [], subagents: { groups: [] } });
       return () => {};
     },
@@ -158,7 +156,7 @@ test("headless reap RPC budget includes configured verification and job cleanup"
     });
     const expectedBudget = 90_000;
     assert.deepEqual(delays, [expectedBudget]);
-    assert.ok(cleanupFinishedAt - cleanupStartedAt >= 350);
+    assert.equal(cleanupFinished, true);
     assert.ok(expectedBudget / 100 > 30_000 / 100);
     assert.equal(verificationStarts, manifest.verification.length);
     assert.equal(child.reaped, true);
