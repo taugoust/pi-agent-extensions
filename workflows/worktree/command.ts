@@ -86,7 +86,8 @@ export function registerWorktreeCommand(
         if (!request || (request[1] === "cleanup" && request[3])) {
           safeNotify(
             ctx,
-            "Usage: /worktree, /worktree complete <task-id> <rationale>, or /worktree cleanup <task-id>",
+            "Usage: /worktree, /worktree complete <task-id> <rationale>, or /worktree cleanup " +
+              "<task-id>",
             "warning",
           );
           return;
@@ -315,7 +316,8 @@ export async function addFlow(
   const latestPathCollision = latestRecords.find((record) => pathsEqual(record.path, targetPath));
   if (latestPathCollision) {
     throw new Error(
-      `The target path is now registered as a worktree: ${latestPathCollision.path}. Select it again.`,
+      `The target path is now registered as a worktree: ${latestPathCollision.path}. Select it ` +
+        `again.`,
     );
   }
   const branchStillExists = await localBranchExists(pi, ctx.cwd, branch, ctx.signal);
@@ -343,7 +345,8 @@ export async function addFlow(
     created = verified;
   } catch (error) {
     throw new Error(
-      `Git add completed, so the worktree was retained at ${targetPath}, but verification failed: ${formatError(error)}. Inspect git worktree list before retrying.`,
+      `Git add completed, so the worktree was retained at ${targetPath}, but verification ` +
+        `failed: ${formatError(error)}. Inspect git worktree list before retrying.`,
     );
   }
   const commonDir = (
@@ -481,7 +484,8 @@ export async function removeFlow(
   onTarget?.(selected.path);
   if (selected.lockedReason !== undefined) {
     throw new Error(
-      `Worktree is locked${selected.lockedReason ? `: ${selected.lockedReason}` : "."} Unlock it explicitly with Git before removal.`,
+      `Worktree is locked${selected.lockedReason ? `: ${selected.lockedReason}` : "."} Unlock it ` +
+        `explicitly with Git before removal.`,
     );
   }
   if (selected.prunableReason !== undefined || !existsSync(selected.path)) {
@@ -493,7 +497,8 @@ export async function removeFlow(
   );
   if (inventory.protected.length > 0) {
     throw new Error(
-      `Removal refused because ${selected.path} contains tracked, untracked, index-flagged, or submodule data:\n${inventory.protected.join("\n")}`,
+      `Removal refused because ${selected.path} contains tracked, untracked, index-flagged, or ` +
+        `submodule data:\n${inventory.protected.join("\n")}`,
     );
   }
   await assertDetachedHeadIsDurable(pi, ctx, selected);
@@ -519,7 +524,8 @@ export async function removeFlow(
   if (
     !(await ctx.ui.confirm(
       confirmationTitle,
-      `Delete the worktree directory ${stripTerminalControls(selected.path)}? The branch will be preserved.${removalWarning}`,
+      `Delete the worktree directory ${stripTerminalControls(selected.path)}? The branch will be ` +
+        `preserved.${removalWarning}`,
     ))
   ) {
     return;
@@ -549,12 +555,14 @@ export async function removeFlow(
   );
   if (latestInventory.protected.length > 0) {
     throw new Error(
-      `Removal refused because new protected local data appeared after confirmation:\n${latestInventory.protected.join("\n")}`,
+      `Removal refused because new protected local data appeared after confirmation:\n` +
+        `${latestInventory.protected.join("\n")}`,
     );
   }
   if (!sameInventory(inventory.ignored, latestInventory.ignored)) {
     throw new Error(
-      `Removal refused because ignored data changed after confirmation:\n${latestInventory.ignored.join("\n") || "(none)"}`,
+      `Removal refused because ignored data changed after confirmation:\n` +
+        `${latestInventory.ignored.join("\n") || "(none)"}`,
     );
   }
   await assertDetachedHeadIsDurable(pi, ctx, latest);
@@ -649,7 +657,8 @@ async function assertAdministrativeHistoryUnchanged(
     !sameAdministrativeHistoryRisks(approvedHistoryRisks, latestHistoryRisks)
   ) {
     throw new Error(
-      `Worktree ${selectedPath} administrative recovery history changed after confirmation; select it again.`,
+      `Worktree ${selectedPath} administrative recovery history changed after confirmation; ` +
+        `select it again.`,
     );
   }
 }
@@ -662,14 +671,16 @@ async function inspectAdministrativePruneCandidates(
   for (const candidate of await administrativePruneCandidates(pi, ctx.cwd, ctx.signal)) {
     if (candidate.indexDirty) {
       throw new Error(
-        `Prune refused because administrative worktree ${candidate.id} contains staged-only index changes.`,
+        `Prune refused because administrative worktree ${candidate.id} contains staged-only ` +
+          `index changes.`,
       );
     }
     if (candidate.head) {
       const refs = await durableRefsContaining(pi, ctx.cwd, candidate.head, ctx.signal);
       if (refs.length === 0) {
         throw new Error(
-          `Prune refused because administrative worktree ${candidate.id} has detached HEAD ${candidate.head}, which is not reachable from a durable ref.`,
+          `Prune refused because administrative worktree ${candidate.id} has detached HEAD ` +
+            `${candidate.head}, which is not reachable from a durable ref.`,
         );
       }
     } else if (
@@ -677,7 +688,8 @@ async function inspectAdministrativePruneCandidates(
       !(await durableRefExists(pi, ctx.cwd, candidate.branchRef, ctx.signal))
     ) {
       throw new Error(
-        `Prune refused because administrative worktree ${candidate.id} does not resolve to a durable ref.`,
+        `Prune refused because administrative worktree ${candidate.id} does not resolve to a ` +
+          `durable ref.`,
       );
     }
     risks.push(
@@ -734,7 +746,11 @@ function formatAdministrativeRecoveryWarning(risks: readonly AdministrativeHisto
         `${stripTerminalControls(risk.label)}: ${risk.oids.map(stripTerminalControls).join(", ")}`,
     )
     .join("; ");
-  return ` Administrative recovery warning: these commits are not reachable from a branch, tag, or remote ref: ${entries}. Discarding their recovery pointers means they may later be garbage-collected.`;
+  return (
+    ` Administrative recovery warning: these commits are not reachable from a branch, tag, ` +
+    `or remote ref: ${entries}. Discarding their recovery pointers means they may later be ` +
+    `garbage-collected.`
+  );
 }
 
 interface RemovalInventory {
@@ -764,7 +780,10 @@ function sameInventory(left: readonly string[], right: readonly string[]): boole
 
 function formatIgnoredDataWarning(ignored: readonly string[]): string {
   if (ignored.length === 0) return "";
-  return ` Ignored files and directories that will be deleted:\n${ignored.map(stripTerminalControls).join("\n")}`;
+  return (
+    ` Ignored files and directories that will be deleted:\n` +
+    `${ignored.map(stripTerminalControls).join("\n")}`
+  );
 }
 
 async function assertDetachedHeadIsDurable(
@@ -778,7 +797,8 @@ async function assertDetachedHeadIsDurable(
   const refs = await durableRefsContaining(pi, ctx.cwd, record.head, ctx.signal);
   if (refs.length === 0) {
     throw new Error(
-      `Detached HEAD ${record.head} at ${record.path} is not reachable from a local branch, tag, or remote ref. Preserve it before continuing.`,
+      `Detached HEAD ${record.head} at ${record.path} is not reachable from a local branch, tag, ` +
+        `or remote ref. Preserve it before continuing.`,
     );
   }
 }

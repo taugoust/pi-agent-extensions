@@ -21,7 +21,10 @@ delete process.env.XDG_RUNTIME_DIR;
 const root = join(agentDir, "state", "background-jobs-v1");
 const runtimeRoot = join(
   "/tmp",
-  `pi-bg-${process.getuid?.() ?? process.pid}-${createHash("sha256").update(root).digest("hex").slice(0, 16)}`,
+  `pi-bg-${process.getuid?.() ?? process.pid}-${createHash("sha256")
+    .update(root)
+    .digest("hex")
+    .slice(0, 16)}`,
 );
 const store = new JobStore(root, runtimeRoot);
 await store.initialize();

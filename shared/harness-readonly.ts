@@ -151,7 +151,10 @@ export type HarnessReadOnlySubagents = {
     taskId: string;
     maxBytes?: number;
   }): Promise<ReadonlyDetail<ReadonlyTaskReport>>;
-  /** Internal bridge linkage only; the returned file reference is owner-validated and is not a public RPC route. */
+  /**
+   * Internal bridge linkage only; the returned file reference is owner-validated and is not a
+   * public RPC route.
+   */
   sessionSource?(input: {
     sessionId: string;
     taskId: string;

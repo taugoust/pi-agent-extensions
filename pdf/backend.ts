@@ -217,7 +217,9 @@ class NativePdfBackend implements PdfBackend {
     if (actualSize > limit) {
       return {
         size: actualSize,
-        skippedReason: `Image grew to ${actualSize} bytes while being read, larger than maxAttachBytes=${limit}.`,
+        skippedReason:
+          `Image grew to ${actualSize} bytes while being read, larger than ` +
+          `maxAttachBytes=${limit}.`,
       };
     }
     return { size: actualSize, data };
@@ -292,7 +294,8 @@ class AgentSHPdfBackend implements PdfBackend {
       if (exitCode === 127) {
         throw new Error(
           `Missing required command in the AgentSH supervisor runtime: ${command}. ` +
-            "Install Poppler and ImageMagick on the AgentSH host and start a new supervised session." +
+            "Install Poppler and ImageMagick on the AgentSH host and start a new supervised " +
+            "session." +
             (stderr.trim() ? `\nstderr:\n${stderr.trim()}` : ""),
         );
       }
@@ -328,7 +331,8 @@ class AgentSHPdfBackend implements PdfBackend {
     } catch (error) {
       if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
       throw new Error(
-        `${label} is not readable through the AgentSH supervisor: ${path}\n${asError(error).message}`,
+        `${label} is not readable through the AgentSH supervisor: ` +
+          `${path}\n${asError(error).message}`,
         {
           cause: error,
         },
@@ -447,7 +451,8 @@ function decodeAgentSHAttachment(
     return {
       size,
       skippedReason:
-        `Image could not be attached because AgentSH's bounded read returned at most ${reportedCap} bytes` +
+        `Image could not be attached because AgentSH's bounded read returned at most ` +
+        `${reportedCap} bytes` +
         (requestedLimit > AGENTSH_MAX_FILE_BYTES
           ? ` (requested maxAttachBytes=${requestedLimit})`
           : "") +
@@ -459,7 +464,8 @@ function decodeAgentSHAttachment(
   }
   if (decodedSize !== size) {
     throw new Error(
-      `AgentSH image attachment size mismatch for ${path}: metadata reports ${size} bytes, decoded ${decodedSize}.`,
+      `AgentSH image attachment size mismatch for ${path}: metadata reports ${size} bytes, ` +
+        `decoded ${decodedSize}.`,
     );
   }
   return { size, data };
@@ -490,7 +496,8 @@ export function createPdfBackend(
   if (disposition.kind === "full") {
     if (!api || typeof api.toSupervisorPath !== "function") {
       throw new Error(
-        "The active AgentSH sandbox extension is too old for supervised PDF tools: toSupervisorPath is unavailable.",
+        "The active AgentSH sandbox extension is too old for supervised PDF tools: " +
+          "toSupervisorPath is unavailable.",
       );
     }
     const cwd = process.env.PI_AGENTSH_REMOTE_CWD?.trim() || controlPlaneCwd;
@@ -499,11 +506,13 @@ export function createPdfBackend(
   if (disposition.kind === "unavailable") {
     if (!api) {
       throw new Error(
-        "PDF tools require the AgentSH sandbox extension in this supervised session; refusing to access the trusted parent filesystem.",
+        "PDF tools require the AgentSH sandbox extension in this supervised session; refusing to " +
+          "access the trusted parent filesystem.",
       );
     }
     throw new Error(
-      `PDF tools require the active AgentSH supervisor, but it is ${String(state?.status || "unavailable")}` +
+      `PDF tools require the active AgentSH supervisor, but it is ` +
+        `${String(state?.status || "unavailable")}` +
         (state?.lastError ? `: ${String(state.lastError)}` : "."),
     );
   }

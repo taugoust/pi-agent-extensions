@@ -29,8 +29,10 @@ import type { ActiveGoal } from "./persistence.js";
 
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
-  "Current goal actions: status, pause, resume, clear, update (objective, token_budget, remove_task_ids) and complete (paused goals only, with a summary).",
-  "Saved goal actions: list, status, create, start, resume, pause, clear, update (task_edits, remove_task_ids) and complete (summary and task_evidence).",
+  "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
+    "remove_task_ids) and complete (paused goals only, with a summary).",
+  "Saved goal actions: list, status, create, start, resume, pause, clear, update (task_edits, " +
+    "remove_task_ids) and complete (summary and task_evidence).",
   "Saved creation is always paused; use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
@@ -84,7 +86,8 @@ const Parameters = Type.Object(
         {
           maxItems: 50,
           description:
-            "Edit or move a task by id, or add one without id. before_task_id places it before that task, null places it last.",
+            "Edit or move a task by id, or add one without id. before_task_id places it before " +
+            "that task, null places it last.",
         },
       ),
     ),
@@ -124,7 +127,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       );
     if (params.action === "create")
       throw new Error(
-        "Create the current goal with update_progress action:create; goal_manage create is for scope:saved only",
+        "Create the current goal with update_progress action:create; goal_manage create is for " +
+          "scope:saved only",
       );
     if (params.action !== "complete" && params.summary !== undefined)
       throw new Error("Summary is complete-only");
@@ -154,7 +158,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   function complete(goal: ActiveGoal, summary: string, ctx: ExtensionContext) {
     if (goal.status !== "paused")
       throw new Error(
-        "Explicit completion requires a paused goal; active autonomous completion uses goal_complete",
+        "Explicit completion requires a paused goal; active autonomous completion uses " +
+          "goal_complete",
       );
     completeVerifiedGoal(runtime, ctx, goal, summary);
     runtime.ensureInactiveGoalContextContract(ctx);
@@ -280,8 +285,10 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
         "with scope saved.",
       promptGuidelines: [
         "Keep a goal objective to a short outcome. Put the steps in update_progress.",
-        "After a pause, blocker or safety limit, wait for the user to resume the goal. Task updates never resume a goal.",
-        "To complete a verified paused goal when the user asks, use goal_manage complete with a summary. Don't resume it first.",
+        "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
+          "updates never resume a goal.",
+        "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
+          "summary. Don't resume it first.",
       ],
       parameters: Parameters,
       renderCall(args, theme) {
@@ -356,7 +363,14 @@ function goalContext(goal: ActiveGoal, tasks: unknown) {
   };
   const guidance =
     goal.status === "active"
-      ? "Keep working toward the outcome. Don't call goal_complete while a required task is unfinished. If only delegated results or external work remain, arrange for them to notify you and call goal_wait alone. Ending a turn with only a progress update starts another turn automatically. Having a child running is not by itself a reason to wait."
-      : "The goal is not running. Only the user can resume it. If the user asks to complete a verified paused goal, use goal_manage complete with a summary. Don't resume it first.";
-  return `Current goal data: ${JSON.stringify(data)}\nUpdate tasks with update_progress, sending only changed or new steps. ${guidance}`;
+      ? "Keep working toward the outcome. Don't call goal_complete while a required task is " +
+        "unfinished. If only delegated results or external work remain, arrange for them to " +
+        "notify you and call goal_wait alone. Ending a turn with only a progress update starts " +
+        "another turn automatically. Having a child running is not by itself a reason to wait."
+      : "The goal is not running. Only the user can resume it. If the user asks to complete a " +
+        "verified paused goal, use goal_manage complete with a summary. Don't resume it first.";
+  return (
+    `Current goal data: ${JSON.stringify(data)}\nUpdate tasks with update_progress, sending ` +
+    `only changed or new steps. ${guidance}`
+  );
 }

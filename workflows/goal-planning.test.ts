@@ -7,132 +7,139 @@ const tasks = [
   { id: "b", text: "Second", status: "pending" as const },
   { id: "c", text: "Third", status: "completed" as const },
 ];
-test("same-goal advisory dependencies reject cycles, self edges and foreign/duplicate task IDs", () => {
-  let planning = setGoalDependencies(undefined, tasks, "a", ["b"]);
-  planning = setGoalDependencies(planning, tasks, "b", ["c"]);
-  validateGoalPlanning(planning, tasks);
-  for (const [id, waits] of [
-    ["a", ["a"]],
-    ["a", ["other-goal-task"]],
-    ["a", ["b", "b"]],
-    ["foreign", []],
-    ["c", ["a"]],
-  ] as Array<[string, string[]]>)
-    assert.throws(() => setGoalDependencies(planning, tasks, id, waits));
-  assert.deepEqual(planning.dependencies, [
-    { taskId: "a", waitsFor: ["b"] },
-    { taskId: "b", waitsFor: ["c"] },
-  ]);
-  assert.deepEqual(setGoalDependencies(planning, tasks, "a", []).dependencies, [
-    { taskId: "b", waitsFor: ["c"] },
-  ]);
-});
-test("owner/revision/idempotency-bound planning never schedules or changes goal/task lifecycle; clearing preserves evidence", async () => {
-  let effects = 0;
-  const registry = new DelegatedGoalRegistry(
-    "owner",
-    {
-      async start() {
-        effects++;
-        throw Error("must not execute");
+test(
+  "same-goal advisory dependencies reject cycles, self edges and foreign/duplicate task " + "IDs",
+  () => {
+    let planning = setGoalDependencies(undefined, tasks, "a", ["b"]);
+    planning = setGoalDependencies(planning, tasks, "b", ["c"]);
+    validateGoalPlanning(planning, tasks);
+    for (const [id, waits] of [
+      ["a", ["a"]],
+      ["a", ["other-goal-task"]],
+      ["a", ["b", "b"]],
+      ["foreign", []],
+      ["c", ["a"]],
+    ] as Array<[string, string[]]>)
+      assert.throws(() => setGoalDependencies(planning, tasks, id, waits));
+    assert.deepEqual(planning.dependencies, [
+      { taskId: "a", waitsFor: ["b"] },
+      { taskId: "b", waitsFor: ["c"] },
+    ]);
+    assert.deepEqual(setGoalDependencies(planning, tasks, "a", []).dependencies, [
+      { taskId: "b", waitsFor: ["c"] },
+    ]);
+  },
+);
+test(
+  "owner/revision/idempotency-bound planning never schedules or changes goal/task lifecycle; " +
+    "clearing preserves evidence",
+  async () => {
+    let effects = 0;
+    const registry = new DelegatedGoalRegistry(
+      "owner",
+      {
+        async start() {
+          effects++;
+          throw Error("must not execute");
+        },
+        async resume() {
+          effects++;
+          throw Error("must not execute");
+        },
+        async pause() {
+          effects++;
+          throw Error("must not execute");
+        },
       },
-      async resume() {
-        effects++;
-        throw Error("must not execute");
-      },
-      async pause() {
-        effects++;
-        throw Error("must not execute");
-      },
-    },
-    () => {},
-  );
-  let state = await registry.mutate("owner", {
-    action: "goals.create",
-    requestId: "create",
-    expectedGoalId: null,
-    objective: "Planning",
-  });
-  const id = state.entries[0].id;
-  for (const task of tasks)
-    state = await registry.mutate("owner", {
-      action: "goals.add_task",
-      requestId: task.id,
-      expectedGoalId: id,
-      expectedEntryRevision: state.entries[0].revision,
-      text: task.text,
+      () => {},
+    );
+    let state = await registry.mutate("owner", {
+      action: "goals.create",
+      requestId: "create",
+      expectedGoalId: null,
+      objective: "Planning",
     });
-  const ids = state.entries[0].tasks.map((task) => task.id),
-    before = structuredClone(state.entries[0].tasks);
-  const dependencies: DelegatedGoalRequest = {
-    action: "goals.dependencies",
-    requestId: "deps",
-    expectedGoalId: id,
-    expectedEntryRevision: state.entries[0].revision,
-    taskId: ids[0],
-    waitsFor: [ids[1]],
-  };
-  state = await registry.mutate("owner", dependencies);
-  assert.deepEqual(await registry.mutate("owner", dependencies), state);
-  await assert.rejects(
-    registry.mutate("foreign", { ...dependencies, requestId: "foreign" }),
-    /session/,
-  );
-  await assert.rejects(
-    registry.mutate("owner", { ...dependencies, requestId: "stale" }),
-    /revision/,
-  );
-  await assert.rejects(
-    registry.mutate("owner", {
-      ...dependencies,
-      requestId: "cycle",
-      expectedEntryRevision: state.entries[0].revision,
-      taskId: ids[1],
-      waitsFor: [ids[0]],
-    }),
-    /cycle/,
-  );
-  state = await registry.mutate("owner", {
-    action: "goals.blocker.add",
-    requestId: "blocker",
-    expectedGoalId: id,
-    expectedEntryRevision: state.entries[0].revision,
-    blockerReason: "External service",
-    blockerEvidence: "Recorded request failed",
-    blockerTaskId: ids[0],
-  });
-  const blocker = structuredClone(state.entries[0].planning!.blockers[0]);
-  assert.equal(blocker.clearedAt, undefined);
-  assert.equal(state.entries[0].status, "paused");
-  assert.deepEqual(state.entries[0].tasks, before);
-  await assert.rejects(
-    registry.mutate("owner", {
-      action: "goals.blocker.clear",
-      requestId: "wrong-id",
+    const id = state.entries[0].id;
+    for (const task of tasks)
+      state = await registry.mutate("owner", {
+        action: "goals.add_task",
+        requestId: task.id,
+        expectedGoalId: id,
+        expectedEntryRevision: state.entries[0].revision,
+        text: task.text,
+      });
+    const ids = state.entries[0].tasks.map((task) => task.id),
+      before = structuredClone(state.entries[0].tasks);
+    const dependencies: DelegatedGoalRequest = {
+      action: "goals.dependencies",
+      requestId: "deps",
       expectedGoalId: id,
       expectedEntryRevision: state.entries[0].revision,
-      blockerId: "foreign-id",
-    }),
-    /missing/,
-  );
-  state = await registry.mutate("owner", {
-    action: "goals.blocker.clear",
-    requestId: "clear",
-    expectedGoalId: id,
-    expectedEntryRevision: state.entries[0].revision,
-    blockerId: blocker.id,
-  });
-  const cleared = state.entries[0].planning!.blockers[0];
-  assert.equal(cleared.reason, blocker.reason);
-  assert.equal(cleared.evidence, blocker.evidence);
-  assert.ok(cleared.clearedAt! >= blocker.at);
-  assert.ok(
-    state.entries[0].story?.timeline.some((event) =>
-      event.text.includes("Recorded blocker cleared"),
-    ),
-  );
-  assert.equal(effects, 0);
-});
+      taskId: ids[0],
+      waitsFor: [ids[1]],
+    };
+    state = await registry.mutate("owner", dependencies);
+    assert.deepEqual(await registry.mutate("owner", dependencies), state);
+    await assert.rejects(
+      registry.mutate("foreign", { ...dependencies, requestId: "foreign" }),
+      /session/,
+    );
+    await assert.rejects(
+      registry.mutate("owner", { ...dependencies, requestId: "stale" }),
+      /revision/,
+    );
+    await assert.rejects(
+      registry.mutate("owner", {
+        ...dependencies,
+        requestId: "cycle",
+        expectedEntryRevision: state.entries[0].revision,
+        taskId: ids[1],
+        waitsFor: [ids[0]],
+      }),
+      /cycle/,
+    );
+    state = await registry.mutate("owner", {
+      action: "goals.blocker.add",
+      requestId: "blocker",
+      expectedGoalId: id,
+      expectedEntryRevision: state.entries[0].revision,
+      blockerReason: "External service",
+      blockerEvidence: "Recorded request failed",
+      blockerTaskId: ids[0],
+    });
+    const blocker = structuredClone(state.entries[0].planning!.blockers[0]);
+    assert.equal(blocker.clearedAt, undefined);
+    assert.equal(state.entries[0].status, "paused");
+    assert.deepEqual(state.entries[0].tasks, before);
+    await assert.rejects(
+      registry.mutate("owner", {
+        action: "goals.blocker.clear",
+        requestId: "wrong-id",
+        expectedGoalId: id,
+        expectedEntryRevision: state.entries[0].revision,
+        blockerId: "foreign-id",
+      }),
+      /missing/,
+    );
+    state = await registry.mutate("owner", {
+      action: "goals.blocker.clear",
+      requestId: "clear",
+      expectedGoalId: id,
+      expectedEntryRevision: state.entries[0].revision,
+      blockerId: blocker.id,
+    });
+    const cleared = state.entries[0].planning!.blockers[0];
+    assert.equal(cleared.reason, blocker.reason);
+    assert.equal(cleared.evidence, blocker.evidence);
+    assert.ok(cleared.clearedAt! >= blocker.at);
+    assert.ok(
+      state.entries[0].story?.timeline.some((event) =>
+        event.text.includes("Recorded blocker cleared"),
+      ),
+    );
+    assert.equal(effects, 0);
+  },
+);
 test("real task removal prunes advisory edges without erasing historical blockers", async () => {
   const id = "11111111-1111-4111-8111-111111111111";
   const initial = {

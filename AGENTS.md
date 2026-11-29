@@ -1,6 +1,7 @@
 # Project Context for Claude
 
-This is **pi-agent-extensions** — a collection of [pi](https://github.com/mariozechner/pi) coding agent extensions.
+This is **pi-agent-extensions** — a collection of [pi](https://github.com/mariozechner/pi) coding
+agent extensions.
 
 ## Quick Reference
 
@@ -23,6 +24,13 @@ This is **pi-agent-extensions** — a collection of [pi](https://github.com/mari
 1. Follow patterns established in existing extensions (see `direnv.ts`)
 2. Update `README.md` when adding new extensions
 
+## Formatting
+
+- Run `nix fmt` before committing. Lines stay within 100 characters, and the `format` check fails on
+  longer lines that the formatters can't wrap.
+- Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so blame skips
+  formatting-only commits.
+
 ## Key Patterns
 
 - Always check `ctx.hasUI` before UI calls
@@ -35,4 +43,5 @@ This is **pi-agent-extensions** — a collection of [pi](https://github.com/mari
 
 - Track open work as GitHub issues (`gh issue`), not as files in the repository.
 - Reference the fixing commit or PR when closing an issue.
-- Keep implementation plans out of issues unless explicitly requested. Local/planning notes belong under ignored plan paths such as `plans/` or `issues/plans/`.
+- Keep implementation plans out of issues unless explicitly requested. Local/planning notes belong
+  under ignored plan paths such as `plans/` or `issues/plans/`.

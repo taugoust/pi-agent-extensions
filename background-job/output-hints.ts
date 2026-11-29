@@ -21,13 +21,16 @@ export function completionHint(result: JobResult, lineCount: number): string | u
   if (!timing || timing.durationMs < LONG_JOB_MS || timing.bytes === 0) return undefined;
   if (timing.finalSecondBytes >= timing.bytes * 0.9) {
     return (
-      `Almost all output arrived in the last second of a run that took ${minutes(timing.durationMs)}, ` +
-      "probably held back by | tail or | sort. Output is captured in full, so run commands unfiltered."
+      `Almost all output arrived in the last second of a run that took ` +
+      `${minutes(timing.durationMs)}, ` +
+      "probably held back by | tail or | sort. Output is captured in full, so run commands " +
+      "unfiltered."
     );
   }
   if (timing.durationMs >= SPARSE_JOB_MS && lineCount <= SPARSE_LINES) {
     return (
-      `Only ${lineCount} line${lineCount === 1 ? "" : "s"} of output after ${minutes(timing.durationMs)}. ` +
+      `Only ${lineCount} line${lineCount === 1 ? "" : "s"} of output ` +
+      `after ${minutes(timing.durationMs)}. ` +
       "If the command was filtered with | grep, the rest was not kept."
     );
   }

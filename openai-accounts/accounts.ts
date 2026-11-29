@@ -875,7 +875,8 @@ export default function accountsExtension(
     } catch {
       return failure(signal.aborted ? "activation-failed" : "activation-failed");
     } finally {
-      // A timed-out owner.ready cannot be cancelled, but run() checks the aborted signal before mutation.
+      // A timed-out owner.ready cannot be cancelled, but run() checks the aborted signal before
+      // mutation.
     }
   };
   registerOAuthCredentialSource(pi, [
@@ -903,7 +904,8 @@ export default function accountsExtension(
     if (!configured) {
       if (ctx.model?.api === "pi-virtual")
         ctx.ui.notify(
-          "The selected virtual model has no configured physical session role; helper routing is blocked.",
+          "The selected virtual model has no configured physical session role; helper routing is " +
+            "blocked.",
           "error",
         );
       return;
@@ -922,7 +924,8 @@ export default function accountsExtension(
       model.id !== configured.id
     ) {
       ctx.ui.notify(
-        `Configured session model ${providerId}/${configured.id} is unavailable; helper routing is blocked.`,
+        `Configured session model ${providerId}/${configured.id} is unavailable; helper routing ` +
+          `is blocked.`,
         "error",
       );
       return;
@@ -1058,7 +1061,8 @@ export default function accountsExtension(
     } catch {
       if (!isOwnerCurrent(owner)) return;
       owner.error =
-        "Could not persist this Pi session's account selection. Choose an account or default from /accounts to retry.";
+        "Could not persist this Pi session's account selection. Choose an account or default " +
+        "from /accounts to retry.";
       ctx.ui.notify(owner.error, "error");
     }
   };
@@ -1424,7 +1428,8 @@ export default function accountsExtension(
     const previous = registry.getRegisteredProviderConfig("openai-codex");
     if (registry.getRegisteredNativeProvider("openai-codex"))
       throw new Error(
-        "Named accounts do not support a separately registered native OpenAI Codex provider; its registration was left untouched.",
+        "Named accounts do not support a separately registered native OpenAI Codex provider; its " +
+          "registration was left untouched.",
       );
     const effectiveProvider = registry.getProvider("openai-codex");
     if (!effectiveProvider)
@@ -1436,7 +1441,8 @@ export default function accountsExtension(
       .find((model) => model.api === "openai-codex-responses")?.api;
     if (!api || (previous?.streamSimple && previous.api !== api))
       throw new Error(
-        "OpenAI Codex provider has an incompatible stream override; request gate was not installed.",
+        "OpenAI Codex provider has an incompatible stream override; request gate was not " +
+          "installed.",
       );
     const nativeProvider = registry.getRegisteredNativeProvider("openai-codex");
     const delegateProvider = previous?.streamSimple
@@ -1546,7 +1552,8 @@ export default function accountsExtension(
               );
             } catch {
               throw new Error(
-                "OpenAI Codex account store could not verify the selected credential; request blocked.",
+                "OpenAI Codex account store could not verify the selected credential; request " +
+                  "blocked.",
               );
             }
             const credential = getOwnCredential(saved.accounts, selection);
@@ -1573,7 +1580,8 @@ export default function accountsExtension(
             );
             if (defaultAuthorization.some(([, value]) => value !== `Bearer ${dispatchApiKey}`))
               throw new Error(
-                "OpenAI Codex default Authorization override conflicts with the configured account; request blocked.",
+                "OpenAI Codex default Authorization override conflicts with the configured " +
+                  "account; request blocked.",
               );
           }
           const originalOnPayload = options?.onPayload;
@@ -1704,7 +1712,8 @@ export default function accountsExtension(
       if (!isOwnerCurrent(owner)) return;
       if (result.status === "error") {
         ctx.ui.notify(
-          `${provider.displayName} account "${result.accountName}" failed closed: ${result.message}`,
+          `${provider.displayName} account "${result.accountName}" failed closed: ` +
+            `${result.message}`,
           "error",
         );
       }
@@ -1890,7 +1899,8 @@ export default function accountsExtension(
         publishRoutingProfile(owner, ctx, providerId, owner.selections[providerId] ?? null);
       if (isOwnerCurrent(owner) && result.status === "error") {
         ctx.ui.notify(
-          `${requireAdapter(adapters, providerId).displayName} account "${result.accountName}" failed closed: ${result.message}`,
+          `${requireAdapter(adapters, providerId).displayName} account "${result.accountName}" ` +
+            `failed closed: ${result.message}`,
           "error",
         );
       }
@@ -1921,7 +1931,8 @@ export default function accountsExtension(
       ) {
         owner.abortProviders.add(providerId);
         ctx.ui.notify(
-          `${requireAdapter(adapters, providerId).displayName} model ${ctx.model.id} is not available to account "${result.accountName}".`,
+          `${requireAdapter(adapters, providerId).displayName} model ${ctx.model.id} is not ` +
+            `available to account "${result.accountName}".`,
           "error",
         );
       }
@@ -2064,7 +2075,11 @@ function createAccountCommand(
                       ? "No effective credential"
                       : "Credential status unknown";
             ctx.ui.notify(
-              `${adapter.displayName}: ${status}\n${settingsUrl ? `Official usage settings: ${settingsUrl}\n` : ""}Local credential status only; quota, billing and remote entitlement are not queried.`,
+              `${adapter.displayName}: ${status}\n${
+                settingsUrl ? `Official usage settings: ${settingsUrl}\n` : ""
+              }` +
+                "Local credential status only; quota, billing and remote entitlement are not " +
+                "queried.",
               effectiveCredential === "unavailable" ? "warning" : "info",
             );
           } catch {
@@ -2265,7 +2280,8 @@ async function loginAccount(
       (session.selectionRevisions.get(adapter.id) ?? 0) !== selectionRevision
     ) {
       ctx.ui.notify(
-        `Saved ${adapter.displayName} account "${parsed.name}"; choose it later while the session is idle.`,
+        `Saved ${adapter.displayName} account "${parsed.name}"; choose it later while the ` +
+          `session is idle.`,
         "info",
       );
       return;
@@ -2293,7 +2309,8 @@ async function loginAccount(
     const message = redactTokenText(errorMessage(error), enteredKey ? [enteredKey] : []);
     ctx.ui.notify(
       credentialSaved
-        ? `${adapter.displayName} account "${parsed.name}" was saved, but this session could not select it: ${message}`
+        ? `${adapter.displayName} account "${parsed.name}" was saved, but this session could not ` +
+            `select it: ${message}`
         : `${adapter.displayName} login failed: ${message}`,
       "error",
     );
@@ -2353,7 +2370,8 @@ export async function switchAccount(
       }
       if (!(await selectPhysicalModel(session, adapter.id, false))) {
         ctx.ui.notify(
-          `No matching physical ${adapter.displayName} model is available; selection was not changed.`,
+          `No matching physical ${adapter.displayName} model is available; selection was not ` +
+            `changed.`,
           "error",
         );
         return;
@@ -2362,7 +2380,8 @@ export async function switchAccount(
     } catch (error) {
       if (!isCurrent()) return;
       ctx.ui.notify(
-        `Could not save the default ${adapter.displayName} selection for this session: ${redactTokenText(errorMessage(error))}`,
+        `Could not save the default ${adapter.displayName} selection for this session: ` +
+          `${redactTokenText(errorMessage(error))}`,
         "error",
       );
       return;
@@ -2381,14 +2400,16 @@ export async function switchAccount(
     if (!activationIsCurrent()) return;
     if (result.status === "error") {
       ctx.ui.notify(
-        `Could not restore default Pi ${adapter.displayName} login; requests will fail closed: ${result.message}`,
+        `Could not restore default Pi ${adapter.displayName} login; requests will fail closed: ` +
+          `${result.message}`,
         "error",
       );
       return;
     }
     if (!(await selectPhysicalModel(session, adapter.id))) {
       ctx.ui.notify(
-        `No matching physical ${adapter.displayName} model is available; account selection remains saved but the conversation model was not switched.`,
+        `No matching physical ${adapter.displayName} model is available; account selection ` +
+          `remains saved but the conversation model was not switched.`,
         "error",
       );
       return;
@@ -2428,7 +2449,8 @@ export async function switchAccount(
     }
     if (!(await selectPhysicalModel(session, adapter.id, false))) {
       ctx.ui.notify(
-        `No matching physical ${adapter.displayName} model is available; selection was not changed.`,
+        `No matching physical ${adapter.displayName} model is available; selection was not ` +
+          `changed.`,
         "error",
       );
       return;
@@ -2437,7 +2459,8 @@ export async function switchAccount(
   } catch (error) {
     if (!isCurrent()) return;
     ctx.ui.notify(
-      `Could not save ${adapter.displayName} account "${parsed.name}" for this session: ${redactTokenText(errorMessage(error))}`,
+      `Could not save ${adapter.displayName} account "${parsed.name}" for this session: ` +
+        `${redactTokenText(errorMessage(error))}`,
       "error",
     );
     return;
@@ -2460,7 +2483,8 @@ export async function switchAccount(
   }
   if (!(await selectPhysicalModel(session, adapter.id))) {
     ctx.ui.notify(
-      `No matching physical ${adapter.displayName} model is available; account selection remains saved but the conversation model was not switched.`,
+      `No matching physical ${adapter.displayName} model is available; account selection remains ` +
+        `saved but the conversation model was not switched.`,
       "error",
     );
     return;
@@ -2535,7 +2559,8 @@ async function removeAccount(
         (session.selectionRevisions.get(adapter.id) ?? 0) !== selectionRevision
       ) {
         ctx.ui.notify(
-          `Removed ${adapter.displayName} account "${parsed.name}", but this session became active; it remains fail-closed until you restore an account while idle.`,
+          `Removed ${adapter.displayName} account "${parsed.name}", but this session became ` +
+            `active; it remains fail-closed until you restore an account while idle.`,
           "warning",
         );
         return;
@@ -2546,7 +2571,11 @@ async function removeAccount(
       const result = await syncProvider(adapter.id, ctx, session, signal);
       if (!isCurrent()) return;
       ctx.ui.notify(
-        `Removed ${adapter.displayName} account "${parsed.name}", but this session could not save its default selection and will fail closed: ${redactTokenText(errorMessage(error))}${result.status === "error" ? ` (${result.message})` : ""}`,
+        `Removed ${adapter.displayName} account "${parsed.name}", but this session could not ` +
+          `save its default selection and will fail closed: ` +
+          `${redactTokenText(errorMessage(error))}${
+            result.status === "error" ? ` (${result.message})` : ""
+          }`,
         "error",
       );
       return;
@@ -2555,7 +2584,8 @@ async function removeAccount(
     if (!isCurrent()) return;
     if (result.status === "error") {
       ctx.ui.notify(
-        `Removed ${adapter.displayName} account "${parsed.name}", but default auth restoration failed closed: ${result.message}`,
+        `Removed ${adapter.displayName} account "${parsed.name}", but default auth restoration ` +
+          `failed closed: ${result.message}`,
         "error",
       );
       return;
@@ -2689,10 +2719,16 @@ function formatActivationMessage(
     result.accountName !== "unknown" &&
     result.accountName !== name
   ) {
-    return `${action} ${adapter.displayName} account "${name}" was superseded by "${result.accountName}" before activation.`;
+    return (
+      `${action} ${adapter.displayName} account "${name}" was superseded by ` +
+      `"${result.accountName}" before activation.`
+    );
   }
   if (result.status === "error") {
-    return `${action} ${adapter.displayName} account "${name}", but authentication failed; requests will fail closed: ${result.message}`;
+    return (
+      `${action} ${adapter.displayName} account "${name}", but authentication failed; ` +
+      `requests will fail closed: ${result.message}`
+    );
   }
   if (result.status === "inactive") {
     return `${action} ${adapter.displayName} account "${name}" was superseded before activation.`;

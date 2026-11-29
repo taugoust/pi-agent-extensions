@@ -19,7 +19,8 @@ const { AssistantMessageEventStream } = await import(
   pathToFileURL(join(sdk, "../node_modules/@earendil-works/pi-ai/dist/index.js"))
 );
 test(
-  "actual Pi records stamps and progress, exports cache snapshots, then invalidates services on shutdown",
+  "actual Pi records stamps and progress, exports cache snapshots, then invalidates services on " +
+    "shutdown",
   {
     timeout: 15000,
   },

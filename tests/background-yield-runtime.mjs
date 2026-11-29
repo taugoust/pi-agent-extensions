@@ -1,7 +1,8 @@
 // Offline stock-Pi runtime integration for terminate + real quiet-state producers.
 // Usage: node tests/background-yield-runtime.mjs PI_MONOREPO_DIR [EXPECTED_NODE_VERSION]
 // Optionally set PI_YIELD_EVIDENCE_PATH to retain the JSON evidence separately.
-// Uses stock Session.steer as the child-prompt transport; native/RPC transport is covered separately.
+// Uses stock Session.steer as the child-prompt transport; native/RPC transport is covered
+// separately.
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -390,8 +391,10 @@ try {
   p = await create("parent");
   c = await create("child");
   ownerId = sessions.parent.sessionManager.getSessionId();
-  // The real parent extension context is captured at session_start via a minimal extension listener.
-  // quietState enqueue is driven by production notifyParent; this yields a real two-session guidance wake.
+  // The real parent extension context is captured at session_start via a minimal extension
+  // listener.
+  // quietState enqueue is driven by production notifyParent; this yields a real two-session
+  // guidance wake.
   await sessions.parent.prompt("yield before worker guidance");
   assert.equal(
     parentCalls,
@@ -431,7 +434,8 @@ try {
   const childRun = sessions.child.prompt("request guidance").then(() => {
     childDone = true;
   });
-  // Parent must have been registered in notifyParent ownership namespace; discover exact SDK session id.
+  // Parent must have been registered in notifyParent ownership namespace; discover exact SDK
+  // session id.
   const parentSid = sessions.parent.sessionManager.getSessionId();
   assert.equal(parentSid, ownerId, "offline fixture session id must match notifyParent owner");
   await new Promise((resolvePromise, reject) => {

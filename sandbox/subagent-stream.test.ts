@@ -80,7 +80,8 @@ function newState(label = "child"): SubagentStreamState {
 {
   // The same byte-safe line helper is used by the production REST NDJSON client.
   const encoded = Buffer.from(
-    `${JSON.stringify({ event: "stdout", data: "outer 🌍" })}\n${JSON.stringify({ event: "done", ok: true })}`,
+    `${JSON.stringify({ event: "stdout", data: "outer 🌍" })}\n` +
+      `${JSON.stringify({ event: "done", ok: true })}`,
     "utf8",
   );
   const emojiOffset = encoded.indexOf(Buffer.from("🌍", "utf8"));

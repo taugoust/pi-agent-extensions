@@ -30,7 +30,8 @@ export function readableTaskReport(text: string): string {
             uiText(value.summary, 2000),
             ...(value.acceptance ?? []).map(
               (a: any) =>
-                `• ${a.status}: ${uiText(a.criterion, 500)}${a.evidence ? ` — ${uiText(a.evidence, 1000)}` : ""}`,
+                `• ${a.status}: ${uiText(a.criterion, 500)}` +
+                `${a.evidence ? ` — ${uiText(a.evidence, 1000)}` : ""}`,
             ),
             ...(value.remaining ?? []).map((item: string) => `Remaining: ${uiText(item, 500)}`),
             ...(value.next_action ? [`Next: ${uiText(value.next_action, 2000)}`] : []),
@@ -45,7 +46,10 @@ export function readableTaskReport(text: string): string {
       if (line.startsWith("RPC diagnostics: ")) {
         try {
           const d = JSON.parse(line.slice("RPC diagnostics: ".length));
-          return `Process exit: ${d.rawExit?.code ?? d.rawExit?.signal ?? "unknown"} · detailed trace retained in the result artifact`;
+          return (
+            `Process exit: ${d.rawExit?.code ?? d.rawExit?.signal ?? "unknown"} · ` +
+            `detailed trace retained in the result artifact`
+          );
         } catch {}
       }
       return line;
@@ -82,7 +86,8 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
     }
     const labels = jobs.map(
       (j: any, i: number) =>
-        `${i + 1}. ${jobStatusLabel(j.status, j.observation_only)} · ${uiText(j.name || "Build", 90)}`,
+        `${i + 1}. ${jobStatusLabel(j.status, j.observation_only)} · ` +
+        `${uiText(j.name || "Build", 90)}`,
     );
     const selected = await taskChoice(ctx, "Task builds — select to open output", labels);
     const index = labels.indexOf(selected);
@@ -214,7 +219,8 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
                 `Worker: ${record.childId}`,
                 `Attempt: ${record.attempt}`,
                 `Workspace: ${record.spec.cwd}`,
-                `Compaction before resume: ${record.requiresCompaction ? "required" : "not required"}`,
+                `Compaction before resume: ` +
+                  `${record.requiresCompaction ? "required" : "not required"}`,
                 ...record.history.map(
                   (h: any) =>
                     `Attempt ${h.attempt}: ${h.outcome ?? "unreported"} · ${h.finishedAt}`,
@@ -230,13 +236,15 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
               await show(
                 ctx,
                 "Cannot resume yet",
-                "The parent is busy. Wait until it is idle; existing work has not been interrupted.",
+                "The parent is busy. Wait until it is idle; " +
+                  "existing work has not been interrupted.",
               );
               continue;
             }
             const decision = await taskChoice(
               ctx,
-              `Resume ${uiText(current.title, 100)}?\n${uiText(current.next_action || "Continue the saved task", 300)}`,
+              `Resume ${uiText(current.title, 100)}?\n` +
+                `${uiText(current.next_action || "Continue the saved task", 300)}`,
               ["Resume saved task", "Back"],
             );
             if (decision !== "Resume saved task") continue;
@@ -244,7 +252,9 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
             await show(
               ctx,
               "Task resumed",
-              "A new attempt is running with the saved conversation and existing task-owned jobs. No build was relaunched by the dashboard.",
+              "A new attempt is running with the saved conversation " +
+                "and existing task-owned jobs. " +
+                "No build was relaunched by the dashboard.",
             );
           }
         }

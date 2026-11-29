@@ -21,6 +21,8 @@ let
     ) extensionNames
   );
   selectedSkills = builtins.filter (name: cfg.skills.${name}.enable) registry.localSkillNames;
+  needsBackgroundJobTools =
+    cfg.extensions.background-job.enable || lib.elem "subagent" selectedExtensions;
   bundle =
     (import ./mk-extension-bundle.nix {
       inherit
@@ -75,13 +77,14 @@ let
     else
       value;
   nativeSettingsBase = if cfg.settings == null then { } else cfg.settings;
+  nativePackages = (nativeSettingsBase.packages or [ ]) ++ cfg.packages;
   nativeSettings =
     if cfg.settings == null && cfg.packages == [ ] then
       null
     else
       nativeSettingsBase
       // lib.optionalAttrs (cfg.packages != [ ] || nativeSettingsBase ? packages) {
-        packages = lib.unique (map normalizePackage ((nativeSettingsBase.packages or [ ]) ++ cfg.packages));
+        packages = lib.unique (map normalizePackage nativePackages);
       };
   nativeDocuments = lib.filterAttrs (_: value: value != null) {
     settings = nativeSettings;
@@ -98,6 +101,8 @@ let
         source =
           "${bundle}/${entry.manifestPath}"
           + lib.optionalString (entry ? installSubdir) "/${entry.installSubdir}";
+        indexFile = "${source}/index.ts";
+        indexSource = "export { default } from \"${indexFile}\"; export * from \"${indexFile}\";";
         # Jiti can retain relative-import resolutions across a switch of the
         # stable Home Manager symlinks. Enter local extensions through their
         # immutable bundle path so /reload gets the entire new module graph.
@@ -105,13 +110,13 @@ let
           cp -rs ${lib.escapeShellArg source} "$out"
           chmod u+w "$out"
           rm "$out/index.ts"
-          printf '%s\n' ${lib.escapeShellArg "export { default } from \"${source}/index.ts\"; export * from \"${source}/index.ts\";"} > "$out/index.ts"
+          printf '%s\n' ${lib.escapeShellArg indexSource} > "$out/index.ts"
         '';
       in
       {
         name = "${cfg.agentDir}/extensions/${entry.installName}";
         value = {
-          source = if builtins.elem name registry.localExtensionNames then autoloadSource else source;
+          source = if lib.elem name registry.localExtensionNames then autoloadSource else source;
           # Link source files, never the containing directory: upstream Fast Mode
           # persists config.json alongside its sources.
           recursive = true;
@@ -140,7 +145,7 @@ let
     "defaultThinkingLevel"
   ];
   subagentSettingsValid =
-    lib.all (key: builtins.elem key subagentKeys) (builtins.attrNames cfg.extensions.subagent.settings)
+    lib.all (key: lib.elem key subagentKeys) (builtins.attrNames cfg.extensions.subagent.settings)
     && lib.all (
       key:
       builtins.isString subagentSettings.${key}
@@ -176,9 +181,10 @@ let
 in
 {
   imports = [
-    (lib.mkRemovedOptionModule [ "programs" "pi" "extensions" "pager" ]
-      "The pager extension was removed. Remove this configuration; use native Pi scrolling, fullscreen, Ctrl+O or the external editor instead."
-    )
+    (lib.mkRemovedOptionModule [ "programs" "pi" "extensions" "pager" ] (
+      "The pager extension was removed. Remove this configuration; "
+      + "use native Pi scrolling, fullscreen, Ctrl+O or the external editor instead."
+    ))
   ];
 
   options.programs.pi = {
@@ -191,7 +197,9 @@ in
     agentDir = lib.mkOption {
       type = lib.types.strMatching "[^/].*";
       default = ".pi/agent";
-      description = "Agent directory relative to home. Sets PI_CODING_AGENT_DIR; must not contain parent traversal.";
+      description =
+        "Agent directory relative to home. Sets PI_CODING_AGENT_DIR; "
+        + "must not contain parent traversal.";
     };
     modelTiers = lib.mkOption {
       type = lib.types.attrsOf (
@@ -201,19 +209,27 @@ in
             lib.mkOption {
               type = lib.types.nullOr (lib.types.strMatching "[^[:space:]/:][^[:space:]]*");
               default = null;
-              description = "Model ID for the ${tier} tier on this provider. Null keeps the built-in.";
+              description = lib.concatStrings [
+                "Model ID for the ${tier} tier on this provider. "
+                "Null keeps the built-in."
+              ];
             }
           );
         }
       );
       default = { };
       example = lib.literalExpression ''{ claude-bridge.cheap = "claude-sonnet-5-5"; }'';
-      description = "Per-provider model tiers, merged over the built-in openai-codex and claude-bridge tables. A tier name (cheap, expensive, superintelligence) used as a model resolves to that tier's model on the session's provider.";
+      description =
+        "Per-provider model tiers, merged over the built-in openai-codex and "
+        + "claude-bridge tables. A tier name (cheap, expensive, superintelligence) "
+        + "used as a model resolves to that tier's model on the session's provider.";
     };
     quietState.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Enable quiet harness background-state delivery. PAE_QUIET_STATE_DISABLED remains a higher-priority runtime kill switch.";
+      description =
+        "Enable quiet harness background-state delivery. "
+        + "PAE_QUIET_STATE_DISABLED remains a higher-priority runtime kill switch.";
     };
     nativeConfigMode = lib.mkOption {
       type = lib.types.enum [
@@ -221,32 +237,54 @@ in
         "mutable"
       ];
       default = "managed";
-      description = "managed links native settings/models read-only (UI changes cannot persist); mutable only seeds missing files once on activation, with no reconciliation of existing files. Symlinks are never migrated automatically.";
+      description =
+        "managed links native settings/models read-only (UI changes cannot persist); "
+        + "mutable only seeds missing files once on activation, "
+        + "with no reconciliation of existing files. "
+        + "Symlinks are never migrated automatically.";
     };
     settings = lib.mkOption {
       type = lib.types.nullOr jsonObject;
       default = null;
-      description = "Native Pi settings; null leaves existing configuration unmanaged unless packages are added. In managed mode these are read-only; mutable mode only seeds a missing settings.json, never updating an existing file. No secrets.";
+      description =
+        "Native Pi settings; null leaves existing configuration unmanaged "
+        + "unless packages are added. In managed mode these are read-only; "
+        + "mutable mode only seeds a missing settings.json, "
+        + "never updating an existing file. No secrets.";
     };
     models = lib.mkOption {
       type = lib.types.nullOr jsonObject;
       default = null;
-      description = "Native models.json configuration; null leaves it unmanaged. Otherwise read-only in managed mode or used to seed a missing writable file once in mutable mode. Use environment references, never literal credentials.";
+      description =
+        "Native models.json configuration; null leaves it unmanaged. "
+        + "Otherwise read-only in managed mode or used to seed a missing writable file "
+        + "once in mutable mode. "
+        + "Use environment references, never literal credentials.";
     };
     keybindings = lib.mkOption {
       type = lib.types.nullOr jsonObject;
       default = null;
-      description = "Native keybindings.json object; null leaves it unmanaged. Otherwise read-only in managed mode or used to seed a missing writable file once in mutable mode.";
+      description =
+        "Native keybindings.json object; null leaves it unmanaged. "
+        + "Otherwise read-only in managed mode or used to seed a missing writable file "
+        + "once in mutable mode.";
     };
     mcp = lib.mkOption {
       type = lib.types.nullOr jsonObject;
       default = null;
-      description = "Native mcp.json object; null leaves it unmanaged. Otherwise read-only in managed mode or used to seed a missing writable file once in mutable mode. Never include literal credentials; use supported environment references.";
+      description =
+        "Native mcp.json object; null leaves it unmanaged. "
+        + "Otherwise read-only in managed mode or used to seed a missing writable file "
+        + "once in mutable mode. "
+        + "Never include literal credentials; use supported environment references.";
     };
     extraSkills = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
       default = { };
-      description = "Additional skill source directories keyed by safe skill name, recursively linked under agentDir/skills. Names must not collide with enabled registry skills.";
+      description =
+        "Additional skill source directories keyed by safe skill name, "
+        + "recursively linked under agentDir/skills. "
+        + "Names must not collide with enabled registry skills.";
     };
     packages = lib.mkOption {
       type = lib.types.listOf (
@@ -255,12 +293,16 @@ in
           lib.types.package
           (lib.types.submodule {
             freeformType = jsonObject;
-            options.source = lib.mkOption { type = lib.types.either lib.types.str lib.types.package; };
+            options.source = lib.mkOption {
+              type = lib.types.either lib.types.str lib.types.package;
+            };
           })
         ]
       );
       default = [ ];
-      description = "Additive native Pi package declarations: source strings, Nix package derivations, or source/filter objects. Store paths become strings, not serialized derivations.";
+      description =
+        "Additive native Pi package declarations: source strings, Nix package derivations, "
+        + "or source/filter objects. Store paths become strings, not serialized derivations.";
     };
     contextFiles = lib.mkOption {
       type = lib.types.attrsOf (
@@ -280,7 +322,10 @@ in
         }
       );
       default = { };
-      description = "Read-only Markdown context files keyed by filename relative to agentDir, e.g. AGENTS.md and APPEND_SYSTEM.md. No secrets. Reserved defaults/extensions/skills paths are not allowed.";
+      description =
+        "Read-only Markdown context files keyed by filename relative to agentDir, "
+        + "e.g. AGENTS.md and APPEND_SYSTEM.md. No secrets. "
+        + "Reserved defaults/extensions/skills paths are not allowed.";
     };
     extensions =
       lib.recursiveUpdate
@@ -292,7 +337,12 @@ in
               settings = lib.mkOption {
                 type = jsonObject;
                 default = { };
-                description = "Direct JSON configuration defaults for ${name}. Recursively overrides named options; user preferences and runtime overrides take precedence. Never put secrets, capabilities, or runtime identities here. Subagent accepts only its three model defaults.";
+                description =
+                  "Direct JSON configuration defaults for ${name}. "
+                  + "Recursively overrides named options; user preferences and runtime overrides "
+                  + "take precedence. Never put secrets, capabilities, "
+                  + "or runtime identities here. "
+                  + "Subagent accepts only its three model defaults.";
               };
             };
           }) extensionNames
@@ -303,12 +353,28 @@ in
             lib.mkOption {
               type = lib.types.nullOr lib.types.ints.positive;
               default = null;
-              description = "Default ${name} limit for Goals; null is unlimited. Per-goal overrides and mutable user settings take precedence.";
+              description =
+                "Default ${name} limit for Goals; null is unlimited. "
+                + "Per-goal overrides and mutable user settings take precedence.";
             }
           );
-          btw.model = stringOption "cheap" "Model for Paseo side conversations: a tier (cheap, expensive, superintelligence) or a model ID, always on the session's provider. Unavailable models fail without fallback.";
-          stamp.visibleByDefault = boolOption false "Show native transcript stamps at session start.";
-          cache-hit-monitor.visibleByDefault = boolOption false "Show the native cache widget at session start.";
+          btw.model = stringOption "cheap" (
+            "Model for Paseo side conversations: a tier (cheap, expensive, superintelligence) "
+            + "or a model ID, always on the session's provider. "
+            + "Unavailable models fail without fallback."
+          );
+          stamp.visibleByDefault = boolOption false (
+            lib.concatStrings [
+              "Show native transcript stamps "
+              "at session start."
+            ]
+          );
+          cache-hit-monitor.visibleByDefault = boolOption false (
+            lib.concatStrings [
+              "Show the native cache widget "
+              "at session start."
+            ]
+          );
           slow-mode.enabledByDefault = boolOption false "Start each session with slow-mode active.";
           sandbox.classifierModel = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
@@ -334,15 +400,26 @@ in
             cheapCompactionModel = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
               default = "cheap";
-              description = "Model[:thinking] for idle recovery: a tier (cheap, expensive, superintelligence) or a model ID, on the session's provider. Null uses normal Pi compaction; no provider fallback.";
+              description =
+                "Model[:thinking] for idle recovery: "
+                + "a tier (cheap, expensive, superintelligence) "
+                + "or a model ID, on the session's provider. "
+                + "Null uses normal Pi compaction; no provider fallback.";
             };
           };
           subagent = {
-            defaultModel = stringOption "cheap" "Default model for new subagents: a tier (cheap, expensive, superintelligence) or a model ID on the session's provider, or an explicit provider/model.";
+            defaultModel = stringOption "cheap" (
+              "Default model for new subagents: a tier (cheap, expensive, superintelligence) "
+              + "or a model ID on the session's provider, "
+              + "or an explicit provider/model."
+            );
             defaultThinkingLevel = lib.mkOption {
               type = thinkingType;
               default = "low";
-              description = "Subagent thinking unless the explicit task model includes a thinking suffix.";
+              description = lib.concatStrings [
+                "Subagent thinking unless the explicit task model "
+                "includes a thinking suffix."
+              ];
             };
           };
         };
@@ -359,18 +436,30 @@ in
       }
       {
         assertion = subagentSettingsValid;
-        message = "programs.pi.extensions.subagent.settings accepts only defaultModel/defaultThinkingLevel; effective model defaults must be nonempty strings without whitespace and thinking must be off|minimal|low|medium|high|xhigh|max. Launcher policy cannot be overridden.";
+        message =
+          "programs.pi.extensions.subagent.settings accepts only "
+          + "defaultModel/defaultThinkingLevel; "
+          + "effective model defaults must be nonempty strings without whitespace "
+          + "and thinking must be off|minimal|low|medium|high|xhigh|max. "
+          + "Launcher policy cannot be overridden.";
       }
       {
         assertion = fastModeSettingsValid;
-        message = "programs.pi.extensions.openai-fast-mode.settings supports only enabled, which must be a boolean; supported targets remain package-owned.";
+        message =
+          "programs.pi.extensions.openai-fast-mode.settings supports only enabled, "
+          + "which must be a boolean; supported targets remain package-owned.";
       }
       {
         assertion = lib.all (
           name:
-          builtins.match "[A-Za-z0-9][A-Za-z0-9._-]*" name != null && !(builtins.elem name selectedSkills)
+          let
+            validName = builtins.match "[A-Za-z0-9][A-Za-z0-9._-]*" name != null;
+          in
+          validName && !lib.elem name selectedSkills
         ) (builtins.attrNames cfg.extraSkills);
-        message = "programs.pi.extraSkills requires safe skill names without collisions with enabled registry skills.";
+        message =
+          "programs.pi.extraSkills requires safe skill names without collisions "
+          + "with enabled registry skills.";
       }
       {
         assertion = lib.all (
@@ -390,19 +479,20 @@ in
             (file.source == null) != (file.text == null)
           )
         ) (builtins.attrNames cfg.contextFiles);
-        message = "programs.pi.contextFiles requires safe relative names and exactly one of source or text.";
+        message = lib.concatStrings [
+          "programs.pi.contextFiles requires safe relative names "
+          "and exactly one of source or text."
+        ];
       }
     ];
     programs.pi.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.pi;
     home.sessionVariables.PI_CODING_AGENT_DIR = "${config.home.homeDirectory}/${cfg.agentDir}";
     home.packages =
       lib.optional (cfg.package != null) cfg.package
-      ++
-        lib.optionals (cfg.extensions.background-job.enable || builtins.elem "subagent" selectedExtensions)
-          [
-            pkgs.nodejs
-            pkgs.tmux
-          ]
+      ++ lib.optionals needsBackgroundJobTools [
+        pkgs.nodejs
+        pkgs.tmux
+      ]
       ++ lib.optionals cfg.extensions.pdf.enable [
         pkgs.poppler-utils
         pkgs.imagemagick

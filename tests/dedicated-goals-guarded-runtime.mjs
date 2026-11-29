@@ -84,25 +84,40 @@ async function cleanup() {
     cleanupVerified = true;
     await rm(root, { recursive: true, force: true });
     console.log(
-      "guarded fixture cleanup verified: owned processes exited; real gate socket removed; no Paseo/tmux invocation; temp root removed",
+      "guarded fixture cleanup verified: owned processes exited; real gate socket removed; no " +
+        "Paseo/tmux invocation; temp root removed",
     );
   }
 }
-const provider = String.raw`
+const provider =
+  String.raw`
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { appendFileSync,readFileSync,existsSync } from "node:fs";
 export default function provider(pi) {
   let ctx,calls=0;
   pi.on("session_start",async(_e,c)=>{ctx=c;});
-  pi.registerProvider("harness-test",{api:"openai-responses",apiKey:"test-only",baseUrl:"http://127.0.0.1:1",
-    models:[{id:"gpt-6.1-sol",name:"Guarded fake Sol",reasoning:false,input:["text"],contextWindow:128000,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}],
+  pi.registerProvider("harness-test",{api:"openai-responses",apiKey:"test-only",` +
+  String.raw`baseUrl:"http://127.0.0.1:1",
+    models:[{id:"gpt-6.1-sol",name:"Guarded fake Sol",reasoning:false,input:["text"],` +
+  String.raw`contextWindow:128000,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,` +
+  String.raw`cacheWrite:0}}],
     streamSimple(model,_context,options) {
       calls++;
-      const branch=ctx.sessionManager.getBranch(),goal=branch.findLast(e=>e.type==="custom"&&e.customType==="goal-state")?.data?.goal;
+      const branch=ctx.sessionManager.getBranch(),goal=branch.findLast(e=>e.type==="custom"&&` +
+  String.raw`e.customType==="goal-state")?.data?.goal;
       const child=process.env.PI_DEDICATED_GOAL_CHILD==="1",base=process.env.TEST_FILES;
-      const tools=pi.getActiveTools(),results=branch.filter(e=>e.type==="message"&&e.message?.role==="toolResult").map(e=>e.message);
-      appendFileSync(process.env.TEST_CALLS,JSON.stringify({pid:process.pid,processStart:readFileSync('/proc/self/stat','utf8').slice(readFileSync('/proc/self/stat','utf8').lastIndexOf(')')+2).split(' ')[19],child,binding:process.env.PI_DEDICATED_GOAL_BINDING??null,model:model.id,provider:model.provider,sessionId:ctx.sessionManager.getSessionId(),goalId:goal?.id??null,tools,results})+"\n");
-      const response={role:"assistant",api:"openai-responses",provider:model.provider,model:model.id,timestamp:Date.now(),stopReason:"stop",content:[{type:"text",text:"Fixture done"}],usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
+      const tools=pi.getActiveTools(),results=branch.filter(e=>e.type==="message"&&` +
+  String.raw`e.message?.role==="toolResult").map(e=>e.message);
+      appendFileSync(process.env.TEST_CALLS,JSON.stringify({pid:process.pid,` +
+  String.raw`processStart:readFileSync('/proc/self/stat','utf8').slice(readFileSync(` +
+  String.raw`'/proc/self/stat','utf8').lastIndexOf(')')+2).split(' ')[19],child,` +
+  String.raw`binding:process.env.PI_DEDICATED_GOAL_BINDING??null,model:model.id,` +
+  String.raw`provider:model.provider,sessionId:ctx.sessionManager.getSessionId(),` +
+  String.raw`goalId:goal?.id??null,tools,results})+"\n");
+      const response={role:"assistant",api:"openai-responses",provider:model.provider,` +
+  String.raw`model:model.id,timestamp:Date.now(),stopReason:"stop",content:[{type:"text",` +
+  String.raw`text:"Fixture done"}],usage:{input:1,output:1,cacheRead:0,cacheWrite:0,` +
+  String.raw`totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
       let name,args;
       if(child) {
         if(!goal?.id)throw new Error("Dedicated call lacks real child goal");
@@ -117,24 +132,35 @@ export default function provider(pi) {
         ];
         if(sequence[calls-1])[name,args]=sequence[calls-1];
       } else {
-        if(process.env.PI_DEDICATED_GOAL_BINDING)throw new Error("Ordinary worker inherited dedicated binding");
+        if(process.env.PI_DEDICATED_GOAL_BINDING)throw new Error("Ordinary worker inherited ` +
+  String.raw`dedicated binding");
         const sequence=[
           ["read",{path:base+"/allowed-read.txt"}],
           ["write",{path:base+"/ordinary-denied-write.txt",content:"BYPASS"}],
-          ["task_outcome",{version:1,state:"delivered",summary:"Ordinary worker kept explicit read-only tools and no goal identity",acceptance:[{criterion:"Verify ordinary guarded worker isolation",status:"passed",evidence:"read allowed; write absent; dedicated env absent"}],artifacts:[],remaining:[]}],
+          ["task_outcome",{version:1,state:"delivered",summary:"Ordinary worker kept explicit ` +
+  String.raw`read-only tools and no goal identity",acceptance:[{criterion:"Verify ` +
+  String.raw`ordinary guarded worker isolation",status:"passed",evidence:"read allowed;` +
+  String.raw` write absent; dedicated env absent"}],artifacts:[],remaining:[]}],
         ];
         if(sequence[calls-1])[name,args]=sequence[calls-1];
       }
-      if(name){response.stopReason="toolUse";response.content=[{type:"toolCall",id:"call-"+process.pid+"-"+calls,name,arguments:args}];}
+      if(name){response.stopReason="toolUse";response.content=[{type:"toolCall",` +
+  String.raw`id:"call-"+process.pid+"-"+calls,name,arguments:args}];}
       const stream=createAssistantMessageEventStream();let done=false;
-      const finish=aborted=>{if(done)return;done=true;if(aborted){response.stopReason="aborted";response.errorMessage="fixture abort";stream.push({type:"error",reason:"aborted",error:response});}else{stream.push({type:"start",partial:response});stream.push({type:"done",reason:response.stopReason,message:response});}stream.end(response);};
+      const finish=aborted=>{if(done)return;done=true;if(aborted){response.stopReason="aborted";` +
+  String.raw`response.errorMessage="fixture abort";stream.push({type:"error",` +
+  String.raw`reason:"aborted",error:response});}else{stream.push({type:"start",` +
+  String.raw`partial:response});stream.push({type:"done",reason:response.stopReason,` +
+  String.raw`message:response});}stream.end(response);};
       options.signal?.addEventListener("abort",()=>finish(true),{once:true});
-      if(child&&calls===1)void(async()=>{while(!done&&!existsSync(process.env.TEST_RELEASE))await new Promise(r=>setTimeout(r,5));if(!done)finish(false);})();
+      if(child&&calls===1)void(async()=>{while(!done&&!existsSync(process.env.TEST_RELEASE))` +
+  String.raw`await new Promise(r=>setTimeout(r,5));if(!done)finish(false);})();
       else queueMicrotask(()=>finish(false));return stream;
     }});
 }
 `;
-const parent = String.raw`
+const parent =
+  String.raw`
 import gate from "./permission-gate/index.ts";
 import workflows from "./workflows/index.ts";
 import subagent,{runSingleSubagent} from "./subagent/index.ts";
@@ -152,23 +178,44 @@ export default function fixture(pi) {
   pi.on("session_start",async(_e,c)=>{
     ctx=c;original=pi.getActiveTools();
     server=createServer(socket=>{socket.setEncoding("utf8");let text="";socket.on("error",()=>{});
-      socket.on("data",chunk=>{text+=chunk;if(!text.includes("\n"))return;const r=JSON.parse(text.slice(0,text.indexOf("\n")));
+      socket.on("data",chunk=>{text+=chunk;if(!text.includes("\n"))return;const r=JSON.parse(` +
+  String.raw`text.slice(0,text.indexOf("\n")));
         void(async()=>{
-          if(r.fixture==="info")return{pid:process.pid,processStart:readFileSync('/proc/self/stat','utf8').slice(readFileSync('/proc/self/stat','utf8').lastIndexOf(')')+2).split(' ')[19],gateSocket:globalThis.__paeAgentSHPermissionGateClaimV1?.rawSocket};
-          if(r.fixture==="tools") {if(!r.tools.every(t=>original.includes(t)))throw new Error("Fixture may only narrow CLI tool ceiling");pi.setActiveTools(r.tools);return{};}
+          if(r.fixture==="info")return{pid:process.pid,processStart:readFileSync(` +
+  String.raw`'/proc/self/stat','utf8').slice(readFileSync('/proc/self/stat','utf8')` +
+  String.raw`.lastIndexOf(')')+2).split(' ')[19],` +
+  String.raw`gateSocket:globalThis.__paeAgentSHPermissionGateClaimV1?.rawSocket};
+          if(r.fixture==="tools") {if(!r.tools.every(t=>original.includes(t)))throw new Error(` +
+  String.raw`"Fixture may only narrow CLI tool ceiling");pi.setActiveTools(r.tools);` +
+  String.raw`return{};}
           if(r.fixture==="ordinary") {
-            const oldMode=process.env.PI_DEDICATED_GOAL_CHILD,oldBinding=process.env.PI_DEDICATED_GOAL_BINDING;
-            process.env.PI_DEDICATED_GOAL_CHILD="1";process.env.PI_DEDICATED_GOAL_BINDING="stale-parent-binding";
+            const oldMode=process.env.PI_DEDICATED_GOAL_CHILD,` +
+  String.raw`oldBinding=process.env.PI_DEDICATED_GOAL_BINDING;
+            process.env.PI_DEDICATED_GOAL_CHILD="1";` +
+  String.raw`process.env.PI_DEDICATED_GOAL_BINDING="stale-parent-binding";
             try {
-              const owner=ctx.sessionManager.getSessionId(),identity={child:1,childId:createSubagentChildId(),taskId:createTaskId(),label:"ordinary fixture",task:"Verify ordinary guarded worker isolation"};
+              const owner=ctx.sessionManager.getSessionId(),identity={child:1,` +
+  String.raw`childId:createSubagentChildId(),taskId:createTaskId(),label:"ordinary ` +
+  String.raw`fixture",task:"Verify ordinary guarded worker isolation"};
               reserveSubagentChildren(owner,"native",[identity]);
-              return await runSingleSubagent(ctx.cwd,{task:identity.task,model:"harness-test/gpt-6.1-sol",tools:["read"],acceptance:["Verify ordinary guarded worker isolation"]},identity,undefined,undefined,undefined,results=>({mode:"single",results}),currentSubagentPermissionAuthority(),owner,{agentDir:getAgentDir(),routingEnvironment:{}});
-            } finally {if(oldMode===undefined)delete process.env.PI_DEDICATED_GOAL_CHILD;else process.env.PI_DEDICATED_GOAL_CHILD=oldMode;if(oldBinding===undefined)delete process.env.PI_DEDICATED_GOAL_BINDING;else process.env.PI_DEDICATED_GOAL_BINDING=oldBinding;}
+              return await runSingleSubagent(ctx.cwd,{task:identity.task,` +
+  String.raw`model:"harness-test/gpt-6.1-sol",tools:["read"],acceptance:["Verify ` +
+  String.raw`ordinary guarded worker isolation"]},identity,undefined,undefined,` +
+  String.raw`undefined,results=>({mode:"single",results}),` +
+  String.raw`currentSubagentPermissionAuthority(),owner,{agentDir:getAgentDir(),` +
+  String.raw`routingEnvironment:{}});
+            } finally {if(oldMode===undefined)delete process.env.PI_DEDICATED_GOAL_CHILD;else ` +
+  String.raw`process.env.PI_DEDICATED_GOAL_CHILD=oldMode;if(oldBinding===undefined)` +
+  String.raw`delete process.env.PI_DEDICATED_GOAL_BINDING;else ` +
+  String.raw`process.env.PI_DEDICATED_GOAL_BINDING=oldBinding;}
           }
-          const s=globalThis.__paeWorkflowsV1;return await s.handle({...r,sessionId:s.sessionId,serviceEpoch:s.serviceEpoch});
-        })().then(result=>socket.end(JSON.stringify({ok:true,result})+"\n"),error=>socket.end(JSON.stringify({ok:false,error:error.message})+"\n"));
+          const s=globalThis.__paeWorkflowsV1;return await s.handle({...r,sessionId:s.sessionId,` +
+  String.raw`serviceEpoch:s.serviceEpoch});
+        })().then(result=>socket.end(JSON.stringify({ok:true,result})+"\n"),error=>socket.end(` +
+  String.raw`JSON.stringify({ok:false,error:error.message})+"\n"));
       });});
-    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(process.env.TEST_SOCKET,resolve);});
+    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(` +
+  String.raw`process.env.TEST_SOCKET,resolve);});
   });
   pi.on("session_shutdown",async()=>{server?.close();});
 }
@@ -267,7 +314,8 @@ try {
   );
   await writeFile(
     join(source, "subagent", "permission-proxy.ts"),
-    'import provider from "../fake-provider.ts";import proxy from "./permission-proxy-real.ts";export default function(pi){provider(pi);proxy(pi);}\n',
+    'import provider from "../fake-provider.ts";import proxy from "./permission-proxy-real.ts";' +
+      "export default function(pi){provider(pi);proxy(pi);}\n",
   );
   const importEnv = {
     PATH: process.env.PATH,

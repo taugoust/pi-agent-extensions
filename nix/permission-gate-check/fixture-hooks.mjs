@@ -4,7 +4,9 @@ registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "@earendil-works/pi-coding-agent")
       return {
-        url: "data:text/javascript,export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;",
+        url:
+          "data:text/javascript," +
+          "export const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;",
         shortCircuit: true,
       };
     return next(specifier, context);

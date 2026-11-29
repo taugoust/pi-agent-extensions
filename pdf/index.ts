@@ -239,7 +239,8 @@ export default function pdfExtension(pi: ExtensionAPI) {
     name: "pdf_info",
     label: "PDF Info",
     description:
-      "Inspect a PDF's metadata and page information using Nix-packaged Poppler tools in the active local or AgentSH workspace.",
+      "Inspect a PDF's metadata and page information using Nix-packaged Poppler tools in the " +
+      "active local or AgentSH workspace.",
     parameters: Type.Object({
       pdfPath: Type.String({ description: "Path to the PDF file in the active workspace" }),
       timeoutMs: Type.Optional(
@@ -284,7 +285,9 @@ export default function pdfExtension(pi: ExtensionAPI) {
     name: "pdf_render_pages",
     label: "Render PDF Pages",
     description:
-      "Render selected PDF pages to PNG images for visual inspection in the active local or AgentSH workspace. Writes only to the requested output directory and records JSON sidecars.",
+      "Render selected PDF pages to PNG images for visual inspection in the active local or " +
+      "AgentSH workspace. Writes only to the requested output directory and records JSON " +
+      "sidecars.",
     parameters: Type.Object({
       pdfPath: Type.String({ description: "Path to the PDF file in the active workspace" }),
       pages: Type.String({ description: "Pages to render, e.g. '1', '1-3', or '1,3,5-7'" }),
@@ -397,7 +400,10 @@ export default function pdfExtension(pi: ExtensionAPI) {
         `Rendered ${rendered.length} page(s) from ${pdfPath}`,
         ...rendered.map((item) => {
           const dimensions = item.dimensions as { width: number; height: number };
-          return `Page ${item.page}: ${item.outputPath} (${dimensions.width}×${dimensions.height}, ${dpi} DPI)`;
+          return (
+            `Page ${item.page}: ${item.outputPath} ` +
+            `(${dimensions.width}×${dimensions.height}, ${dpi} DPI)`
+          );
         }),
       ];
       content.unshift({ type: "text", text: summary.join("\n") });
@@ -419,7 +425,8 @@ export default function pdfExtension(pi: ExtensionAPI) {
     name: "pdf_crop_image",
     label: "Crop PDF Image",
     description:
-      "Crop a rectangular pixel region from a rendered PDF page or other workspace image. Writes a normal image plus a JSON sidecar.",
+      "Crop a rectangular pixel region from a rendered PDF page or other workspace image. Writes " +
+      "a normal image plus a JSON sidecar.",
     parameters: Type.Object({
       sourceImagePath: Type.String({
         description: "Path to the source image in the active workspace",
@@ -488,11 +495,14 @@ export default function pdfExtension(pi: ExtensionAPI) {
         crop.y + crop.height > sourceDimensions.height
       ) {
         throw new Error(
-          `Crop rectangle ${crop.width}x${crop.height}+${crop.x}+${crop.y} exceeds source dimensions ${sourceDimensions.width}x${sourceDimensions.height}.`,
+          `Crop rectangle ${crop.width}x${crop.height}+${crop.x}+${crop.y} exceeds source ` +
+            `dimensions ${sourceDimensions.width}x${sourceDimensions.height}.`,
         );
       }
 
-      const geometry = `${Math.round(crop.width)}x${Math.round(crop.height)}+${Math.round(crop.x)}+${Math.round(crop.y)}`;
+      const geometry =
+        `${Math.round(crop.width)}x${Math.round(crop.height)}` +
+        `+${Math.round(crop.x)}+${Math.round(crop.y)}`;
       const args = [sourceImagePath, "-crop", geometry, "+repage", outputPath];
       await backend.exec("magick", args, { signal, timeoutMs: params.timeoutMs });
       const dimensions = await getImageDimensions(backend, outputPath, signal);
@@ -519,7 +529,9 @@ export default function pdfExtension(pi: ExtensionAPI) {
       const content: ToolOutputContent = [
         {
           type: "text",
-          text: `Cropped ${sourceImagePath}\n→ ${outputPath} (${dimensions.width}×${dimensions.height})\nCrop: ${geometry}`,
+          text:
+            `Cropped ${sourceImagePath}\n→ ${outputPath} ` +
+            `(${dimensions.width}×${dimensions.height})\nCrop: ${geometry}`,
         },
       ];
       const attachment = await maybeAttachImage(
@@ -542,13 +554,15 @@ export default function pdfExtension(pi: ExtensionAPI) {
     name: "pdf_extract_text",
     label: "Extract PDF Text",
     description:
-      "Extract text from selected pages of a PDF using Poppler pdftotext in the active local or AgentSH workspace. Supports plain, layout-preserving, raw, and bbox modes.",
+      "Extract text from selected pages of a PDF using Poppler pdftotext in the active local or " +
+      "AgentSH workspace. Supports plain, layout-preserving, raw, and bbox modes.",
     parameters: Type.Object({
       pdfPath: Type.String({ description: "Path to the PDF file in the active workspace" }),
       pages: Type.Optional(
         Type.String({
           description:
-            "Optional pages to extract, e.g. '1', '1-3', or '1,3,5-7'. pdftotext receives the min/max range.",
+            "Optional pages to extract, e.g. '1', '1-3', or '1,3,5-7'. pdftotext receives the " +
+            "min/max range.",
         }),
       ),
       mode: Type.Optional(
@@ -571,7 +585,9 @@ export default function pdfExtension(pi: ExtensionAPI) {
       ),
       maxChars: Type.Optional(
         Type.Number({
-          description: `Maximum characters returned when outputPath is omitted (default: ${DEFAULT_MAX_TEXT_CHARS})`,
+          description:
+            `Maximum characters returned when outputPath is omitted (default: ` +
+            `${DEFAULT_MAX_TEXT_CHARS})`,
         }),
       ),
       timeoutMs: Type.Optional(
@@ -649,7 +665,9 @@ export default function pdfExtension(pi: ExtensionAPI) {
       const notices = [
         locallyTruncated ? `truncated to ${limit} chars` : undefined,
         supervisorTruncated
-          ? `AgentSH truncated command stdout${result.stdoutTotalBytes ? ` from ${result.stdoutTotalBytes} bytes` : ""}`
+          ? `AgentSH truncated command stdout${
+              result.stdoutTotalBytes ? ` from ${result.stdoutTotalBytes} bytes` : ""
+            }`
           : undefined,
       ].filter(Boolean);
       return {
@@ -674,7 +692,9 @@ export default function pdfExtension(pi: ExtensionAPI) {
     name: "pdf_extract_images",
     label: "Extract PDF Images",
     description:
-      "Extract embedded bitmap images from a PDF in the active local or AgentSH workspace using Poppler pdfimages. This complements page rendering and is useful when figures are embedded raster assets.",
+      "Extract embedded bitmap images from a PDF in the active local or AgentSH workspace using " +
+      "Poppler pdfimages. This complements page rendering and is useful when figures are " +
+      "embedded raster assets.",
     parameters: Type.Object({
       pdfPath: Type.String({ description: "Path to the PDF file in the active workspace" }),
       outputDir: Type.String({
@@ -683,7 +703,8 @@ export default function pdfExtension(pi: ExtensionAPI) {
       pages: Type.Optional(
         Type.String({
           description:
-            "Optional pages to extract, e.g. '1', '1-3', or '1,3,5-7'. pdfimages receives the min/max range.",
+            "Optional pages to extract, e.g. '1', '1-3', or '1,3,5-7'. pdfimages receives the " +
+            "min/max range.",
         }),
       ),
       prefix: Type.Optional(
@@ -692,7 +713,8 @@ export default function pdfExtension(pi: ExtensionAPI) {
       format: Type.Optional(
         Type.Union([Type.Literal("all"), Type.Literal("png"), Type.Literal("native")], {
           description:
-            "Extraction format: all preserves native where possible, png converts to PNG, native uses pdfimages defaults (default: all)",
+            "Extraction format: all preserves native where possible, png converts to PNG, native " +
+            "uses pdfimages defaults (default: all)",
         }),
       ),
       overwrite: Type.Optional(
@@ -721,7 +743,8 @@ export default function pdfExtension(pi: ExtensionAPI) {
         );
         if (existing.length > 0) {
           throw new Error(
-            `Output files with prefix ${prefix}- already exist in ${outputDir}. Set overwrite=true or choose a different prefix.`,
+            `Output files with prefix ${prefix}- already exist in ${outputDir}. Set ` +
+              `overwrite=true or choose a different prefix.`,
           );
         }
       }
@@ -797,7 +820,9 @@ export default function pdfExtension(pi: ExtensionAPI) {
         content: [
           {
             type: "text",
-            text: `Extracted ${images.length} embedded image(s) from ${pdfPath}\nOutput directory: ${outputDir}\nMetadata: ${metadataPath}`,
+            text:
+              `Extracted ${images.length} embedded image(s) from ${pdfPath}\nOutput ` +
+              `directory: ${outputDir}\nMetadata: ${metadataPath}`,
           },
         ],
         details: { ...metadata, metadataPath },

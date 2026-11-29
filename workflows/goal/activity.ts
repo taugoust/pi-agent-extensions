@@ -111,6 +111,10 @@ export async function readGoalSessionActivity(ctx: Context) {
     jobs,
     subagents,
     instructions:
-      "Use exact jobId with background_job status/output, or subagent jobId/childId/taskId with its status/result/prompt operations as appropriate. Inspect stale records before relying on them. Pending guidance reflects queued delivery, not all unanswered requests. Read further inventory with those tools when truncated. Activity alone is not a reason to wait; preserve independent goal work.",
+      "Use exact jobId with background_job status/output, or subagent jobId/childId/taskId with " +
+      "its status/result/prompt operations as appropriate. Inspect stale records before " +
+      "relying on them. Pending guidance reflects queued delivery, not all unanswered " +
+      "requests. Read further inventory with those tools when truncated. Activity alone is " +
+      "not a reason to wait; preserve independent goal work.",
   };
 }

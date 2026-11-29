@@ -172,13 +172,24 @@ export default function progressWidgetExtension(
     label: "Progress",
     executionMode: "sequential",
     description:
-      "Create the current goal or update its tasks. create starts work right away unless start is false. In an update, a step with an id changes that task and a step without one adds a task. Other tasks stay as they are. remove_task_ids removes tasks, only after the user changes the scope.",
+      "Create the current goal or update its tasks. create starts work right away unless start " +
+      "is false. In an update, a step with an id changes that task and a step without one adds " +
+      "a task. Other tasks stay as they are. remove_task_ids removes tasks, only after the " +
+      "user changes the scope.",
     promptSnippet: "Show users what has been done, what is happening now, and what is planned next",
     promptGuidelines: [
-      "Use update_progress for multi-step work when meaningful progress changes; skip simple tasks and avoid redundant updates.",
-      "Report actual progress. Use blocked when work depends on an external action or condition, include what is needed to continue in the step text, and do not mark blocked work completed.",
-      "Creation is authorization for bounded autonomous continuation unless start:false. Do not create a replacement to bypass a paused goal, permissions or workflow ownership. Resuming a paused goal still requires fresh user authorization.",
-      "Maintain required tasks and mark completed only with evidence. Keep existing task IDs when refining wording or blockers; omit IDs for new tasks. Omitted tasks remain unchanged. goal_complete verifies completion separately. Historical standalone checklists are read-only.",
+      "Use update_progress for multi-step work when meaningful progress changes; skip simple " +
+        "tasks and avoid redundant updates.",
+      "Report actual progress. Use blocked when work depends on an external action or condition, " +
+        "include what is needed to continue in the step text, and do not mark blocked work " +
+        "completed.",
+      "Creation is authorization for bounded autonomous continuation unless start:false. Do not " +
+        "create a replacement to bypass a paused goal, permissions or workflow ownership. " +
+        "Resuming a paused goal still requires fresh user authorization.",
+      "Maintain required tasks and mark completed only with evidence. Keep existing task IDs " +
+        "when refining wording or blockers; omit IDs for new tasks. Omitted tasks remain " +
+        "unchanged. goal_complete verifies completion separately. Historical standalone " +
+        "checklists are read-only.",
     ],
     parameters: ProgressParameters,
     prepareArguments: prepareProgressInput,

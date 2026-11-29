@@ -158,7 +158,8 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       // The merge gate: every PR the goal recorded is merged with green CI.
       const unmerged = await unmergedPrs(runtime, ctx, signal).catch(
         (error) =>
-          `its PRs could not be checked (${error instanceof Error ? error.message : String(error)})`,
+          `its PRs could not be checked ` +
+          `(${error instanceof Error ? error.message : String(error)})`,
       );
       const finalGoal = runtime.activeGoal;
       const prRejection =

@@ -120,7 +120,8 @@ try {
   assert.equal(state.data.isStreaming, false, "Loading an extension must not start a model turn");
   assert.equal(unexpectedTurn, false, "A model turn was started during package loading");
   console.log(
-    `PASS native immutable package registrations: ${expected.join(", ")}; offline and idle with no model turn`,
+    `PASS native immutable package registrations: ${expected.join(", ")}; offline and idle with ` +
+      `no model turn`,
   );
 } finally {
   fail(new Error("Check finished"));

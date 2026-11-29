@@ -4,21 +4,25 @@
 
 ### Added
 
-- **Manual editing of staged content**: When reviewing write/edit operations with Ctrl+O, you can now edit the staged files in your external editor
+- **Manual editing of staged content**: When reviewing write/edit operations with Ctrl+O, you can
+  now edit the staged files in your external editor
 - **Content update tracking**: The extension tracks which tool calls had their content modified
 - **Visual feedback**:
   - Notification when edited content is detected: "Using edited content"
   - Note appended to tool results showing content was modified with line diff stats
   - UI hint changes from "view externally" to "edit externally" when editing is enabled
-- **Live preview updates**: After editing in external editor, the review UI automatically reloads and displays the updated content/diff
+- **Live preview updates**: After editing in external editor, the review UI automatically reloads
+  and displays the updated content/diff
 
 ### How It Works
 
-1. **Review Phase**: Slow mode intercepts write/edit tool calls and stages content in `/tmp/pi-slow-mode-*/`
+1. **Review Phase**: Slow mode intercepts write/edit tool calls and stages content in
+   `/tmp/pi-slow-mode-*/`
 2. **External Editing**: Press Ctrl+O to open staged files in your `$EDITOR` or diff viewer
 3. **Content Reload**: After saving and closing the editor, the UI reloads the modified content
 4. **Approval**: Review the changes and press Enter to approve or Esc to reject
-5. **Execution**: The actual write/edit operation uses your edited content, not the LLM's original proposal
+5. **Execution**: The actual write/edit operation uses your edited content, not the LLM's original
+   proposal
 
 ### What Gets Updated
 
@@ -29,7 +33,8 @@
 
 ### Why the Snippet Shows Original Content
 
-The collapsed snippet (what you see with "ctrl+o to expand") shows the LLM's original proposal, not your edited version. This is **intentional** because:
+The collapsed snippet (what you see with "ctrl+o to expand") shows the LLM's original proposal, not
+your edited version. This is **intentional** because:
 
 - It preserves a record of what the LLM proposed vs. what was actually applied
 - The snippet is rendered before interception happens (technical limitation)
@@ -55,5 +60,6 @@ Result shows: "Note: Content was modified in slow mode review before writing (+0
 
 - **Tracking**: Uses a Map<toolCallId, {original, edited}> to track modifications
 - **Content mutation**: Modifies the `input.content` / `input.newText` parameters directly
-- **Event flow**: tool_call (intercept) → review → modify input → tool executes → tool_result (annotate)
+- **Event flow**: tool_call (intercept) → review → modify input → tool executes → tool_result
+  (annotate)
 - **Cleanup**: Edited call tracking is cleaned up immediately after tool result is processed

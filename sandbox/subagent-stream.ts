@@ -209,7 +209,10 @@ export function truncateByBytes(text: string, maxBytes = MAX_SUBAGENT_RESULT_BYT
   let prefix = text.slice(0, lo);
   const finalCodeUnit = prefix.charCodeAt(prefix.length - 1);
   if (finalCodeUnit >= 0xd800 && finalCodeUnit <= 0xdbff) prefix = prefix.slice(0, -1);
-  return `${prefix}\n\n… truncated at ${formatByteCount(maxBytes)} (${formatByteCount(bytes)} total)`;
+  return (
+    `${prefix}\n\n… truncated at ${formatByteCount(maxBytes)} ` +
+    `(${formatByteCount(bytes)} total)`
+  );
 }
 
 function boundedString(value: unknown, maxBytes = MAX_METADATA_BYTES): string | undefined {
@@ -227,7 +230,11 @@ function sanitizedDiagnostic(value: unknown): string | undefined {
   return text
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(
-      /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|password|passwd|secret)\b\s*[:=]\s*[^\s,;]+/gi,
+      new RegExp(
+        String.raw`\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|` +
+          String.raw`cookie|password|passwd|secret)\b\s*[:=]\s*[^\s,;]+`,
+        "gi",
+      ),
       "$1=[redacted]",
     )
     .replace(
@@ -795,9 +802,15 @@ function summarizeLiveSubagentToolCall(toolName: string, value: unknown): string
   if (toolName === "ls")
     return `ls ${liveArgument(args.path) === "..." ? "." : liveArgument(args.path)}`;
   if (toolName === "find")
-    return `find ${liveArgument(args.pattern) === "..." ? "*" : liveArgument(args.pattern)} in ${liveArgument(args.path) === "..." ? "." : liveArgument(args.path)}`;
+    return (
+      `find ${liveArgument(args.pattern) === "..." ? "*" : liveArgument(args.pattern)} ` +
+      `in ${liveArgument(args.path) === "..." ? "." : liveArgument(args.path)}`
+    );
   if (toolName === "grep")
-    return `grep /${liveArgument(args.pattern) === "..." ? "" : liveArgument(args.pattern)}/ in ${liveArgument(args.path) === "..." ? "." : liveArgument(args.path)}`;
+    return (
+      `grep /${liveArgument(args.pattern) === "..." ? "" : liveArgument(args.pattern)}/ ` +
+      `in ${liveArgument(args.path) === "..." ? "." : liveArgument(args.path)}`
+    );
   return toolName;
 }
 
@@ -981,7 +994,10 @@ export function processSubagentStdoutLine(state: SubagentStreamState, line: stri
     state.toolStatus = `[running ${call.name}]`;
     liveToolStatuses.set(
       state,
-      `${state.toolStatus} ${truncateByBytes(summarizeLiveSubagentToolCall(call.name, call.args), MAX_LIVE_TOOL_STATUS_BYTES)}`,
+      `${state.toolStatus} ${truncateByBytes(
+        summarizeLiveSubagentToolCall(call.name, call.args),
+        MAX_LIVE_TOOL_STATUS_BYTES,
+      )}`,
     );
   } else if (eventType === "tool_execution_update" && source.partialResult) {
     const text = toolResultText(source.partialResult);
@@ -1058,7 +1074,8 @@ export function appendSubagentStdoutChunk(state: SubagentStreamState, chunk: str
       recordProtocolDiagnostic(
         state,
         "oversized_line",
-        `${bufferedEventType ? `${bufferedEventType}: ` : ""}more than ${formatByteCount(bufferedLimit)}`,
+        `${bufferedEventType ? `${bufferedEventType}: ` : ""}` +
+          `more than ${formatByteCount(bufferedLimit)}`,
       );
     }
     state.stdoutBuffer = "";

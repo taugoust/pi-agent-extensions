@@ -48,7 +48,8 @@ export default function (pi: ExtensionAPI) {
       } else if (disposition.kind === "unavailable") {
         reportFailure(
           ctx,
-          "AgentSH direnv refresh is unavailable; full AgentSH mode will not run direnv in the parent",
+          "AgentSH direnv refresh is unavailable; full AgentSH mode will not run direnv in the " +
+            "parent",
         );
       } else {
         await runDirenv(cwd, ctx);
@@ -96,7 +97,8 @@ export default function (pi: ExtensionAPI) {
       case "not_allowed":
         reportFailure(
           ctx,
-          "direnv environment is not allowed; run `direnv allow` through bash in this supervised session",
+          "direnv environment is not allowed; run `direnv allow` through bash in this supervised " +
+            "session",
           "warning",
         );
         return;

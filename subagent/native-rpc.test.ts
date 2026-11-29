@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { NativeSubagentRpcSession, spawnNativeSubagentProcess } from "./native-rpc.js";
 
-const fixtureSource = String.raw`
+const fixtureSource =
+  String.raw`
 let input = "";
 let tail = Promise.resolve();
 let initial = true;
@@ -59,10 +60,12 @@ function userEnd(text) {
 }
 function assistantStart() {
   send({ type: "message_start", message: { role: "assistant", content: [] } });
-  send({ type: "message_update", assistantMessageEvent: { type: "text_start", contentIndex: 0 }, usage: {} });
+  send({ type: "message_update", assistantMessageEvent: { type: "text_start", contentIndex: 0 }, ` +
+  String.raw`usage: {} });
 }
 function assistantDelta(text) {
-  send({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text }, usage: {} });
+  send({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, ` +
+  String.raw`delta: text }, usage: {} });
 }
 function assistantEnd(text, stopReason = "stop") {
   send({ type: "message_end", message: {
@@ -78,7 +81,8 @@ function beginInitialRun(message) {
   assistantStart();
   assistantDelta("old response");
 }
-async function finishControlled(message, answer = "controlled \u2028 🌍 answer", deliver = () => {}) {
+async function finishControlled(message, answer = "controlled \u2028 🌍 answer", deliver = () => ` +
+  String.raw`{}) {
   if (initialRunning) {
     assistantEnd("old response");
     initialRunning = false;
@@ -86,7 +90,8 @@ async function finishControlled(message, answer = "controlled \u2028 🌍 answer
   deliver();
   userEnd(message);
   assistantStart();
-  await sendSplit({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: answer }, usage: {} });
+  await sendSplit({ type: "message_update", assistantMessageEvent: { type: "text_delta", ` +
+  String.raw`contentIndex: 0, delta: answer }, usage: {} });
   assistantEnd(answer);
   send({ type: "fixture_commands", commands });
   send({ type: "agent_end", messages: [] });
@@ -109,11 +114,16 @@ async function handle(command) {
     response("prompt", command.id);
     agentStreaming = true;
     send({ type: "agent_start" }); userEnd(command.message);
-    send({ type: "extension_ui_request", id: "owned-job", method: "input", title: "pi-parent-background-job-v1", placeholder: JSON.stringify({toolCallId:"job-call",params:{action:"start",command:"printf fixture"}}) });
+    send({ type: "extension_ui_request", id: "owned-job", method: "input", title: ` +
+  String.raw`"pi-parent-background-job-v1", placeholder: ` +
+  String.raw`JSON.stringify({toolCallId:"job-call",params:{action:"start",command:"printf ` +
+  String.raw`fixture"}}) });
     return;
   }
   if (command.type === "compact") {
-    if (mode === "compact-small") { send({id:command.id,type:"response",command:"compact",success:false,error:"Nothing to compact (session too small)"}); return; }
+    if (mode === "compact-small") { ` +
+  String.raw`send({id:command.id,type:"response",command:"compact",success:false,` +
+  String.raw`error:"Nothing to compact (session too small)"}); return; }
     send({type:"fixture_compacted"});
     response("compact", command.id, {summary:"saved checkpoint"});
     return;
@@ -122,7 +132,8 @@ async function handle(command) {
     stateResponse(command.id);
     return;
   }
-  commands.push({ type: command.type, message: command.message, streamingBehavior: command.streamingBehavior });
+  commands.push({ type: command.type, message: command.message, streamingBehavior: ` +
+  String.raw`command.streamingBehavior });
 
   if (mode === "unexpected-exit") {
     process.exit(42);
@@ -148,7 +159,8 @@ async function handle(command) {
   }
 
   if (command.type === "extension_ui_response") {
-    if (command.id !== "child-dialog" || command.cancelled !== true) throw new Error("generic child dialog was not cancelled");
+    if (command.id !== "child-dialog" || command.cancelled !== true) throw new Error("generic ` +
+  String.raw`child dialog was not cancelled");
     uiCancelled = true;
     response("prompt", initialPromptId);
     beginInitialRun("initial task");
@@ -156,14 +168,18 @@ async function handle(command) {
   }
   if (command.type === "prompt" && initial) {
     initial = false;
-    if (mode === "handled-initial" || mode === "handled-initial-pending" || mode === "compact-small") {
-      if (mode === "handled-initial-pending") await new Promise((resolve) => setTimeout(resolve, 30));
+    if (mode === "handled-initial" || mode === "handled-initial-pending" || mode === ` +
+  String.raw`"compact-small") {
+      if (mode === "handled-initial-pending") await new Promise((resolve) => setTimeout(resolve, ` +
+  String.raw`30));
       response("prompt", command.id);
       return;
     }
     initialPromptId = command.id;
-    send({ type: "extension_ui_request", id: "child-notify", method: "notify", message: "ignore safely" });
-    send({ type: "extension_ui_request", id: "child-dialog", method: "confirm", title: "must fail closed" });
+    send({ type: "extension_ui_request", id: "child-notify", method: "notify", message: "ignore ` +
+  String.raw`safely" });
+    send({ type: "extension_ui_request", id: "child-dialog", method: "confirm", title: "must ` +
+  String.raw`fail closed" });
     return;
   }
   if (command.type === "clear_queue") {
@@ -186,7 +202,8 @@ async function handle(command) {
     return;
   }
   if (command.type === "prompt" && mode === "interrupt") {
-    if (command.streamingBehavior !== undefined) throw new Error("interrupt replacement prompt must start idle");
+    if (command.streamingBehavior !== undefined) throw new Error("interrupt replacement prompt ` +
+  String.raw`must start idle");
     response("prompt", command.id);
     agentStreaming = true;
     send({ type: "agent_start" });
@@ -194,7 +211,8 @@ async function handle(command) {
     return;
   }
   if (command.type === "prompt" && mode === "settle-race") {
-    if (command.streamingBehavior !== "steer") throw new Error("settle race did not use prompt steering");
+    if (command.streamingBehavior !== "steer") throw new Error("settle race did not use prompt ` +
+  String.raw`steering");
     assistantEnd("old response");
     initialRunning = false;
     send({ type: "agent_end", messages: [] });
@@ -224,7 +242,8 @@ async function handle(command) {
   }
   if (command.type === "prompt" && mode === "serial") {
     const behavior = expectedBehavior(command);
-    if (command.streamingBehavior !== behavior) throw new Error("serialized prompt used the wrong streaming behavior");
+    if (command.streamingBehavior !== behavior) throw new Error("serialized prompt used the ` +
+  String.raw`wrong streaming behavior");
     controlCount += 1;
     if (controlCount === 1) {
       const deliver = queueControl(command);
@@ -253,12 +272,15 @@ async function handle(command) {
     }
     return;
   }
-  if (command.type === "prompt" && (mode === "steer" || mode === "follow_up" || mode === "transform")) {
+  if (command.type === "prompt" && (mode === "steer" || mode === "follow_up" || mode === ` +
+  String.raw`"transform")) {
     const behavior = mode === "follow_up" ? "followUp" : "steer";
-    if (command.streamingBehavior !== behavior || !uiCancelled) throw new Error("unexpected conversational control command");
+    if (command.streamingBehavior !== behavior || !uiCancelled) throw new Error("unexpected ` +
+  String.raw`conversational control command");
     const deliveredText = mode === "transform" ? "rewritten child input" : command.message;
     const deliver = queueControl(command, deliveredText);
-    await finishControlled(deliveredText, mode === "transform" ? "transformed answer" : undefined, deliver);
+    await finishControlled(deliveredText, mode === "transform" ? "transformed answer" : ` +
+  String.raw`undefined, deliver);
     return;
   }
   throw new Error("unexpected command " + JSON.stringify(command));
@@ -313,7 +335,8 @@ if (process.argv[2] === "descendant") {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   descendant.once("message", () => {
-    writeFileSync(statePath, JSON.stringify({ pid: descendant.pid, startToken: startToken(descendant.pid) }));
+    writeFileSync(statePath, JSON.stringify({ pid: descendant.pid, startToken: ` +
+    String.raw`startToken(descendant.pid) }));
     process.stdout.write("descendant-ready\n");
   });
   process.on("SIGTERM", () => process.exit(0));

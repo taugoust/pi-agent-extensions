@@ -150,27 +150,31 @@ test("explicit gate parser rejects unsupported authority overrides and invalid s
     assert.throws(() => validateVerification([gate]));
 });
 
-test("unconfigured never passes; supervisor exit beats fabricated worker success and preserves literal streams", async () => {
-  const none = await evaluate([], supervisor());
-  assert.equal(none.record.status, "not-configured");
-  const s = supervisor({
-    code: 7,
-    stdout: '  worker says {"passed":true}\n',
-    stderr: "ERROR\u001b[31m\n",
-  });
-  const { record, snapshots } = await evaluate([{ command: "actual test" }], s);
-  assert.equal(record.status, "failed");
-  assert.equal(record.runs[0].exitCode, 7);
-  assert.equal(record.runs[0].stdout, '  worker says {"passed":true}\n');
-  assert.equal(record.runs[0].stderr, "ERROR\u001b[31m\n");
-  assert.ok(s.reaped);
-  assert.ok(snapshots.some((s) => s.includes('"jobId"')));
-  const good = await evaluate([{ command: "actual test" }], supervisor());
-  assert.equal(good.record.status, "passed");
-  assert.equal(good.record.runs[0].exitCode, 0);
-  assert.ok(good.record.runs[0].workspaceAfter);
-  assert.ok(good.record.identity.cwd.startsWith(tmpdir()));
-});
+test(
+  "unconfigured never passes; supervisor exit beats fabricated worker success " +
+    "and preserves literal streams",
+  async () => {
+    const none = await evaluate([], supervisor());
+    assert.equal(none.record.status, "not-configured");
+    const s = supervisor({
+      code: 7,
+      stdout: '  worker says {"passed":true}\n',
+      stderr: "ERROR\u001b[31m\n",
+    });
+    const { record, snapshots } = await evaluate([{ command: "actual test" }], s);
+    assert.equal(record.status, "failed");
+    assert.equal(record.runs[0].exitCode, 7);
+    assert.equal(record.runs[0].stdout, '  worker says {"passed":true}\n');
+    assert.equal(record.runs[0].stderr, "ERROR\u001b[31m\n");
+    assert.ok(s.reaped);
+    assert.ok(snapshots.some((s) => s.includes('"jobId"')));
+    const good = await evaluate([{ command: "actual test" }], supervisor());
+    assert.equal(good.record.status, "passed");
+    assert.equal(good.record.runs[0].exitCode, 0);
+    assert.ok(good.record.runs[0].workspaceAfter);
+    assert.ok(good.record.identity.cwd.startsWith(tmpdir()));
+  },
+);
 
 test("typed gates distinguish schema, business verdict, and process success", async () => {
   const gate: VerificationGate = {
@@ -212,94 +216,105 @@ test("typed gates distinguish schema, business verdict, and process success", as
   );
 });
 
-test("timeout, cancellation, denied permission, and unavailable backend cannot pass; cancellation reaps", async () => {
-  const timeout = supervisor({ running: true });
-  assert.equal(
-    (await evaluate([{ command: "wait forever", timeoutMs: 20 }], timeout)).record.status,
-    "timed-out",
-  );
-  assert.ok(timeout.cancelled);
-  assert.ok(timeout.reaped);
-  const controller = new AbortController(),
-    cancel = supervisor({ running: true, onWait: () => controller.abort() });
-  assert.equal(
-    (await evaluate([{ command: "cancel" }], cancel, controller.signal)).record.status,
-    "cancelled",
-  );
-  assert.ok(cancel.cancelled);
-  assert.ok(cancel.reaped);
-  const denied = supervisor({ deny: true });
-  assert.equal((await evaluate([{ command: "denied" }], denied)).record.status, "unavailable");
-  const cwd = temp();
-  try {
-    const record = initialVerification(identity(cwd), [{ command: "missing" }]);
-    await runVerification(record, [{ command: "missing" }], undefined, () => {});
-    assert.equal(record.status, "unavailable");
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
-  const cleanup = supervisor({ cleanupFail: true });
-  assert.equal(
-    (await evaluate([{ command: "pass but cannot cleanup" }], cleanup)).record.status,
-    "unavailable",
-  );
-});
-
-test("workspace changes including ignored/untracked bytes invalidate evidence; symlinks fail closed", async () => {
-  const cwd = temp(),
-    gates = [{ command: "check" }];
-  try {
-    writeFileSync(join(cwd, "input"), "before");
-    const record = initialVerification(identity(cwd), gates);
-    await runVerification(record, gates, supervisor().jobs, () => {});
-    assert.equal(currentVerification(record, identity(cwd), gates).status, "passed");
-    const corrupted = structuredClone(record);
-    corrupted.runs[0].exitCode = 7;
-    assert.notEqual(
-      currentVerification(corrupted, identity(cwd), gates).status,
-      "passed",
-      "durable status alone cannot override real exit",
-    );
-    writeFileSync(join(cwd, "input"), "after");
-    assert.equal(currentVerification(record, identity(cwd), gates).status, "stale");
-    writeFileSync(join(cwd, "ignored-new"), "input");
-    assert.equal(currentVerification(record, identity(cwd), gates).status, "stale");
+test(
+  "timeout, cancellation, denied permission, and unavailable backend " +
+    "cannot pass; cancellation reaps",
+  async () => {
+    const timeout = supervisor({ running: true });
     assert.equal(
-      currentVerification(record, { ...identity(cwd), attempt: 2 }, gates).status,
-      "interrupted",
+      (await evaluate([{ command: "wait forever", timeoutMs: 20 }], timeout)).record.status,
+      "timed-out",
     );
+    assert.ok(timeout.cancelled);
+    assert.ok(timeout.reaped);
+    const controller = new AbortController(),
+      cancel = supervisor({ running: true, onWait: () => controller.abort() });
     assert.equal(
-      currentVerification(record, identity(cwd), [{ command: "different" }]).status,
-      "interrupted",
+      (await evaluate([{ command: "cancel" }], cancel, controller.signal)).record.status,
+      "cancelled",
     );
-    symlinkSync("input", join(cwd, "link"));
-    assert.throws(() => workspaceIdentity(cwd));
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
+    assert.ok(cancel.cancelled);
+    assert.ok(cancel.reaped);
+    const denied = supervisor({ deny: true });
+    assert.equal((await evaluate([{ command: "denied" }], denied)).record.status, "unavailable");
+    const cwd = temp();
+    try {
+      const record = initialVerification(identity(cwd), [{ command: "missing" }]);
+      await runVerification(record, [{ command: "missing" }], undefined, () => {});
+      assert.equal(record.status, "unavailable");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+    const cleanup = supervisor({ cleanupFail: true });
+    assert.equal(
+      (await evaluate([{ command: "pass but cannot cleanup" }], cleanup)).record.status,
+      "unavailable",
+    );
+  },
+);
 
-test("nested worktree identity includes sibling inputs and detects mutation during a gate", async () => {
-  const cwd = temp(),
-    gates = [{ command: "read input" }];
-  try {
-    mkdirSync(join(cwd, ".git"));
-    mkdirSync(join(cwd, "nested"));
-    writeFileSync(join(cwd, "sibling"), "before");
-    const nested = join(cwd, "nested"),
-      record = initialVerification(identity(nested), gates);
-    await runVerification(
-      record,
-      gates,
-      supervisor({ onWait: () => writeFileSync(join(cwd, "sibling"), "after") }).jobs,
-      () => {},
-    );
-    assert.equal(record.status, "stale");
-    assert.notEqual(record.runs[0].workspaceBefore, record.runs[0].workspaceAfter);
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
+test(
+  "workspace changes including ignored/untracked bytes invalidate evidence; " +
+    "symlinks fail closed",
+  async () => {
+    const cwd = temp(),
+      gates = [{ command: "check" }];
+    try {
+      writeFileSync(join(cwd, "input"), "before");
+      const record = initialVerification(identity(cwd), gates);
+      await runVerification(record, gates, supervisor().jobs, () => {});
+      assert.equal(currentVerification(record, identity(cwd), gates).status, "passed");
+      const corrupted = structuredClone(record);
+      corrupted.runs[0].exitCode = 7;
+      assert.notEqual(
+        currentVerification(corrupted, identity(cwd), gates).status,
+        "passed",
+        "durable status alone cannot override real exit",
+      );
+      writeFileSync(join(cwd, "input"), "after");
+      assert.equal(currentVerification(record, identity(cwd), gates).status, "stale");
+      writeFileSync(join(cwd, "ignored-new"), "input");
+      assert.equal(currentVerification(record, identity(cwd), gates).status, "stale");
+      assert.equal(
+        currentVerification(record, { ...identity(cwd), attempt: 2 }, gates).status,
+        "interrupted",
+      );
+      assert.equal(
+        currentVerification(record, identity(cwd), [{ command: "different" }]).status,
+        "interrupted",
+      );
+      symlinkSync("input", join(cwd, "link"));
+      assert.throws(() => workspaceIdentity(cwd));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "nested worktree identity includes sibling inputs " + "and detects mutation during a gate",
+  async () => {
+    const cwd = temp(),
+      gates = [{ command: "read input" }];
+    try {
+      mkdirSync(join(cwd, ".git"));
+      mkdirSync(join(cwd, "nested"));
+      writeFileSync(join(cwd, "sibling"), "before");
+      const nested = join(cwd, "nested"),
+        record = initialVerification(identity(nested), gates);
+      await runVerification(
+        record,
+        gates,
+        supervisor({ onWait: () => writeFileSync(join(cwd, "sibling"), "after") }).jobs,
+        () => {},
+      );
+      assert.equal(record.status, "stale");
+      assert.notEqual(record.runs[0].workspaceBefore, record.runs[0].workspaceAfter);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
 
 test("timeout includes permission wait before dispatch", async () => {
   const cwd = temp(),
@@ -344,39 +359,47 @@ test("a storage failure after dispatch cancels active work but retains terminal 
   }
 });
 
-test("restart recovers interrupted supervised work without replay and keeps cleanup evidence durable", async () => {
-  const cwd = temp(),
-    gates = [{ command: "interrupted" }],
-    s = supervisor({ running: true });
-  try {
-    const record = initialVerification(identity(cwd), gates);
-    record.status = "checking";
-    record.runs.push({
-      gate: gates[0],
-      status: "checking",
-      startedAt: new Date().toISOString(),
-      jobId,
-      dispatchId: `verify:${"c".repeat(32)}:${"a".repeat(24)}`,
-      dispatchState: "observed",
-      exitCode: null,
-      stdout: "",
-      stderr: "",
-      truncated: false,
-    });
-    const restored = currentVerification(JSON.parse(JSON.stringify(record)), identity(cwd), gates);
-    assert.equal(restored.status, "interrupted");
-    let persisted = 0;
-    await recoverVerification(restored, s.jobs, () => persisted++);
-    assert.equal(s.starts, 0);
-    assert.ok(s.cancelled);
-    assert.ok(s.reaped);
-    assert.ok(persisted >= 2);
-    assert.equal(restored.status, "interrupted");
-    assert.equal(restored.runs[0].stdout, "literal stdout\n");
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
+test(
+  "restart recovers interrupted supervised work without replay " +
+    "and keeps cleanup evidence durable",
+  async () => {
+    const cwd = temp(),
+      gates = [{ command: "interrupted" }],
+      s = supervisor({ running: true });
+    try {
+      const record = initialVerification(identity(cwd), gates);
+      record.status = "checking";
+      record.runs.push({
+        gate: gates[0],
+        status: "checking",
+        startedAt: new Date().toISOString(),
+        jobId,
+        dispatchId: `verify:${"c".repeat(32)}:${"a".repeat(24)}`,
+        dispatchState: "observed",
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+      });
+      const restored = currentVerification(
+        JSON.parse(JSON.stringify(record)),
+        identity(cwd),
+        gates,
+      );
+      assert.equal(restored.status, "interrupted");
+      let persisted = 0;
+      await recoverVerification(restored, s.jobs, () => persisted++);
+      assert.equal(s.starts, 0);
+      assert.ok(s.cancelled);
+      assert.ok(s.reaped);
+      assert.ok(persisted >= 2);
+      assert.equal(restored.status, "interrupted");
+      assert.equal(restored.runs[0].stdout, "literal stdout\n");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
 
 function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerManifest {
   return {
@@ -409,166 +432,182 @@ const delivered = {
   remaining: [],
 };
 
-test("native worker cannot publish premature delivered receipt; report exposes unmodified evidence", async () => {
-  const directory = temp(),
-    cwd = temp(),
-    gates = [{ command: "test gate" }],
-    store = new TuiWorkerStore(directory),
-    manifest = manifestAt(directory, gates);
-  store.writeManifest(manifest);
-  let release!: () => void;
-  const blocked = new Promise<void>((r) => (release = r)),
-    s = supervisor({ code: 9 });
-  const start = s.jobs.start;
-  s.jobs.start = async (...args) => {
-    await blocked;
-    return start(...args);
-  };
-  const adapter = {
-    isIdle: () => true,
-    verificationCwd: () => cwd,
-    verificationJobs: () => s.jobs,
-    send() {},
-    abort() {},
-    shutdown() {},
-  };
-  const worker = new TuiWorkerServer(store, adapter);
-  try {
-    worker.running(true);
-    worker.outcome(delivered);
-    worker.settled({ assistant: { content: "worker fabricated success" } });
-    let reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "pending"));
-    assert.equal((reply.data as any).active, true);
-    assert.equal((reply.data as any).accepted_delivery, false);
-    assert.equal(store.readState().lastReport, undefined);
-    assert.equal(
-      store.readState().events.some((e) => e.kind === "outcome" || e.kind === "settled"),
-      false,
-    );
-    release();
-    await (worker as any).verificationFlight;
-    reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "finished"));
-    assert.equal((reply.data as any).worker_finished, true);
-    assert.equal((reply.data as any).verification.status, "failed");
-    assert.equal((reply.data as any).accepted_delivery, false);
-    assert.equal((reply.data as any).review, "not-configured");
-    const report = readPrivateJson(store.readState().lastReport!) as any;
-    assert.equal(report.runtimeVerification.runs[0].exitCode, 9);
-    assert.equal(report.runtimeVerification.runs[0].stdout, "literal stdout\n");
-    assert.equal(store.readState().events.filter((e) => e.kind === "settled").length, 1);
-    worker.settled({ duplicate: true });
-    assert.equal(store.readState().events.filter((e) => e.kind === "settled").length, 1);
-    chmodSync(store.path("state.json"), 0o644);
-    assert.throws(() => store.readState());
-  } finally {
-    release();
-    await worker.close();
-    rmSync(directory, { recursive: true, force: true });
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
-
-test("native passing check permits only delivered claim; backend missing and epoch mismatch fail closed", async () => {
-  const directory = temp(),
-    cwd = temp(),
-    gates = [{ command: "test gate" }],
-    store = new TuiWorkerStore(directory),
-    manifest = manifestAt(directory, gates);
-  store.writeManifest(manifest);
-  const s = supervisor();
-  const adapter = {
-    isIdle: () => true,
-    verificationCwd: () => cwd,
-    verificationJobs: () => s.jobs,
-    send() {},
-    abort() {},
-    shutdown() {},
-  };
-  let worker = new TuiWorkerServer(store, adapter);
-  try {
-    worker.running(true);
-    worker.outcome(delivered);
-    worker.settled({ assistant: { content: "done" } });
-    await (worker as any).verificationFlight;
-    let reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "pass"));
-    assert.equal((reply.data as any).accepted_delivery, true);
-    writeFileSync(join(cwd, "changed"), "stale");
-    reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "stale"));
-    assert.equal((reply.data as any).verification.status, "stale");
-    assert.equal((reply.data as any).accepted_delivery, false);
-    await worker.close();
-    worker = new TuiWorkerServer(store, { ...adapter, verificationJobs: () => undefined });
-    worker.running(true);
-    worker.outcome(delivered);
-    worker.settled({ assistant: { content: "done" } });
-    await (worker as any).verificationFlight;
-    reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "missing"));
-    assert.equal((reply.data as any).verification.status, "unavailable");
-    assert.equal((reply.data as any).accepted_delivery, false);
-    const request = workerRequest(manifest, { operation: "status" }, "foreign");
-    request.workerEpoch = "f".repeat(32);
-    assert.equal((await worker.handle(request)).ok, false);
-  } finally {
-    await worker.close();
-    rmSync(directory, { recursive: true, force: true });
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
-
-test("a committed verification scope fingerprints declared inputs only and fails closed when malformed", () => {
-  const cwd = temp(),
-    scope = (value: unknown) =>
-      writeFileSync(join(cwd, ".pi", "verification-scope.json"), JSON.stringify(value));
-  try {
-    mkdirSync(join(cwd, ".git"));
-    mkdirSync(join(cwd, ".pi"));
-    mkdirSync(join(cwd, "src", "generated"), { recursive: true });
-    mkdirSync(join(cwd, "node_modules"));
-    writeFileSync(join(cwd, "src", "a.ts"), "one");
-    writeFileSync(join(cwd, "src", "generated", "out.js"), "built");
-    writeFileSync(join(cwd, "node_modules", "dep.js"), "dep");
-    // A Nix build-result link outside the declared inputs.
-    symlinkSync(tmpdir(), join(cwd, "result"));
-    assert.throws(
-      () => workspaceIdentity(cwd),
-      /unsupported entry: \/result/,
-      "without a scope every entry counts",
-    );
-    scope({ version: 1, inputs: ["src"], outputs: ["src/generated"] });
-    const before = workspaceIdentity(cwd);
-    writeFileSync(join(cwd, "src", "generated", "out.js"), "rebuilt");
-    writeFileSync(join(cwd, "node_modules", "dep.js"), "changed dependency");
-    assert.equal(
-      workspaceIdentity(cwd),
-      before,
-      "declared outputs and undeclared paths do not change identity",
-    );
-    writeFileSync(join(cwd, "src", "a.ts"), "two");
-    assert.notEqual(workspaceIdentity(cwd), before, "a declared input change revokes acceptance");
-    const current = workspaceIdentity(cwd);
-    scope({ version: 1, inputs: ["src", "node_modules"], outputs: ["src/generated"] });
-    assert.notEqual(workspaceIdentity(cwd), current, "editing the scope itself changes identity");
-    symlinkSync("a.ts", join(cwd, "src", "link"));
-    assert.throws(
-      () => workspaceIdentity(cwd),
-      /unsupported entry: \/src\/link/,
-      "symlinks inside inputs still fail closed",
-    );
-    rmSync(join(cwd, "src", "link"));
-    for (const bad of [
-      { version: 1, inputs: [] },
-      { version: 1, inputs: ["../outside"] },
-      { version: 1, inputs: ["/abs"] },
-      { version: 1, inputs: ["src"], extra: true },
-      { version: 2, inputs: ["src"] },
-      { version: 1, inputs: [".git"] },
-    ]) {
-      scope(bad);
-      assert.throws(() => workspaceIdentity(cwd), /verification-scope\.json/, JSON.stringify(bad));
+test(
+  "native worker cannot publish premature delivered receipt; " +
+    "report exposes unmodified evidence",
+  async () => {
+    const directory = temp(),
+      cwd = temp(),
+      gates = [{ command: "test gate" }],
+      store = new TuiWorkerStore(directory),
+      manifest = manifestAt(directory, gates);
+    store.writeManifest(manifest);
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r)),
+      s = supervisor({ code: 9 });
+    const start = s.jobs.start;
+    s.jobs.start = async (...args) => {
+      await blocked;
+      return start(...args);
+    };
+    const adapter = {
+      isIdle: () => true,
+      verificationCwd: () => cwd,
+      verificationJobs: () => s.jobs,
+      send() {},
+      abort() {},
+      shutdown() {},
+    };
+    const worker = new TuiWorkerServer(store, adapter);
+    try {
+      worker.running(true);
+      worker.outcome(delivered);
+      worker.settled({ assistant: { content: "worker fabricated success" } });
+      let reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "pending"));
+      assert.equal((reply.data as any).active, true);
+      assert.equal((reply.data as any).accepted_delivery, false);
+      assert.equal(store.readState().lastReport, undefined);
+      assert.equal(
+        store.readState().events.some((e) => e.kind === "outcome" || e.kind === "settled"),
+        false,
+      );
+      release();
+      await (worker as any).verificationFlight;
+      reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "finished"));
+      assert.equal((reply.data as any).worker_finished, true);
+      assert.equal((reply.data as any).verification.status, "failed");
+      assert.equal((reply.data as any).accepted_delivery, false);
+      assert.equal((reply.data as any).review, "not-configured");
+      const report = readPrivateJson(store.readState().lastReport!) as any;
+      assert.equal(report.runtimeVerification.runs[0].exitCode, 9);
+      assert.equal(report.runtimeVerification.runs[0].stdout, "literal stdout\n");
+      assert.equal(store.readState().events.filter((e) => e.kind === "settled").length, 1);
+      worker.settled({ duplicate: true });
+      assert.equal(store.readState().events.filter((e) => e.kind === "settled").length, 1);
+      chmodSync(store.path("state.json"), 0o644);
+      assert.throws(() => store.readState());
+    } finally {
+      release();
+      await worker.close();
+      rmSync(directory, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
     }
-    writeFileSync(join(cwd, ".pi", "verification-scope.json"), "{not json");
-    assert.throws(() => workspaceIdentity(cwd));
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
+  },
+);
+
+test(
+  "native passing check permits only delivered claim; " +
+    "backend missing and epoch mismatch fail closed",
+  async () => {
+    const directory = temp(),
+      cwd = temp(),
+      gates = [{ command: "test gate" }],
+      store = new TuiWorkerStore(directory),
+      manifest = manifestAt(directory, gates);
+    store.writeManifest(manifest);
+    const s = supervisor();
+    const adapter = {
+      isIdle: () => true,
+      verificationCwd: () => cwd,
+      verificationJobs: () => s.jobs,
+      send() {},
+      abort() {},
+      shutdown() {},
+    };
+    let worker = new TuiWorkerServer(store, adapter);
+    try {
+      worker.running(true);
+      worker.outcome(delivered);
+      worker.settled({ assistant: { content: "done" } });
+      await (worker as any).verificationFlight;
+      let reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "pass"));
+      assert.equal((reply.data as any).accepted_delivery, true);
+      writeFileSync(join(cwd, "changed"), "stale");
+      reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "stale"));
+      assert.equal((reply.data as any).verification.status, "stale");
+      assert.equal((reply.data as any).accepted_delivery, false);
+      await worker.close();
+      worker = new TuiWorkerServer(store, { ...adapter, verificationJobs: () => undefined });
+      worker.running(true);
+      worker.outcome(delivered);
+      worker.settled({ assistant: { content: "done" } });
+      await (worker as any).verificationFlight;
+      reply = await worker.handle(workerRequest(manifest, { operation: "status" }, "missing"));
+      assert.equal((reply.data as any).verification.status, "unavailable");
+      assert.equal((reply.data as any).accepted_delivery, false);
+      const request = workerRequest(manifest, { operation: "status" }, "foreign");
+      request.workerEpoch = "f".repeat(32);
+      assert.equal((await worker.handle(request)).ok, false);
+    } finally {
+      await worker.close();
+      rmSync(directory, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "a committed verification scope fingerprints declared inputs only " +
+    "and fails closed when malformed",
+  () => {
+    const cwd = temp(),
+      scope = (value: unknown) =>
+        writeFileSync(join(cwd, ".pi", "verification-scope.json"), JSON.stringify(value));
+    try {
+      mkdirSync(join(cwd, ".git"));
+      mkdirSync(join(cwd, ".pi"));
+      mkdirSync(join(cwd, "src", "generated"), { recursive: true });
+      mkdirSync(join(cwd, "node_modules"));
+      writeFileSync(join(cwd, "src", "a.ts"), "one");
+      writeFileSync(join(cwd, "src", "generated", "out.js"), "built");
+      writeFileSync(join(cwd, "node_modules", "dep.js"), "dep");
+      // A Nix build-result link outside the declared inputs.
+      symlinkSync(tmpdir(), join(cwd, "result"));
+      assert.throws(
+        () => workspaceIdentity(cwd),
+        /unsupported entry: \/result/,
+        "without a scope every entry counts",
+      );
+      scope({ version: 1, inputs: ["src"], outputs: ["src/generated"] });
+      const before = workspaceIdentity(cwd);
+      writeFileSync(join(cwd, "src", "generated", "out.js"), "rebuilt");
+      writeFileSync(join(cwd, "node_modules", "dep.js"), "changed dependency");
+      assert.equal(
+        workspaceIdentity(cwd),
+        before,
+        "declared outputs and undeclared paths do not change identity",
+      );
+      writeFileSync(join(cwd, "src", "a.ts"), "two");
+      assert.notEqual(workspaceIdentity(cwd), before, "a declared input change revokes acceptance");
+      const current = workspaceIdentity(cwd);
+      scope({ version: 1, inputs: ["src", "node_modules"], outputs: ["src/generated"] });
+      assert.notEqual(workspaceIdentity(cwd), current, "editing the scope itself changes identity");
+      symlinkSync("a.ts", join(cwd, "src", "link"));
+      assert.throws(
+        () => workspaceIdentity(cwd),
+        /unsupported entry: \/src\/link/,
+        "symlinks inside inputs still fail closed",
+      );
+      rmSync(join(cwd, "src", "link"));
+      for (const bad of [
+        { version: 1, inputs: [] },
+        { version: 1, inputs: ["../outside"] },
+        { version: 1, inputs: ["/abs"] },
+        { version: 1, inputs: ["src"], extra: true },
+        { version: 2, inputs: ["src"] },
+        { version: 1, inputs: [".git"] },
+      ]) {
+        scope(bad);
+        assert.throws(
+          () => workspaceIdentity(cwd),
+          /verification-scope\.json/,
+          JSON.stringify(bad),
+        );
+      }
+      writeFileSync(join(cwd, ".pi", "verification-scope.json"), "{not json");
+      assert.throws(() => workspaceIdentity(cwd));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);

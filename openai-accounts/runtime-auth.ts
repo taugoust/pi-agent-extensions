@@ -638,7 +638,9 @@ export class RuntimeAuthCoordinator {
       status: "error",
       providerId: this.provider.id,
       accountName,
-      message: `${credential ? redactCredentialError(error, credential) : redactTokenText(errorMessage(error))}${suffix}`,
+      message: `${
+        credential ? redactCredentialError(error, credential) : redactTokenText(errorMessage(error))
+      }${suffix}`,
       code,
     };
   }
@@ -757,7 +759,8 @@ class RuntimeProviderOverlay {
     if (this.owned && !shallowConfigEqual(current, this.applied)) {
       this.reset();
       throw new Error(
-        `${this.provider.displayName} provider configuration changed while pi-accounts owned its auth overlay.`,
+        `${this.provider.displayName} provider configuration changed while pi-accounts owned its ` +
+          `auth overlay.`,
       );
     }
     if (!this.owned) {

@@ -10,7 +10,10 @@ export function registerGoalReferenceTool(pi: ExtensionAPI) {
     name: "goal_reference",
     label: "Goal reference",
     description:
-      "Register a source or deliverable for the current dedicated goal. Workspace text and PNG files are read through the read tool and need read permission. HTTPS links are recorded, not fetched. Returns a reference ID you can pass to questionnaire attachmentIds.",
+      "Register a source or deliverable for the current dedicated goal. Workspace text and PNG " +
+      "files are read through the read tool and need read permission. HTTPS links are " +
+      "recorded, not fetched. Returns a reference ID you can pass to questionnaire " +
+      "attachmentIds.",
     parameters: {
       type: "object",
       properties: {

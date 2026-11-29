@@ -33,7 +33,8 @@ export function restoreAccountSelections(
       return {
         status: "invalid",
         message:
-          "The saved account selection for this Pi session is invalid. Choose an account or default from /accounts to recover.",
+          "The saved account selection for this Pi session is invalid. Choose an account or " +
+          "default from /accounts to recover.",
       };
     }
   }

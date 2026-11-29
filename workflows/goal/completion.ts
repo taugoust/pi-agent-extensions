@@ -23,7 +23,8 @@ export function completeVerifiedGoal(
     : readGoalTasks(ctx, goal).filter((step) => step.status !== "completed");
   if (unfinished.length)
     throw new Error(
-      `Goal completion rejected: ${unfinished.length} required tasks remain unfinished: ${unfinished.map((step) => step.text).join("; ")}`,
+      `Goal completion rejected: ${unfinished.length} required tasks remain unfinished: ` +
+        `${unfinished.map((step) => step.text).join("; ")}`,
     );
 
   runtime.clearGoalWaitTimer();

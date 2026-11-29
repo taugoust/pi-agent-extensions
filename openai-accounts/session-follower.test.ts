@@ -68,16 +68,19 @@ function fixture(t: any) {
   return { ctx, pi, publish, models };
 }
 
-test("inheritance and reload retain native role/provider identity without a virtual model", async (t) => {
-  const f = fixture(t),
-    original = f.ctx.model;
-  (await installSessionFollower(f.pi, f.ctx))();
-  f.publish("openai-codex", 1);
-  (await installSessionFollower(f.pi, f.ctx))();
-  assert.equal(f.ctx.model, original);
-  assert.equal(f.ctx.model.provider, "openai");
-  assert.equal(f.ctx.model.id, "small");
-});
+test(
+  "inheritance and reload retain native role/provider identity without a virtual " + "model",
+  async (t) => {
+    const f = fixture(t),
+      original = f.ctx.model;
+    (await installSessionFollower(f.pi, f.ctx))();
+    f.publish("openai-codex", 1);
+    (await installSessionFollower(f.pi, f.ctx))();
+    assert.equal(f.ctx.model, original);
+    assert.equal(f.ctx.model.provider, "openai");
+    assert.equal(f.ctx.model.id, "small");
+  },
+);
 
 test("missing inherited physical role and virtual roles fail closed", async (t) => {
   const f = fixture(t);

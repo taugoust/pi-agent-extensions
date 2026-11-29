@@ -7,7 +7,8 @@ export function validateRuntimePath(path: string, label: string, mode = constant
     if (!statSync(path).isFile()) throw new Error("not a regular file");
   } catch (error) {
     throw new Error(
-      `${label} is unavailable at ${path}; reload Pi after updating its extensions/runtime. ${error instanceof Error ? error.message : String(error)}`,
+      `${label} is unavailable at ${path}; reload Pi after updating its extensions/runtime. ` +
+        `${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
@@ -28,7 +29,9 @@ export function pinRuntimePath(url: URL, label: string): () => string {
   return () => {
     if (!pinned)
       throw new Error(
-        `${label} could not be resolved at extension load from ${original}; reload Pi after updating its extensions/runtime. ${failure instanceof Error ? failure.message : String(failure)}`,
+        `${label} could not be resolved at extension load from ${original}; reload Pi after ` +
+          `updating its extensions/runtime. ` +
+          `${failure instanceof Error ? failure.message : String(failure)}`,
       );
     validateRuntimePath(pinned, label);
     return pinned;

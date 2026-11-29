@@ -9,7 +9,10 @@ export default function taskOutcomeTool(pi: ExtensionAPI) {
     name: "task_outcome",
     label: "Report task outcome",
     description:
-      "Report task delivery independently of process exit. Use delivered only with evidence for every acceptance criterion and no remaining work. Otherwise report partial, blocked, or checkpointed and a concrete next action. This is model-reported evidence, not independent verification. Call before returning or a context-limit handoff.",
+      "Report task delivery independently of process exit. Use delivered only with evidence for " +
+      "every acceptance criterion and no remaining work. Otherwise report partial, blocked, or " +
+      "checkpointed and a concrete next action. This is model-reported evidence, not " +
+      "independent verification. Call before returning or a context-limit handoff.",
     parameters: Type.Object({
       version: Type.Literal(1),
       state: Type.String({ pattern: "^(delivered|partial|blocked|checkpointed)$" }),
@@ -38,7 +41,9 @@ export default function taskOutcomeTool(pi: ExtensionAPI) {
         content: [
           {
             type: "text" as const,
-            text: `Recorded model-reported task outcome: ${result.state}. Execution and independent acceptance remain separate.`,
+            text:
+              `Recorded model-reported task outcome: ${result.state}. Execution and ` +
+              `independent acceptance remain separate.`,
           },
         ],
         details: { task_outcome: result.state },

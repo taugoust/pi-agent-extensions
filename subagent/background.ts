@@ -983,7 +983,8 @@ export class BackgroundSubagentManager {
       record.error = boundedText(
         [
           record.error,
-          `Result artifact unavailable: ${artifactError instanceof Error ? artifactError.message : String(artifactError)}`,
+          `Result artifact unavailable: ` +
+            `${artifactError instanceof Error ? artifactError.message : String(artifactError)}`,
         ]
           .filter(Boolean)
           .join("\n"),
@@ -1230,7 +1231,8 @@ export class BackgroundSubagentManager {
       throw new Error("Legacy subagent belongs to another Pi session");
     if (current.backend !== "native")
       throw new Error(
-        "AgentSH groups cannot be reaped here; use AgentSH's supported lifecycle controls. No state was removed.",
+        "AgentSH groups cannot be reaped here; use AgentSH's supported lifecycle controls. " +
+          "No state was removed.",
       );
     if (
       options.force === true &&
@@ -1252,7 +1254,8 @@ export class BackgroundSubagentManager {
       this.runtime.reaping.has(directory)
     ) {
       throw new Error(
-        "Legacy native group is active or its retained storage is busy; wait for terminal completion and retry reap. Reap never cancels work.",
+        "Legacy native group is active or its retained storage is busy; " +
+          "wait for terminal completion and retry reap. Reap never cancels work.",
       );
     }
     const privateEntry = (file: string, directory = false) => {
@@ -1328,7 +1331,9 @@ export class BackgroundSubagentManager {
         }
         if (alive)
           throw new Error(
-            "Legacy executor may still be alive; reap refused. Stop/exit that executor separately, then restart Pi and retry. No process was signalled or state removed.",
+            "Legacy executor may still be alive; reap refused. " +
+              "Stop/exit that executor separately, then restart Pi and retry. " +
+              "No process was signalled or state removed.",
           );
       }
     };
@@ -1354,12 +1359,16 @@ export class BackgroundSubagentManager {
     );
     if (optedIn.length && options.force !== true) {
       throw new Error(
-        "Legacy coordinator worktree cleanup cannot be proven by this subprocess manager; retain the coordinator or retry with force:true and a reason to durably audit known leftovers and inventory uncertainty. No worktrees or retained records were removed.",
+        "Legacy coordinator worktree cleanup cannot be proven by this subprocess manager; " +
+          "retain the coordinator or retry with force:true " +
+          "and a reason to durably audit known leftovers and inventory uncertainty. " +
+          "No worktrees or retained records were removed.",
       );
     }
     if (options.force === true && !optedIn.length)
       throw new Error(
-        "Forced legacy reap is unsupported unless a retained child opted into cleanupWorktreesOnReap; no state was removed.",
+        "Forced legacy reap is unsupported unless a retained child opted into " +
+          "cleanupWorktreesOnReap; no state was removed.",
       );
 
     this.runtime.reaping.add(directory);
@@ -1367,7 +1376,9 @@ export class BackgroundSubagentManager {
     try {
       if (optedIn.length) {
         const uncertainty = [
-          "Legacy subprocess records do not retain authenticated recursive child-session ancestry; no complete worktree inventory or cleanup proof is available.",
+          "Legacy subprocess records do not retain authenticated recursive " +
+            "child-session ancestry; no complete worktree inventory " +
+            "or cleanup proof is available.",
         ];
         let inventory: LegacyWorktreeReapInventory = {};
         if (options.worktreeInventory) {
@@ -1403,7 +1414,8 @@ export class BackgroundSubagentManager {
             )
           ) {
             uncertainty.push(
-              "Task store returned a child session that could not be tied to one opted-in child identity.",
+              "Task store returned a child session that could not be tied " +
+                "to one opted-in child identity.",
             );
             continue;
           }
@@ -1446,7 +1458,8 @@ export class BackgroundSubagentManager {
                 )))
           ) {
             uncertainty.push(
-              "Registry observer returned a worktree that could not be tied to an opted-in child identity; omitted from known leftovers.",
+              "Registry observer returned a worktree that could not be tied " +
+                "to an opted-in child identity; omitted from known leftovers.",
             );
             continue;
           }
@@ -1492,7 +1505,8 @@ export class BackgroundSubagentManager {
         const auditDocument = `${JSON.stringify(audit)}\n`;
         if (Buffer.byteLength(auditDocument) > MAX_STATE_BYTES)
           throw new Error(
-            "Legacy worktree reap audit exceeds its durable size bound; no retained storage was removed",
+            "Legacy worktree reap audit exceeds its durable size bound; " +
+              "no retained storage was removed",
           );
         const auditPath = join(
           this.root,
@@ -1584,7 +1598,8 @@ export class BackgroundSubagentManager {
       }
       if (finalText !== persistedText)
         throw new Error(
-          "Legacy native owner/backend/status/contents changed during reap; retained storage was not removed",
+          "Legacy native owner/backend/status/contents changed during reap; " +
+            "retained storage was not removed",
         );
       // Also repeat the liveness proof after the asynchronous interval.
       verifyExecutorStopped();
@@ -2155,5 +2170,8 @@ export function backgroundSubagentLine(record: BackgroundSubagentRecord): string
       : seconds < 3600
         ? `${Math.floor(seconds / 60)}m`
         : `${Math.floor(seconds / 3600)}h`;
-  return `${record.id}  ${record.status}  ${age}  ${record.backend}/${record.mode}  ${record.summary.replace(/\s+/g, " ")}`;
+  return (
+    `${record.id}  ${record.status}  ${age}  ${record.backend}/${record.mode}  ` +
+    `${record.summary.replace(/\s+/g, " ")}`
+  );
 }

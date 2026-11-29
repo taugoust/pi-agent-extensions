@@ -65,5 +65,7 @@ pkgs.runCommand "pi-observability-contract-check" { } ''
   test -f ${shared}/extension-config-manifest.json
   mkdir "$out"
   ln -s ${runtime} "$out/progress-runtime"
-  printf '%s\n' 'module ownership, visibility precedence and installed helper closure verified' > "$out/module-contract"
+  printf '%s\n' \
+    'module ownership, visibility precedence and installed helper closure verified' \
+    > "$out/module-contract"
 ''

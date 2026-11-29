@@ -105,7 +105,10 @@ export function createSubagentChildId(): string {
   return `subagent-child-${randomBytes(12).toString("hex")}`;
 }
 
-/** Reserve immutable child identities before execution so pending children are visible immediately. */
+/**
+ * Reserve immutable child identities before execution so pending children are visible
+ * immediately.
+ */
 export function reserveSubagentChildren(
   sessionIdValue: string,
   backend: SubagentChildBackend,
@@ -201,7 +204,8 @@ export async function controlSubagentChild(
   if (record.backend !== "native") {
     throw new SubagentControlError(
       "capability",
-      `Subagent child ${childId} uses the ${record.backend} backend, which does not support parent conversation control`,
+      `Subagent child ${childId} uses the ${record.backend} backend, ` +
+        `which does not support parent conversation control`,
       record.backend,
     );
   }
@@ -224,7 +228,10 @@ export async function controlSubagentChild(
     if (!handle.acceptPrompt) {
       throw new SubagentControlError(
         "capability",
-        "This child was launched with an older control implementation. Non-blocking prompts are unavailable; wait_for_response=true retains the old blocking behavior. Do not relaunch its work.",
+        "This child was launched with an older control implementation. " +
+          "Non-blocking prompts are unavailable; " +
+          "wait_for_response=true retains the old blocking behavior. " +
+          "Do not relaunch its work.",
         "native",
       );
     }

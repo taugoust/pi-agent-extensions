@@ -376,7 +376,9 @@ function formatCost(value: number): string {
   if (value === 0) return "$0";
   if (value < 0.0001) return "<$0.0001";
   const digits = value < 1 ? 4 : 2;
-  return `$${value.toFixed(digits).replace(/(?:\.0+|(?<fraction>\.\d*?[1-9])0+)$/u, "$<fraction>")}`;
+  return `$${value
+    .toFixed(digits)
+    .replace(/(?:\.0+|(?<fraction>\.\d*?[1-9])0+)$/u, "$<fraction>")}`;
 }
 
 function isUsageData(value: unknown): value is AssistantStampUsageData {

@@ -27,7 +27,8 @@ registerHooks({
         url:
           "data:text/javascript," +
           encodeURIComponent(`
-    export const Type = {Object:properties=>({properties}),String:()=>({}),Boolean:()=>({}),Optional:x=>x,Array:items=>({items})};
+    export const Type = {Object:properties=>({properties}),String:()=>({}),Boolean:()=>({}),\
+Optional:x=>x,Array:items=>({items})};
   `),
         shortCircuit: true,
       };
@@ -143,52 +144,58 @@ function assertTimeout(result, f) {
   assert.equal(f.tool.renderResult(result, {}, f.theme).text, "Timed out");
 }
 
-test("default deadline is exactly five minutes, even if the headless transport ignores abort", async (t) => {
-  const f = fixture(t);
-  let forwardedSignal;
-  globalThis.__paeWorkerInteractionsV1 = {
-    protocol: 1,
-    mode: "headless",
-    workerEpoch: "worker",
-    request(_input, signal) {
-      forwardedSignal = signal;
-      return new Promise(() => {});
-    },
-  };
-  const agent = new AbortController();
-  const pending = f.execute(questions, agent.signal);
-  let settled = false;
-  pending.then(() => {
-    settled = true;
-  });
-  assert.equal(QUESTIONNAIRE_TIMEOUT_MS, 300000);
-  t.mock.timers.tick(299999);
-  await flush();
-  assert.equal(settled, false);
-  t.mock.timers.tick(1);
-  assertTimeout(await pending, f);
-  assert.equal(forwardedSignal.aborted, true);
-  assert.equal(forwardedSignal.reason, QUESTIONNAIRE_TIMEOUT_REASON);
-  assert.equal(agent.signal.aborted, false);
-});
+test(
+  "default deadline is exactly five minutes, even if the headless transport ignores " + "abort",
+  async (t) => {
+    const f = fixture(t);
+    let forwardedSignal;
+    globalThis.__paeWorkerInteractionsV1 = {
+      protocol: 1,
+      mode: "headless",
+      workerEpoch: "worker",
+      request(_input, signal) {
+        forwardedSignal = signal;
+        return new Promise(() => {});
+      },
+    };
+    const agent = new AbortController();
+    const pending = f.execute(questions, agent.signal);
+    let settled = false;
+    pending.then(() => {
+      settled = true;
+    });
+    assert.equal(QUESTIONNAIRE_TIMEOUT_MS, 300000);
+    t.mock.timers.tick(299999);
+    await flush();
+    assert.equal(settled, false);
+    t.mock.timers.tick(1);
+    assertTimeout(await pending, f);
+    assert.equal(forwardedSignal.aborted, true);
+    assert.equal(forwardedSignal.reason, QUESTIONNAIRE_TIMEOUT_REASON);
+    assert.equal(agent.signal.aborted, false);
+  },
+);
 
-test("terminal expiry dismisses the UI and records timeout, never a user cancellation", async (t) => {
-  const f = fixture(t);
-  const pending = f.execute();
-  await f.opened;
-  t.mock.timers.tick(300000);
-  assertTimeout(await pending, f);
-  await flush();
-  assert.equal(f.doneCalls, 1);
-  const event = f.events.find(([type]) => type === "agent.question.answered");
-  assert.equal(event[1], "Questionnaire timed out");
-  assert.equal(event[3].timed_out, true);
-  assert.equal(event[3].cancelled, false);
-  f.component.handleInput("escape");
-  f.component.handleInput("enter");
-  assert.equal(f.doneCalls, 1);
-  assert.equal(f.abortCalls, 0, "late keys must not affect another turn");
-});
+test(
+  "terminal expiry dismisses the UI and records timeout, never a user " + "cancellation",
+  async (t) => {
+    const f = fixture(t);
+    const pending = f.execute();
+    await f.opened;
+    t.mock.timers.tick(300000);
+    assertTimeout(await pending, f);
+    await flush();
+    assert.equal(f.doneCalls, 1);
+    const event = f.events.find(([type]) => type === "agent.question.answered");
+    assert.equal(event[1], "Questionnaire timed out");
+    assert.equal(event[3].timed_out, true);
+    assert.equal(event[3].cancelled, false);
+    f.component.handleInput("escape");
+    f.component.handleInput("enter");
+    assert.equal(f.doneCalls, 1);
+    assert.equal(f.abortCalls, 0, "late keys must not affect another turn");
+  },
+);
 
 test("partial terminal answers are discarded on the single questionnaire deadline", async (t) => {
   const f = fixture(t);
@@ -200,34 +207,38 @@ test("partial terminal answers are discarded on the single questionnaire deadlin
   assertTimeout(await pending, f);
 });
 
-test("Paseo expiry aborts its pending native card and closes the terminal without stopping the agent", async (t) => {
-  const f = fixture(t);
-  let nativeSignal,
-    cancelled = false;
-  globalThis.__piPaseoRemoteUiV1 = {
-    isConnected: () => true,
-    select(_title, _choices, settings) {
-      nativeSignal = settings.signal;
-      return new Promise((resolve) =>
-        nativeSignal.addEventListener(
-          "abort",
-          () => {
-            cancelled = true;
-            resolve(undefined);
-          },
-          { once: true },
-        ),
-      );
-    },
-  };
-  const pending = f.execute();
-  await f.opened;
-  t.mock.timers.tick(300000);
-  assertTimeout(await pending, f);
-  assert.equal(nativeSignal.aborted, true);
-  assert.equal(cancelled, true);
-  assert.equal(f.doneCalls, 1);
-});
+test(
+  "Paseo expiry aborts its pending native card and closes the terminal without stopping the " +
+    "agent",
+  async (t) => {
+    const f = fixture(t);
+    let nativeSignal,
+      cancelled = false;
+    globalThis.__piPaseoRemoteUiV1 = {
+      isConnected: () => true,
+      select(_title, _choices, settings) {
+        nativeSignal = settings.signal;
+        return new Promise((resolve) =>
+          nativeSignal.addEventListener(
+            "abort",
+            () => {
+              cancelled = true;
+              resolve(undefined);
+            },
+            { once: true },
+          ),
+        );
+      },
+    };
+    const pending = f.execute();
+    await f.opened;
+    t.mock.timers.tick(300000);
+    assertTimeout(await pending, f);
+    assert.equal(nativeSignal.aborted, true);
+    assert.equal(cancelled, true);
+    assert.equal(f.doneCalls, 1);
+  },
+);
 
 test("Paseo partial answers do not reset the deadline or become a timeout answer", async (t) => {
   const f = fixture(t);
@@ -306,156 +317,176 @@ test("late remote choices cannot open a custom-input step after expiry", async (
   assert.equal(f.doneCalls, 1);
 });
 
-test("actual Goal recorder cancels its pending waiter on expiry, with no manufactured human answer", async (t) => {
-  const f = fixture(t);
-  let forwarded;
-  const recorder = createGoalQuestions(
-    "11111111-1111-4111-8111-111111111111",
-    "epoch",
-    [],
-    () => {},
-  );
-  t.after(() => recorder.dispose());
-  globalThis.__paeWorkerInteractionsV1 = {
-    protocol: 1,
-    mode: "headless",
-    workerEpoch: "epoch",
-    request(_input, signal) {
-      forwarded = signal;
-      return new Promise(() => {});
-    },
-  };
-  globalThis[GOAL_QUESTION_RECORDER_KEY] = {
-    protocol: 1,
-    sessionId: "timeout-session",
-    request: (input, signal, upstream) =>
-      recorder.request(input, signal, (request, forwardedSignal) =>
-        upstream.request(request, forwardedSignal),
-      ),
-  };
-  const pending = f.execute();
-  const question = recorder.snapshot()[0];
-  assert.equal(question.status, "pending");
-  t.mock.timers.tick(300000);
-  assertTimeout(await pending, f);
-  assert.equal(forwarded.aborted, true);
-  const expired = recorder.snapshot()[0];
-  assert.equal(expired.status, "cancelled");
-  assert.equal(expired.answer, undefined);
-  assert.throws(
-    () =>
-      recorder.answer(
-        {
-          questionId: question.id,
-          questionRevision: question.revision,
-          workerEpoch: "epoch",
-          answer: {
-            kind: "questionnaire",
-            cancelled: false,
-            answers: [{ id: "scope", value: "chosen", wasCustom: false }],
+test(
+  "actual Goal recorder cancels its pending waiter on expiry, with no manufactured human " +
+    "answer",
+  async (t) => {
+    const f = fixture(t);
+    let forwarded;
+    const recorder = createGoalQuestions(
+      "11111111-1111-4111-8111-111111111111",
+      "epoch",
+      [],
+      () => {},
+    );
+    t.after(() => recorder.dispose());
+    globalThis.__paeWorkerInteractionsV1 = {
+      protocol: 1,
+      mode: "headless",
+      workerEpoch: "epoch",
+      request(_input, signal) {
+        forwarded = signal;
+        return new Promise(() => {});
+      },
+    };
+    globalThis[GOAL_QUESTION_RECORDER_KEY] = {
+      protocol: 1,
+      sessionId: "timeout-session",
+      request: (input, signal, upstream) =>
+        recorder.request(input, signal, (request, forwardedSignal) =>
+          upstream.request(request, forwardedSignal),
+        ),
+    };
+    const pending = f.execute();
+    const question = recorder.snapshot()[0];
+    assert.equal(question.status, "pending");
+    t.mock.timers.tick(300000);
+    assertTimeout(await pending, f);
+    assert.equal(forwarded.aborted, true);
+    const expired = recorder.snapshot()[0];
+    assert.equal(expired.status, "cancelled");
+    assert.equal(expired.answer, undefined);
+    assert.throws(
+      () =>
+        recorder.answer(
+          {
+            questionId: question.id,
+            questionRevision: question.revision,
+            workerEpoch: "epoch",
+            answer: {
+              kind: "questionnaire",
+              cancelled: false,
+              answers: [{ id: "scope", value: "chosen", wasCustom: false }],
+            },
           },
-        },
-        "late",
-      ),
-    /changed|invalid/,
-  );
-});
+          "late",
+        ),
+      /changed|invalid/,
+    );
+  },
+);
 
-test("answering normally clears the old deadline and does not dismiss a later questionnaire", async (t) => {
-  const f = fixture(t);
-  const first = f.execute();
-  await f.opened;
-  t.mock.timers.tick(200000);
-  f.component.handleInput("enter");
-  const answered = await first;
-  assert.equal(answered.details.timedOut, undefined);
-  assert.equal(answered.details.answers[0].value, "chosen");
-  const second = f.execute();
-  await flush();
-  let settled = false;
-  second.then(() => {
-    settled = true;
-  });
-  t.mock.timers.tick(100000);
-  await flush();
-  assert.equal(settled, false, "old timeout affected the new questionnaire");
-  t.mock.timers.tick(200000);
-  assertTimeout(await second, f);
-});
+test(
+  "answering normally clears the old deadline and does not dismiss a later " + "questionnaire",
+  async (t) => {
+    const f = fixture(t);
+    const first = f.execute();
+    await f.opened;
+    t.mock.timers.tick(200000);
+    f.component.handleInput("enter");
+    const answered = await first;
+    assert.equal(answered.details.timedOut, undefined);
+    assert.equal(answered.details.answers[0].value, "chosen");
+    const second = f.execute();
+    await flush();
+    let settled = false;
+    second.then(() => {
+      settled = true;
+    });
+    t.mock.timers.tick(100000);
+    await flush();
+    assert.equal(settled, false, "old timeout affected the new questionnaire");
+    t.mock.timers.tick(200000);
+    assertTimeout(await second, f);
+  },
+);
 
-test("parent abort is immediate even for an uncooperative headless transport, not a timeout", async (t) => {
-  const f = fixture(t);
-  let forwarded;
-  globalThis.__paeWorkerInteractionsV1 = {
-    protocol: 1,
-    mode: "headless",
-    workerEpoch: "epoch",
-    request(_input, signal) {
-      forwarded = signal;
-      return new Promise(() => {});
-    },
-  };
-  const parent = new AbortController();
-  const pending = f.execute(questions, parent.signal);
-  parent.abort();
-  const result = await pending;
-  assert.match(result.content[0].text, /aborted/);
-  assert.equal(result.details.timedOut, undefined);
-  assert.equal(forwarded.aborted, true);
-});
+test(
+  "parent abort is immediate even for an uncooperative headless transport, not a " + "timeout",
+  async (t) => {
+    const f = fixture(t);
+    let forwarded;
+    globalThis.__paeWorkerInteractionsV1 = {
+      protocol: 1,
+      mode: "headless",
+      workerEpoch: "epoch",
+      request(_input, signal) {
+        forwarded = signal;
+        return new Promise(() => {});
+      },
+    };
+    const parent = new AbortController();
+    const pending = f.execute(questions, parent.signal);
+    parent.abort();
+    const result = await pending;
+    assert.match(result.content[0].text, /aborted/);
+    assert.equal(result.details.timedOut, undefined);
+    assert.equal(forwarded.aborted, true);
+  },
+);
 
-test("terminal parent abort closes the screen without pretending the human cancelled", async (t) => {
-  const f = fixture(t);
-  const parent = new AbortController();
-  const pending = f.execute(questions, parent.signal);
-  await f.opened;
-  parent.abort();
-  const result = await pending;
-  assert.match(result.content[0].text, /aborted/);
-  assert.equal(result.details.timedOut, undefined);
-  assert.equal(result.details.cancelledByHuman, undefined);
-  assert.equal(f.doneCalls, 1);
-  assert.equal(f.abortCalls, 0);
-});
-
-for (const remote of [false, true])
-  test(`${remote ? "remote" : "terminal"} explicit Cancel retains human provenance when ctx.abort cancels the parent signal`, async (t) => {
+test(
+  "terminal parent abort closes the screen without pretending the human " + "cancelled",
+  async (t) => {
     const f = fixture(t);
     const parent = new AbortController();
-    f.ctx.abort = () => parent.abort();
-    if (remote)
-      globalThis.__piPaseoRemoteUiV1 = {
-        isConnected: () => true,
-        select: async () => "Cancel questionnaire",
-      };
     const pending = f.execute(questions, parent.signal);
     await f.opened;
-    if (!remote) f.component.handleInput("escape");
+    parent.abort();
     const result = await pending;
-    assert.equal(result.content[0].text, "User cancelled the questionnaire");
-    assert.equal(result.details.cancelledByHuman, true);
+    assert.match(result.content[0].text, /aborted/);
     assert.equal(result.details.timedOut, undefined);
-    assert.equal(result.details.failure, undefined);
-  });
+    assert.equal(result.details.cancelledByHuman, undefined);
+    assert.equal(f.doneCalls, 1);
+    assert.equal(f.abortCalls, 0);
+  },
+);
 
-test("a blocked pending-event publisher cannot extend the deadline or open a late screen", async (t) => {
-  const f = fixture(t);
-  let release,
-    calls = 0;
-  globalThis.__PI_AGENTSH_PUBLISH_EVENT__ = () => {
-    calls++;
-    return new Promise((resolve) => {
-      release = resolve;
-    });
-  };
-  const pending = f.execute();
-  t.mock.timers.tick(300000);
-  assertTimeout(await pending, f);
-  release(true);
-  await flush();
-  assert.equal(f.component, undefined);
-  assert.equal(calls, 1);
-});
+for (const remote of [false, true])
+  test(
+    `${remote ? "remote" : "terminal"} explicit Cancel retains human provenance when ` +
+      "ctx.abort cancels the parent signal",
+    async (t) => {
+      const f = fixture(t);
+      const parent = new AbortController();
+      f.ctx.abort = () => parent.abort();
+      if (remote)
+        globalThis.__piPaseoRemoteUiV1 = {
+          isConnected: () => true,
+          select: async () => "Cancel questionnaire",
+        };
+      const pending = f.execute(questions, parent.signal);
+      await f.opened;
+      if (!remote) f.component.handleInput("escape");
+      const result = await pending;
+      assert.equal(result.content[0].text, "User cancelled the questionnaire");
+      assert.equal(result.details.cancelledByHuman, true);
+      assert.equal(result.details.timedOut, undefined);
+      assert.equal(result.details.failure, undefined);
+    },
+  );
+
+test(
+  "a blocked pending-event publisher cannot extend the deadline or open a late " + "screen",
+  async (t) => {
+    const f = fixture(t);
+    let release,
+      calls = 0;
+    globalThis.__PI_AGENTSH_PUBLISH_EVENT__ = () => {
+      calls++;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    };
+    const pending = f.execute();
+    t.mock.timers.tick(300000);
+    assertTimeout(await pending, f);
+    release(true);
+    await flush();
+    assert.equal(f.component, undefined);
+    assert.equal(calls, 1);
+  },
+);
 
 test("late external answers are ignored after timeout", async (t) => {
   const f = fixture(t);

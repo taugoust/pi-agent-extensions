@@ -157,7 +157,8 @@ export function formatBtwBringToMain(segments: readonly BtwBringToMainSegment[])
   const body = segments
     .map(
       (segment) =>
-        `${segment.role === "user" ? "User" : "Assistant"}:\n${escapeBringToMainText(segment.text)}`,
+        `${segment.role === "user" ? "User" : "Assistant"}:\n` +
+        `${escapeBringToMainText(segment.text)}`,
     )
     .join("\n\n");
   return [
@@ -237,7 +238,9 @@ export class BtwTextRangeSelector implements Component {
       const lineSelected = lineRange
         ? lineIndex >= lineRange.start && lineIndex <= lineRange.end
         : false;
-      const prefix = `${lineSelected ? "●" : " "}${lineIndex === this.cursor.line ? ">" : " "} ${role.padEnd(9)} │ `;
+      const prefix =
+        `${lineSelected ? "●" : " "}${lineIndex === this.cursor.line ? ">" : " "}` +
+        ` ${role.padEnd(9)} │ `;
       const text = this.renderTextLine(line, lineIndex, range, lineSelected);
       return truncateToWidth(
         lineIndex === this.cursor.line ? this.theme.fg("accent", prefix) + text : prefix + text,
@@ -250,16 +253,25 @@ export class BtwTextRangeSelector implements Component {
     const status =
       selected.length === 0
         ? "Selected: none"
-        : `Selected: ${summary.lines} ${summary.lines === 1 ? "line" : "lines"} · ${summary.messages} ${summary.messages === 1 ? "message" : "messages"} · ~${summary.tokens} ${summary.tokens === 1 ? "token" : "tokens"}`;
+        : `Selected: ${summary.lines} ${summary.lines === 1 ? "line" : "lines"} · ` +
+          `${summary.messages} ${summary.messages === 1 ? "message" : "messages"} · ` +
+          `~${summary.tokens} ${summary.tokens === 1 ? "token" : "tokens"}`;
     const confirm = confirmKeyLabel(this.keybindings);
     const back = keybindingLabel(this.keybindings, "tui.select.cancel", ["ctrl+c"]);
-    const vertical = `${keybindingLabel(this.keybindings, "tui.select.up")}/${keybindingLabel(this.keybindings, "tui.select.down")}`;
+    const vertical =
+      `${keybindingLabel(this.keybindings, "tui.select.up")}/` +
+      `${keybindingLabel(this.keybindings, "tui.select.down")}`;
     const confirmUsesSpace = this.keybindings.matches(" ", "tui.select.confirm");
     const detailedFooter = this.warning
-      ? `${this.warning} • ${confirmUsesSpace ? "Shift+Arrows select" : "Space lines • Shift+Arrows text"} • ${back} back • Ctrl+C close`
+      ? `${this.warning} • ` +
+        `${confirmUsesSpace ? "Shift+Arrows select" : "Space lines • Shift+Arrows text"} • ` +
+        `${back} back • Ctrl+C close`
       : this.lineAnchor !== undefined
-        ? `${confirmUsesSpace ? `${vertical} extend lines` : `Space clear • ${vertical} extend lines`} • Shift+Arrows text • ${confirm} bring • ${back} back • Ctrl+C close`
-        : `Shift+Arrows select • Arrows move${confirmUsesSpace ? "" : " • Space lines"} • ${confirm} bring • ${back} back • Ctrl+C close`;
+        ? `${
+            confirmUsesSpace ? `${vertical} extend lines` : `Space clear • ${vertical} extend lines`
+          } • Shift+Arrows text • ` + `${confirm} bring • ${back} back • Ctrl+C close`
+        : `Shift+Arrows select • Arrows move${confirmUsesSpace ? "" : " • Space lines"} • ` +
+          `${confirm} bring • ${back} back • Ctrl+C close`;
     const criticalFooter = `${confirm} bring • ${back} back • Ctrl+C close`;
     const footer = visibleWidth(detailedFooter) <= safeWidth ? detailedFooter : criticalFooter;
     return fitRows(

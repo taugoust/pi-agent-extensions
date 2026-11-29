@@ -237,23 +237,27 @@ async function fixture(options = {}) {
   };
 }
 
-test("root RPC submission is consumed and remains pending without UI; Ignore releases exactly once", async () => {
-  const f = await fixture();
-  try {
-    await f.session.prompt("request", { source: "rpc" });
-    await until(() => f.capability.pending);
-    assert.equal(f.stats.physical, 0);
-    assert.equal(f.capability.pending.state, "pending");
-    const id = f.capability.pending.id;
-    await f.session.prompt(`/idle-context ignore ${id}`, { source: "rpc" });
-    await until(() => f.stats.physical === 1);
-    await f.session.waitForIdle();
-    assert.equal(f.capability.decide(id, "ignore"), false);
-    assert.equal(f.stats.physical, 1);
-  } finally {
-    await f.close();
-  }
-});
+test(
+  "root RPC submission is consumed and remains pending without UI; Ignore releases exactly " +
+    "once",
+  async () => {
+    const f = await fixture();
+    try {
+      await f.session.prompt("request", { source: "rpc" });
+      await until(() => f.capability.pending);
+      assert.equal(f.stats.physical, 0);
+      assert.equal(f.capability.pending.state, "pending");
+      const id = f.capability.pending.id;
+      await f.session.prompt(`/idle-context ignore ${id}`, { source: "rpc" });
+      await until(() => f.stats.physical === 1);
+      await f.session.waitForIdle();
+      assert.equal(f.capability.decide(id, "ignore"), false);
+      assert.equal(f.stats.physical, 1);
+    } finally {
+      await f.close();
+    }
+  },
+);
 test("Cancel drops submitted input without a model request", async () => {
   const f = await fixture();
   try {
@@ -266,97 +270,118 @@ test("Cancel drops submitted input without a model request", async () => {
     await f.close();
   }
 });
-test("explicit Compact persists native cheap summary before one ordinary-model request", async () => {
-  const f = await fixture();
-  try {
-    await f.session.prompt("after summary", { source: "rpc" });
-    await until(() => f.capability.pending);
-    f.capability.decide(f.capability.pending.id, "compact");
-    await until(() => f.stats.physical === 1).catch((error) => {
-      throw new Error(
-        `${error.message}: ${JSON.stringify({ stats: f.stats, pending: f.capability.pending, branch: f.manager.getBranch().map((e) => ({ type: e.type, id: e.id, parentId: e.parentId, customType: e.customType, data: e.data, details: e.details })) })}`,
+test(
+  "explicit Compact persists native cheap summary before one ordinary-model " + "request",
+  async () => {
+    const f = await fixture();
+    try {
+      await f.session.prompt("after summary", { source: "rpc" });
+      await until(() => f.capability.pending);
+      f.capability.decide(f.capability.pending.id, "compact");
+      await until(() => f.stats.physical === 1).catch((error) => {
+        throw new Error(
+          `${error.message}: ` +
+            `${JSON.stringify({
+              stats: f.stats,
+              pending: f.capability.pending,
+              branch: f.manager.getBranch().map((e) => ({
+                type: e.type,
+                id: e.id,
+                parentId: e.parentId,
+                customType: e.customType,
+                data: e.data,
+                details: e.details,
+              })),
+            })}`,
+        );
+      });
+      await f.session.waitForIdle();
+      const compaction = f.manager.getBranch().findLast((e) => e.type === "compaction");
+      assert.equal(compaction.details.idleContextNativeCompaction, 1);
+      assert.ok(compaction.details.idleContextExplicitAttempt);
+      assert.equal(f.stats.summary, 1);
+      assert.equal(f.session.model.provider, "probe");
+      assert.equal(
+        f.stats.requestUsers
+          .flat()
+          .filter((content) => JSON.stringify(content).includes("after summary")).length,
+        1,
+        "the original intercepted text must reach an ordinary model request exactly once after " +
+          "compaction",
       );
+    } finally {
+      await f.close();
+    }
+  },
+);
+test(
+  "bridge preflight Compact preserves notification entries and original prompt exactly " + "once",
+  async () => {
+    const f = await fixture({
+      duringSummary: (_ctx, manager) =>
+        manager.appendCustomMessageEntry(
+          "harness-state",
+          "Background work finished during compaction.",
+          true,
+        ),
     });
-    await f.session.waitForIdle();
-    const compaction = f.manager.getBranch().findLast((e) => e.type === "compaction");
-    assert.equal(compaction.details.idleContextNativeCompaction, 1);
-    assert.ok(compaction.details.idleContextExplicitAttempt);
-    assert.equal(f.stats.summary, 1);
-    assert.equal(f.session.model.provider, "probe");
-    assert.equal(
-      f.stats.requestUsers
-        .flat()
-        .filter((content) => JSON.stringify(content).includes("after summary")).length,
-      1,
-      "the original intercepted text must reach an ordinary model request exactly once after compaction",
-    );
-  } finally {
-    await f.close();
-  }
-});
-test("bridge preflight Compact preserves notification entries and original prompt exactly once", async () => {
-  const f = await fixture({
-    duringSummary: (_ctx, manager) =>
-      manager.appendCustomMessageEntry(
-        "harness-state",
-        "Background work finished during compaction.",
-        true,
-      ),
-  });
-  try {
-    const preflight = f.capability.check();
-    await until(() => f.capability.pending);
-    f.capability.decide(f.capability.pending.id, "compact");
-    assert.equal(await preflight, "continue");
-    const compaction = f.manager.getBranch().findLast((entry) => entry.type === "compaction");
-    assert.ok(
-      compaction,
-      "preflight must finish compacting before the bridge submits its original payload",
-    );
-    const notification = f.manager
-      .getBranch()
-      .findLast((entry) => entry.type === "custom_message" && entry.customType === "harness-state");
-    assert.ok(notification, "the asynchronous notification must remain on the active branch");
-    assert.equal(
-      compaction.parentId,
-      notification.id,
-      "Pi appends the valid summary after the notification added during summary generation",
-    );
-    const prompt = "bridge preflight original";
-    await f.session.prompt(prompt, { source: "extension" });
-    await until(() => f.stats.physical === 1);
-    await f.session.waitForIdle();
-    const delivered = f.stats.requestUsers
-      .flat()
-      .filter((content) => JSON.stringify(content).includes(prompt));
-    assert.equal(
-      delivered.length,
-      1,
-      "the exact original prompt reaches one ordinary model request",
-    );
-    assert.ok(
-      JSON.stringify(delivered[0]).includes(prompt),
-      "the original prompt text reaches the model unchanged",
-    );
-    const original = f.manager
-      .getBranch()
-      .findLast(
-        (entry) =>
-          entry.type === "message" &&
-          entry.message?.role === "user" &&
-          JSON.stringify(entry.message.content).includes(prompt),
+    try {
+      const preflight = f.capability.check();
+      await until(() => f.capability.pending);
+      f.capability.decide(f.capability.pending.id, "compact");
+      assert.equal(await preflight, "continue");
+      const compaction = f.manager.getBranch().findLast((entry) => entry.type === "compaction");
+      assert.ok(
+        compaction,
+        "preflight must finish compacting before the bridge submits its original payload",
       );
-    const activeBranch = f.manager.getBranch();
-    assert.ok(
-      activeBranch.findIndex((entry) => entry.id === compaction.id) <
-        activeBranch.findIndex((entry) => entry.id === original.id),
-      "original message follows the compaction in the active branch",
-    );
-    assert.equal(f.stats.physical, 1);
-  } finally {
-    await f.close();
-  }
-});
+      const notification = f.manager
+        .getBranch()
+        .findLast(
+          (entry) => entry.type === "custom_message" && entry.customType === "harness-state",
+        );
+      assert.ok(notification, "the asynchronous notification must remain on the active branch");
+      assert.equal(
+        compaction.parentId,
+        notification.id,
+        "Pi appends the valid summary after the notification added during summary generation",
+      );
+      const prompt = "bridge preflight original";
+      await f.session.prompt(prompt, { source: "extension" });
+      await until(() => f.stats.physical === 1);
+      await f.session.waitForIdle();
+      const delivered = f.stats.requestUsers
+        .flat()
+        .filter((content) => JSON.stringify(content).includes(prompt));
+      assert.equal(
+        delivered.length,
+        1,
+        "the exact original prompt reaches one ordinary model request",
+      );
+      assert.ok(
+        JSON.stringify(delivered[0]).includes(prompt),
+        "the original prompt text reaches the model unchanged",
+      );
+      const original = f.manager
+        .getBranch()
+        .findLast(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message?.role === "user" &&
+            JSON.stringify(entry.message.content).includes(prompt),
+        );
+      const activeBranch = f.manager.getBranch();
+      assert.ok(
+        activeBranch.findIndex((entry) => entry.id === compaction.id) <
+          activeBranch.findIndex((entry) => entry.id === original.id),
+        "original message follows the compaction in the active branch",
+      );
+      assert.equal(f.stats.physical, 1);
+    } finally {
+      await f.close();
+    }
+  },
+);
 test("bridge-owned compact result is accepted with either hook registration order", async () => {
   const bridgeHook = (pi) =>
     pi.on("session_before_compact", (event) => ({
@@ -475,49 +500,55 @@ test("terminal held prompt survives a Pi compaction rejection", async () => {
     await f.close();
   }
 });
-test("a real branch switch during summary generation still cancels the original bridge prompt", async () => {
-  let oldLeaf;
-  const f = await fixture({
-    duringSummary: (_ctx, manager) => {
-      oldLeaf = manager.getLeafId();
-      manager.branch(manager.getBranch()[0].id);
-    },
-  });
-  try {
-    const preflight = f.capability.check();
-    await until(() => f.capability.pending);
-    f.capability.decide(f.capability.pending.id, "compact");
-    assert.equal(
-      await preflight,
-      "cancel",
-      "the captured leaf no longer belongs to the selected branch",
-    );
-    assert.notDeepEqual(f.manager.getLeafId(), oldLeaf);
-    assert.equal(f.stats.summary, 1, "Pi performed the summary operation");
-    assert.equal(f.stats.physical, 0, "a prompt must not dispatch on a switched branch");
-  } finally {
-    await f.close();
-  }
-});
-test("trusted completion wake auto-compacts and dispatches once without a questionnaire", async () => {
-  const f = await fixture();
-  try {
-    const update = { kind: "job", id: "done", completion: true };
-    assert.equal(f.quiet.enqueue(f.ctx, update), true);
-    assert.equal(f.quiet.enqueue(f.ctx, update), true);
-    await until(() => f.stats.physical === 1);
-    await f.session.waitForIdle();
-    const messages = f.manager
-      .getBranch()
-      .filter((e) => e.type === "custom_message" && e.customType === "harness-state");
-    assert.equal(f.stats.summary, 1);
-    assert.equal(f.capability.pending, undefined);
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].details.updates.length, 1);
-  } finally {
-    await f.close();
-  }
-});
+test(
+  "a real branch switch during summary generation still cancels the original bridge " + "prompt",
+  async () => {
+    let oldLeaf;
+    const f = await fixture({
+      duringSummary: (_ctx, manager) => {
+        oldLeaf = manager.getLeafId();
+        manager.branch(manager.getBranch()[0].id);
+      },
+    });
+    try {
+      const preflight = f.capability.check();
+      await until(() => f.capability.pending);
+      f.capability.decide(f.capability.pending.id, "compact");
+      assert.equal(
+        await preflight,
+        "cancel",
+        "the captured leaf no longer belongs to the selected branch",
+      );
+      assert.notDeepEqual(f.manager.getLeafId(), oldLeaf);
+      assert.equal(f.stats.summary, 1, "Pi performed the summary operation");
+      assert.equal(f.stats.physical, 0, "a prompt must not dispatch on a switched branch");
+    } finally {
+      await f.close();
+    }
+  },
+);
+test(
+  "trusted completion wake auto-compacts and dispatches once without a " + "questionnaire",
+  async () => {
+    const f = await fixture();
+    try {
+      const update = { kind: "job", id: "done", completion: true };
+      assert.equal(f.quiet.enqueue(f.ctx, update), true);
+      assert.equal(f.quiet.enqueue(f.ctx, update), true);
+      await until(() => f.stats.physical === 1);
+      await f.session.waitForIdle();
+      const messages = f.manager
+        .getBranch()
+        .filter((e) => e.type === "custom_message" && e.customType === "harness-state");
+      assert.equal(f.stats.summary, 1);
+      assert.equal(f.capability.pending, undefined);
+      assert.equal(messages.length, 1);
+      assert.equal(messages[0].details.updates.length, 1);
+    } finally {
+      await f.close();
+    }
+  },
+);
 test("validated subagent guidance auto-compacts without a questionnaire", async () => {
   const f = await fixture();
   try {
@@ -564,117 +595,130 @@ test("validated job guidance auto-compacts without a questionnaire", async () =>
     await f.close();
   }
 });
-test("routing-relevant selection change does not discard queued autonomous completion", async () => {
-  const f = await fixture();
-  try {
-    f.quiet.enqueue(f.ctx, { kind: "job", id: "rethink", completion: true });
-    f.session.setThinkingLevel("low");
-    await until(() => f.stats.physical === 1);
-    await f.session.waitForIdle();
-    assert.equal(f.capability.pending, undefined);
-    assert.equal(
-      f.manager
+test(
+  "routing-relevant selection change does not discard queued autonomous " + "completion",
+  async () => {
+    const f = await fixture();
+    try {
+      f.quiet.enqueue(f.ctx, { kind: "job", id: "rethink", completion: true });
+      f.session.setThinkingLevel("low");
+      await until(() => f.stats.physical === 1);
+      await f.session.waitForIdle();
+      assert.equal(f.capability.pending, undefined);
+      assert.equal(
+        f.manager
+          .getBranch()
+          .filter((e) => e.type === "custom_message" && e.customType === "harness-state").length,
+        1,
+      );
+    } finally {
+      await f.close();
+    }
+  },
+);
+test(
+  "owning-parent worker decisions never open worker UI; missing parent stays " + "pending",
+  async () => {
+    const f = await fixture({ worker: true });
+    try {
+      const pending = f.capability.check();
+      await until(() => f.capability.pending);
+      assert.equal(f.capability.pending.state, "pending");
+      f.capability.decide(f.capability.pending.id, "cancel");
+      assert.equal(await pending, "cancel");
+      let requested;
+      globalThis.__piIdleContextParentV1 = {
+        request: async (details) => {
+          requested = details;
+          return "ignore";
+        },
+      };
+      assert.equal(await f.capability.check(), "continue");
+      assert.equal(requested.model, "probe/model");
+      assert.equal(f.stats.physical, 0);
+    } finally {
+      await f.close();
+    }
+  },
+);
+test(
+  "idle-decision control wake auto-compacts after an active user decision is " + "cancelled",
+  async () => {
+    const f = await fixture();
+    try {
+      // A control notification queues behind an existing user decision, then
+      // proceeds autonomously once that user decision is cancelled.
+      const root = f.capability.check();
+      await until(() => f.capability.pending);
+      f.quiet.enqueue(f.ctx, {
+        kind: "notification",
+        id: "idle-help",
+        child_id: "subagent-child-" + "1".repeat(24),
+        requires_guidance: true,
+        admission_control: {
+          kind: "idle-decision",
+          request_id: "idle:" + "2".repeat(32),
+          worker_epoch: "3".repeat(32),
+        },
+        message: "resolve child idle decision",
+      });
+      f.capability.decide(f.capability.pending.id, "cancel");
+      assert.equal(await root, "cancel");
+      await until(() => f.stats.physical >= 1);
+      await f.session.waitForIdle();
+      const sent = f.manager
         .getBranch()
-        .filter((e) => e.type === "custom_message" && e.customType === "harness-state").length,
-      1,
-    );
-  } finally {
-    await f.close();
-  }
-});
-test("owning-parent worker decisions never open worker UI; missing parent stays pending", async () => {
-  const f = await fixture({ worker: true });
-  try {
-    const pending = f.capability.check();
-    await until(() => f.capability.pending);
-    assert.equal(f.capability.pending.state, "pending");
-    f.capability.decide(f.capability.pending.id, "cancel");
-    assert.equal(await pending, "cancel");
-    let requested;
-    globalThis.__piIdleContextParentV1 = {
-      request: async (details) => {
-        requested = details;
-        return "ignore";
-      },
-    };
-    assert.equal(await f.capability.check(), "continue");
-    assert.equal(requested.model, "probe/model");
-    assert.equal(f.stats.physical, 0);
-  } finally {
-    await f.close();
-  }
-});
-test("idle-decision control wake auto-compacts after an active user decision is cancelled", async () => {
-  const f = await fixture();
-  try {
-    // A control notification queues behind an existing user decision, then
-    // proceeds autonomously once that user decision is cancelled.
-    const root = f.capability.check();
-    await until(() => f.capability.pending);
-    f.quiet.enqueue(f.ctx, {
-      kind: "notification",
-      id: "idle-help",
-      child_id: "subagent-child-" + "1".repeat(24),
-      requires_guidance: true,
-      admission_control: {
-        kind: "idle-decision",
-        request_id: "idle:" + "2".repeat(32),
-        worker_epoch: "3".repeat(32),
-      },
-      message: "resolve child idle decision",
-    });
-    f.capability.decide(f.capability.pending.id, "cancel");
-    assert.equal(await root, "cancel");
-    await until(() => f.stats.physical >= 1);
-    await f.session.waitForIdle();
-    const sent = f.manager
-      .getBranch()
-      .find((e) => e.type === "custom_message" && e.customType === "harness-state");
-    assert.deepEqual(
-      sent.details.updates.map((u) => u.id),
-      ["idle-help"],
-    );
-    assert.equal(f.capability.pending, undefined);
-  } finally {
-    await f.close();
-  }
-});
-test("resolved child idle-control requests stay suppressed even when old polling arrives after resolution or reload", async () => {
-  const f = await fixture();
-  try {
-    const child_id = "subagent-child-" + "4".repeat(24),
-      request_id = "idle:" + "5".repeat(32),
-      worker_epoch = "6".repeat(32);
-    f.quiet.enqueue(f.ctx, {
-      kind: "notification",
-      id: "resolved-first",
-      child_id,
-      admission_control: { kind: "idle-decision-resolved", request_id, worker_epoch },
-    });
-    f.quiet.enqueue(f.ctx, {
-      kind: "notification",
-      id: "late-control",
-      child_id,
-      requires_guidance: true,
-      admission_control: { kind: "idle-decision", request_id, worker_epoch },
-    });
-    await tick();
-    assert.equal(f.stats.physical, 0);
-    assert.equal(f.capability.pending, undefined);
-    await f.session.reload();
-    f.quiet.enqueue(f.ctx, {
-      kind: "notification",
-      id: "late-control",
-      child_id,
-      requires_guidance: true,
-      admission_control: { kind: "idle-decision", request_id, worker_epoch },
-    });
-    await tick();
-    assert.equal(f.stats.physical, 0);
-  } finally {
-    await f.close();
-  }
-});
+        .find((e) => e.type === "custom_message" && e.customType === "harness-state");
+      assert.deepEqual(
+        sent.details.updates.map((u) => u.id),
+        ["idle-help"],
+      );
+      assert.equal(f.capability.pending, undefined);
+    } finally {
+      await f.close();
+    }
+  },
+);
+test(
+  "resolved child idle-control requests stay suppressed even when old polling arrives after " +
+    "resolution or reload",
+  async () => {
+    const f = await fixture();
+    try {
+      const child_id = "subagent-child-" + "4".repeat(24),
+        request_id = "idle:" + "5".repeat(32),
+        worker_epoch = "6".repeat(32);
+      f.quiet.enqueue(f.ctx, {
+        kind: "notification",
+        id: "resolved-first",
+        child_id,
+        admission_control: { kind: "idle-decision-resolved", request_id, worker_epoch },
+      });
+      f.quiet.enqueue(f.ctx, {
+        kind: "notification",
+        id: "late-control",
+        child_id,
+        requires_guidance: true,
+        admission_control: { kind: "idle-decision", request_id, worker_epoch },
+      });
+      await tick();
+      assert.equal(f.stats.physical, 0);
+      assert.equal(f.capability.pending, undefined);
+      await f.session.reload();
+      f.quiet.enqueue(f.ctx, {
+        kind: "notification",
+        id: "late-control",
+        child_id,
+        requires_guidance: true,
+        admission_control: { kind: "idle-decision", request_id, worker_epoch },
+      });
+      await tick();
+      assert.equal(f.stats.physical, 0);
+    } finally {
+      await f.close();
+    }
+  },
+);
 test("result read before autonomous wake admission suppresses the stale completion", async () => {
   const f = await fixture();
   try {
@@ -697,7 +741,13 @@ test("reload restores durable pending submission but never reuses approval", asy
     await f.session.reload();
     await until(() => f.capability.pending).catch((error) => {
       throw new Error(
-        `${error.message}: ${JSON.stringify({ ready: f.capability?.ready, pending: f.capability?.pending, model: f.session.model, usage: f.ctx.getContextUsage(), records: f.manager.getBranch().filter((e) => e.type === "custom") })}`,
+        `${error.message}: ${JSON.stringify({
+          ready: f.capability?.ready,
+          pending: f.capability?.pending,
+          model: f.session.model,
+          usage: f.ctx.getContextUsage(),
+          records: f.manager.getBranch().filter((e) => e.type === "custom"),
+        })}`,
       );
     });
     assert.notEqual(f.capability, previous);
@@ -754,18 +804,21 @@ test("busy completion stays queued and auto-compacts only after settlement", asy
     await f.close();
   }
 });
-test("shutdown revokes a pending decision; no stale approval or fake dispatch survives", async () => {
-  const f = await fixture();
-  try {
-    const controller = new AbortController();
-    const pending = admitHarnessWake(f.ctx, controller.signal);
-    await until(() => f.capability.pending);
-    const id = f.capability.pending.id;
-    controller.abort();
-    assert.equal(await pending, "cancel");
-    assert.equal(f.capability.decide(id, "ignore"), false);
-    assert.equal(f.stats.physical, 0);
-  } finally {
-    await f.close();
-  }
-});
+test(
+  "shutdown revokes a pending decision; no stale approval or fake dispatch " + "survives",
+  async () => {
+    const f = await fixture();
+    try {
+      const controller = new AbortController();
+      const pending = admitHarnessWake(f.ctx, controller.signal);
+      await until(() => f.capability.pending);
+      const id = f.capability.pending.id;
+      controller.abort();
+      assert.equal(await pending, "cancel");
+      assert.equal(f.capability.decide(id, "ignore"), false);
+      assert.equal(f.stats.physical, 0);
+    } finally {
+      await f.close();
+    }
+  },
+);

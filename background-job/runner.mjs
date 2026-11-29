@@ -178,7 +178,8 @@ function tryFlush() {
   } catch (error) {
     loggerFailed = true;
     process.stderr.write(
-      `background-job log flush failed: ${error instanceof Error ? error.message : String(error)}\n`,
+      `background-job log flush failed: ` +
+        `${error instanceof Error ? error.message : String(error)}\n`,
     );
   }
 }
@@ -235,7 +236,12 @@ function publishProcess(pid) {
   const temporary = `${processPath}.tmp-${process.pid}`;
   writeFileSync(
     temporary,
-    `${JSON.stringify({ schemaVersion: 1, pid, startToken: processStartToken(pid), startedAt: new Date().toISOString() })}\n`,
+    `${JSON.stringify({
+      schemaVersion: 1,
+      pid,
+      startToken: processStartToken(pid),
+      startedAt: new Date().toISOString(),
+    })}\n`,
     { mode: 0o600, flag: "wx" },
   );
   renameSync(temporary, processPath);
@@ -295,7 +301,8 @@ try {
     shell,
     [
       "-c",
-      `IFS= read -r gate <&3 || exit 125; exec 3<&-; [ \"$gate\" = ${quotedToken} ] || exit 125; exec ${quotedShell} -c ${quotedCommand} background-job`,
+      `IFS= read -r gate <&3 || exit 125; exec 3<&-; [ \"$gate\" = ${quotedToken} ] || exit 125; ` +
+        `exec ${quotedShell} -c ${quotedCommand} background-job`,
     ],
     {
       cwd: process.cwd(),

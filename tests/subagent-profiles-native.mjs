@@ -17,7 +17,8 @@ const binary = resolve(binaryPath);
 const extension = resolve(extensionArg ?? join(here, "../subagent/index.ts"));
 const fixture = resolve(fixtureArg ?? join(here, "subagent-profiles-native-fixture.ts"));
 const profile = (model = "scout-v1", thinking = "high", body = "PROFILE_SCOUT_INSTRUCTION_V1") =>
-  `---\nname: fixture-scout\ndescription: Offline named profile acceptance fixture\nmodel: ${model}\nthinking: ${thinking}\ntools: read, bash\n---\n${body}\n`;
+  `---\nname: fixture-scout\ndescription: Offline named profile acceptance ` +
+  `fixture\nmodel: ${model}\nthinking: ${thinking}\ntools: read, bash\n---\n${body}\n`;
 
 const executeFile = promisify(execFile);
 async function fixtureGit(cwd, ...args) {
@@ -103,7 +104,8 @@ async function startParent(
   const launcher = process.env.PI_TUI_WORKER_LAUNCHER;
   if (!launcher)
     throw new Error(
-      "Set PI_TUI_WORKER_LAUNCHER to the immutable Nix pi-tui-worker executable for native acceptance tests",
+      "Set PI_TUI_WORKER_LAUNCHER to the immutable Nix pi-tui-worker executable for native " +
+        "acceptance tests",
     );
   const env = {
     PATH: process.env.PATH ?? "",
@@ -120,7 +122,8 @@ async function startParent(
     PROFILE_FIXTURE_LOG: log,
     PROFILE_SCENARIO: JSON.stringify(scenario),
     PI_TUI_WORKER_LAUNCHER: launcher,
-    PI_SUBAGENT_BIN: launcher, // dedicated foreground executor uses the existing raw invocation seam
+    PI_SUBAGENT_BIN: launcher, // dedicated foreground executor uses the existing raw invocation
+    // seam
     PI_TUI_WORKER_LAUNCH_MODE: process.env.PI_TUI_WORKER_LAUNCH_MODE ?? "none",
     PI_TUI_WORKER_STATE_ROOT: stateRoot,
     ...(projectTrust ? { PROFILE_FIXTURE_UNTRUSTED_PROJECT: "1" } : {}),
@@ -134,7 +137,8 @@ async function startParent(
     );
     await writeFile(
       join(cwd, ".pi", "agents", "fixture-project.md"),
-      `---\nname: fixture-project\ndescription: Project trust fixture\n---\nPROJECT_PROFILE_INSTRUCTION\n`,
+      `---\nname: fixture-project\ndescription: Project trust ` +
+        `fixture\n---\nPROJECT_PROFILE_INSTRUCTION\n`,
     );
   }
   const session = persist ? ["--session", join(root, "session.jsonl")] : ["--no-session"];
@@ -182,7 +186,17 @@ async function startParent(
         () =>
           finish(
             new Error(
-              `Timeout waiting for ${label}: ${errors.join("\n")}; events=${JSON.stringify(events.filter((event) => event.type.includes("tool") || event.type.includes("agent_") || event.message?.role === "toolResult").slice(-20))}`,
+              `Timeout waiting for ${label}: ${errors.join("\n")}; ` +
+                `events=${JSON.stringify(
+                  events
+                    .filter(
+                      (event) =>
+                        event.type.includes("tool") ||
+                        event.type.includes("agent_") ||
+                        event.message?.role === "toolResult",
+                    )
+                    .slice(-20),
+                )}`,
             ),
           ),
         timeoutMs,
@@ -338,7 +352,11 @@ try {
       );
       assert(
         proof,
-        `dedicated proof absent: ${JSON.stringify(result)}; errors=${instance.errors.join("\\n")}; child=${await readFile(`${instance.log}.stderr`, "utf8").catch(() => "no stderr")}`,
+        `dedicated proof absent: ${JSON.stringify(result)}; ` +
+          `errors=${instance.errors.join("\\n")}; child=${await readFile(
+            `${instance.log}.stderr`,
+            "utf8",
+          ).catch(() => "no stderr")}`,
       );
       assert.notEqual(result?.message?.isError, true);
       assert.equal(proof.exactChildFencing, true);
@@ -363,7 +381,9 @@ try {
         );
       }
       console.log(
-        "PASS actual dedicated coordinator: Sol:high launch + retained managed-worker Resume after profile edit; distinct Goal activation; exact task/child/attempt fencing; both activations verified stopped",
+        "PASS actual dedicated coordinator: Sol:high launch + retained managed-worker Resume " +
+          "after profile edit; distinct Goal activation; exact task/child/attempt fencing; both " +
+          "activations verified stopped",
       );
     } finally {
       await cleanup(instance);
@@ -431,7 +451,12 @@ try {
   const childRequest = rows.find((row) => row.role === "child");
   assert(
     childRequest,
-    `no actual native child provider request was recorded; rows=${JSON.stringify(rows)}; toolEvents=${JSON.stringify(parent.events.filter((event) => event.type.includes("tool") || event.message?.role === "toolResult"))}; stderr=${parent.errors.join("\\n")}`,
+    `no actual native child provider request was recorded; rows=${JSON.stringify(rows)}; ` +
+      `toolEvents=${JSON.stringify(
+        parent.events.filter(
+          (event) => event.type.includes("tool") || event.message?.role === "toolResult",
+        ),
+      )}; stderr=${parent.errors.join("\\n")}`,
   );
   assert.equal(childRequest.provider, "offline-profile-fixture");
   assert.equal(childRequest.model, "scout-v1");
@@ -647,7 +672,8 @@ try {
       );
       assert.equal(await readFile(join(instance.cwd, "tracked"), "utf8"), "offline fixture\n");
       console.log(
-        "PASS actual isolated coordinator: guarded root removal before reap; source and branch preserved",
+        "PASS actual isolated coordinator: guarded root removal before reap; source and branch " +
+          "preserved",
       );
     } finally {
       if (!closed) await cleanup(instance);
@@ -687,7 +713,12 @@ try {
       const adapterCall = rows.find((row) => row.event === "adapter_call");
       assert(
         adapterCall,
-        `selected AgentSH backend did not invoke the adapter; toolResults=${JSON.stringify(instance.events.filter((event) => event.type === "message_end" && event.message?.role === "toolResult"))}; errors=${instance.errors.join("\\n")}`,
+        `selected AgentSH backend did not invoke the adapter; ` +
+          `toolResults=${JSON.stringify(
+            instance.events.filter(
+              (event) => event.type === "message" + "_end" && event.message?.role === "toolResult",
+            ),
+          )}; errors=${instance.errors.join("\\n")}`,
       );
       assert.equal(Object.hasOwn(adapterCall.args, "agent"), false);
       assert.equal(Object.hasOwn(adapterCall.args, "agentScope"), false);
@@ -782,8 +813,10 @@ try {
     {
       name: "missing-acceptance",
       params: { task: "must not launch", agent: "fixture-scout" },
-      reason:
-        /New delegation requires acceptance: supply 1–16 explicit, task-specific, verifiable completion criteria\. No worker was launched\./,
+      reason: new RegExp(
+        String.raw`New delegation requires acceptance: supply 1–16 explicit, task-specific, ` +
+          String.raw`verifiable completion criteria\. No worker was launched\.`,
+      ),
     },
     {
       name: "agentsh-empty-tools",
@@ -895,7 +928,8 @@ try {
   }
 
   console.log(
-    "PASS native Pi named-profile acceptance: actual offline child requests, saved/resumed contract, single/parallel/chain dispatch, and fail-before-launch boundaries",
+    "PASS native Pi named-profile acceptance: actual offline child requests, saved/resumed " +
+      "contract, single/parallel/chain dispatch, and fail-before-launch boundaries",
   );
 } finally {
   if (parent) await parent.close();

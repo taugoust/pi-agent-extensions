@@ -88,46 +88,52 @@ export async function inventoryFixture(owner = "parent", digit = "a", attempt = 
   };
 }
 
-test("live inventory authenticates exact runtime, leaves retained snapshot stale and does not observe/control", async () => {
-  const f = await inventoryFixture();
-  try {
-    assert.equal(f.manager.readonlyTaskList("parent")[0].stale, true);
-    const before = await stat(f.store.path("state.json"), { bigint: true });
-    const fresh = (await f.rows())[0];
-    assert.equal(fresh.stale, false);
-    assert.ok(fresh.lastUpdated);
-    assert.equal(
-      (await stat(f.store.path("state.json"), { bigint: true })).mtimeNs,
-      before.mtimeNs,
-      "status inventory never persists worker state",
-    );
-    assert.equal(
-      f.manager.readonlyTaskList("parent")[0].stale,
-      true,
-      "freshness never persisted into retained snapshots",
-    );
-    assert.equal(
-      (await f.manager.readonlyTaskInventory("parent", [{ ...fresh, runtimeId: "old-runtime" }]))[0]
-        .stale,
-      true,
-    );
-    assert.equal(
-      (await f.manager.readonlyTaskInventory("parent", [{ ...fresh, attempt: 2, stale: true }]))[0]
-        .stale,
-      true,
-    );
-    f.child.state = "completed";
-    assert.equal((await f.rows())[0].stale, true, "execution mismatch stays stale");
-    f.child.state = "running";
-    f.child.reaped = true;
-    assert.equal((await f.rows())[0].stale, true);
-    f.child.reaped = false;
-    await f.server.close();
-    assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
-  } finally {
-    await f.close();
-  }
-});
+test(
+  "live inventory authenticates exact runtime, leaves retained snapshot stale and does not " +
+    "observe/control",
+  async () => {
+    const f = await inventoryFixture();
+    try {
+      assert.equal(f.manager.readonlyTaskList("parent")[0].stale, true);
+      const before = await stat(f.store.path("state.json"), { bigint: true });
+      const fresh = (await f.rows())[0];
+      assert.equal(fresh.stale, false);
+      assert.ok(fresh.lastUpdated);
+      assert.equal(
+        (await stat(f.store.path("state.json"), { bigint: true })).mtimeNs,
+        before.mtimeNs,
+        "status inventory never persists worker state",
+      );
+      assert.equal(
+        f.manager.readonlyTaskList("parent")[0].stale,
+        true,
+        "freshness never persisted into retained snapshots",
+      );
+      assert.equal(
+        (
+          await f.manager.readonlyTaskInventory("parent", [{ ...fresh, runtimeId: "old-runtime" }])
+        )[0].stale,
+        true,
+      );
+      assert.equal(
+        (
+          await f.manager.readonlyTaskInventory("parent", [{ ...fresh, attempt: 2, stale: true }])
+        )[0].stale,
+        true,
+      );
+      f.child.state = "completed";
+      assert.equal((await f.rows())[0].stale, true, "execution mismatch stays stale");
+      f.child.state = "running";
+      f.child.reaped = true;
+      assert.equal((await f.rows())[0].stale, true);
+      f.child.reaped = false;
+      await f.server.close();
+      assert.equal((await f.rows())[0].stale, true, "disk state never proves liveness");
+    } finally {
+      await f.close();
+    }
+  },
+);
 
 test("legacy and malformed live status cannot bless retained inventory", async () => {
   const f = await inventoryFixture("parent", "c");
@@ -169,25 +175,28 @@ test("slow status is bounded and does not turn retained snapshots into live evid
   }
 });
 
-test("resumed attempt authenticates independently and old attempt cannot inherit freshness", async () => {
-  const f = await inventoryFixture("parent", "b", 2);
-  try {
-    assert.equal((await f.rows())[0].stale, false);
-    const old = {
-      ...f.manager.readonlyTaskList("parent")[0],
-      attempt: 1,
-      runtimeId: "old-runtime",
-    };
-    assert.equal((await f.manager.readonlyTaskInventory("parent", [old]))[0].stale, true);
-    f.manager.generation++;
-    const reading = f.rows();
-    f.manager.generation++;
-    assert.equal(
-      (await reading)[0].stale,
-      true,
-      "source generation change during read fails closed",
-    );
-  } finally {
-    await f.close();
-  }
-});
+test(
+  "resumed attempt authenticates independently and old attempt cannot inherit " + "freshness",
+  async () => {
+    const f = await inventoryFixture("parent", "b", 2);
+    try {
+      assert.equal((await f.rows())[0].stale, false);
+      const old = {
+        ...f.manager.readonlyTaskList("parent")[0],
+        attempt: 1,
+        runtimeId: "old-runtime",
+      };
+      assert.equal((await f.manager.readonlyTaskInventory("parent", [old]))[0].stale, true);
+      f.manager.generation++;
+      const reading = f.rows();
+      f.manager.generation++;
+      assert.equal(
+        (await reading)[0].stale,
+        true,
+        "source generation change during read fails closed",
+      );
+    } finally {
+      await f.close();
+    }
+  },
+);

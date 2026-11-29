@@ -27,7 +27,9 @@ function record(value: unknown): Record<string, unknown> | undefined {
 /** Unknown/partial arguments must not leak raw JSON into the call title. */
 export function goalManageTitle(args: unknown): string {
   const action = record(args)?.action;
-  return `Goal manage${record(args)?.scope === "saved" ? " saved" : ""}${GOAL_MANAGE_ACTIONS.includes(action as GoalManageAction) ? ` ${action}` : ""}`;
+  return `Goal manage${record(args)?.scope === "saved" ? " saved" : ""}${
+    GOAL_MANAGE_ACTIONS.includes(action as GoalManageAction) ? ` ${action}` : ""
+  }`;
 }
 
 /** Use structured objective data, never regex-parse the machine contract.

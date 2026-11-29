@@ -51,7 +51,9 @@ export default function workflows(
                   ...(options.delegatedChild
                     ? {
                         description:
-                          "Inspect this dedicated child's parent-owned goal with action=status. Creating, updating, pausing, resuming or clearing it is restricted to the authenticated parent control path.",
+                          "Inspect this dedicated child's parent-owned goal with action=status. " +
+                          "Creating, updating, pausing, resuming or clearing it is restricted " +
+                          "to the authenticated parent control path.",
                       }
                     : {}),
                   execute: async (...args: any[]) => {
@@ -60,7 +62,8 @@ export default function workflows(
                       (args[1]?.action !== "status" || args[1]?.scope === "saved")
                     )
                       throw new Error(
-                        "Dedicated child goal management is owned by its authenticated parent; only goal_manage status is available",
+                        "Dedicated child goal management is owned by its authenticated parent; " +
+                          "only goal_manage status is available",
                       );
                     if (
                       !["status", "list"].includes(args[1]?.action) &&
@@ -81,7 +84,8 @@ export default function workflows(
               if (options.delegatedChild && name === "goal" && args.trim() !== "status") {
                 if (ctx.hasUI)
                   ctx.ui.notify(
-                    "Dedicated child goal management is owned by its authenticated parent. Use /goal status for inspection.",
+                    "Dedicated child goal management is owned by its authenticated parent. Use " +
+                      "/goal status for inspection.",
                     "warning",
                   );
                 return;
@@ -93,7 +97,8 @@ export default function workflows(
               ) {
                 if (ctx.hasUI)
                   ctx.ui.notify(
-                    "Finish the current workflow operation, or pause Goal before managing worktrees.",
+                    "Finish the current workflow operation, or pause Goal before managing " +
+                      "worktrees.",
                     "warning",
                   );
                 return;

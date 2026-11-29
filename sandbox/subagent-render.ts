@@ -238,7 +238,8 @@ function compactSubagentResultSummary(result: any): string {
       (_color, text) => text,
     );
     lines.push(
-      `Last completed tool: ${summary}${lastTool.isError ? " (failed)" : ""}${lastTool.resultPreview ? `\n${lastTool.resultPreview}` : ""}`,
+      `Last completed tool: ${summary}${lastTool.isError ? " (failed)" : ""}` +
+        `${lastTool.resultPreview ? `\n${lastTool.resultPreview}` : ""}`,
     );
   }
   const stderr = String(result?.stderrTail || result?.stderr || "")
@@ -260,26 +261,31 @@ function compactSubagentResultSummary(result: any): string {
 export function renderSubagentCall(args: any, theme: any) {
   if (args.action && args.draft_id) {
     return new Text(
-      `${theme.fg("toolTitle", theme.bold("subagent draft "))}${theme.fg("accent", String(args.action))}\n  ${theme.fg("dim", String(args.draft_id))}`,
+      `${theme.fg("toolTitle", theme.bold("subagent draft "))}` +
+        `${theme.fg("accent", String(args.action))}` +
+        `\n  ${theme.fg("dim", String(args.draft_id))}`,
       0,
       0,
     );
   }
   if (args.chain?.length)
     return new Text(
-      `${theme.fg("toolTitle", theme.bold("subagent "))}${theme.fg("accent", `chain (${args.chain.length} steps)`)}`,
+      `${theme.fg("toolTitle", theme.bold("subagent "))}` +
+        `${theme.fg("accent", `chain (${args.chain.length} steps)`)}`,
       0,
       0,
     );
   if (args.tasks?.length)
     return new Text(
-      `${theme.fg("toolTitle", theme.bold("subagent "))}${theme.fg("accent", `parallel (${args.tasks.length} tasks)`)}`,
+      `${theme.fg("toolTitle", theme.bold("subagent "))}` +
+        `${theme.fg("accent", `parallel (${args.tasks.length} tasks)`)}`,
       0,
       0,
     );
   const task = String(args.task ?? "...");
   return new Text(
-    `${theme.fg("toolTitle", theme.bold("subagent single"))}\n  ${theme.fg("dim", task.length > 70 ? `${task.slice(0, 70)}...` : task)}`,
+    `${theme.fg("toolTitle", theme.bold("subagent single"))}` +
+      `\n  ${theme.fg("dim", task.length > 70 ? `${task.slice(0, 70)}...` : task)}`,
     0,
     0,
   );
@@ -308,7 +314,10 @@ export function renderSubagentResult(result: any, options: any, theme: any) {
           : truncateByBytes(item.text).split("\n").slice(0, 3).join("\n");
         text += `${theme.fg("toolOutput", preview)}\n`;
       } else {
-        text += `${theme.fg("muted", "→ ") + formatSubagentToolCall(item.name, item.args, theme.fg.bind(theme))}\n`;
+        text += `${
+          theme.fg("muted", "→ ") +
+          formatSubagentToolCall(item.name, item.args, theme.fg.bind(theme))
+        }\n`;
       }
     }
     return text.trimEnd();
@@ -367,7 +376,8 @@ export function renderSubagentResult(result: any, options: any, theme: any) {
             summary +
             theme.fg(
               "muted",
-              `${lastTool.isError ? " (failed)" : ""}${lastTool.resultPreview ? `\n${lastTool.resultPreview}` : ""}`,
+              `${lastTool.isError ? " (failed)" : ""}` +
+                `${lastTool.resultPreview ? `\n${lastTool.resultPreview}` : ""}`,
             ),
           0,
           0,
@@ -438,15 +448,25 @@ export function renderSubagentResult(result: any, options: any, theme: any) {
     const displayItems = subagentDisplayItems(r.messages || []);
     let text = `${icon} ${theme.fg("toolTitle", theme.bold("subagent"))}`;
     if (failed)
-      text += `\n${theme.fg("error", compactSubagentResultSummary(r).split("\n").slice(0, 14).join("\n"))}`;
+      text += `\n${theme.fg(
+        "error",
+        compactSubagentResultSummary(r).split("\n").slice(0, 14).join("\n"),
+      )}`;
     else if (displayItems.length === 0) {
       const lastTool = Array.isArray(r.completedTools) ? r.completedTools.at(-1) : undefined;
       const fallback = String(r.final || r.errorMessage || "").trim();
       if (lastTool)
-        text += `\n${theme.fg("muted", "→ ")}${formatSubagentToolCall(lastTool.name, completedSubagentToolArgs(lastTool), theme.fg.bind(theme))}`;
+        text += `\n${theme.fg("muted", "→ ")}${formatSubagentToolCall(
+          lastTool.name,
+          completedSubagentToolArgs(lastTool),
+          theme.fg.bind(theme),
+        )}`;
       else
         text += fallback
-          ? `\n${theme.fg("toolOutput", truncateByBytes(fallback).split("\n").slice(0, 8).join("\n"))}`
+          ? `\n${theme.fg(
+              "toolOutput",
+              truncateByBytes(fallback).split("\n").slice(0, 8).join("\n"),
+            )}`
           : `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
     } else text += `\n${renderDisplayItems(displayItems, 10)}`;
     if (r.fullResultPath) text += `\n${theme.fg("dim", `Full result: ${r.fullResultPath}`)}`;
@@ -501,7 +521,8 @@ export function renderSubagentResult(result: any, options: any, theme: any) {
     return container;
   }
 
-  let text = `${icon} ${theme.fg("toolTitle", theme.bold(`${mode} `))}${theme.fg("accent", status)}`;
+  let text =
+    `${icon} ${theme.fg("toolTitle", theme.bold(`${mode} `))}` + `${theme.fg("accent", status)}`;
   for (const r of details.results) {
     const rIcon =
       r.exitCode === -1
@@ -510,17 +531,30 @@ export function renderSubagentResult(result: any, options: any, theme: any) {
           ? theme.fg("error", "✗")
           : theme.fg("success", "✓");
     const displayItems = subagentDisplayItems(r.messages || []);
-    text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", mode === "chain" ? `step ${r.step ?? "?"}` : r.label || "subagent")} ${rIcon}`;
+    text += `\n\n${theme.fg("muted", "─── ")}${theme.fg(
+      "accent",
+      mode === "chain" ? `step ${r.step ?? "?"}` : r.label || "subagent",
+    )} ${rIcon}`;
     if (isSubagentFailure(r))
-      text += `\n${theme.fg("error", compactSubagentResultSummary(r).split("\n").slice(0, 10).join("\n"))}`;
+      text += `\n${theme.fg(
+        "error",
+        compactSubagentResultSummary(r).split("\n").slice(0, 10).join("\n"),
+      )}`;
     else if (displayItems.length === 0) {
       const lastTool = Array.isArray(r.completedTools) ? r.completedTools.at(-1) : undefined;
       const fallback = String(r.final || r.errorMessage || "").trim();
       if (lastTool)
-        text += `\n${theme.fg("muted", "→ ")}${formatSubagentToolCall(lastTool.name, completedSubagentToolArgs(lastTool), theme.fg.bind(theme))}`;
+        text += `\n${theme.fg("muted", "→ ")}${formatSubagentToolCall(
+          lastTool.name,
+          completedSubagentToolArgs(lastTool),
+          theme.fg.bind(theme),
+        )}`;
       else
         text += fallback
-          ? `\n${theme.fg("toolOutput", truncateByBytes(fallback).split("\n").slice(0, 5).join("\n"))}`
+          ? `\n${theme.fg(
+              "toolOutput",
+              truncateByBytes(fallback).split("\n").slice(0, 5).join("\n"),
+            )}`
           : `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
     } else text += `\n${renderDisplayItems(displayItems, 5)}`;
     if (r.fullResultPath) text += `\n${theme.fg("dim", `Full result: ${r.fullResultPath}`)}`;

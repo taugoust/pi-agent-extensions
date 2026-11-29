@@ -19,7 +19,9 @@ registerHooks({
     if (specifier === "@earendil-works/pi-coding-agent")
       return {
         shortCircuit: true,
-        url: `data:text/javascript,${encodeURIComponent("export const getAgentDir=()=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;")}`,
+        url: `data:text/javascript,${encodeURIComponent(
+          "export const getAgentDir=()" + "=>process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;",
+        )}`,
       };
     if (specifier.endsWith(".js") && specifier.startsWith(".")) {
       try {
@@ -254,38 +256,41 @@ test("nested cleanup reconciles after its source coordinator checkout has been r
       "nested branch preserved",
     );
   }));
-test("newer root registry child is refused and force only audits requested/current identity", async () =>
-  fixture(async (_root, records) => {
-    const request = req(records),
-      oldRoot = request.root,
-      newer = { ...records[0], childId: childId("f"), released: true };
-    await saveOwnedWorktree(newer);
-    await assert.rejects(reapOwnedWorktrees(request), (error) => {
-      assert.ok(
-        error instanceof WorktreeReapError,
-        `${error?.constructor?.name}: ${error?.message}`,
-      );
-      const blocked = error.report.blocked.find((item) => item.taskId === records[0].taskId);
-      assert.equal(blocked.childId, newer.childId);
-      assert.deepEqual(blocked.requestedRoot, oldRoot);
-      assert.ok(error.report.remaining.includes(records[0].path));
-      return true;
-    });
-    assert.ok(await fs.stat(records[0].path));
-    const forced = await reapOwnedWorktrees({
-      ...request,
-      force: true,
-      reason: "inspect changed root",
-    });
-    assert.equal(forced.audited, true);
-    assert.ok(await fs.stat(records[0].path));
-    const audit = (await ownedWorktrees(records[0].ownerSessionId))
-      .find((row) => row.taskId === records[0].taskId)
-      .reapAudits.at(-1);
-    assert.equal(audit.recordedIdentity.childId, newer.childId);
-    assert.equal(audit.requestedRoot.childId, oldRoot.childId);
-    assert.equal(audit.provenance, "uncertain");
-  }));
+test(
+  "newer root registry child is refused and force only audits requested/current " + "identity",
+  async () =>
+    fixture(async (_root, records) => {
+      const request = req(records),
+        oldRoot = request.root,
+        newer = { ...records[0], childId: childId("f"), released: true };
+      await saveOwnedWorktree(newer);
+      await assert.rejects(reapOwnedWorktrees(request), (error) => {
+        assert.ok(
+          error instanceof WorktreeReapError,
+          `${error?.constructor?.name}: ${error?.message}`,
+        );
+        const blocked = error.report.blocked.find((item) => item.taskId === records[0].taskId);
+        assert.equal(blocked.childId, newer.childId);
+        assert.deepEqual(blocked.requestedRoot, oldRoot);
+        assert.ok(error.report.remaining.includes(records[0].path));
+        return true;
+      });
+      assert.ok(await fs.stat(records[0].path));
+      const forced = await reapOwnedWorktrees({
+        ...request,
+        force: true,
+        reason: "inspect changed root",
+      });
+      assert.equal(forced.audited, true);
+      assert.ok(await fs.stat(records[0].path));
+      const audit = (await ownedWorktrees(records[0].ownerSessionId))
+        .find((row) => row.taskId === records[0].taskId)
+        .reapAudits.at(-1);
+      assert.equal(audit.recordedIdentity.childId, newer.childId);
+      assert.equal(audit.requestedRoot.childId, oldRoot.childId);
+      assert.equal(audit.provenance, "uncertain");
+    }),
+);
 test("dirty, active/unreleased, and absent-attribution records block safely", async () =>
   fixture(async (_root, records) => {
     await fs.writeFile(join(records[1].path, "untracked"), "keep");
@@ -384,54 +389,60 @@ test("force audit appends coordinator identity and records uncertain provenance"
     assert.match(row.reapAudits.at(-1).uncertainty, /physical identity/i);
     assert.ok(await fs.stat(records[2].path));
   }));
-test("unreadable unrelated process does not block when managed controllers verify no user", async () =>
-  fixture(async (_root, records) => {
-    const stat = fs.stat.bind(fs),
-      readlink = fs.readlink.bind(fs),
-      pid = "424242";
-    let unreadableReads = 0;
-    pids.add(pid);
-    fs.stat = async (path, ...args) =>
-      path === `/proc/${pid}` ? { uid: process.getuid() } : stat(path, ...args);
-    fs.readlink = async (path, ...args) => {
-      if (path === `/proc/${pid}/cwd`) {
-        unreadableReads++;
-        throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+test(
+  "unreadable unrelated process does not block when managed controllers verify no " + "user",
+  async () =>
+    fixture(async (_root, records) => {
+      const stat = fs.stat.bind(fs),
+        readlink = fs.readlink.bind(fs),
+        pid = "424242";
+      let unreadableReads = 0;
+      pids.add(pid);
+      fs.stat = async (path, ...args) =>
+        path === `/proc/${pid}` ? { uid: process.getuid() } : stat(path, ...args);
+      fs.readlink = async (path, ...args) => {
+        if (path === `/proc/${pid}/cwd`) {
+          unreadableReads++;
+          throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+        }
+        return readlink(path, ...args);
+      };
+      try {
+        const request = req(records);
+        request.context.managedWorktreeActivity = async () => false;
+        const result = await reapOwnedWorktrees(request);
+        assert.equal(result.removed.length, 3);
+        assert.equal(
+          unreadableReads,
+          0,
+          "coordinator cleanup must not inspect unrelated host processes",
+        );
+      } finally {
+        fs.stat = stat;
+        fs.readlink = readlink;
+        pids.delete(pid);
       }
-      return readlink(path, ...args);
-    };
-    try {
-      const request = req(records);
-      request.context.managedWorktreeActivity = async () => false;
-      const result = await reapOwnedWorktrees(request);
-      assert.equal(result.removed.length, 3);
-      assert.equal(
-        unreadableReads,
-        0,
-        "coordinator cleanup must not inspect unrelated host processes",
+    }),
+);
+test(
+  "tracked active and unavailable managed activity continue to block coordinator " + "reap",
+  async () =>
+    fixture(async (_root, records) => {
+      const active = req(records);
+      active.context.managedWorktreeActivity = async (path) => path === records[1].path;
+      await assert.rejects(reapOwnedWorktrees(active), /active agent, process, or user/);
+      assert.ok(await fs.stat(records[1].path));
+      const unknown = req(records);
+      unknown.context.managedWorktreeActivity = async () => {
+        throw new Error("Managed worker activity inventory unavailable");
+      };
+      await assert.rejects(
+        reapOwnedWorktrees(unknown),
+        /Managed worker activity inventory unavailable/,
       );
-    } finally {
-      fs.stat = stat;
-      fs.readlink = readlink;
-      pids.delete(pid);
-    }
-  }));
-test("tracked active and unavailable managed activity continue to block coordinator reap", async () =>
-  fixture(async (_root, records) => {
-    const active = req(records);
-    active.context.managedWorktreeActivity = async (path) => path === records[1].path;
-    await assert.rejects(reapOwnedWorktrees(active), /active agent, process, or user/);
-    assert.ok(await fs.stat(records[1].path));
-    const unknown = req(records);
-    unknown.context.managedWorktreeActivity = async () => {
-      throw new Error("Managed worker activity inventory unavailable");
-    };
-    await assert.rejects(
-      reapOwnedWorktrees(unknown),
-      /Managed worker activity inventory unavailable/,
-    );
-    assert.ok(await fs.stat(records[0].path));
-  }));
+      assert.ok(await fs.stat(records[0].path));
+    }),
+);
 test("retention, active OS users, and unowned foreign/sibling owners remain untouched", async () =>
   fixture(async (_root, records) => {
     await saveOwnedWorktree({ ...records[1], retain: true });
@@ -463,59 +474,65 @@ test("retention, active OS users, and unowned foreign/sibling owners remain unto
       await new Promise((resolve) => child.once("close", resolve));
     }
   }));
-test("existing guarded completion removal is recognized without branch or marker mutation", async () =>
-  fixture(async (_root, records) => {
-    const row = { ...records[0], released: true };
-    await saveOwnedWorktree(row);
-    const ctx = {
-      cwd: process.cwd(),
-      sessionManager: { getSessionId: () => row.ownerSessionId },
-      isIdle: () => true,
-      hasPendingMessages: () => false,
-    };
-    const completionHost = ownedWorktreeCompletionHost(ctx, async () => ({
-      active: false,
-      retained: false,
-    }));
-    await markWorktreeComplete(completionHost, row.taskId, "fixture completion reviewed");
-    await cleanupCompletedWorktree(completionHost, row.taskId);
-    assert.equal(
-      (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId)
-        .completion.phase,
-      "cleaned",
-    );
-    assert.equal((await git(["branch", "--list", row.branch], row.repo)).trim(), "");
-    const report = await reapOwnedWorktrees(req(records));
-    assert.equal(report.removed.length, 3);
-    const after = (await ownedWorktrees(row.ownerSessionId)).find(
-      (item) => item.taskId === row.taskId,
-    );
-    assert.equal(after.completion.phase, "cleaned");
-    assert.equal(after.reap.phase, "cleaned");
-  }));
-test("marked completion without durable removal evidence cannot authorize missing-path cleanup", async () =>
-  fixture(async (_root, records) => {
-    const row = { ...records[0], released: true };
-    await saveOwnedWorktree(row);
-    const ctx = {
-      cwd: process.cwd(),
-      sessionManager: { getSessionId: () => row.ownerSessionId },
-      isIdle: () => true,
-      hasPendingMessages: () => false,
-    };
-    const completionHost = ownedWorktreeCompletionHost(ctx, async () => ({
-      active: false,
-      retained: false,
-    }));
-    await markWorktreeComplete(completionHost, row.taskId, "fixture completion reviewed");
-    await git(["worktree", "remove", row.path], row.repo);
-    await assert.rejects(reapOwnedWorktrees(req(records)), /missing before reap intent/);
-    const after = (await ownedWorktrees(row.ownerSessionId)).find(
-      (item) => item.taskId === row.taskId,
-    );
-    assert.equal(after.completion.phase, "marked");
-    assert.equal(after.reap, undefined);
-  }));
+test(
+  "existing guarded completion removal is recognized without branch or marker " + "mutation",
+  async () =>
+    fixture(async (_root, records) => {
+      const row = { ...records[0], released: true };
+      await saveOwnedWorktree(row);
+      const ctx = {
+        cwd: process.cwd(),
+        sessionManager: { getSessionId: () => row.ownerSessionId },
+        isIdle: () => true,
+        hasPendingMessages: () => false,
+      };
+      const completionHost = ownedWorktreeCompletionHost(ctx, async () => ({
+        active: false,
+        retained: false,
+      }));
+      await markWorktreeComplete(completionHost, row.taskId, "fixture completion reviewed");
+      await cleanupCompletedWorktree(completionHost, row.taskId);
+      assert.equal(
+        (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId)
+          .completion.phase,
+        "cleaned",
+      );
+      assert.equal((await git(["branch", "--list", row.branch], row.repo)).trim(), "");
+      const report = await reapOwnedWorktrees(req(records));
+      assert.equal(report.removed.length, 3);
+      const after = (await ownedWorktrees(row.ownerSessionId)).find(
+        (item) => item.taskId === row.taskId,
+      );
+      assert.equal(after.completion.phase, "cleaned");
+      assert.equal(after.reap.phase, "cleaned");
+    }),
+);
+test(
+  "marked completion without durable removal evidence cannot authorize missing-path " + "cleanup",
+  async () =>
+    fixture(async (_root, records) => {
+      const row = { ...records[0], released: true };
+      await saveOwnedWorktree(row);
+      const ctx = {
+        cwd: process.cwd(),
+        sessionManager: { getSessionId: () => row.ownerSessionId },
+        isIdle: () => true,
+        hasPendingMessages: () => false,
+      };
+      const completionHost = ownedWorktreeCompletionHost(ctx, async () => ({
+        active: false,
+        retained: false,
+      }));
+      await markWorktreeComplete(completionHost, row.taskId, "fixture completion reviewed");
+      await git(["worktree", "remove", row.path], row.repo);
+      await assert.rejects(reapOwnedWorktrees(req(records)), /missing before reap intent/);
+      const after = (await ownedWorktrees(row.ownerSessionId)).find(
+        (item) => item.taskId === row.taskId,
+      );
+      assert.equal(after.completion.phase, "marked");
+      assert.equal(after.reap, undefined);
+    }),
+);
 test("cleaned phase refuses a reused worktree path", async () =>
   fixture(async (_root, records) => {
     const request = req(records);
@@ -549,49 +566,52 @@ test("normal cleanup preserves the durable force audit", async () =>
     assert.equal(row.reap.phase, "cleaned");
     assert.equal(row.reapAudits.at(-1).reason, "review leftovers");
   }));
-test("new attributable inventory during cleanup is retained and requires reconciliation", async () =>
-  fixture(async (root, records) => {
-    const request = req(records);
-    const ctx = { ...request.context, sessionManager: { getSessionId: () => actor } };
-    const host = ownedWorktreeReapHost(
-      ctx,
-      request.context.safety,
-      undefined,
-      undefined,
-      request.root,
-      request.descendants,
-      request.ownedSessionIds,
-    );
-    const remove = host.removeForReap,
-      path = join(root, "late-tree");
-    host.removeForReap = async (...args) => {
-      await remove(...args);
-      if (args[0] !== request.root.taskId) return;
-      await git(["worktree", "add", "-b", "pi/late-tree", path], records[1].repo);
-      const stat = await fs.stat(
-        (await git(["rev-parse", "--path-format=absolute", "--git-dir"], path)).trim(),
+test(
+  "new attributable inventory during cleanup is retained and requires " + "reconciliation",
+  async () =>
+    fixture(async (root, records) => {
+      const request = req(records);
+      const ctx = { ...request.context, sessionManager: { getSessionId: () => actor } };
+      const host = ownedWorktreeReapHost(
+        ctx,
+        request.context.safety,
+        undefined,
+        undefined,
+        request.root,
+        request.descendants,
+        request.ownedSessionIds,
       );
-      await saveOwnedWorktree({
-        ...records[1],
-        taskId: taskId("f"),
-        childId: childId("f"),
-        path,
-        cwd: path,
-        branch: "pi/late-tree",
-        physicalIdentity: {
-          dev: String(stat.dev),
-          ino: String(stat.ino),
-          birthtimeMs: String(stat.birthtimeMs),
-        },
-      });
-    };
-    await assert.rejects(reapOwnedWorktrees(host, request), /inventory changed during reap/);
-    assert.ok(await fs.stat(path));
-    assert.equal(
-      (await ownedWorktrees()).find((row) => row.taskId === taskId("f")).reap,
-      undefined,
-    );
-  }));
+      const remove = host.removeForReap,
+        path = join(root, "late-tree");
+      host.removeForReap = async (...args) => {
+        await remove(...args);
+        if (args[0] !== request.root.taskId) return;
+        await git(["worktree", "add", "-b", "pi/late-tree", path], records[1].repo);
+        const stat = await fs.stat(
+          (await git(["rev-parse", "--path-format=absolute", "--git-dir"], path)).trim(),
+        );
+        await saveOwnedWorktree({
+          ...records[1],
+          taskId: taskId("f"),
+          childId: childId("f"),
+          path,
+          cwd: path,
+          branch: "pi/late-tree",
+          physicalIdentity: {
+            dev: String(stat.dev),
+            ino: String(stat.ino),
+            birthtimeMs: String(stat.birthtimeMs),
+          },
+        });
+      };
+      await assert.rejects(reapOwnedWorktrees(host, request), /inventory changed during reap/);
+      assert.ok(await fs.stat(path));
+      assert.equal(
+        (await ownedWorktrees()).find((row) => row.taskId === taskId("f")).reap,
+        undefined,
+      );
+    }),
+);
 
 test("partial cleanup leaves dirty later child and root for a repaired retry", async () =>
   fixture(async (_root, records) => {

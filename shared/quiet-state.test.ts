@@ -105,7 +105,8 @@ assert.ok(
   ) <= 4096,
 );
 
-// Polling historical state after reload dedups from durable receipts, not a bounded in-memory seen set.
+// Polling historical state after reload dedups from durable receipts, not a bounded in-memory seen
+// set.
 await first.emit("session_shutdown", { reason: "reload" });
 const reload = fixture();
 const quietReload = installQuietState(reload.pi, 5);

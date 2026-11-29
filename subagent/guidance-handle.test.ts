@@ -129,87 +129,95 @@ async function setup(t: any) {
   return { owner, worker, notices, execute };
 }
 
-test("coordinators reply by opaque handle; duplicates, stale, foreign and malformed handles fail closed", async (t) => {
-  const { worker, owner, notices, execute } = await setup(t);
-  const tool = owner.tools.get("guidance");
-  assert.match(tool.description, /reply requires replyId/);
-  assert.match(tool.parameters.properties.replyId.description, /required for operation=reply/i);
-  const waiting = execute(worker, "request_guidance", { prompt: "Which branch?" });
-  const record = await notices.next();
-  const listed = JSON.parse(
-    (await execute(owner, "guidance", { operation: "list" })).content[0].text,
-  );
-  const handle = listed.records[0].handle;
-  assert.equal(handle, guidanceHandle(record));
-  assert.equal(listed.records[0].target, undefined, "list no longer hands out the routing target");
-  await assert.rejects(
-    execute(owner, "guidance", {
+test(
+  "coordinators reply by opaque handle; " +
+    "duplicates, stale, foreign and malformed handles fail closed",
+  async (t) => {
+    const { worker, owner, notices, execute } = await setup(t);
+    const tool = owner.tools.get("guidance");
+    assert.match(tool.description, /reply requires replyId/);
+    assert.match(tool.parameters.properties.replyId.description, /required for operation=reply/i);
+    const waiting = execute(worker, "request_guidance", { prompt: "Which branch?" });
+    const record = await notices.next();
+    const listed = JSON.parse(
+      (await execute(owner, "guidance", { operation: "list" })).content[0].text,
+    );
+    const handle = listed.records[0].handle;
+    assert.equal(handle, guidanceHandle(record));
+    assert.equal(
+      listed.records[0].target,
+      undefined,
+      "list no longer hands out the routing target",
+    );
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "reply",
+        handle,
+        target: guidanceTarget(record),
+        replyId: "r",
+        guidance: "x",
+      }),
+      /not both/,
+    );
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "reply",
+        handle: "guidance-" + "0".repeat(24),
+        replyId: "r",
+        guidance: "x",
+      }),
+      /Unknown, stale or foreign/,
+    );
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "reply",
+        handle: guidanceHandle({ ...record, ownerSessionId: "someone-else" }),
+        replyId: "r",
+        guidance: "x",
+      }),
+      /Unknown, stale or foreign/,
+    );
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "reply",
+        handle: guidanceHandle({ ...record, attempt: record.attempt + 1 }),
+        replyId: "r",
+        guidance: "x",
+      }),
+      /Unknown, stale or foreign/,
+    );
+    await assert.rejects(
+      execute(owner, "guidance", { operation: "human", handle, guidance: "model consent" }),
+      /no model answer/,
+    );
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "reply",
+        handle,
+        guidance: "Use main.",
+      }),
+    );
+    await execute(owner, "guidance", {
       operation: "reply",
       handle,
-      target: guidanceTarget(record),
-      replyId: "r",
-      guidance: "x",
-    }),
-    /not both/,
-  );
-  await assert.rejects(
-    execute(owner, "guidance", {
-      operation: "reply",
-      handle: "guidance-" + "0".repeat(24),
-      replyId: "r",
-      guidance: "x",
-    }),
-    /Unknown, stale or foreign/,
-  );
-  await assert.rejects(
-    execute(owner, "guidance", {
-      operation: "reply",
-      handle: guidanceHandle({ ...record, ownerSessionId: "someone-else" }),
-      replyId: "r",
-      guidance: "x",
-    }),
-    /Unknown, stale or foreign/,
-  );
-  await assert.rejects(
-    execute(owner, "guidance", {
-      operation: "reply",
-      handle: guidanceHandle({ ...record, attempt: record.attempt + 1 }),
-      replyId: "r",
-      guidance: "x",
-    }),
-    /Unknown, stale or foreign/,
-  );
-  await assert.rejects(
-    execute(owner, "guidance", { operation: "human", handle, guidance: "model consent" }),
-    /no model answer/,
-  );
-  await assert.rejects(
-    execute(owner, "guidance", {
-      operation: "reply",
-      handle,
+      replyId: "reply",
       guidance: "Use main.",
-    }),
-  );
-  await execute(owner, "guidance", {
-    operation: "reply",
-    handle,
-    replyId: "reply",
-    guidance: "Use main.",
-  });
-  assert.equal((await waiting).content[0].text, "Use main.");
-  // Same reply again is idempotent; a different answer to the settled request is rejected.
-  await execute(owner, "guidance", {
-    operation: "reply",
-    handle,
-    replyId: "reply",
-    guidance: "Use main.",
-  });
-  await assert.rejects(
-    execute(owner, "guidance", {
+    });
+    assert.equal((await waiting).content[0].text, "Use main.");
+    // Same reply again is idempotent; a different answer to the settled request is rejected.
+    await execute(owner, "guidance", {
       operation: "reply",
       handle,
-      replyId: "other",
-      guidance: "Use dev.",
-    }),
-  );
-});
+      replyId: "reply",
+      guidance: "Use main.",
+    });
+    await assert.rejects(
+      execute(owner, "guidance", {
+        operation: "reply",
+        handle,
+        replyId: "other",
+        guidance: "Use dev.",
+      }),
+    );
+  },
+);

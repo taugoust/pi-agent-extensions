@@ -103,7 +103,8 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       // This edit must affect NEW launches, never this retained coordinator.
       await writeFile(
         join(getAgentDir(), "agents", "coordinator.md"),
-        "---\nname: coordinator\ndescription: Changed offline fixture\nmodel: gpt-6-astra\nthinking: low\n---\nCHANGED_COORDINATOR_MUST_NOT_REPLACE_RETAINED\n",
+        "---\nname: coordinator\ndescription: Changed offline fixture\nmodel: " +
+          "gpt-6-astra\nthinking: low\n---\nCHANGED_COORDINATOR_MUST_NOT_REPLACE_RETAINED\n",
       );
       // A setting change must not move this retained coordinator either.
       if (selected.selection) {

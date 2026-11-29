@@ -72,8 +72,10 @@ export function modeDeliveryNotice(
     .join("; ");
   return {
     text:
-      `Child permission mode not applied to ${delivery.failed.length} of ${total} worker(s): ${failures}` +
-      `${delivery.failed.length > 3 ? "; …" : ""}. Applied to ${delivery.applied.length}${stopped}.`,
+      `Child permission mode not applied to ${delivery.failed.length} of ${total} worker(s): ` +
+      `${failures}` +
+      `${delivery.failed.length > 3 ? "; …" : ""}. Applied to ` +
+      `${delivery.applied.length}${stopped}.`,
     level: "error",
   };
 }

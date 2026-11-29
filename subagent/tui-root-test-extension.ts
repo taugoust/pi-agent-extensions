@@ -121,7 +121,8 @@ export default function rootTest(pi: ExtensionAPI) {
         ...(reuse ? { worktree: {} } : {}),
         background: true,
         acceptance: [
-          "Spawn, read and normally reap a non-Goal ordinary worker using authenticated parent automatic-worktree defaults",
+          "Spawn, read and normally reap a non-Goal ordinary worker using authenticated parent " +
+            "automatic-worktree defaults",
         ],
       });
       const group = await wait(ctx, launched.details.job_id),
@@ -303,7 +304,8 @@ export default function rootTest(pi: ExtensionAPI) {
         }
       }
       throw new Error(
-        `Headless ${kind} adapter did not publish its typed pending request: ${JSON.stringify(diagnostic).slice(0, 20_000)}`,
+        `Headless ${kind} adapter did not publish its typed pending request: ` +
+          `${JSON.stringify(diagnostic).slice(0, 20_000)}`,
       );
     }
     if (interaction.guidanceHandle) {
@@ -499,7 +501,9 @@ export default function rootTest(pi: ExtensionAPI) {
         tools: ["read", "bash"],
         verification: [
           {
-            command: `printf 'verified literal stdout\\n'; printf 'verified literal stderr\\n' >&2; exit ${code}`,
+            command:
+              `printf 'verified literal stdout\\n'; printf 'verified literal stderr\\n' ` +
+              `>&2; exit ${code}`,
             timeoutMs: 20000,
           },
         ],
@@ -798,7 +802,12 @@ export default function rootTest(pi: ExtensionAPI) {
       assert.equal(
         state.autoContinuation?.used,
         true,
-        `real Pi did not request the bounded continuation: ${JSON.stringify({ state, stdout: background ? undefined : autoStore.readRpcLogTail("stdout", 24000), transcript: await readFile(autoWorker.sessionFile, "utf8") }).slice(-30000)}`,
+        `real Pi did not request the bounded continuation: ` +
+          `${JSON.stringify({
+            state,
+            stdout: background ? undefined : autoStore.readRpcLogTail("stdout", 24000),
+            transcript: await readFile(autoWorker.sessionFile, "utf8"),
+          }).slice(-30000)}`,
       );
       assert.equal(
         state.events.filter((event) => event.kind === "settled").length,
@@ -900,7 +909,13 @@ export default function rootTest(pi: ExtensionAPI) {
     }
     assert.ok(
       pausedWorker && pausedState?.data?.active && pausedMarker?.emitted === true,
-      `paused provider never emitted its partial tool call while active: ${JSON.stringify({ launched: paused.details, pausedWorker, pausedState, pausedMarker }).slice(0, 4000)}`,
+      `paused provider never emitted its partial tool call while active: ` +
+        `${JSON.stringify({
+          launched: paused.details,
+          pausedWorker,
+          pausedState,
+          pausedMarker,
+        }).slice(0, 4000)}`,
     );
     assert.equal(
       pausedMarker.toolName,
@@ -1138,7 +1153,8 @@ export default function rootTest(pi: ExtensionAPI) {
       assert.equal(
         (await lstat(process.env.PI_TUI_ROOT_PERMISSION_FILE!)).mode & 0o777,
         0o777,
-        "the dangerous command must execute only after the structured permission interaction is approved",
+        "the dangerous command must execute only after the structured permission interaction is " +
+          "approved",
       );
       await execute(ctx, { operation: "reap", job_id: permission.details.group.job_id });
       gate.applyMode(ctx.sessionManager.getSessionId(), false);
@@ -1283,7 +1299,8 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.equal(
       activeOrphan.ok && (activeOrphan.data as any).active,
       true,
-      `owner-loss helper was not active before parent termination: ${orphanStatusError ?? JSON.stringify(activeOrphan)}`,
+      `owner-loss helper was not active before parent termination: ` +
+        `${orphanStatusError ?? JSON.stringify(activeOrphan)}`,
     );
     const orphanTaskDto = (
       await service.execute({

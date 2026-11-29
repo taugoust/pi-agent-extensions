@@ -273,7 +273,8 @@ export class BtwTranscriptPager implements BtwFullscreenLayoutComponent, Focusab
             ? compactBase
             : fallbackBase;
     if (scrollable) {
-      const history = ` • ${this.scrollView.scrollTop > 0 ? "↑ older" : "↓ newer"} • PgUp/PgDn history`;
+      const history =
+        ` • ${this.scrollView.scrollTop > 0 ? "↑ older" : "↓ newer"} • ` + "PgUp/PgDn history";
       const compactHistory = " • PgUp/PgDn";
       const compactScrollable = bring
         ? `Enter • ${bringKey} • ${exit} • PgUp/PgDn`

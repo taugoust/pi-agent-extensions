@@ -14,13 +14,18 @@ export interface GoalWake {
 export const GOAL_WAIT_WAKE_SEMANTICS = {
   subscription: "none",
   external:
-    "A delivered non-Goal custom message (including admitted harness completion/guidance) clears the wait. Reason text does not subscribe to events or identify owned workers.",
-  user: "User input interrupts the wait; an already-active goal may continue. Paused goals are not resumed.",
+    "A delivered non-Goal custom message (including admitted harness completion/guidance) clears " +
+    "the wait. Reason text does not subscribe to events or identify owned workers.",
+  user:
+    "User input interrupts the wait; an already-active goal may continue. Paused goals are " +
+    "not resumed.",
   deadline:
-    "An optional absolute deadline requests one continuation at an idle safe boundary, with one bounded delivery retry.",
+    "An optional absolute deadline requests one continuation at an idle safe boundary, with one " +
+    "bounded delivery retry.",
   resume: "Explicit authorized resume clears the wait.",
   routine:
-    "Routine progress receipts do not wake the model. External delivery remains subject to harness admission, enablement and guidance limits.",
+    "Routine progress receipts do not wake the model. External delivery remains subject to " +
+    "harness admission, enablement and guidance limits.",
 } as const;
 
 export function normalizeGoalWake(value: unknown): GoalWake | undefined {

@@ -51,7 +51,8 @@ async function createFakePdfTools(root: string): Promise<string> {
 if (process.argv[2] === "-v") {
   console.error("pdfinfo version fixture-1");
 } else {
-  console.log(["Title: Supervisor Fixture", "Author: Pi", "Pages: 2", "Page size: 612 x 792 pts", "Encrypted: no", "PDF version: 1.7"].join("\\n"));
+  console.log(["Title: Supervisor Fixture", "Author: Pi", "Pages: 2", \
+"Page size: 612 x 792 pts", "Encrypted: no", "PDF version: 1.7"].join("\\n"));
 }
 `,
   );

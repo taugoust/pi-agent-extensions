@@ -234,7 +234,8 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
     try {
       process.stderr.write(
         `[idle-context-warning] Dispatch failed after context change: ${failureMessage(error)}. ` +
-          `Original session ${sessionId}, prompt ${item.id}; run /idle-context recover ${item.id} ` +
+          `Original session ${sessionId}, prompt ${item.id}; run /idle-context recover ` +
+          `${item.id} ` +
           "there only after checking whether it was already delivered.\n",
       );
     } catch {
@@ -537,7 +538,8 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
         ctx.ui.setEditorText(failed.text);
         const releasedWarning =
           failed.state === "released"
-            ? " It was released for dispatch and may already have been delivered; verify before resending."
+            ? " It was released for dispatch and may already have been delivered; verify before " +
+              "resending."
             : "";
         const attachmentNote = failed.images?.length
           ? ` ${failed.images.length} image(s) and delivery settings remain saved, not restored.`

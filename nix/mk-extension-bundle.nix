@@ -42,12 +42,18 @@ let
       // {
         name = extName;
         source =
-          if entry ? package then pkgs.callPackage entry.package { src = entry.source; } else entry.source;
+          if entry ? package then
+            pkgs.callPackage entry.package {
+              src = entry.source;
+            }
+          else
+            entry.source;
       }
   ) selectedExtensions;
 
   skillEntries = map (skillName: skillRegistry.${skillName} // { name = skillName; }) skills;
 
+  worktreeSource = "${self}/workflows/worktree";
   copyExtensionCommands = lib.concatMapStringsSep "\n" (entry: ''
     mkdir -p "$out/$(dirname ${lib.escapeShellArg entry.manifestPath})"
     cp -R ${lib.escapeShellArg entry.source} "$out/${entry.manifestPath}"
@@ -91,10 +97,10 @@ else
     # Subagent worktree helpers import these implementation modules without
     # requiring the workflows extension to be enabled in a narrow bundle.
     ${lib.optionalString
-      (builtins.elem "subagent" selectedExtensions && !(builtins.elem "workflows" selectedExtensions))
+      (lib.elem "subagent" selectedExtensions && !(lib.elem "workflows" selectedExtensions))
       ''
         mkdir -p "$out/workflows/worktree"
-        cp ${self}/workflows/worktree/git.ts ${self}/workflows/worktree/settings.ts "$out/workflows/worktree/"
+        cp ${worktreeSource}/git.ts ${worktreeSource}/settings.ts "$out/workflows/worktree/"
         mkdir -p "$out/workflows/goal"
         for file in delegated-goal-store delegated-goals goal-story goal-planning \
           goal-diagnostics goal-review saved-goal-tasks; do
@@ -116,7 +122,7 @@ else
     # extension entrypoint or its autoload registration.
     ${lib.optionalString
       (
-        (builtins.elem "workflows" selectedExtensions || builtins.elem "subagent" selectedExtensions)
+        (lib.elem "workflows" selectedExtensions || lib.elem "subagent" selectedExtensions)
         && !(builtins.elem "progress" selectedExtensions)
       )
       ''
@@ -127,7 +133,7 @@ else
     # Workflows imports the pure canonical-name policy via shared ownership
     # helpers. Copy only that module; do not enable/autoload subagent.
     ${lib.optionalString
-      (builtins.elem "workflows" selectedExtensions && !(builtins.elem "subagent" selectedExtensions))
+      (lib.elem "workflows" selectedExtensions && !(lib.elem "subagent" selectedExtensions))
       ''
         mkdir -p "$out/subagent"
         cp ${self}/subagent/tui-names.ts "$out/subagent/tui-names.ts"

@@ -1,6 +1,8 @@
 ---
 name: remindctl
-description: Manage Apple Reminders via the remindctl CLI. Use when the user asks to add, list, edit, complete, or delete reminders, or manage reminder lists.
+description:
+  Manage Apple Reminders via the remindctl CLI. Use when the user asks to add, list, edit, complete,
+  or delete reminders, or manage reminder lists.
 ---
 
 # remindctl
@@ -63,5 +65,6 @@ Append to any command:
 
 ## Notes
 
-- IDs shown in listing output (short hex strings like `4A83`) are stable references for edit/complete/delete.
+- IDs shown in listing output (short hex strings like `4A83`) are stable references for
+  edit/complete/delete.
 - Use `--json` when you need to parse results programmatically.

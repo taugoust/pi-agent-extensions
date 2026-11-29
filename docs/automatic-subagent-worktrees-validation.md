@@ -1,6 +1,8 @@
 # Automatic subagent worktree validation
 
-Candidate is implemented in isolated branch `goal/subagent-auto-worktrees`, based on published `464117b`. Publication, the coordinated Nix pin and Adelaide deployment are parent-controlled, not implied by these local checks.
+Candidate is implemented in isolated branch `goal/subagent-auto-worktrees`, based on published
+`464117b`. Publication, the coordinated Nix pin and Adelaide deployment are parent-controlled, not
+implied by these local checks.
 
 ## Passing gates
 
@@ -9,17 +11,24 @@ nix build .#checks.x86_64-linux.subagent .#checks.x86_64-linux.workflows-runtime
   --no-link --keep-going -L
 ```
 
-Passed (exit 0). Native/runtime subagent suite: **199/199**. Workflows-runtime: **151/151**, plus its immutable-package registration checks. The subagent gate also runs its existing legacy/config/profile/routing/control suites. Git is now an explicit Nix test dependency for the disposable repository canary; no package is installed globally.
+Passed (exit 0). Native/runtime subagent suite: **199/199**. Workflows-runtime: **151/151**, plus
+its immutable-package registration checks. The subagent gate also runs its existing
+legacy/config/profile/routing/control suites. Git is now an explicit Nix test dependency for the
+disposable repository canary; no package is installed globally.
 
 Additional focused run:
 
 ```sh
-node --experimental-transform-types --test shared/automatic-worktrees.integration.test.mjs subagent/profiles.test.ts
+node --experimental-transform-types --test \
+  shared/automatic-worktrees.integration.test.mjs subagent/profiles.test.ts
 ```
 
-Passed **28/28**. Existing shared completion/reap/metadata regression run passed **48/48** before the new automation cases; the final workflows gate includes both existing lifecycle and new automation coverage.
+Passed **28/28**. Existing shared completion/reap/metadata regression run passed **48/48** before
+the new automation cases; the final workflows gate includes both existing lifecycle and new
+automation coverage.
 
-All runtime models/providers in these tests are deterministic offline fixtures. No paid inference, user workers, accounts, production repositories or live deployment are exercised.
+All runtime models/providers in these tests are deterministic offline fixtures. No paid inference,
+user workers, accounts, production repositories or live deployment are exercised.
 
 ## Requirement evidence
 
@@ -39,16 +48,25 @@ All runtime models/providers in these tests are deterministic offline fixtures. 
 
 Native root canary sequence (inside the automated real-Pi/Tmux fixture):
 
-1. Ordinary parent launches a coordinator from a disposable clean repository without a root worktree request. The coordinator's authenticated profile causes its ordinary child to provision isolation; child normal reap retains the tree; coordinator normal reap removes it while preserving source/branch.
-2. Parent explicitly isolates a coordinator with `worktree: {}`. Its ordinary nested child automatically reuses that exact root, then normally reaps/releases its borrower. Parent normally reaps the coordinator and verifies physical removal with branch preservation.
-3. Ordinary worker explicitly gets a new tree and the parent reaps it with `cleanup_worktree: true`; path is removed and the primary checkout remains clean.
+1. Ordinary parent launches a coordinator from a disposable clean repository without a root worktree
+   request. The coordinator's authenticated profile causes its ordinary child to provision
+   isolation; child normal reap retains the tree; coordinator normal reap removes it while
+   preserving source/branch.
+2. Parent explicitly isolates a coordinator with `worktree: {}`. Its ordinary nested child
+   automatically reuses that exact root, then normally reaps/releases its borrower. Parent normally
+   reaps the coordinator and verifies physical removal with branch preservation.
+3. Ordinary worker explicitly gets a new tree and the parent reaps it with `cleanup_worktree: true`;
+   path is removed and the primary checkout remains clean.
 
 ## Baseline gate failure (not reported as green)
 
-`subagent-profiles` still fails in the old dedicated RPC fixture after the published ordinary-managed Goal refactor. Reproduced separately on **untouched `464117b67b0ac20755c42e23e6cdbc6872e18a0f`**:
+`subagent-profiles` still fails in the old dedicated RPC fixture after the published
+ordinary-managed Goal refactor. Reproduced separately on **untouched
+`464117b67b0ac20755c42e23e6cdbc6872e18a0f`**:
 
 ```sh
-nix build "git+file://$PWD?rev=464117b67b0ac20755c42e23e6cdbc6872e18a0f#checks.x86_64-linux.subagent-profiles" \
+rev=464117b67b0ac20755c42e23e6cdbc6872e18a0f
+nix build "git+file://$PWD?rev=$rev#checks.x86_64-linux.subagent-profiles" \
   --no-link -L
 ```
 
@@ -59,9 +77,17 @@ dedicated proof absent ... TUI workers require a calling tmux pane
 at tests/subagent-profiles-native.mjs:153
 ```
 
-Base derivation: `/nix/store/23h2jz16h10mf5p4gqziyy8ab44cscvq-pi-subagent-profiles-native-check.drv`.
-The new ordinary-managed Goal/real root tests and profile unit tests pass in the subagent gate. This baseline comparison is not a passing profiles gate, waiver, full-flake result or deployment proof; no unrelated production workaround is included.
+Base derivation:
+`/nix/store/23h2jz16h10mf5p4gqziyy8ab44cscvq-pi-subagent-profiles-native-check.drv`. The new
+ordinary-managed Goal/real root tests and profile unit tests pass in the subagent gate. This
+baseline comparison is not a passing profiles gate, waiver, full-flake result or deployment proof;
+no unrelated production workaround is included.
 
 ## Recovery and retained evidence
 
-Original task edits from shared main at `269f085` were copied to the isolated task worktree and independently archived byte-for-byte before restoring only hash-matching task paths on shared main. `.dev/recovery/manifest.json` records SHA256 hashes, original files and the binary patch; preexisting unrelated main `.dev` was left untouched. The worktree and private validation logs are retained for coordinated integration and recovery, not deleted to manufacture a clean directory. No task implementation edits were made in shared main after recovery.
+Original task edits from shared main at `269f085` were copied to the isolated task worktree and
+independently archived byte-for-byte before restoring only hash-matching task paths on shared main.
+`.dev/recovery/manifest.json` records SHA256 hashes, original files and the binary patch;
+preexisting unrelated main `.dev` was left untouched. The worktree and private validation logs are
+retained for coordinated integration and recovery, not deleted to manufacture a clean directory. No
+task implementation edits were made in shared main after recovery.

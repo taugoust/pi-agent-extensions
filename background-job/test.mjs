@@ -228,7 +228,8 @@ async function assertReject(promise, pattern) {
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "background-job-test-"));
 const stateRoot = path.join(root, "state");
 const runtimeRoot = `/tmp/pi-bg-test-${process.pid}-${Math.random().toString(16).slice(2, 8)}`;
-const sentinelSocket = `/tmp/pi-bg-sentinel-${process.pid}-${Math.random().toString(16).slice(2, 8)}.sock`;
+const sentinelSocket =
+  `/tmp/pi-bg-sentinel-${process.pid}` + `-${Math.random().toString(16).slice(2, 8)}.sock`;
 const store = new JobStore(stateRoot, runtimeRoot);
 const backend = new TmuxBackend(store, tmux, process.execPath, runner);
 const manager = new BackgroundJobManager(store, backend);
@@ -312,7 +313,8 @@ try {
   const startsElapsedMs = Date.now() - scanAt;
   assert(
     scans.every((result) => result.status === "fulfilled"),
-    `retained-job scan caused start lock contention: ${scans.map((result) => result.reason).join(", ")}`,
+    `retained-job scan caused start lock contention: ` +
+      `${scans.map((result) => result.reason).join(", ")}`,
   );
   assert(maximumReads > 1 && maximumReads <= 8, `unbounded or serial scan: ${maximumReads}`);
   assert(scannedCount === 160, "start quota scans skipped retained entries");
@@ -321,7 +323,8 @@ try {
   // Newly created real jobs sort first; equal-timestamp fixtures keep ID-list order.
   assert(limited[2].metadata.id === retained[0], "concurrent list changed stable ordering");
   console.log(
-    `PASS bounded retained-job scans: two starts in ${startsElapsedMs}ms, ${maximumReads} maximum concurrent reads (including corrupt entries); ordering/limits preserved`,
+    `PASS bounded retained-job scans: two starts in ${startsElapsedMs}ms, ${maximumReads} ` +
+      `maximum concurrent reads (including corrupt entries); ordering/limits preserved`,
   );
 
   await execFileAsync(tmux, [
@@ -734,12 +737,15 @@ try {
 
   // This controller really crashes (SIGKILL), not just reconstructs a manager.
   const controllerCode = `
-    import {BackgroundJobManager} from ${JSON.stringify(new URL("./manager.js", import.meta.url).href)};
+    import {BackgroundJobManager} from \
+${JSON.stringify(new URL("./manager.js", import.meta.url).href)};
     import {JobStore} from ${JSON.stringify(new URL("./store.js", import.meta.url).href)};
     import {TmuxBackend} from ${JSON.stringify(new URL("./tmux.js", import.meta.url).href)};
     const store=new JobStore(${JSON.stringify(stateRoot)},${JSON.stringify(runtimeRoot)});
-    const manager=new BackgroundJobManager(store,new TmuxBackend(store,${JSON.stringify(tmux)},process.execPath,${JSON.stringify(runner)}));
-    const job=await manager.start({command:'sleep 0.3; printf parent-crash-survived',cwd:${JSON.stringify(root)}});
+    const manager=new BackgroundJobManager(store,new TmuxBackend(store,${JSON.stringify(tmux)},\
+process.execPath,${JSON.stringify(runner)}));
+    const job=await manager.start({command:'sleep 0.3; printf \
+parent-crash-survived',cwd:${JSON.stringify(root)}});
     process.stdout.write(job.metadata.id+'\\n',()=>process.kill(process.pid,'SIGKILL'));
   `;
   let crashId;

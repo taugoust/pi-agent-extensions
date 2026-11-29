@@ -6,13 +6,18 @@ export default function parentNotifications(pi: ExtensionAPI) {
     name: "notify_parent",
     label: "Notify supervisor",
     description:
-      "Send a concise discovery or blocker to the parent without ending your task. Set requires_guidance=true when a parent decision is needed. Acceptance means queued, not read or answered. This does not wait for a reply; continue independent work, avoid repeating updates, and do not take an action that depends on guidance before receiving it.",
+      "Send a concise discovery or blocker to the parent without ending your task. Set " +
+      "requires_guidance=true when a parent decision is needed. Acceptance means queued, not " +
+      "read or answered. This does not wait for a reply; continue independent work, avoid " +
+      "repeating updates, and do not take an action that depends on guidance before " +
+      "receiving it.",
     parameters: Type.Object({
       message: Type.String({
         minLength: 1,
         maxLength: 1000,
         description:
-          "Concise finding, implication, and any specific question. Maximum 2000 UTF-8 bytes; do not paste reports or logs.",
+          "Concise finding, implication, and any specific question. Maximum 2000 UTF-8 bytes; do " +
+          "not paste reports or logs.",
       }),
       requires_guidance: Type.Optional(Type.Boolean()),
     }),

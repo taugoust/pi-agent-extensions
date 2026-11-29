@@ -21,23 +21,26 @@ const raw = {
   },
 };
 
-test("normal and diagnostic report prose excludes private envelope, preserves resumed identity", () => {
-  assert.equal(nativeResultReport(raw, options), options.reportText);
-  const text = nativeResultReport(raw, {
-    ...options,
-    diagnostics: true,
-    retained: true,
-    verification: { status: "unavailable", secret: "hidden" },
-  });
-  assert.ok(text.startsWith(options.reportText));
-  assert.match(text, /Attempt: 2/);
-  assert.ok(text.includes(`Task: ${options.taskId}`));
-  assert.match(text, /retained result may be stale/);
-  assert.doesNotMatch(
-    text,
-    /\/private\/session|private-signature|sessionFile|textSignature|leafId|hidden/,
-  );
-});
+test(
+  "normal and diagnostic report prose excludes private envelope, preserves resumed " + "identity",
+  () => {
+    assert.equal(nativeResultReport(raw, options), options.reportText);
+    const text = nativeResultReport(raw, {
+      ...options,
+      diagnostics: true,
+      retained: true,
+      verification: { status: "unavailable", secret: "hidden" },
+    });
+    assert.ok(text.startsWith(options.reportText));
+    assert.match(text, /Attempt: 2/);
+    assert.ok(text.includes(`Task: ${options.taskId}`));
+    assert.match(text, /retained result may be stale/);
+    assert.doesNotMatch(
+      text,
+      /\/private\/session|private-signature|sessionFile|textSignature|leafId|hidden/,
+    );
+  },
+);
 
 test("absent report and errors are prose, arbitrary diagnostic objects are not stringified", () => {
   assert.match(

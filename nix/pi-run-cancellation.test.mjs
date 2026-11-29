@@ -214,7 +214,9 @@ async function scenario(mode) {
   assert.equal(text.filter((t) => t === "queued followup").length, 1);
   assert.equal(results.filter((t) => t === "ok").length, mode === "pending" ? 1 : 2);
   console.log(
-    `PASS cancellation boundary (${target}/${mode}): initialDispatches=1, initialToolExecutions=1, queuedInputPreserved=true, freshSignal=true, freshToolExecutions=1`,
+    `PASS cancellation boundary (${target}/${mode}): initialDispatches=1, ` +
+      `initialToolExecutions=1, queuedInputPreserved=true, freshSignal=true, ` +
+      `freshToolExecutions=1`,
   );
 }
 await scenario("pending");
@@ -247,7 +249,8 @@ if (expectation !== "original") {
     assert.equal(dispatches, 2);
     assert.equal(agent.hasQueuedMessages(), false);
     console.log(
-      `PASS late agent_end cancellation remains terminal until explicit fresh admission (${target})`,
+      `PASS late agent_end cancellation remains terminal ` +
+        `until explicit fresh admission (${target})`,
     );
   }
   // Cancellation during a queue poll must restore, not discard, already-drained input.
@@ -326,6 +329,8 @@ if (expectation !== "original") {
   assert.equal(boundaries, 0);
   assert.equal(session._retryAttempt, 0);
   console.log(
-    `PASS scheduler unit binding (controlled session facade): aborted result neither retries nor enters continuation boundary (${target})`,
+    `PASS scheduler unit binding (controlled session facade): ` +
+      `aborted result neither retries nor enters continuation ` +
+      `boundary (${target})`,
   );
 }

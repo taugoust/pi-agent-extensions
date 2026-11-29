@@ -260,7 +260,8 @@ function scopePaths(value: unknown, field: string, required: boolean): string[] 
   if (value === undefined && !required) return [];
   if (!Array.isArray(value) || (required && !value.length) || value.length > 64)
     throw new Error(
-      `${VERIFICATION_SCOPE_FILE}: ${field} must be ${required ? "a non-empty" : "an"} array of at most 64 paths`,
+      `${VERIFICATION_SCOPE_FILE}: ${field} must be ${required ? "a non-empty" : "an"} ` +
+        `array of at most 64 paths`,
     );
   return value.map((path) => {
     if (
@@ -272,13 +273,17 @@ function scopePaths(value: unknown, field: string, required: boolean): string[] 
       path.split("/").some((part) => !part || part === "." || part === ".." || part === ".git")
     )
       throw new Error(
-        `${VERIFICATION_SCOPE_FILE}: ${field} entries must be relative paths inside the workspace, without . or .. segments or .git`,
+        `${VERIFICATION_SCOPE_FILE}: ${field} entries must be relative paths ` +
+          `inside the workspace, without . or .. segments or .git`,
       );
     return `/${path}`;
   });
 }
 
-/** Reads the optional scope file. A present but unreadable, linked or malformed file fails closed. */
+/**
+ * Reads the optional scope file. A present but unreadable, linked or malformed file fails
+ * closed.
+ */
 function readVerificationScope(root: string): VerificationScope | undefined {
   const path = join(root, VERIFICATION_SCOPE_FILE);
   let text: string;
@@ -545,7 +550,8 @@ export async function runVerification(
       const details = result?.details;
       if (result?.isError || !/^job-[a-f0-9]{24}$/.test(details?.job_id ?? ""))
         throw new Error(
-          "Verification job start unavailable or ambiguous; inspect owned jobs, never replay automatically",
+          "Verification job start unavailable or ambiguous; " +
+            "inspect owned jobs, never replay automatically",
         );
       run.jobId = details.job_id;
       run.dispatchState = "observed";
@@ -620,13 +626,15 @@ export async function runVerification(
           });
         } catch (e) {
           if (!["timed-out", "cancelled"].includes(run.status)) run.status = "unavailable";
-          run.error = `Cleanup incomplete (${run.jobId ?? run.dispatchId}): ${String(e).slice(0, 1024)}`;
+          run.error =
+            `Cleanup incomplete (${run.jobId ?? run.dispatchId}): ` + `${String(e).slice(0, 1024)}`;
           if (durable) persist();
         }
       }
       if (!durable)
         throw new Error(
-          `Verification evidence persistence failed; inspect retained job ${run.jobId ?? "(dispatch unconfirmed)"}`,
+          `Verification evidence persistence failed; ` +
+            `inspect retained job ${run.jobId ?? "(dispatch unconfirmed)"}`,
         );
     }
     if (run.status !== "passed") break;
@@ -669,7 +677,8 @@ export async function recoverVerification(
       persist();
     } catch (e) {
       run.status = "unavailable";
-      run.error = `Cleanup incomplete (${run.jobId ?? run.dispatchId}): ${String(e).slice(0, 1024)}`;
+      run.error =
+        `Cleanup incomplete (${run.jobId ?? run.dispatchId}): ` + `${String(e).slice(0, 1024)}`;
       persist();
     }
   }

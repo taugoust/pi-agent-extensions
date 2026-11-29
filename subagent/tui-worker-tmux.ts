@@ -482,7 +482,9 @@ export class TuiWorkerTmux {
     // written after new-window. Paseo can classify the gate shell before Pi imports.
     const intentPath = store.path("launch-intent.json");
     const marker = `${Buffer.from(intentPath).toString("base64url")}.${nonce}`;
-    const shell = `PASEO_MANAGED_LAUNCH=${marker}; i=0; while [ ! -f ${quote(gate)} ]; do i=$((i+1)); [ "$i" -lt 400 ] || exit 125; sleep 0.05; done; exec ${command}`;
+    const shell =
+      `PASEO_MANAGED_LAUNCH=${marker}; i=0; while [ ! -f ${quote(gate)} ]; do ` +
+      `i=$((i+1)); [ "$i" -lt 400 ] || exit 125; sleep 0.05; done; exec ${command}`;
     atomicPrivateJson(intentPath, {
       schemaVersion: 1,
       command: shell,
@@ -942,7 +944,9 @@ export class TuiWorkerTmux {
         typeof state.jobCleanup.artifact !== "string"
       ) {
         throw new Error(
-          "Worker exited without verified child-local job cleanup; job inventory is unknown. Recover the child controller or explicitly inspect/adopt its retained jobs with user authorization before recovery; refusing reap",
+          "Worker exited without verified child-local job cleanup; job inventory is unknown. " +
+            "Recover the child controller or explicitly inspect/adopt its retained jobs with " +
+            "user authorization before recovery; refusing reap",
         );
       }
       const artifactName = state.jobCleanup.artifact.slice(store.directory.length + 1);
@@ -969,7 +973,8 @@ export class TuiWorkerTmux {
         const running = await runningWorkerJobs(manifest.sessionFile);
         if (running.length)
           throw new Error(
-            `Worker still owns running jobs (${running.join(", ")}); cancel them before a forced reap`,
+            `Worker still owns running jobs (${running.join(", ")}); cancel them before a forced ` +
+              `reap`,
           );
       }
     };
@@ -1024,7 +1029,8 @@ export class TuiWorkerTmux {
     }
     if (info.dead && manifest.verification?.length && !options.force)
       throw new Error(
-        "Configured verification cannot be freshly run on a dead worker; use force:true with an audited reason to bypass verification only",
+        "Configured verification cannot be freshly run on a dead worker; use force:true with an " +
+          "audited reason to bypass verification only",
       );
     if (!info.dead) {
       const status = await callTuiWorker(
@@ -1034,11 +1040,15 @@ export class TuiWorkerTmux {
       );
       if (!status.ok)
         throw new Error(
-          `Worker cleanup capability query failed (${status.code}); recover its controller before retrying reap. No pane was killed`,
+          `Worker cleanup capability query failed (${status.code}); recover its controller ` +
+            `before retrying reap. No pane was killed`,
         );
       if ((status.data as any)?.recursiveCleanup !== true)
         throw new Error(
-          "Worker lacks recursive subagent cleanup support. A legacy worker may be pinned to an old immutable --extension entrypoint, so ordinary reload/resume may not upgrade it. Preserve the pane and recover a current child-local controller with verified job/subagent cleanup before reaping; no pane was killed",
+          "Worker lacks recursive subagent cleanup support. A legacy worker may be pinned to an " +
+            "old immutable --extension entrypoint, so ordinary reload/resume may not upgrade it. " +
+            "Preserve the pane and recover a current child-local controller with verified " +
+            "job/subagent cleanup before reaping; no pane was killed",
         );
       const response = await callTuiWorker(
         manifest,
@@ -1047,7 +1057,11 @@ export class TuiWorkerTmux {
           ...(options.force ? { force: true, reason: options.reason! } : {}),
         },
         {
-          requestId: `reap:${manifest.workerEpoch}:${options.force ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12) : "verify"}`,
+          requestId: `reap:${manifest.workerEpoch}:${
+            options.force
+              ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
+              : "verify"
+          }`,
           timeoutMs: prepareReapBudget(manifest),
         },
       );
@@ -1081,7 +1095,9 @@ export class TuiWorkerTmux {
       paneId: placement.paneId,
     });
     const p = placement;
-    const condition = `#{&&:#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},#{==:#{pane_pid},${info.panePid}}},#{pane_dead}}`;
+    const condition =
+      `#{&&:#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},` +
+      `#{==:#{pane_pid},${info.panePid}}},#{pane_dead}}`;
     const removed = await this.run(p.socketPath, [
       "if-shell",
       "-F",

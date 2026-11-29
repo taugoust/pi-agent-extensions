@@ -175,61 +175,70 @@ test("unsafe or malformed managed targets never publish an account key", async (
   await denied();
 });
 
-test("custom provider, auth or origin metadata remains ineligible with a readable target", async (t) => {
-  const f = await fixture(t);
-  await f.link();
-  assert.equal(await f.accountKey(), codexKey);
-  f.registry.getRegisteredNativeProvider = () => ({});
-  assert.equal(await f.accountKey(), undefined);
-  f.registry.getRegisteredNativeProvider = () => undefined;
-  f.registry.getRegisteredProviderConfig = () => ({ apiKey: "custom" });
-  assert.equal(await f.accountKey(), undefined);
-  f.registry.getRegisteredProviderConfig = () => undefined;
-  f.models[0].baseUrl = "https://untrusted.invalid";
-  assert.equal(await f.accountKey(), undefined);
-  f.models[0].baseUrl = "https://chatgpt.com/backend-api";
-  assert.equal(await f.accountKey(), codexKey);
-  delete f.credentials["openai-codex"];
-  await writeFile(f.target, JSON.stringify(f.credentials));
-  assert.equal(await f.accountKey(), undefined, "the OpenAI login is never substituted");
-});
-
-test("writable ancestors and foreign ownership withhold the key without exposing contents", async (t) => {
-  const f = await fixture(t);
-  await f.link();
-  await chmod(f.root, 0o777);
-  assert.equal(await f.accountKey(), undefined);
-  await chmod(f.root, 0o700);
-  const original = fs.lstatSync;
-  for (const path of [f.dir, f.target, join(f.dir, "auth.json")]) {
-    fs.lstatSync = (name, ...args) => {
-      const stat = original(name, ...args);
-      if (name === path) stat.uid = process.getuid() + 1;
-      return stat;
-    };
-    syncBuiltinESMExports();
-    try {
-      assert.equal(await f.accountKey(), undefined);
-    } finally {
-      fs.lstatSync = original;
-      syncBuiltinESMExports();
-    }
-  }
-});
-
-test("ambiguous dot paths, trailing-slash agent aliases and file targets are rejected", async (t) => {
-  const f = await fixture(t);
-  await f.link();
-  await symlink(f.dir, join(f.root, "alias"));
-  for (const dir of [f.dir + "/./", f.dir + "/../agent", join(f.root, "alias") + "/"]) {
-    process.env.PI_CODING_AGENT_DIR = dir;
+test(
+  "custom provider, auth or origin metadata remains ineligible with a readable " + "target",
+  async (t) => {
+    const f = await fixture(t);
+    await f.link();
+    assert.equal(await f.accountKey(), codexKey);
+    f.registry.getRegisteredNativeProvider = () => ({});
     assert.equal(await f.accountKey(), undefined);
-  }
-  process.env.PI_CODING_AGENT_DIR = f.dir;
-  await rm(join(f.dir, "auth.json"));
-  await symlink(f.target + "/", join(f.dir, "auth.json"));
-  assert.equal(await f.accountKey(), undefined);
-});
+    f.registry.getRegisteredNativeProvider = () => undefined;
+    f.registry.getRegisteredProviderConfig = () => ({ apiKey: "custom" });
+    assert.equal(await f.accountKey(), undefined);
+    f.registry.getRegisteredProviderConfig = () => undefined;
+    f.models[0].baseUrl = "https://untrusted.invalid";
+    assert.equal(await f.accountKey(), undefined);
+    f.models[0].baseUrl = "https://chatgpt.com/backend-api";
+    assert.equal(await f.accountKey(), codexKey);
+    delete f.credentials["openai-codex"];
+    await writeFile(f.target, JSON.stringify(f.credentials));
+    assert.equal(await f.accountKey(), undefined, "the OpenAI login is never substituted");
+  },
+);
+
+test(
+  "writable ancestors and foreign ownership withhold the key without exposing " + "contents",
+  async (t) => {
+    const f = await fixture(t);
+    await f.link();
+    await chmod(f.root, 0o777);
+    assert.equal(await f.accountKey(), undefined);
+    await chmod(f.root, 0o700);
+    const original = fs.lstatSync;
+    for (const path of [f.dir, f.target, join(f.dir, "auth.json")]) {
+      fs.lstatSync = (name, ...args) => {
+        const stat = original(name, ...args);
+        if (name === path) stat.uid = process.getuid() + 1;
+        return stat;
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.equal(await f.accountKey(), undefined);
+      } finally {
+        fs.lstatSync = original;
+        syncBuiltinESMExports();
+      }
+    }
+  },
+);
+
+test(
+  "ambiguous dot paths, trailing-slash agent aliases and file targets are " + "rejected",
+  async (t) => {
+    const f = await fixture(t);
+    await f.link();
+    await symlink(f.dir, join(f.root, "alias"));
+    for (const dir of [f.dir + "/./", f.dir + "/../agent", join(f.root, "alias") + "/"]) {
+      process.env.PI_CODING_AGENT_DIR = dir;
+      assert.equal(await f.accountKey(), undefined);
+    }
+    process.env.PI_CODING_AGENT_DIR = f.dir;
+    await rm(join(f.dir, "auth.json"));
+    await symlink(f.target + "/", join(f.dir, "auth.json"));
+    assert.equal(await f.accountKey(), undefined);
+  },
+);
 
 test("file or link replacement at open/read fails closed and closes the descriptor", async (t) => {
   const f = await fixture(t);

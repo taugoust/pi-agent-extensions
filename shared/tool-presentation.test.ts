@@ -12,9 +12,11 @@ import {
 } from "./tool-presentation.ts";
 import { readRetainedConversation } from "../subagent/retained-conversation.ts";
 export const command =
-  "cd /home/theo/.worktrees/paseo/web-plugin-surface-focus && node .dev/verify-accounts.cjs > .dev/repaired-browser.log 2>&1";
+  "cd /home/theo/.worktrees/paseo/web-plugin-surface-focus && node .dev/verify-accounts.cjs > " +
+  ".dev/repaired-browser.log 2>&1";
 export const raw =
-  "job-2083c71f9e35e537555f2506  Running  0s  Ready repaired Accounts repeat proof\ncwd: /home/theo\ncommand: " +
+  "job-2083c71f9e35e537555f2506  Running  0s  Ready repaired Accounts repeat proof\ncwd: " +
+  "/home/theo\ncommand: " +
   command +
   "\nStarted in a new tmux pane.";
 export const typed = {
@@ -30,78 +32,84 @@ export const typed = {
     socketPath: "/private/socket",
   },
 };
-test("complete known native families, exact search leaf aliases and strict argument validation", () => {
-  for (const name of ["fetch", "notify_parent", "goal_complete"]) {
-    const result = {
-      content: [
-        { type: "text", text: "first" },
-        { type: "text", text: "second" },
-      ],
-      isError: true,
-      details: { token: "PRIVATE" },
-    };
-    assert.deepEqual(extract(name, result)?.result, {
-      content: result.content,
-      isError: true,
-      details: {},
-    });
-    assert.equal(extract(name, JSON.stringify(result)), undefined);
-  }
-  const result = { structuredContent: { output: "failure", exit_code: 2 } };
-  assert.deepEqual(extract("bash", result)?.result, result);
-  for (const name of [
-    "mcp__search__web_search",
-    "MCP__Provider__WeB_SeArCh",
-    "mcp__search__tavily_search",
-  ]) {
-    const v = extract(name, {
-      structuredContent: { query: "one; two", results: [], durationSeconds: 1 },
-    })!;
-    assert.equal(v.toolName, name);
-    assert.deepEqual(validate(v), v);
+test(
+  "complete known native families, exact search leaf aliases and strict argument " + "validation",
+  () => {
+    for (const name of ["fetch", "notify_parent", "goal_complete"]) {
+      const result = {
+        content: [
+          { type: "text", text: "first" },
+          { type: "text", text: "second" },
+        ],
+        isError: true,
+        details: { token: "PRIVATE" },
+      };
+      assert.deepEqual(extract(name, result)?.result, {
+        content: result.content,
+        isError: true,
+        details: {},
+      });
+      assert.equal(extract(name, JSON.stringify(result)), undefined);
+    }
+    const result = { structuredContent: { output: "failure", exit_code: 2 } };
+    assert.deepEqual(extract("bash", result)?.result, result);
+    for (const name of [
+      "mcp__search__web_search",
+      "MCP__Provider__WeB_SeArCh",
+      "mcp__search__tavily_search",
+    ]) {
+      const v = extract(name, {
+        structuredContent: { query: "one; two", results: [], durationSeconds: 1 },
+      })!;
+      assert.equal(v.toolName, name);
+      assert.deepEqual(validate(v), v);
+      assert.deepEqual(
+        extractToolPresentationArguments(name, { queries: ["one", "two"], token: "PRIVATE" }),
+        { queries: ["one", "two"] },
+      );
+    }
+    for (const name of [
+      "functions.read",
+      "mcp__provider__read",
+      "mcp__provider__web",
+      "mcp__provider__web.run",
+    ])
+      assert.equal(extract(name, typed), undefined);
     assert.deepEqual(
-      extractToolPresentationArguments(name, { queries: ["one", "two"], token: "PRIVATE" }),
-      { queries: ["one", "two"] },
+      validateToolPresentationArguments("fetch", { url: "https://example.com", method: "GET" }),
+      { url: "https://example.com", method: "GET" },
     );
-  }
-  for (const name of [
-    "functions.read",
-    "mcp__provider__read",
-    "mcp__provider__web",
-    "mcp__provider__web.run",
-  ])
-    assert.equal(extract(name, typed), undefined);
-  assert.deepEqual(
-    validateToolPresentationArguments("fetch", { url: "https://example.com", method: "GET" }),
-    { url: "https://example.com", method: "GET" },
-  );
-  assert.equal(
-    validateToolPresentationArguments("fetch", { url: "https://example.com", token: "PRIVATE" }),
-    undefined,
-  );
-  assert.equal(validateToolPresentationArguments("read", { command: "not read args" }), undefined);
-  const task = {
-    task_id: "opaque",
-    attempt: 2,
-    displayName: "Readable",
-    title: "Title",
-    name: "Name",
-    label: "Label",
-    execution: "completed",
-    status: "completed",
-    state: "completed",
-    outcome: "delivered",
-    task_outcome: { state: "delivered" },
-    accepted_delivery: true,
-    verification: { status: "passed" },
-  };
-  assert.deepEqual(
-    extract("subagent", {
-      details: { tasks: [task], foreground_tasks: [task], group: task, children: [task] },
-    })?.result.details,
-    { tasks: [task], foreground_tasks: [task], group: task, children: [task] },
-  );
-});
+    assert.equal(
+      validateToolPresentationArguments("fetch", { url: "https://example.com", token: "PRIVATE" }),
+      undefined,
+    );
+    assert.equal(
+      validateToolPresentationArguments("read", { command: "not read args" }),
+      undefined,
+    );
+    const task = {
+      task_id: "opaque",
+      attempt: 2,
+      displayName: "Readable",
+      title: "Title",
+      name: "Name",
+      label: "Label",
+      execution: "completed",
+      status: "completed",
+      state: "completed",
+      outcome: "delivered",
+      task_outcome: { state: "delivered" },
+      accepted_delivery: true,
+      verification: { status: "passed" },
+    };
+    assert.deepEqual(
+      extract("subagent", {
+        details: { tasks: [task], foreground_tasks: [task], group: task, children: [task] },
+      })?.result.details,
+      { tasks: [task], foreground_tasks: [task], group: task, children: [task] },
+    );
+  },
+);
 test("canonical display field matrix survives without runtime metadata", () => {
   const details = {
     operation: "result",
@@ -169,34 +177,37 @@ test("canonical display field matrix survives without runtime metadata", () => {
   }))
     assert.deepEqual(extract(name, { details })?.result.details, details);
 });
-test("native web search typed groups and annotations only; nested arbitrary metadata omitted", () => {
-  const structuredContent = {
-    query: "Accounts",
-    durationSeconds: 0.5,
-    results: [
-      "annotation",
-      {
-        tool_use_id: "opaque",
-        content: [{ title: "Result", url: "https://example.com", token: "PRIVATE" }],
-      },
-    ],
-    token: "PRIVATE",
-  };
-  const v = extract("web_search", { structuredContent })!;
-  assert.ok(v);
-  assert.ok(!JSON.stringify(v).includes("PRIVATE"));
-  assert.deepEqual(validate(v), v);
-  assert.equal(extract("web_search", JSON.stringify({ structuredContent })), undefined);
-  assert.equal(
-    extract("web_search", {
-      structuredContent: {
-        ...structuredContent,
-        results: [{ tool_use_id: "id", content: [{ title: "missing URL" }] }],
-      },
-    }),
-    undefined,
-  );
-});
+test(
+  "native web search typed groups and annotations only; nested arbitrary metadata " + "omitted",
+  () => {
+    const structuredContent = {
+      query: "Accounts",
+      durationSeconds: 0.5,
+      results: [
+        "annotation",
+        {
+          tool_use_id: "opaque",
+          content: [{ title: "Result", url: "https://example.com", token: "PRIVATE" }],
+        },
+      ],
+      token: "PRIVATE",
+    };
+    const v = extract("web_search", { structuredContent })!;
+    assert.ok(v);
+    assert.ok(!JSON.stringify(v).includes("PRIVATE"));
+    assert.deepEqual(validate(v), v);
+    assert.equal(extract("web_search", JSON.stringify({ structuredContent })), undefined);
+    assert.equal(
+      extract("web_search", {
+        structuredContent: {
+          ...structuredContent,
+          results: [{ tool_use_id: "id", content: [{ title: "missing URL" }] }],
+        },
+      }),
+      undefined,
+    );
+  },
+);
 test("dependency-free UTF8 and aggregate hard bounds including non-JSON object traps", () => {
   for (const text of ["ASCII", "λ🚀", "\\ud800", "\\udc00", "a\\ud800b", "\\ud800🚀"])
     assert.equal(utf8ByteLength(text), Buffer.byteLength(text));
@@ -252,25 +263,29 @@ test("typed projection only, exact raw fallback, no inference and no private met
     undefined,
   );
 });
-test("native optional undefined properties are omitted just as JSON transport, nullable exit is retained", () => {
-  const native = {
-    ...typed,
-    details: { ...typed.details, exit_code: undefined, signal: undefined, child_id: undefined },
-  };
-  assert.deepEqual(
-    extract("background_job", native),
-    extract("background_job", JSON.parse(JSON.stringify(native))),
-  );
-  const nullable = extract("background_job", {
-    content: [],
-    details: { status: "cancelled", exit_code: null },
-  })!;
-  assert.deepEqual(validate(nullable), nullable);
-  assert.equal(
-    validate({ ...nullable, result: { ...nullable.result, other: undefined } }),
-    undefined,
-  );
-});
+test(
+  "native optional undefined properties are omitted just as JSON transport, nullable exit is " +
+    "retained",
+  () => {
+    const native = {
+      ...typed,
+      details: { ...typed.details, exit_code: undefined, signal: undefined, child_id: undefined },
+    };
+    assert.deepEqual(
+      extract("background_job", native),
+      extract("background_job", JSON.parse(JSON.stringify(native))),
+    );
+    const nullable = extract("background_job", {
+      content: [],
+      details: { status: "cancelled", exit_code: null },
+    })!;
+    assert.deepEqual(validate(nullable), nullable);
+    assert.equal(
+      validate({ ...nullable, result: { ...nullable.result, other: undefined } }),
+      undefined,
+    );
+  },
+);
 test("unsafe, malformed and bounded metadata omitted; error typed results preserved", () => {
   for (const details of [
     { status: 3 },
@@ -296,81 +311,84 @@ test("unsafe, malformed and bounded metadata omitted; error typed results preser
     undefined,
   );
 });
-test("readonly pre-clipping arguments and latest raw result never inherit stale typed state", () => {
-  const dir = mkdtempSync(join(tmpdir(), "presentation-latest-"));
-  chmodSync(dir, 0o700);
-  const path = join(dir, "session.jsonl");
-  const args = { command: "echo " + "safe ".repeat(900) };
-  const call = {
-    type: "message",
-    message: {
-      role: "assistant",
-      content: [{ type: "toolCall", id: "same", name: "bash", arguments: args }],
-    },
-  };
-  const structured = {
-    type: "message",
-    message: {
-      role: "toolResult",
-      toolCallId: "same",
-      toolName: "bash",
-      content: [{ type: "text", text: "typed" }],
-      details: { exitCode: 0 },
-    },
-  };
-  const raw = {
-    type: "message",
-    message: {
-      role: "toolResult",
-      toolCallId: "same",
-      toolName: "bash",
-      content: "literal raw failed prose",
-    },
-  };
-  try {
-    writeFileSync(path, [call, structured, raw].map((r) => JSON.stringify(r)).join("\n") + "\n", {
-      mode: 0o600,
-    });
-    let messages = readRetainedConversation(path).messages;
-    let part: any = messages[0].parts![0];
-    assert.deepEqual(part.toolArguments, args);
-    assert.notDeepEqual(part.arguments, args);
-    assert.equal(part.arguments.truncated, true);
-    assert.equal(part.toolPresentation, undefined);
-    assert.equal(part.result, "literal raw failed prose");
-    assert.equal(part.status, "completed");
-    const cursor = Buffer.byteLength(
-      [call, structured].map((r) => JSON.stringify(r)).join("\n") + "\n",
-    );
-    const olderPart: any = readRetainedConversation(path, cursor).messages[0].parts![0];
-    assert.equal(olderPart.result, "literal raw failed prose");
-    assert.equal(olderPart.toolPresentation, undefined);
-    const duplicate = {
-      ...call,
-      message: { ...call.message, content: [...call.message.content, ...call.message.content] },
-    };
-    writeFileSync(path, [duplicate, structured].map((r) => JSON.stringify(r)).join("\n") + "\n");
-    messages = readRetainedConversation(path).messages;
-    for (const part of messages[0].parts as any[]) {
-      assert.equal(part.toolArguments, undefined);
-      assert.equal(part.toolPresentation, undefined);
-    }
-    const oversized = {
-      ...call,
+test(
+  "readonly pre-clipping arguments and latest raw result never inherit stale typed " + "state",
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "presentation-latest-"));
+    chmodSync(dir, 0o700);
+    const path = join(dir, "session.jsonl");
+    const args = { command: "echo " + "safe ".repeat(900) };
+    const call = {
+      type: "message",
       message: {
-        ...call.message,
-        content: [{ ...call.message.content[0], arguments: { command: "x".repeat(8193) } }],
+        role: "assistant",
+        content: [{ type: "toolCall", id: "same", name: "bash", arguments: args }],
       },
     };
-    writeFileSync(path, JSON.stringify(oversized) + "\n");
-    assert.equal(
-      (readRetainedConversation(path).messages[0].parts![0] as any).toolArguments,
-      undefined,
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+    const structured = {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "same",
+        toolName: "bash",
+        content: [{ type: "text", text: "typed" }],
+        details: { exitCode: 0 },
+      },
+    };
+    const raw = {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "same",
+        toolName: "bash",
+        content: "literal raw failed prose",
+      },
+    };
+    try {
+      writeFileSync(path, [call, structured, raw].map((r) => JSON.stringify(r)).join("\n") + "\n", {
+        mode: 0o600,
+      });
+      let messages = readRetainedConversation(path).messages;
+      let part: any = messages[0].parts![0];
+      assert.deepEqual(part.toolArguments, args);
+      assert.notDeepEqual(part.arguments, args);
+      assert.equal(part.arguments.truncated, true);
+      assert.equal(part.toolPresentation, undefined);
+      assert.equal(part.result, "literal raw failed prose");
+      assert.equal(part.status, "completed");
+      const cursor = Buffer.byteLength(
+        [call, structured].map((r) => JSON.stringify(r)).join("\n") + "\n",
+      );
+      const olderPart: any = readRetainedConversation(path, cursor).messages[0].parts![0];
+      assert.equal(olderPart.result, "literal raw failed prose");
+      assert.equal(olderPart.toolPresentation, undefined);
+      const duplicate = {
+        ...call,
+        message: { ...call.message, content: [...call.message.content, ...call.message.content] },
+      };
+      writeFileSync(path, [duplicate, structured].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      messages = readRetainedConversation(path).messages;
+      for (const part of messages[0].parts as any[]) {
+        assert.equal(part.toolArguments, undefined);
+        assert.equal(part.toolPresentation, undefined);
+      }
+      const oversized = {
+        ...call,
+        message: {
+          ...call.message,
+          content: [{ ...call.message.content[0], arguments: { command: "x".repeat(8193) } }],
+        },
+      };
+      writeFileSync(path, JSON.stringify(oversized) + "\n");
+      assert.equal(
+        (readRetainedConversation(path).messages[0].parts![0] as any).toolArguments,
+        undefined,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 test("retained paired and tool message envelopes equal extraction; old snapshots unchanged", () => {
   const dir = mkdtempSync(join(tmpdir(), "presentation-"));
   chmodSync(dir, 0o700);

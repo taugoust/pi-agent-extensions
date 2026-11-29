@@ -14,6 +14,7 @@ export function goalToolsAvailable(pi: Pick<ExtensionAPI, "getActiveTools">) {
 export function assertGoalToolsAvailable(pi: Pick<ExtensionAPI, "getActiveTools">) {
   if (goalToolsAvailable(pi)) return;
   throw new Error(
-    "goal_complete and goal_blocked are unavailable; include them in the active tool allowlist or leave the restrictive tool mode first.",
+    "goal_complete and goal_blocked are unavailable; include them in the active tool allowlist " +
+      "or leave the restrictive tool mode first.",
   );
 }

@@ -1,11 +1,13 @@
 # 🧩 Pi Agent Extensions
 
-[![Pi](https://img.shields.io/badge/Pi-1.x-blue)](https://pi.dev) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Pi](https://img.shields.io/badge/Pi-1.x-blue)](https://pi.dev)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Tools, side chats, parallel agents and terminal workflows for [Pi](https://pi.dev).
-**Choose what you need. Configure it with Nix.**
+Tools, side chats, parallel agents and terminal workflows for [Pi](https://pi.dev). **Choose what
+you need. Configure it with Nix.**
 
-[Installation](docs/installation.md) · [Configuration](nix/README.md) · [Full reference](docs/reference.md)
+[Installation](docs/installation.md) · [Configuration](nix/README.md) ·
+[Full reference](docs/reference.md)
 
 ## 🚀 Quick start
 
@@ -71,7 +73,8 @@ Extensions are **opt-in**. [Build a selective bundle or install without Nix →]
 
 ## 🛠️ Skills and composition
 
-Bundled skills: [GitHub search](skills/github-repo-search), [Apple Reminders](skills/remindctl), [draw.io](skills/drawio) and [TikZ figures](skills/tikz-figure-recreation).
+Bundled skills: [GitHub search](skills/github-repo-search), [Apple Reminders](skills/remindctl),
+[draw.io](skills/drawio) and [TikZ figures](skills/tikz-figure-recreation).
 
 | Want to…                                       | Guide                                                          |
 | ---------------------------------------------- | -------------------------------------------------------------- |
@@ -80,13 +83,17 @@ Bundled skills: [GitHub search](skills/github-repo-search), [Apple Reminders](sk
 | Connect terminal sessions to Paseo             | [paseo-bridge-pi](https://github.com/taugoust/paseo-bridge-pi) |
 | Understand dependencies and supported surfaces | [Installation guide](docs/installation.md)                     |
 
-> [!IMPORTANT]
-> Extensions run with your user permissions. Full AgentSH supervision requires a working supervisor; review prompts alone are not isolation. Keep credentials out of Nix values.
+> [!IMPORTANT] Extensions run with your user permissions. Full AgentSH supervision requires a
+> working supervisor; review prompts alone are not isolation. Keep credentials out of Nix values.
 
 ## Development
 
-The [Quint differential-testing pilot](tests/quint/README.md) checks retained subagent attempts against the real TypeScript store, including stale completions, competing resumes and ownership boundaries. Enter its pinned development environment with `nix develop .#quint` (Quint, Node.js, TypeScript and the Quint language server).
+The [Quint differential-testing pilot](tests/quint/README.md) checks retained subagent attempts
+against the real TypeScript store, including stale completions, competing resumes and ownership
+boundaries. Enter its pinned development environment with `nix develop .#quint` (Quint, Node.js,
+TypeScript and the Quint language server).
 
 ## 📄 License
 
-[MIT](LICENSE) · [Third-party notices](THIRD_PARTY.md) · [Acknowledgements](docs/reference.md#-acknowledgements)
+[MIT](LICENSE) · [Third-party notices](THIRD_PARTY.md) ·
+[Acknowledgements](docs/reference.md#-acknowledgements)

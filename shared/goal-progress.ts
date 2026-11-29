@@ -59,7 +59,10 @@ function requestMutation(pi: ExtensionAPI, request: GoalMutationRequest): Progre
   return request.result;
 }
 
-/** Trusted UI/parent controls only. Model writes must use mutateProgress with a revision and request ID. */
+/**
+ * Trusted UI/parent controls only. Model writes must use mutateProgress with a revision and
+ * request ID.
+ */
 export function writeProgress(
   pi: ExtensionAPI,
   ctx: Context,

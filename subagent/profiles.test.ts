@@ -50,23 +50,28 @@ describe("agent profile discovery", () => {
     assert.equal(profiles[0]?.source, "project");
   });
 
-  it("parses strict supported fields, scalar and folded prompt values, block-list tools, and ignores chain files", async () => {
-    const root = await temp();
-    const builtinDir = path.join(root, "builtins");
-    await profile(
-      path.join(builtinDir, "valid.md"),
-      `name: valid\ndescription: >-\n  First description\n  continued\ntools:\n  - read\n  - bash\nmodel: openai/model\nthinking: high`,
-      "First paragraph.\n\nSecond paragraph.",
-    );
-    await profile(path.join(builtinDir, "skip.chain.md"), "not frontmatter");
-    const [p] = await discover(root);
-    assert.equal(p?.description, "First description continued");
-    assert.equal(p?.systemPrompt, "First paragraph.\n\nSecond paragraph.");
-    assert.deepEqual(p?.tools, ["read", "bash"]);
-    assert.equal(p?.model, "openai/model");
-    assert.equal(p?.thinking, "high");
-    assert.equal(p?.filePath, path.join(builtinDir, "valid.md"));
-  });
+  it(
+    "parses strict supported fields, scalar and folded prompt values, block-list tools, and " +
+      "ignores chain files",
+    async () => {
+      const root = await temp();
+      const builtinDir = path.join(root, "builtins");
+      await profile(
+        path.join(builtinDir, "valid.md"),
+        `name: valid\ndescription: >-\n  First description\n  continued\ntools:\n  - read\n  - ` +
+          `bash\nmodel: openai/model\nthinking: high`,
+        "First paragraph.\n\nSecond paragraph.",
+      );
+      await profile(path.join(builtinDir, "skip.chain.md"), "not frontmatter");
+      const [p] = await discover(root);
+      assert.equal(p?.description, "First description continued");
+      assert.equal(p?.systemPrompt, "First paragraph.\n\nSecond paragraph.");
+      assert.deepEqual(p?.tools, ["read", "bash"]);
+      assert.equal(p?.model, "openai/model");
+      assert.equal(p?.thinking, "high");
+      assert.equal(p?.filePath, path.join(builtinDir, "valid.md"));
+    },
+  );
 
   it("rejects malformed UTF-8 instead of silently changing profile instructions", async () => {
     const root = await temp();
@@ -98,29 +103,33 @@ describe("agent profile discovery", () => {
     await assert.rejects(discover(root), /model.*512 characters/);
   });
 
-  it("rejects malformed delimiters, malformed YAML, duplicate keys, unknown fields, and empty bodies", async () => {
-    const root = await temp();
-    const dir = path.join(root, "builtins");
-    const bad = [
-      ["unclosed.md", "name: nope\ndescription: Missing end", "x"],
-      ["syntax.md", "name: nope\ndescription: Yes\nnot a key", "x"],
-      ["duplicate.md", "name: one\nname: two\ndescription: Bad", "x"],
-      ["unknown.md", "name: nope\ndescription: Bad\nskills: all", "x"],
-      ["missing.md", "name: nope", "x"],
-      ["empty-prompt.md", "name: nope\ndescription: Bad", "   "],
-      ["bad-level.md", "name: nope\ndescription: Bad\nthinking: extreme", "x"],
-    ];
-    for (const [name, front, body] of bad) {
-      await fs.mkdir(dir, { recursive: true });
-      const file = path.join(dir, name!);
-      await fs.writeFile(
-        file,
-        name === "unclosed.md" ? `---\n${front}\n` : `---\n${front}\n---\n${body}`,
-      );
-      await assert.rejects(discover(root), /Invalid agent profile/);
-      await fs.rm(file);
-    }
-  });
+  it(
+    "rejects malformed delimiters, malformed YAML, duplicate keys, unknown fields, and empty " +
+      "bodies",
+    async () => {
+      const root = await temp();
+      const dir = path.join(root, "builtins");
+      const bad = [
+        ["unclosed.md", "name: nope\ndescription: Missing end", "x"],
+        ["syntax.md", "name: nope\ndescription: Yes\nnot a key", "x"],
+        ["duplicate.md", "name: one\nname: two\ndescription: Bad", "x"],
+        ["unknown.md", "name: nope\ndescription: Bad\nskills: all", "x"],
+        ["missing.md", "name: nope", "x"],
+        ["empty-prompt.md", "name: nope\ndescription: Bad", "   "],
+        ["bad-level.md", "name: nope\ndescription: Bad\nthinking: extreme", "x"],
+      ];
+      for (const [name, front, body] of bad) {
+        await fs.mkdir(dir, { recursive: true });
+        const file = path.join(dir, name!);
+        await fs.writeFile(
+          file,
+          name === "unclosed.md" ? `---\n${front}\n` : `---\n${front}\n---\n${body}`,
+        );
+        await assert.rejects(discover(root), /Invalid agent profile/);
+        await fs.rm(file);
+      }
+    },
+  );
 
   it("rejects duplicate parsed names within one layer", async () => {
     const root = await temp();
@@ -141,30 +150,37 @@ describe("agent profile discovery", () => {
     await assert.rejects(discover(root, { scope: "project" }), /Invalid agent profile/);
   });
 
-  it("supports trusted user file symlinks but prevents project symlink escapes and directory traversal", async () => {
-    const root = await temp();
-    const externalRoot = await temp();
-    const external = path.join(externalRoot, "outside.md");
-    await profile(external, "name: linked\ndescription: Linked");
-    const userDir = path.join(root, "home", "agents");
-    await fs.mkdir(userDir, { recursive: true });
-    await fs.symlink(external, path.join(userDir, "linked.md"));
-    const projectDir = path.join(root, ".pi", "agents");
-    await fs.mkdir(projectDir, { recursive: true });
-    await fs.symlink(external, path.join(projectDir, "escape.md"));
-    await fs.symlink(path.join(root, "outside-dir"), path.join(projectDir, "linked-dir"));
-    const userProfiles = await discover(root, { scope: "user" });
-    assert.equal(userProfiles.find((p) => p.name === "linked")?.source, "user");
-    await assert.rejects(discover(root), /Project agent profile file escapes trusted project root/);
+  it(
+    "supports trusted user file symlinks but prevents project symlink escapes and directory " +
+      "traversal",
+    async () => {
+      const root = await temp();
+      const externalRoot = await temp();
+      const external = path.join(externalRoot, "outside.md");
+      await profile(external, "name: linked\ndescription: Linked");
+      const userDir = path.join(root, "home", "agents");
+      await fs.mkdir(userDir, { recursive: true });
+      await fs.symlink(external, path.join(userDir, "linked.md"));
+      const projectDir = path.join(root, ".pi", "agents");
+      await fs.mkdir(projectDir, { recursive: true });
+      await fs.symlink(external, path.join(projectDir, "escape.md"));
+      await fs.symlink(path.join(root, "outside-dir"), path.join(projectDir, "linked-dir"));
+      const userProfiles = await discover(root, { scope: "user" });
+      assert.equal(userProfiles.find((p) => p.name === "linked")?.source, "user");
+      await assert.rejects(
+        discover(root),
+        /Project agent profile file escapes trusted project root/,
+      );
 
-    const escapedRoot = await temp();
-    await fs.mkdir(path.join(escapedRoot, ".pi"), { recursive: true });
-    await fs.symlink(externalRoot, path.join(escapedRoot, ".pi", "agents"));
-    await assert.rejects(
-      discover(escapedRoot),
-      /Project agent profile directory escapes trusted project root/,
-    );
-  });
+      const escapedRoot = await temp();
+      await fs.mkdir(path.join(escapedRoot, ".pi"), { recursive: true });
+      await fs.symlink(externalRoot, path.join(escapedRoot, ".pi", "agents"));
+      await assert.rejects(
+        discover(escapedRoot),
+        /Project agent profile directory escapes trusted project root/,
+      );
+    },
+  );
 
   it("propagates non-ENOENT discovery errors instead of falling back to builtins", async () => {
     const root = await temp();
@@ -294,36 +310,43 @@ describe("agent profile launch resolution", () => {
       automaticWorktrees: false,
     });
   });
-  it("applies profile thinking to model without suffix and uses default model for thinking-only profile", () => {
-    assert.equal(
-      resolveAgentProfileLaunch({ agent: "reviewer", model: "launch/model" }, [base], {
-        defaultModel: "default:model",
-      }).model,
-      "launch/model:high",
-    );
-    const thinkingOnly = { ...base, model: undefined };
-    assert.equal(
-      resolveAgentProfileLaunch({ agent: "reviewer" }, [thinkingOnly], {
-        defaultModel: "default:model",
-      }).model,
-      "default:model:high",
-    );
-  });
-  it("appends explicit launch prompt after profile instructions and strips profile selectors", () => {
-    const result = resolveAgentProfileLaunch(
-      { agent: "reviewer", agentScope: "project", systemPrompt: "Extra", task: "Do it" },
-      [base],
-      { defaultModel: "default:model" },
-    );
-    assert.deepEqual(result, {
-      task: "Do it",
-      model: "profile/model:high",
-      systemPrompt: "Profile prompt\n\nExtra",
-      tools: ["read", "bash"],
-      cleanupWorktreesOnReap: false,
-      automaticWorktrees: false,
-    });
-  });
+  it(
+    "applies profile thinking to model without suffix and uses default model for thinking-only " +
+      "profile",
+    () => {
+      assert.equal(
+        resolveAgentProfileLaunch({ agent: "reviewer", model: "launch/model" }, [base], {
+          defaultModel: "default:model",
+        }).model,
+        "launch/model:high",
+      );
+      const thinkingOnly = { ...base, model: undefined };
+      assert.equal(
+        resolveAgentProfileLaunch({ agent: "reviewer" }, [thinkingOnly], {
+          defaultModel: "default:model",
+        }).model,
+        "default:model:high",
+      );
+    },
+  );
+  it(
+    "appends explicit launch prompt after profile instructions and strips profile " + "selectors",
+    () => {
+      const result = resolveAgentProfileLaunch(
+        { agent: "reviewer", agentScope: "project", systemPrompt: "Extra", task: "Do it" },
+        [base],
+        { defaultModel: "default:model" },
+      );
+      assert.deepEqual(result, {
+        task: "Do it",
+        model: "profile/model:high",
+        systemPrompt: "Profile prompt\n\nExtra",
+        tools: ["read", "bash"],
+        cleanupWorktreesOnReap: false,
+        automaticWorktrees: false,
+      });
+    },
+  );
   it("preserves omitted profile tools and narrows explicit profile allowlists only", () => {
     const unrestricted = { ...base, tools: undefined };
     assert.equal(
@@ -384,60 +407,65 @@ describe("agent profile launch resolution", () => {
       assert.throws(() => reviewer(tools));
     }
   });
-  it("does not require profile lookup when no agent is selected, defaults policy off, rejects direct policy input, and errors on unknown profile", () => {
-    assert.deepEqual(
-      resolveAgentProfileLaunch({ agentScope: "user", task: "x" }, [], { defaultModel: "m" }),
-      { task: "x", cleanupWorktreesOnReap: false, automaticWorktrees: false },
-    );
-    assert.equal(
-      resolveAgentProfileLaunch({ agent: "reviewer" }, [base], { defaultModel: "m" })
-        .cleanupWorktreesOnReap,
-      false,
-    );
-    assert.equal(
-      resolveAgentProfileLaunch(
-        { agent: "reviewer" },
-        [{ ...base, cleanupWorktreesOnReap: true }],
-        { defaultModel: "m" },
-      ).cleanupWorktreesOnReap,
-      true,
-    );
-    assert.equal(
-      resolveAgentProfileLaunch(
-        { agent: "reviewer" },
-        [{ ...base, cleanupWorktreesOnReap: false }],
-        { defaultModel: "m" },
-      ).cleanupWorktreesOnReap,
-      false,
-    );
-    assert.throws(
-      () => resolveAgentProfileLaunch({ cleanupWorktreesOnReap: true }, [], { defaultModel: "m" }),
-      /trusted profile metadata/,
-    );
-    assert.equal(
-      resolveAgentProfileLaunch(
-        { name: "coordinator", displayName: "Coordinator", systemPrompt: "I am a coordinator" },
-        [],
-        { defaultModel: "m" },
-      ).cleanupWorktreesOnReap,
-      false,
-    );
-    for (const name of ["worker", "scout", "coordinator"])
-      for (const policy of [true, false]) {
-        assert.equal(
-          resolveAgentProfileLaunch(
-            { agent: name },
-            [{ ...base, name, cleanupWorktreesOnReap: policy }],
-            { defaultModel: "m" },
-          ).cleanupWorktreesOnReap,
-          policy,
-        );
-      }
-    assert.throws(
-      () => resolveAgentProfileLaunch({ agent: "missing" }, [], { defaultModel: "m" }),
-      /Unknown agent profile/,
-    );
-  });
+  it(
+    "does not require profile lookup when no agent is selected, defaults policy off, rejects " +
+      "direct policy input, and errors on unknown profile",
+    () => {
+      assert.deepEqual(
+        resolveAgentProfileLaunch({ agentScope: "user", task: "x" }, [], { defaultModel: "m" }),
+        { task: "x", cleanupWorktreesOnReap: false, automaticWorktrees: false },
+      );
+      assert.equal(
+        resolveAgentProfileLaunch({ agent: "reviewer" }, [base], { defaultModel: "m" })
+          .cleanupWorktreesOnReap,
+        false,
+      );
+      assert.equal(
+        resolveAgentProfileLaunch(
+          { agent: "reviewer" },
+          [{ ...base, cleanupWorktreesOnReap: true }],
+          { defaultModel: "m" },
+        ).cleanupWorktreesOnReap,
+        true,
+      );
+      assert.equal(
+        resolveAgentProfileLaunch(
+          { agent: "reviewer" },
+          [{ ...base, cleanupWorktreesOnReap: false }],
+          { defaultModel: "m" },
+        ).cleanupWorktreesOnReap,
+        false,
+      );
+      assert.throws(
+        () =>
+          resolveAgentProfileLaunch({ cleanupWorktreesOnReap: true }, [], { defaultModel: "m" }),
+        /trusted profile metadata/,
+      );
+      assert.equal(
+        resolveAgentProfileLaunch(
+          { name: "coordinator", displayName: "Coordinator", systemPrompt: "I am a coordinator" },
+          [],
+          { defaultModel: "m" },
+        ).cleanupWorktreesOnReap,
+        false,
+      );
+      for (const name of ["worker", "scout", "coordinator"])
+        for (const policy of [true, false]) {
+          assert.equal(
+            resolveAgentProfileLaunch(
+              { agent: name },
+              [{ ...base, name, cleanupWorktreesOnReap: policy }],
+              { defaultModel: "m" },
+            ).cleanupWorktreesOnReap,
+            policy,
+          );
+        }
+      assert.throws(
+        () => resolveAgentProfileLaunch({ agent: "missing" }, [], { defaultModel: "m" }),
+        /Unknown agent profile/,
+      );
+    },
+  );
   it("enforces the final prompt byte bound", () => {
     const huge = { ...base, systemPrompt: "x".repeat(64 * 1024) };
     assert.throws(

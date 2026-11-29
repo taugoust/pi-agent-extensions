@@ -279,7 +279,8 @@ export function createDelegatedGoalExecutor(options: {
       } catch (error) {
         restorationFailures.set(
           entry.id,
-          `Dedicated child stop verification unavailable: ${error instanceof Error ? error.message : String(error)}`,
+          `Dedicated child stop verification unavailable: ` +
+            `${error instanceof Error ? error.message : String(error)}`,
         );
         throw error;
       }
@@ -411,7 +412,8 @@ export function createDelegatedGoalExecutor(options: {
             executionStopped: true,
             waiting: null,
             summary:
-              "Dedicated child execution stopped during parent reload; explicit Resume is required.",
+              "Dedicated child execution stopped during parent reload; " +
+              "explicit Resume is required.",
             goalId: undefined,
           };
         }
@@ -441,7 +443,10 @@ export function createDelegatedGoalExecutor(options: {
           } catch (proofError) {
             restorationFailures.set(
               entry.id,
-              `Dedicated child observation unavailable: ${error instanceof Error ? error.message : String(error)}; stop proof: ${proofError instanceof Error ? proofError.message : String(proofError)}`,
+              `Dedicated child observation unavailable: ` +
+                `${error instanceof Error ? error.message : String(error)}; ` +
+                `stop proof: ` +
+                `${proofError instanceof Error ? proofError.message : String(proofError)}`,
             );
             return null;
           }

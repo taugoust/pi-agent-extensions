@@ -147,7 +147,10 @@ try {
   const api = globalThis.__paeHarnessReadOnlyV1.jobs;
   const runtime = join(
     process.env.XDG_RUNTIME_DIR || "/tmp",
-    `pi-bg-${process.getuid?.() ?? process.pid}-${createHash("sha256").update(store.root).digest("hex").slice(0, 16)}`,
+    `pi-bg-${process.getuid?.() ?? process.pid}-${createHash("sha256")
+      .update(store.root)
+      .digest("hex")
+      .slice(0, 16)}`,
   );
   const first = await api.list({ sessionId: "owner-0", limit: 50 });
   const configMtime = (await stat(join(runtime, "tmux.conf"))).mtimeMs;
@@ -256,7 +259,8 @@ try {
   );
   await assert.rejects(api.output({ sessionId: "owner-0", jobId: grandchild }), /another owner/);
   console.log(
-    "compiled readonly descendants: direct/nested/grandchild/delegated, unrelated/infra/forged, paging/dedup, stale ancestry, bounded authorized output passed",
+    "compiled readonly descendants: direct/nested/grandchild/delegated, unrelated/infra/forged, " +
+      "paging/dedup, stale ancestry, bounded authorized output passed",
   );
 } finally {
   if (ctx) await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);

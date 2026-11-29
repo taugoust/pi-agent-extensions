@@ -90,48 +90,52 @@ const eventReply = (
     ...response,
   }) as unknown as TuiWorkerResponse;
 
-test("live status validates exact worker owner/session/task/attempt/runtime/epoch and bounded delta", () => {
-  assert.equal(validateLiveStatus(statusReply(), manifest)?.liveText, "partial delta");
-  for (const [key, value] of [
-    ["ownerSessionId", "other"],
-    ["taskId", "other"],
-    ["runtimeId", "other"],
-    ["groupId", "other"],
-    ["childId", "other"],
-    ["attempt", 99],
-    ["workerEpoch", "f".repeat(32)],
-    ["sessionFile", "/other/session.jsonl"],
-  ] as const) {
+test(
+  "live status validates exact worker owner/session/task/attempt/runtime/epoch " +
+    "and bounded delta",
+  () => {
+    assert.equal(validateLiveStatus(statusReply(), manifest)?.liveText, "partial delta");
+    for (const [key, value] of [
+      ["ownerSessionId", "other"],
+      ["taskId", "other"],
+      ["runtimeId", "other"],
+      ["groupId", "other"],
+      ["childId", "other"],
+      ["attempt", 99],
+      ["workerEpoch", "f".repeat(32)],
+      ["sessionFile", "/other/session.jsonl"],
+    ] as const) {
+      assert.throws(
+        () => validateLiveStatus(statusReply({ [key]: value }), manifest),
+        /identity/i,
+        key,
+      );
+    }
     assert.throws(
-      () => validateLiveStatus(statusReply({ [key]: value }), manifest),
-      /identity/i,
-      key,
+      () => validateLiveStatus(statusReply({ liveText: "x".repeat(16 * 1024 + 1) }), manifest),
+      /Malformed/,
     );
-  }
-  assert.throws(
-    () => validateLiveStatus(statusReply({ liveText: "x".repeat(16 * 1024 + 1) }), manifest),
-    /Malformed/,
-  );
-  assert.throws(
-    () =>
-      validateLiveStatus(
-        statusReply({ interactions: [{ detail: "x".repeat(100 * 1024) }] }),
-        manifest,
-      ),
-    /envelope/,
-  );
-  assert.throws(() => validateLiveStatus(statusReply({ sequence: 3 }), manifest), /Malformed/);
-  const legacy = statusReply();
-  for (const key of Object.keys(identity)) delete (legacy.data as any)[key];
-  assert.equal(
-    validateLiveStatus(legacy, manifest),
-    undefined,
-    "old loaded worker without identity echo falls back to retained history",
-  );
-  const partial = statusReply();
-  delete (partial.data as any).taskId;
-  assert.throws(() => validateLiveStatus(partial, manifest), /Incomplete/);
-});
+    assert.throws(
+      () =>
+        validateLiveStatus(
+          statusReply({ interactions: [{ detail: "x".repeat(100 * 1024) }] }),
+          manifest,
+        ),
+      /envelope/,
+    );
+    assert.throws(() => validateLiveStatus(statusReply({ sequence: 3 }), manifest), /Malformed/);
+    const legacy = statusReply();
+    for (const key of Object.keys(identity)) delete (legacy.data as any)[key];
+    assert.equal(
+      validateLiveStatus(legacy, manifest),
+      undefined,
+      "old loaded worker without identity echo falls back to retained history",
+    );
+    const partial = statusReply();
+    delete (partial.data as any).taskId;
+    assert.throws(() => validateLiveStatus(partial, manifest), /Incomplete/);
+  },
+);
 
 test("live event page validates epoch, monotonic sequence, cursor and byte bound", () => {
   const events = validateLiveEvents(eventReply(), manifest, 2);

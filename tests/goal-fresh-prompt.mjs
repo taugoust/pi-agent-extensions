@@ -231,7 +231,8 @@ for (const status of ["paused", "blocked"]) {
     "Fresh human input must not steal/release sibling workflow mutex",
   );
   console.log(
-    `PASS four fresh idle extension-origin human prompts (${status}): distinct clean signals, four actual tool executions, Goal/budget/sibling mutex unchanged`,
+    `PASS four fresh idle extension-origin human prompts (${status}): distinct clean signals, ` +
+      `four actual tool executions, Goal/budget/sibling mutex unchanged`,
   );
 }
 {
@@ -282,7 +283,8 @@ for (const status of ["paused", "blocked"]) {
     assert.equal(f.runtime.staleGoalToolCallsBlocked, true);
   }
   console.log(
-    "PASS stale owned Goal/continuation/cancellation-marker prompts do not acquire fresh human ownership",
+    "PASS stale owned Goal/continuation/cancellation-marker prompts do not acquire fresh human " +
+      "ownership",
   );
 }
 {
@@ -325,6 +327,7 @@ for (const status of ["paused", "blocked"]) {
   assert.equal(f.executions(), 1);
   assert.deepEqual(f.runtime.activeGoal, stoppedGoal);
   console.log(
-    "PASS custom harness-state retains existing non-goal recovery behavior without resuming paused Goal",
+    "PASS custom harness-state retains existing non-goal recovery behavior without resuming " +
+      "paused Goal",
   );
 }

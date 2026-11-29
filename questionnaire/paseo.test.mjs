@@ -118,22 +118,26 @@ test("custom and selected answers retain multi-question order", async () => {
 });
 
 for (const phase of ["select", "input"]) {
-  test(`disconnect during ${phase} falls back to the existing terminal instead of cancelling the tool`, async () => {
-    let connected = true;
-    globalThis[key] = {
-      isConnected: () => connected,
-      select: async () => {
-        if (phase === "input") return other;
-        connected = false;
-        return undefined;
-      },
-      input: async () => {
-        connected = false;
-        return undefined;
-      },
-    };
-    assert.deepEqual(await answerQuestionnaireInPaseo([question]), { kind: "terminal" });
-  });
+  test(
+    `disconnect during ${phase} falls back to the existing terminal instead of cancelling the ` +
+      `tool`,
+    async () => {
+      let connected = true;
+      globalThis[key] = {
+        isConnected: () => connected,
+        select: async () => {
+          if (phase === "input") return other;
+          connected = false;
+          return undefined;
+        },
+        input: async () => {
+          connected = false;
+          return undefined;
+        },
+      };
+      assert.deepEqual(await answerQuestionnaireInPaseo([question]), { kind: "terminal" });
+    },
+  );
 }
 
 test("an aborted tool signal still cancels rather than falling back on disconnect", async () => {
@@ -152,44 +156,48 @@ test("an aborted tool signal still cancels rather than falling back on disconnec
   });
 });
 
-test("private correlation carries the real tool ID and global input capability across question phases", async () => {
-  let index = 0;
-  bridge(
-    async (_title, _options, settings) => {
-      assert.deepEqual(settings.paseoQuestionnaire, {
-        v: 1,
-        toolCallId: "real-tool-id",
-        index,
-        input: true,
-      });
-      return index++ === 0 ? "1. One" : other;
-    },
-    async (_title, _placeholder, settings) => {
-      assert.deepEqual(settings.paseoQuestionnaire, {
-        v: 1,
-        toolCallId: "real-tool-id",
-        index: 1,
-        input: true,
-      });
-      return "One";
-    },
-  );
-  const result = await answerQuestionnaireInPaseo(
-    [
-      { ...question, allowOther: false },
-      { ...question, id: "custom" },
-    ],
-    undefined,
-    "real-tool-id",
-  );
-  assert.equal(result.answers[0].wasCustom, false);
-  assert.deepEqual(result.answers[1], {
-    id: "custom",
-    value: "One",
-    label: "One",
-    wasCustom: true,
-  });
-});
+test(
+  "private correlation carries the real tool ID and global input capability across question " +
+    "phases",
+  async () => {
+    let index = 0;
+    bridge(
+      async (_title, _options, settings) => {
+        assert.deepEqual(settings.paseoQuestionnaire, {
+          v: 1,
+          toolCallId: "real-tool-id",
+          index,
+          input: true,
+        });
+        return index++ === 0 ? "1. One" : other;
+      },
+      async (_title, _placeholder, settings) => {
+        assert.deepEqual(settings.paseoQuestionnaire, {
+          v: 1,
+          toolCallId: "real-tool-id",
+          index: 1,
+          input: true,
+        });
+        return "One";
+      },
+    );
+    const result = await answerQuestionnaireInPaseo(
+      [
+        { ...question, allowOther: false },
+        { ...question, id: "custom" },
+      ],
+      undefined,
+      "real-tool-id",
+    );
+    assert.equal(result.answers[0].wasCustom, false);
+    assert.deepEqual(result.answers[1], {
+      id: "custom",
+      value: "One",
+      label: "One",
+      wasCustom: true,
+    });
+  },
+);
 
 test("missing or disconnected bridge remains a terminal-only path", async () => {
   assert.equal(await answerQuestionnaireInPaseo([question]), null);

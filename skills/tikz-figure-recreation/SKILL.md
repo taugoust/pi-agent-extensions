@@ -1,15 +1,22 @@
 ---
 name: tikz-figure-recreation
-description: Recreate existing paper figures, PDF/image figures, draw.io diagrams, or architecture diagrams as TikZ/LaTeX. Use when the user asks to convert, recreate, trace, port, or redraw a figure in TikZ, especially from a paper PDF, screenshot, PNG/SVG/PDF, or .drawio source, and wants iterative compile-render-inspect refinement.
+description:
+  Recreate existing paper figures, PDF/image figures, draw.io diagrams, or architecture diagrams as
+  TikZ/LaTeX. Use when the user asks to convert, recreate, trace, port, or redraw a figure in TikZ,
+  especially from a paper PDF, screenshot, PNG/SVG/PDF, or .drawio source, and wants iterative
+  compile-render-inspect refinement.
 ---
 
 # TikZ Figure Recreation
 
-Use this skill to reconstruct an existing figure as maintainable TikZ/LaTeX, iterating visually until it matches the source closely enough for paper use.
+Use this skill to reconstruct an existing figure as maintainable TikZ/LaTeX, iterating visually
+until it matches the source closely enough for paper use.
 
 ## Core principle
 
-Treat this as **visual reconstruction and typography/layout work**, not generic diagram generation. Visual fidelity matters more than clever abstractions. Explicit coordinates and hand-routed arrows are acceptable when they produce a faithful paper figure.
+Treat this as **visual reconstruction and typography/layout work**, not generic diagram generation.
+Visual fidelity matters more than clever abstractions. Explicit coordinates and hand-routed arrows
+are acceptable when they produce a faithful paper figure.
 
 ## Inputs to identify
 
@@ -17,10 +24,12 @@ Before editing, identify as many of these as possible:
 
 - Source figure artifact: paper PDF, standalone figure PDF/PNG/SVG, screenshot, or `.drawio`.
 - Figure number/caption/page if the source is a paper PDF.
-- Target location: existing paper figure path, desired `figures/<name>.tikz`, or section where it should be included.
+- Target location: existing paper figure path, desired `figures/<name>.tikz`, or section where it
+  should be included.
 - Project build environment: Nix flake, Makefile, latexmk, tectonic, or existing CI command.
 
-Do not ask questions if the user already gave enough information to proceed. If the target figure or output location is genuinely ambiguous, ask briefly.
+Do not ask questions if the user already gave enough information to proceed. If the target figure or
+output location is genuinely ambiguous, ask briefly.
 
 ## Recommended workflow
 
@@ -50,7 +59,8 @@ For a paper PDF:
 2. Use `pdf_extract_text` to find the figure caption/page if needed.
 3. Use `pdf_render_pages` at 200-300 DPI on the relevant page.
 4. Use `pdf_crop_image` to create a tight crop of the target figure.
-5. Create additional local crops for tricky subregions (arrows, labels, legends, dense hardware blocks).
+5. Create additional local crops for tricky subregions (arrows, labels, legends, dense hardware
+   blocks).
 
 Keep reference artifacts under `.build/<figure-name>/` or another build scratch directory.
 
@@ -138,7 +148,8 @@ For faithful reconstruction, use a direct coordinate system and explicit dimensi
 ]
 ```
 
-This makes it easy to reason from pixel-like positions in rendered crops. Use `y=-1pt` when matching screen/PDF coordinates from top to bottom.
+This makes it easy to reason from pixel-like positions in rendered crops. Use `y=-1pt` when matching
+screen/PDF coordinates from top to bottom.
 
 ### Structure the TikZ file
 
@@ -161,20 +172,25 @@ prog/.style={black,line width=0.55pt,-{Latex[length=3.4pt,width=3pt]}},
 
 ### Match visual semantics
 
-- Use the same text, capitalization, math subscripts, and line breaks as the original unless adapting intentionally.
+- Use the same text, capitalization, math subscripts, and line breaks as the original unless
+  adapting intentionally.
 - Match fills and strokes approximately; exact RGB is less important than perceived similarity.
-- Match font family and relative sizes. Paper figures often use small sans-serif labels even in serif papers.
+- Match font family and relative sizes. Paper figures often use small sans-serif labels even in
+  serif papers.
 - Use dotted/dashed boundaries exactly where they carry meaning.
 
 ### Arrows and paths
 
 Arrows are usually the most important and most fragile part.
 
-- Hand-route arrows with explicit coordinates; do not expect automatic routing to match a paper figure.
+- Hand-route arrows with explicit coordinates; do not expect automatic routing to match a paper
+  figure.
 - For fanouts, draw separate rails and drops instead of one ambiguous polyline.
-- For short arrows in gaps, draw separate short segments. Do **not** draw a continuous bus if the original shows individual gap arrows.
+- For short arrows in gaps, draw separate short segments. Do **not** draw a continuous bus if the
+  original shows individual gap arrows.
 - For short bidirectional lanes, use adjacent up/down arrows, not overlapping opposing arrows.
-- Tune arrowhead sizes for the available gap. Large arrowheads clutter short lanes; tiny arrowheads disappear.
+- Tune arrowhead sizes for the available gap. Large arrowheads clutter short lanes; tiny arrowheads
+  disappear.
 - If arrowheads look wrong, crop just that subregion and compare against the reference.
 
 ### Common pitfalls

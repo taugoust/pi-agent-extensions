@@ -6,23 +6,27 @@ const group = (id: string, statuses: string[]): WaitGroup => ({
   status: statuses.includes("running") ? "running" : "completed",
   children: statuses.map((status, i) => ({ child: i + 1, status })),
 });
-test("mixed wait_any observes a newly finished legacy child, ignoring previously finished native siblings", async () => {
-  let reads = 0;
-  const result = await waitForGroupSnapshot(
-    async () => {
-      reads++;
-      return [
-        group("tui", ["completed", "running"]),
-        group("legacy", [reads < 2 ? "running" : "completed"]),
-      ];
-    },
-    "wait_any",
-    1000,
-  );
-  assert.equal(reads, 2);
-  assert.equal(result.terminal?.group?.job_id, "legacy");
-  assert.equal(result.timed_out, false);
-});
+test(
+  "mixed wait_any observes a newly finished legacy child, " +
+    "ignoring previously finished native siblings",
+  async () => {
+    let reads = 0;
+    const result = await waitForGroupSnapshot(
+      async () => {
+        reads++;
+        return [
+          group("tui", ["completed", "running"]),
+          group("legacy", [reads < 2 ? "running" : "completed"]),
+        ];
+      },
+      "wait_any",
+      1000,
+    );
+    assert.equal(reads, 2);
+    assert.equal(result.terminal?.group?.job_id, "legacy");
+    assert.equal(result.timed_out, false);
+  },
+);
 test("mixed wait_all waits both snapshot backends and excludes newly started groups", async () => {
   let reads = 0;
   const result = await waitForGroupSnapshot(
@@ -41,36 +45,40 @@ test("mixed wait_all waits both snapshot backends and excludes newly started gro
   assert.equal(result.groups.length, 2);
   assert.equal(result.timed_out, false);
 });
-test("foreground RPC helpers are included in global waits without making staged TUI groups waitable", async () => {
-  let reads = 0;
-  const result = await waitForGroupSnapshot(
-    async () => [
-      {
-        job_id: "staged-tui",
-        background: false,
-        status: "running",
-        children: [{ child: 1, status: "running" }],
-      },
-      {
-        job_id: "headless",
-        background: false,
-        execution: "rpc-headless",
-        status: "running",
-        children: [
-          {
-            child: 1,
-            child_id: "subagent-child-" + "a".repeat(24),
-            status: reads++ === 0 ? "waiting-input" : "completed",
-          },
-        ],
-      },
-    ],
-    "wait_any",
-    1000,
-  );
-  assert.equal(result.terminal?.group?.job_id, "headless");
-  assert.equal(result.timed_out, false);
-});
+test(
+  "foreground RPC helpers are included in global waits " +
+    "without making staged TUI groups waitable",
+  async () => {
+    let reads = 0;
+    const result = await waitForGroupSnapshot(
+      async () => [
+        {
+          job_id: "staged-tui",
+          background: false,
+          status: "running",
+          children: [{ child: 1, status: "running" }],
+        },
+        {
+          job_id: "headless",
+          background: false,
+          execution: "rpc-headless",
+          status: "running",
+          children: [
+            {
+              child: 1,
+              child_id: "subagent-child-" + "a".repeat(24),
+              status: reads++ === 0 ? "waiting-input" : "completed",
+            },
+          ],
+        },
+      ],
+      "wait_any",
+      1000,
+    );
+    assert.equal(result.terminal?.group?.job_id, "headless");
+    assert.equal(result.timed_out, false);
+  },
+);
 test("idle tool-only workers remain nonterminal in group waits", async () => {
   for (const operation of ["wait_any", "wait_all"] as const) {
     const result = await waitForGroupSnapshot(

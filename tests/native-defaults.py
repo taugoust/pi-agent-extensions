@@ -28,7 +28,9 @@ class NativeDefaults(unittest.TestCase):
         return result
 
     def test_seed_once_private_complete_files_without_unrelated_changes(self):
-        self.configure({"settings": {"nested": {"enabled": False}, "list": [1, 2]}, "keybindings": {}})
+        self.configure(
+            {"settings": {"nested": {"enabled": False}, "list": [1, 2]}, "keybindings": {}}
+        )
         self.run_seed()
         original = (self.agent / "settings.json").read_bytes()
         self.assertEqual(json.loads(original), {"nested": {"enabled": False}, "list": [1, 2]})
@@ -40,7 +42,10 @@ class NativeDefaults(unittest.TestCase):
         self.assertEqual((self.agent / "settings.json").read_bytes(), original)
         self.assertEqual(json.loads((self.agent / "keybindings.json").read_text()), {})
         self.assertEqual((self.agent / "auth.json").read_text(), "fixture-secret")
-        self.assertEqual(sorted(p.name for p in self.agent.iterdir()), ["auth.json", "keybindings.json", "settings.json"])
+        self.assertEqual(
+            sorted(p.name for p in self.agent.iterdir()),
+            ["auth.json", "keybindings.json", "settings.json"],
+        )
 
     def test_existing_malformed_files_directories_and_symlinks_are_not_read_or_changed(self):
         self.agent.mkdir()
@@ -84,8 +89,13 @@ class NativeDefaults(unittest.TestCase):
             candidates.append(value)
             source = self.root / f"source-{i}.json"
             source.write_text(json.dumps({"settings": value}))
-            processes.append(subprocess.Popen([sys.executable, str(SCRIPT), str(self.agent), str(source)],
-                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+            processes.append(
+                subprocess.Popen(
+                    [sys.executable, str(SCRIPT), str(self.agent), str(source)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            )
         for process in processes:
             _, stderr = process.communicate(timeout=15)
             self.assertEqual(process.returncode, 0, stderr)
@@ -106,10 +116,16 @@ os.link = raced_link
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 '''
-        result = subprocess.run([sys.executable, "-c", wrapper, str(SCRIPT), str(self.agent), str(self.source)],
-                                capture_output=True, text=True, timeout=10)
+        result = subprocess.run(
+            [sys.executable, "-c", wrapper, str(SCRIPT), str(self.agent), str(self.source)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads((self.agent / "settings.json").read_text()), {"nativeWinner": True})
+        self.assertEqual(
+            json.loads((self.agent / "settings.json").read_text()), {"nativeWinner": True}
+        )
         self.assertEqual([p.name for p in self.agent.iterdir()], ["settings.json"])
 
 

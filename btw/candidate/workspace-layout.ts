@@ -20,7 +20,7 @@ import {
 
 export const MIN_BTW_SPLIT_COLUMNS = 80;
 const PANE_DIVIDER_COLUMNS = 1;
-// biome-ignore lint/complexity/useRegexLiterals: the constructor keeps a raw ESC control character out of source.
+// biome-ignore lint/complexity/useRegexLiterals: keeps a raw ESC control character out of source.
 const SGR_MOUSE_PRESS_PATTERN = new RegExp("^\\u001b\\[<(\\d+);(\\d+);\\d+M$");
 type BtwActivePane = "side" | "main";
 

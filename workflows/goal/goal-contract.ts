@@ -7,7 +7,8 @@ export const GOAL_CONTRACT_VERSION = 3;
 const INACTIVE_GOAL_CONTRACT_CONTENT = [
   "Goal mode is inactive.",
   "This Goal contract supersedes every earlier goal-contract message.",
-  "Do not treat an earlier Goal objective, Goal-mode rule, or summary of them as current unless a later Goal contract explicitly reactivates Goal mode.",
+  "Do not treat an earlier Goal objective, Goal-mode rule, or summary of them as current unless " +
+    "a later Goal contract explicitly reactivates Goal mode.",
 ].join("\n");
 
 interface ContractMessage {
@@ -105,11 +106,12 @@ function reconcileContract(
 
 /**
  * Pi queues a contract sent while the agent is streaming until the current turn ends, so it can be
- * persisted after output that started later. Show it where it was sent instead: before the earliest
- * assistant message of the run of messages that are all newer than `details.sentAt`. That is where the
- * transient restoration sat on the previous request, so the request prefix survives the delivery.
- * An assistant message is always a complete turn boundary, so a contract is never placed between a tool
- * call and its result. Contracts without `sentAt` stay where Pi put them.
+ * persisted after output that started later. Show it where it was sent instead: before the
+ * earliest assistant message of the run of messages that are all newer than `details.sentAt`.
+ * That is where the transient restoration sat on the previous request, so the request prefix
+ * survives the delivery. An assistant message is always a complete turn boundary, so a contract is
+ * never placed between a tool call and its result. Contracts without `sentAt` stay where Pi put
+ * them.
  */
 function placeDeferredContracts(messages: unknown[]) {
   let placed = messages;

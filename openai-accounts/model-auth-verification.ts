@@ -67,7 +67,8 @@ export async function verifyModelApiKeyAuth(
         model.api === "pi-messages" && header === "authorization" && name !== header;
       if (!matches || duplicate) {
         throw new EffectiveAuthConflictError(
-          `${provider.displayName} has a conflicting authentication header. Remove the configured authentication header or select default from /accounts.`,
+          `${provider.displayName} has a conflicting authentication header. Remove the ` +
+            `configured authentication header or select default from /accounts.`,
         );
       }
     }

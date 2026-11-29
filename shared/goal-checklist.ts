@@ -54,7 +54,8 @@ export function validateProgressArguments(value: unknown): {
 }
 function reject(message: string): never {
   throw new Error(
-    `Progress update rejected: ${message} Fix the input and retry with the current goal identity and revision.`,
+    `Progress update rejected: ${message} Fix the input and retry with the current goal identity ` +
+      `and revision.`,
   );
 }
 function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]) {

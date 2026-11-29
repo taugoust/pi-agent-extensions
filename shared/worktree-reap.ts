@@ -32,7 +32,10 @@ export type WorktreeReapRequest = {
     safety?: CompletionSafety;
     managedWorktreeActivity?: (path: string) => Promise<boolean>;
   };
-  /** Explicit parent request to remove a borrowed physical root, rather than release its attachment. */
+  /**
+   * Explicit parent request to remove a borrowed physical root, rather than release its
+   * attachment.
+   */
   cleanupBorrowedRoot?: boolean;
   force?: boolean;
   reason?: string;
@@ -77,7 +80,10 @@ const sameIdentity = (a: OwnedWorktree, b: OwnedWorktree) =>
   a.branch === b.branch &&
   JSON.stringify(a.physicalIdentity) === JSON.stringify(b.physicalIdentity);
 
-/** Authenticated, exact-record worktree cleanup. This never marks completion or deletes branches. */
+/**
+ * Authenticated, exact-record worktree cleanup. This never marks completion or deletes
+ * branches.
+ */
 export async function reapOwnedWorktrees(
   host: ReapHost,
   request: WorktreeReapRequest,
@@ -186,7 +192,8 @@ export async function reapOwnedWorktrees(
       ...identity(borrowedRoot),
       requestedRoot: supplied.root,
       reason:
-        "Borrowed worktree creator/supervisor remains attached; retain the shared tree and reap its owner instead",
+        "Borrowed worktree creator/supervisor remains attached; retain the shared tree and reap " +
+        "its owner instead",
     });
   const rootRecord = rootCandidate?.childId === request.root?.childId ? rootCandidate : undefined;
   const rootIdentityMismatch = !!request.root && !!rootCandidate && !rootRecord;
@@ -195,7 +202,8 @@ export async function reapOwnedWorktrees(
       ...identity(rootCandidate!),
       requestedRoot: request.root,
       reason:
-        "Manifest root identity does not match the current registry child; refusing to remove a newer or replaced attempt",
+        "Manifest root identity does not match the current registry child; refusing to remove a " +
+        "newer or replaced attempt",
     });
   for (const record of records) {
     if (
@@ -457,7 +465,8 @@ async function reconcileFinalInventory(
         ...identity(row),
         reason: known
           ? "Registered owned worktree remains after cleanup; retry guarded reconciliation"
-          : "Attributable worktree inventory changed during reap; retry to reconcile or audit its exact identity",
+          : "Attributable worktree inventory changed during reap; retry to reconcile or audit " +
+            "its exact identity",
       });
   }
   if (report.blocked.length) await collectRemaining(report, current);
@@ -534,5 +543,13 @@ function blockerReason(
 }
 function formatBlockers(report: ReapReport) {
   const remaining = [...new Set(report.remaining)];
-  return `Worktree reap blocked: ${report.blocked.map((row) => `${row.ownerSessionId}/${row.taskId}/${row.childId} (${row.path}): ${row.reason}`).join("; ")}. Remaining paths: ${remaining.join(", ") || "none removed"}`;
+  return (
+    `Worktree reap ` +
+    `blocked: ${report.blocked
+      .map(
+        (row) =>
+          `${row.ownerSessionId}/${row.taskId}/${row.childId} ` + `(${row.path}): ${row.reason}`,
+      )
+      .join("; ")}. Remaining paths: ${remaining.join(", ") || "none removed"}`
+  );
 }

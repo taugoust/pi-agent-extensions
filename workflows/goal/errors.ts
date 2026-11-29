@@ -23,17 +23,25 @@ export interface AssistantMessageLike {
 
 const USAGE_LIMIT_GOAL_ERROR_PATTERNS = [
   /usage[_\s-]*(?:limit|cap)|chatgpt.{0,32}usage/i,
-  /quota.{0,32}(?:reached|exceeded|exhausted|depleted)|(?:reached|exceeded|exhausted|depleted).{0,32}quota/i,
-  /insufficient[_\s-]*(?:quota|credits?)|out of credits|out of budget|available balance|payment required/i,
+  /quota.{0,32}(?:reached|exceeded|exhausted|depleted)/i,
+  /(?:reached|exceeded|exhausted|depleted).{0,32}quota/i,
+  /insufficient[_\s-]*(?:quota|credits?)|out of credits|out of budget/i,
+  /available balance|payment required/i,
   /(?:credit|balance).{0,32}(?:low|exhausted|depleted)|billing/i,
 ] as const;
 const NON_RETRYABLE_GOAL_ERROR_RE =
   /multi-auth rotation failed|credentials tried|unauthori[sz]ed|invalid api key/i;
 const RETRYABLE_GOAL_ERROR_PATTERNS = [
-  /overloaded|rate.?limit|too many requests|\b(?:429|500|502|503|504)\b|service.?unavailable|server.?error|internal.?error/i,
-  /provider.?returned.?error|you can retry your request|try your request again|please retry your request/i,
-  /network.?error|connection.?(?:error|refused|lost)|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up/i,
-  /timed? out|timeout|terminated|websocket.?(?:closed|error)|ended without|stream (?:ended|closed|terminated) before|premature (?:close|end)|incomplete (?:stream|response)|unexpected end of (?:stream|response)|http2 request did not get a response|retry delay/i,
+  /overloaded|rate.?limit|too many requests|\b(?:429|500|502|503|504)\b|service.?unavailable/i,
+  /server.?error|internal.?error/i,
+  /provider.?returned.?error|you can retry your request|try your request again/i,
+  /please retry your request/i,
+  /network.?error|connection.?(?:error|refused|lost)|other side closed|fetch failed/i,
+  /upstream.?connect|reset before headers|socket hang up/i,
+  /timed? out|timeout|terminated|websocket.?(?:closed|error)|ended without/i,
+  /stream (?:ended|closed|terminated) before|premature (?:close|end)/i,
+  /incomplete (?:stream|response)/i,
+  /unexpected end of (?:stream|response)|http2 request did not get a response|retry delay/i,
   /context[_\s-]*length[_\s-]*exceeded|input exceeds the context window/i,
 ] as const;
 

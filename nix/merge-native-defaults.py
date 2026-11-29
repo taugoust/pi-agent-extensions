@@ -18,13 +18,19 @@ agent_dir.mkdir(parents=True, exist_ok=True)
 for name, default in defaults.items():
     path = agent_dir / f"{name}.json"
     if path.is_symlink():
-        print(f"pi: leaving symlinked {path} unchanged; mutable mode never migrates previous declarative owners", file=sys.stderr)
+        print(
+            f"pi: leaving symlinked {path} unchanged; "
+            "mutable mode never migrates previous declarative owners",
+            file=sys.stderr,
+        )
         continue
     if path.exists():
         continue
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=agent_dir, delete=False) as target:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=agent_dir, delete=False
+        ) as target:
             temporary = target.name
             json.dump(default, target, indent=2, sort_keys=True)
             target.write("\n")

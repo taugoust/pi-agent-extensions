@@ -128,100 +128,113 @@ for (const mode of ["rpc", "json"])
       await f.emit("session_shutdown");
     }
   });
-test("progress persists an authoritative goal draft and restores active branch without waking a model", async () => {
-  const f = fixture();
-  const runtime = new GoalRuntime(f.pi);
-  runtime.bindWorkflowSession(f.ctx.sessionManager);
-  bindGoalMutations(f.pi, f.ctx, runtime, { child: false, busy: () => false });
-  progress(f.pi);
-  await f.emit("session_start");
-  try {
-    const tool = f.tools.get("update_progress");
-    const params = {
-      action: "create",
-      objective: "Review outcome",
-      request_id: "observability",
-      start: false,
-      steps: [{ text: "wait for review", status: "blocked" }],
-    };
-    const result = await tool.execute("call", params, undefined, undefined, f.ctx);
-    f.branch.push({
-      type: "message",
-      message: {
-        role: "toolResult",
-        toolName: "update_progress",
-        isError: false,
-        details: result.details,
-      },
-    });
-    expect((await f.service.progress.snapshot({ sessionId: "session-1" })).data.steps).toEqual(
-      params.steps,
-    );
-    expect(() =>
-      prepareProgressArguments({
-        steps: [
-          { text: "one", status: "in_progress" },
-          { text: "two", status: "in_progress" },
-        ],
-      }),
-    ).toThrow();
-    f.setBranch([]);
-    await f.emit("session_tree");
-    expect((await f.service.progress.snapshot({ sessionId: "session-1" })).data.steps).toEqual([]);
-  } finally {
-    await f.emit("session_shutdown");
-  }
-});
-test("progress context remains untouched without a leading summary and is restored once after compaction", () => {
-  const steps = [{ text: "verify", status: "blocked" as const }];
-  const original: any = [{ role: "user", content: "hello", timestamp: 1 }];
-  expect(reconcileProgressContext(original, steps)).toBe(original);
-  const summarized: any = [
-    {
-      role: "compactionSummary",
-      summary: "earlier work",
-      tokensBefore: 1000,
-      timestamp: 2,
-    },
-  ];
-  const restored = reconcileProgressContext(summarized, steps);
-  expect(restored.length).toBe(2);
-  expect(reconcileProgressContext(restored, steps)).toBe(restored);
-  expect(
-    reconstructProgress([
-      {
+test(
+  "progress persists an authoritative goal draft and restores active branch without waking a " +
+    "model",
+  async () => {
+    const f = fixture();
+    const runtime = new GoalRuntime(f.pi);
+    runtime.bindWorkflowSession(f.ctx.sessionManager);
+    bindGoalMutations(f.pi, f.ctx, runtime, { child: false, busy: () => false });
+    progress(f.pi);
+    await f.emit("session_start");
+    try {
+      const tool = f.tools.get("update_progress");
+      const params = {
+        action: "create",
+        objective: "Review outcome",
+        request_id: "observability",
+        start: false,
+        steps: [{ text: "wait for review", status: "blocked" }],
+      };
+      const result = await tool.execute("call", params, undefined, undefined, f.ctx);
+      f.branch.push({
         type: "message",
         message: {
           role: "toolResult",
           toolName: "update_progress",
-          isError: true,
-          details: { version: 5, steps },
+          isError: false,
+          details: result.details,
         },
+      });
+      expect((await f.service.progress.snapshot({ sessionId: "session-1" })).data.steps).toEqual(
+        params.steps,
+      );
+      expect(() =>
+        prepareProgressArguments({
+          steps: [
+            { text: "one", status: "in_progress" },
+            { text: "two", status: "in_progress" },
+          ],
+        }),
+      ).toThrow();
+      f.setBranch([]);
+      await f.emit("session_tree");
+      expect((await f.service.progress.snapshot({ sessionId: "session-1" })).data.steps).toEqual(
+        [],
+      );
+    } finally {
+      await f.emit("session_shutdown");
+    }
+  },
+);
+test(
+  "progress context remains untouched without a leading summary and is restored once after " +
+    "compaction",
+  () => {
+    const steps = [{ text: "verify", status: "blocked" as const }];
+    const original: any = [{ role: "user", content: "hello", timestamp: 1 }];
+    expect(reconcileProgressContext(original, steps)).toBe(original);
+    const summarized: any = [
+      {
+        role: "compactionSummary",
+        summary: "earlier work",
+        tokensBefore: 1000,
+        timestamp: 2,
       },
-    ] as any),
-  ).toEqual([]);
-});
-test("cache snapshots are available while widget hidden, branch-aware, and include summary costs", async () => {
-  const f = fixture("json");
-  cache(f.pi);
-  f.branch.push({ type: "message", message: message() });
-  await f.emit("session_start");
-  try {
-    const first = await f.service.cache.snapshot({ sessionId: "session-1" });
-    expect(first.data.latest.hitRatePercent).toBe(90);
-    expect(first.data.session.requestCount).toBe(1);
-    f.branch.push({ type: "compaction", usage: message().usage });
-    const next = await f.service.cache.snapshot({ sessionId: "session-1" });
-    expect(next.data.session.requestCount).toBe(2);
-    await expect(f.service.cache.snapshot({ sessionId: "other" })).rejects.toThrow();
-    const old = f.service.cache;
-    f.setId("session-2");
+    ];
+    const restored = reconcileProgressContext(summarized, steps);
+    expect(restored.length).toBe(2);
+    expect(reconcileProgressContext(restored, steps)).toBe(restored);
+    expect(
+      reconstructProgress([
+        {
+          type: "message",
+          message: {
+            role: "toolResult",
+            toolName: "update_progress",
+            isError: true,
+            details: { version: 5, steps },
+          },
+        },
+      ] as any),
+    ).toEqual([]);
+  },
+);
+test(
+  "cache snapshots are available while widget hidden, branch-aware, and include summary " + "costs",
+  async () => {
+    const f = fixture("json");
+    cache(f.pi);
+    f.branch.push({ type: "message", message: message() });
     await f.emit("session_start");
-    await expect(old.snapshot({ sessionId: "session-1" })).rejects.toThrow();
-  } finally {
-    await f.emit("session_shutdown");
-  }
-});
+    try {
+      const first = await f.service.cache.snapshot({ sessionId: "session-1" });
+      expect(first.data.latest.hitRatePercent).toBe(90);
+      expect(first.data.session.requestCount).toBe(1);
+      f.branch.push({ type: "compaction", usage: message().usage });
+      const next = await f.service.cache.snapshot({ sessionId: "session-1" });
+      expect(next.data.session.requestCount).toBe(2);
+      await expect(f.service.cache.snapshot({ sessionId: "other" })).rejects.toThrow();
+      const old = f.service.cache;
+      f.setId("session-2");
+      await f.emit("session_start");
+      await expect(old.snapshot({ sessionId: "session-1" })).rejects.toThrow();
+    } finally {
+      await f.emit("session_shutdown");
+    }
+  },
+);
 test("stamp output is bounded and terminal sequences cannot enter snapshot labels", () => {
   const entries = Array.from({ length: 100 }, (_, i) => ({
     id: String(i),

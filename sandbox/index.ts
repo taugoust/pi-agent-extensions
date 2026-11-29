@@ -537,7 +537,9 @@ class RestHTTPError extends Error {
     this.domainCode = payload?.code;
     this.resourcePath = payload?.path;
     this.errorId = payload?.error_id;
-    this.diagnostic = `${method} ${path}: HTTP ${statusCode}${body.trim() ? `: ${truncate(body.trim(), 1000)}` : ""}`;
+    this.diagnostic = `${method} ${path}: HTTP ${statusCode}${
+      body.trim() ? `: ${truncate(body.trim(), 1000)}` : ""
+    }`;
     if (sandboxSetting("PI_AGENTSH_DEBUG_REST_ERRORS") === "1") console.error(this.diagnostic);
   }
 }
@@ -556,7 +558,9 @@ class SupervisorUnavailableError extends Error {
   constructor(detail: unknown) {
     const cause = asError(detail);
     super(
-      `AgentSH supervisor is unavailable. Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for safe reconnection; the request was not completed`,
+      `AgentSH supervisor is unavailable. Timed out waiting ` +
+        `${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for safe reconnection; ` +
+        `the request was not completed`,
     );
     this.name = "SupervisorUnavailableError";
     this.diagnostic = cause.message;
@@ -583,7 +587,8 @@ class SubagentTransportTimeoutError extends Error {
         ? "policy-controlled execution deadline"
         : `execution deadline ${executionTimeoutMs}ms`;
     super(
-      `AgentSH subagent transport timed out after ${transportTimeoutMs}ms while waiting for the server terminal event (${executionDescription})`,
+      `AgentSH subagent transport timed out after ${transportTimeoutMs}ms ` +
+        `while waiting for the server terminal event (${executionDescription})`,
     );
     this.name = "SubagentTransportTimeoutError";
   }
@@ -595,7 +600,8 @@ class SupervisorSessionLostError extends Error {
     detail: string,
   ) {
     super(
-      `AgentSH session ${sessionId || "(unknown)"} was not found or changed while reconnecting. The detached remote session is no longer safe to use. ${detail}`,
+      `AgentSH session ${sessionId || "(unknown)"} was not found or changed while reconnecting. ` +
+        `The detached remote session is no longer safe to use. ${detail}`,
     );
     this.name = "SupervisorSessionLostError";
   }
@@ -637,7 +643,8 @@ async function awaitReconnectForCaller<T>(
   const remaining = deadline - Date.now();
   if (remaining <= 0)
     throw new Error(
-      `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for the AgentSH supervisor tunnel to reconnect`,
+      `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms ` +
+        `for the AgentSH supervisor tunnel to reconnect`,
     );
   return await new Promise<T>((resolve, reject) => {
     let settled = false;
@@ -653,7 +660,8 @@ async function awaitReconnectForCaller<T>(
         finish(() =>
           reject(
             new Error(
-              `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for the AgentSH supervisor tunnel to reconnect`,
+              `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms ` +
+                `for the AgentSH supervisor tunnel to reconnect`,
             ),
           ),
         ),
@@ -849,7 +857,9 @@ function assertNetworkEnforcementReady(metadata?: SupervisorMetadata) {
   const report = metadataNetworkEnforcement(metadata);
   if (metadata?.network_enforcement_live !== true) {
     throw new Error(
-      `AgentSH strict network enforcement requires live supervisor evidence${metadata?.network_enforcement_error ? `: ${metadata.network_enforcement_error}` : ""}`,
+      `AgentSH strict network enforcement requires live supervisor evidence${
+        metadata?.network_enforcement_error ? `: ${metadata.network_enforcement_error}` : ""
+      }`,
     );
   }
   if (!networkEnforcementProven(report)) {
@@ -1578,7 +1588,8 @@ function abortSignalFrom(optionsSignal?: AbortSignal, timeoutMs = CONNECT_TIMEOU
 
 function restUnsupported(op: string): never {
   throw new Error(
-    `AgentSH REST supervisor does not implement ${op} yet. This requires a newer AgentSH supervisor tool API or the mock NDJSON protocol.`,
+    `AgentSH REST supervisor does not implement ${op} yet. ` +
+      `This requires a newer AgentSH supervisor tool API or the mock NDJSON protocol.`,
   );
 }
 
@@ -1701,15 +1712,28 @@ function redactSensitiveText(value: string) {
       "$1[REDACTED]",
     )
     .replace(
-      /(["']?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|credential|password)["']?\s*[:=]\s*)(["'])[^"'\r\n]*\2/gi,
+      new RegExp(
+        String.raw`(["']?(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|` +
+          String.raw`token|secret|credential|password)["']?\s*[:=]\s*)(["'])[^"'\r\n]*\2`,
+        "gi",
+      ),
       "$1$2[REDACTED]$2",
     )
     .replace(
-      /\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|credential|password)\s*[:=]\s*[^\s,;}&]+/gi,
+      new RegExp(
+        String.raw`\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|` +
+          String.raw`token|secret|credential|password)\s*[:=]\s*[^\s,;}&]+`,
+        "gi",
+      ),
       "$1=[REDACTED]",
     )
     .replace(
-      /\b(sk-(?:live|test|proj)-[A-Za-z0-9_-]+|sk-ant-[A-Za-z0-9_-]+|gh[opusr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/g,
+      new RegExp(
+        String.raw`\b(sk-(?:live|test|proj)-[A-Za-z0-9_-]+|sk-ant-[A-Za-z0-9_-]+|` +
+          String.raw`gh[opusr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|` +
+          String.raw`AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b`,
+        "g",
+      ),
       "[REDACTED]",
     );
 }
@@ -1939,7 +1963,8 @@ class RestSupervisorClient {
     const incarnation = String(status.incarnation_id || "");
     if (!this.#expectedSessionId || actual !== this.#expectedSessionId) {
       throw this.#sessionLost(
-        `Detached status returned ${actual || "no session ID"}, expected ${this.#expectedSessionId || "an exact captured identity"}.`,
+        `Detached status returned ${actual || "no session ID"}, ` +
+          `expected ${this.#expectedSessionId || "an exact captured identity"}.`,
       );
     }
     if (
@@ -2116,7 +2141,8 @@ class RestSupervisorClient {
     }
     if (actual !== this.#expectedSessionId) {
       throw this.#sessionLost(
-        `Expected ${this.#expectedSessionId}, but the supervisor returned ${actual || "no session ID"}.`,
+        `Expected ${this.#expectedSessionId}, ` +
+          `but the supervisor returned ${actual || "no session ID"}.`,
       );
     }
     const metadata = sessionMetadataFromRest(raw, this.socketPath, this.#metadata);
@@ -2146,7 +2172,12 @@ class RestSupervisorClient {
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
           throw new SupervisorUnavailableError(
-            `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for AgentSH session ${this.#expectedSessionId} at ${this.socketPath}: ${lastError instanceof SafeSupervisorConnectError ? lastError.diagnostic : lastError.message}`,
+            `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms ` +
+              `for AgentSH session ${this.#expectedSessionId} at ${this.socketPath}: ${
+                lastError instanceof SafeSupervisorConnectError
+                  ? lastError.diagnostic
+                  : lastError.message
+              }`,
           );
         }
         try {
@@ -2164,7 +2195,8 @@ class RestSupervisorClient {
           if (runtime && this.#runtimeNeedsSupervisorRecovery(runtime)) {
             throw new SafeSupervisorConnectError(
               new Error(
-                `exact detached supervisor is ${runtime.lifecycle_state}: ${runtime.last_error || "recovery required"}`,
+                `exact detached supervisor is ${runtime.lifecycle_state}: ` +
+                  `${runtime.last_error || "recovery required"}`,
               ),
             );
           }
@@ -2269,7 +2301,8 @@ class RestSupervisorClient {
           throw error;
         if (Date.now() >= deadline) {
           const timeout = new SupervisorUnavailableError(
-            `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for the AgentSH supervisor tunnel at ${this.socketPath}: ${error.diagnostic}`,
+            `Timed out waiting ${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms ` +
+              `for the AgentSH supervisor tunnel at ${this.socketPath}: ${error.diagnostic}`,
           );
           this.#connectionEvents.onReconnectFailed?.(timeout);
           throw timeout;
@@ -2484,7 +2517,8 @@ class RestSupervisorClient {
               settle(() =>
                 reject(
                   new Error(
-                    `${method} ${path}: ${finished.error || "stream ended without final done event"}`,
+                    `${method} ${path}: ` +
+                      `${finished.error || "stream ended without final done event"}`,
                   ),
                 ),
               );
@@ -2497,7 +2531,8 @@ class RestSupervisorClient {
               const error = requestTimedOut()
                 ? timeoutError()
                 : new Error(
-                    `${method} ${path}: supervisor response closed before completion after dispatch`,
+                    `${method} ${path}: ` +
+                      `supervisor response closed before completion after dispatch`,
                   );
               abortSubagentProtocolStream(protocol, error.message);
               settle(() => reject(error));
@@ -2560,7 +2595,8 @@ class RestSupervisorClient {
       );
     if (runtime && runtime.lifecycle_state !== "ready") {
       throw new Error(
-        `Exact detached supervisor recovery is incomplete (${runtime.lifecycle_state}): ${runtime.last_error || "runtime prerequisites are not ready"}`,
+        `Exact detached supervisor recovery is incomplete (${runtime.lifecycle_state}): ` +
+          `${runtime.last_error || "runtime prerequisites are not ready"}`,
       );
     }
     let metadata: SupervisorMetadata;
@@ -2615,7 +2651,8 @@ class RestSupervisorClient {
   toolPath(op: string) {
     if (!this.#sessionId)
       throw new Error(
-        "AgentSH REST supervisor session id is unknown; set AGENTSH_SESSION_ID or start through PI_AGENTSH_ENABLE=1",
+        "AgentSH REST supervisor session id is unknown; " +
+          "set AGENTSH_SESSION_ID or start through PI_AGENTSH_ENABLE=1",
       );
     return `/api/v1/sessions/${encodeURIComponent(this.#sessionId)}/tools/${op}`;
   }
@@ -2934,7 +2971,8 @@ class RestSupervisorClient {
     } catch (error) {
       if (error instanceof RestHTTPError && error.domainCode === "unsupported_endpoint") {
         throw new Error(
-          "AgentSH supervisor does not support spawn_subagent; rebuild/deploy a newer AgentSH or disable sandbox subagent registration.",
+          "AgentSH supervisor does not support spawn_subagent; " +
+            "rebuild/deploy a newer AgentSH or disable sandbox subagent registration.",
         );
       }
       throw error;
@@ -3069,7 +3107,9 @@ class CentralApprovalClient implements ApprovalClient {
     const text = response.body.toString("utf8");
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw new Error(
-        `${method} ${url.pathname}: HTTP ${response.statusCode}${text.trim() ? `: ${truncate(text.trim(), 1000)}` : ""}`,
+        `${method} ${url.pathname}: HTTP ${response.statusCode}${
+          text.trim() ? `: ${truncate(text.trim(), 1000)}` : ""
+        }`,
       );
     }
     if (!text.trim()) return undefined as T;
@@ -3090,7 +3130,8 @@ class CentralApprovalClient implements ApprovalClient {
   async resolveApproval(approvalId: string, resolution: ApprovalResolution) {
     return await this.request(
       "POST",
-      `/api/v1/detached-sessions/${encodeURIComponent(this.sessionId)}/approvals/${encodeURIComponent(approvalId)}/resolution`,
+      `/api/v1/detached-sessions/${encodeURIComponent(this.sessionId)}/approvals/` +
+        `${encodeURIComponent(approvalId)}/resolution`,
       approvalResolutionBody(resolution),
     );
   }
@@ -3242,7 +3283,13 @@ function requireClient(state: SupervisorState) {
     !["connecting", "connected", "pending"].includes(state.status)
   ) {
     throw new Error(
-      `AgentSH supervisor is not ready${state.lastError ? `: ${state.lastError}` : ". Set PI_AGENTSH_MOCK_SUPERVISOR for mock NDJSON, or AGENTSH_SESSION_SUPERVISOR/PI_AGENTSH_ENABLE=1 for real Stage 1 REST before starting Pi."}`,
+      `AgentSH supervisor is not ready${
+        state.lastError
+          ? `: ${state.lastError}`
+          : ". Set PI_AGENTSH_MOCK_SUPERVISOR for mock NDJSON, " +
+            "or AGENTSH_SESSION_SUPERVISOR/PI_AGENTSH_ENABLE=1 " +
+            "for real Stage 1 REST before starting Pi."
+      }`,
     );
   }
   return state.client;
@@ -3330,7 +3377,9 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     const approved = resolution.decision === "approve";
     notify(
       ctx,
-      `${approved ? "Approved" : "Denied"}${resolution.scope === "session" ? " for session" : ""}: ${approvalTitle(approval)}`,
+      `${approved ? "Approved" : "Denied"}${
+        resolution.scope === "session" ? " for session" : ""
+      }: ${approvalTitle(approval)}`,
       approved ? "info" : "warning",
     );
     removePending(state, approval.id);
@@ -3489,7 +3538,9 @@ function formatAutoStatus(state: SupervisorState) {
   if (state.autoRecent.length === 0) lines.push("No automatic decisions yet.");
   for (const record of state.autoRecent.slice().reverse()) {
     lines.push(
-      `${record.timestamp} ${record.decision === "approve" ? "approved" : "asked user"} ${record.kind || "approval"}: ${record.target || record.approval_id} (${record.source}${record.model ? ` ${record.model}` : ""}: ${record.reason})`,
+      `${record.timestamp} ${record.decision === "approve" ? "approved" : "asked user"} ` +
+        `${record.kind || "approval"}: ${record.target || record.approval_id} ` +
+        `(${record.source}${record.model ? ` ${record.model}` : ""}: ${record.reason})`,
     );
   }
   return lines.join("\n");
@@ -3583,7 +3634,9 @@ async function attachToSocket(
     onReconnecting(error, deadline) {
       if (state.client !== client || state.terminalError) return;
       state.status = "connecting";
-      state.lastError = `Supervisor tunnel unavailable (${supervisorErrorCode(error) || error.name}); retrying until ${new Date(deadline).toISOString()}`;
+      state.lastError =
+        `Supervisor tunnel unavailable (${supervisorErrorCode(error) || error.name}); ` +
+        `retrying until ${new Date(deadline).toISOString()}`;
       setStatus(state);
     },
     onReconnected(metadata) {
@@ -4094,7 +4147,8 @@ async function spawnRecovery(
       });
     } catch (error) {
       throw new Error(
-        `Wrapper recovery spawn failed (${supervisorErrorCode(error) || "unknown"}; executable validated; cwd validated)`,
+        `Wrapper recovery spawn failed ` +
+          `(${supervisorErrorCode(error) || "unknown"}; executable validated; cwd validated)`,
       );
     }
     // Capture the group identity once. Never re-read child.pid after close: on
@@ -4124,7 +4178,8 @@ async function spawnRecovery(
       } catch (error) {
         if (supervisorErrorCode(error) === "ESRCH") return "missing";
         cleanupError = new Error(
-          `Wrapper recovery cleanup failed while sending ${signal} (${supervisorErrorCode(error) || "unknown"})`,
+          `Wrapper recovery cleanup failed while sending ${signal} ` +
+            `(${supervisorErrorCode(error) || "unknown"})`,
         );
         return "failed";
       }
@@ -4186,7 +4241,8 @@ async function spawnRecovery(
         reject(
           terminationError ||
             new Error(
-              `Wrapper recovery spawn failed (${supervisorErrorCode(error) || "unknown"}; executable validated; cwd validated)`,
+              `Wrapper recovery spawn failed ` +
+                `(${supervisorErrorCode(error) || "unknown"}; executable validated; cwd validated)`,
             ),
         ),
       ),
@@ -4209,7 +4265,9 @@ async function spawnRecovery(
         const diagnostic = safeExecText(stderr || stdout, 500);
         reject(
           new Error(
-            `Wrapper recovery failed${code === null ? ` from signal ${signal || "unknown"}` : ` with code ${code}`}${diagnostic ? `: ${diagnostic}` : ""}`,
+            `Wrapper recovery failed${
+              code === null ? ` from signal ${signal || "unknown"}` : ` with code ${code}`
+            }${diagnostic ? `: ${diagnostic}` : ""}`,
           ),
         );
       });
@@ -4288,14 +4346,22 @@ function helperLifecycleLines(report?: NetworkEnforcement) {
     .join(", ");
   const liveText = (value: unknown) =>
     value === true ? "live" : value === false ? "not live" : "unknown";
-  const liveness = `socket ${liveText(helper.socket_live)}, credential source ${liveText(helper.credential_source_live)}`;
+  const liveness =
+    `socket ${liveText(helper.socket_live)}, ` +
+    `credential source ${liveText(helper.credential_source_live)}`;
   const terminal = ["expired", "failed", "stopped"].includes(String(helper.status));
   const remaining = (value: unknown) =>
     value === undefined && terminal ? "0s" : formatRemaining(value);
   return [
-    `Helper:   ${lifecycleIdentity(helper.status)} / ${lifecycleIdentity(helper.helper_kind || "unknown")} (${liveness})`,
-    `Lease:    ${lifecycleIdentity(helper.lease_id)}${helper.unit_name ? ` / unit ${lifecycleIdentity(helper.unit_name)}` : ""}${generations ? ` / ${generations}` : ""}`,
-    `Expiry:   soft ${lifecycleIdentity(helper.soft_expires_at)} (${remaining(helper.soft_remaining_seconds)} remaining); hard ${lifecycleIdentity(helper.hard_expires_at)} (${remaining(helper.hard_remaining_seconds)} remaining)`,
+    `Helper:   ${lifecycleIdentity(helper.status)} / ` +
+      `${lifecycleIdentity(helper.helper_kind || "unknown")} (${liveness})`,
+    `Lease:    ${lifecycleIdentity(helper.lease_id)}${
+      helper.unit_name ? ` / unit ${lifecycleIdentity(helper.unit_name)}` : ""
+    }${generations ? ` / ${generations}` : ""}`,
+    `Expiry:   soft ${lifecycleIdentity(helper.soft_expires_at)} ` +
+      `(${remaining(helper.soft_remaining_seconds)} remaining); ` +
+      `hard ${lifecycleIdentity(helper.hard_expires_at)} ` +
+      `(${remaining(helper.hard_remaining_seconds)} remaining)`,
     helper.terminal_reason ? `Helper reason: ${lifecycleIdentity(helper.terminal_reason)}` : "",
   ].filter(Boolean);
 }
@@ -4306,10 +4372,13 @@ function helpText(state: SupervisorState) {
     return [
       "AgentSH supervisor client is inactive.",
       "",
-      "Attach with AGENTSH_SESSION_SUPERVISOR=<supervisor.sock>, use legacy AGENTSH_APPROVAL_UI_SOCKET=<ui.sock>,",
-      "test with PI_AGENTSH_MOCK_SUPERVISOR=<mock.sock>, or start a detached supervisor with PI_AGENTSH_ENABLE=1.",
+      "Attach with AGENTSH_SESSION_SUPERVISOR=<supervisor.sock>, " +
+        "use legacy AGENTSH_APPROVAL_UI_SOCKET=<ui.sock>,",
+      "test with PI_AGENTSH_MOCK_SUPERVISOR=<mock.sock>, " +
+        "or start a detached supervisor with PI_AGENTSH_ENABLE=1.",
       "",
-      "Optional env: PI_AGENTSH_POLICY=pi-autonomous|pi-supervised, PI_AGENTSH_WORKSPACE_MODE=shadow|direct, PI_AGENTSH_BIN=agentsh.",
+      "Optional env: PI_AGENTSH_POLICY=pi-autonomous|pi-supervised, " +
+        "PI_AGENTSH_WORKSPACE_MODE=shadow|direct, PI_AGENTSH_BIN=agentsh.",
       recoveryConfiguration()
         ? "Wrapper recovery is managed automatically by the trusted launcher."
         : "",
@@ -4332,10 +4401,21 @@ function helpText(state: SupervisorState) {
       ? `Protocol: ${state.metadata.protocol_version}`
       : `Protocol: ${PROTOCOL_VERSION}`,
     commandTimeout
-      ? `Command timeout: default ${commandTimeout.defaultMs}ms${commandTimeout.maximumMs !== undefined ? `, maximum ${commandTimeout.maximumMs}ms` : ""}${commandTimeout.approvalExtensionMs !== undefined ? `, approval extension ${commandTimeout.approvalExtensionMs}ms` : ""} (${commandTimeout.source})`
-      : `Command timeout: compatibility default/ceiling ${COMMAND_EXECUTION_TIMEOUT_FALLBACK.defaultMs}ms (${COMMAND_EXECUTION_TIMEOUT_FALLBACK.source})`,
+      ? `Command timeout: default ${commandTimeout.defaultMs}ms${
+          commandTimeout.maximumMs !== undefined ? `, maximum ${commandTimeout.maximumMs}ms` : ""
+        }${
+          commandTimeout.approvalExtensionMs !== undefined
+            ? `, approval extension ${commandTimeout.approvalExtensionMs}ms`
+            : ""
+        } (${commandTimeout.source})`
+      : `Command timeout: compatibility default/ceiling ` +
+        `${COMMAND_EXECUTION_TIMEOUT_FALLBACK.defaultMs}ms ` +
+        `(${COMMAND_EXECUTION_TIMEOUT_FALLBACK.source})`,
     metadataNetworkEnforcement(state.metadata)?.requested
-      ? `Network:  ${metadataNetworkEnforcement(state.metadata)?.requested} / ${metadataNetworkEnforcement(state.metadata)?.status || "unknown"} / ${metadataNetworkEnforcement(state.metadata)?.tier || "unknown"}${state.metadata?.network_enforcement_live ? " (live)" : " (not live)"}`
+      ? `Network:  ${metadataNetworkEnforcement(state.metadata)?.requested} / ` +
+        `${metadataNetworkEnforcement(state.metadata)?.status || "unknown"} / ` +
+        `${metadataNetworkEnforcement(state.metadata)?.tier || "unknown"}` +
+        `${state.metadata?.network_enforcement_live ? " (live)" : " (not live)"}`
       : "",
     metadataNetworkEnforcement(state.metadata)?.detail
       ? `Net detail: ${metadataNetworkEnforcement(state.metadata)?.detail}`
@@ -4366,7 +4446,8 @@ function grantGuidance(kind: string, target: string, reason: string, state: Supe
     target ? `Target: ${target}` : "",
     reason ? `Reason: ${reason}` : "",
     "",
-    "Retry the blocked operation. If AgentSH policy requires approval, the supervisor should emit approval_pending and this extension will prompt the user.",
+    "Retry the blocked operation. If AgentSH policy requires approval, " +
+      "the supervisor should emit approval_pending and this extension will prompt the user.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -4579,7 +4660,9 @@ export default function sandbox(pi: ExtensionAPI) {
       name: "bash",
       label: "bash",
       description:
-        "Execute a bash command through the AgentSH session supervisor. A positive timeout is in seconds; omission uses the AgentSH operator default/maximum. Real REST exec_bash is buffered, not live-streamed.",
+        "Execute a bash command through the AgentSH session supervisor. " +
+        "A positive timeout is in seconds; omission uses the AgentSH operator default/maximum. " +
+        "Real REST exec_bash is buffered, not live-streamed.",
       parameters: BashParams,
       async execute(toolCallId, params, signal, onUpdate, ctx) {
         const client = requireClient(state);
@@ -4676,8 +4759,11 @@ export default function sandbox(pi: ExtensionAPI) {
           const message = safeExecText(asError(error).message) || "supervisor transport failed";
           const safeBeforeDispatch = error instanceof SafeSupervisorConnectError;
           const text = safeBeforeDispatch
-            ? `Command was not executed because the AgentSH supervisor transport was unavailable. ${message}`
-            : `Command outcome is ambiguous because the AgentSH supervisor transport failed after dispatch could not be excluded. The command was not replayed. ${message}`;
+            ? `Command was not executed because the AgentSH supervisor transport ` +
+              `was unavailable. ${message}`
+            : `Command outcome is ambiguous because the AgentSH supervisor transport ` +
+              `failed after dispatch could not be excluded. ` +
+              `The command was not replayed. ${message}`;
           return {
             content: [
               { type: "text", text: `${formatAccumulatedOutput(snapshot, output)}\n\n${text}` },
@@ -4705,7 +4791,8 @@ export default function sandbox(pi: ExtensionAPI) {
         name: "read",
         label: "read",
         description:
-          "Read a file through the AgentSH session supervisor. Ordinary project reads are native unless PI_AGENTSH_READ_MODE=supervised.",
+          "Read a file through the AgentSH session supervisor. " +
+          "Ordinary project reads are native unless PI_AGENTSH_READ_MODE=supervised.",
         parameters: ReadParams,
         async execute(toolCallId, params, signal, _onUpdate, ctx) {
           const result = await requireClient(state).readFile(params.path, {
@@ -4793,7 +4880,8 @@ export default function sandbox(pi: ExtensionAPI) {
         typeof effectiveParams.action === "string" || typeof effectiveParams.draft_id === "string";
       if (Number(hasSingle) + Number(hasTasks) + Number(hasChain) + Number(hasDisposition) !== 1) {
         throw new Error(
-          "Invalid parameters. Provide exactly one mode: task, non-empty tasks, non-empty chain, or Draft disposition.",
+          "Invalid parameters. Provide exactly one mode: task, non-empty tasks, " +
+            "non-empty chain, or Draft disposition.",
         );
       }
       if (hasDisposition && effectiveParams.mode !== "draft") {
@@ -5041,7 +5129,9 @@ export default function sandbox(pi: ExtensionAPI) {
                   if (childState.liveText.trim() === final.trim()) childState.liveText = "";
                   appendSubagentPrefix(
                     childState,
-                    `[${stringifyData((message as any).label || result?.label || "subagent")}] ${truncateByBytes(final)}`,
+                    `[${stringifyData(
+                      (message as any).label || result?.label || "subagent",
+                    )}] ${truncateByBytes(final)}`,
                   );
                 }
                 emitSubagentUpdate(message);

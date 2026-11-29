@@ -39,14 +39,16 @@ const text = (message) =>
         .join("\n");
 
 test(
-  "actual Pi saved update edits, inserts and reorders without starting a Goal; schema rejects task status changes",
+  "actual Pi saved update edits, inserts and reorders without starting a Goal; schema rejects " +
+    "task status changes",
   { timeout: 20000 },
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "pi-saved-checklist-"));
     const oldRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT,
       originalFetch = globalThis.fetch;
     const oldDedicatedChild = process.env.PI_DEDICATED_GOAL_CHILD;
-    delete process.env.PI_DEDICATED_GOAL_CHILD; // this disposable SDK fixture is a parent, even when the test runner is a worker
+    delete process.env.PI_DEDICATED_GOAL_CHILD; // this disposable SDK fixture is a parent, even
+    // when the test runner is a worker
     process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(directory, "registry");
     globalThis.fetch = () => {
       throw Error("Network forbidden in saved checklist fixture");

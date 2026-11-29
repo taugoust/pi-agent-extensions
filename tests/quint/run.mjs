@@ -188,6 +188,7 @@ if (values.replay) {
   };
   writeFileSync(join(output, "report.json"), JSON.stringify(report, null, 2) + "\n");
   console.log(
-    `Passed ${files.length} traces / ${transitions} transitions; detected all ${killed.length} mutations`,
+    `Passed ${files.length} traces / ${transitions} transitions; detected all ${killed.length} ` +
+      `mutations`,
   );
 }

@@ -55,54 +55,63 @@ test("tmux aliases contain at most two readable words and collision-only numeric
   assert.equal(subagentTmuxAlias("Parser Review", ["other"]), "parser-review");
 });
 
-test("terminal result headers follow exact child renames without exposing task IDs or changing answers", () => {
-  const group = {
-    job_id: "subagent-job-internal",
-    mode: "parallel",
-    children: [
-      {
-        child: 1,
-        child_id: "child-one",
-        task_id: "task-one",
-        displayName: "Old Name",
-        task: "Urgent instructions",
-        attempt: 1,
-      },
-      {
-        child: 2,
-        child_id: "child-two",
-        task_id: "task-two",
-        displayName: "Other Name",
-        task: "Other work",
-        attempt: 1,
-      },
-    ],
-  };
-  const body =
-    "subagent-job-internal completed\n1. child-one task_id=task-one completed\nReal answer with task-one as data.\n2. Other Name completed";
-  const text = subagentResultPresentation(body, group, (child) =>
-    child.child_id === "child-one" ? "New Canonical Name" : undefined,
-  );
-  assert.equal(
-    text,
-    "parallel completed\n1. New Canonical Name completed\nReal answer with task-one as data.\n2. Other Name completed",
-  );
-  assert.equal(
-    subagentResultPresentation("1. Old Name completed", group, () => "Renamed Task"),
-    "1. Renamed Task completed",
-  );
-  assert.equal(
-    subagentResultPresentation("Worker answer", undefined, () => undefined),
-    "Worker answer",
-  );
-});
+test(
+  "terminal result headers follow exact child renames " +
+    "without exposing task IDs or changing answers",
+  () => {
+    const group = {
+      job_id: "subagent-job-internal",
+      mode: "parallel",
+      children: [
+        {
+          child: 1,
+          child_id: "child-one",
+          task_id: "task-one",
+          displayName: "Old Name",
+          task: "Urgent instructions",
+          attempt: 1,
+        },
+        {
+          child: 2,
+          child_id: "child-two",
+          task_id: "task-two",
+          displayName: "Other Name",
+          task: "Other work",
+          attempt: 1,
+        },
+      ],
+    };
+    const body =
+      "subagent-job-internal completed\n1. child-one task_id=task-one completed\n" +
+      "Real answer with task-one as data.\n2. Other Name completed";
+    const text = subagentResultPresentation(body, group, (child) =>
+      child.child_id === "child-one" ? "New Canonical Name" : undefined,
+    );
+    assert.equal(
+      text,
+      "parallel completed\n1. New Canonical Name completed\n" +
+        "Real answer with task-one as data.\n2. Other Name completed",
+    );
+    assert.equal(
+      subagentResultPresentation("1. Old Name completed", group, () => "Renamed Task"),
+      "1. Renamed Task completed",
+    );
+    assert.equal(
+      subagentResultPresentation("Worker answer", undefined, () => undefined),
+      "Worker answer",
+    );
+  },
+);
 
-test("bridge-independent dispatch strips both naming fields without mutating nested requests", () => {
-  const params = {
-    displayName: "Root Work",
-    name: "root",
-    tasks: [{ displayName: "Parser Review", name: "parser", task: "Work" }],
-  };
-  assert.deepEqual(withoutSubagentNames(params), { tasks: [{ task: "Work" }] });
-  assert.equal(params.tasks[0].displayName, "Parser Review");
-});
+test(
+  "bridge-independent dispatch strips both naming fields " + "without mutating nested requests",
+  () => {
+    const params = {
+      displayName: "Root Work",
+      name: "root",
+      tasks: [{ displayName: "Parser Review", name: "parser", task: "Work" }],
+    };
+    assert.deepEqual(withoutSubagentNames(params), { tasks: [{ task: "Work" }] });
+    assert.equal(params.tasks[0].displayName, "Parser Review");
+  },
+);

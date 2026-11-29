@@ -202,7 +202,9 @@ function agentSHOutputWarnings(result: ExecResult | undefined, artifact?: Remote
     else if (artifact?.path)
       hint = " The remote artifact is also bounded; its byte counts are shown above.";
     else if (sessionID && commandID)
-      hint = ` The retained AgentSH prefix can be paged with: agentsh output ${sessionID} ${commandID} --stream ${stream}`;
+      hint =
+        ` The retained AgentSH prefix can be paged with: agentsh output ${sessionID} ` +
+        `${commandID} --stream ${stream}`;
     warnings.push(`AgentSH response truncated ${stream}${totalText}.${hint}`);
   }
   return warnings;
@@ -224,16 +226,21 @@ export function formatAccumulatedOutput(
     let shown: string;
     if (truncation.lastLinePartial) {
       const lastLineSize = formatSize(output.getLastLineBytes());
-      shown = `Showing last ${formatSize(truncation.outputBytes)} of line ${endLine} (line is ${lastLineSize}).`;
+      shown =
+        `Showing last ${formatSize(truncation.outputBytes)} of line ${endLine} ` +
+        `(line is ${lastLineSize}).`;
     } else if (truncation.truncatedBy === "lines") {
       shown = `Showing lines ${startLine}-${endLine} of ${truncation.totalLines}.`;
     } else {
-      shown = `Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(DEFAULT_MAX_BYTES)} limit).`;
+      shown =
+        `Showing lines ${startLine}-${endLine} of ${truncation.totalLines} ` +
+        `(${formatSize(DEFAULT_MAX_BYTES)} limit).`;
     }
     if (artifact?.path) {
       const retained =
         artifact.complete === false
-          ? ` Retained remote output: ${artifact.path} (${formatSize(artifact.bytes ?? 0)} of ${formatSize(artifact.totalBytes ?? 0)}).`
+          ? ` Retained remote output: ${artifact.path} ` +
+            `(${formatSize(artifact.bytes ?? 0)} of ${formatSize(artifact.totalBytes ?? 0)}).`
           : ` Full output: ${artifact.path}`;
       shown += retained;
     } else if (artifact?.error) {

@@ -165,14 +165,17 @@ export default function autoExtension(pi: ExtensionAPI) {
           const confirmed = await ctx.ui.confirm(
             action === "publish" ? "Apply and publish Draft commits?" : "Apply Draft changes?",
             action === "publish"
-              ? `The unchanged source branch will be fast-forwarded to the verified Draft result and pushed using its configured upstream from ${project}.`
-              : `A fresh change summary will be shown before the verified Draft is applied to ${project}.`,
+              ? `The unchanged source branch will be fast-forwarded to the verified Draft result ` +
+                  `and pushed using its configured upstream from ${project}.`
+              : `A fresh change summary will be shown before the verified Draft is applied to ` +
+                  `${project}.`,
           );
           if (!confirmed) return;
         } else if (action === "discard") {
           const confirmed = await ctx.ui.confirm(
             "Discard this Draft?",
-            `Draft changes will be previewed before they are permanently discarded. ${project} will remain unchanged.`,
+            `Draft changes will be previewed before they are permanently discarded. ${project} ` +
+              `will remain unchanged.`,
           );
           if (!confirmed) return;
         }

@@ -132,7 +132,8 @@ export async function showBtwCommandMenu(
     return [...safe].slice(0, 512).join("");
   };
   const displayModelReference = (model: Pick<Model<Api>, "provider" | "id">): string =>
-    `${safeModelMetadata(model.id, "unknown model")} [${safeModelMetadata(model.provider, "unknown provider")}]`;
+    `${safeModelMetadata(model.id, "unknown model")} ` +
+    `[${safeModelMetadata(model.provider, "unknown provider")}]`;
   const rawModelReference = (model: Pick<Model<Api>, "provider" | "id">): string | undefined => {
     const reference = `${model.provider}/${model.id}`;
     const parsed = parseBtwModelReference(reference);
@@ -239,7 +240,8 @@ export async function showBtwCommandMenu(
       saveSignal.addEventListener("abort", cancel, { once: true });
       queueMicrotask(() => {
         void (async () => {
-          // Let the host mount the loader before a synchronous test double or cached write can settle it.
+          // Let the host mount the loader before a synchronous test double or cached
+          // write can settle it.
           await Promise.resolve();
           if (saveSignal.aborted) return;
           try {
@@ -316,7 +318,10 @@ export async function showBtwCommandMenu(
     }
     const available = configuredModel(settings);
     if (!available)
-      return `${SAME_AS_MAIN_THREAD} · ${safeModelMetadata(settings.model, "unknown model")} unavailable`;
+      return (
+        `${SAME_AS_MAIN_THREAD} · ${safeModelMetadata(settings.model, "unknown model")} ` +
+        `unavailable`
+      );
     const reference = displayModelReference(available);
     return selectableConfiguredModel(settings) ? reference : `${reference} · outside current scope`;
   };
@@ -390,8 +395,10 @@ export async function showBtwCommandMenu(
         title: "Pi BTW",
         lines: [
           `Model: ${displayModelValue(state.settings)}`,
-          `Thinking: ${displayThinkingSummary(state.settings)} · Remember changes: ${displayRememberSummary(state.settings)}`,
-          `Layout: ${BTW_LAYOUT_LABELS[effectiveBtwLayout(state.settings)]} · Copy on select: ${effectiveFullscreenCopyOnSelect(state.settings) ? "On" : "Off"}`,
+          `Thinking: ${displayThinkingSummary(state.settings)} · ` +
+            `Remember changes: ${displayRememberSummary(state.settings)}`,
+          `Layout: ${BTW_LAYOUT_LABELS[effectiveBtwLayout(state.settings)]} · ` +
+            `Copy on select: ${effectiveFullscreenCopyOnSelect(state.settings) ? "On" : "Off"}`,
         ],
         items: [
           {
@@ -432,7 +439,8 @@ export async function showBtwCommandMenu(
         items: resumeThreads.map((thread) => ({
           id: thread.id,
           label: thread.title,
-          description: `${thread.questionCount} ${thread.questionCount === 1 ? "question" : "questions"}`,
+          description:
+            `${thread.questionCount} ` + `${thread.questionCount === 1 ? "question" : "questions"}`,
         })),
         action: "resume",
         viewportSize: 10,
@@ -454,7 +462,9 @@ export async function showBtwCommandMenu(
           {
             id: "thinkingLevel",
             label: "Thinking level",
-            description: `Set the starting level for future pi-btw side threads. Currently ${currentMainThinkingLevel(state.settings)}.`,
+            description:
+              `Set the starting level for future pi-btw side threads. ` +
+              `Currently ${currentMainThinkingLevel(state.settings)}.`,
             currentValue: displayThinkingLevel(state.settings),
             values: [SAME_AS_MAIN_THREAD, ...thinkingLevels(state.settings)],
             action: "set-thinking",

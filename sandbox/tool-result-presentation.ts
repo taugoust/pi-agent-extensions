@@ -54,7 +54,11 @@ export function contentFromReadResult(result: any) {
       const range = endLine >= startLine ? `Showing lines ${startLine}-${endLine}. ` : "";
       text += `\n\n[${range}Use offset=${nextOffset} to continue.]`;
     } else if (result?.byte_truncated === true || localWindow.firstLineExceedsLimit) {
-      text += `\n\n[Current line exceeds the ${formatSize(numericField(result?.max_bytes) ?? DEFAULT_MAX_BYTES)} read limit. Use supervised bash with a byte-range command to inspect the remainder.]`;
+      text +=
+        `\n\n[Current line exceeds the ${formatSize(
+          numericField(result?.max_bytes) ?? DEFAULT_MAX_BYTES,
+        )} read limit. Use supervised bash with a byte-range command ` +
+        `to inspect the remainder.]`;
     }
   }
   return [{ type: "text", text }];
@@ -113,7 +117,8 @@ function renderSandboxEditCallInto(
   component.clear();
   component.addChild(
     new Text(
-      `${theme.fg("toolTitle", themeBold(theme, "edit"))} ${theme.fg("accent", sandboxEditPath(args))}`,
+      `${theme.fg("toolTitle", themeBold(theme, "edit"))} ` +
+        `${theme.fg("accent", sandboxEditPath(args))}`,
       0,
       0,
     ),

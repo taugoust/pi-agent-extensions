@@ -51,7 +51,10 @@ const PROTECTED_PATHS: RegExp[] = [
   /(^|\/)\.kube(\/|$)/,
   /(^|\/)\.gnupg(\/|$)/,
   /(^|\/)\.config\/fish(\/|$)/,
-  /(^|\/)\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv|zlogin|zlogout|login|cshrc|tcshrc)$/,
+  new RegExp(
+    String.raw`(^|\/)\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|` +
+      String.raw`zshenv|zlogin|zlogout|login|cshrc|tcshrc)$`,
+  ),
 ];
 
 /** Commands that change privileges. Matched by basename. */
@@ -464,7 +467,8 @@ export function classifierRequest(
       label: context.requester.label,
       cwd: context.requester.cwd,
       worktree: worktree?.linkedName
-        ? `linked git worktree ${worktree.root} of repository ${posixPath.dirname(worktree.commonDir)}`
+        ? `linked git worktree ${worktree.root} ` +
+          `of repository ${posixPath.dirname(worktree.commonDir)}`
         : worktree
           ? `main checkout ${worktree.root}`
           : undefined,
@@ -556,7 +560,9 @@ export class AutoApprover {
     this.#cache.clear();
   }
 
-  /** After a user denial Pi asks the user again for this signature. Allow-once is not remembered. */
+  /**
+   * After a user denial Pi asks the user again for this signature. Allow-once is not remembered.
+   */
   recordUserResolution(
     approval: ApprovalRequest,
     context: AutoApprovalContext,
@@ -760,7 +766,8 @@ export function autoDecisionRecord(
     model: decision.model,
     requester:
       requester.kind === "subagent"
-        ? `subagent${requester.label ? ` ${requester.label}` : ""}${requester.cwd ? ` in ${requester.cwd}` : ""}`
+        ? `subagent${requester.label ? ` ${requester.label}` : ""}` +
+          `${requester.cwd ? ` in ${requester.cwd}` : ""}`
         : "parent",
   };
 }
