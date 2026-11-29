@@ -59,6 +59,9 @@ let
         cheapCompactionModel
         ;
     };
+    memory = {
+      inherit (cfg.extensions.memory) autoLearn consolidationModel;
+    };
     slow-mode = { inherit (cfg.extensions.slow-mode) enabledByDefault; };
     sandbox = { inherit (cfg.extensions.sandbox) classifierModel; };
     subagent = modelDefaults;
@@ -504,6 +507,14 @@ in
               conversation's provider.
               An explicit provider/model is kept. Null uses the session model.
             '';
+          };
+          memory = {
+            autoLearn = boolOption true (
+              "Learn from confirmed human turns after the agent settles and becomes idle."
+            );
+            consolidationModel = stringOption "openai-codex/gpt-6-luna" (
+              "Model used to consolidate memory; must be available to this Pi installation."
+            );
           };
           idle-context-warning = {
             idleMinutes = lib.mkOption {
