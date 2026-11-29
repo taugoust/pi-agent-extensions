@@ -103,6 +103,12 @@ let
     builtins.fromJSON
       knowledgeSearch.home.file.".pi/agent/defaults/knowledge-search.json".text;
   knowledgeSearchDefaults = evaluate { extensions.knowledge-search.enable = true; };
+  sessionSearchDefaults = evaluate { extensions.session-search.enable = true; };
+  sessionSearchSettings = builtins.fromJSON (
+    builtins.unsafeDiscardStringContext (
+      sessionSearchDefaults.home.file.".pi/agent/defaults/session-search.json".text
+    )
+  );
   knowledgeSearchDefaultSettings =
     builtins.fromJSON
       knowledgeSearchDefaults.home.file.".pi/agent/defaults/knowledge-search.json".text;
@@ -164,6 +170,21 @@ assert
   && valid memoryOverride
   && valid knowledgeSearch
   && valid knowledgeSearchDefaults;
+assert valid sessionSearchDefaults;
+assert sessionSearchSettings.primer.enabled == false;
+assert sessionSearchSettings.embedding == null;
+assert lib.hasSuffix "/bin/node" sessionSearchSettings.nodeBinary;
+assert valid (evaluate {
+  extensions.session-search = {
+    enable = true;
+    primer.enabled = true;
+    embedding = {
+      type = "openai-compatible";
+      baseUrl = "https://embeddings.example.test";
+      model = "test-model";
+    };
+  };
+});
 assert knowledgeSearchDefaultSettings.directories == [ ];
 assert
   knowledgeSearchDefaultSettings.extensions == [

@@ -66,6 +66,10 @@ let
     sandbox = { inherit (cfg.extensions.sandbox) classifierModel; };
     subagent = modelDefaults;
     workflows.goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+    session-search = {
+      inherit (cfg.extensions.session-search) primer embedding;
+      nodeBinary = "${pkgs.nodejs}/bin/node";
+    };
     knowledge-search = {
       inherit (cfg.extensions.knowledge-search)
         directories
@@ -371,6 +375,19 @@ in
                 + "Per-goal overrides and mutable user settings take precedence.";
             }
           );
+          session-search = {
+            primer.enabled = boolOption false (
+              "Inject recent-session context at startup; disabled by default."
+            );
+            embedding = lib.mkOption {
+              type = lib.types.nullOr (lib.types.attrsOf json.type);
+              default = null;
+              description = lib.concatStrings [
+                "Optional semantic embedding provider settings. "
+                "Null keeps keyword-only search."
+              ];
+            };
+          };
           knowledge-search = {
             directories = lib.mkOption {
               type = lib.types.listOf lib.types.str;
@@ -606,6 +623,7 @@ in
         pkgs.nodejs
         pkgs.tmux
       ]
+      ++ lib.optional cfg.extensions.session-search.enable pkgs.nodejs
       ++ lib.optionals cfg.extensions.pdf.enable [
         pkgs.poppler-utils
         pkgs.imagemagick
