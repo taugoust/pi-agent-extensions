@@ -16,6 +16,21 @@ let
     "keybindings"
     "mcp"
   ];
+  memoryDefaults = evaluate { extensions.memory.enable = true; };
+  memoryOverride = evaluate {
+    extensions.memory = {
+      enable = true;
+      consolidationModel = "openai-codex/override";
+      settings.nested.custom = true;
+      settings.consolidationModel = "openai-codex/raw-override";
+    };
+  };
+  memoryDefaultJSON = builtins.fromJSON (
+    memoryDefaults.home.file.".pi/agent/defaults/memory.json".text
+  );
+  memoryOverrideJSON = builtins.fromJSON (
+    memoryOverride.home.file.".pi/agent/defaults/memory.json".text
+  );
   precedence = evaluate {
     extensions.idle-context-warning = {
       enable = true;
@@ -100,7 +115,14 @@ assert !(allLocal.home.file ? ".pi/agent/extensions/pager");
 assert lib.all (
   name: builtins.pathExists registry.extensions.${name}.source
 ) registry.localExtensionNames;
-assert valid absent && valid optedIn && valid precedence && valid sandbox && valid withPackages;
+assert
+  valid absent
+  && valid optedIn
+  && valid precedence
+  && valid sandbox
+  && valid withPackages
+  && valid memoryDefaults
+  && valid memoryOverride;
 # Null is unmanaged, including absence of defaults artifacts; {} opts in.
 assert lib.all (
   name:
@@ -122,6 +144,14 @@ assert
     defaultThinkingLevel = "low";
   };
 assert idle.cheapCompactionModel == "cheap";
+assert memoryDefaults.home.file ? ".pi/agent/extensions/memory";
+assert memoryDefaults.home.file ? ".pi/agent/extensions/shared";
+assert memoryDefaultJSON == { consolidationModel = "openai-codex/gpt-6-luna"; };
+assert
+  memoryOverrideJSON == {
+    consolidationModel = "openai-codex/raw-override";
+    nested.custom = true;
+  };
 assert sandboxSettings.classifierModel == "cheap";
 assert !(precedence.home.file ? ".pi/agent/defaults/model-tiers.json");
 assert

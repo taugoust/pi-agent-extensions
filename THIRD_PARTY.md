@@ -33,6 +33,11 @@ commit `012c08dc` under the MIT license. Original license notices are retained.
   runtime source vendored to make Nix-installed extension loading independent of Pi's private
   dependency tree. Versions: proper-lockfile 4.1.2, graceful-fs 4.2.11, retry 0.12.0 (nested),
   signal-exit 3.0.7. Each package's original license file is retained.
+
+## Other upstream sources
+
+- `memory/`: adapted from [samfoy/pi-memory](https://github.com/samfoy/pi-memory) at
+  `0d6339dc1cf2eb1667723c2d7a5a008c78db72c6` under MIT; see `memory/LICENSE`.
 - `subagent/profiles.ts` and adapted `subagent/agents/{scout,worker,reviewer,oracle}.md`: adapted
   from `nicobailon/pi-subagents`
   `src/agents/{frontmatter.ts,agents.ts,agent-selection.ts,agent-scope.ts}` and

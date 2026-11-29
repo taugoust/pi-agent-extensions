@@ -57,6 +57,8 @@ Extensions are **opt-in**. [Build a selective bundle or install without Nix →]
 
 ### Accounts, visibility and control
 
+[Memory](memory/README.md) — main-session local learning, review and recall.
+
 | Extension                                       | Use it for                                                                                                                      |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | [OpenAI accounts](openai-accounts/README.md)    | Manage named OpenAI Codex accounts with `/accounts`.                                                                            |

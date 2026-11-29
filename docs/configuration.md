@@ -113,6 +113,19 @@ Named options or `.settings` write `idle-context-warning.json`
 - `cheapCompactionModel`, default `"cheap"`: model for idle compaction. `null` uses normal Pi
   compaction.
 
+### memory
+
+`extensions.memory.consolidationModel`, default `"openai-codex/gpt-6-luna"`, writes
+`defaults/memory.json`. `extensions.memory.settings` can override it; the extension merges that
+managed default with the writable `memory.json` preference file.
+
+Memory is available only in the main interactive session. `/memory learn` explicitly extracts
+candidate memories from confirmed human input; `/memory review` lets you accept, edit, reject or
+forget candidates. Accepted facts and lessons can be recalled in later main-session prompts. SQLite
+state is stored under `$XDG_STATE_HOME/pi-memory/memory.db`, falling back to
+`~/.local/state/pi-memory/memory.db`. Shutdown is nonblocking and does not trigger model
+consolidation.
+
 ### subagent
 
 Named options or `.settings` write `subagent.json` ([reader](../subagent/config.ts)).

@@ -14,6 +14,7 @@ let
     "fence"
     "fetch"
     "idle-context-warning"
+    "memory"
     "openai-accounts"
     "openai-usage"
     "stamp"

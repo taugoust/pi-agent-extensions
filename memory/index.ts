@@ -1,0 +1,481 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  applyExtracted,
+  buildConsolidationPrompt,
+  parseConsolidationResponse,
+} from "./consolidator.ts";
+import { buildContextBlock, projectSlug, recalledInContext } from "./injector.ts";
+import { MemoryStore } from "./store.ts";
+import { openLocalDatabase, stateDatabasePath } from "./storage.ts";
+
+const DEFAULT_MODEL = "openai-codex/gpt-6-luna";
+const MAX_INPUT_COUNT = 20;
+const MAX_INPUT_CHARS = 2000;
+const MODEL_TIMEOUT_MS = 45_000;
+
+type MemorySettings = {
+  enabled: boolean;
+  consolidationModel: string;
+  lessonInjection: "all" | "selective";
+};
+type InputEvent = { text?: string; source?: string };
+type StartEvent = { prompt?: string; messageType?: string };
+type ConfirmedInput = { id: number; text: string };
+type RuntimeDependencies = {
+  readSettings: typeof readMemorySettings;
+  openDatabase: (path: string) => Promise<MemoryStore>;
+};
+
+function isTruthy(value: string | undefined): boolean {
+  return value !== undefined && value !== "" && value !== "0";
+}
+
+export function hasWorkerIdentity(env = process.env): boolean {
+  return [
+    "PI_SUBAGENT_ID",
+    "PI_SUBAGENT_NAME",
+    "PI_SUBAGENT_ROLE",
+    "PI_SUBAGENT_GUIDANCE_V1",
+    "PI_HARNESS_CHILD_ID",
+    "PI_HARNESS_TASK_ID",
+    "PI_HARNESS_GROUP_ID",
+    "PI_DEDICATED_GOAL_CHILD",
+    "PI_DEDICATED_GOAL_BINDING",
+    "PI_TUI_WORKER_ID",
+    "PI_TUI_WORKER_MANIFEST",
+    "PI_TUI_WORKER_SESSION_ID",
+    "PI_TUI_WORKER_TASK_ID",
+  ].some((key) => isTruthy(env[key]));
+}
+
+export function isMainInteractiveContext(ctx: any, env = process.env): boolean {
+  return ctx?.mode === "tui" && ctx?.hasUI === true && !hasWorkerIdentity(env);
+}
+
+export async function readMemorySettings(
+  agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"),
+): Promise<MemorySettings> {
+  let defaults: Record<string, unknown> = {};
+  let preferences: Record<string, unknown> = {};
+  try {
+    const loader = await import("../shared/extension-defaults.ts");
+    defaults = loader.readExtensionDefaults("memory", agentDir);
+    preferences = loader.readPreferenceDocument(join(agentDir, "memory.json"));
+    const merged = loader.mergeExtensionSettings(defaults, preferences);
+    return {
+      enabled: merged.enabled !== false,
+      consolidationModel:
+        typeof merged.consolidationModel === "string" ? merged.consolidationModel : DEFAULT_MODEL,
+      lessonInjection: merged.lessonInjection === "all" ? "all" : "selective",
+    };
+  } catch (error) {
+    throw new Error(`Could not load managed memory settings: ${String(error)}`);
+  }
+}
+
+function parseModel(model: string): { provider: string; id: string } | undefined {
+  const separator = model.indexOf("/");
+  if (separator < 1 || separator === model.length - 1) return undefined;
+  return { provider: model.slice(0, separator), id: model.slice(separator + 1) };
+}
+
+function notify(ctx: any, text: string, level: "info" | "warning" | "error" = "info"): void {
+  if (ctx?.hasUI) ctx.ui.notify(text, level);
+}
+
+function raceWithAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new Error("Memory operation cancelled"));
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    if (signal.aborted) abort();
+  });
+}
+
+function getEligibleStore(store: MemoryStore | undefined, ctx: any): MemoryStore | undefined {
+  return isMainInteractiveContext(ctx) ? store : undefined;
+}
+
+function registerSearchTool(
+  pi: ExtensionAPI,
+  getStore: (ctx: any) => MemoryStore | undefined,
+): void {
+  pi.registerTool({
+    name: "memory_search",
+    label: "Memory Search",
+    description: "Search accepted, human-approved memory facts and lessons.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string" } },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    async execute(_id, params, _signal, _update, ctx) {
+      const store = getStore(ctx);
+      if (!store)
+        return {
+          content: [{ type: "text", text: "Memory is unavailable in this runtime." }],
+          details: {},
+        };
+      const query = (params as { query: string }).query.slice(0, MAX_INPUT_CHARS);
+      const facts = store.searchAcceptedSemantic(query);
+      const lessons = store.searchAccepted(query);
+      const rows = [
+        ...facts.map((fact) => `${fact.key}: ${fact.value}`),
+        ...lessons.map((lesson) => `${lesson.rule} [${lesson.category}]`),
+      ];
+      return {
+        content: [{ type: "text", text: rows.join("\n") || "No accepted memories found." }],
+        details: {},
+      };
+    },
+  });
+}
+
+async function learnFromInputs(
+  ctx: any,
+  store: MemoryStore,
+  inputs: readonly string[],
+  settings: MemorySettings,
+  signal: AbortSignal,
+): Promise<number> {
+  const modelRef = parseModel(settings.consolidationModel);
+  if (!modelRef) throw new Error("consolidationModel must be provider/model-id");
+  const model = ctx.modelRegistry.find(modelRef.provider, modelRef.id);
+  if (!model) throw new Error(`Consolidation model ${settings.consolidationModel} is unavailable`);
+  if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
+    throw new Error(`No configured authentication for ${settings.consolidationModel}`);
+  }
+  const facts = store
+    .listSemantic("accepted", 100)
+    .map((fact) => ({ key: fact.key, value: fact.value }));
+  const lessons = store
+    .listAcceptedLessons()
+    .map((lesson) => ({ rule: lesson.rule, category: lesson.category }));
+  const result = await ctx.modelRegistry.complete(
+    model,
+    {
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: buildConsolidationPrompt(inputs, facts, lessons),
+            },
+          ],
+          timestamp: Date.now(),
+        },
+      ],
+    },
+    {
+      signal,
+      maxTokens: 1200,
+      reasoningEffort: "low",
+      cacheRetention: "none",
+    },
+  );
+  signal.throwIfAborted();
+  const hasErrorMessage =
+    typeof result.errorMessage === "string" && result.errorMessage.trim().length > 0;
+  if (result.stopReason === "error" || result.stopReason === "aborted" || hasErrorMessage) {
+    const detail = hasErrorMessage ? result.errorMessage : result.stopReason;
+    throw new Error(`Consolidation model ${detail}`);
+  }
+  const response = result.content
+    .map((part: any) => (part.type === "text" ? part.text : ""))
+    .join("\n");
+  const project = ctx.cwd ? projectSlug(ctx.cwd) : undefined;
+  return applyExtracted(store, parseConsolidationResponse(response), project);
+}
+
+async function reviewPending(
+  store: MemoryStore,
+  ctx: any,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const lessons = store.listLessons("pending");
+  const facts = store.listSemantic("pending");
+  const options = [
+    ...lessons.map((lesson) => ({
+      label: `lesson:${lesson.id}`,
+      detail: lesson.rule,
+      choice: `Lesson ${lesson.id.slice(0, 8)}: ${lesson.rule}`,
+    })),
+    ...facts.map((fact) => ({
+      label: `fact:${fact.key}`,
+      detail: `${fact.key}: ${fact.value}`,
+      choice: `Fact ${fact.key}: ${fact.value}`,
+    })),
+  ];
+  if (options.length === 0) {
+    notify(ctx, "There are no pending memories.");
+    return;
+  }
+  const selected = await ctx.ui.select(
+    "Review pending memory",
+    options.map((item) => item.choice),
+  );
+  if (!selected || !isCurrent()) return;
+  const index = options.findIndex((item) => item.choice === selected);
+  const item = options[index];
+  if (!item) return;
+  const action = await ctx.ui.select("Choose an action", ["accept", "edit", "reject", "forget"]);
+  if (!action || !isCurrent()) return;
+  if (item.label.startsWith("lesson:")) {
+    const id = item.label.slice("lesson:".length);
+    if (action === "accept") store.setLessonStatus(id, "accepted");
+    if (action === "reject") store.setLessonStatus(id, "rejected");
+    if (action === "forget") store.deleteLesson(id);
+    if (action === "edit") {
+      const replacement = await ctx.ui.input("Edit lesson", item.detail);
+      if (replacement?.trim() && isCurrent()) store.editLesson(id, replacement);
+    }
+  } else {
+    const key = item.label.slice("fact:".length);
+    if (action === "accept") store.setSemanticStatus(key, "accepted");
+    if (action === "reject") store.setSemanticStatus(key, "rejected");
+    if (action === "forget") store.deleteSemantic(key);
+    if (action === "edit") {
+      const value = store.getSemantic(key)?.value ?? "";
+      const replacement = await ctx.ui.input("Edit fact value", value);
+      if (replacement?.trim() && isCurrent()) store.editSemantic(key, replacement);
+    }
+  }
+  if (isCurrent()) notify(ctx, "Memory review updated.");
+}
+
+export default function memoryExtension(
+  pi: ExtensionAPI,
+  dependencies?: Partial<RuntimeDependencies>,
+): void {
+  let store: MemoryStore | undefined;
+  let settings: MemorySettings = {
+    enabled: true,
+    consolidationModel: DEFAULT_MODEL,
+    lessonInjection: "selective",
+  };
+  let generation = 0;
+  let closed = false;
+  let learning: Promise<number> | undefined;
+  let learnController: AbortController | undefined;
+  let observedInputs: string[] = [];
+  let confirmedInputs: ConfirmedInput[] = [];
+  let nextInputId = 0;
+
+  const readSettings = dependencies?.readSettings ?? readMemorySettings;
+  const openDatabase =
+    dependencies?.openDatabase ??
+    ((path) => openLocalDatabase(path, (safePath) => new MemoryStore(safePath)));
+  const getStore = (ctx: any) => getEligibleStore(store, ctx);
+
+  registerSearchTool(pi, getStore);
+
+  pi.on("input", (event: InputEvent, ctx) => {
+    if (!isMainInteractiveContext(ctx) || event.source !== "interactive") return;
+    const text = event.text?.trim();
+    if (!text || text.length > MAX_INPUT_CHARS) return;
+    observedInputs.push(text);
+    if (observedInputs.length > MAX_INPUT_COUNT) observedInputs.shift();
+  });
+
+  pi.on("session_start", async (_event, ctx) => {
+    closed = true;
+    generation += 1;
+    learnController?.abort();
+    learnController = undefined;
+    store?.close();
+    store = undefined;
+    observedInputs = [];
+    confirmedInputs = [];
+    if (!isMainInteractiveContext(ctx)) return;
+    const sessionGeneration = generation;
+    closed = false;
+    try {
+      settings = await readSettings();
+      if (closed || generation !== sessionGeneration || !settings.enabled) return;
+      store = await openDatabase(stateDatabasePath());
+      if (closed || generation !== sessionGeneration) {
+        store.close();
+        store = undefined;
+        return;
+      }
+    } catch (error) {
+      const isCurrent = !closed && generation === sessionGeneration;
+      closed = true;
+      if (isCurrent) notify(ctx, error instanceof Error ? error.message : String(error), "error");
+    }
+  });
+
+  pi.on("before_agent_start", (event: StartEvent, ctx) => {
+    const currentStore = getStore(ctx);
+    if (!currentStore || event.messageType !== "user" || !event.prompt) {
+      observedInputs = [];
+      return;
+    }
+    const inputIndex = observedInputs.lastIndexOf(event.prompt.trim());
+    if (inputIndex < 0) {
+      observedInputs = [];
+      return;
+    }
+    observedInputs.splice(0, inputIndex + 1);
+    confirmedInputs.push({
+      id: ++nextInputId,
+      text: event.prompt.trim().slice(0, MAX_INPUT_CHARS),
+    });
+    if (confirmedInputs.length > MAX_INPUT_COUNT) confirmedInputs.shift();
+    const block = buildContextBlock(
+      currentStore,
+      event.prompt,
+      ctx.cwd,
+      recalledInContext(ctx.sessionManager),
+      settings.lessonInjection,
+    );
+    if (!block.text) return;
+    return {
+      message: {
+        customType: "pi-memory-recall",
+        content: block.text,
+        display: false,
+        details: block.included,
+      },
+    };
+  });
+
+  pi.registerCommand("memory", {
+    description: "Learn, review, search, and forget approved memory",
+    handler: async (args, ctx) => {
+      const activeStore = getStore(ctx);
+      if (!activeStore) {
+        notify(ctx, "Memory is available only in the main interactive TUI.", "warning");
+        return;
+      }
+      const action = args.trim().split(/\s+/, 1)[0] || "review";
+      if (action === "learn") {
+        if (learning) {
+          notify(ctx, "Memory learning is already running.", "warning");
+          return;
+        }
+        if (confirmedInputs.length === 0) {
+          notify(ctx, "No confirmed human input is available to learn from.", "warning");
+          return;
+        }
+        const sessionGeneration = generation;
+        const controller = new AbortController();
+        let timedOut = false;
+        learnController = controller;
+        const timeout = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, MODEL_TIMEOUT_MS);
+        const inputBatch = [...confirmedInputs];
+        learning = raceWithAbort(
+          learnFromInputs(
+            ctx,
+            activeStore,
+            inputBatch.map((input) => input.text),
+            settings,
+            controller.signal,
+          ),
+          controller.signal,
+        );
+        const work = learning;
+        void work
+          .then((count) => {
+            if (!closed && sessionGeneration === generation && store === activeStore) {
+              const consumed = new Set(inputBatch.map((input) => input.id));
+              confirmedInputs = confirmedInputs.filter((input) => !consumed.has(input.id));
+              notify(ctx, `${count} candidate memories added for review.`);
+            }
+          })
+          .catch((error) => {
+            if (!closed && sessionGeneration === generation) {
+              const message = timedOut
+                ? "Memory learning timed out; inputs remain available to retry."
+                : `Memory learning failed: ${String(error)}`;
+              notify(ctx, message, "error");
+            }
+          })
+          .finally(() => {
+            clearTimeout(timeout);
+            if (learnController === controller) learnController = undefined;
+            if (learning === work) learning = undefined;
+          });
+        notify(ctx, "Memory learning started. New candidates will require review.");
+        return;
+      }
+      if (action === "review") {
+        const reviewGeneration = generation;
+        await reviewPending(
+          activeStore,
+          ctx,
+          () => !closed && generation === reviewGeneration && store === activeStore,
+        );
+        return;
+      }
+      if (action === "search") {
+        const query = args.trim().slice("search".length).trim();
+        const results = [
+          ...activeStore.searchAcceptedSemantic(query).map((fact) => `${fact.key}: ${fact.value}`),
+          ...activeStore.searchAccepted(query).map((lesson) => lesson.rule),
+        ];
+        notify(ctx, results.join("\n") || "No accepted memories found.");
+        return;
+      }
+      if (action === "forget") {
+        const forgetGeneration = generation;
+        const query = args.trim().slice("forget".length).trim().slice(0, MAX_INPUT_CHARS);
+        await forgetMemory(
+          activeStore,
+          ctx,
+          () => !closed && generation === forgetGeneration && store === activeStore,
+          query,
+        );
+        return;
+      }
+      notify(
+        ctx,
+        "Use /memory learn, /memory review, /memory search <query>, or /memory forget [query].",
+      );
+    },
+  });
+
+  pi.on("session_shutdown", () => {
+    closed = true;
+    generation += 1;
+    learnController?.abort();
+    learnController = undefined;
+    const oldStore = store;
+    store = undefined;
+    oldStore?.close();
+    observedInputs = [];
+    confirmedInputs = [];
+  });
+}
+
+async function forgetMemory(
+  store: MemoryStore,
+  ctx: any,
+  isCurrent: () => boolean,
+  query = "",
+): Promise<void> {
+  const acceptedFacts = query
+    ? store.searchAcceptedSemantic(query, 50)
+    : store.listSemantic("accepted", 100);
+  const acceptedLessons = query
+    ? store.searchAccepted(query, 50)
+    : store.listLessons("accepted", undefined, undefined, 100);
+  const choices = [
+    ...acceptedFacts.map((fact) => `fact:${fact.key} — ${fact.value}`),
+    ...acceptedLessons.map((lesson) => `lesson:${lesson.id} — ${lesson.rule}`),
+  ];
+  const selected = await ctx.ui.select("Forget accepted memory", choices);
+  if (!selected || !isCurrent()) return;
+  if (selected.startsWith("fact:")) {
+    store.deleteSemantic(selected.slice("fact:".length).split(" — ")[0] ?? "");
+  } else if (selected.startsWith("lesson:")) {
+    store.deleteLesson(selected.slice("lesson:".length).split(" — ")[0] ?? "");
+  }
+}

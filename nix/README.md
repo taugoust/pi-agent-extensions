@@ -47,6 +47,11 @@ programs.pi = {
       idleMinutes = 30;
       contextPercent = 20;
     };
+    memory = {
+      enable = true;
+      consolidationModel = "openai-codex/gpt-6-luna";
+      settings = { };
+    };
     openai-fast-mode = {
       enable = true;
       settings.enabled = false;
@@ -151,6 +156,13 @@ replace rather than concatenate. Existing extension preference files remain writ
 created, linked, or migrated by the module. Extensions without a configuration loader ignore their
 empty/default settings file; raw JSON does not create new runtime features or replace schema
 validation.
+
+`extensions.memory.consolidationModel` defaults to `"openai-codex/gpt-6-luna"`. Memory learns,
+reviews and recalls only in the main session. SQLite state is stored at
+`$XDG_STATE_HOME/pi-memory/memory.db` (or `~/.local/state/pi-memory/memory.db` when unset). Shutdown
+is nonblocking and does not trigger consolidation. The typed `consolidationModel` option generates
+`defaults/memory.json`; direct `extensions.memory.settings` recursively overrides it, and the shared
+settings loader merges these defaults with the local `memory.json` preference document.
 
 BTW defaults are scope-separated: `defaults/btw.json` contains
 `{ "paseo": { "model": "..." }, "terminal": {} }` from the legacy typed `btw.model` option.

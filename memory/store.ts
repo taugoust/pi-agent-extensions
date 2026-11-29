@@ -1,0 +1,490 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { assertLocalFilesystemSync } from "./storage.ts";
+
+export type ReviewStatus = "pending" | "accepted" | "rejected";
+
+export type SemanticEntry = {
+  key: string;
+  value: string;
+  confidence: number;
+  source: string;
+  status: ReviewStatus;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LessonEntry = {
+  id: string;
+  rule: string;
+  category: string;
+  source: string;
+  negative: boolean;
+  status: ReviewStatus;
+  project: string | null;
+  created_at: string;
+};
+
+export type MemoryEvent = {
+  id: number;
+  event_type: string;
+  memory_type: string;
+  memory_key: string;
+  details: string;
+  created_at: string;
+};
+
+/** SQLite-backed adapted store based on samfoy/pi-memory's MemoryStore. */
+export class MemoryStore {
+  private readonly db: DatabaseSync;
+  private readonly hasFTS5: boolean;
+  private closed = false;
+
+  constructor(path: string) {
+    assertLocalFilesystemSync(path);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    assertLocalFilesystemSync(path);
+    this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA journal_mode = WAL");
+    this.db.exec("PRAGMA busy_timeout = 5000");
+    this.db.exec("PRAGMA foreign_keys = ON");
+    this.migrate();
+    this.hasFTS5 = this.createSearchIndexes();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS semantic (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        confidence REAL NOT NULL DEFAULT 0.8,
+        source TEXT NOT NULL DEFAULT 'consolidation',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS lessons (
+        id TEXT PRIMARY KEY,
+        rule TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'general',
+        source TEXT NOT NULL DEFAULT 'consolidation',
+        negative INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        is_deleted INTEGER NOT NULL DEFAULT 0,
+        project TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        memory_type TEXT NOT NULL,
+        memory_key TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+    this.addColumn("semantic", "confidence", "REAL NOT NULL DEFAULT 0.8");
+    this.addColumn("semantic", "source", "TEXT NOT NULL DEFAULT 'consolidation'");
+    this.addColumn("semantic", "status", "TEXT NOT NULL DEFAULT 'pending'");
+    this.addColumn("semantic", "updated_at", "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'");
+    this.addColumn("lessons", "source", "TEXT NOT NULL DEFAULT 'consolidation'");
+    this.addColumn("lessons", "status", "TEXT NOT NULL DEFAULT 'pending'");
+    this.addColumn("lessons", "is_deleted", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("lessons", "project", "TEXT");
+  }
+
+  private addColumn(table: string, column: string, definition: string): void {
+    try {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    } catch {
+      // The schema already contains this column.
+    }
+  }
+
+  private createSearchIndexes(): boolean {
+    try {
+      this.db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS semantic_fts
+          USING fts5(key, value, content='semantic', content_rowid='rowid');
+        CREATE TRIGGER IF NOT EXISTS semantic_ai AFTER INSERT ON semantic BEGIN
+          INSERT INTO semantic_fts(rowid, key, value) VALUES (new.rowid, new.key, new.value);
+        END;
+        CREATE TRIGGER IF NOT EXISTS semantic_ad AFTER DELETE ON semantic BEGIN
+          INSERT INTO semantic_fts(semantic_fts, rowid, key, value)
+            VALUES ('delete', old.rowid, old.key, old.value);
+        END;
+        CREATE TRIGGER IF NOT EXISTS semantic_au AFTER UPDATE ON semantic BEGIN
+          INSERT INTO semantic_fts(semantic_fts, rowid, key, value)
+            VALUES ('delete', old.rowid, old.key, old.value);
+          INSERT INTO semantic_fts(rowid, key, value) VALUES (new.rowid, new.key, new.value);
+        END;
+        CREATE VIRTUAL TABLE IF NOT EXISTS lessons_fts
+          USING fts5(rule, category, content='lessons', content_rowid='rowid');
+        CREATE TRIGGER IF NOT EXISTS lessons_ai AFTER INSERT ON lessons BEGIN
+          INSERT INTO lessons_fts(rowid, rule, category)
+            VALUES (new.rowid, new.rule, new.category);
+        END;
+        CREATE TRIGGER IF NOT EXISTS lessons_ad AFTER DELETE ON lessons BEGIN
+          INSERT INTO lessons_fts(lessons_fts, rowid, rule, category)
+            VALUES ('delete', old.rowid, old.rule, old.category);
+        END;
+        CREATE TRIGGER IF NOT EXISTS lessons_au AFTER UPDATE ON lessons BEGIN
+          INSERT INTO lessons_fts(lessons_fts, rowid, rule, category)
+            VALUES ('delete', old.rowid, old.rule, old.category);
+          INSERT INTO lessons_fts(rowid, rule, category)
+            VALUES (new.rowid, new.rule, new.category);
+        END;
+        INSERT INTO semantic_fts(semantic_fts) VALUES ('rebuild');
+        INSERT INTO lessons_fts(lessons_fts) VALUES ('rebuild');
+      `);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new Error("Memory database is closed");
+  }
+
+  private transaction<T>(operation: () => T): T {
+    this.assertOpen();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private logEvent(event: string, kind: string, key: string, details = ""): void {
+    this.db
+      .prepare(
+        "INSERT INTO events (event_type, memory_type, memory_key, details) VALUES (?, ?, ?, ?)",
+      )
+      .run(event, kind, key, details);
+  }
+
+  addSemantic(key: string, value: string, confidence = 0.8, source = "consolidation"): void {
+    const normalized = key.toLowerCase();
+    this.transaction(() => {
+      const existing = this.getSemantic(normalized);
+      if (existing && existing.confidence > confidence) return;
+      if (existing && existing.value === value) return;
+      this.db
+        .prepare(`
+        INSERT INTO semantic (key, value, confidence, source, status, updated_at)
+        VALUES (?, ?, ?, ?, 'pending', datetime('now'))
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+          confidence = excluded.confidence, source = excluded.source,
+          status = 'pending', updated_at = datetime('now')
+      `)
+        .run(normalized, value, confidence, source);
+      this.logEvent(existing ? "update" : "create", "semantic", normalized);
+    });
+  }
+
+  getSemantic(key: string): SemanticEntry | undefined {
+    this.assertOpen();
+    return this.db.prepare("SELECT * FROM semantic WHERE key = ?").get(key.toLowerCase()) as
+      | SemanticEntry
+      | undefined;
+  }
+
+  editSemantic(key: string, value: string): boolean {
+    return this.transaction(() => {
+      const result = this.db
+        .prepare(`
+        UPDATE semantic SET value = ?, status = 'pending', updated_at = datetime('now')
+        WHERE key = ?
+      `)
+        .run(value, key.toLowerCase());
+      if (result.changes > 0) this.logEvent("edit", "semantic", key.toLowerCase());
+      return result.changes > 0;
+    });
+  }
+
+  setSemanticStatus(key: string, status: ReviewStatus): boolean {
+    return this.transaction(() => {
+      const result = this.db
+        .prepare("UPDATE semantic SET status = ? WHERE key = ?")
+        .run(status, key.toLowerCase());
+      if (result.changes > 0) this.logEvent(status, "semantic", key.toLowerCase());
+      return result.changes > 0;
+    });
+  }
+
+  listSemantic(status: ReviewStatus, limit = 100): SemanticEntry[] {
+    this.assertOpen();
+    return this.db
+      .prepare("SELECT * FROM semantic WHERE status = ? ORDER BY updated_at DESC LIMIT ?")
+      .all(status, limit) as SemanticEntry[];
+  }
+
+  searchSemantic(query: string, limit = 10, status: ReviewStatus = "accepted"): SemanticEntry[] {
+    this.assertOpen();
+    const terms = query.trim().split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return [];
+    if (!this.hasFTS5) return this.searchSemanticFallback(terms, limit, status);
+    const ftsQuery = terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(" OR ");
+    try {
+      const rows = this.db
+        .prepare(`
+        SELECT s.* FROM semantic s JOIN semantic_fts fts ON s.rowid = fts.rowid
+        WHERE semantic_fts MATCH ? AND s.status = ?
+        ORDER BY bm25(semantic_fts) LIMIT ?
+      `)
+        .all(ftsQuery, status, limit) as SemanticEntry[];
+      return rows.length > 0 ? rows : this.searchSemanticFallback(terms, limit, status);
+    } catch {
+      return this.searchSemanticFallback(terms, limit, status);
+    }
+  }
+
+  searchAcceptedSemantic(query: string, limit = 10): SemanticEntry[] {
+    return this.searchSemantic(query, limit, "accepted");
+  }
+
+  private searchSemanticFallback(
+    terms: string[],
+    limit: number,
+    status: ReviewStatus,
+  ): SemanticEntry[] {
+    return this.listSemantic(status, 1000)
+      .map((entry) => ({
+        entry,
+        score: terms.filter((term) =>
+          `${entry.key} ${entry.value}`.toLowerCase().includes(term.toLowerCase()),
+        ).length,
+      }))
+      .filter((match) => match.score > 0)
+      .sort((left, right) => right.score - left.score)
+      .slice(0, limit)
+      .map((match) => match.entry);
+  }
+
+  addLesson(
+    rule: string,
+    category = "general",
+    negative = false,
+    project?: string,
+    source = "consolidation",
+  ): { success: boolean; id?: string; reason?: string } {
+    const trimmed = rule.trim();
+    if (!trimmed || trimmed.length > 500) return { success: false, reason: "invalid rule" };
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare(
+          "SELECT id FROM lessons WHERE lower(trim(rule)) = lower(?) " +
+            "AND status != 'rejected' AND is_deleted = 0",
+        )
+        .get(trimmed) as { id: string } | undefined;
+      if (existing) return { success: false, id: existing.id, reason: "duplicate" };
+      const rules = this.db
+        .prepare("SELECT id, rule FROM lessons WHERE status != 'rejected' AND is_deleted = 0")
+        .all() as Array<{ id: string; rule: string }>;
+      const similar = rules.find((item) => jaccard(trimmed, item.rule) >= 0.7);
+      if (similar) return { success: false, id: similar.id, reason: "similar" };
+      const id = crypto.randomUUID();
+      this.db
+        .prepare(`
+        INSERT INTO lessons (id, rule, category, source, negative, status, project)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?)
+      `)
+        .run(
+          id,
+          trimmed,
+          category.trim().toLowerCase() || "general",
+          source,
+          Number(negative),
+          project ?? null,
+        );
+      this.logEvent("create", "lesson", id, trimmed.slice(0, 100));
+      return { success: true, id };
+    });
+  }
+
+  listLessons(
+    status: ReviewStatus,
+    category?: string,
+    project?: string,
+    limit = 50,
+  ): LessonEntry[] {
+    this.assertOpen();
+    const rows = this.db
+      .prepare(`
+      SELECT * FROM lessons WHERE status = ? AND is_deleted = 0
+        AND (? IS NULL OR category = ?)
+        AND (? IS NULL OR project = ? OR project IS NULL)
+      ORDER BY created_at DESC LIMIT ?
+    `)
+      .all(
+        status,
+        category ?? null,
+        category?.trim().toLowerCase() ?? null,
+        project ?? null,
+        project ?? null,
+        limit,
+      ) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      rule: String(row.rule),
+      category: String(row.category),
+      source: String(row.source),
+      negative: Boolean(row.negative),
+      status: row.status as ReviewStatus,
+      project: typeof row.project === "string" ? row.project : null,
+      created_at: String(row.created_at),
+    }));
+  }
+
+  listAcceptedLessons(project?: string): LessonEntry[] {
+    return this.listLessons("accepted", undefined, project);
+  }
+
+  searchAccepted(query: string, limit = 15, project?: string): LessonEntry[] {
+    return this.searchLessons(query, "accepted", limit, project);
+  }
+
+  private searchLessons(
+    query: string,
+    status: ReviewStatus,
+    limit: number,
+    project?: string,
+  ): LessonEntry[] {
+    this.assertOpen();
+    const terms = query.trim().split(/\s+/).filter(Boolean).slice(0, 40);
+    if (terms.length === 0) return [];
+    if (this.hasFTS5) {
+      const ftsQuery = terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(" OR ");
+      try {
+        const rows = this.db
+          .prepare(`
+          SELECT l.* FROM lessons l JOIN lessons_fts fts ON l.rowid = fts.rowid
+          WHERE lessons_fts MATCH ? AND l.status = ? AND l.is_deleted = 0
+            AND (? IS NULL OR l.project = ? OR l.project IS NULL)
+          ORDER BY bm25(lessons_fts) LIMIT ?
+        `)
+          .all(ftsQuery, status, project ?? null, project ?? null, limit);
+        if (rows.length > 0) {
+          return rows.map((row) => this.mapLesson(row as Record<string, unknown>));
+        }
+      } catch {
+        // Use a parameterized substring query when FTS is absent or rejects terms.
+      }
+    }
+    const conditions = terms
+      .map(() => "(lower(l.rule) LIKE ? ESCAPE '!' OR lower(l.category) LIKE ? ESCAPE '!')")
+      .join(" OR ");
+    const patterns = terms.flatMap((term) => {
+      const escaped = term.toLowerCase().replace(/[!%_]/g, "!$&");
+      const pattern = `%${escaped}%`;
+      return [pattern, pattern];
+    });
+    const rows = this.db
+      .prepare(`
+      SELECT l.* FROM lessons l
+      WHERE l.status = ? AND l.is_deleted = 0
+        AND (? IS NULL OR l.project = ? OR l.project IS NULL)
+        AND (${conditions})
+    `)
+      .all(status, project ?? null, project ?? null, ...patterns);
+    return rows
+      .map((row) => this.mapLesson(row as Record<string, unknown>))
+      .map((lesson) => ({
+        lesson,
+        score: terms.filter((term) =>
+          `${lesson.rule} ${lesson.category}`.toLowerCase().includes(term.toLowerCase()),
+        ).length,
+      }))
+      .sort((left, right) => right.score - left.score)
+      .slice(0, limit)
+      .map((result) => result.lesson);
+  }
+
+  private mapLesson(row: Record<string, unknown>): LessonEntry {
+    return {
+      id: String(row.id),
+      rule: String(row.rule),
+      category: String(row.category),
+      source: String(row.source),
+      negative: Boolean(row.negative),
+      status: row.status as ReviewStatus,
+      project: typeof row.project === "string" ? row.project : null,
+      created_at: String(row.created_at),
+    };
+  }
+
+  setLessonStatus(id: string, status: ReviewStatus): boolean {
+    return this.transaction(() => {
+      const result = this.db.prepare("UPDATE lessons SET status = ? WHERE id = ?").run(status, id);
+      if (result.changes > 0) this.logEvent(status, "lesson", id);
+      return result.changes > 0;
+    });
+  }
+
+  editLesson(id: string, rule: string): boolean {
+    return this.transaction(() => {
+      const result = this.db
+        .prepare("UPDATE lessons SET rule = ?, status = 'pending' WHERE id = ?")
+        .run(rule.trim(), id);
+      if (result.changes > 0) this.logEvent("edit", "lesson", id);
+      return result.changes > 0;
+    });
+  }
+
+  deleteLesson(id: string): boolean {
+    return this.transaction(() => {
+      const result = this.db.prepare("UPDATE lessons SET is_deleted = 1 WHERE id = ?").run(id);
+      if (result.changes > 0) this.logEvent("delete", "lesson", id);
+      return result.changes > 0;
+    });
+  }
+
+  deleteSemantic(key: string): boolean {
+    return this.transaction(() => {
+      const result = this.db.prepare("DELETE FROM semantic WHERE key = ?").run(key.toLowerCase());
+      if (result.changes > 0) this.logEvent("delete", "semantic", key.toLowerCase());
+      return result.changes > 0;
+    });
+  }
+
+  listEvents(limit = 50): MemoryEvent[] {
+    this.assertOpen();
+    return this.db
+      .prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?")
+      .all(limit) as MemoryEvent[];
+  }
+
+  stats(): { semantic: number; lessons: number; events: number } {
+    this.assertOpen();
+    const semantic = this.db.prepare("SELECT COUNT(*) AS count FROM semantic").get() as {
+      count: number;
+    };
+    const lessons = this.db
+      .prepare("SELECT COUNT(*) AS count FROM lessons WHERE status = 'accepted' AND is_deleted = 0")
+      .get() as { count: number };
+    const events = this.db.prepare("SELECT COUNT(*) AS count FROM events").get() as {
+      count: number;
+    };
+    return { semantic: semantic.count, lessons: lessons.count, events: events.count };
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
+  }
+}
+
+function jaccard(left: string, right: string): number {
+  const a = new Set(left.toLowerCase().split(/\s+/).filter(Boolean));
+  const b = new Set(right.toLowerCase().split(/\s+/).filter(Boolean));
+  const intersection = [...a].filter((word) => b.has(word)).length;
+  const union = new Set([...a, ...b]).size;
+  return union === 0 ? 1 : intersection / union;
+}
