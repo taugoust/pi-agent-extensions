@@ -58,7 +58,7 @@ Extensions are **opt-in**. [Build a selective bundle or install without Nix →]
 
 ### Accounts, visibility and control
 
-[Memory](memory/README.md) — main-session local learning, review and recall.
+[Memory](memory/README.md) — main-session background learning after a pause; review before recall.
 
 | Extension                                       | Use it for                                                                                                                      |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |

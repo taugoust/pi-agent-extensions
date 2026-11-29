@@ -45,6 +45,8 @@ async function runtimeFixture(t: any, options: any = {}) {
   const dialogs: any[] = [];
   const selections: any[] = [];
   const edits: string[] = [];
+  const statuses = new Map<string, string>();
+  const statusUpdates: Array<{ key: string; text: string | undefined }> = [];
   let opened = 0;
   let prepared = 0;
   const pi = {
@@ -61,6 +63,7 @@ async function runtimeFixture(t: any, options: any = {}) {
     {
       readSettings: async () => ({
         enabled: options.enabled !== false,
+        autoLearn: options.autoLearn !== false,
         consolidationModel: "openai-codex/gpt-6-luna",
         lessonInjection: "selective",
       }),
@@ -68,7 +71,12 @@ async function runtimeFixture(t: any, options: any = {}) {
         prepared += 1;
         if (options.pathError) throw new Error("unsafe storage");
         const path = join(root, `memory-${opened}.db`);
-        const store = new MemoryStore(path);
+        let store = new MemoryStore(path);
+        if (options.seedStore) {
+          options.seedStore(store);
+          store.close();
+          store = new MemoryStore(path);
+        }
         opened += 1;
         stores.push(store);
         databasePaths.push(path);
@@ -81,6 +89,8 @@ async function runtimeFixture(t: any, options: any = {}) {
     mode: "tui",
     hasUI: true,
     cwd: "/work/alpha",
+    isIdle: () => true,
+    hasPendingMessages: () => false,
     sessionManager: { buildContextEntries: () => [] },
     modelRegistry: {
       find: (provider: string, id: string) => ({ provider, id }),
@@ -89,6 +99,11 @@ async function runtimeFixture(t: any, options: any = {}) {
       complete,
     },
     ui: {
+      setStatus: (key: string, text: string | undefined) => {
+        statusUpdates.push({ key, text });
+        if (text === undefined) statuses.delete(key);
+        else statuses.set(key, text);
+      },
       notify: (text: string, level: string) => {
         notices.push(text);
         notifications.push({ text, level });
@@ -130,6 +145,8 @@ async function runtimeFixture(t: any, options: any = {}) {
     selections,
     edits,
     databasePaths,
+    statuses,
+    statusUpdates,
     opened: () => opened,
     prepared: () => prepared,
   };
@@ -139,6 +156,322 @@ async function confirmInput(fixture: any, text: string) {
   await fixture.emit("input", { text, source: "interactive" });
   return fixture.emit("before_agent_start", { prompt: text, messageType: "user" });
 }
+
+function autoClock(t: any) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
+  return async (milliseconds: number) => {
+    t.mock.timers.tick(milliseconds);
+    await flushTasks();
+  };
+}
+
+async function humanTurns(fixture: any, count: number, prefix = "human preference") {
+  for (let index = 0; index < count; index += 1) {
+    await confirmInput(fixture, `${prefix} ${index}`);
+    await fixture.emit("agent_start");
+    await fixture.emit("agent_settled");
+  }
+}
+
+function assertPendingHint(fixture: any, count: number) {
+  const hint = [...fixture.statuses.values()].join(" ");
+  if (count === 0) {
+    assert.doesNotMatch(hint, /\b[1-9]\d*\b/);
+    return;
+  }
+  assert.match(hint, new RegExp(`\\b${count}\\b`));
+  assert.match(hint, /pending|review/i);
+}
+
+async function reviewChoice(fixture: any, marker: string, action: string, edit?: string) {
+  fixture.selections.push((choices: string[]) => choices.find((choice) => choice.includes(marker)));
+  fixture.selections.push(action);
+  if (edit !== undefined) fixture.edits.push(edit);
+  await fixture.command("review");
+}
+
+test("auto learning requires three confirmed turns and thirty seconds settled idle", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t);
+  await fixture.emit("session_start");
+  await humanTurns(fixture, 2);
+  await advance(60_000);
+  assert.equal(fixture.calls.length, 0);
+  await confirmInput(fixture, "third durable preference");
+  await fixture.emit("agent_start");
+  await advance(60_000);
+  assert.equal(fixture.calls.length, 0);
+  await fixture.emit("agent_settled");
+  await advance(29_999);
+  assert.equal(fixture.calls.length, 0);
+  await advance(1);
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(fixture.stores[0]!.listSemantic("pending").length, 1);
+  assert.equal(fixture.stores[0]!.listLessons("pending").length, 1);
+  assertPendingHint(fixture, 2);
+  assert.doesNotMatch(await fixture.search("helix"), /helix/);
+  assert.equal(await confirmInput(fixture, "helix"), undefined);
+  await reviewChoice(fixture, "helix", "accept");
+  assert.match(await fixture.search("helix"), /helix/);
+  assertPendingHint(fixture, 1);
+});
+
+test("auto learning requires three new turns after consuming its previous batch", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t);
+  await fixture.emit("session_start");
+  await humanTurns(fixture, 3, "first batch");
+  await advance(30_000);
+  assert.equal(fixture.calls.length, 1);
+  await humanTurns(fixture, 2, "second batch");
+  await advance(60_000);
+  assert.equal(fixture.calls.length, 1);
+  await humanTurns(fixture, 1, "third new preference");
+  await advance(30_000);
+  assert.equal(fixture.calls.length, 2);
+  const prompt = JSON.stringify(fixture.calls[1][1]);
+  assert.match(prompt, /second batch|third new preference/);
+  assert.doesNotMatch(prompt, /first batch/);
+});
+
+for (const interruption of ["input", "agent_start"]) {
+  test(`auto idle timer resets on ${interruption}`, async (t) => {
+    const advance = autoClock(t);
+    const fixture = await runtimeFixture(t);
+    await fixture.emit("session_start");
+    await humanTurns(fixture, 3);
+    await advance(20_000);
+    await fixture.emit(interruption, { source: "interactive", text: "new input" });
+    await advance(40_000);
+    assert.equal(fixture.calls.length, 0);
+    await fixture.emit("agent_settled");
+    await advance(29_999);
+    assert.equal(fixture.calls.length, 0);
+    await advance(1);
+    assert.equal(fixture.calls.length, 1);
+  });
+}
+
+for (const gate of ["isIdle", "hasPendingMessages"]) {
+  test(`auto learning rechecks ${gate} at scheduling and timer expiry`, async (t) => {
+    const advance = autoClock(t);
+    const fixture = await runtimeFixture(t);
+    let allowed = false;
+    fixture.ctx[gate] = () => (gate === "isIdle" ? allowed : !allowed);
+    await fixture.emit("session_start");
+    await humanTurns(fixture, 3);
+    await advance(30_000);
+    assert.equal(fixture.calls.length, 0);
+    allowed = true;
+    await fixture.emit("agent_settled");
+    await advance(29_999);
+    allowed = false;
+    await advance(1);
+    assert.equal(fixture.calls.length, 0);
+    allowed = true;
+    await fixture.emit("agent_settled");
+    await advance(30_000);
+    assert.equal(fixture.calls.length, 1);
+  });
+}
+
+test("autoLearn false disables automatic work but manual learn remains available", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t, { autoLearn: false });
+  await fixture.emit("session_start");
+  await humanTurns(fixture, 3);
+  await advance(60_000);
+  assert.equal(fixture.calls.length, 0);
+  await fixture.command("learn");
+  await flushTasks();
+  assert.equal(fixture.calls.length, 1);
+});
+
+test("auto learning excludes injected, historical and custom-message inputs", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t);
+  fixture.ctx.sessionManager.buildContextEntries = () => [
+    { type: "message", message: { role: "user", content: "historical secret" } },
+  ];
+  await fixture.emit("session_start");
+  for (const source of ["extension", "rpc", "injected", "parent"]) {
+    for (let index = 0; index < 3; index += 1) {
+      const text = `${source} secret ${index}`;
+      await fixture.emit("input", { source, text });
+      await fixture.emit("before_agent_start", { messageType: "user", prompt: text });
+      await fixture.emit("agent_settled");
+    }
+  }
+  for (let index = 0; index < 3; index += 1) {
+    const text = `custom secret ${index}`;
+    await fixture.emit("input", { source: "interactive", text });
+    await fixture.emit("before_agent_start", { messageType: "custom", prompt: text });
+    await fixture.emit("agent_settled");
+  }
+  await advance(60_000);
+  assert.equal(fixture.calls.length, 0);
+});
+
+for (const identity of ["worker", "headless"]) {
+  test(`auto timer refuses a runtime that becomes ${identity}`, async (t) => {
+    const advance = autoClock(t);
+    const fixture = await runtimeFixture(t);
+    await fixture.emit("session_start");
+    await humanTurns(fixture, 3);
+    const previous = process.env.PI_SUBAGENT_ID;
+    if (identity === "worker") process.env.PI_SUBAGENT_ID = "fake-worker";
+    else fixture.ctx.hasUI = false;
+    try {
+      await advance(30_000);
+      assert.equal(fixture.calls.length, 0);
+      await fixture.emit("session_shutdown");
+    } finally {
+      if (previous === undefined) delete process.env.PI_SUBAGENT_ID;
+      else process.env.PI_SUBAGENT_ID = previous;
+    }
+  });
+}
+
+for (const starter of ["auto", "manual"]) {
+  test(
+    `auto and manual learning never overlap when ${starter} starts first`,
+    { timeout: 2000 },
+    async (t) => {
+      const advance = autoClock(t);
+      const pending = deferred<any>();
+      const fixture = await runtimeFixture(t, { complete: () => pending.promise });
+      await fixture.emit("session_start");
+      await humanTurns(fixture, 3);
+      if (starter === "auto") {
+        await advance(30_000);
+        assert.equal(fixture.calls.length, 1);
+        await fixture.command("learn");
+      } else {
+        await advance(29_999);
+        await fixture.command("learn");
+        await advance(1);
+      }
+      await fixture.emit("agent_settled");
+      await advance(30_000);
+      assert.equal(fixture.calls.length, 1);
+      pending.resolve(modelResult());
+      await flushTasks();
+      assert.equal(fixture.stores[0]!.listSemantic("pending").length, 1);
+    },
+  );
+}
+
+for (const reason of ["shutdown", "reload"]) {
+  test(`auto pending timer is cleared before ${reason}`, async (t) => {
+    const advance = autoClock(t);
+    const fixture = await runtimeFixture(t);
+    await fixture.emit("session_start");
+    await humanTurns(fixture, 3);
+    await advance(29_999);
+    await fixture.emit("session_shutdown", { reason });
+    await advance(60_000);
+    assert.equal(fixture.calls.length, 0);
+    assert.equal(fixture.statuses.size, 0);
+  });
+
+  test(
+    `auto inflight learning aborts on ${reason} without awaiting or stale writes`,
+    { timeout: 2000 },
+    async (t) => {
+      const advance = autoClock(t);
+      const pending = deferred<any>();
+      const fixture = await runtimeFixture(t, { complete: () => pending.promise });
+      await fixture.emit("session_start");
+      await humanTurns(fixture, 3);
+      await advance(30_000);
+      assert.equal(fixture.calls.length, 1);
+      const signal = fixture.calls[0][2].signal;
+      await fixture.emit("session_shutdown", { reason });
+      assert.equal(signal.aborted, true);
+      await flushTasks();
+      const statusUpdates = fixture.statusUpdates.length;
+      const notices = fixture.notices.length;
+      pending.resolve(modelResult());
+      await flushTasks();
+      await advance(60_000);
+      assert.equal(fixture.statusUpdates.length, statusUpdates);
+      assert.equal(fixture.notices.length, notices);
+      const persisted = new MemoryStore(fixture.databasePaths[0]!);
+      try {
+        assert.equal(persisted.listSemantic("pending").length, 0);
+        assert.equal(persisted.listLessons("pending").length, 0);
+      } finally {
+        persisted.close();
+      }
+    },
+  );
+}
+
+test("auto learning waits for UI prompts and a full idle period after they close", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t);
+  await fixture.emit("session_start");
+  await humanTurns(fixture, 3);
+  await advance(20_000);
+  await fixture.emit("ui_prompt_start");
+  await fixture.emit("agent_settled");
+  await advance(60_000);
+  assert.equal(fixture.calls.length, 0);
+  await fixture.emit("ui_prompt_end");
+  await advance(29_999);
+  assert.equal(fixture.calls.length, 0);
+  await advance(1);
+  assert.equal(fixture.calls.length, 1);
+});
+
+test(
+  "memory review cancels auto idle work until its dialog returns",
+  { timeout: 2000 },
+  async (t) => {
+    const advance = autoClock(t);
+    const fixture = await runtimeFixture(t, {
+      seedStore: (store: MemoryStore) => store.addSemantic("pref.editor", "helix"),
+    });
+    await fixture.emit("session_start");
+    await humanTurns(fixture, 3);
+    await advance(20_000);
+    const selection = deferred<any>();
+    fixture.selections.push(() => selection.promise);
+    const reviewing = fixture.command("review");
+    await flushTasks();
+    await advance(60_000);
+    assert.equal(fixture.calls.length, 0);
+    selection.resolve(undefined);
+    await reviewing;
+    await advance(29_999);
+    assert.equal(fixture.calls.length, 0);
+    await advance(1);
+    assert.equal(fixture.calls.length, 1);
+  },
+);
+
+test("pending hint restores candidates and follows all human review actions", async (t) => {
+  const fixture = await runtimeFixture(t, {
+    seedStore: (store: MemoryStore) => {
+      store.addSemantic("pref.editor", "helix");
+      store.addSemantic("pref.language", "rust");
+      store.addLesson("Verify before publishing");
+      store.addLesson("Ask before push");
+    },
+  });
+  await fixture.emit("session_start");
+  assertPendingHint(fixture, 4);
+  await reviewChoice(fixture, "helix", "accept");
+  assertPendingHint(fixture, 3);
+  await reviewChoice(fixture, "rust", "reject");
+  assertPendingHint(fixture, 2);
+  await reviewChoice(fixture, "Verify before publishing", "edit", "Review before publishing");
+  assertPendingHint(fixture, 2);
+  await reviewChoice(fixture, "Review before publishing", "forget");
+  assertPendingHint(fixture, 1);
+  await reviewChoice(fixture, "Ask before push", "accept");
+  assertPendingHint(fixture, 0);
+});
 
 test("only the interactive main TUI is eligible, depth is not an identity", () => {
   for (const mode of ["rpc", "print", "sdk", undefined]) {
@@ -293,6 +626,41 @@ test("human edit overrides a high-confidence fact and requires reapproval", asyn
   assert.equal(fixture.dialogs.at(-1), "helix");
   assert.equal(fixture.stores[0]!.getSemantic("pref.editor")?.value, "neovim");
   assert.equal(fixture.stores[0]!.getSemantic("pref.editor")?.status, "pending");
+});
+
+test("human acceptance cannot approve an unseen replacement fact during review", async (t) => {
+  const extraction = deferred<any>();
+  const action = deferred<any>();
+  const fixture = await runtimeFixture(t, {
+    complete: () => extraction.promise,
+    seedStore: (store: MemoryStore) => store.addSemantic("pref.editor", "displayed-editor"),
+  });
+  await fixture.emit("session_start");
+  await confirmInput(fixture, "I prefer the helix editor.");
+  await fixture.command("learn");
+  fixture.selections.push((choices: string[]) =>
+    choices.find((choice) => choice.includes("displayed-editor")),
+  );
+  fixture.selections.push(() => action.promise);
+  const reviewing = fixture.command("review");
+  await flushTasks();
+  assert.ok(fixture.dialogs[0].some((choice: string) => choice.includes("displayed-editor")));
+  assert.ok(fixture.dialogs[1].includes("accept"));
+  extraction.resolve(modelResult());
+  await flushTasks();
+  assert.equal(fixture.stores[0]!.getSemantic("pref.editor")?.value, "helix");
+  const notificationsBeforeAcceptance = fixture.notifications.length;
+  action.resolve("accept");
+  await reviewing;
+  assert.equal(fixture.stores[0]!.getSemantic("pref.editor")?.status, "pending");
+  assert.doesNotMatch(await fixture.search("helix"), /helix/);
+  assert.equal(await confirmInput(fixture, "helix"), undefined);
+  assertPendingHint(fixture, 2);
+  assert.ok(
+    fixture.notifications
+      .slice(notificationsBeforeAcceptance)
+      .some((notice) => notice.level === "warning" || notice.level === "error"),
+  );
 });
 
 test("forget query reaches accepted lessons older than the default page", async (t) => {

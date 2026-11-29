@@ -14,9 +14,13 @@ const DEFAULT_MODEL = "openai-codex/gpt-6-luna";
 const MAX_INPUT_COUNT = 20;
 const MAX_INPUT_CHARS = 2000;
 const MODEL_TIMEOUT_MS = 45_000;
+export const AUTO_LEARN_MIN_INPUTS = 3;
+export const AUTO_LEARN_IDLE_MS = 30_000;
+export const MEMORY_STATUS_KEY = "memory";
 
 type MemorySettings = {
   enabled: boolean;
+  autoLearn: boolean;
   consolidationModel: string;
   lessonInjection: "all" | "selective";
 };
@@ -66,6 +70,7 @@ export async function readMemorySettings(
     const merged = loader.mergeExtensionSettings(defaults, preferences);
     return {
       enabled: merged.enabled !== false,
+      autoLearn: merged.autoLearn !== false,
       consolidationModel:
         typeof merged.consolidationModel === "string" ? merged.consolidationModel : DEFAULT_MODEL,
       lessonInjection: merged.lessonInjection === "all" ? "all" : "selective",
@@ -140,6 +145,7 @@ async function learnFromInputs(
   inputs: readonly string[],
   settings: MemorySettings,
   signal: AbortSignal,
+  isCurrent: () => boolean,
 ): Promise<number> {
   const modelRef = parseModel(settings.consolidationModel);
   if (!modelRef) throw new Error("consolidationModel must be provider/model-id");
@@ -187,6 +193,7 @@ async function learnFromInputs(
   const response = result.content
     .map((part: any) => (part.type === "text" ? part.text : ""))
     .join("\n");
+  if (!isCurrent()) throw new Error("Memory session is no longer current");
   const project = ctx.cwd ? projectSlug(ctx.cwd) : undefined;
   return applyExtracted(store, parseConsolidationResponse(response), project);
 }
@@ -202,11 +209,13 @@ async function reviewPending(
     ...lessons.map((lesson) => ({
       label: `lesson:${lesson.id}`,
       detail: lesson.rule,
+      expected: lesson.rule,
       choice: `Lesson ${lesson.id.slice(0, 8)}: ${lesson.rule}`,
     })),
     ...facts.map((fact) => ({
       label: `fact:${fact.key}`,
       detail: `${fact.key}: ${fact.value}`,
+      expected: fact.value,
       choice: `Fact ${fact.key}: ${fact.value}`,
     })),
   ];
@@ -226,7 +235,10 @@ async function reviewPending(
   if (!action || !isCurrent()) return;
   if (item.label.startsWith("lesson:")) {
     const id = item.label.slice("lesson:".length);
-    if (action === "accept") store.setLessonStatus(id, "accepted");
+    if (action === "accept" && !store.setLessonStatus(id, "accepted", item.expected)) {
+      notify(ctx, "Memory changed during review; review it again before accepting.", "warning");
+      return;
+    }
     if (action === "reject") store.setLessonStatus(id, "rejected");
     if (action === "forget") store.deleteLesson(id);
     if (action === "edit") {
@@ -235,7 +247,10 @@ async function reviewPending(
     }
   } else {
     const key = item.label.slice("fact:".length);
-    if (action === "accept") store.setSemanticStatus(key, "accepted");
+    if (action === "accept" && !store.setSemanticStatus(key, "accepted", item.expected)) {
+      notify(ctx, "Memory changed during review; review it again before accepting.", "warning");
+      return;
+    }
     if (action === "reject") store.setSemanticStatus(key, "rejected");
     if (action === "forget") store.deleteSemantic(key);
     if (action === "edit") {
@@ -254,6 +269,7 @@ export default function memoryExtension(
   let store: MemoryStore | undefined;
   let settings: MemorySettings = {
     enabled: true,
+    autoLearn: true,
     consolidationModel: DEFAULT_MODEL,
     lessonInjection: "selective",
   };
@@ -264,6 +280,11 @@ export default function memoryExtension(
   let observedInputs: string[] = [];
   let confirmedInputs: ConfirmedInput[] = [];
   let nextInputId = 0;
+  let lastAutoAttemptInputId = 0;
+  let autoTimer: ReturnType<typeof setTimeout> | undefined;
+  let currentContext: any;
+  let settled = false;
+  let uiPromptActive = false;
 
   const readSettings = dependencies?.readSettings ?? readMemorySettings;
   const openDatabase =
@@ -271,9 +292,135 @@ export default function memoryExtension(
     ((path) => openLocalDatabase(path, (safePath) => new MemoryStore(safePath)));
   const getStore = (ctx: any) => getEligibleStore(store, ctx);
 
+  function clearAutoTimer(): void {
+    if (autoTimer !== undefined) clearTimeout(autoTimer);
+    autoTimer = undefined;
+  }
+
+  function recordActivity(): void {
+    settled = false;
+    clearAutoTimer();
+  }
+
+  function updatePendingHint(ctx: any): void {
+    if (!ctx?.hasUI) return;
+    const count = getStore(ctx)?.countPending() ?? 0;
+    const pending = count > 0 ? `${count} pending · /memory review` : "";
+    const activity = learning ? "learning …" : "";
+    const hint = [activity, pending].filter(Boolean).join(" · ");
+    ctx.ui.setStatus(MEMORY_STATUS_KEY, hint ? `Memory: ${hint}` : undefined);
+  }
+
+  function isCurrentSession(ctx: any, activeStore: MemoryStore, token: number): boolean {
+    return !closed && generation === token && getStore(ctx) === activeStore;
+  }
+
+  function startLearning(ctx: any, automatic = false): void {
+    const activeStore = getStore(ctx);
+    if (!activeStore || closed) return;
+    if (learning) {
+      if (!automatic) notify(ctx, "Memory learning is already running.", "warning");
+      return;
+    }
+    if (confirmedInputs.length === 0) {
+      if (!automatic) {
+        notify(ctx, "No confirmed human input is available to learn from.", "warning");
+      }
+      return;
+    }
+    clearAutoTimer();
+    const sessionGeneration = generation;
+    const controller = new AbortController();
+    const isCurrent = () => isCurrentSession(ctx, activeStore, sessionGeneration);
+    let timedOut = false;
+    learnController = controller;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, MODEL_TIMEOUT_MS);
+    timeout.unref?.();
+    const inputBatch = [...confirmedInputs];
+    // A failed automatic attempt needs fresh human turns, not another idle notification.
+    lastAutoAttemptInputId = nextInputId;
+    const work = raceWithAbort(
+      learnFromInputs(
+        ctx,
+        activeStore,
+        inputBatch.map((input) => input.text),
+        settings,
+        controller.signal,
+        isCurrent,
+      ),
+      controller.signal,
+    );
+    learning = work;
+    updatePendingHint(ctx);
+    void work
+      .then((count) => {
+        if (!isCurrent()) return;
+        const consumed = new Set(inputBatch.map((input) => input.id));
+        confirmedInputs = confirmedInputs.filter((input) => !consumed.has(input.id));
+        updatePendingHint(ctx);
+        notify(ctx, `${count} candidate memories added for review.`);
+      })
+      .catch((error) => {
+        if (!isCurrent()) return;
+        const message = timedOut
+          ? "Memory learning timed out; inputs remain available to retry."
+          : `Memory learning failed: ${String(error)}`;
+        notify(ctx, message, "error");
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        if (learnController === controller) learnController = undefined;
+        if (learning === work) learning = undefined;
+        if (!isCurrent()) return;
+        updatePendingHint(ctx);
+        if (settled) scheduleAutoLearning(currentContext);
+      });
+    if (!automatic) notify(ctx, "Memory learning started. New candidates will require review.");
+  }
+
+  function canAutoLearn(ctx: any): boolean {
+    const freshInputs = confirmedInputs.filter((input) => input.id > lastAutoAttemptInputId);
+    return (
+      !closed &&
+      settings.autoLearn !== false &&
+      settled &&
+      !uiPromptActive &&
+      !learning &&
+      getStore(ctx) !== undefined &&
+      freshInputs.length >= AUTO_LEARN_MIN_INPUTS &&
+      ctx.isIdle?.() === true &&
+      ctx.hasPendingMessages?.() === false
+    );
+  }
+
+  function scheduleAutoLearning(ctx: any): void {
+    clearAutoTimer();
+    currentContext = ctx;
+    if (!canAutoLearn(ctx)) return;
+    const sessionGeneration = generation;
+    const activeStore = store;
+    autoTimer = setTimeout(() => {
+      autoTimer = undefined;
+      if (
+        generation !== sessionGeneration ||
+        store !== activeStore ||
+        currentContext !== ctx ||
+        !canAutoLearn(ctx)
+      ) {
+        return;
+      }
+      startLearning(ctx, true);
+    }, AUTO_LEARN_IDLE_MS);
+    autoTimer.unref?.();
+  }
+
   registerSearchTool(pi, getStore);
 
   pi.on("input", (event: InputEvent, ctx) => {
+    recordActivity();
     if (!isMainInteractiveContext(ctx) || event.source !== "interactive") return;
     const text = event.text?.trim();
     if (!text || text.length > MAX_INPUT_CHARS) return;
@@ -282,34 +429,59 @@ export default function memoryExtension(
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    recordActivity();
+    uiPromptActive = false;
+    clearPendingHint();
+    currentContext = ctx;
     closed = true;
     generation += 1;
     learnController?.abort();
     learnController = undefined;
+    learning = undefined;
     store?.close();
     store = undefined;
     observedInputs = [];
     confirmedInputs = [];
+    lastAutoAttemptInputId = nextInputId;
     if (!isMainInteractiveContext(ctx)) return;
     const sessionGeneration = generation;
     closed = false;
     try {
-      settings = await readSettings();
-      if (closed || generation !== sessionGeneration || !settings.enabled) return;
-      store = await openDatabase(stateDatabasePath());
+      const loadedSettings = await readSettings();
+      if (closed || generation !== sessionGeneration) return;
+      settings = loadedSettings;
+      if (!settings.enabled) return;
+      const openedStore = await openDatabase(stateDatabasePath());
       if (closed || generation !== sessionGeneration) {
-        store.close();
-        store = undefined;
+        openedStore.close();
         return;
       }
+      store = openedStore;
+      updatePendingHint(ctx);
     } catch (error) {
-      const isCurrent = !closed && generation === sessionGeneration;
+      if (closed || generation !== sessionGeneration) return;
       closed = true;
-      if (isCurrent) notify(ctx, error instanceof Error ? error.message : String(error), "error");
+      notify(ctx, error instanceof Error ? error.message : String(error), "error");
     }
   });
 
+  pi.on("agent_start", recordActivity);
+  pi.on("tool_execution_start", recordActivity);
+  pi.on("ui_prompt_start", () => {
+    uiPromptActive = true;
+    clearAutoTimer();
+  });
+  pi.on("ui_prompt_end", (_event, ctx) => {
+    uiPromptActive = false;
+    if (settled) scheduleAutoLearning(ctx);
+  });
+  pi.on("agent_settled", (_event, ctx) => {
+    settled = true;
+    scheduleAutoLearning(ctx);
+  });
+
   pi.on("before_agent_start", (event: StartEvent, ctx) => {
+    recordActivity();
     const currentStore = getStore(ctx);
     if (!currentStore || event.messageType !== "user" || !event.prompt) {
       observedInputs = [];
@@ -347,6 +519,8 @@ export default function memoryExtension(
   pi.registerCommand("memory", {
     description: "Learn, review, search, and forget approved memory",
     handler: async (args, ctx) => {
+      clearAutoTimer();
+      currentContext = ctx;
       const activeStore = getStore(ctx);
       if (!activeStore) {
         notify(ctx, "Memory is available only in the main interactive TUI.", "warning");
@@ -354,65 +528,18 @@ export default function memoryExtension(
       }
       const action = args.trim().split(/\s+/, 1)[0] || "review";
       if (action === "learn") {
-        if (learning) {
-          notify(ctx, "Memory learning is already running.", "warning");
-          return;
-        }
-        if (confirmedInputs.length === 0) {
-          notify(ctx, "No confirmed human input is available to learn from.", "warning");
-          return;
-        }
-        const sessionGeneration = generation;
-        const controller = new AbortController();
-        let timedOut = false;
-        learnController = controller;
-        const timeout = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, MODEL_TIMEOUT_MS);
-        const inputBatch = [...confirmedInputs];
-        learning = raceWithAbort(
-          learnFromInputs(
-            ctx,
-            activeStore,
-            inputBatch.map((input) => input.text),
-            settings,
-            controller.signal,
-          ),
-          controller.signal,
-        );
-        const work = learning;
-        void work
-          .then((count) => {
-            if (!closed && sessionGeneration === generation && store === activeStore) {
-              const consumed = new Set(inputBatch.map((input) => input.id));
-              confirmedInputs = confirmedInputs.filter((input) => !consumed.has(input.id));
-              notify(ctx, `${count} candidate memories added for review.`);
-            }
-          })
-          .catch((error) => {
-            if (!closed && sessionGeneration === generation) {
-              const message = timedOut
-                ? "Memory learning timed out; inputs remain available to retry."
-                : `Memory learning failed: ${String(error)}`;
-              notify(ctx, message, "error");
-            }
-          })
-          .finally(() => {
-            clearTimeout(timeout);
-            if (learnController === controller) learnController = undefined;
-            if (learning === work) learning = undefined;
-          });
-        notify(ctx, "Memory learning started. New candidates will require review.");
+        startLearning(ctx);
         return;
       }
       if (action === "review") {
         const reviewGeneration = generation;
-        await reviewPending(
-          activeStore,
-          ctx,
-          () => !closed && generation === reviewGeneration && store === activeStore,
+        await reviewPending(activeStore, ctx, () =>
+          isCurrentSession(ctx, activeStore, reviewGeneration),
         );
+        if (isCurrentSession(ctx, activeStore, reviewGeneration)) {
+          updatePendingHint(ctx);
+          scheduleAutoLearning(ctx);
+        }
         return;
       }
       if (action === "search") {
@@ -422,6 +549,7 @@ export default function memoryExtension(
           ...activeStore.searchAccepted(query).map((lesson) => lesson.rule),
         ];
         notify(ctx, results.join("\n") || "No accepted memories found.");
+        scheduleAutoLearning(ctx);
         return;
       }
       if (action === "forget") {
@@ -430,23 +558,40 @@ export default function memoryExtension(
         await forgetMemory(
           activeStore,
           ctx,
-          () => !closed && generation === forgetGeneration && store === activeStore,
+          () => isCurrentSession(ctx, activeStore, forgetGeneration),
           query,
         );
+        if (isCurrentSession(ctx, activeStore, forgetGeneration)) {
+          updatePendingHint(ctx);
+          scheduleAutoLearning(ctx);
+        }
         return;
       }
       notify(
         ctx,
         "Use /memory learn, /memory review, /memory search <query>, or /memory forget [query].",
       );
+      scheduleAutoLearning(ctx);
     },
   });
 
+  function clearPendingHint(): void {
+    try {
+      if (currentContext?.hasUI) currentContext.ui.setStatus(MEMORY_STATUS_KEY, undefined);
+    } catch {
+      // Session replacement may already have invalidated the old UI context.
+    }
+  }
+
   pi.on("session_shutdown", () => {
+    recordActivity();
+    clearPendingHint();
+    currentContext = undefined;
     closed = true;
     generation += 1;
     learnController?.abort();
     learnController = undefined;
+    learning = undefined;
     const oldStore = store;
     store = undefined;
     oldStore?.close();

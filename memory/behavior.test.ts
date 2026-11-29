@@ -243,6 +243,7 @@ test("settings merge managed defaults with PI_CODING_AGENT_DIR preferences", asy
   await mkdir(join(root, "defaults"));
   const builtins = await readMemorySettings();
   assert.equal(builtins.enabled, true);
+  assert.equal(builtins.autoLearn, true);
   assert.equal(builtins.consolidationModel, "openai-codex/gpt-6-luna");
   await writeFile(
     join(root, "defaults", "memory.json"),
@@ -255,15 +256,25 @@ test("settings merge managed defaults with PI_CODING_AGENT_DIR preferences", asy
   assert.equal(modelOnly.enabled, true);
   assert.equal(modelOnly.consolidationModel, "test-provider/test-model");
   assert.equal(modelOnly.lessonInjection, "all");
+  assert.equal(modelOnly.autoLearn, true);
+  await writeFile(
+    join(root, "defaults", "memory.json"),
+    JSON.stringify({ autoLearn: false, lessonInjection: "all" }),
+  );
+  assert.equal((await readMemorySettings()).autoLearn, false);
+  await writeFile(join(root, "memory.json"), JSON.stringify({ autoLearn: true }));
+  assert.equal((await readMemorySettings()).autoLearn, true);
   await writeFile(
     join(root, "memory.json"),
     JSON.stringify({
       enabled: false,
+      autoLearn: false,
       consolidationModel: "override/model",
     }),
   );
   const overrides = await readMemorySettings();
   assert.equal(overrides.enabled, false);
+  assert.equal(overrides.autoLearn, false);
   assert.equal(overrides.consolidationModel, "override/model");
   assert.equal(overrides.lessonInjection, "all");
 });

@@ -17,16 +17,27 @@ let
     "mcp"
   ];
   memoryDefaults = evaluate { extensions.memory.enable = true; };
+  memoryNamedFalse = evaluate {
+    extensions.memory = {
+      enable = true;
+      autoLearn = false;
+    };
+  };
   memoryOverride = evaluate {
     extensions.memory = {
       enable = true;
+      autoLearn = true;
       consolidationModel = "openai-codex/override";
+      settings.autoLearn = false;
       settings.nested.custom = true;
       settings.consolidationModel = "openai-codex/raw-override";
     };
   };
   memoryDefaultJSON = builtins.fromJSON (
     memoryDefaults.home.file.".pi/agent/defaults/memory.json".text
+  );
+  memoryNamedFalseJSON = builtins.fromJSON (
+    memoryNamedFalse.home.file.".pi/agent/defaults/memory.json".text
   );
   memoryOverrideJSON = builtins.fromJSON (
     memoryOverride.home.file.".pi/agent/defaults/memory.json".text
@@ -149,6 +160,7 @@ assert
   && valid sandbox
   && valid withPackages
   && valid memoryDefaults
+  && valid memoryNamedFalse
   && valid memoryOverride
   && valid knowledgeSearch
   && valid knowledgeSearchDefaults;
@@ -208,9 +220,19 @@ assert
 assert idle.cheapCompactionModel == "cheap";
 assert memoryDefaults.home.file ? ".pi/agent/extensions/memory";
 assert memoryDefaults.home.file ? ".pi/agent/extensions/shared";
-assert memoryDefaultJSON == { consolidationModel = "openai-codex/gpt-6-luna"; };
+assert
+  memoryDefaultJSON == {
+    autoLearn = true;
+    consolidationModel = "openai-codex/gpt-6-luna";
+  };
+assert
+  memoryNamedFalseJSON == {
+    autoLearn = false;
+    consolidationModel = "openai-codex/gpt-6-luna";
+  };
 assert
   memoryOverrideJSON == {
+    autoLearn = false;
     consolidationModel = "openai-codex/raw-override";
     nested.custom = true;
   };

@@ -115,14 +115,18 @@ Named options or `.settings` write `idle-context-warning.json`
 
 ### memory
 
-`extensions.memory.consolidationModel`, default `"openai-codex/gpt-6-luna"`, writes
-`defaults/memory.json`. `extensions.memory.settings` can override it; the extension merges that
-managed default with the writable `memory.json` preference file.
+`extensions.memory.consolidationModel`, default `"openai-codex/gpt-6-luna"`, and
+`extensions.memory.autoLearn`, default `true`, write `defaults/memory.json`. Raw
+`extensions.memory.settings` values override these named options and merge with the writable
+`memory.json` preference file.
 
-Memory is available only in the main interactive session. `/memory learn` explicitly extracts
-candidate memories from confirmed human input; `/memory review` lets you accept, edit, reject or
-forget candidates. Accepted facts and lessons can be recalled in later main-session prompts. SQLite
-state is stored under `$XDG_STATE_HOME/pi-memory/memory.db`, falling back to
+Memory is available only in the main interactive session. Automatic learning starts after at least
+three genuine human turns, then waits until the agent has settled and been idle for 30 seconds. Busy
+agent work or queued activity postpones it. Set `autoLearn = false` to disable automatic learning;
+`/memory learn` remains available for manual learning. The pending-candidate count is shown as a
+status hint. Every candidate still requires human review: `/memory review` lets you accept, edit,
+reject or forget it. Accepted facts and lessons can be recalled in later main-session prompts.
+SQLite state is stored under `$XDG_STATE_HOME/pi-memory/memory.db`, falling back to
 `~/.local/state/pi-memory/memory.db`. Shutdown is nonblocking and does not trigger model
 consolidation.
 

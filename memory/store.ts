@@ -208,11 +208,14 @@ export class MemoryStore {
     });
   }
 
-  setSemanticStatus(key: string, status: ReviewStatus): boolean {
+  setSemanticStatus(key: string, status: ReviewStatus, expectedValue?: string): boolean {
     return this.transaction(() => {
       const result = this.db
-        .prepare("UPDATE semantic SET status = ? WHERE key = ?")
-        .run(status, key.toLowerCase());
+        .prepare(`
+          UPDATE semantic SET status = ? WHERE key = ?
+            AND (? IS NULL OR (value = ? AND status = 'pending'))
+        `)
+        .run(status, key.toLowerCase(), expectedValue ?? null, expectedValue ?? null);
       if (result.changes > 0) this.logEvent(status, "semantic", key.toLowerCase());
       return result.changes > 0;
     });
@@ -419,9 +422,14 @@ export class MemoryStore {
     };
   }
 
-  setLessonStatus(id: string, status: ReviewStatus): boolean {
+  setLessonStatus(id: string, status: ReviewStatus, expectedRule?: string): boolean {
     return this.transaction(() => {
-      const result = this.db.prepare("UPDATE lessons SET status = ? WHERE id = ?").run(status, id);
+      const result = this.db
+        .prepare(`
+          UPDATE lessons SET status = ? WHERE id = ?
+            AND (? IS NULL OR (rule = ? AND status = 'pending' AND is_deleted = 0))
+        `)
+        .run(status, id, expectedRule ?? null, expectedRule ?? null);
       if (result.changes > 0) this.logEvent(status, "lesson", id);
       return result.changes > 0;
     });
@@ -458,6 +466,18 @@ export class MemoryStore {
     return this.db
       .prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?")
       .all(limit) as MemoryEvent[];
+  }
+
+  countPending(): number {
+    this.assertOpen();
+    const row = this.db
+      .prepare(`
+        SELECT (SELECT COUNT(*) FROM semantic WHERE status = 'pending')
+          + (SELECT COUNT(*) FROM lessons WHERE status = 'pending' AND is_deleted = 0)
+          AS count
+      `)
+      .get() as { count: number };
+    return row.count;
   }
 
   stats(): { semantic: number; lessons: number; events: number } {

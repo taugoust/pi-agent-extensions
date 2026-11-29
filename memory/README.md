@@ -5,12 +5,27 @@ Adapted from [`samfoy/pi-memory`](https://github.com/samfoy/pi-memory), upstream
 [`LICENSE`](./LICENSE) for provenance and attribution.
 
 The extension only opens memory in a main interactive TUI session. It records no transcript history.
-Learning is an explicit `/memory learn` action over user inputs observed from Pi's `input` event
-with `source: "interactive"` and matched to a user-started run. The extraction model is
-`openai-codex/gpt-6-luna` by default and is called through Pi's built-in model registry.
+Automatic learning is enabled by default. After at least **3 new confirmed human turns**, it waits
+for **30 seconds of continuous idle after `agent_settled`** before extracting candidates. Activity,
+new input, agent starts, and human dialogs cancel the idle timer; busy sessions and queued messages
+prevent automatic requests. Only user inputs observed from Pi's `input` event with
+`source: "interactive"` and matched to a user-started run are eligible. Worker, coordinator-worker,
+and headless sessions cannot learn. The extraction model is `openai-codex/gpt-6-luna` by default and
+is called through Pi's built-in model registry.
+
+`/memory learn` is the manual fallback, including when `autoLearn` is false. Both triggers use the
+same bounded, cancellable extraction. Successful extraction consumes only its input snapshot,
+preserving concurrent new inputs. Provider errors retain inputs for manual retry; automatic retry
+requires 3 fresh human turns, so idle alone cannot cause a retry cost loop. Shutdown, reload, and
+session switches cancel timers and in-flight learning without starting or waiting for extraction.
 
 New facts and lessons are pending and are not searchable or recalled until accepted with
-`/memory review`. Review offers accept, edit, reject, and forget. `/memory search <query>` and
+`/memory review`; no model can approve them. A small `Memory: N pending · /memory review` status
+hint counts all pending facts and undeleted lessons, restores on startup, and updates after learning
+and review. While extraction is running, the same hint also shows `learning …`; completion restores
+the pending count or clears the hint. Review offers accept, edit, reject, and forget. Acceptance
+atomically checks the displayed content is still pending and unchanged; otherwise it asks you to
+review again rather than approving an unseen replacement. `/memory search <query>` and
 `/memory forget [query]` operate on approved memory. Accepted memory is injected only into later
 user runs when relevant, with a short verification caveat.
 
@@ -23,10 +38,11 @@ rollback-journal files are rejected, including dangling links.
 
 Defaults are loaded through the shared extension settings loader from
 `$PI_CODING_AGENT_DIR/defaults/memory.json`; optional user preferences are read from
-`$PI_CODING_AGENT_DIR/memory.json`. The default model setting is:
+`$PI_CODING_AGENT_DIR/memory.json`. The automatic-learning and model defaults are:
 
 ```json
 {
+  "autoLearn": true,
   "consolidationModel": "openai-codex/gpt-6-luna"
 }
 ```
@@ -35,9 +51,11 @@ Project-scoped facts and lessons use a readable slug plus a hash of the canonica
 This prevents same-basename projects from sharing scoped memory. Moving a project to another
 canonical path intentionally creates a separate scope.
 
-Supported settings are `enabled` (boolean), `consolidationModel` (`provider/model-id`), and
-`lessonInjection` (`selective` or `all`). Defaults and preferences merge using the shared public
-extension-settings convention.
+Supported settings are `enabled` (boolean), `autoLearn` (boolean, default `true`),
+`consolidationModel` (`provider/model-id`), and `lessonInjection` (`selective` or `all`). Set
+`"autoLearn": false` in the user preference document to disable automatic extraction while retaining
+manual learning. Defaults and preferences merge using the shared public extension-settings
+convention, with user preferences taking precedence.
 
 ## Runtime tests
 
