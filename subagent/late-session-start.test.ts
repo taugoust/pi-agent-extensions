@@ -104,7 +104,7 @@ test("late session_start after session_shutdown creates no manager or owner leas
 });
 
 test(
-  "shutdown disposes managers from a completed start; a later start stays inert",
+  "shutdown disposes managers from a completed start. A later start stays inert.",
   { skip: !linux },
   async () => {
     const pi = createPi();
