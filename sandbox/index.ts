@@ -3409,7 +3409,9 @@ function autoApprovalContext(state: SupervisorState, approval: ApprovalRequest) 
   ].filter((root): root is string => typeof root === "string" && root.startsWith("/"));
   return {
     workspaceRoots: Array.from(new Set(roots)),
-    requester: approvalRequester(approval, state.subagentCwds, state.ctx?.cwd),
+    requester: approvalRequester(approval, state.subagentCwds, state.ctx?.cwd, (path) =>
+      virtualToAbsolute(metadata, path),
+    ),
     latestUserMessage: latestUserMessage(state.ctx),
   } satisfies AutoApprovalContext;
 }

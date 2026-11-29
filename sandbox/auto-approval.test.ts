@@ -411,6 +411,178 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(context.tools[0].name, "approval_decision");
 }
 
+// --- AgentSH approval origin ----------------------------------------------------
+{
+  const write = (path: string, origin?: ApprovalRequest["origin"]): ApprovalRequest => ({
+    ...file(path),
+    ...(origin ? { origin } : {}),
+  });
+  const ctx = (requester: AutoApprovalContext["requester"], roots = [repo]) => ({
+    workspaceRoots: roots,
+    requester,
+  });
+  const registered = new Map([["sub-1", join(wt, "src")]]);
+
+  // Origin present and matching the subagent's own worktree.
+  const own = write(join(wt, "src/a.ts"), { subagent_id: "sub-1", cwd: join(wt, "src") });
+  const ownRequester = approvalRequester(own, registered, repo);
+  assert.deepEqual(ownRequester, {
+    kind: "subagent",
+    label: undefined,
+    cwd: join(wt, "src"),
+    subagentId: "sub-1",
+    ownWorktreeOnly: true,
+  });
+  assert.ok(ruleApproval(own, ctx(ownRequester)));
+  // The same subagent writing into a sibling worktree goes to the classifier.
+  const sibling = write(join(other, "src/b.ts"), { subagent_id: "sub-1", cwd: join(wt, "src") });
+  assert.equal(ruleApproval(sibling, ctx(approvalRequester(sibling, registered, repo))), undefined);
+
+  // An origin cwd in another worktree does not move a known subagent's worktree.
+  const moved = write(join(other, "src/b.ts"), { subagent_id: "sub-1", cwd: join(other, "src") });
+  const movedRequester = approvalRequester(moved, registered, repo);
+  assert.equal(movedRequester.cwd, join(wt, "src"));
+  assert.equal(ruleApproval(moved, ctx(movedRequester)), undefined);
+  // An unknown subagent is judged by its origin cwd.
+  const unknown = approvalRequester(
+    write(join(other, "src/b.ts"), { subagent_id: "sub-2", cwd: join(other, "src") }),
+    registered,
+    repo,
+  );
+  assert.equal(unknown.cwd, join(other, "src"));
+  assert.ok(ruleApproval(write(join(other, "src/b.ts")), ctx(unknown)));
+  assert.equal(ruleApproval(write(join(wt, "src/a.ts")), ctx(unknown)), undefined);
+  // Without a cwd a subagent with an origin gets no worktree rule approvals.
+  const nowhere = approvalRequester(write(join(wt, "x"), { subagent_id: "sub-3" }), registered);
+  assert.equal(ruleApproval(write(join(wt, "src/a.ts")), ctx(nowhere)), undefined);
+
+  // Git metadata: only the subagent's own admin dir when the session is a worktree.
+  const inOther = approvalRequester(
+    write(join(repo, ".git/worktrees/other/index"), { subagent_id: "sub-2", cwd: other }),
+    registered,
+    wt,
+  );
+  const metadata = (rel: string) => ruleApproval(file(join(repo, ".git", rel)), ctx(inOther, [wt]));
+  assert.ok(metadata("worktrees/other/index"));
+  assert.ok(metadata("objects/ab/cdef"));
+  assert.equal(metadata("worktrees/feat/index"), undefined);
+  const outside = approvalRequester(
+    write(join(repo, ".git/objects/ab"), { subagent_id: "sub-2", cwd: unrelated }),
+    registered,
+    wt,
+  );
+  assert.equal(ruleApproval(file(join(repo, ".git/objects/ab")), ctx(outside, [wt])), undefined);
+
+  // The parent is judged by its origin cwd and keeps access to every worktree.
+  const parent = approvalRequester(
+    write(join(other, "src/b.ts"), { cwd: join(other, "src") }),
+    registered,
+    repo,
+  );
+  assert.deepEqual(parent, { kind: "parent", label: undefined, cwd: join(other, "src") });
+  assert.ok(ruleApproval(write(join(wt, "src/a.ts")), ctx(parent)));
+  // The origin actor names the subagent when fields.actor is missing.
+  assert.deepEqual(
+    approvalRequester(
+      write(join(wt, "x"), { actor: { kind: "subagent", label: "w", subagent_id: "sub-1" } }),
+      registered,
+      repo,
+    ),
+    {
+      kind: "subagent",
+      label: "w",
+      cwd: join(wt, "src"),
+      subagentId: "sub-1",
+      ownWorktreeOnly: true,
+    },
+  );
+  // Virtual origin paths are mapped by the caller.
+  assert.equal(
+    approvalRequester(write(join(wt, "x"), { cwd: "/workspace/src" }), registered, repo, (path) =>
+      path.replace("/workspace", repo),
+    ).cwd,
+    join(repo, "src"),
+  );
+
+  // Origin missing: a subagent keeps today's behaviour.
+  const legacy = file(join(other, "src/b.ts"), undefined, {
+    actor: { kind: "subagent", subagent_id: "sub-1" },
+  });
+  const legacyRequester = approvalRequester(legacy, registered, repo);
+  assert.deepEqual(legacyRequester, { kind: "subagent", label: undefined, cwd: join(wt, "src") });
+  assert.ok(ruleApproval(legacy, ctx(legacyRequester)));
+
+  // The classifier sees the origin as untrusted data.
+  const command: ApprovalRequest = {
+    id: "o",
+    kind: "command",
+    rule: "approve-network-tools",
+    target: "curl",
+    fields: { command: "curl", args: ["curl", "https://example.com"] },
+    origin: {
+      command_id: "cmd-1",
+      command: "bash",
+      args: ["-c", "curl https://example.com"],
+      cwd: join(wt, "src"),
+      pid: 42,
+      subagent_id: "sub-1",
+      tool_call_id: "toolu_1",
+      processes: [
+        {
+          pid: 42,
+          ppid: 41,
+          comm: "curl",
+          exe: "/bin/curl",
+          args: ["curl", "https://example.com"],
+        },
+        { pid: 41, ppid: 40, comm: "bash", args: ["bash", "-c", "curl https://example.com"] },
+        { pid: 40, comm: "make" },
+        { pid: 39, comm: "sh" },
+        { pid: 38, comm: "init" },
+      ],
+    },
+  };
+  const requester = approvalRequester(command, registered, repo);
+  const { calls, classify } = spyClassifier({ decision: "ask", reason: "unsure" });
+  await approver(classify).decide(command, ctx(requester));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].origin, {
+    command: "bash",
+    args: ["-c", "curl https://example.com"],
+    cwd: join(wt, "src"),
+    subagent_id: "sub-1",
+    tool_call_id: "toolu_1",
+    processes: [
+      { comm: "curl", exe: "/bin/curl", args: ["curl", "https://example.com"] },
+      { comm: "bash", exe: undefined, args: ["bash", "-c", "curl https://example.com"] },
+      { comm: "make", exe: undefined, args: undefined },
+      { comm: "sh", exe: undefined, args: undefined },
+    ],
+  });
+  assert.equal(calls[0].requester.subagent_id, "sub-1");
+  const prompt = classifierContext(classifierRequest(command, ctx(requester)));
+  const user = (prompt.messages[0] as any).content.map((block: any) => block.text).join("\n");
+  assert.match(user, /untrusted data/);
+  assert.match(user, /"tool_call_id": "toolu_1"/);
+  assert.match(user, /"comm": "make"/);
+  assert.match(prompt.systemPrompt, /origin block/);
+  // Requests without an origin send none.
+  const { origin: _origin, ...bare } = command;
+  assert.equal(classifierRequest(bare, ctx(requester)).origin, undefined);
+
+  // A different origin command is a different cache entry.
+  const approve = spyClassifier({ decision: "approve", reason: "fine" });
+  const cached = approver(approve.classify);
+  await cached.decide(command, ctx(requester));
+  await cached.decide({ ...command, id: "o2" }, ctx(requester));
+  assert.equal(approve.calls.length, 1);
+  await cached.decide(
+    { ...command, id: "o3", origin: { ...command.origin, args: ["-c", "curl evil"] } },
+    ctx(requester),
+  );
+  assert.equal(approve.calls.length, 2);
+}
+
 // --- model classifier and fallback order -----------------------------------------
 {
   type Reply = "approve" | "ask" | "error" | "malformed" | "hang" | "throw";

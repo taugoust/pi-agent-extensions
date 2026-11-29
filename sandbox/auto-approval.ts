@@ -17,7 +17,12 @@ import {
   writeSync,
 } from "node:fs";
 import { posix as posixPath } from "node:path";
-import { approvalActor, type ApprovalRequest, type ApprovalResolution } from "./approval-model.js";
+import {
+  approvalActor,
+  type ApprovalOrigin,
+  type ApprovalRequest,
+  type ApprovalResolution,
+} from "./approval-model.js";
 
 // ---------------------------------------------------------------------------
 // Requests that go to the user without a model call.
@@ -81,9 +86,18 @@ function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+function stringList(value: unknown) {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
 function argsOf(approval: ApprovalRequest) {
-  const args = approval.fields?.args;
-  return Array.isArray(args) ? args.filter((v): v is string => typeof v === "string") : [];
+  return stringList(approval.fields?.args);
+}
+
+/** The AgentSH origin of a request, or undefined when AgentSH did not send one. */
+function originOf(approval: ApprovalRequest): ApprovalOrigin | undefined {
+  const origin = approval.origin;
+  return origin && typeof origin === "object" && !Array.isArray(origin) ? origin : undefined;
 }
 
 function approvalPath(approval: ApprovalRequest) {
@@ -276,6 +290,12 @@ export type RequesterContext = {
   label?: string;
   /** Real path of the requester's working directory, when known. */
   cwd?: string;
+  subagentId?: string;
+  /**
+   * Set for subagent requests that carry an AgentSH origin. Rule approvals then
+   * cover only the subagent's own worktree.
+   */
+  ownWorktreeOnly?: boolean;
 };
 
 export type AutoApprovalContext = {
@@ -316,18 +336,21 @@ export function ruleApproval(
     reason,
     resolution: { decision: "approve", scope: "once", reason },
   });
+  const ownOnly = Boolean(context.requester.ownWorktreeOnly);
+  const requester = context.requester.cwd ? findGitCheckout(fs, context.requester.cwd) : undefined;
 
   for (const checkout of sessionCheckouts(fs, context.workspaceRoots)) {
     for (const worktree of linkedWorktrees(fs, checkout.commonDir)) {
       if (!isUnder(path, worktree.root)) continue;
       if (hasGitSegment(path.slice(worktree.root.length))) continue;
+      if (ownOnly && requester?.root !== worktree.root) continue;
       return once(`path is inside linked worktree ${worktree.root} of the session repository`);
     }
     if (checkout.linkedName && isUnder(path, checkout.commonDir)) {
-      const names = new Set([checkout.linkedName]);
-      const requester = context.requester.cwd && findGitCheckout(fs, context.requester.cwd);
-      if (requester?.linkedName && requester.commonDir === checkout.commonDir)
-        names.add(requester.linkedName);
+      const sameRepo = requester?.commonDir === checkout.commonDir;
+      if (ownOnly && !sameRepo) continue;
+      const names = new Set(ownOnly ? [] : [checkout.linkedName]);
+      if (requester?.linkedName && sameRepo) names.add(requester.linkedName);
       const rel = path.slice(checkout.commonDir.length + 1);
       if (commonDirWriteAllowed(rel, names))
         return once(`git metadata ${rel} of the session's worktree repository`);
@@ -351,12 +374,23 @@ export type ClassifierRequest = {
     args?: string[];
     policy_message?: string;
   };
+  /** What AgentSH reports about the command that triggered the request. */
+  origin?: {
+    command?: string;
+    args?: string[];
+    cwd?: string;
+    subagent_id?: string;
+    tool_call_id?: string;
+    /** The triggering process first, then its parents. */
+    processes?: Array<{ comm?: string; exe?: string; args?: string[] }>;
+  };
   session_workspace: string[];
   requester: {
     kind: "parent" | "subagent";
     label?: string;
     cwd?: string;
     worktree?: string;
+    subagent_id?: string;
   };
   latest_user_message?: string;
 };
@@ -375,6 +409,33 @@ export type ClassifyFn = (
 ) => Promise<ClassifierVerdict>;
 
 const USER_MESSAGE_LIMIT = 2000;
+const ORIGIN_PROCESS_LIMIT = 4;
+const ORIGIN_PROCESS_ARGS_LIMIT = 16;
+
+function classifierOrigin(approval: ApprovalRequest): ClassifierRequest["origin"] {
+  const origin = originOf(approval);
+  if (!origin) return undefined;
+  const args = stringList(origin.args);
+  const processes = (Array.isArray(origin.processes) ? origin.processes : [])
+    .slice(0, ORIGIN_PROCESS_LIMIT)
+    .map((proc) => {
+      const procArgs = stringList(proc?.args).slice(0, ORIGIN_PROCESS_ARGS_LIMIT);
+      return {
+        comm: text(proc?.comm),
+        exe: text(proc?.exe),
+        args: procArgs.length ? procArgs : undefined,
+      };
+    })
+    .filter((proc) => proc.comm || proc.exe || proc.args);
+  return {
+    command: text(origin.command),
+    args: args.length ? args.slice(0, 64) : undefined,
+    cwd: text(origin.cwd),
+    subagent_id: text(origin.subagent_id),
+    tool_call_id: text(origin.tool_call_id),
+    processes: processes.length ? processes : undefined,
+  };
+}
 
 export function classifierRequest(
   approval: ApprovalRequest,
@@ -396,6 +457,7 @@ export function classifierRequest(
       args: args.length ? args.slice(0, 64) : undefined,
       policy_message: text(approval.message),
     },
+    origin: classifierOrigin(approval),
     session_workspace: context.workspaceRoots,
     requester: {
       kind: context.requester.kind,
@@ -406,6 +468,7 @@ export function classifierRequest(
         : worktree
           ? `main checkout ${worktree.root}`
           : undefined,
+      subagent_id: context.requester.subagentId,
     },
     latest_user_message: user
       ? user.length > USER_MESSAGE_LIMIT
@@ -453,6 +516,7 @@ export type AutoApproverOptions = {
 
 export function requestSignature(approval: ApprovalRequest, requesterCwd?: string) {
   const fields = approval.fields || {};
+  const origin = originOf(approval);
   return JSON.stringify([
     (approval.kind || "").trim().toLowerCase(),
     approval.rule || "",
@@ -462,6 +526,9 @@ export function requestSignature(approval: ApprovalRequest, requesterCwd?: strin
     text(fields.command) || "",
     argsOf(approval),
     requesterCwd || "",
+    text(origin?.command) || "",
+    stringList(origin?.args),
+    text(origin?.cwd) || "",
   ]);
 }
 
@@ -632,17 +699,34 @@ function message(error: unknown) {
 // Requester and audit helpers.
 // ---------------------------------------------------------------------------
 
-/** Who asked: the parent session or an AgentSH subagent (with its cwd when known). */
+/**
+ * Who asked: the parent session or an AgentSH subagent, with its cwd when known.
+ *
+ * When AgentSH sends an origin, its subagent id identifies the caller. A subagent's
+ * cwd comes from Pi's own record of where the subagent started and falls back to
+ * the origin cwd. The origin cwd is the command's cwd, which the agent chooses, so
+ * it does not replace that record. For the parent the origin cwd is used directly.
+ * `resolveCwd` maps AgentSH virtual paths to host paths.
+ */
 export function approvalRequester(
   approval: ApprovalRequest,
   subagentCwds: ReadonlyMap<string, string>,
   parentCwd?: string,
+  resolveCwd: (path: string) => string | undefined = (path) => path,
 ): RequesterContext {
+  const origin = originOf(approval);
   const actor = approvalActor(approval) as JsonObject | undefined;
-  const subagentId = text(actor?.subagent_id);
-  if (subagentId)
-    return { kind: "subagent", label: text(actor?.label), cwd: subagentCwds.get(subagentId) };
-  return { kind: "parent", label: text(actor?.label), cwd: parentCwd };
+  const originActor =
+    origin?.actor && typeof origin.actor === "object" ? (origin.actor as JsonObject) : undefined;
+  const label = text(actor?.label) || text(originActor?.label);
+  const rawOriginCwd = text(origin?.cwd);
+  const originCwd = rawOriginCwd?.startsWith("/") ? resolveCwd(rawOriginCwd) : undefined;
+  const subagentId =
+    text(origin?.subagent_id) || text(actor?.subagent_id) || text(originActor?.subagent_id);
+  if (!subagentId) return { kind: "parent", label, cwd: originCwd || parentCwd };
+  const cwd = subagentCwds.get(subagentId) || originCwd;
+  if (!origin) return { kind: "subagent", label, cwd };
+  return { kind: "subagent", label, cwd, subagentId, ownWorktreeOnly: true };
 }
 
 export type AutoDecisionRecord = {
