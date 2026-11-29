@@ -23,6 +23,7 @@ let
   skillRegistry = registry.skills;
 
   selectedExtensions = registry.resolveExtensions extensions;
+  hasBackgroundJobs = builtins.elem "background-job" selectedExtensions;
   needsSharedRuntime = lib.any (
     name: builtins.elem name selectedExtensions
   ) registry.sharedRuntimeExtensionNames;
@@ -94,8 +95,23 @@ else
       ''
         mkdir -p "$out/workflows/worktree"
         cp ${self}/workflows/worktree/git.ts ${self}/workflows/worktree/settings.ts "$out/workflows/worktree/"
+        mkdir -p "$out/workflows/goal"
+        for file in delegated-goal-store delegated-goals goal-story goal-planning \
+          goal-diagnostics goal-review saved-goal-tasks; do
+          cp "${self}/workflows/$file.ts" "$out/workflows/"
+        done
+        cp ${self}/workflows/goal/prs.ts \
+          ${self}/workflows/goal/completion-summary.ts "$out/workflows/goal/"
       ''
     }
+    # Retention shares the job store's owner-qualified lock implementation.
+    # Include its helper closure without registering the background-job extension.
+    ${lib.optionalString (builtins.elem "subagent" selectedExtensions && !hasBackgroundJobs) ''
+      mkdir -p "$out/background-job"
+      for file in store tmux external-pane runtime-path types; do
+        cp "${self}/background-job/$file.ts" "$out/background-job/"
+      done
+    ''}
     # Shared goal/progress projections need the state helper, not the progress
     # extension entrypoint or its autoload registration.
     ${lib.optionalString
