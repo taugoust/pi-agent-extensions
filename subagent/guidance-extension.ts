@@ -32,9 +32,13 @@ export function installGuidance(
   notify: (ctx: any, record: GuidanceRecord) => void,
 ) {
   let broker: GuidanceBroker | undefined;
+  // A late session_start after this instance shut down must not start an owner nobody closes.
+  let shutDown = false;
   pi.on("session_start", async (_event, ctx) => {
+    if (shutDown) return;
     try {
       await broker?.close();
+      if (shutDown) return;
       broker = new GuidanceBroker(
         ctx.sessionManager.getSessionId(),
         root,
@@ -72,6 +76,7 @@ export function installGuidance(
     }
   });
   pi.on("session_shutdown", async () => {
+    shutDown = true;
     try {
       await broker?.close();
     } catch {

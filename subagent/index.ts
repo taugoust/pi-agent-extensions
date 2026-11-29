@@ -2907,7 +2907,7 @@ export default function (pi: ExtensionAPI) {
   );
   quietState.setGuidanceSource((ctx) => guidanceNotifications.pending(ctx)?.map(guidanceUpdate));
   pi.on("session_start", async (_event, ctx) => {
-    quietState.reconcile(ctx);
+    if (!extensionShutDown) quietState.reconcile(ctx);
   });
   const delegatedGoalGlobal = globalThis as typeof globalThis & {
     __paeDelegatedGoalExecutorV1?: ReturnType<typeof createDelegatedGoalExecutor>;
@@ -2920,6 +2920,10 @@ export default function (pi: ExtensionAPI) {
   );
   let tuiNative: TuiNativeManager | undefined;
   let headlessForeground: HeadlessForegroundManager | undefined;
+  // Pi reloads extensions for every new session, so this instance never restarts after shutdown.
+  // A session_start that Pi delivers late, after session_shutdown already ran, must not create
+  // managers, leases or timers that nothing would ever release.
+  let extensionShutDown = false;
   const readonlySubagentsByContext = new WeakMap<object, HarnessReadOnlySubagents>();
   const nativeDisposition = () => {
     const disposition = bridgeDisposition(agentSHBridge()).kind;
@@ -2943,6 +2947,7 @@ export default function (pi: ExtensionAPI) {
     }
   };
   const headlessNative = (ctx: any) => {
+    if (extensionShutDown) return undefined;
     if (process.platform !== "linux" || isHeadlessWorkerRuntime(ctx)) return undefined;
     if (!headlessForeground) {
       headlessForeground = new HeadlessForegroundManager(
@@ -2975,6 +2980,7 @@ export default function (pi: ExtensionAPI) {
     return headlessForeground;
   };
   const nativeTui = (ctx: any) => {
+    if (extensionShutDown) return undefined;
     if (process.platform !== "linux") return undefined;
     if (!tuiNative) {
       tuiNative = new TuiNativeManager(
@@ -3235,6 +3241,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    if (extensionShutDown) return;
     lifecycleClosing = true;
     delete delegatedGoalGlobal.__paeDelegatedGoalExecutorV1;
     sessionGeneration += 1;
@@ -3978,6 +3985,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (event, ctx) => {
+    extensionShutDown = true;
     lifecycleClosing = true;
     delete delegatedGoalGlobal.__paeDelegatedGoalExecutorV1;
     const readonlyRegistry = (globalThis as any)[HARNESS_READONLY_KEY] as
