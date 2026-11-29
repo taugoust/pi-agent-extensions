@@ -1,95 +1,201 @@
-# Configuration coverage
+# Configuration
 
 [Overview](../README.md) · [Nix API](../nix/README.md) · [Installation](installation.md)
 
-The Home Manager module generates `defaults/<canonical-name>.json` only for
-selected extensions. `extensions.<name>.settings` is the direct JSON object for
-that extension's existing public settings; it does not invent new runtime knobs.
-Use named typed options where available. Normalizers still validate their own
-fields, and the normalizers themselves do not read configuration files.
+The Home Manager module writes `defaults/<name>.json` for each extension you enable. Set options
+under `programs.pi.extensions.<name>`. The `settings` attribute takes the same JSON fields as the
+extension's preference file. Named options, where they exist, are typed shortcuts for those fields.
 
-## Ownership and precedence
+```nix
+programs.pi.extensions.stamp = {
+  enable = true;
+  visibleByDefault = true;
+  settings.hourCycle = "12h";
+};
+```
 
-Extension configuration is resolved as **built-ins → declarative defaults →
-mutable preferences → session overrides**. Objects merge recursively; arrays,
-scalars and null replace. Supported environment overrides retain their existing
-higher priority. Changing a default does not erase an explicit user preference.
-Commands continue writing their existing mutable preference files, not the
-Nix-managed defaults. Credentials and worker/control identities are never part
-of these defaults or copied into isolated workers.
+## Precedence
 
-Native Pi configuration has a different ownership choice: managed files or
-seed-once mutable files. See [the explicit mode contract](../nix/README.md#native-pi-configuration-and-ownership).
+Later sources win:
+
+1. Built-in defaults
+2. Nix defaults in `defaults/<name>.json`
+3. Your preference file in the agent directory
+4. Session overrides from commands
+
+Objects merge key by key. Arrays, plain values and `null` replace the earlier value. Environment
+variables that an extension already reads win over all of these. Commands write to your
+preference file, not to the Nix defaults. Changing a Nix default keeps any value you set yourself.
+
+Preference files live in the agent directory, which is `~/.pi/agent` or `PI_CODING_AGENT_DIR`.
+Older file locations from earlier releases are still read but not moved. Native Pi files such as
+`settings.json` follow their own rules, described in
+[native Pi configuration](../nix/README.md#native-pi-configuration-and-ownership).
 
 ## Extension settings
 
-Preference paths below are relative to Pi's canonical agent directory (normally
-`~/.pi/agent`, or `PI_CODING_AGENT_DIR`). Legacy read-only fallbacks are retained
-where earlier releases used hardcoded paths; no user state is moved implicitly.
-The source settings modules are the authoritative accepted-value reference.
+Each extension needs `enable = true`, or another extension that depends on it. Sandbox pulls in
+subagent, for example. The options `accounts` and `usage` configure `openai-accounts` and
+`openai-usage`. The linked source files list the accepted values.
 
-| Nix configuration                                             | Existing mutable preference                  | Public fields / reference                                                                                                                                                                                                                                                                      |
-| ------------------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `extensions.stamp.settings`                                   | `pi-stamp.json`                              | `hourCycle`, `showSeconds`, `dateContext`, `locale`, `timeZone`, `responseTiming`, `showOutputThroughput`, `assistantMetadata`, `showExactTimeline`, `showThinkingLevel`, `showCompactAbnormalOutcome`, `showCostSinceUser`, `showTimeSinceUser`, `toolStamps`; [schema](../stamp/settings.ts) |
-| `extensions.stamp.visibleByDefault`                           | `stamp-display.json`                         | Native display default; `/stamp show` and `/stamp hide` override the session, without disabling collection                                                                                                                                                                                     |
-| `extensions.progress.settings`                                | `pi-progress.json`                           | `enabled`, `displayMode`, `showCompleted`, `maxVisibleItems`, `showProgress`; [schema](../progress/settings.ts)                                                                                                                                                                                |
-| `extensions.workflows.settings.goal`                          | `pi-goal.json`                               | `rpc.enabled`, `continuationLimits.automaticTurns`, `continuationLimits.noProgressTurns`; [schema](../workflows/goal/settings.ts)                                                                                                                                                              |
-| `extensions.workflows.settings.worktree`                      | `pi-worktree.json`                           | `worktreeRoot`; [schema](../workflows/worktree/settings.ts)                                                                                                                                                                                                                                    |
-| `extensions.btw.settings.terminal`                            | `pi-btw.json`                                | `model`, `thinkingLevel`, `rememberThinkingLevelChanges`, `fullscreenCopyOnSelect`, `layout`, `sidePaneRatio`, `keybindings`; [schema](../btw/candidate/settings.ts)                                                                                                                           |
-| `extensions.btw.model` / `extensions.btw.settings.paseo`      | `btw.json`                                   | Paseo side-chat `model` only. It never changes the terminal side-chat's default model                                                                                                                                                                                                          |
-| `extensions.idle-context-warning` named options / `.settings` | `idle-context-warning.json`                  | `idleMinutes`, `contextPercent`, `cheapCompactionModel`; [reader](../idle-context-warning/index.ts)                                                                                                                                                                                            |
-| `extensions.subagent` model options / `.settings`             | `subagent.json`                              | `defaultModel`, `defaultThinkingLevel` only; [reader](../subagent/config.ts)                                                                                                                                                                                                                   |
-| `modelTiers`                                                  | `model-tiers.json`                           | Per-provider `cheap`, `expensive`, `superintelligence` model IDs over the built-ins; [reader](../shared/model-tiers.ts)                                                                                                                                                                        |
-| `extensions.slow-mode.enabledByDefault` / `.settings`         | `slow-mode.json`                             | Startup review visibility; `/slow-mode` controls the session; [reader](../slow-mode/index.ts)                                                                                                                                                                                                  |
-| `extensions.cache-hit-monitor.visibleByDefault`               | `cache-hit-monitor-display.json`             | Startup widget visibility; `/cache-hit-monitor` controls the session; collection is independent                                                                                                                                                                                                |
-| `extensions.permission-gate.settings`                         | `permission-gate.json`                       | `timeoutMs` only; socket ownership and authorization are not preferences                                                                                                                                                                                                                       |
-| `extensions.sandbox.classifierModel` / `.settings`            | `sandbox.json`                               | Operator timeout, reconnect, approval and diagnostic tunables, and automatic approval settings `autoApprovals`, `classifierModel`, `classifierFallbackModels`, `classifierTimeoutMs`. Classifier models take a tier, model ID or `provider/model`. [Validation](../sandbox/settings.ts)        |
-| `extensions.openai-fast-mode.settings`                        | `extensions/pi-openai-fast-mode/config.json` | `enabled`; [package-owned loader](../nix/pi-openai-fast-mode/managed-defaults.patch), `/fast` remains writable                                                                                                                                                                                 |
-| `quietState.enable`                                           | environment override                         | Quiet-state publication default; existing environment kill switches retain priority                                                                                                                                                                                                            |
+### stamp
 
-All extension options require their `.enable = true` (or selection through a
-dependency such as sandbox → subagent). `accounts` and `usage` are the module's
-compatibility names for canonical `openai-accounts` and `openai-usage`.
+`extensions.stamp.settings` writes `pi-stamp.json` ([schema](../stamp/settings.ts)).
 
-Enable-only extensions such as fetch, SSH and questionnaire have no deployment
-preference schema to configure. HTTP request arguments, SSH invocation targets,
-questionnaire content and task specifications are tool inputs, not persistent
-plugin options. `/usage` is an explicit action, not an automatic quota widget.
+- `hourCycle`, default `"24h"`: clock format, `"24h"` or `"12h"`.
+- `showSeconds`, default `true`: show seconds in times.
+- `dateContext`, default `"day-change"`: when to add the date. Also `"always"` or `"never"`.
+- `locale`, default `"invariant"`: locale for dates and numbers.
+- `timeZone`, default `"local"`: time zone for stamps.
+- `responseTiming`, default `"duration"`: response timing. Also `"off"` or `"detailed"`.
+- `showOutputThroughput`, default `false`: show output tokens per second.
+- `assistantMetadata`, default `"compact"`: model details on replies. Also `"off"` or
+  `"expanded"`.
+- `showExactTimeline`, default `true`: show exact timeline points in the expanded view.
+- `showThinkingLevel`, default `true`: show the thinking level.
+- `showCompactAbnormalOutcome`, default `true`: mark errors and aborts in compact metadata.
+- `showCostSinceUser`, default `false`: show cost since the last user message.
+- `showTimeSinceUser`, default `false`: show time since the last user message.
+- `toolStamps`, default `true`: stamp tool calls as well as messages.
 
-## Integration, not preference
+`extensions.stamp.visibleByDefault`, default `false`, writes `stamp-display.json`. It shows stamps
+at session start. `/stamp show` and `/stamp hide` change only the current session. Stamps are
+collected either way.
 
-The native worker launch executable, supervision mode, policy and launcher
-provenance belong to the trusted host/package integration. They are not editable
-JSON preferences. The same applies to account credential stores, operator
-capabilities, assigned sockets, runtime epochs and parent/child identities.
+### progress
 
-The bridge owns its own endpoint, title, attachment and launcher API; use
-[paseo-bridge-pi's Nix module](https://github.com/taugoust/paseo-bridge-pi/blob/main/nix/README.md)
-rather than copying environment-variable assembly into host configuration.
-Native Paseo listener, relay, providers, service identity and secrets provisioning
-remain native Paseo/host configuration.
+`extensions.progress.settings` writes `pi-progress.json` ([schema](../progress/settings.ts)).
 
-## Reloads and state
+- `enabled`, default `true`: show the progress widget.
+- `displayMode`, default `"adaptive"`: also `"expanded"` or `"collapsed"`.
+- `showCompleted`, default `true`: list completed items.
+- `maxVisibleItems`, default `null`: item limit from 1 to 50. `null` means no limit.
+- `showProgress`, default `true`: show the completion count.
 
-Nix activation installs sources and defaults. Existing Pi processes keep the
-code and settings they loaded until a deliberate resource reload or new session;
-Pi executable changes require a new process. Extension display commands change
-session presentation only.
+### workflows
 
-Isolated host launchers can snapshot supported public configuration with:
+`extensions.workflows.settings.goal` writes `pi-goal.json`
+([schema](../workflows/goal/settings.ts)).
+
+- `rpc.enabled`, default `false`: expose Goals over RPC.
+- `continuationLimits.automaticTurns`, default `null`: limit on automatic Goal turns.
+- `continuationLimits.noProgressTurns`, default `null`: limit on turns without progress.
+
+`null` means unlimited. Per-goal limits win over these. The limits also have named options under
+`extensions.workflows.goal.continuationLimits`.
+
+`extensions.workflows.settings.worktree` writes `pi-worktree.json`
+([schema](../workflows/worktree/settings.ts)). Its only field is `worktreeRoot`, default
+`~/.worktrees`. It takes an absolute path or one starting with `~/`.
+
+### btw
+
+`extensions.btw.settings.terminal` writes `pi-btw.json` for the terminal side chat
+([schema](../btw/candidate/settings.ts)).
+
+- `model`: side chat model. Defaults to the session model.
+- `thinkingLevel`: side chat thinking level. Defaults to the session level.
+- `rememberThinkingLevelChanges`, default `true`: save thinking level changes made in the chat.
+- `fullscreenCopyOnSelect`, default `true`: copy selected text in the fullscreen layout.
+- `layout`, default `"fullscreen"`: also `"left-pane"` or `"right-pane"`.
+- `sidePaneRatio`, default `0.5`: pane width from 0.2 to 0.8.
+- `keybindings`: overrides for the chat shortcuts.
+
+`extensions.btw.model`, default `"cheap"`, writes `btw.json` for the Paseo side chat. The same
+field is available as `extensions.btw.settings.paseo.model`. It does not change the terminal
+model.
+
+### idle-context-warning
+
+Named options or `.settings` write `idle-context-warning.json`
+([reader](../idle-context-warning/index.ts)).
+
+- `idleMinutes`, default `30`: idle time before the warning, from 1 to 1440.
+- `contextPercent`, default `20`: minimum context use for the warning, from 1 to 100.
+- `cheapCompactionModel`, default `"cheap"`: model for idle compaction. `null` uses normal Pi
+  compaction.
+
+### subagent
+
+Named options or `.settings` write `subagent.json` ([reader](../subagent/config.ts)).
+
+- `defaultModel`, default `"cheap"`: model for new subagents.
+- `defaultThinkingLevel`, default `"low"`: thinking level unless the task model sets one.
+
+### Model tiers
+
+`programs.pi.modelTiers` writes `model-tiers.json` ([reader](../shared/model-tiers.ts)). It sets
+the `cheap`, `expensive` and `superintelligence` model IDs per provider. Unset tiers keep the
+built-in models. See [model tiers](reference.md#model-tiers) for the built-in table.
+
+### slow-mode
+
+`extensions.slow-mode.enabledByDefault`, default `false`, writes `slow-mode.json`
+([reader](../slow-mode/index.ts)). It starts each session with the review gate on. `/slow-mode`
+changes the current session.
+
+### cache-hit-monitor
+
+`extensions.cache-hit-monitor.visibleByDefault`, default `false`, writes
+`cache-hit-monitor-display.json`. It shows the widget at session start. `/cache-hit-monitor`
+changes the current session. Cache data is collected either way.
+
+### permission-gate
+
+`extensions.permission-gate.settings` writes `permission-gate.json`. Its only field is
+`timeoutMs`, default `300000` (five minutes). It sets how long a permission prompt waits.
+
+### sandbox
+
+`extensions.sandbox.classifierModel` or `.settings` write `sandbox.json`
+([validation](../sandbox/settings.ts)).
+
+- `autoApprovals`, default `true`: let a model answer AgentSH approvals.
+- `classifierModel`, Nix default `"cheap"`: model that judges approvals. It takes a tier, a model
+  ID or `provider/model`. Unset or `null` uses the session model.
+- `classifierFallbackModels`, default `[]`: models to try when a request fails or times out.
+- `classifierTimeoutMs`, default `20000`: time limit for each classifier attempt.
+
+The file also takes the timeout, reconnect, approval and debug values listed in the validation
+source. Each one matches a `PI_AGENTSH_*` environment variable, which wins when set.
+
+### openai-fast-mode
+
+`extensions.openai-fast-mode.settings` writes `extensions/pi-openai-fast-mode/config.json`
+([loader patch](../nix/pi-openai-fast-mode/managed-defaults.patch)). Its only field is `enabled`,
+default `false`. `/fast` still toggles it.
+
+### Quiet state
+
+`quietState.enable`, default `true`, turns on quiet background-state delivery. The
+`PAE_QUIET_STATE_DISABLED` environment variable wins over it.
+
+### Extensions without settings
+
+Fetch, SSH, questionnaire and similar extensions only need `enable`. Their inputs come from tool
+calls. `/usage` runs on demand and has no widget to configure.
+
+## Not configurable here
+
+Worker launch, supervision, policy, credentials, sockets and worker identities belong to the
+host and package setup. They are not JSON preferences.
+
+The Paseo bridge has its own
+[Nix module](https://github.com/taugoust/paseo-bridge-pi/blob/main/nix/README.md). Use it instead
+of setting its environment variables by hand. Paseo itself is configured on the host.
+
+## Reloads and snapshots
+
+Nix activation installs code and defaults. Running Pi processes keep what they loaded until you
+reload resources or start a new session. A new Pi executable needs a new process. Activation does
+not switch accounts, resume Goals or restart workers.
+
+Isolated launchers can copy the public settings into another agent directory:
 
 ```sh
 node <bundle>/shared/snapshot-extension-settings.mjs SOURCE_AGENT_DIR DEST_AGENT_DIR
 ```
 
-The [shared manifest](../shared/extension-config-manifest.json) is the allowlist
-for declarative defaults and public preference files. The Node-only helper
-validates bounded JSON objects and writes private atomic snapshots. Empty source
-means no configured root; identical canonical directories are left alone.
-Missing source files remove only their approved snapshot paths. It never walks
-or copies credential stores, accounts, sessions, sockets or control identities.
-Snapshots are per-runtime configuration; changes in an isolated snapshot are
-not merged back into the parent profile.
-
-Activation does not switch accounts, create a second credential store, resume
-goals or relaunch workers.
+The [manifest](../shared/extension-config-manifest.json) lists the files it copies. It skips
+credentials, accounts, sessions, sockets and identities. A missing source file removes its copy.
+Changes made in a snapshot stay there.

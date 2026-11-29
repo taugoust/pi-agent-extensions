@@ -1753,15 +1753,18 @@ and cloud metadata addresses. The full list is at the top of
 File access outside the workspace is approved when the path is in a git
 worktree of the session's repository. A session that runs in a worktree can
 also write commit data to the repository's shared `.git` directory, but not
-its hooks or config. A subagent's request is checked against the subagent's
-working directory when the approval says which subagent sent it. Most
-approvals don't say that yet (taugoust/agentsh#4), so worktree paths are
-matched by path.
+its hooks or config. AgentSH reports where a request came from: the command,
+its working directory and the subagent that ran it. A subagent's file request
+is then approved only inside the subagent's own worktree. Its worktree is the
+one the subagent started in, or the command's working directory when Pi
+doesn't know where it started. With an AgentSH that doesn't report this,
+worktree paths are matched by path as before.
 
 For anything else, Pi first reuses the model's earlier answer to the same
 request in this session, or asks you again if you denied it before. Otherwise
 a model decides whether to approve or ask you. It sees the request, the
-workspace, the requester's working directory and your last message.
+command and processes that triggered it, the workspace, the requester's
+working directory and your last message.
 `classifierModel` picks the model and defaults to the session model.
 The Nix module sets it to `cheap`.
 `classifierFallbackModels` are tried in order when a model can't be reached.
