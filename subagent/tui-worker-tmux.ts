@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
+import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
@@ -24,6 +25,8 @@ import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
 const exec = promisify(execFile);
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const WORKER_STATUS_TIMEOUT_MS = 10_000;
+const REAP_RESPONSE_MARGIN_MS = 10_000;
 export const verificationBudget = (manifest: Pick<TuiWorkerManifest, "verification">) =>
   manifest.verification?.length
     ? manifest.verification.reduce(
@@ -31,6 +34,8 @@ export const verificationBudget = (manifest: Pick<TuiWorkerManifest, "verificati
         10_000,
       )
     : 10_000;
+export const prepareReapBudget = (manifest: Pick<TuiWorkerManifest, "verification">) =>
+  verificationBudget(manifest) + JOB_REAP_TIMEOUT_MS + REAP_RESPONSE_MARGIN_MS;
 const NONCE = "@pi_tui_worker_nonce";
 const GROUP = "@pi_subagent_group_id";
 const pathWithin = (root: string, path: string) => {
@@ -1022,7 +1027,11 @@ export class TuiWorkerTmux {
         "Configured verification cannot be freshly run on a dead worker; use force:true with an audited reason to bypass verification only",
       );
     if (!info.dead) {
-      const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 1000 });
+      const status = await callTuiWorker(
+        manifest,
+        { operation: "status" },
+        { timeoutMs: WORKER_STATUS_TIMEOUT_MS },
+      );
       if (!status.ok)
         throw new Error(
           `Worker cleanup capability query failed (${status.code}); recover its controller before retrying reap. No pane was killed`,
@@ -1039,7 +1048,7 @@ export class TuiWorkerTmux {
         },
         {
           requestId: `reap:${manifest.workerEpoch}:${options.force ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12) : "verify"}`,
-          timeoutMs: verificationBudget(manifest),
+          timeoutMs: prepareReapBudget(manifest),
         },
       );
       if (!response.ok)

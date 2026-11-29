@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
+import { prepareReapBudget, TuiWorkerTmux, verificationBudget } from "./tui-worker-tmux.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerServer } from "./tui-worker-server.ts";
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "worker-reap-policy-"));
@@ -66,6 +67,17 @@ async function fixture() {
   };
 }
 
+test("prepare-reap budget covers job cleanup while verification budget stays independent", () => {
+  const manifest: any = { verification: undefined };
+  assert.equal(verificationBudget(manifest), 10_000);
+  assert.ok(prepareReapBudget(manifest) > 20_000);
+  const gates = [{ command: "explicit", timeoutMs: 5_000 }, { command: "default" }];
+  const gatedManifest: any = { verification: gates };
+  const expectedVerification = 10_000 + 5_000 + 20_000 + 120_000 + 20_000;
+  assert.equal(verificationBudget(gatedManifest), expectedVerification);
+  assert.equal(prepareReapBudget(gatedManifest), expectedVerification + 20_000 + 10_000);
+});
+
 test("verified dead-pane reap runs worktree callback before kill and retains pane on callback failure", async () => {
   const f = await fixture();
   try {
@@ -95,6 +107,131 @@ test("verified dead-pane reap runs worktree callback before kill and retains pan
     assert.deepEqual(f.calls.slice(0, 2), ["worktree-cleanup", "kill-pane"]);
   } finally {
     await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+async function liveReapFixture(
+  options: {
+    statusDelayMs?: number;
+    cleanupDelayMs?: number;
+    recursiveCleanup?: boolean;
+    failPrepare?: boolean;
+  } = {},
+) {
+  const root = await mkdtemp(join(tmpdir(), "worker-live-reap-"));
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(root, "control.sock"),
+    sessionFile: join(root, "session.jsonl"),
+    presentation: "background",
+    placement: {
+      socketPath: "/fixture/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  const store = new TuiWorkerStore(root, true);
+  store.writeManifest(manifest);
+  let dead = false;
+  let shutdowns = 0;
+  let prepares = 0;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    recursiveCleanup: options.recursiveCleanup ?? true,
+    async prepareJobReap(preserve) {
+      prepares++;
+      if (options.failPrepare) throw new Error("busy cleanup fixture");
+      await delay(options.cleanupDelayMs ?? 0);
+      await preserve({ jobs: [], subagents: { groups: [] } });
+      return () => {};
+    },
+    shutdown() {
+      shutdowns++;
+      dead = true;
+    },
+  });
+  const originalHandle = server.handle.bind(server);
+  server.handle = async (request) => {
+    if (request.operation === "status") await delay(options.statusDelayMs ?? 0);
+    return await originalHandle(request);
+  };
+  const backend = new TuiWorkerTmux();
+  const kills: string[] = [];
+  (backend as any).inspect = async () => ({
+    dead,
+    placement: manifest.placement,
+    panePid: 123,
+    processToken: "123:fixture",
+  });
+  (backend as any).run = async (_socket: string, args: string[]) => {
+    kills.push(args[0]);
+    return "";
+  };
+  await server.start();
+  return {
+    root,
+    manifest,
+    backend,
+    server,
+    kills,
+    prepares: () => prepares,
+    shutdowns: () => shutdowns,
+    async close() {
+      await server.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("reap accepts status after the previous one-second timeout", async () => {
+  const f = await liveReapFixture({ statusDelayMs: 1_200 });
+  try {
+    await f.backend.reap(f.manifest);
+    assert.ok(f.kills.includes("if-shell"));
+    assert.equal(f.server.sealed, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("prepare-reap RPC allows cleanup beyond ten seconds", async () => {
+  const f = await liveReapFixture({ cleanupDelayMs: 10_200 });
+  try {
+    await f.backend.reap(f.manifest);
+    assert.ok(f.kills.includes("if-shell"));
+    assert.equal(f.server.sealed, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("status capability and prepare refusals never authorize pane removal", async () => {
+  for (const options of [{ recursiveCleanup: false }, { failPrepare: true }]) {
+    const f = await liveReapFixture(options);
+    try {
+      await assert.rejects(f.backend.reap(f.manifest));
+      assert.deepEqual(f.kills, []);
+      assert.equal(f.shutdowns(), 0);
+      assert.equal(f.server.sealed, false);
+      assert.equal(f.prepares(), options.failPrepare ? 1 : 0);
+    } finally {
+      await f.close();
+    }
   }
 });
 
