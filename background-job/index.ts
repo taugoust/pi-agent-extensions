@@ -39,6 +39,7 @@ import {
 } from "../shared/task-presentation.ts";
 import { watchMenu } from "../shared/watch-menu.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
+import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import { TmuxBackend } from "./tmux.ts";
 import type { JobRecord } from "./types.ts";
 import {
@@ -759,7 +760,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         );
       },
       async prepareReap(preserve) {
-        const deadline = performance.now() + 20_000;
+        const deadline = performance.now() + JOB_REAP_TIMEOUT_MS;
         const assertSession = () => {
           if (performance.now() >= deadline)
             throw new Error(

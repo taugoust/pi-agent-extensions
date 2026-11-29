@@ -5,6 +5,7 @@ import {
   type JobOwner,
 } from "../shared/readonly-job-ancestry.ts";
 import type { JobPlacement } from "../shared/background-job.ts";
+import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import { constants, writeFileSync } from "node:fs";
 import { access, lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative } from "node:path";
@@ -1249,7 +1250,10 @@ export class ReapReservation {
     };
   }
 
-  async prepare(cleanup: () => Promise<void>, timeoutMs = 20_000): Promise<() => void> {
+  async prepare(
+    cleanup: () => Promise<void>,
+    timeoutMs = JOB_REAP_TIMEOUT_MS,
+  ): Promise<() => void> {
     if (this.reserved) throw new Error("Background job cleanup is already reserved");
     this.reserved = true;
     let released = false;
