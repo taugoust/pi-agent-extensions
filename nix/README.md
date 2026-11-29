@@ -184,6 +184,21 @@ transient state in any Nix option: all declared values enter the public Nix stor
 use supported environment/command references instead of literal API credentials. Auth/account
 storage stays runtime-owned.
 
+### Knowledge search
+
+Enable `extensions.knowledge-search.enable` and set `directories` to the note roots you want
+indexed. Its typed options are `directories`, `extensions`, `exclude`, `dimensions`, `overview` and
+nullable `embedding`. `.settings` recursively overrides them. See the
+[configuration example](../docs/configuration.md#knowledge-search).
+
+The index stays under `$XDG_STATE_HOME/pi/knowledge-search`, not in the Nix store, source tree or
+agent directory. Set `XDG_STATE_HOME` to a local filesystem on hosts with NFS homes. The runtime
+rejects NFS index paths. Empty directories leave indexing disabled; embeddings are opt-in.
+
+The registry packages the extension's locked npm dependencies through Nix. Narrow bundles include
+that closure, so startup never installs dependencies. The host Pi provides its SDK and TypeBox.
+`checks.<system>.knowledge-search` exercises the imported code and local integration behavior.
+
 ## Awaitable runtime integration APIs
 
 The packaged Pi runtime adds two optional extension APIs without changing legacy `sendUserMessage`

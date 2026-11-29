@@ -68,6 +68,33 @@ let
     { enabled = "yes"; }
     { targets = [ "fixture" ]; }
   ];
+  knowledgeSearch = evaluate {
+    extensions.knowledge-search = {
+      enable = true;
+      directories = [ "/srv/notes" ];
+      extensions = [ ".md" ];
+      exclude = [ ".git" ];
+      dimensions = 768;
+      overview = {
+        inject = false;
+        maxDepth = 3;
+        maxFoldersPerDir = 12;
+        maxKeywordsPerFolder = 8;
+      };
+      embedding = {
+        type = "ollama";
+        model = "nomic-embed-text";
+        url = "http://127.0.0.1:11434";
+      };
+    };
+  };
+  knowledgeSearchSettings =
+    builtins.fromJSON
+      knowledgeSearch.home.file.".pi/agent/defaults/knowledge-search.json".text;
+  knowledgeSearchDefaults = evaluate { extensions.knowledge-search.enable = true; };
+  knowledgeSearchDefaultSettings =
+    builtins.fromJSON
+      knowledgeSearchDefaults.home.file.".pi/agent/defaults/knowledge-search.json".text;
   goalDefaults = evaluate { extensions.workflows.enable = true; };
   goalLimits = evaluate {
     extensions.workflows = {
@@ -122,7 +149,42 @@ assert
   && valid sandbox
   && valid withPackages
   && valid memoryDefaults
-  && valid memoryOverride;
+  && valid memoryOverride
+  && valid knowledgeSearch
+  && valid knowledgeSearchDefaults;
+assert knowledgeSearchDefaultSettings.directories == [ ];
+assert
+  knowledgeSearchDefaultSettings.extensions == [
+    ".md"
+    ".txt"
+  ];
+assert
+  knowledgeSearchDefaultSettings.exclude == [
+    "node_modules"
+    ".git"
+    ".obsidian"
+    ".trash"
+  ];
+assert knowledgeSearchDefaultSettings.dimensions == 1536;
+assert
+  knowledgeSearchDefaultSettings.overview == {
+    inject = true;
+    maxDepth = 2;
+    maxFoldersPerDir = 20;
+    maxKeywordsPerFolder = 5;
+  };
+assert knowledgeSearchDefaultSettings.embedding == null;
+assert knowledgeSearchSettings.directories == [ "/srv/notes" ];
+assert knowledgeSearchSettings.extensions == [ ".md" ];
+assert knowledgeSearchSettings.exclude == [ ".git" ];
+assert knowledgeSearchSettings.dimensions == 768;
+assert knowledgeSearchSettings.overview.inject == false;
+assert knowledgeSearchSettings.overview.maxDepth == 3;
+assert knowledgeSearchSettings.overview.maxFoldersPerDir == 12;
+assert knowledgeSearchSettings.overview.maxKeywordsPerFolder == 8;
+assert knowledgeSearchSettings.embedding.type == "ollama";
+assert knowledgeSearchSettings.embedding.model == "nomic-embed-text";
+assert knowledgeSearchSettings.embedding.url == "http://127.0.0.1:11434";
 # Null is unmanaged, including absence of defaults artifacts; {} opts in.
 assert lib.all (
   name:

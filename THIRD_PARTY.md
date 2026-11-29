@@ -55,6 +55,13 @@ commit `012c08dc` under the MIT license. Original license notices are retained.
   byte-tree workspace identity and no caching; upstream direct shell spawning, inference/attestation
   levels, and review orchestration are not copied.
 
+`knowledge-search/` is copied/adapted from
+[samfoy/pi-knowledge-search](https://github.com/samfoy/pi-knowledge-search) at
+`e5f0cfb5230532ae6f74fab8d6e0efed0058c90e` (1.3.8), by Sam Painter, under the MIT license. The
+original notice is retained in `knowledge-search/LICENSE`. This version uses our managed settings
+and local XDG state, with optional embeddings. Remote Bedrock Knowledge Bases and the AWS SDK
+integrations are omitted.
+
 Local adaptations provide headless/RPC collection, bounded Paseo snapshots, native settings
 dialogs/lightweight progress rendering in place of pi-tui-kit, module integration, and tests. Test
 imports/cleanup were adapted to Bun. Upstream source is not imported at runtime; generated bundles

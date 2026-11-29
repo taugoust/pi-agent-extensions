@@ -19,6 +19,22 @@ async function waitFor(predicate, message, timeoutMs = 10000) {
   throw new Error(message);
 }
 
+// Each check gets a deadline so a stuck one fails with its name instead of hanging.
+async function check(name, run, timeoutMs = 60000) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`sandbox check "${name}" did not finish in ${timeoutMs} ms`)),
+      timeoutMs,
+    );
+  });
+  try {
+    await Promise.race([run(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function processIsAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -545,130 +561,134 @@ async function main() {
   // Exercise the production runtime separately so one orphaned request
   // Promise cannot leave Pi's parallel Promise.all busy forever.
   if (process.env.PI_AGENTSH_BUN_ABORT_REGRESSION === "1") {
-    clearAgentSHEnv();
-    const sessionId = "sess-bun-parallel-abort";
-    const cancelledRequestIds = [];
-    const supervisor = await withRestSupervisor(async (request) => {
-      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
-        return {
-          id: sessionId,
-          session_id: sessionId,
-          workspace: "/workspace",
-          worktree: "/workspace",
-          command_timeout: { default_ms: 200, maximum_ms: 200, source: "policy" },
-        };
-      }
-      if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
-      if (
-        request.method === "POST" &&
-        request.url.startsWith("/api/v1/sessions/" + sessionId + "/tools/exec_bash/") &&
-        request.url.endsWith("/cancel")
-      ) {
-        cancelledRequestIds.push(request.url.split("/").at(-2));
-        return { cancelled: true };
-      }
-      if (
-        request.method === "POST" &&
-        (request.url.endsWith("/tools/read_file") ||
-          request.url.endsWith("/tools/exec_bash") ||
-          request.url.endsWith("/tools/spawn_subagent"))
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        if (request.url.endsWith("/tools/read_file"))
-          return { ok: true, result: { path: request.body.path, content: "too late" } };
-        if (request.url.endsWith("/tools/exec_bash"))
-          return { ok: true, result: { exit_code: 0, stdout: "too late", stderr: "" } };
-        return {
-          ndjsonChunks: [
-            Buffer.from(
-              JSON.stringify({
-                event: "done",
-                ok: true,
-                result: { mode: "single", final: "too late", results: [] },
-              }) + "\n",
-            ),
-          ],
-        };
-      }
-      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
-    });
-    process.env.AGENTSH_SESSION_ID = sessionId;
-    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
-    process.env.PI_AGENTSH_READ_MODE = "supervised";
-    const pi = createPi();
-    sandbox(pi);
-    const ctx = createContext();
-    await startSession(pi, ctx);
-    const controller = new AbortController();
-    const calls = [
-      pi.tools
-        .get("read")
-        .execute("bun-read-1", { path: "/workspace/one" }, controller.signal, undefined, ctx),
-      pi.tools
-        .get("read")
-        .execute("bun-read-2", { path: "/workspace/two" }, controller.signal, undefined, ctx),
-      pi.tools
-        .get("read")
-        .execute("bun-read-3", { path: "/workspace/three" }, controller.signal, undefined, ctx),
-      pi.tools
-        .get("bash")
-        .execute("bun-bash", { command: "sleep forever" }, controller.signal, undefined, ctx),
-    ];
-    setTimeout(() => controller.abort(), 20);
-    const results = await Promise.race([
-      Promise.allSettled(calls),
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error("Bun left an aborted supervised request Promise unresolved")),
-          1000,
-        ),
-      ),
-    ]);
-    assert(
-      results.length === 4 &&
-        results.every(
-          (result) => result.status === "rejected" && result.reason?.name === "AbortError",
-        ),
-      "parallel Bun abort did not settle every supervised request: " + JSON.stringify(results),
-    );
-    assert(
-      cancelledRequestIds.length === 1,
-      "parallel Bun abort did not issue the Bash exact-command cancellation",
-    );
-
-    const subagentStartedAt = Date.now();
-    let subagentError;
-    try {
-      await Promise.race([
-        globalThis.__AGENTSH_PI__.spawnSubagent({ task: "wait forever", timeout_ms: 20 }),
+    await check("Bun parallel abort", async () => {
+      clearAgentSHEnv();
+      const sessionId = "sess-bun-parallel-abort";
+      const cancelledRequestIds = [];
+      const supervisor = await withRestSupervisor(async (request) => {
+        if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
+          return {
+            id: sessionId,
+            session_id: sessionId,
+            workspace: "/workspace",
+            worktree: "/workspace",
+            command_timeout: { default_ms: 200, maximum_ms: 200, source: "policy" },
+          };
+        }
+        if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+        if (
+          request.method === "POST" &&
+          request.url.startsWith("/api/v1/sessions/" + sessionId + "/tools/exec_bash/") &&
+          request.url.endsWith("/cancel")
+        ) {
+          cancelledRequestIds.push(request.url.split("/").at(-2));
+          return { cancelled: true };
+        }
+        if (
+          request.method === "POST" &&
+          (request.url.endsWith("/tools/read_file") ||
+            request.url.endsWith("/tools/exec_bash") ||
+            request.url.endsWith("/tools/spawn_subagent"))
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          if (request.url.endsWith("/tools/read_file"))
+            return { ok: true, result: { path: request.body.path, content: "too late" } };
+          if (request.url.endsWith("/tools/exec_bash"))
+            return { ok: true, result: { exit_code: 0, stdout: "too late", stderr: "" } };
+          return {
+            ndjsonChunks: [
+              Buffer.from(
+                JSON.stringify({
+                  event: "done",
+                  ok: true,
+                  result: { mode: "single", final: "too late", results: [] },
+                }) + "\n",
+              ),
+            ],
+          };
+        }
+        return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+      });
+      process.env.AGENTSH_SESSION_ID = sessionId;
+      process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+      process.env.PI_AGENTSH_READ_MODE = "supervised";
+      const pi = createPi();
+      sandbox(pi);
+      const ctx = createContext();
+      await startSession(pi, ctx);
+      const controller = new AbortController();
+      const calls = [
+        pi.tools
+          .get("read")
+          .execute("bun-read-1", { path: "/workspace/one" }, controller.signal, undefined, ctx),
+        pi.tools
+          .get("read")
+          .execute("bun-read-2", { path: "/workspace/two" }, controller.signal, undefined, ctx),
+        pi.tools
+          .get("read")
+          .execute("bun-read-3", { path: "/workspace/three" }, controller.signal, undefined, ctx),
+        pi.tools
+          .get("bash")
+          .execute("bun-bash", { command: "sleep forever" }, controller.signal, undefined, ctx),
+      ];
+      setTimeout(() => controller.abort(), 20);
+      const results = await Promise.race([
+        Promise.allSettled(calls),
         new Promise((_, reject) =>
           setTimeout(
-            () =>
-              reject(
-                new Error("Bun left an internally timed-out supervised NDJSON Promise unresolved"),
-              ),
+            () => reject(new Error("Bun left an aborted supervised request Promise unresolved")),
             1000,
           ),
         ),
       ]);
-    } catch (error) {
-      subagentError = error;
-    }
-    assert(
-      subagentError?.name === "SubagentTransportTimeoutError",
-      "Bun NDJSON deadline did not settle as a typed transport timeout: " + subagentError,
-    );
-    assert(
-      Date.now() - subagentStartedAt < 180,
-      "Bun NDJSON deadline waited for the late supervisor response",
-    );
-    await shutdownSession(pi);
-    await supervisor.close();
+      assert(
+        results.length === 4 &&
+          results.every(
+            (result) => result.status === "rejected" && result.reason?.name === "AbortError",
+          ),
+        "parallel Bun abort did not settle every supervised request: " + JSON.stringify(results),
+      );
+      assert(
+        cancelledRequestIds.length === 1,
+        "parallel Bun abort did not issue the Bash exact-command cancellation",
+      );
+
+      const subagentStartedAt = Date.now();
+      let subagentError;
+      try {
+        await Promise.race([
+          globalThis.__AGENTSH_PI__.spawnSubagent({ task: "wait forever", timeout_ms: 20 }),
+          new Promise((_, reject) =>
+            setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    "Bun left an internally timed-out supervised NDJSON Promise unresolved",
+                  ),
+                ),
+              1000,
+            ),
+          ),
+        ]);
+      } catch (error) {
+        subagentError = error;
+      }
+      assert(
+        subagentError?.name === "SubagentTransportTimeoutError",
+        "Bun NDJSON deadline did not settle as a typed transport timeout: " + subagentError,
+      );
+      assert(
+        Date.now() - subagentStartedAt < 180,
+        "Bun NDJSON deadline waited for the late supervisor response",
+      );
+      await shutdownSession(pi);
+      await supervisor.close();
+    });
     return;
   }
 
   // Missing AgentSH env leaves the relay inactive and does not need credentials.
-  {
+  await check("relay stays inactive without AgentSH env", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_API_KEY = "must-not-matter";
     process.env.AGENTSH_APPROVER_API_KEY = "must-not-matter";
@@ -688,11 +708,11 @@ async function main() {
       "inactive supervisor state semantics are incorrect",
     );
     await shutdownSession(pi);
-  }
+  });
 
   // A trusted full-mode signal without a usable transport must still
   // install the supervised frontends and publish unavailable state.
-  {
+  await check("full mode without transport publishes unavailable", async () => {
     clearAgentSHEnv();
     process.env.PI_SUPERVISED = "1";
     const pi = createPi();
@@ -731,10 +751,10 @@ async function main() {
       "selected full mode did not fail closed without a supervisor",
     );
     await shutdownSession(pi);
-  }
+  });
 
   // List polling, approve resolve, and no bearer/API credential relay.
-  {
+  await check("approval list polling and resolve", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_API_KEY = "server-api-key-should-not-be-sent";
     process.env.AGENTSH_APPROVER_API_KEY = "approver-key-should-not-be-sent";
@@ -807,12 +827,12 @@ async function main() {
     assertNoBearerCredentialFields(server.requests);
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // Pi answers safe approvals before prompting, also headless: a write into a
   // linked worktree of the session repository is approved by rule and audited.
   // `/agentsh-auto off` hands requests back to the user (pending when headless).
-  {
+  await check("safe approvals are answered before prompting", async () => {
     clearAgentSHEnv();
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-auto-")));
     const repo = path.join(root, "repo");
@@ -884,11 +904,11 @@ async function main() {
       else process.env.PI_TEST_AGENT_DIR = previousAgentDir;
       fs.rmSync(root, { recursive: true, force: true });
     }
-  }
+  });
 
   // Paseo transports the choice only; the sandbox maps the selected
   // label back to the AgentSH-owned approval ID and exact scope.
-  {
+  await check("Paseo approval choice mapping", async () => {
     clearAgentSHEnv();
     let approvals = [
       {
@@ -966,11 +986,11 @@ async function main() {
     );
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // REST supervisor approvals use the same supervisor socket even when a central
   // event URL is present.
-  {
+  await check("REST supervisor approvals with central event URL", async () => {
     clearAgentSHEnv();
     let approvals = [
       { id: "rest-appr", session_id: "sess-rest", kind: "file", target: "/workspace/.env" },
@@ -1078,11 +1098,11 @@ async function main() {
     );
     await supervisor.close();
     await central.close();
-  }
+  });
 
   // The shared API maps control-plane/real/shadow paths to virtual paths
   // and forwards explicit bounded binary-read limits for sibling extensions.
-  {
+  await check("shared API path mapping and binary reads", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-shared-api";
     const supervisor = await withRestSupervisor(async (request) => {
@@ -1154,11 +1174,11 @@ async function main() {
 
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Present malformed live timeout metadata fails closed; only omission by
   // an older supervisor enters compatibility mode.
-  {
+  await check("malformed timeout metadata fails closed", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-malformed-command-timeout";
     const supervisor = await withRestSupervisor(async (request) => {
@@ -1196,13 +1216,13 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Ordinary buffered REST Bash derives execution/transport budgets from
   // live metadata, never from the deliberately smaller generic tool budget.
   // Explicit values retain their original request body while known policy
   // maxima shorten the client lifetime.
-  {
+  await check("REST Bash budgets from live metadata", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
     const sessionId = "sess-command-timeouts";
@@ -1572,14 +1592,14 @@ async function main() {
 
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // A producer allowance larger than configured command slack raises the
   // dispatched REST lifetime to approval_extension_ms + the bounded
   // connect-timeout terminal/cleanup margin. The response arrives after
   // both the generic and old configured-slack deadlines, proving there is
   // no hidden earlier transport timer.
-  {
+  await check("producer allowance raises REST lifetime", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-command-approval-extension";
     let responseReleased = false;
@@ -1639,12 +1659,12 @@ async function main() {
 
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Safe pre-dispatch reconnect keeps its established reconnect lifetime,
   // then re-derives the omitted command budget from refreshed metadata and
   // gives the dispatched command a fresh full transport lifetime.
-  {
+  await check("pre-dispatch reconnect re-derives command budget", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-command-timeout-reconnect";
     let execRequests = 0;
@@ -1726,12 +1746,12 @@ async function main() {
 
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // The typed direnv API targets the exact REST session, uses the effective
   // remote cwd, reconnects only before dispatch, supports cancellation, and
   // never replays an ambiguous mutating refresh.
-  {
+  await check("typed direnv API", async () => {
     clearAgentSHEnv();
     process.env.PI_AGENTSH_APPROVAL_POLL_MS = "15";
     const expectedSession = "sess-direnv-refresh";
@@ -1867,11 +1887,11 @@ async function main() {
     delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // A missing watcher socket enters reconnecting, tools wait for the same
   // session at the same path, and a mutating request is dispatched once.
-  {
+  await check("missing watcher socket reconnects", async () => {
     clearAgentSHEnv();
     process.env.PI_AGENTSH_APPROVAL_POLL_MS = "15";
     const expectedSession = "sess-reconnect";
@@ -1986,11 +2006,11 @@ async function main() {
     delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Cancelling during reconnect interrupts the caller's backoff and never
   // dispatches the abandoned mutation after the shared poll recovers.
-  {
+  await check("cancel during reconnect", async () => {
     clearAgentSHEnv();
     delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
     const expectedSession = "sess-reconnect-abort";
@@ -2052,11 +2072,11 @@ async function main() {
     assert(mutatingRequests === 0, "aborted mutation was replayed after reconnect");
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // A missing listener has the established bounded reconnect timeout, not
   // the shorter command budget, and does not dispatch the pending command.
-  {
+  await check("missing listener reconnect timeout", async () => {
     clearAgentSHEnv();
     delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
     const expectedSession = "sess-reconnect-timeout";
@@ -2105,11 +2125,11 @@ async function main() {
     assert(execRequests === 0, "timed-out command reached the server");
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // A 404 session loss is terminal and an ambiguous post-dispatch reset is
   // surfaced without replaying either request.
-  {
+  await check("404 session loss is terminal", async () => {
     clearAgentSHEnv();
     delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
     const expectedSession = "sess-terminal-404";
@@ -2161,9 +2181,9 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
-  {
+  await check("ambiguous post-dispatch reset is not replayed", async () => {
     clearAgentSHEnv();
     delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
     const expectedSession = "sess-ambiguous-reset";
@@ -2211,11 +2231,11 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Reconnection refuses a listener that returns a different session ID;
   // the original mutation is never dispatched to that listener.
-  {
+  await check("reconnect refuses a different session ID", async () => {
     clearAgentSHEnv();
     delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
     const expectedSession = "sess-exact-original";
@@ -2274,11 +2294,11 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // A hot reload retains the exact REST client while an AgentSH
   // subagent stream is active, then disposes it after the stream ends.
-  {
+  await check("hot reload keeps REST client during subagent stream", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-subagent-reload";
     let releaseSharedResponse;
@@ -2420,10 +2440,10 @@ async function main() {
     );
     releaseShutdownResponse();
     await supervisor.close();
-  }
+  });
 
   // Role models are independent; physical provider/account follow the owning session.
-  {
+  await check("role models and session routing", async () => {
     clearAgentSHEnv();
     const routing = await import(
       pathToFileURL(path.join(compiledRoot, "shared", "session-routing.js")).href
@@ -2684,10 +2704,10 @@ async function main() {
     await shutdownSession(timeoutOptInPi);
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // REST NDJSON preserves split UTF-8 and never copies child thinking into parent updates.
-  {
+  await check("REST NDJSON subagent streams", async () => {
     clearAgentSHEnv();
     const visible = "streamed 🌍 answer";
     const hidden = "streamed-hidden-thinking-sentinel";
@@ -3989,11 +4009,11 @@ async function main() {
     await shutdownSession(pi);
     delete process.env.PI_AGENTSH_READ_MODE;
     await supervisor.close();
-  }
+  });
 
   // AgentSH bash outcomes prefer promoted typed fields, retain old nested
   // errors, distinguish terminal classes, and do not confuse a real 127.
-  {
+  await check("AgentSH bash outcomes", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-exec-outcomes";
     const supervisor = await withRestSupervisor(async (request) => {
@@ -4376,11 +4396,11 @@ async function main() {
     }
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Typed AgentSH REST failures render as domain errors without exposing
   // transport framing, internal paths, or raw response bodies.
-  {
+  await check("typed AgentSH REST failures", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-domain-errors";
     const supervisor = await withRestSupervisor(async (request) => {
@@ -4647,11 +4667,11 @@ async function main() {
     await shutdownSession(pi);
     delete process.env.PI_AGENTSH_READ_MODE;
     await supervisor.close();
-  }
+  });
 
   // PI_AGENTSH_ENABLE starts and attaches the extension-owned local
   // supervisor during session startup; no runtime lifecycle command exists.
-  {
+  await check("PI_AGENTSH_ENABLE starts local supervisor", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-local-start";
     let expectedControlToken = "fixture-owned-control-token";
@@ -4772,10 +4792,10 @@ async function main() {
     fs.rmSync(tokenPathFile, { force: true });
     fs.rmSync(tokenModeFile, { force: true });
     await supervisor.close();
-  }
+  });
 
   // Owned sessions reattach and survive extension reload without another start.
-  {
+  await check("owned sessions survive extension reload", async () => {
     clearAgentSHEnv();
     const agentshSessionId = "sess-owned-reload";
     const piSessionId = "pi-owned-reload";
@@ -4957,12 +4977,12 @@ async function main() {
     await otherSupervisor.close();
     fs.rmSync(startCountFile, { force: true });
     await supervisor.close();
-  }
+  });
 
   // Protocol-v2 crash recovery invokes the trusted wrapper exactly once,
   // accepts only a monotonic incarnation, restores only explicitly requested
   // environment names, refreshes direnv, and dispatches the waiting mutation once.
-  {
+  await check("protocol-v2 crash recovery", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-protocol-v2-recovery";
     const privateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-v2-recovery-"));
@@ -5106,11 +5126,11 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Session shutdown aborts and joins automatic wrapper recovery,
   // including descendants in the recovery process group.
-  {
+  await check("shutdown joins automatic recovery", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-automatic-recovery-shutdown";
     const privateDir = fs.mkdtempSync(
@@ -5184,11 +5204,11 @@ async function main() {
       "automatic recovery changed state after shutdown",
     );
     await supervisor.close();
-  }
+  });
 
   // Shutdown can also dispose recovery started by the initial hello,
   // before the candidate client has published capability-bearing state.
-  {
+  await check("shutdown disposes startup recovery", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-startup-recovery-shutdown";
     const privateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-startup-recovery-shutdown-"));
@@ -5234,11 +5254,11 @@ async function main() {
       "startup recovery published state after shutdown",
     );
     await supervisor.close();
-  }
+  });
 
   // The same durable generation with a different incarnation is stale or
   // replaced identity and is terminal; no mutation may reach that listener.
-  {
+  await check("stale incarnation is terminal", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-stale-incarnation";
     let mutationRequests = 0;
@@ -5298,11 +5318,11 @@ async function main() {
     assert(mutationRequests === 0, "mutation reached a same-generation replacement incarnation");
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Terminal protocol-v2 lifecycle states are rejected before session
   // discovery and never trigger arbitrary replacement-session adoption.
-  {
+  await check("terminal lifecycle states are rejected", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-terminal-v2";
     let sessionQueries = 0;
@@ -5335,10 +5355,10 @@ async function main() {
     assert(sessionQueries === 0, "terminal protocol-v2 status queried or adopted a session");
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Lifecycle status is non-secret and distinct from supervisor transport.
-  {
+  await check("lifecycle status", async () => {
     clearAgentSHEnv();
     const sessionId = "sess-helper-lifecycle";
     const network = {
@@ -5402,10 +5422,10 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Strict REST attachment requires fresh, proven network-enforcement evidence.
-  {
+  await check("strict REST attachment needs enforcement evidence", async () => {
     clearAgentSHEnv();
     const network = {
       requested: "strict",
@@ -5461,10 +5481,10 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // A strict report that is degraded must leave AgentSH-backed tools unusable.
-  {
+  await check("degraded strict report disables tools", async () => {
     clearAgentSHEnv();
     const network = {
       requested: "strict",
@@ -5513,13 +5533,13 @@ async function main() {
     assert(rejected, "AgentSH-backed bash remained usable after strict network evidence failed");
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Single-root shadow sessions expose workspace_roots for review metadata, but the REST
   // file tools still resolve /workspace/<rel> directly against the flat worktree. Do not
   // rewrite absolute real/work paths to /workspace/<root-name>/<rel> unless this is a true
   // multi-root worktree, or edits like /real/helios/.gitignore resolve to work/helios/.gitignore.
-  {
+  await check("single-root shadow sessions", async () => {
     clearAgentSHEnv();
     let editRequest;
     const supervisor = await withRestSupervisor(async (request) => {
@@ -5565,10 +5585,10 @@ async function main() {
     );
     await shutdownSession(pi);
     await supervisor.close();
-  }
+  });
 
   // Explicit central approval client opt-in resolves via the central detached-session bridge.
-  {
+  await check("central approval client opt-in", async () => {
     clearAgentSHEnv();
     const approvals = [
       { id: "central-appr", session_id: "sess-rest", kind: "file", target: "/workspace/.env" },
@@ -5619,10 +5639,10 @@ async function main() {
     await shutdownSession(pi);
     await supervisor.close();
     await central.close();
-  }
+  });
 
   // Deny resolve path.
-  {
+  await check("deny resolve path", async () => {
     clearAgentSHEnv();
     let approvals = [{ id: "appr-deny", kind: "file", target: "/private/key" }];
     let resolved;
@@ -5651,11 +5671,11 @@ async function main() {
     assert(resolved.scope === "once", "deny approval should default to once scope");
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // Session-scoped network approvals promote protocol context without repeating
   // raw policy templates.
-  {
+  await check("session-scoped network approvals", async () => {
     clearAgentSHEnv();
     let approvals = [
       {
@@ -5736,11 +5756,11 @@ async function main() {
     );
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // Command prompts promote the policy reason, hide opaque executable paths,
   // and order exact scope before executable scope.
-  {
+  await check("command prompt presentation", async () => {
     clearAgentSHEnv();
     const executable = "/nix/store/05fksbfby6px2yg3ccg6ln3n7c63jps3-deploy-hw/bin/deploy-hw";
     const bitstream =
@@ -5865,10 +5885,10 @@ async function main() {
     );
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // Command-wide approval is command-scoped, explicit, and has no broad denial counterpart.
-  {
+  await check("command-wide approval", async () => {
     clearAgentSHEnv();
     let approvals = [
       {
@@ -5933,11 +5953,11 @@ async function main() {
     );
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // A queued approval that disappears while another prompt is active is skipped
   // when its turn reaches the UI.
-  {
+  await check("queued approval that disappears is skipped", async () => {
     clearAgentSHEnv();
     process.env.PI_AGENTSH_APPROVAL_POLL_MS = "10";
     let listCount = 0;
@@ -5976,10 +5996,10 @@ async function main() {
 
     assert(promptCount === 1, "stale queued approval opened a second prompt");
     assert(!resolveSent, "externally handled queued approval was resolved by Pi");
-  }
+  });
 
   // Session-scoped command approval refreshes and dismisses covered sibling prompts immediately.
-  {
+  await check("session-scoped command approval dismisses siblings", async () => {
     clearAgentSHEnv();
     process.env.PI_AGENTSH_APPROVAL_POLL_MS = "60000";
     let approvals = [
@@ -6066,11 +6086,11 @@ async function main() {
     );
     assert(resolvedSnapshot[0].id === "appr-sqlite-1", "resolved wrong initial command approval");
     assert(promptCount === 1, "covered queued command approval opened a second prompt");
-  }
+  });
 
   // File/directory scope_options use the custom overlay prompt and relay the
   // selected directory grant exactly.
-  {
+  await check("file and directory scope options", async () => {
     clearAgentSHEnv();
     let approvals = [
       {
@@ -6231,10 +6251,10 @@ async function main() {
     assert(resolved.scope_prefix === false, "directory approval did not relay scope_prefix");
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // Parent directory scope_options from AgentSH are shown and relayed exactly.
-  {
+  await check("parent directory scope options", async () => {
     clearAgentSHEnv();
     let approvals = [
       {
@@ -6313,10 +6333,10 @@ async function main() {
     assert(resolved.scope_prefix === true, "parent-directory approval did not relay scope_prefix");
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // Network denial is deliberately one-shot; the compact network prompt does not persist denials.
-  {
+  await check("network denial is one-shot", async () => {
     clearAgentSHEnv();
     let approvals = [
       {
@@ -6353,10 +6373,10 @@ async function main() {
     assert(/denied in parent Pi/i.test(resolved.reason), "network Deny reason was not preserved");
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // A stale approval-not-found response is treated as externally resolved, not as task failure.
-  {
+  await check("stale approval-not-found is externally resolved", async () => {
     clearAgentSHEnv();
     const server = await withApprovalServer(async (request) => {
       if (request.op === "list")
@@ -6386,10 +6406,10 @@ async function main() {
     );
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 
   // Active prompt aborts when the approval disappears from AgentSH state.
-  {
+  await check("active prompt aborts when approval disappears", async () => {
     clearAgentSHEnv();
     let listCount = 0;
     const server = await withApprovalServer(async (request) => {
@@ -6429,7 +6449,14 @@ async function main() {
     );
     await shutdownSession(pi);
     await server.close();
-  }
+  });
 }
 
 await main();
+
+// Fail instead of idling when a check leaves a handle that keeps the process alive.
+setTimeout(() => {
+  const handles = process.getActiveResourcesInfo?.().join(", ") ?? "unknown";
+  console.error(`sandbox checks finished but open handles kept the process alive: ${handles}`);
+  process.exit(1);
+}, 10000).unref();
