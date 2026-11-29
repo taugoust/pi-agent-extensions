@@ -662,6 +662,49 @@ test("retention keeps recent, unsafe, worktree, pending, and referenced groups",
   }
 });
 
+test("surviving parent session headers pin retained descendant groups", async () => {
+  const { root } = fixture();
+  try {
+    const parent = durableWorker(root, group(root, 1, { child: { reaped: false } }));
+    const owner = `session-${parent.children[0].childId}`;
+    const descendant = durableWorker(root, group(root, 2, { owner }));
+    persist(root, parent);
+    persist(root, descendant);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(existsSync(descendant.children[0].directory), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sibling groups do not pin one another solely through a shared parent owner", async () => {
+  const { root } = fixture();
+  try {
+    const first = group(root, 1, { owner: "same-parent" });
+    const second = group(root, 2, { owner: "same-parent" });
+    persist(root, first);
+    persist(root, second);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    assert.deepEqual(
+      (await manager.cleanupExpiredGroups(expiry)).sort(),
+      [first.id, second.id].sort(),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a live owner lease prevents expiry cleanup", async () => {
   const { root } = fixture();
   const record = group(root, 1);

@@ -1207,7 +1207,23 @@ export class TuiNativeManager {
       if (name === `${candidate.id}.json` || !/^subagent-job-[a-f0-9]{24}\.json$/.test(name))
         continue;
       try {
-        const body = JSON.stringify(readPrivateJson(join(groupsDirectory, name)));
+        const other = readPrivateJson(join(groupsDirectory, name)) as Group;
+        if (!Array.isArray(other.children)) return true;
+        for (const child of other.children) {
+          if (child.workerSessionId === candidate.owner) return true;
+          if (!child.started || child.workerSessionId) continue;
+          if (
+            !/^[a-f0-9]{24}$/.test(basename(child.directory)) ||
+            child.directory !== join(this.root, "workers", basename(child.directory))
+          )
+            return true;
+          const manifest = this.manifest(child);
+          if (!manifest || manifest.ownerSessionId !== other.owner || manifest.groupId !== other.id)
+            return true;
+          const sessionId = workerSessionId(manifest.sessionFile);
+          if (!sessionId || sessionId === candidate.owner) return true;
+        }
+        const body = JSON.stringify(other);
         if ([...references].some((reference) => body.includes(reference))) return true;
       } catch {
         return true;
