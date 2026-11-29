@@ -661,14 +661,28 @@ describe("provider-independent admission", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(f.sent).toHaveLength(0);
   });
-  it("autonomous admission invalidation rejects so the durable wake is retried", async () => {
-    const f = fixture(),
-      pending = admitHarnessWake(f.ctx, new AbortController().signal, true);
+  it("autonomous caller abort releases a pending compaction without a callback", async () => {
+    const f = fixture();
+    const controller = new AbortController();
+    const pending = admitHarnessWake(f.ctx, controller.signal, true);
     await tick();
-    await f.emit("model_select");
-    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(f.compacts).toHaveLength(1);
+    controller.abort();
+    expect(await pending).toBe("cancel");
+    expect(f.capability.pending).toBeUndefined();
     expect(f.sent).toHaveLength(0);
   });
+  for (const event of ["model_select", "session_before_switch", "session_shutdown"])
+    it(`autonomous ${event} invalidation rejects without a callback`, async () => {
+      const f = fixture();
+      const pending = admitHarnessWake(f.ctx, new AbortController().signal, true);
+      await tick();
+      expect(f.compacts).toHaveLength(1);
+      await f.emit(event);
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      expect(f.capability.pending).toBeUndefined();
+      expect(f.sent).toHaveLength(0);
+    });
   it("ordinary user text cannot select autonomous admission", async () => {
     const f = fixture("Compact");
     await f.emit("input", {
@@ -768,6 +782,78 @@ describe("provider-independent admission", () => {
     f.complete(undefined, { tag: false, callbackSummary: "wrong summary" });
     await expect(check).rejects.toMatchObject({ name: "Error" });
   });
+  it("native compaction abort fails and preserves the prompt before callbacks arrive", async () => {
+    const f = fixture("Compact");
+    const images = [{ type: "image", data: "kept", mimeType: "image/png" }];
+    await f.emit("input", {
+      source: "interactive",
+      text: "recover after Esc",
+      images,
+      streamingBehavior: "followUp",
+    });
+    await tick();
+    const native = new AbortController();
+    await f.emit("session_before_compact", {
+      reason: "manual",
+      signal: native.signal,
+      branchEntries: f.branch(),
+    });
+    native.abort();
+    await tick();
+    await tick();
+    const failure = f.savedSubmissions().at(-1);
+    expect(failure).toMatchObject({
+      state: "failed",
+      text: "recover after Esc",
+      images,
+      streamingBehavior: "followUp",
+    });
+    expect(failure.error).toBeTruthy();
+    expect(f.editorText()).toBe("recover after Esc");
+    expect(f.capability.pending).toBeUndefined();
+    expect(f.sent).toHaveLength(0);
+    f.complete();
+    await tick();
+    expect(f.sent).toHaveLength(0);
+    expect(f.savedSubmissions().at(-1)).toMatchObject({ state: "failed" });
+  });
+  it("autonomous native abort rejects for retry without a callback", async () => {
+    const f = fixture();
+    const pending = admitHarnessWake(f.ctx, new AbortController().signal, true);
+    await tick();
+    const native = new AbortController();
+    await f.emit("session_before_compact", {
+      reason: "manual",
+      signal: native.signal,
+      branchEntries: f.branch(),
+    });
+    native.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(f.capability.pending).toBeUndefined();
+    expect(f.sent).toHaveLength(0);
+  });
+  it("an old native abort cannot cancel a later compaction wait", async () => {
+    const f = fixture("Compact");
+    const first = f.capability.check();
+    await tick();
+    const oldNative = new AbortController();
+    await f.emit("session_before_compact", {
+      reason: "manual",
+      signal: oldNative.signal,
+      branchEntries: f.branch(),
+    });
+    expect(f.capability.decide(f.capability.pending.id, "cancel")).toBe(true);
+    expect(await first).toBe("cancel");
+    expect(f.capability.pending).toBeUndefined();
+    const second = f.capability.check();
+    await tick();
+    expect(f.compacts).toHaveLength(2);
+    oldNative.abort();
+    await tick();
+    expect(f.capability.pending.state).toBe("compacting");
+    expect(f.capability.decide(f.capability.pending.id, "cancel")).toBe(true);
+    expect(await second).toBe("cancel");
+  });
   for (const event of [
     "model_select",
     "thinking_level_select",
@@ -777,14 +863,14 @@ describe("provider-independent admission", () => {
     "session_start",
     "session_shutdown",
   ])
-    it(`${event} revokes pending approval and late compaction`, async () => {
+    it(`${event} releases a pending compaction without a callback`, async () => {
       const f = fixture("Compact");
       const pending = f.capability.check();
       await tick();
-      const old = f.compacts[0];
+      expect(f.compacts).toHaveLength(1);
       await f.emit(event);
-      old.options.onComplete();
       expect(await pending).toBe("cancel");
+      expect(f.capability.pending).toBeUndefined();
       expect(f.sent).toHaveLength(0);
     });
   it("already-aborted preflight never opens a dialog", async () => {

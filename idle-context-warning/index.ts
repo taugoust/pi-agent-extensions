@@ -123,6 +123,33 @@ function decisionPort(
 
 export default function (pi: ExtensionAPI, options: { readSettings?: () => Config } = {}) {
   const settings = options.readSettings ?? (() => readConfig(configPath(), true));
+  type ActiveCompactionWait = {
+    sessionId: string;
+    token: string;
+    nativeSignal?: AbortSignal;
+    nativeAbort: () => void;
+  };
+  let activeCompactionWait: ActiveCompactionWait | undefined;
+  pi.on("session_before_compact", (event, ctx) => {
+    const waiting = activeCompactionWait;
+    const forced = globals[FORCE_CHEAP_COMPACTION_KEY];
+    try {
+      if (
+        !waiting ||
+        event.reason !== "manual" ||
+        waiting.nativeSignal ||
+        ctx.sessionManager.getSessionId() !== waiting.sessionId ||
+        forced?.sessionId !== waiting.sessionId ||
+        forced?.token !== waiting.token
+      )
+        return;
+      waiting.nativeSignal = event.signal;
+      if (event.signal.aborted) waiting.nativeAbort();
+      else event.signal.addEventListener("abort", waiting.nativeAbort, { once: true });
+    } catch {
+      /* The optional abort relay cannot affect native compaction. */
+    }
+  });
   registerCompaction(pi, settings);
   let active: ExtensionContext | undefined;
   let epoch = 0,
@@ -293,14 +320,24 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
     try {
       const outcome = await new Promise<CompactOutcome>((resolve) => {
         let finished = false;
+        let waiting: ActiveCompactionWait | undefined;
         const finish = (result: CompactOutcome) => {
           if (finished) return;
           finished = true;
           signal.removeEventListener("abort", abort);
+          waiting?.nativeSignal?.removeEventListener("abort", nativeAbort);
+          if (activeCompactionWait === waiting) activeCompactionWait = undefined;
           resolve(signal.aborted || identity(ctx) !== initial ? { kind: "cancel" } : result);
         };
         const abort = () => finish({ kind: "cancel" });
+        const nativeAbort = () => finish({ kind: "error", reason: "Pi cancelled compaction" });
+        waiting = { sessionId, token, nativeAbort };
+        activeCompactionWait = waiting;
         signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) {
+          abort();
+          return;
+        }
         try {
           ctx.compact({
             onError: (error: unknown) => {
