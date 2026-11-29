@@ -295,6 +295,21 @@ const worktreeCleanupResolved = (child: Child) => {
 };
 const finishedGoal = (child: Child) =>
   !!child.spec.assignedGoal && child.assignedGoalStatus === "complete";
+const sameGoalChild = (linked: any, group: Group, child: Child) =>
+  linked?.jobId === group.id &&
+  linked.taskId === child.taskId &&
+  linked.childId === child.childId &&
+  linked.attempt === (child.attempt ?? 1);
+/** A Goal action still in flight for this entry, which must finish first. */
+function pendingGoalIntent(path: string, entryId: string): boolean {
+  try {
+    const saved = readPrivateJson(path, MAX_DELEGATED_GOALS_BYTES) as any;
+    return saved.intent?.entryId === entryId;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    return true;
+  }
+}
 const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
@@ -2799,13 +2814,34 @@ export class TuiNativeManager {
   private idleFinishedWaiter(c: Child, allowed?: boolean): boolean {
     return allowed === true && c.state === "waiting" && this.finishedRun(c);
   }
+  /**
+   * The parent completed this coordinator's Goal itself, for example after a
+   * handover. Its own record then never says complete, so trust the parent's.
+   */
+  private parentCompletedGoal(group: Group, child: Child): boolean {
+    const assignment = child.spec.assignedGoal as ManagedGoalAssignment | undefined;
+    if (!assignment?.entryId) return false;
+    try {
+      const store = delegatedGoalStore(group.owner);
+      const saved = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES) as any;
+      if (saved.sessionId !== group.owner) return false;
+      validateDelegatedGoals(saved.registry);
+      if (pendingGoalIntent(store.intentPath, assignment.entryId)) return false;
+      const entry = saved.registry.entries.find((item: any) => item.id === assignment.entryId);
+      return entry?.status === "complete" && sameGoalChild(entry.child, group, child);
+    } catch {
+      return false;
+    }
+  }
   private async finishedGoalOwner(owner: string): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
         if (child.workerSessionId !== owner || !child.spec.assignedGoal || child.reaped) continue;
         try {
           await this.observe(group, child, true);
-          if (child.observationError || !finishedGoal(child) || !this.finishedRun(child)) continue;
+          if (!this.finishedRun(child)) continue;
+          if (this.parentCompletedGoal(group, child)) return true;
+          if (child.observationError || !finishedGoal(child)) continue;
           const ref = {
             taskId: child.taskId,
             childId: child.childId,
