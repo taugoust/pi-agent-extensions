@@ -7,6 +7,40 @@ afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+async function withAdvancedTime(run: (advance: (milliseconds: number) => void) => Promise<void>) {
+  const originalNow = Date.now;
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let now = originalNow();
+  let nextId = 0;
+  const timers = new Map<number, { callback: () => void; due: number }>();
+  Date.now = () => now;
+  globalThis.setTimeout = ((callback: TimerHandler, delay = 0, ...args: any[]) => {
+    if (delay < 120_000) return originalSetTimeout(callback, delay, ...args);
+    const id = ++nextId;
+    timers.set(id, { callback: callback as () => void, due: now + delay });
+    return id as any;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: any) => {
+    if (typeof id === "number" && timers.has(id)) timers.delete(id);
+    else originalClearTimeout(id);
+  }) as typeof clearTimeout;
+  try {
+    await run((milliseconds) => {
+      now += milliseconds;
+      for (const [id, timer] of timers) {
+        if (timer.due <= now) {
+          timers.delete(id);
+          timer.callback();
+        }
+      }
+    });
+  } finally {
+    Date.now = originalNow;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+}
 function fixture(choice = "Ignore") {
   const oldWorker = process.env.PI_SUBAGENT_ID,
     oldAgent = process.env.AGENTSH_SUBAGENT_ID;
@@ -221,27 +255,58 @@ describe("provider-independent admission", () => {
     await tick();
     expect(f.sent).toHaveLength(0);
   });
-  it("accepted compaction replays images and delivery options exactly once", async () => {
-    const f = fixture("Compact"),
-      images = [{ type: "image", data: "attached", mimeType: "image/png" }];
-    await f.emit("input", {
-      source: "interactive",
-      text: "continue after compact",
-      images,
-      streamingBehavior: "followUp",
+  it("waits past 120 seconds and releases the exact payload once on completion", async () => {
+    await withAdvancedTime(async (advance) => {
+      const f = fixture("Compact");
+      const images = [{ type: "image", data: "attached", mimeType: "image/png" }];
+      await f.emit("input", {
+        source: "interactive",
+        text: "continue after compact",
+        images,
+        streamingBehavior: "followUp",
+      });
+      await tick();
+      advance(10 * 60_000);
+      await tick();
+      expect(f.sent).toHaveLength(0);
+      expect(f.capability.pending.state).toBe("compacting");
+      expect(f.savedSubmissions().at(-1)).toMatchObject({ state: "pending" });
+      expect(f.savedSubmissions().some((item: any) => item.state === "failed")).toBe(false);
+      f.complete();
+      const entry = f.branch().at(-1);
+      f.compacts[0].options.onComplete({
+        summary: entry.summary,
+        firstKeptEntryId: entry.firstKeptEntryId,
+        tokensBefore: entry.tokensBefore,
+      });
+      await tick();
+      await tick();
+      expect(f.sent).toEqual([
+        [
+          [{ type: "text", text: "continue after compact" }, ...images],
+          { deliverAs: "followUp", expandPromptTemplates: false },
+        ],
+      ]);
+      expect(f.sent).toHaveLength(1);
     });
-    await tick();
-    expect(f.sent).toHaveLength(0);
-    expect(f.compacts).toHaveLength(1);
-    f.complete();
-    await tick();
-    await tick();
-    expect(f.sent).toEqual([
-      [
-        [{ type: "text", text: "continue after compact" }, ...images],
-        { deliverAs: "followUp", expandPromptTemplates: false },
-      ],
-    ]);
+  });
+  it("preserves the prompt on a real error delivered after 120 seconds", async () => {
+    await withAdvancedTime(async (advance) => {
+      const f = fixture("Compact");
+      await f.emit("input", { source: "interactive", text: "keep for retry" });
+      await tick();
+      advance(10 * 60_000);
+      await tick();
+      expect(f.capability.pending.state).toBe("compacting");
+      expect(f.savedSubmissions().at(-1)).toMatchObject({ state: "pending" });
+      f.compacts[0].options.onError(new Error("provider offline"));
+      await tick();
+      expect(f.sent).toHaveLength(0);
+      const failure = f.savedSubmissions().at(-1);
+      expect(failure).toMatchObject({ state: "failed", text: "keep for retry" });
+      expect(failure.error).toContain("provider offline");
+      expect(f.editorText()).toBe("keep for retry");
+    });
   });
   it("accepts safe compaction across benign appends with the original payload", async () => {
     const f = fixture("Compact"),
@@ -680,16 +745,21 @@ describe("provider-independent admission", () => {
     expect(f.ctx.model).toBe(model);
     expect(f.ctx.thinkingLevel).toBe("low");
   });
-  it("Cancel during compaction revokes replay after a late callback", async () => {
-    const f = fixture("Compact");
-    const check = f.capability.check();
-    await tick();
-    const id = f.capability.pending.id;
-    expect(f.capability.decide(id, "cancel")).toBe(true);
-    expect(await check).toBe("cancel");
-    f.complete();
-    expect(f.sent).toHaveLength(0);
-    expect(f.capability.decide(id, "ignore")).toBe(false);
+  it("Cancel after 120 seconds revokes replay before a late callback", async () => {
+    await withAdvancedTime(async (advance) => {
+      const f = fixture("Compact");
+      const check = f.capability.check();
+      await tick();
+      const id = f.capability.pending.id;
+      advance(10 * 60_000);
+      await tick();
+      expect(f.capability.pending.state).toBe("compacting");
+      expect(f.capability.decide(id, "cancel")).toBe(true);
+      expect(await check).toBe("cancel");
+      f.complete();
+      expect(f.sent).toHaveLength(0);
+      expect(f.capability.decide(id, "ignore")).toBe(false);
+    });
   });
   it("callback mismatch is a real failure, not a silent cancellation", async () => {
     const f = fixture("Compact");

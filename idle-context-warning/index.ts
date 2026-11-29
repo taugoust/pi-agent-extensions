@@ -296,15 +296,10 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
         const finish = (result: CompactOutcome) => {
           if (finished) return;
           finished = true;
-          clearTimeout(timer);
           signal.removeEventListener("abort", abort);
           resolve(signal.aborted || identity(ctx) !== initial ? { kind: "cancel" } : result);
         };
         const abort = () => finish({ kind: "cancel" });
-        const timer = setTimeout(
-          () => finish({ kind: "error", reason: "Compaction timed out" }),
-          120_000,
-        );
         signal.addEventListener("abort", abort, { once: true });
         try {
           ctx.compact({
