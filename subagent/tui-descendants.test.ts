@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -13,6 +14,7 @@ import { callTuiWorker } from "./tui-worker-client.ts";
 import { taskListText } from "../shared/task-presentation.ts";
 import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
+import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
 async function fixture() {
@@ -1093,3 +1095,77 @@ test(
     }
   },
 );
+
+test("a parent-completed Goal lets its stopped coordinator's workers be cleaned up", async () => {
+  const root = await mkdtemp(join(tmpdir(), "parent-goal-"));
+  const previousRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "goals");
+  await mkdir(join(root, "goals"), { mode: 0o700 });
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  try {
+    const entryId = "22222222-2222-4222-8222-222222222222";
+    const child: any = {
+      taskId: `subagent-task-${"a".repeat(24)}`,
+      childId: `subagent-child-${"b".repeat(24)}`,
+      attempt: 1,
+      workerSessionId: "coordinator-session",
+      state: "cancelled",
+      reaped: false,
+      assignedGoalStatus: "active",
+      spec: { task: "goal", cwd: root, assignedGoal: { entryId, policy: {}, goalTools: [] } },
+    };
+    const group: any = { id: `subagent-job-${"c".repeat(24)}`, owner: "parent", children: [child] };
+    manager.groups.set(group.id, group);
+    manager.observe = async () => {};
+    const store = delegatedGoalStore("parent");
+    const saveGoal = (status: string, childId = child.childId) => {
+      const linked = { taskId: child.taskId, childId, jobId: group.id, attempt: 1 };
+      const entry = {
+        id: entryId,
+        revision: 1,
+        text: "goal",
+        status,
+        tasks: [],
+        child: linked,
+        tokenBudget: null,
+        tokensUsed: 0,
+        automaticTurns: 0,
+        noProgressTurns: 0,
+        summary: null,
+        waiting: null,
+      };
+      const registry = { version: 1, revision: 1, entries: [entry] };
+      writeFileSync(store.path, JSON.stringify({ sessionId: "parent", registry }), {
+        mode: 0o600,
+      });
+    };
+
+    assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
+    saveGoal("paused");
+    assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
+    saveGoal("complete", `subagent-child-${"d".repeat(24)}`);
+    assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
+    saveGoal("complete");
+    assert.equal(await manager.finishedGoalOwner("coordinator-session"), true);
+
+    const intent = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
+    writeFileSync(store.intentPath, JSON.stringify({ sessionId: "parent", intent }), {
+      mode: 0o600,
+    });
+    assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
+    rmSync(store.intentPath);
+
+    child.state = "running";
+    assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousRoot;
+    await manager.shutdown?.(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
