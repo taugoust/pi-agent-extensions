@@ -31,6 +31,7 @@ let
   idle = builtins.fromJSON precedence.home.file.".pi/agent/defaults/idle-context-warning.json".text;
   subagent = builtins.fromJSON precedence.home.file.".pi/agent/defaults/subagent.json".text;
   sandbox = evaluate { extensions.sandbox.enable = true; };
+  sandboxSettings = builtins.fromJSON sandbox.home.file.".pi/agent/defaults/sandbox.json".text;
   tiers = evaluate { modelTiers.claude-bridge.cheap = "claude-sonnet-5-5"; };
   withPackages = evaluate {
     settings.packages = [ "npm:fixture" ];
@@ -121,6 +122,7 @@ assert
     defaultThinkingLevel = "low";
   };
 assert idle.cheapCompactionModel == "cheap";
+assert sandboxSettings.classifierModel == "cheap";
 assert !(precedence.home.file ? ".pi/agent/defaults/model-tiers.json");
 assert
   builtins.fromJSON tiers.home.file.".pi/agent/defaults/model-tiers.json".text == {

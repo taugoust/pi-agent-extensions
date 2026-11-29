@@ -58,6 +58,7 @@ let
         ;
     };
     slow-mode = { inherit (cfg.extensions.slow-mode) enabledByDefault; };
+    sandbox = { inherit (cfg.extensions.sandbox) classifierModel; };
     subagent = modelDefaults;
     workflows.goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
   };
@@ -309,6 +310,11 @@ in
           stamp.visibleByDefault = boolOption false "Show native transcript stamps at session start.";
           cache-hit-monitor.visibleByDefault = boolOption false "Show the native cache widget at session start.";
           slow-mode.enabledByDefault = boolOption false "Start each session with slow-mode active.";
+          sandbox.classifierModel = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = "cheap";
+            description = "Model[:thinking] that judges AgentSH approvals: a tier (cheap, expensive, superintelligence) or a model ID on the conversation's provider, or an explicit provider/model. Null uses the session model.";
+          };
           idle-context-warning = {
             idleMinutes = lib.mkOption {
               type = lib.types.ints.between 1 1440;

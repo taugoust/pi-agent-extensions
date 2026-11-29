@@ -1763,7 +1763,12 @@ request in this session, or asks you again if you denied it before. Otherwise
 a model decides whether to approve or ask you. It sees the request, the
 workspace, the requester's working directory and your last message.
 `classifierModel` picks the model and defaults to the session model.
+The Nix module sets it to `cheap`.
 `classifierFallbackModels` are tried in order when a model can't be reached.
+Each entry is a tier such as `cheap`, a model ID or `provider/model`, with an
+optional `:thinking` suffix. Tiers and model IDs use the provider of the
+conversation whose request is judged. A tier with no model for that provider
+counts as an unreachable model.
 Without a UI, requests that need you stay pending.
 
 Turn it off with `autoApprovals: false` in `sandbox.json`, with
@@ -1774,8 +1779,8 @@ Each automatic answer shows a notification, reaches AgentSH with the reason
 
 ```sh
 PI_AGENTSH_AUTO_APPROVALS=0                      # turn automatic approvals off (default: on)
-PI_AGENTSH_CLASSIFIER_MODEL=provider/model-id    # default: the session model
-PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS=a/x,b/y    # tried when a model can't be reached
+PI_AGENTSH_CLASSIFIER_MODEL=cheap                # tier, model or provider/model (default: the session model)
+PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS=a/x,cheap  # tried when a model can't be reached
 PI_AGENTSH_CLASSIFIER_TIMEOUT_MS=20000           # per model attempt
 ```
 

@@ -146,6 +146,7 @@ Named typed options remain compatible:
 | `idle-context-warning.idleMinutes`          | `30` (1–1440)                                          |
 | `idle-context-warning.contextPercent`       | `20` (1–100)                                           |
 | `idle-context-warning.cheapCompactionModel` | `"cheap"`                                              |
+| `sandbox.classifierModel`                   | `"cheap"` (null uses the session model)                |
 | `subagent.defaultModel`                     | `"cheap"`                                              |
 | `subagent.defaultThinkingLevel`             | `"low"`                                                |
 

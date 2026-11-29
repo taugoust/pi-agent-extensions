@@ -5,6 +5,7 @@ import {
   readExtensionDefaults,
   readPreferenceDocument,
 } from "../shared/extension-defaults.js";
+import { parseModelSelector } from "../shared/model-tiers.ts";
 
 // Existing operator tunables only. Identity, capabilities, policy, enforcement,
 // trusted recovery executables and model-visible authority stay environment-owned.
@@ -36,7 +37,25 @@ const fields = {
 } as const;
 
 const booleanFields = new Set(["approvalBell", "debugRestErrors", "autoApprovals"]);
-const modelSelector = (value: unknown) => typeof value === "string" && /^[^/\s]+\/\S+$/.test(value);
+// A tier, a model ID or provider/model, each with an optional :thinking suffix.
+const modelSelector = (value: unknown) => {
+  if (typeof value !== "string") return false;
+  try {
+    parseModelSelector(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Whether a sandbox.json value is valid for the field. Null classifierModel means the session model. */
+export function validSandboxPreference(field: string, value: unknown): boolean {
+  if (booleanFields.has(field)) return typeof value === "boolean";
+  if (field === "classifierModel") return value === null || modelSelector(value);
+  if (field === "classifierFallbackModels")
+    return Array.isArray(value) && value.every(modelSelector);
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
 let settings: Record<string, unknown> | undefined;
 function preferences(): Record<string, unknown> {
@@ -48,14 +67,8 @@ function preferences(): Record<string, unknown> {
   for (const field of Object.values(fields)) {
     const value = document[field];
     if (value === undefined) continue;
-    const valid = booleanFields.has(field)
-      ? typeof value === "boolean"
-      : field === "classifierModel"
-        ? modelSelector(value)
-        : field === "classifierFallbackModels"
-          ? Array.isArray(value) && value.every(modelSelector)
-          : typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-    if (!valid) throw new Error(`Invalid sandbox ${field} preference`);
+    if (!validSandboxPreference(field, value))
+      throw new Error(`Invalid sandbox ${field} preference`);
   }
   return (settings = document);
 }
@@ -66,7 +79,7 @@ export function sandboxSetting(name: string): string | undefined {
   if (!field) return process.env[name];
   const value = preferences()[field];
   if (process.env[name] !== undefined) return process.env[name];
-  return value === undefined
+  return value === undefined || value === null
     ? undefined
     : typeof value === "boolean"
       ? value

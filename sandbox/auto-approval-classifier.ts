@@ -4,7 +4,17 @@
 // the session model when unset. `classifierFallbackModels` are tried in order
 // only after infrastructure failures (request error, missing auth, unknown
 // model, timeout). A valid "ask" or malformed output goes to the user.
+//
+// A selector is a tier such as `cheap`, a model ID or `provider/model`, each
+// with an optional `:thinking` suffix. Tiers and model IDs use the provider of
+// the conversation whose request is judged. An explicit provider is kept.
 import type { ClassifierRequest, ClassifierVerdict, ClassifyFn } from "./auto-approval.js";
+import {
+  parseModelSelector,
+  readModelTiers,
+  tierModel,
+  type ModelTierTable,
+} from "../shared/model-tiers.ts";
 
 export type ClassifierModel = { provider: string; id: string; api?: string };
 
@@ -20,13 +30,17 @@ export type ClassifierRegistry = {
   streamSimple(
     model: ClassifierModel,
     context: unknown,
-    options: { signal?: AbortSignal; maxTokens?: number },
+    options: { signal?: AbortSignal; maxTokens?: number; reasoning?: string },
   ): { result(): Promise<AssistantResponse> };
 };
 
 export type ModelClassifierOptions = {
   registry: () => ClassifierRegistry | undefined;
   sessionModel: () => ClassifierModel | undefined;
+  /** Provider for tiers and bare model IDs. Defaults to the session model's provider. */
+  sessionProvider?: () => string | undefined;
+  /** Tier table. Defaults to readModelTiers(). */
+  tiers?: () => ModelTierTable;
   primary?: string;
   fallbacks?: string[];
   attemptTimeoutMs: number;
@@ -103,11 +117,23 @@ function label(model: ClassifierModel) {
 
 class InfrastructureError extends Error {}
 
-function parseSelector(selector: string) {
-  const slash = selector.indexOf("/");
-  if (slash <= 0 || slash === selector.length - 1)
+function resolveSelector(selector: string, options: ModelClassifierOptions) {
+  let parsed;
+  try {
+    parsed = parseModelSelector(selector);
+  } catch {
     throw new InfrastructureError(`invalid model selector ${selector}`);
-  return { provider: selector.slice(0, slash), id: selector.slice(slash + 1) };
+  }
+  // Errors from the provider source or tier table fall through like any other
+  // infrastructure failure.
+  const provider =
+    parsed.provider ||
+    (options.sessionProvider ? options.sessionProvider() : options.sessionModel()?.provider);
+  if (!provider) throw new InfrastructureError("no session provider");
+  const id = parsed.tier
+    ? tierModel((options.tiers || readModelTiers)(), provider, parsed.tier)
+    : parsed.id!;
+  return { provider, id, thinking: parsed.thinking };
 }
 
 async function withTimeout<T>(
@@ -158,10 +184,13 @@ export function createModelClassifier(options: ModelClassifierOptions): Classify
         const registry = options.registry();
         if (!registry) throw new InfrastructureError("no model registry");
         let model: ClassifierModel | undefined;
+        let reasoning: string | undefined;
         if (selector) {
-          const { provider, id } = parseSelector(selector);
+          const { provider, id, thinking } = resolveSelector(selector, options);
+          name = `${provider}/${id}`;
           model = registry.find(provider, id);
           if (!model) throw new InfrastructureError("unknown model");
+          if (thinking && thinking !== "off") reasoning = thinking;
         } else {
           model = options.sessionModel();
           if (!model) throw new InfrastructureError("no session model");
@@ -175,6 +204,7 @@ export function createModelClassifier(options: ModelClassifierOptions): Classify
               .streamSimple(prepared, classifierContext(request), {
                 signal: attemptSignal,
                 maxTokens: 1024,
+                ...(reasoning ? { reasoning } : {}),
               })
               .result(),
           Math.min(options.attemptTimeoutMs, remaining),
