@@ -16,7 +16,8 @@ function fixture(choice = "Ignore") {
     commands: Record<string, any> = {},
     sent: any[] = [],
     notices: any[] = [],
-    dialogs: any[] = [];
+    dialogs: any[] = [],
+    statuses = new Map<string, string | undefined>();
   let sendFailure = false;
   let persistFailure = false;
   let editorText = "";
@@ -73,7 +74,7 @@ function fixture(choice = "Ignore") {
         dialogs.push(args);
         return choice;
       },
-      setStatus() {},
+      setStatus: (key: string, value: string | undefined) => statuses.set(key, value),
       notify: (...args: any[]) => notices.push(args),
       getEditorText: () => editorText,
       setEditorText: (text: string) => (editorText = text),
@@ -154,6 +155,7 @@ function fixture(choice = "Ignore") {
     sent,
     dialogs,
     notices,
+    statuses,
     capability,
     compacts,
     complete,
@@ -174,6 +176,29 @@ function fixture(choice = "Ignore") {
   };
 }
 describe("provider-independent admission", () => {
+  it("keeps compaction out of the footer", async () => {
+    const f = fixture("Compact");
+    await f.emit("input", { source: "interactive", text: "after compact" });
+    await tick();
+    expect(f.compacts).toHaveLength(1);
+    expect(f.statuses.get("idle-context")).toBeUndefined();
+    f.complete();
+    await tick();
+    await tick();
+    expect(f.sent).toHaveLength(1);
+    expect(f.statuses.get("idle-context")).toBeUndefined();
+  });
+  it("shows a lost decision that waits on /idle-context", async () => {
+    const f = fixture();
+    f.ctx.ui.select = () => Promise.reject(new Error("dialog lost"));
+    await f.emit("input", { source: "interactive", text: "waiting" });
+    await tick();
+    expect(f.capability.pending.state).toBe("pending");
+    expect(f.statuses.get("idle-context")).toContain("/idle-context");
+    expect(f.capability.decide(f.capability.pending.id, "ignore")).toBe(true);
+    await tick();
+    expect(f.statuses.get("idle-context")).toBeUndefined();
+  });
   it("consumes first, asks user, and replays exact text/images once on Ignore", async () => {
     const f = fixture();
     const images = [{ type: "image", data: "image", mimeType: "image/png" }];

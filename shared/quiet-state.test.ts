@@ -677,7 +677,13 @@ assert.notEqual(
   "quiet guidance quota",
   "internal quota must not clutter the footer",
 );
+const footerBeforeCompaction = ctx.ui.status.get("quiet-state");
 await terminalReload.emit("session_before_compact");
+assert.equal(
+  ctx.ui.status.get("quiet-state"),
+  footerBeforeCompaction,
+  "compaction must not change the footer",
+);
 terminalReloadQuiet.enqueue(ctx, { kind: "subagent", id: "compact-completion", completion: true });
 await pause(80);
 assert.equal(terminalReload.messages.length, 2);
