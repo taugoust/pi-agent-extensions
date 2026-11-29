@@ -695,6 +695,8 @@ export class TuiNativeManager {
         }
         this.refreshGroupIndexEntry(String(filename));
       });
+      // Like the manager's timers, the index watcher must not keep the process alive.
+      this.groupWatcher.unref?.();
       this.groupWatcher.on("error", () => {
         this.groupWatcher?.close();
         this.groupWatcher = undefined;
