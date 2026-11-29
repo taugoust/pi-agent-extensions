@@ -36,6 +36,7 @@
       "permission-gate",
       "fetch",
       "idle-context-warning",
+      "knowledge-search",
       "openai-accounts",
       "openai-usage",
       "pdf",

@@ -14,6 +14,7 @@ let
     "fence"
     "fetch"
     "idle-context-warning"
+    "knowledge-search"
     "openai-accounts"
     "openai-usage"
     "stamp"
@@ -31,6 +32,9 @@ let
     "subagent"
     "subagent-finalizer"
   ];
+
+  packageForExtension =
+    name: if name == "knowledge-search" then { package = ./knowledge-search-package.nix; } else { };
 
   localExtensions = builtins.listToAttrs (
     map (name: {
@@ -57,7 +61,8 @@ let
             [ "subagent-finalizer" ]
           else
             [ ];
-      };
+      }
+      // packageForExtension name;
     }) localExtensionNames
   );
 

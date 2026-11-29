@@ -131,6 +131,9 @@
           '';
 
           quint-language-server = pkgs.callPackage ./nix/quint-language-server.nix { };
+          knowledge-search = pkgs.callPackage ./nix/knowledge-search-package.nix {
+            src = "${self}/knowledge-search";
+          };
 
           example-auto-extensions = extensionBundle {
             inherit pkgs;
@@ -194,6 +197,7 @@
           agentsh-mode = import ./nix/agentsh-mode-check.nix { inherit self pkgs; };
           extension-settings = import ./nix/extension-settings-check.nix { inherit self pkgs; };
           auto = import ./nix/auto-check.nix { inherit self pkgs; };
+          knowledge-search = import ./nix/knowledge-search-check.nix { inherit self pkgs; };
           modal-editor = import ./nix/modal-editor-check.nix { inherit self pkgs; };
           idle-context-warning = import ./nix/idle-context-warning-check.nix { inherit self pkgs; };
           openai-accounts-module = import ./nix/openai-accounts-module-check.nix {
