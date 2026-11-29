@@ -217,6 +217,29 @@ Choose dimensions that match your embedding model. Use `/knowledge-reindex` afte
 Keep `XDG_STATE_HOME` on local disk. The index lives under `pi/knowledge-search` there, outside the
 notes and agent directory. NFS index paths are rejected. Notes themselves may live on NFS.
 
+### session-search
+
+Enable `session-search` to search previous Pi sessions with `session_search`, `session_list`, and
+`session_read`. It is disabled by default. Keyword search uses SQLite FTS5 and needs no provider.
+Optional `embedding` settings enable hybrid semantic search; provider errors fall back to keyword
+results. Remote providers receive bounded session text and search queries. Never put API keys in Nix
+settings; configure `apiKeyEnv` instead. The recent-session primer is off by default and can be
+enabled with `primer.enabled = true`.
+
+```nix
+programs.pi.extensions.session-search = {
+  enable = true;
+  primer.enabled = false;
+  embedding = null;
+};
+```
+
+Session discovery follows Pi's active `SessionManager` directory and archive path, including custom
+agent directories. Search state is namespaced by the canonical session roots under
+`$XDG_STATE_HOME/pi/session-search`; NFS state and symlinked SQLite database files are rejected. The
+index runs in a separate Node process because Pi's native executable uses Bun. Only interactive TUI
+sessions without PAE worker/coordinator identity markers register search tools or start indexing.
+
 ### Extensions without settings
 
 Fetch, SSH, questionnaire and similar extensions only need `enable`. Their inputs come from tool

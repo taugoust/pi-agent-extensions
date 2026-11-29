@@ -37,6 +37,7 @@
       "fetch",
       "idle-context-warning",
       "knowledge-search",
+      "session-search",
       "openai-accounts",
       "openai-usage",
       "pdf",

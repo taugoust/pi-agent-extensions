@@ -48,6 +48,7 @@ Extensions are **opt-in**. [Build a selective bundle or install without Nix →]
 | ---------------------------------------------- | -------------------------------------------------------- |
 | [Fetch](fetch)                                 | Read web pages and call HTTP APIs.                       |
 | [Knowledge search](knowledge-search/README.md) | Search configured local notes, with optional embeddings. |
+| [Session search](session-search/README.md)     | Search past Pi sessions stored on local disk.            |
 | [PDF](pdf)                                     | Work with PDF documents.                                 |
 | [SSH](ssh)                                     | Retarget work to a remote machine.                       |
 | [Questionnaire](questionnaire)                 | Ask structured questions instead of guessing.            |

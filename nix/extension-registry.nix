@@ -15,6 +15,7 @@ let
     "fetch"
     "idle-context-warning"
     "knowledge-search"
+    "session-search"
     "openai-accounts"
     "openai-usage"
     "stamp"
@@ -34,7 +35,13 @@ let
   ];
 
   packageForExtension =
-    name: if name == "knowledge-search" then { package = ./knowledge-search-package.nix; } else { };
+    name:
+    if name == "knowledge-search" then
+      { package = ./knowledge-search-package.nix; }
+    else if name == "session-search" then
+      { package = ./session-search-package.nix; }
+    else
+      { };
 
   localExtensions = builtins.listToAttrs (
     map (name: {

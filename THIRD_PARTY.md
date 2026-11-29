@@ -57,6 +57,17 @@ original notice is retained in `knowledge-search/LICENSE`. This version uses our
 and local XDG state, with optional embeddings. Remote Bedrock Knowledge Bases and the AWS SDK
 integrations are omitted.
 
+`session-search/` is adapted from `samfoy/pi-session-search` at reviewed commit
+`727d18d246fb7f4c47103be6f41e796cb85392b2` (1.6.1), by Sam Painter, under the MIT license; the
+original notice is retained in `session-search/LICENSE`. The parser, summary helpers, FTS5 probe,
+keyword index behavior, and embedding provider interfaces are adapted from the reviewed source. The
+Nix package builds an ESM worker bundle and invokes it with the package-pinned Node runtime because
+Pi's native runtime is Bun. Repository adaptations add canonical Pi session-root discovery, exact
+PAE worker-identity gates, XDG state namespacing/NFS and symlink checks, bounded streaming reads,
+transactional cross-process deduplication, managed settings, and fail-soft keyword fallback.
+Upstream generated bundles, AWS integrations, skills, docs, and interactive setup are omitted; see
+`session-search/README.md` for supported installation details.
+
 Local adaptations provide headless/RPC collection, bounded Paseo snapshots, native settings
 dialogs/lightweight progress rendering in place of pi-tui-kit, module integration, and tests. Test
 imports/cleanup were adapted to Bun. Upstream source is not imported at runtime; generated bundles

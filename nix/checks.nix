@@ -16,6 +16,7 @@
   fetch = import ./fetch-check.nix { inherit self pkgs; };
   http-transport = import ./http-transport-check.nix { inherit self pkgs; };
   session-routing = import ./session-routing-check.nix { inherit self pkgs; };
+  session-search = import ./session-search-check.nix { inherit self pkgs; };
   ssh = import ./ssh-check.nix { inherit self pkgs; };
   questionnaire = import ./questionnaire-check.nix { inherit self pkgs; };
   slow-mode = import ./slow-mode-check.nix { inherit self pkgs; };
