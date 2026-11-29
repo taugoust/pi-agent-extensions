@@ -846,7 +846,6 @@ function reportUncertainDispatch(hub: Hub, cause: string, keys: string[]): void 
 function statusBarText(hub: Hub): string | undefined {
   const guidance = [...hub.pending.values()].filter((item) => item.data.requires_guidance).length;
   if (disabled(hub)) return "quiet off";
-  if (hub.compacting) return "quiet compacting";
   if (hub.guidanceDisabled) return "quiet guidance paused";
   if (hub.diagnostic) return `quiet delivery error (${guidance} pending): ${hub.diagnostic.cause}`;
   if (guidance) return `quiet guidance ${guidance}`;

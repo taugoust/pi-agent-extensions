@@ -153,13 +153,13 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
       return false;
     }
   };
+  // Only a decision that waits on /idle-context belongs in the footer. Pi shows
+  // compaction itself, and an open dialog is already on screen.
+  const idleStatusText = (pending: PendingAdmission | undefined) =>
+    pending?.state === "pending" ? "idle decision pending: /idle-context" : undefined;
   const lane = new AdmissionLane((pending) => {
     try {
-      if (active?.hasUI)
-        active.ui.setStatus(
-          "idle-context",
-          pending ? `idle decision ${pending.state}: /idle-context` : undefined,
-        );
+      if (active?.hasUI) active.ui.setStatus("idle-context", idleStatusText(pending));
     } catch {
       /* Status cannot approve. */
     }
