@@ -40,6 +40,134 @@ const identity = {
   workerEpoch: "5".repeat(32),
 };
 
+async function scaleLongTimeouts(run: () => Promise<void>) {
+  const original = globalThis.setTimeout;
+  const delays: number[] = [];
+  (globalThis as any).setTimeout = (
+    callback: (...args: any[]) => void,
+    ms?: number,
+    ...args: any[]
+  ) => {
+    if (typeof ms === "number" && ms >= 30_000) {
+      delays.push(ms);
+      ms /= 100;
+    }
+    return original(callback, ms, ...args);
+  };
+  try {
+    await run();
+  } finally {
+    globalThis.setTimeout = original;
+  }
+  return delays;
+}
+
+test("headless reap RPC budget includes configured verification and job cleanup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-reap-budget-"));
+  const cwd = join(root, "workspace");
+  await mkdir(cwd);
+  const store = new TuiWorkerStore(root, true);
+  const manifest: any = {
+    ...identity,
+    controlSocket: store.path("control.sock"),
+    controlToken: identity.token,
+    sessionFile: store.path("session.jsonl"),
+    execution: "rpc-headless",
+    presentation: "headless-foreground",
+    processPid: process.pid,
+    processToken: `${process.pid}:fixture`,
+    runtimePid: process.pid,
+    runtimeProcessToken: `${process.pid}:fixture`,
+    fifoPath: store.path("stdin.fifo"),
+    foregroundOwner: { pid: process.pid + 1, token: `${process.pid + 1}:fixture` },
+    verification: [
+      { command: "first gate", timeoutMs: 5_000 },
+      { command: "second gate", timeoutMs: 5_000 },
+    ],
+  };
+  store.writeManifest(manifest);
+  let stopped = false;
+  let verificationStarts = 0;
+  let cleanupStartedAt = 0;
+  let cleanupFinishedAt = 0;
+  const jobId = `job-${"6".repeat(24)}`;
+  const verificationJobs = {
+    async start() {
+      verificationStarts++;
+      return { details: { job_id: jobId } };
+    },
+    async resolve() {
+      return jobId;
+    },
+    async attest() {
+      return true;
+    },
+    async execute() {
+      return {
+        details: {
+          job_id: jobId,
+          status: "completed",
+          exit_code: 0,
+          streams: { available: true, stdout: "passed\\n", stderr: "" },
+        },
+      };
+    },
+  };
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    verificationCwd: () => cwd,
+    verificationJobs: () => verificationJobs,
+    send() {},
+    abort() {},
+    recursiveCleanup: true,
+    async prepareJobReap(preserve) {
+      cleanupStartedAt = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      cleanupFinishedAt = Date.now();
+      await preserve({ jobs: [], subagents: { groups: [] } });
+      return () => {};
+    },
+    shutdown() {
+      stopped = true;
+    },
+  });
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  const child: any = {
+    directory: root,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    attempt: 1,
+    spec: { task: "fixture" },
+    status: "completed",
+    reaped: false,
+    workerAlive: true,
+  };
+  const group: any = { owner: identity.ownerSessionId, children: [child] };
+  manager.ensureRuntimeIdentity = async () => manifest;
+  manager.runtimeState = async () => (stopped ? "dead" : "alive");
+  manager.verifyCleanupProof = () => {};
+  manager.persist = () => {};
+  try {
+    await server.start();
+    const delays = await scaleLongTimeouts(async () => {
+      await manager.sealAndReap(group, child, manifest);
+    });
+    const expectedBudget = 90_000;
+    assert.deepEqual(delays, [expectedBudget]);
+    assert.ok(cleanupFinishedAt - cleanupStartedAt >= 350);
+    assert.ok(expectedBudget / 100 > 30_000 / 100);
+    assert.equal(verificationStarts, manifest.verification.length);
+    assert.equal(child.reaped, true);
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("foreground retained tool pairing preserves canonical typed metadata and raw text", async () => {
   const root = await mkdtemp(join(tmpdir(), "foreground-presentation-"));
   const manager: any = new HeadlessForegroundManager(

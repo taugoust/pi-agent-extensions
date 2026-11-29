@@ -54,6 +54,7 @@ import {
   processIdentity,
   processIsAlive,
   tuiWorkerLaunchContract,
+  prepareReapBudget,
   verificationBudget,
 } from "./tui-worker-tmux.ts";
 import { deliverMode, type ModeDelivery, type ModeTarget } from "./operator-mode.ts";
@@ -2289,7 +2290,7 @@ export class HeadlessForegroundManager {
         },
         {
           requestId: `reap:${manifest.workerEpoch}:${options.force ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12) : "verify"}`,
-          timeoutMs: 30_000,
+          timeoutMs: prepareReapBudget(manifest),
         },
       );
       if (!response.ok)
