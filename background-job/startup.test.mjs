@@ -272,19 +272,74 @@ try {
     const manager = new BackgroundJobManager(store, backend);
     if (!infrastructure) {
       const launch = backend.launch.bind(backend);
+      const delayedMarker = path.join(root, "delayed-start-ran");
+      let launchReady;
+      let releaseLaunch;
+      const launchEntered = new Promise((resolve) => {
+        launchReady = resolve;
+      });
+      const launchBlocked = new Promise((resolve) => {
+        releaseLaunch = resolve;
+      });
       backend.launch = async (...args) => {
-        await new Promise((resolve) => setTimeout(resolve, 10_500));
-        return await launch(...args);
+        const pane = await launch(...args);
+        launchReady();
+        await launchBlocked;
+        return pane;
       };
-      const delayed = await manager.start({ command: "printf delayed-ready", cwd: root });
+      const idsBeforeDelay = new Set(await store.listIds());
+      const delayedStart = manager.start({
+        command: `printf x >> '${delayedMarker}'`,
+        cwd: root,
+      });
+      await launchEntered;
+      const delayedIds = (await store.listIds()).filter((id) => !idsBeforeDelay.has(id));
+      assert.equal(delayedIds.length, 1, "delayed launch record was not created");
+      const delayedId = delayedIds[0];
+      const metadata = await store.readMetadata(delayedId);
+      await store.replaceMetadata({
+        ...metadata,
+        createdAt: new Date(Date.now() - 31_000).toISOString(),
+      });
+      const observer = new BackgroundJobManager(store, backend);
+      try {
+        const observed = await observer.get(delayedId);
+        assert.equal(observed.status, "starting");
+        assert.equal(observed.result, undefined, "live owner startup was marked lost");
+        assert(!fs.existsSync(delayedMarker), "command ran before startup was committed");
+      } finally {
+        releaseLaunch();
+      }
+      const delayed = await delayedStart;
       backend.launch = launch;
       const delayedResult = (await manager.wait(delayed.metadata.id, 5000)).record.result;
-      assert.equal(
-        delayedResult?.status,
-        "completed",
-        `delayed startup handshake failed: ${JSON.stringify(delayedResult)} ${(await manager.output(delayed.metadata.id)).text}`,
-      );
+      assert.equal(delayedResult?.status, "completed");
+      assert.equal(fs.readFileSync(delayedMarker, "utf8"), "x");
       await manager.reap(delayed.metadata.id);
+
+      for (const [index, owner] of [
+        { ownerPid: 99999999, ownerToken: "linux-proc:1" },
+        { ownerPid: process.pid, ownerToken: "linux-proc:1" },
+        { ownerPid: process.pid },
+      ].entries()) {
+        const id = `job-${String(index + 1).padStart(24, "0")}`;
+        await store.create(
+          {
+            schemaVersion: 1,
+            id,
+            command: "unused",
+            cwd: root,
+            shell: "bash",
+            createdAt: new Date(Date.now() - 31_000).toISOString(),
+            ...owner,
+          },
+          "unused",
+          Buffer.alloc(0),
+        );
+        const expired = await observer.get(id);
+        assert.equal(expired.status, "lost");
+        assert.equal((await store.readResult(id))?.status, "lost");
+      }
 
       const sentinelPath = path.join(root, "must-not-run");
       const realLaunch = backend.launch.bind(backend);

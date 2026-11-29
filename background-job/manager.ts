@@ -313,6 +313,15 @@ export class BackgroundJobManager {
     });
   }
 
+  private async ownerIsAlive(metadata: JobMetadata): Promise<boolean> {
+    if (!metadata.ownerToken) return false;
+    try {
+      return (await processStartToken(metadata.ownerPid)) === metadata.ownerToken;
+    } catch {
+      return false;
+    }
+  }
+
   private async commandProcess(id: string): Promise<{ pid: number } | undefined> {
     const identity = await this.store.readProcess(id);
     if (!identity) return undefined;
@@ -601,7 +610,11 @@ export class BackgroundJobManager {
       return { metadata, result: ended, status: "lost" };
     }
     if (!launch) {
-      if (reconcile && Date.now() - Date.parse(metadata.createdAt) > STARTING_GRACE_MS) {
+      if (
+        reconcile &&
+        Date.now() - Date.parse(metadata.createdAt) > STARTING_GRACE_MS &&
+        !(await this.ownerIsAlive(metadata))
+      ) {
         const lost = result("lost", null, "launch metadata was never published");
         await this.store.publishResult(id, lost);
         return { metadata, result: (await this.store.readResult(id)) ?? lost, status: "lost" };
