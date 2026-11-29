@@ -1190,3 +1190,15 @@ test("replaced group identity is not deleted after an indexed lookup", async () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("the group index watcher does not keep the process alive", async () => {
+  const { root, manager } = fixture();
+  try {
+    manager.activate("watcher-owner");
+    assert.ok(manager.groupWatcher);
+    assert.equal(process.getActiveResourcesInfo().includes("FSEventWrap"), false);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
