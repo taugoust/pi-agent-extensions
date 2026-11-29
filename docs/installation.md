@@ -13,7 +13,8 @@ pi-agent-extensions = {
 };
 ```
 
-Pass that input into your Home Manager configuration (for example through `extraSpecialArgs`), import `pi-agent-extensions.homeManagerModules.default`, and select extensions:
+Pass that input into your Home Manager configuration (for example through `extraSpecialArgs`),
+import `pi-agent-extensions.homeManagerModules.default`, and select extensions:
 
 ```nix
 { pi-agent-extensions, ... }:
@@ -32,9 +33,15 @@ Pass that input into your Home Manager configuration (for example through `extra
 }
 ```
 
-The module installs its pinned Pi unless `programs.pi.package = null` (use an independently installed compatible Pi), or you select another package. Enabling Pi alone does not enable every extension. Account/status options are named `extensions.accounts` and `extensions.usage`, whereas the bundle registry uses `openai-accounts` and `openai-usage`.
+The module installs its pinned Pi unless `programs.pi.package = null` (use an independently
+installed compatible Pi), or you select another package. Enabling Pi alone does not enable every
+extension. Account/status options are named `extensions.accounts` and `extensions.usage`, whereas
+the bundle registry uses `openai-accounts` and `openai-usage`.
 
-The flake declares `aarch64-darwin`, `x86_64-darwin`, `aarch64-linux`, and `x86_64-linux` outputs. That does not make platform-specific features portable: native TUI workers require Linux; appearance sync and Apple Reminders require macOS. Headless execution cannot display terminal-only dialogs. Runtime and SDK compatibility must be checked when substituting a different Pi package.
+The flake declares `aarch64-darwin`, `x86_64-darwin`, `aarch64-linux`, and `x86_64-linux` outputs.
+That does not make platform-specific features portable: native TUI workers require Linux; appearance
+sync and Apple Reminders require macOS. Headless execution cannot display terminal-only dialogs.
+Runtime and SDK compatibility must be checked when substituting a different Pi package.
 
 ## Build a package manifest
 
@@ -49,19 +56,40 @@ let
 in tools
 ```
 
-`tools` is a store directory with a `package.json` Pi manifest. Add the derivation to `programs.pi.packages`, or its absolute path to Pi's native `packages` array when not using Home Manager. Do not load the same extension both from that package and the module's discovery directory.
+`tools` is a store directory with a `package.json` Pi manifest. Add the derivation to
+`programs.pi.packages`, or its absolute path to Pi's native `packages` array when not using Home
+Manager. Do not load the same extension both from that package and the module's discovery directory.
 
-`lib.availableExtensions` and `lib.availableSkills` enumerate registry names. Unknown names are rejected. `sandbox` adds `subagent`; either adds `subagent-finalizer`. Shared runtime files are copied automatically. Optional upstream entries require their corresponding flake inputs. `prompts` and `themes` are manifest paths supplied by the caller, not an automatic external-resource installer.
+`lib.availableExtensions` and `lib.availableSkills` enumerate registry names. Unknown names are
+rejected. `sandbox` adds `subagent`; either adds `subagent-finalizer`. Shared runtime files are
+copied automatically. Optional upstream entries require their corresponding flake inputs. `prompts`
+and `themes` are manifest paths supplied by the caller, not an automatic external-resource
+installer.
 
-`packages.<system>.default` (also `.extensions`) selects local extensions, supported pinned extensions and registered skills. The source-only optional MCP adapter is not auto-loaded; select it explicitly only when supplying its runtime dependencies. `packages.<system>.pi` is the Pi executable package; the two are not interchangeable.
+`packages.<system>.default` (also `.extensions`) selects local extensions, supported pinned
+extensions and registered skills. The source-only optional MCP adapter is not auto-loaded; select it
+explicitly only when supplying its runtime dependencies. `packages.<system>.pi` is the Pi executable
+package; the two are not interchangeable.
 
 ### Source packages are not dependency closures
 
-The bundle builder copies extension sources, selected skill directories, and shared runtime files. It does not run npm/Bun, resolve imports, or add executable dependencies to Pi's PATH. A manifest entry is not proof that all runtime dependencies are packaged.
+The bundle builder copies extension sources, selected skill directories, and shared runtime files.
+It does not run npm/Bun, resolve imports, or add executable dependencies to Pi's PATH. A manifest
+entry is not proof that all runtime dependencies are packaged.
 
-The Home Manager module supplies Node/tmux for `background-job` and native `subagent` workers and Poppler/ImageMagick for `pdf`, and has extension-specific packaging for integrations. Read [the module](../nix/module.nix) before assuming a custom bundle has the same closure. Runtime packages or generated assets already present in a source tree are not a reproducible dependency-installation strategy.
+The Home Manager module supplies Node/tmux for `background-job` and native `subagent` workers and
+Poppler/ImageMagick for `pdf`, and has extension-specific packaging for integrations. Read
+[the module](../nix/module.nix) before assuming a custom bundle has the same closure. Runtime
+packages or generated assets already present in a source tree are not a reproducible
+dependency-installation strategy.
 
-Accounts include their reviewed vendored locking dependencies, BTW includes its generated terminal artifact, and Fast Mode has a package-owned defaults/operator integration. Source-only external MCP adapter installation still needs its declared npm runtime dependencies; enabling a source manifest does not install those dependencies. Fetch can degrade without optional Readability dependencies, but that does not imply arbitrary missing imports are safe. External utilities such as `direnv`, SSH, GitHub's `gh`, and skill-specific tools must be available where execution occurs. AgentSH supervision does not implicitly supply native binaries.
+Accounts include their reviewed vendored locking dependencies, BTW includes its generated terminal
+artifact, and Fast Mode has a package-owned defaults/operator integration. Source-only external MCP
+adapter installation still needs its declared npm runtime dependencies; enabling a source manifest
+does not install those dependencies. Fetch can degrade without optional Readability dependencies,
+but that does not imply arbitrary missing imports are safe. External utilities such as `direnv`,
+SSH, GitHub's `gh`, and skill-specific tools must be available where execution occurs. AgentSH
+supervision does not implicitly supply native binaries.
 
 ## Non-Nix installation
 
@@ -71,11 +99,17 @@ Pi's package workflow can load the repository:
 pi install git:github.com/taugoust/pi-agent-extensions
 ```
 
-This follows the repository's Pi manifest rather than Home Manager's opt-in options. Review that manifest and dependency requirements before use. Manual source installation is also described in the [reference](reference.md#installation); preserve sibling `shared/` imports and extension-specific assets rather than copying a single entry point indiscriminately. Avoid installing another copy into a discovery directory when a package already provides it.
+This follows the repository's Pi manifest rather than Home Manager's opt-in options. Review that
+manifest and dependency requirements before use. Manual source installation is also described in the
+[reference](reference.md#installation); preserve sibling `shared/` imports and extension-specific
+assets rather than copying a single entry point indiscriminately. Avoid installing another copy into
+a discovery directory when a package already provides it.
 
 ## Configuration
 
-Use the [Nix API reference](../nix/README.md) for native settings/models, package composition, the agent directory, external skills and supported extension defaults. Named typed options remain available for common controls, including idle thresholds, model defaults and display visibility.
+Use the [Nix API reference](../nix/README.md) for native settings/models, package composition, the
+agent directory, external skills and supported extension defaults. Named typed options remain
+available for common controls, including idle thresholds, model defaults and display visibility.
 
 ```nix
 programs.pi = {
@@ -88,8 +122,18 @@ programs.pi = {
 };
 ```
 
-For extensions, the preference order is **built-ins < declarative defaults < mutable user preferences < session overrides**. Supported defaults are read from `defaults/<canonical-name>.json` in the native agent directory; runtime preferences remain writable and are not moved into the Nix store. See the [configuration coverage reference](configuration.md).
+For extensions, the preference order is **built-ins < declarative defaults < mutable user
+preferences < session overrides**. Supported defaults are read from `defaults/<canonical-name>.json`
+in the native agent directory; runtime preferences remain writable and are not moved into the Nix
+store. See the [configuration coverage reference](configuration.md).
 
-Native `settings.json` and `models.json` have an explicit ownership choice. `nativeConfigMode = "managed"` is immutable and `/settings` changes cannot persist into those generated files. The optional `"mutable"` mode seeds missing files only; existing files, symlinks and runtime preferences are untouched. It is not a second continuously reconciled credential or configuration store, and later defaults do not overwrite existing user settings. No state or credential migration occurs automatically.
+Native `settings.json` and `models.json` have an explicit ownership choice.
+`nativeConfigMode = "managed"` is immutable and `/settings` changes cannot persist into those
+generated files. The optional `"mutable"` mode seeds missing files only; existing files, symlinks
+and runtime preferences are untouched. It is not a second continuously reconciled credential or
+configuration store, and later defaults do not overwrite existing user settings. No state or
+credential migration occurs automatically.
 
-Never put OAuth tokens, API keys, or private account state in Nix expressions or store-generated defaults: store paths are not a secret store. Keep mutable credentials in Pi's supported private runtime storage. Supervisor policy and approvals remain owned by AgentSH, not by preference files.
+Never put OAuth tokens, API keys, or private account state in Nix expressions or store-generated
+defaults: store paths are not a secret store. Keep mutable credentials in Pi's supported private
+runtime storage. Supervisor policy and approvals remain owned by AgentSH, not by preference files.

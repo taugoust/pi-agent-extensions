@@ -24,11 +24,11 @@ Later sources win:
 4. Session overrides from commands
 
 Objects merge key by key. Arrays, plain values and `null` replace the earlier value. Environment
-variables that an extension already reads win over all of these. Commands write to your
-preference file, not to the Nix defaults. Changing a Nix default keeps any value you set yourself.
+variables that an extension already reads win over all of these. Commands write to your preference
+file, not to the Nix defaults. Changing a Nix default keeps any value you set yourself.
 
-Preference files live in the agent directory, which is `~/.pi/agent` or `PI_CODING_AGENT_DIR`.
-Older file locations from earlier releases are still read but not moved. Native Pi files such as
+Preference files live in the agent directory, which is `~/.pi/agent` or `PI_CODING_AGENT_DIR`. Older
+file locations from earlier releases are still read but not moved. Native Pi files such as
 `settings.json` follow their own rules, described in
 [native Pi configuration](../nix/README.md#native-pi-configuration-and-ownership).
 
@@ -49,8 +49,7 @@ subagent, for example. The options `accounts` and `usage` configure `openai-acco
 - `timeZone`, default `"local"`: time zone for stamps.
 - `responseTiming`, default `"duration"`: response timing. Also `"off"` or `"detailed"`.
 - `showOutputThroughput`, default `false`: show output tokens per second.
-- `assistantMetadata`, default `"compact"`: model details on replies. Also `"off"` or
-  `"expanded"`.
+- `assistantMetadata`, default `"compact"`: model details on replies. Also `"off"` or `"expanded"`.
 - `showExactTimeline`, default `true`: show exact timeline points in the expanded view.
 - `showThinkingLevel`, default `true`: show the thinking level.
 - `showCompactAbnormalOutcome`, default `true`: mark errors and aborts in compact metadata.
@@ -101,9 +100,8 @@ collected either way.
 - `sidePaneRatio`, default `0.5`: pane width from 0.2 to 0.8.
 - `keybindings`: overrides for the chat shortcuts.
 
-`extensions.btw.model`, default `"cheap"`, writes `btw.json` for the Paseo side chat. The same
-field is available as `extensions.btw.settings.paseo.model`. It does not change the terminal
-model.
+`extensions.btw.model`, default `"cheap"`, writes `btw.json` for the Paseo side chat. The same field
+is available as `extensions.btw.settings.paseo.model`. It does not change the terminal model.
 
 ### idle-context-warning
 
@@ -124,9 +122,9 @@ Named options or `.settings` write `subagent.json` ([reader](../subagent/config.
 
 ### Model tiers
 
-`programs.pi.modelTiers` writes `model-tiers.json` ([reader](../shared/model-tiers.ts)). It sets
-the `cheap`, `expensive` and `superintelligence` model IDs per provider. Unset tiers keep the
-built-in models. See [model tiers](reference.md#model-tiers) for the built-in table.
+`programs.pi.modelTiers` writes `model-tiers.json` ([reader](../shared/model-tiers.ts)). It sets the
+`cheap`, `expensive` and `superintelligence` model IDs per provider. Unset tiers keep the built-in
+models. See [model tiers](reference.md#model-tiers) for the built-in table.
 
 ### slow-mode
 
@@ -137,13 +135,13 @@ changes the current session.
 ### cache-hit-monitor
 
 `extensions.cache-hit-monitor.visibleByDefault`, default `false`, writes
-`cache-hit-monitor-display.json`. It shows the widget at session start. `/cache-hit-monitor`
-changes the current session. Cache data is collected either way.
+`cache-hit-monitor-display.json`. It shows the widget at session start. `/cache-hit-monitor` changes
+the current session. Cache data is collected either way.
 
 ### permission-gate
 
-`extensions.permission-gate.settings` writes `permission-gate.json`. Its only field is
-`timeoutMs`, default `300000` (five minutes). It sets how long a permission prompt waits.
+`extensions.permission-gate.settings` writes `permission-gate.json`. Its only field is `timeoutMs`,
+default `300000` (five minutes). It sets how long a permission prompt waits.
 
 ### sandbox
 
@@ -151,8 +149,8 @@ changes the current session. Cache data is collected either way.
 ([validation](../sandbox/settings.ts)).
 
 - `autoApprovals`, default `true`: let a model answer AgentSH approvals.
-- `classifierModel`, Nix default `"cheap"`: model that judges approvals. It takes a tier, a model
-  ID or `provider/model`. Unset or `null` uses the session model.
+- `classifierModel`, Nix default `"cheap"`: model that judges approvals. It takes a tier, a model ID
+  or `provider/model`. Unset or `null` uses the session model.
 - `classifierFallbackModels`, default `[]`: models to try when a request fails or times out.
 - `classifierTimeoutMs`, default `20000`: time limit for each classifier attempt.
 
@@ -177,12 +175,12 @@ calls. `/usage` runs on demand and has no widget to configure.
 
 ## Not configurable here
 
-Worker launch, supervision, policy, credentials, sockets and worker identities belong to the
-host and package setup. They are not JSON preferences.
+Worker launch, supervision, policy, credentials, sockets and worker identities belong to the host
+and package setup. They are not JSON preferences.
 
 The Paseo bridge has its own
-[Nix module](https://github.com/taugoust/paseo-bridge-pi/blob/main/nix/README.md). Use it instead
-of setting its environment variables by hand. Paseo itself is configured on the host.
+[Nix module](https://github.com/taugoust/paseo-bridge-pi/blob/main/nix/README.md). Use it instead of
+setting its environment variables by hand. Paseo itself is configured on the host.
 
 ## Reloads and snapshots
 

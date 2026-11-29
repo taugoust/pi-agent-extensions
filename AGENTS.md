@@ -1,6 +1,7 @@
 # Project Context for Claude
 
-This is **pi-agent-extensions** — a collection of [pi](https://github.com/mariozechner/pi) coding agent extensions.
+This is **pi-agent-extensions** — a collection of [pi](https://github.com/mariozechner/pi) coding
+agent extensions.
 
 ## Quick Reference
 
@@ -35,4 +36,5 @@ This is **pi-agent-extensions** — a collection of [pi](https://github.com/mari
 
 - Track open work as GitHub issues (`gh issue`), not as files in the repository.
 - Reference the fixing commit or PR when closing an issue.
-- Keep implementation plans out of issues unless explicitly requested. Local/planning notes belong under ignored plan paths such as `plans/` or `issues/plans/`.
+- Keep implementation plans out of issues unless explicitly requested. Local/planning notes belong
+  under ignored plan paths such as `plans/` or `issues/plans/`.

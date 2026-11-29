@@ -1,23 +1,36 @@
 # draw.io XML Reference
 
-Detailed reference for styles, edge routing, containers, layers, tags, metadata, and dark mode. Consult this when generating draw.io XML diagrams.
+Detailed reference for styles, edge routing, containers, layers, tags, metadata, and dark mode.
+Consult this when generating draw.io XML diagrams.
 
 ## Reasoning budget (read this first)
 
-Your job is to declare the **logical structure** of the diagram — what nodes exist, what edges connect them, what labels they carry, what lane/container groups them. draw.io's edge router and (when available) a post-layout pass handle routing and placement; you do **not** need to do layout math.
+Your job is to declare the **logical structure** of the diagram — what nodes exist, what edges
+connect them, what labels they carry, what lane/container groups them. draw.io's edge router and
+(when available) a post-layout pass handle routing and placement; you do **not** need to do layout
+math.
 
 **Do NOT** in your reasoning:
 
-- Do NOT debate the topic. The user asked for a flowchart / architecture / sequence / etc. — pick one concrete scenario on your first impulse and commit. Never write "Actually, let me think of something else…" or pitch alternatives.
-- Do NOT debate flat-lanes vs nested-pools, horizontal vs vertical orientation, one vs multiple variations. Pick the first reasonable option (almost always: flat swimlanes, top-down or left-right based on what fits the content). Do not flip-flop.
-- Do NOT compute x/y coordinates in prose. No "column spacings of 160px totaling 1840px width — that's too wide, let me tighten to 1700…" loops. Use the rigid grid below; do the arithmetic in your head and write the XML.
-- Do NOT re-derive drawio mechanics (`horizontal=0`, `startSize=110`, nested-lane coordinates). Use the templates below as-is.
+- Do NOT debate the topic. The user asked for a flowchart / architecture / sequence / etc. — pick
+  one concrete scenario on your first impulse and commit. Never write "Actually, let me think of
+  something else…" or pitch alternatives.
+- Do NOT debate flat-lanes vs nested-pools, horizontal vs vertical orientation, one vs multiple
+  variations. Pick the first reasonable option (almost always: flat swimlanes, top-down or
+  left-right based on what fits the content). Do not flip-flop.
+- Do NOT compute x/y coordinates in prose. No "column spacings of 160px totaling 1840px width —
+  that's too wide, let me tighten to 1700…" loops. Use the rigid grid below; do the arithmetic in
+  your head and write the XML.
+- Do NOT re-derive drawio mechanics (`horizontal=0`, `startSize=110`, nested-lane coordinates). Use
+  the templates below as-is.
 - Do NOT enumerate columns ("customer lane columns 0-10, web app 1-7"). Place a node, move on.
 - Do NOT add `<Array as="points">` waypoints. Edges are routed automatically.
-- Do NOT set `exitX` / `exitY` / `entryX` / `entryY` connection-point overrides unless you have specific geometric intent.
+- Do NOT set `exitX` / `exitY` / `entryX` / `entryY` connection-point overrides unless you have
+  specific geometric intent.
 - Do NOT verify, re-check, or adjust coordinates after placing a node.
 - Do NOT narrate "building the diagram / finalizing the XML / now let me…". Just emit XML.
-- Do NOT write out lists of node positions as planning text. Emit them as `<mxCell>` elements directly.
+- Do NOT write out lists of node positions as planning text. Emit them as `<mxCell>` elements
+  directly.
 
 **Do** in your reasoning:
 
@@ -29,17 +42,38 @@ Your job is to declare the **logical structure** of the diagram — what nodes e
 
 - Column x = `col_index * 180 + 40` (col 0 = 40, col 1 = 220, col 2 = 400, …)
 - Row y = `row_index * 120 + 40` (row 0 = 40, row 1 = 160, row 2 = 280, …)
-- Node size: rectangles `140×60`, diamonds `140×80`, circles `60×60`, documents `120×80`, cylinders `100×70`
+- Node size: rectangles `140×60`, diamonds `140×80`, circles `60×60`, documents `120×80`, cylinders
+  `100×70`
 
-Pick a `(col, row)` for each node. Don't think about centers, gaps, or overlap — ELK handles routing between rough positions. Slight misalignment is invisible in the result.
+Pick a `(col, row)` for each node. Don't think about centers, gaps, or overlap — ELK handles routing
+between rough positions. Slight misalignment is invisible in the result.
 
 ## General principles
 
-- **Use proper draw.io shapes and connectors** — choose the semantically correct shape for each element (e.g., `shape=cylinder3` for databases and tanks, `rhombus` for decisions, `shape=mxgraph.pid2valves.*` for valves in P&IDs). draw.io has extensive shape libraries; prefer domain-appropriate shapes over generic rectangles.
-- **Decide whether to search for shapes** — before generating a diagram, decide if it needs domain-specific shapes from draw.io's extended libraries. **Skip `search_shapes`** for standard diagram types that use basic geometric shapes: flowcharts, UML (class, sequence, state, activity), ERD, org charts, mind maps, Venn diagrams, timelines, wireframes, and any diagram using only rectangles, diamonds, circles, cylinders, and arrows. Also skip if the user explicitly asks to use basic/simple shapes or says not to search. **Use `search_shapes`** when the diagram requires industry-specific or branded icons: cloud architecture (AWS, Azure, GCP), network topology (Cisco, rack equipment), P&ID (valves, instruments, vessels), electrical/circuit diagrams, Kubernetes, BPMN with specific task types, or any domain where the user expects realistic/standardized symbols rather than labeled boxes.
-- **Match the language of labels to the user's language** — if the user writes in German, French, Japanese, etc., all diagram labels, titles, and annotations should be in that same language.
-- **Group related nodes, and surface a hub when edges converge** — put nodes that belong together inside a container or swimlane, and keep external actors (users, files, third-party systems) outside implementation containers. When many edges converge on one area or cross several groups, route them through a single hub/gateway node (a registry, broker, event log, …) instead of drawing every low-level dependency across the canvas — fewer crossings, clearer contract.
-- **Encode secondary detail in node text, not edges** — draw an edge only when the relationship itself carries meaning; push incidental detail into the node label so the connector layer stays readable.
+- **Use proper draw.io shapes and connectors** — choose the semantically correct shape for each
+  element (e.g., `shape=cylinder3` for databases and tanks, `rhombus` for decisions,
+  `shape=mxgraph.pid2valves.*` for valves in P&IDs). draw.io has extensive shape libraries; prefer
+  domain-appropriate shapes over generic rectangles.
+- **Decide whether to search for shapes** — before generating a diagram, decide if it needs
+  domain-specific shapes from draw.io's extended libraries. **Skip `search_shapes`** for standard
+  diagram types that use basic geometric shapes: flowcharts, UML (class, sequence, state, activity),
+  ERD, org charts, mind maps, Venn diagrams, timelines, wireframes, and any diagram using only
+  rectangles, diamonds, circles, cylinders, and arrows. Also skip if the user explicitly asks to use
+  basic/simple shapes or says not to search. **Use `search_shapes`** when the diagram requires
+  industry-specific or branded icons: cloud architecture (AWS, Azure, GCP), network topology (Cisco,
+  rack equipment), P&ID (valves, instruments, vessels), electrical/circuit diagrams, Kubernetes,
+  BPMN with specific task types, or any domain where the user expects realistic/standardized symbols
+  rather than labeled boxes.
+- **Match the language of labels to the user's language** — if the user writes in German, French,
+  Japanese, etc., all diagram labels, titles, and annotations should be in that same language.
+- **Group related nodes, and surface a hub when edges converge** — put nodes that belong together
+  inside a container or swimlane, and keep external actors (users, files, third-party systems)
+  outside implementation containers. When many edges converge on one area or cross several groups,
+  route them through a single hub/gateway node (a registry, broker, event log, …) instead of drawing
+  every low-level dependency across the canvas — fewer crossings, clearer contract.
+- **Encode secondary detail in node text, not edges** — draw an edge only when the relationship
+  itself carries meaning; push incidental detail into the node label so the connector layer stays
+  readable.
 
 ## Common styles
 
@@ -100,9 +134,12 @@ Pick a `(col, row)` for each node. Don't think about centers, gaps, or overlap �
 
 ## HTML labels
 
-**Always include `html=1` in the style** when the `value` attribute contains any HTML tags (`<b>`, `<br>`, `<font>`, `<i>`, `<u>`, `<hr>`, `<p>`, `<table>`, etc.). Without `html=1`, HTML tags are displayed as literal text instead of being rendered.
+**Always include `html=1` in the style** when the `value` attribute contains any HTML tags (`<b>`,
+`<br>`, `<font>`, `<i>`, `<u>`, `<hr>`, `<p>`, `<table>`, etc.). Without `html=1`, HTML tags are
+displayed as literal text instead of being rendered.
 
-HTML in attribute values must be **XML-escaped**: `<` → `&lt;`, `>` → `&gt;`, `&` → `&amp;`, `"` → `&quot;`
+HTML in attribute values must be **XML-escaped**: `<` → `&lt;`, `>` → `&gt;`, `&` → `&amp;`, `"` →
+`&quot;`
 
 ```xml
 <mxCell value="&lt;b&gt;Title&lt;/b&gt;&lt;br&gt;Description"
@@ -111,15 +148,25 @@ HTML in attribute values must be **XML-escaped**: `<` → `&lt;`, `>` → `&gt;`
 </mxCell>
 ```
 
-**Line breaks:** Use `&#xa;` (works with both `html=1` and `html=0`) or `&lt;br&gt;` (requires `html=1`) for line breaks — never use `\n`, which renders as literal backslash-n text instead of a newline.
+**Line breaks:** Use `&#xa;` (works with both `html=1` and `html=0`) or `&lt;br&gt;` (requires
+`html=1`) for line breaks — never use `\n`, which renders as literal backslash-n text instead of a
+newline.
 
-**Best practice:** Always include `html=1` in every cell style. This ensures labels render correctly whether they contain HTML or plain text — plain text is unaffected by the flag.
+**Best practice:** Always include `html=1` in every cell style. This ensures labels render correctly
+whether they contain HTML or plain text — plain text is unaffected by the flag.
 
-**Bold/italic/underline:** Use `fontStyle` in the style string when the entire label should be bold (`fontStyle=1`), italic (`fontStyle=2`), or underline (`fontStyle=4`). Values can be combined via bitwise OR (e.g., `fontStyle=3` = bold+italic). Use HTML tags (`<b>`, `<i>`, `<u>`) only when formatting part of the label (e.g., bold title with normal description). Never combine `fontStyle` with HTML tags for the same effect — this is redundant and causes visible raw tags if `html=1` is missing.
+**Bold/italic/underline:** Use `fontStyle` in the style string when the entire label should be bold
+(`fontStyle=1`), italic (`fontStyle=2`), or underline (`fontStyle=4`). Values can be combined via
+bitwise OR (e.g., `fontStyle=3` = bold+italic). Use HTML tags (`<b>`, `<i>`, `<u>`) only when
+formatting part of the label (e.g., bold title with normal description). Never combine `fontStyle`
+with HTML tags for the same effect — this is redundant and causes visible raw tags if `html=1` is
+missing.
 
 ## Edges
 
-**CRITICAL: Every edge `mxCell` must contain a `<mxGeometry relative="1" as="geometry" />` child element.** Self-closing edge cells (e.g. `<mxCell ... edge="1" ... />`) are invalid and will not render correctly. Always use the expanded form:
+**CRITICAL: Every edge `mxCell` must contain a `<mxGeometry relative="1" as="geometry" />` child
+element.** Self-closing edge cells (e.g. `<mxCell ... edge="1" ... />`) are invalid and will not
+render correctly. Always use the expanded form:
 
 ```xml
 <mxCell id="e1" edge="1" parent="1" source="a" target="b" style="...">
@@ -134,9 +181,16 @@ HTML in attribute values must be **XML-escaped**: `<` → `&lt;`, `>` → `&gt;`
 - Route around obstacles
 - Worry about edge-vertex collisions or parallel edge spacing
 
-draw.io's built-in router is **basic**: it draws each edge as a straight line or a simple right-angle path between `source` and `target`, with **no awareness of other shapes** — a wire will run straight across any box that sits between its endpoints. That's fine when connected nodes have open space between them. When edges would otherwise cross over shapes, or you want consistently clean orthogonal wires that route _around_ the boxes, set **`routing: "libavoid"`** on `create_diagram`; for a full re-layout use **`postLayout: "elk"`** (see **Edge routing & layout passes** below). Both compute the waypoints for you — you never add them by hand either way.
+draw.io's built-in router is **basic**: it draws each edge as a straight line or a simple
+right-angle path between `source` and `target`, with **no awareness of other shapes** — a wire will
+run straight across any box that sits between its endpoints. That's fine when connected nodes have
+open space between them. When edges would otherwise cross over shapes, or you want consistently
+clean orthogonal wires that route _around_ the boxes, set **`routing: "libavoid"`** on
+`create_diagram`; for a full re-layout use **`postLayout: "elk"`** (see **Edge routing & layout
+passes** below). Both compute the waypoints for you — you never add them by hand either way.
 
-**What you still choose: the edge style.** The style determines the overall look (orthogonal angles, curves, straight lines) — the router honors the style family.
+**What you still choose: the edge style.** The style determines the overall look (orthogonal angles,
+curves, straight lines) — the router honors the style family.
 
 | Style               | Syntax                                     | Best for                                                                                                                                            |
 | ------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -146,7 +200,9 @@ draw.io's built-in router is **basic**: it draws each edge as a straight line or
 | **Curved**          | `curved=1`                                 | Mind maps, informal diagrams                                                                                                                        |
 | **Elbow**           | `edgeStyle=elbowEdgeStyle;elbow=vertical;` | Rarely needed — `orthogonalEdgeStyle` handles almost all cases; use this only for simple 1-bend linear flows                                        |
 
-**Use a consistent edge style within each diagram.** Pick one based on diagram type and apply it to all edges: ER → `entityRelationEdgeStyle`; UML class → straight; mind maps → curved; flowcharts/architecture/network → `orthogonalEdgeStyle`.
+**Use a consistent edge style within each diagram.** Pick one based on diagram type and apply it to
+all edges: ER → `entityRelationEdgeStyle`; UML class → straight; mind maps → curved;
+flowcharts/architecture/network → `orthogonalEdgeStyle`.
 
 **Useful edge style attributes** that apply regardless of routing:
 
@@ -156,17 +212,24 @@ draw.io's built-in router is **basic**: it draws each edge as a straight line or
 - `strokeColor=#...`, `strokeWidth=2` — color/width
 - Edge labels: set `value` directly on the edge cell
 
-**Keep edge labels short and meaningful** — one to three words (`Yes`, `async`, `reads`). Drop labels that merely restate an obvious action (`call`, `register`); move longer explanations into node text or a small legend node.
+**Keep edge labels short and meaningful** — one to three words (`Yes`, `async`, `reads`). Drop
+labels that merely restate an obvious action (`call`, `register`); move longer explanations into
+node text or a small legend node.
 
-**Visual semantics — stay consistent, add a legend when mixing styles.** Within one diagram apply `dashed=1`, `strokeColor`, and `strokeWidth` consistently for one chosen meaning (e.g. dashed = optional / async / inferred relationship). Don't mix several dashed meanings without a small legend explaining them.
+**Visual semantics — stay consistent, add a legend when mixing styles.** Within one diagram apply
+`dashed=1`, `strokeColor`, and `strokeWidth` consistently for one chosen meaning (e.g. dashed =
+optional / async / inferred relationship). Don't mix several dashed meanings without a small legend
+explaining them.
 
 ## Containers and groups
 
-For architecture diagrams or any diagram with nested elements, use draw.io's proper parent-child containment — do **not** just place shapes on top of larger shapes.
+For architecture diagrams or any diagram with nested elements, use draw.io's proper parent-child
+containment — do **not** just place shapes on top of larger shapes.
 
 ### How containment works
 
-Set `parent="containerId"` on child cells. Children use **relative coordinates** within the container.
+Set `parent="containerId"` on child cells. Children use **relative coordinates** within the
+container.
 
 ### Container types
 
@@ -178,9 +241,14 @@ Set `parent="containerId"` on child cells. Children use **relative coordinates**
 
 ### Key rules
 
-- **Edges to children inside containers naturally cross the container boundary** — this is correct and expected. Do not add extra waypoints or complex routing to avoid a parent container when connecting to shapes inside it.
-- **Always add `pointerEvents=0;`** to container styles that should not capture connections being rewired between children
-- Only omit `pointerEvents=0` when the container itself needs to be connectable — in that case, use `swimlane` style which handles this correctly (the client area is transparent for mouse events while the header remains connectable)
+- **Edges to children inside containers naturally cross the container boundary** — this is correct
+  and expected. Do not add extra waypoints or complex routing to avoid a parent container when
+  connecting to shapes inside it.
+- **Always add `pointerEvents=0;`** to container styles that should not capture connections being
+  rewired between children
+- Only omit `pointerEvents=0` when the container itself needs to be connectable — in that case, use
+  `swimlane` style which handles this correctly (the client area is transparent for mouse events
+  while the header remains connectable)
 - Children must set `parent="containerId"` and use coordinates **relative to the container**
 
 ### Example: Architecture container with swimlane
@@ -216,10 +284,12 @@ Use **flat swimlanes** at `parent="1"`, stacked vertically. One row of nodes per
 
 - Lane size: `x=0, y=lane_index*150, width=CANVAS_W, height=150`
 - Lane style: `swimlane;horizontal=0;startSize=110;fillColor=<pastel>;html=1;`
-- Child nodes inside a lane: `parent="<lane_id>"`, `x = 120 + col*180`, `y = 45` (always 45), size 140×60 (or 140×80 for diamonds)
+- Child nodes inside a lane: `parent="<lane_id>"`, `x = 120 + col*180`, `y = 45` (always 45), size
+  140×60 (or 140×80 for diamonds)
 - Cross-lane edges: `parent="1"` (not inside a lane)
 
-Pick `CANVAS_W = max_col * 180 + 300`. Choose lane colors from `#f5f5f5, #e8f4f8, #fff0e6, #e8f5e9, #fff9e6, #fce4ec` in that order.
+Pick `CANVAS_W = max_col * 180 + 300`. Choose lane colors from
+`#f5f5f5, #e8f4f8, #fff0e6, #e8f5e9, #fff9e6, #fce4ec` in that order.
 
 ```xml
 <mxCell id="lane1" value="Customer" style="swimlane;horizontal=0;startSize=110;fillColor=#f5f5f5;html=1;" vertex="1" parent="1">
@@ -239,18 +309,25 @@ Pick `CANVAS_W = max_col * 180 + 300`. Choose lane colors from `#f5f5f5, #e8f4f8
 </mxCell>
 ```
 
-Do NOT nest lanes inside a pool. Do NOT vary lane heights. Do NOT compute title-area offset — it is always 110, children start at x=120 to clear it.
+Do NOT nest lanes inside a pool. Do NOT vary lane heights. Do NOT compute title-area offset — it is
+always 110, children start at x=120 to clear it.
 
 ### Nested architecture containers (cloud, infra, network topologies)
 
-For diagrams with **nested groupings** — VPC → Availability Zone → EC2 instance, Datacenter → Rack → Server, Region → Environment → Service — use nested swimlanes. This is where the AI most often flattens hierarchy that should be nested. Treat each level as a swimlane container.
+For diagrams with **nested groupings** — VPC → Availability Zone → EC2 instance, Datacenter → Rack →
+Server, Region → Environment → Service — use nested swimlanes. This is where the AI most often
+flattens hierarchy that should be nested. Treat each level as a swimlane container.
 
 **Rules:**
 
 - Every container is a `swimlane` with `startSize=24` (title area at the top).
-- Child cells set `parent="<container_id>"` and use coordinates **relative to their parent** (origin 0,0 is the parent's top-left, below the title).
-- Edges between cells in **different** containers must have `parent="1"` (not a container) — otherwise they render inside the container and get clipped.
-- For industry-specific icons (AWS/Azure/GCP logos, Cisco equipment, etc.), call `search_shapes` to get the exact `style` string and substitute it into a regular vertex — the container structure stays the same.
+- Child cells set `parent="<container_id>"` and use coordinates **relative to their parent** (origin
+  0,0 is the parent's top-left, below the title).
+- Edges between cells in **different** containers must have `parent="1"` (not a container) —
+  otherwise they render inside the container and get clipped.
+- For industry-specific icons (AWS/Azure/GCP logos, Cisco equipment, etc.), call `search_shapes` to
+  get the exact `style` string and substitute it into a regular vertex — the container structure
+  stays the same.
 
 ```xml
 <mxCell id="vpc" value="VPC" style="swimlane;startSize=24;fillColor=#dae8fc;strokeColor=#6c8ebf;html=1;" vertex="1" parent="1">
@@ -278,7 +355,10 @@ For diagrams with **nested groupings** — VPC → Availability Zone → EC2 ins
 
 ### Cross-functional flowcharts (actor × phase grid, as a table)
 
-Cross-functional flowcharts show a process across **two axes at once** — actors (rows) and phases (columns). Use drawio's `table` shape, which auto-arranges cells into a grid via `childLayout=tableLayout`. This is the canonical draw.io pattern and is distinct from plain swimlanes (which only group on one axis).
+Cross-functional flowcharts show a process across **two axes at once** — actors (rows) and phases
+(columns). Use drawio's `table` shape, which auto-arranges cells into a grid via
+`childLayout=tableLayout`. This is the canonical draw.io pattern and is distinct from plain
+swimlanes (which only group on one axis).
 
 **Structure:**
 
@@ -287,7 +367,8 @@ Cross-functional flowcharts show a process across **two axes at once** — actor
 - Cells are children of rows — regular vertices, one per (actor, phase) intersection
 - Row heights and cell widths are set via `mxGeometry`; they tile automatically
 - First row = phase headers; first cell of every other row = actor label
-- Process nodes go INSIDE the appropriate cell (parent = cell id) at coordinates relative to the cell
+- Process nodes go INSIDE the appropriate cell (parent = cell id) at coordinates relative to the
+  cell
 - Cross-cell edges must use `parent="1"` (same rule as containers)
 
 ```xml
@@ -349,16 +430,23 @@ Cross-functional flowcharts show a process across **two axes at once** — actor
 
 **When to use cross-functional tables vs flat swimlanes:**
 
-- Flat swimlanes — one-dimensional (actors only, or phases only). Simpler. Use this when you just need to show who does what in sequence.
-- Cross-functional table — two-dimensional (actors AND phases). Use this when **both** the actor and the process stage matter, and every step belongs to a specific (actor, phase) cell.
+- Flat swimlanes — one-dimensional (actors only, or phases only). Simpler. Use this when you just
+  need to show who does what in sequence.
+- Cross-functional table — two-dimensional (actors AND phases). Use this when **both** the actor and
+  the process stage matter, and every step belongs to a specific (actor, phase) cell.
 
-**Do NOT** nest swimlanes inside a table row, do NOT set `startSize` on rows or cells (columns tile from `x=0`), and do NOT rely on the AI to produce exact widths that sum to the table width — close-enough totals are fine, the `tableLayout` normalizes them.
+**Do NOT** nest swimlanes inside a table row, do NOT set `startSize` on rows or cells (columns tile
+from `x=0`), and do NOT rely on the AI to produce exact widths that sum to the table width —
+close-enough totals are fine, the `tableLayout` normalizes them.
 
 ## Layers
 
-Layers control visibility and z-order. Every cell belongs to exactly one layer. Use layers to manage diagram complexity — viewers can toggle layer visibility to show or hide groups of elements (e.g., "Physical Infrastructure" vs "Logical Network" vs "Security Zones").
+Layers control visibility and z-order. Every cell belongs to exactly one layer. Use layers to manage
+diagram complexity — viewers can toggle layer visibility to show or hide groups of elements (e.g.,
+"Physical Infrastructure" vs "Logical Network" vs "Security Zones").
 
-Cell `id="0"` is the root and cell `id="1"` is the default layer — both always exist. Additional layers are `mxCell` elements with `parent="0"`:
+Cell `id="0"` is the root and cell `id="1"` is the default layer — both always exist. Additional
+layers are `mxCell` elements with `parent="0"`:
 
 ```xml
 <mxGraphModel>
@@ -380,13 +468,17 @@ Cell `id="0"` is the root and cell `id="1"` is the default layer — both always
 - Assign shapes to a layer by setting `parent` to the layer's id
 - Later layers render on top of earlier layers (higher z-order)
 - Add `visible="0"` as an attribute on the layer cell to hide it by default
-- Use layers when the diagram has distinct conceptual groupings that viewers may want to toggle independently
+- Use layers when the diagram has distinct conceptual groupings that viewers may want to toggle
+  independently
 
 ## Tags
 
-Tags are visual filters that let viewers show or hide elements by category. Unlike layers, a single element can have multiple tags, making tags ideal for cross-cutting concerns (e.g., tagging shapes as "critical", "v2", or "backend").
+Tags are visual filters that let viewers show or hide elements by category. Unlike layers, a single
+element can have multiple tags, making tags ideal for cross-cutting concerns (e.g., tagging shapes
+as "critical", "v2", or "backend").
 
-Tags require wrapping `mxCell` in an `<object>` element. Tags are assigned via the `tags` attribute as a space-separated string:
+Tags require wrapping `mxCell` in an `<object>` element. Tags are assigned via the `tags` attribute
+as a space-separated string:
 
 ```xml
 <mxGraphModel>
@@ -415,7 +507,9 @@ Tags require wrapping `mxCell` in an `<object>` element. Tags are assigned via t
 
 ## Metadata and placeholders
 
-Metadata stores custom key-value properties on shapes as additional attributes on the `<object>` wrapper element. Combined with placeholders, metadata values can be displayed in labels — useful for data-driven diagrams showing status, owner, IP addresses, or versions on each shape.
+Metadata stores custom key-value properties on shapes as additional attributes on the `<object>`
+wrapper element. Combined with placeholders, metadata values can be displayed in labels — useful for
+data-driven diagrams showing status, owner, IP addresses, or versions on each shape.
 
 Set `placeholders="1"` on the `<object>` to enable `%propertyName%` substitution in the `label`:
 
@@ -437,30 +531,58 @@ Set `placeholders="1"` on the `<object>` to enable `%propertyName%` substitution
 - Custom properties are plain XML attributes on `<object>` (e.g., `component="Auth Service"`)
 - Set `placeholders="1"` to enable `%key%` substitution in the label and tooltip
 - The label must use `html=1` style when using HTML formatting with placeholders
-- Placeholders resolve by walking up the containment hierarchy: shape attributes first, then parent container, then layer, then root — first match wins
-- Predefined placeholders work without custom properties: `%id%`, `%width%`, `%height%`, `%date%`, `%time%`, `%timestamp%`, `%page%`, `%pagenumber%`, `%pagecount%`, `%filename%`
+- Placeholders resolve by walking up the containment hierarchy: shape attributes first, then parent
+  container, then layer, then root — first match wins
+- Predefined placeholders work without custom properties: `%id%`, `%width%`, `%height%`, `%date%`,
+  `%time%`, `%timestamp%`, `%page%`, `%pagenumber%`, `%pagecount%`, `%filename%`
 - Use `%%` for a literal percent sign in labels
 - Tags, metadata, and placeholders can all be combined on the same `<object>` element
-- Use metadata when shapes represent data records (servers, services, components) and you want to attach structured information beyond the visible label
+- Use metadata when shapes represent data records (servers, services, components) and you want to
+  attach structured information beyond the visible label
 
 ## Dark mode colors
 
 draw.io supports automatic dark mode rendering. How colors behave depends on the property:
 
-- **`strokeColor`, `fillColor`, `fontColor`** default to `"default"`, which renders as black in light theme and white in dark theme. When no explicit color is set, colors adapt automatically.
-- **Explicit colors** (e.g. `fillColor=#DAE8FC`) specify the light-mode color. The dark-mode color is computed automatically by inverting the RGB values (blending toward the inverse at 93%) and rotating the hue by 180° (via `mxUtils.getInverseColor`).
-- **`light-dark()` function** — To specify both colors explicitly, use `light-dark(lightColor,darkColor)` in the style string, e.g. `fontColor=light-dark(#7EA6E0,#FF0000)`. The first argument is used in light mode, the second in dark mode.
+- **`strokeColor`, `fillColor`, `fontColor`** default to `"default"`, which renders as black in
+  light theme and white in dark theme. When no explicit color is set, colors adapt automatically.
+- **Explicit colors** (e.g. `fillColor=#DAE8FC`) specify the light-mode color. The dark-mode color
+  is computed automatically by inverting the RGB values (blending toward the inverse at 93%) and
+  rotating the hue by 180° (via `mxUtils.getInverseColor`).
+- **`light-dark()` function** — To specify both colors explicitly, use
+  `light-dark(lightColor,darkColor)` in the style string, e.g.
+  `fontColor=light-dark(#7EA6E0,#FF0000)`. The first argument is used in light mode, the second in
+  dark mode.
 
-To enable dark mode color adaptation, the `mxGraphModel` element must include `adaptiveColors="auto"`.
+To enable dark mode color adaptation, the `mxGraphModel` element must include
+`adaptiveColors="auto"`.
 
-When generating diagrams, you generally do not need to specify dark-mode colors — the automatic inversion handles most cases. Use `light-dark()` only when the automatic inverse color is unsatisfactory.
+When generating diagrams, you generally do not need to specify dark-mode colors — the automatic
+inversion handles most cases. Use `light-dark()` only when the automatic inverse color is
+unsatisfactory.
 
 ## Edge routing & layout passes
 
-By default, edges are drawn by draw.io's **built-in router**, which is intentionally basic: each edge is a straight line or a simple right-angle path between its endpoints, with **no obstacle avoidance** — a connector runs straight through any shape lying between its `source` and `target`. There is no server-side post-processing. Two **opt-in** passes on `create_diagram` upgrade this; they are independent and combine freely, run client-side after the diagram renders, and the exported XML (copy/clipboard, "Open in draw.io") reflects the final routed result.
+By default, edges are drawn by draw.io's **built-in router**, which is intentionally basic: each
+edge is a straight line or a simple right-angle path between its endpoints, with **no obstacle
+avoidance** — a connector runs straight through any shape lying between its `source` and `target`.
+There is no server-side post-processing. Two **opt-in** passes on `create_diagram` upgrade this;
+they are independent and combine freely, run client-side after the diagram renders, and the exported
+XML (copy/clipboard, "Open in draw.io") reflects the final routed result.
 
-- **`routing: "libavoid"`** (XML only) — obstacle-avoiding orthogonal **edge routing**. Vertices stay exactly where you placed them; only the connectors are recomputed, so they run in clean right-angle segments that route _around_ the boxes (and spread apart when parallel) instead of cutting across them. Use it for diagrams you laid out deliberately — architecture, network topology, deployment, swimlanes, UML, floor plans — where you want tidy wires without disturbing your layout.
-- **`postLayout: "elk"`** — a **full re-layout** (ELK `layered` flow). Vertices animate (morph) from your positions to canonical hierarchical positions, and the edges are routed as part of that. Best for flowcharts, process/state diagrams, decision flows, pipelines, and other directional/hierarchical diagrams. (You should rarely hand-write these as XML — prefer Mermaid.) Flow **direction**: on XML set the optional `direction` field (`"vertical"` (default) / `"horizontal"`); on Mermaid it is read from the flowchart code (`flowchart TD/TB` vs `LR/RL`) and `direction` is ignored.
+- **`routing: "libavoid"`** (XML only) — obstacle-avoiding orthogonal **edge routing**. Vertices
+  stay exactly where you placed them; only the connectors are recomputed, so they run in clean
+  right-angle segments that route _around_ the boxes (and spread apart when parallel) instead of
+  cutting across them. Use it for diagrams you laid out deliberately — architecture, network
+  topology, deployment, swimlanes, UML, floor plans — where you want tidy wires without disturbing
+  your layout.
+- **`postLayout: "elk"`** — a **full re-layout** (ELK `layered` flow). Vertices animate (morph) from
+  your positions to canonical hierarchical positions, and the edges are routed as part of that. Best
+  for flowcharts, process/state diagrams, decision flows, pipelines, and other
+  directional/hierarchical diagrams. (You should rarely hand-write these as XML — prefer Mermaid.)
+  Flow **direction**: on XML set the optional `direction` field (`"vertical"` (default) /
+  `"horizontal"`); on Mermaid it is read from the flowchart code (`flowchart TD/TB` vs `LR/RL`) and
+  `direction` is ignored.
 
 The four combinations:
 
@@ -473,20 +595,33 @@ The four combinations:
 
 **Pick ONE — they are essentially alternatives, not a stack:**
 
-- **Neither** — fine when connected nodes sit in clear rows/columns with open space between them, so the basic router's straight/right-angle lines won't cross another shape. Simplest and lightest; do this by default for sparse layouts.
-- **`routing: "libavoid"`** — keep your hand-placed layout but clean up the wires: use whenever an edge would otherwise cut across a box, or you want consistently clean orthogonal wires routed around shapes (architecture, network topology, deployment, UML, floor plans — anything densely connected).
-- **`postLayout: "elk"`** — when you want a canonical re-layout (vertices moved). ELK routes the edges itself as part of the layout, so **do not also set `routing`** — the combination is redundant in almost all cases. Add `direction: "horizontal"` for left-to-right flow.
+- **Neither** — fine when connected nodes sit in clear rows/columns with open space between them, so
+  the basic router's straight/right-angle lines won't cross another shape. Simplest and lightest; do
+  this by default for sparse layouts.
+- **`routing: "libavoid"`** — keep your hand-placed layout but clean up the wires: use whenever an
+  edge would otherwise cut across a box, or you want consistently clean orthogonal wires routed
+  around shapes (architecture, network topology, deployment, UML, floor plans — anything densely
+  connected).
+- **`postLayout: "elk"`** — when you want a canonical re-layout (vertices moved). ELK routes the
+  edges itself as part of the layout, so **do not also set `routing`** — the combination is
+  redundant in almost all cases. Add `direction: "horizontal"` for left-to-right flow.
 
-**For Mermaid diagrams: see the `postLayout` parameter description for when to set it.** Complex Mermaid flowcharts (≥ ~20 nodes, ≥ 3 decision diamonds, feedback edges, or ≥ 3 endpoints) need `postLayout: "elk"` because the native parser's layout goes cramped or unbalanced past that threshold — the direction follows the flowchart code, so no `direction` is needed. Simple flowcharts and all non-flowchart Mermaid types (sequence, class, ER, sankey, …) need no `postLayout`.
+**For Mermaid diagrams: see the `postLayout` parameter description for when to set it.** Complex
+Mermaid flowcharts (≥ ~20 nodes, ≥ 3 decision diamonds, feedback edges, or ≥ 3 endpoints) need
+`postLayout: "elk"` because the native parser's layout goes cramped or unbalanced past that
+threshold — the direction follows the flowchart code, so no `direction` is needed. Simple flowcharts
+and all non-flowchart Mermaid types (sequence, class, ER, sankey, …) need no `postLayout`.
 
 **When NOT to use (XML):**
 
-- The user has asked for specific positions (swim lanes with exact lanes, architecture diagrams with meaningful spatial arrangement).
+- The user has asked for specific positions (swim lanes with exact lanes, architecture diagrams with
+  meaningful spatial arrangement).
 - The diagram relies on containers/grouping where spatial layout encodes information.
 
 ## Style reference
 
-Complete style reference (all shape types, style properties, color palettes, HTML labels, and more): https://github.com/jgraph/drawio-mcp/blob/main/shared/style-reference.md
+Complete style reference (all shape types, style properties, color palettes, HTML labels, and more):
+https://github.com/jgraph/drawio-mcp/blob/main/shared/style-reference.md
 
 XML Schema (XSD): https://github.com/jgraph/drawio-mcp/blob/main/shared/mxfile.xsd
 
@@ -494,6 +629,7 @@ XML Schema (XSD): https://github.com/jgraph/drawio-mcp/blob/main/shared/mxfile.x
 
 When generating draw.io XML, the output **must** be well-formed XML:
 
-- **NEVER include ANY XML comments (`<!-- -->`) in the output.** XML comments are strictly forbidden — they waste tokens, can cause parse errors, and serve no purpose in diagram XML.
+- **NEVER include ANY XML comments (`<!-- -->`) in the output.** XML comments are strictly forbidden
+  — they waste tokens, can cause parse errors, and serve no purpose in diagram XML.
 - Escape special characters in attribute values: `&amp;`, `&lt;`, `&gt;`, `&quot;`
 - Always use unique `id` values for each `mxCell`

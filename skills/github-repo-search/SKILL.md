@@ -1,11 +1,14 @@
 ---
 name: github-repo-search
-description: Search a specific GitHub repository for code using gh search and fetch file contents via gh api without cloning. Use when given a repo URL and query to locate logic in remote repos.
+description:
+  Search a specific GitHub repository for code using gh search and fetch file contents via gh api
+  without cloning. Use when given a repo URL and query to locate logic in remote repos.
 ---
 
 # GitHub Repo Search (No Clone)
 
-Use this skill to locate code in a specific GitHub repo by URL, summarize matches, and deep-read a chosen file via the GitHub API.
+Use this skill to locate code in a specific GitHub repo by URL, summarize matches, and deep-read a
+chosen file via the GitHub API.
 
 ## Requirements
 
@@ -36,7 +39,8 @@ If any input is missing, ask the user.
 
 3. **Summarize results**
    - If zero results, report and ask for a refined query.
-   - If multiple files match, list them with paths and brief snippets (from `textMatches` if present), then ask which file to **Deep Read**.
+   - If multiple files match, list them with paths and brief snippets (from `textMatches` if
+     present), then ask which file to **Deep Read**.
    - If a single file matches, proceed to Deep Read confirmation.
 
 4. **Deep Read chosen file**
@@ -69,7 +73,8 @@ If any input is missing, ask the user.
 
 User request:
 
-> Find where rate limiting is implemented for DWS Processor API in https://github.com/PSPDFKit/PSPDFKit
+> Find where rate limiting is implemented for DWS Processor API in
+> https://github.com/PSPDFKit/PSPDFKit
 
 Run:
 
