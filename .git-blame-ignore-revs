@@ -6,3 +6,9 @@ b4f6c6ca1cea9bcf476bf0b758fb1d05b7b948b4
 
 # Format Nix, shell, Markdown and JSON with treefmt
 7452f2b9eb35e2365764b977b1d615984023310c
+
+# Wrap Markdown at 100 characters
+83630cbf85a48f84890f01bd86a72c6619329024
+
+# Wrap long lines by hand
+efe3ca3e3e20831c7ac73339450b75ae13085640

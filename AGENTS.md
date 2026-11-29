@@ -24,6 +24,13 @@ agent extensions.
 1. Follow patterns established in existing extensions (see `direnv.ts`)
 2. Update `README.md` when adding new extensions
 
+## Formatting
+
+- Run `nix fmt` before committing. Lines stay within 100 characters, and the `format` check fails on
+  longer lines that the formatters can't wrap.
+- Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so blame skips
+  formatting-only commits.
+
 ## Key Patterns
 
 - Always check `ctx.hasUI` before UI calls
