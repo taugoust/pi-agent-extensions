@@ -26,6 +26,8 @@ import {
   type ClassifierRegistry,
 } from "./auto-approval-classifier.js";
 import type { ApprovalRequest } from "./approval-model.js";
+import { validSandboxPreference } from "./settings.js";
+import { DEFAULT_MODEL_TIERS, type ModelTierTable } from "../shared/model-tiers.ts";
 
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "auto-approval-")));
 process.on("exit", () => rmSync(temp, { recursive: true, force: true }));
@@ -414,12 +416,14 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   type Reply = "approve" | "ask" | "error" | "malformed" | "hang" | "throw";
   const fakeRegistry = (replies: Record<string, Reply>, known = Object.keys(replies)) => {
     const order: string[] = [];
+    const calls: Array<{ name: string; reasoning?: string }> = [];
     const registry: ClassifierRegistry = {
       find: (provider, id) =>
         known.includes(`${provider}/${id}`) ? { provider, id, api: "fake" } : undefined,
       streamSimple(model: ClassifierModel, _context, options) {
         const name = `${model.provider}/${model.id}`;
         order.push(name);
+        calls.push({ name, reasoning: options.reasoning });
         const reply = replies[name];
         return {
           result: async () => {
@@ -447,7 +451,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
         };
       },
     };
-    return { registry, order };
+    return { registry, order, calls };
   };
   const run = async (
     replies: Record<string, Reply>,
@@ -456,12 +460,16 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
       fallbacks?: string[];
       known?: string[];
       session?: ClassifierModel;
+      sessionProvider?: () => string | undefined;
+      tiers?: ModelTierTable;
     } = {},
   ) => {
-    const { registry, order } = fakeRegistry(replies, options.known);
+    const { registry, order, calls } = fakeRegistry(replies, options.known);
     const classify = createModelClassifier({
       registry: () => registry,
       sessionModel: () => options.session,
+      sessionProvider: options.sessionProvider,
+      tiers: () => options.tiers ?? DEFAULT_MODEL_TIERS,
       primary: options.primary,
       fallbacks: options.fallbacks,
       attemptTimeoutMs: 40,
@@ -470,7 +478,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
       signal: new AbortController().signal,
       deadline: Date.now() + 5000,
     });
-    return { verdict, order };
+    return { verdict, order, calls };
   };
 
   // Session model when classifierModel is unset.
@@ -528,6 +536,116 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   );
   assert.deepEqual(result.order, []);
   assert.equal(result.verdict.decision, "ask");
+
+  // A tier resolves to the tier's model on the conversation's provider.
+  const codex = { provider: "openai-codex", id: "gpt-6.1-sol" };
+  const claude = { provider: "claude-bridge", id: "claude-opus-5-5" };
+  result = await run(
+    { "openai-codex/gpt-6-luna": "approve" },
+    { primary: "cheap", session: codex },
+  );
+  assert.deepEqual(result.order, ["openai-codex/gpt-6-luna"]);
+  assert.equal(result.verdict.model, "openai-codex/gpt-6-luna");
+  assert.equal(result.calls[0].reasoning, undefined);
+  result = await run(
+    { "claude-bridge/claude-haiku-5-5": "approve" },
+    { primary: "cheap:low", session: claude },
+  );
+  assert.deepEqual(result.order, ["claude-bridge/claude-haiku-5-5"]);
+  assert.equal(result.verdict.decision, "approve");
+  assert.equal(result.calls[0].reasoning, "low");
+  // The session provider source wins over the session model's provider.
+  result = await run(
+    { "claude-bridge/claude-haiku-5-5": "approve" },
+    { primary: "cheap", session: codex, sessionProvider: () => "claude-bridge" },
+  );
+  assert.deepEqual(result.order, ["claude-bridge/claude-haiku-5-5"]);
+  // A bare model ID also uses the conversation's provider. Off sends no reasoning.
+  result = await run(
+    { "openai-codex/gpt-6-astra": "approve" },
+    { primary: "gpt-6-astra:off", session: codex },
+  );
+  assert.deepEqual(result.order, ["openai-codex/gpt-6-astra"]);
+  assert.equal(result.calls[0].reasoning, undefined);
+
+  // An explicit provider/model keeps its provider.
+  result = await run(
+    { "other/model": "approve" },
+    { primary: "other/model:high", session: codex, known: ["other/model"] },
+  );
+  assert.deepEqual(result.order, ["other/model"]);
+  assert.equal(result.calls[0].reasoning, "high");
+
+  // A tier as fallback after an infrastructure failure.
+  result = await run(
+    { "a/one": "error", "claude-bridge/claude-haiku-5-5": "approve" },
+    { primary: "a/one", fallbacks: ["cheap"], session: claude },
+  );
+  assert.deepEqual(result.order, ["a/one", "claude-bridge/claude-haiku-5-5"]);
+  assert.equal(result.verdict.model, "claude-bridge/claude-haiku-5-5");
+
+  // An unconfigured tier is an infrastructure failure and falls through.
+  result = await run(
+    { "z/fallback": "approve" },
+    {
+      primary: "cheap",
+      fallbacks: ["z/fallback"],
+      session: { provider: "unknown-provider", id: "m" },
+    },
+  );
+  assert.deepEqual(result.order, ["z/fallback"]);
+  assert.equal(result.verdict.decision, "approve");
+  result = await run({}, { primary: "cheap", session: { provider: "unknown-provider", id: "m" } });
+  assert.equal(result.verdict.failure, "infrastructure");
+  assert.match(result.verdict.reason, /No cheap model is configured for provider unknown-provider/);
+  // A tier missing from the table, and an unknown tier model, also fall through.
+  result = await run(
+    { "z/fallback": "approve" },
+    {
+      primary: "expensive",
+      fallbacks: ["superintelligence", "z/fallback"],
+      session: codex,
+      tiers: { "openai-codex": { cheap: "gpt-6-luna", superintelligence: "not-registered" } },
+    },
+  );
+  assert.deepEqual(result.order, ["z/fallback"]);
+  assert.match(result.verdict.reason, /z\/fallback says approve/);
+  // No session model or provider for a tier.
+  result = await run({}, { primary: "cheap" });
+  assert.equal(result.verdict.failure, "infrastructure");
+  assert.match(result.verdict.reason, /no session provider/);
+  // A throwing provider source is an infrastructure failure, not a crash.
+  result = await run(
+    {},
+    {
+      primary: "cheap",
+      sessionProvider: () => {
+        throw new Error("routing unavailable");
+      },
+    },
+  );
+  assert.equal(result.verdict.failure, "infrastructure");
+  assert.match(result.verdict.reason, /routing unavailable/);
+}
+
+// --- classifier model settings validation ---------------------------------------
+{
+  for (const value of [
+    "cheap",
+    "expensive:high",
+    "gpt-6-luna",
+    "gpt-6-luna:low",
+    "openai-codex/gpt-6-luna",
+    "claude-bridge/claude-haiku-5-5:minimal",
+    null,
+  ])
+    assert.ok(validSandboxPreference("classifierModel", value), String(value));
+  for (const value of ["", " ", "cheap ", "a b", "/model", "provider/", ":high", 1, true, [], {}])
+    assert.ok(!validSandboxPreference("classifierModel", value), JSON.stringify(value));
+  assert.ok(validSandboxPreference("classifierFallbackModels", ["cheap", "a/b", "model:high"]));
+  assert.ok(validSandboxPreference("classifierFallbackModels", []));
+  for (const value of [["cheap", ""], ["a b"], [null], "cheap", null])
+    assert.ok(!validSandboxPreference("classifierFallbackModels", value), JSON.stringify(value));
 }
 
 // --- audit log --------------------------------------------------------------

@@ -13,6 +13,7 @@ import {
   prepareSessionRoutingRequest,
   publishAgentSHRoutingBinding,
   releaseAgentSHRoutingBinding,
+  resolveSessionProvider,
 } from "../shared/session-routing.ts";
 import {
   appendAutoDecisionLog,
@@ -4486,6 +4487,8 @@ export default function sandbox(pi: ExtensionAPI) {
     classify: createModelClassifier({
       registry: () => state.ctx?.modelRegistry as any,
       sessionModel: () => state.ctx?.model as ClassifierModel | undefined,
+      // Tiers and bare model IDs use the conversation's provider, as compaction does.
+      sessionProvider: () => (state.ctx ? resolveSessionProvider(state.ctx) : undefined),
       primary: env("PI_AGENTSH_CLASSIFIER_MODEL") || undefined,
       fallbacks: classifierFallbacks,
       attemptTimeoutMs: Number.isFinite(classifierTimeoutMs) ? classifierTimeoutMs : 20000,
