@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiNativeManager } from "./tui-native.ts";
@@ -513,15 +512,7 @@ test(
         const result = await callTuiWorker(manifest, { operation: "prepare_reap" });
         assert.equal(result.ok, true, JSON.stringify(result));
       };
-      const lock = join(
-        f.root,
-        `owner-${createHash("sha256").update("session-1").digest("hex").slice(0, 32)}.lock`,
-      );
-      await writeFile(
-        lock,
-        JSON.stringify({ pid: process.pid, token: f.manager.processToken(process.pid) }),
-        { mode: 0o600 },
-      );
+      coordinatorManager.activate("session-1");
       await assert.rejects(
         f.manager.operation(
           {
@@ -952,13 +943,15 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
 
 test("live descendant owner prevents persistence and ancestor takeover", async () => {
   const f = await fixture();
+  const activeManager: any = new TuiNativeManager(
+    f.root,
+    () => "native",
+    () => false,
+    16,
+  );
   try {
+    activeManager.activate("session-2");
     f.server.settled({ assistant: { stopReason: "stop", content: "done" } });
-    const lock = join(
-      f.root,
-      `owner-${createHash("sha256").update("session-2").digest("hex").slice(0, 32)}.lock`,
-    );
-    atomicPrivateJson(lock, { pid: process.pid, token: f.manager.processToken(process.pid) });
     await f.manager.operation({ operation: "list" }, "session-0");
     assert.equal(
       (readPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`)) as any).children[0].state,
@@ -970,6 +963,7 @@ test("live descendant owner prevents persistence and ancestor takeover", async (
     );
     assert.deepEqual(f.reaped, []);
   } finally {
+    await activeManager.shutdown(false);
     await f.close();
   }
 });

@@ -108,7 +108,32 @@ pi.events.emit("harness-runtime-reaping", { runtimeId, taskId, childId, attempt,
 
 Ordinary exit/failure/cancellation is not reap. Bridge/server owners handle the public tombstone and managed-agent archival. The launcher waits for real process exit; it will not kill a live Pi to satisfy reap. It verifies server epoch, pane identity/nonce, process identity and dead state at the destructive tmux boundary. Retried deletion uses a retained intent/tombstone. Before deleting a dead worker pane, the launcher also verifies its durable seal and epoch-bound cleanup artifact. Parent and unrelated sibling worker/job panes and retained reports remain intact; the child's owned terminal job panes were explicitly cleaned before its exit.
 
-Missing or old controllers never prove an empty job inventory: reload a live worker or use a new launch to acquire support. A worker already dead without verified cleanup refuses reap rather than silently orphaning unknown jobs. Recovery requires the child's controller or explicit user-authorized inspection/adoption of surviving jobs; there is no arbitrary cross-session fallback. Native ancestor discovery follows only exact manifest identities and retained worker session headers, including already-reaped intermediates. Periodic root refresh and list observe reachable descendants without dispatching work, inheriting operator mode, consuming notification cursors, or broadcasting routine findings. Stopped-parent group snapshots reconcile under the same PID/start-token scheduler lock; live-parent snapshots are observed without being overwritten. Root list exposes descendant groups separately from direct groups. Ancestors may read descendant results and explicitly reap terminal orphan groups under a stopped-owner lease; prompt/cancel/resume authority remains direct-parent-only. Ancestor reap preflights active descendants and recovers stopped-parent terminal branches deepest-first. Reports and session headers remain retained after pane removal. Reservations are local to the worker process, not coordination authority for arbitrary separate processes deliberately reusing its session ID. Unreadable/corrupt inventory fails closed rather than guessing ownership.
+Missing or old controllers never prove an empty job inventory. Reload a live worker or use a new
+launch to acquire support. A worker already dead without verified cleanup refuses reap rather than
+silently orphaning unknown jobs. Recovery requires the child's controller or explicit
+user-authorized
+inspection/adoption of surviving jobs. There is no arbitrary cross-session fallback. Native ancestor
+discovery follows only exact manifest identities and retained worker session headers, including
+already-reaped intermediates. Periodic root refresh and list observe reachable descendants without
+dispatching work, inheriting operator mode, consuming notification cursors, or broadcasting routine
+findings. Stopped-parent group snapshots reconcile under the same PID/start-token scheduler lock.
+Live-parent snapshots are observed without being overwritten. Root list exposes descendant groups
+separately from direct groups. Ancestors may read descendant results and explicitly reap terminal
+orphan groups under a stopped-owner lease. Prompt, cancel and resume authority remains
+direct-parent-only. Ancestor reap preflights active descendants and recovers stopped-parent terminal
+branches deepest-first. Reports and session headers remain retained after pane removal. Reaped group
+payloads leave each manager's hot memory after their reports are confirmed on disk. Sparse owner and
+task identities support lazy result, status, reap, resume, task-history and ancestry lookup. Refresh
+does not reload those retained payloads. A low-frequency cleanup pass retains fully reaped
+groups and
+worker directories for seven days after the last retained result or reap access. Legacy groups begin
+that period when first classified by cleanup. Cleanup only runs under the robust retention lock and
+an exact inactive-owner generation lease. Live owners, pending notifications, unresolved
+verification,
+worktree cleanup evidence, referenced records and malformed state pin the complete group.
+Reservations are local to the worker process, not coordination authority for arbitrary separate
+processes deliberately reusing its session ID. Unreadable/corrupt inventory fails closed rather than
+guessing ownership.
 
 ## Trusted child-local Jobs dashboard
 

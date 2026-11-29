@@ -1,4 +1,6 @@
 import { resultPage } from "./result-page.ts";
+import { JobStore } from "../background-job/store.ts";
+import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import {
   managedGoalBinding,
   validateManagedGoalAssignment,
@@ -6,7 +8,7 @@ import {
 } from "./managed-goal.ts";
 import { requestGoalWorker } from "./goal-rpc.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
-import type { DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
 import { guidanceRebinding, pendingGuidance } from "./guidance.ts";
@@ -15,11 +17,12 @@ import {
   validateToolPresentation,
   validateToolPresentationArguments,
 } from "../shared/tool-presentation.ts";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, createHmac } from "node:crypto";
 import { workerWorktreeContext, type WorktreeIdentity } from "../shared/worker-worktree-context.ts";
 import {
   provisionWorktrees,
   releaseWorktree,
+  ownedWorktrees,
   worktreeOption,
   type WorktreeOption,
   type WorktreeInfo,
@@ -27,8 +30,10 @@ import {
 import { waitForGroupSnapshot } from "./group-wait.ts";
 import {
   readdirSync,
+  watch,
   existsSync,
   readFileSync,
+  readlinkSync,
   writeFileSync,
   unlinkSync,
   openSync,
@@ -37,8 +42,13 @@ import {
   constants,
   lstatSync,
   realpathSync,
+  rmSync,
+  mkdirSync,
+  renameSync,
+  rmdirSync,
 } from "node:fs";
-import { join, resolve, basename, relative, sep, isAbsolute } from "node:path";
+import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "node:path";
+import { hostname } from "node:os";
 import { validateAcceptance, validateTaskOutcome } from "./outcome.ts";
 import {
   validateVerification,
@@ -143,6 +153,15 @@ type TerminalNotificationFailure = {
   error: string;
   retryAt?: number;
 };
+type RetainedWorkerProof = {
+  childId: string;
+  taskId: string;
+  attempt: number;
+  directory: string;
+  workerEpoch: string;
+  directoryDev: string;
+  directoryIno: string;
+};
 type Child = {
   childId: string;
   taskId: string;
@@ -212,10 +231,67 @@ type Group = {
   launchMode: "none" | "guard-only";
   promotionPending?: boolean;
   reaping?: boolean;
+  retainedAt?: string;
+  cleanupPending?: {
+    at: string;
+    snapshot: string;
+    workers: RetainedWorkerProof[];
+    signature: string;
+  };
+};
+type RetainedGroupIndex = {
+  owner: string;
+  children: Array<{ childId: string; taskId: string; attempt: number }>;
+};
+type NativeOwnerLock = {
+  owner: string;
+  lock: string;
+  ownerFile: string;
+  contents: string;
 };
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
+const REAPED_GROUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_RETENTION_SWEEP_GROUPS = 8;
+const MAX_REFERENCE_SCAN_BYTES = 64 * 1024 * 1024;
+const MAX_DELEGATED_GOALS_BYTES = 4 * 1024 * 1024;
 const active = (child: Child) =>
   ["pending", "launching", "running", "waiting"].includes(child.state);
+const safelyRetainedGroup = (group: Group) =>
+  group.reaping !== true &&
+  group.children.length > 0 &&
+  group.children.every(
+    (child) =>
+      child.reaped === true &&
+      !active(child) &&
+      child.pendingActivitySequence === undefined &&
+      child.terminalNotificationRetry === undefined &&
+      child.terminalNotificationFailure === undefined &&
+      (child.verification as any)?.status !== "checking",
+  );
+const evictableRetainedGroup = (group: Group) => safelyRetainedGroup(group);
+const worktreeCleanupResolved = (child: Child) => {
+  const report = child.worktreeCleanup;
+  if (!report) {
+    if (child.spec.worktreeInfo !== undefined || child.cleanupWorktreeRequested === true)
+      return false;
+    const requested =
+      child.spec.worktree === true ||
+      (child.spec.worktree !== false && child.spec.worktree !== undefined) ||
+      child.spec.cleanupWorktreesOnReap === true;
+    return !requested || !child.started;
+  }
+  return !!(
+    report.scope === "registered-harness-worktrees-only" &&
+    report.audited === false &&
+    Array.isArray(report.remaining) &&
+    report.remaining.length === 0 &&
+    Array.isArray(report.remainingWorktrees) &&
+    report.remainingWorktrees.length === 0 &&
+    Array.isArray(report.blocked) &&
+    report.blocked.length === 0 &&
+    Array.isArray(report.retainedParentWorktrees)
+  );
+};
 const finishedGoal = (child: Child) =>
   !!child.spec.assignedGoal && child.assignedGoalStatus === "complete";
 const pathWithin = (root: string, path: string) => {
@@ -293,11 +369,17 @@ export class TuiNativeManager {
   readonly root: string;
   readonly tmux = new TuiWorkerTmux();
   private groups = new Map<string, Group>();
+  private retainedGroups = new Map<string, RetainedGroupIndex>();
+  private groupIndex = new Map<string, string>();
   private inventoryErrors: string[] = [];
   private savedGroups = new Map<string, string>();
   private persistenceWriter = atomicPrivateJson;
   private queue: Promise<unknown> = Promise.resolve();
   private refreshFlight?: Promise<void>;
+  private retentionTimer?: ReturnType<typeof setInterval>;
+  private retentionFlights = new Set<Promise<string[]>>();
+  private groupIndexTimer?: ReturnType<typeof setInterval>;
+  private groupWatcher?: ReturnType<typeof watch>;
   private reapFlights = new Set<Promise<void>>();
   private verificationObservations = new WeakMap<
     Child,
@@ -313,7 +395,8 @@ export class TuiNativeManager {
   private reportTerminalFailure?: (message: string) => void;
   private foregroundWaits = new Set<string>();
   private generation = 0;
-  private ownerLock?: string;
+  private ownerLock?: NativeOwnerLock;
+  private observerLeases = new Map<string, NativeOwnerLock>();
   private resuming = new Set<string>();
   private processToken(pid: number): string | undefined {
     try {
@@ -375,29 +458,11 @@ export class TuiNativeManager {
           )
         )
           throw new Error("Invalid retained child");
-        // Old already-terminal records were previously observed without wakes.
-        // Baseline them instead of replaying historical completions on upgrade.
-        delete g.reaping; // Parent restart interrupts only the in-memory reap flight; workers remain safely retained.
-        for (const c of g.children) {
-          c.spec.cleanupWorktreesOnReap ??= false;
-          c.spec.automaticWorktrees ??= false;
-          if (c.terminalNotification === undefined)
-            c.terminalNotification = active(c) ? "" : terminalToken(c);
-          if (c.spec.verification?.length) {
-            if (c.historicalVerification)
-              c.historicalVerification = {
-                ...(c.historicalVerification as object),
-                provenance: "retained-unverified",
-                last_observed_status: undefined,
-              };
-            this.invalidateVerification(
-              c,
-              "interrupted",
-              "Manager restored from disk; fresh worker observation required",
-            );
-          }
-        }
+        const retained = this.canEvictRetainedGroup(g);
+        this.restoreGroup(g);
         this.groups.set(g.id, g);
+        this.groupIndex.set(g.id, g.owner);
+        if (retained) this.indexRetainedGroup(g);
         // Seed the persistence baseline from disk so constructor normalization is
         // durable only when it actually changed the record.
         this.savedGroups.set(g.id, persistedGroup);
@@ -407,20 +472,421 @@ export class TuiNativeManager {
         ); /* Invalid records never authorize launch/control/deletion. */
       }
     }
+    for (const [id, group] of this.groups) {
+      if (!this.retainedGroups.has(id)) continue;
+      this.groups.delete(id);
+      this.savedGroups.delete(id);
+    }
   }
   private disposition: () => Disposition;
   private ready: () => boolean;
+  private restoreGroup(group: Group): void {
+    delete group.reaping;
+    for (const child of group.children) {
+      child.spec.cleanupWorktreesOnReap ??= false;
+      child.spec.automaticWorktrees ??= false;
+      if (child.terminalNotification === undefined)
+        child.terminalNotification = active(child) ? "" : terminalToken(child);
+      if (child.spec.verification?.length) {
+        if (child.historicalVerification)
+          child.historicalVerification = {
+            ...(child.historicalVerification as object),
+            provenance: "retained-unverified",
+            last_observed_status: undefined,
+          };
+        this.invalidateVerification(
+          child,
+          "interrupted",
+          "Manager restored from disk. Fresh worker observation required",
+        );
+      }
+    }
+  }
   private save(g: Group) {
     const file = join(this.root, "groups", `${g.id}.json`);
     const text = JSON.stringify(g);
     if (this.savedGroups.get(g.id) === text) return;
     this.persistenceWriter(file, g);
     this.savedGroups.set(g.id, text);
+    this.groupIndex.set(g.id, g.owner);
+    if (this.canEvictRetainedGroup(g)) {
+      this.indexRetainedGroup(g);
+      if (g.owner !== this.owner) {
+        this.groups.delete(g.id);
+        this.savedGroups.delete(g.id);
+      }
+    } else this.retainedGroups.delete(g.id);
+  }
+  private canEvictRetainedGroup(group: Group): boolean {
+    if (!evictableRetainedGroup(group)) return false;
+    for (const child of group.children) {
+      if (
+        child.started &&
+        !child.report &&
+        !child.error &&
+        !["cancelled", "failed", "lost"].includes(child.state)
+      )
+        return false;
+      if (child.report) {
+        try {
+          this.retainedArtifact(child, child.report, "report");
+        } catch {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  private indexRetainedGroup(group: Group) {
+    this.retainedGroups.set(group.id, {
+      owner: group.owner,
+      children: group.children.map(({ childId, taskId, attempt }) => ({
+        childId,
+        taskId,
+        attempt: attempt ?? 1,
+      })),
+    });
+  }
+  private loadRetainedGroup(id: string): Group | undefined {
+    const indexed = this.retainedGroups.get(id);
+    if (!indexed) return this.groups.get(id);
+    const current = this.groups.get(id);
+    if (current && current.owner === this.owner && current.owner === indexed.owner) return current;
+    const group = readPrivateJson(join(this.root, "groups", `${id}.json`)) as Group;
+    if (
+      group.version !== 1 ||
+      group.id !== id ||
+      !/^subagent-job-[a-f0-9]{24}$/.test(group.id) ||
+      group.owner !== indexed.owner ||
+      !Array.isArray(group.children) ||
+      !this.canEvictRetainedGroup(group) ||
+      group.children.length !== indexed.children.length ||
+      group.children.some(
+        (child, index) =>
+          child.childId !== indexed.children[index].childId ||
+          child.taskId !== indexed.children[index].taskId ||
+          (child.attempt ?? 1) !== indexed.children[index].attempt ||
+          !/^subagent-child-[a-f0-9]{24}$/.test(child.childId) ||
+          !/^subagent-task-[a-f0-9]{24}$/.test(child.taskId) ||
+          !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
+          !/^[a-f0-9]{24}$/.test(basename(child.directory)) ||
+          child.directory !== join(this.root, "workers", basename(child.directory)),
+      )
+    )
+      throw new Error("Retained subagent group identity changed");
+    const persisted = JSON.stringify(group);
+    this.restoreGroup(group);
+    this.groups.set(id, group);
+    this.savedGroups.set(id, persisted);
+    return group;
+  }
+  private loadRetainedGroups(owner?: string): void {
+    for (const [id, group] of this.retainedGroups) {
+      if (owner !== undefined && group.owner !== owner) continue;
+      this.loadRetainedGroup(id);
+    }
+  }
+  private loadRetainedTaskHistory(owner: string, taskId: string) {
+    for (const [id, group] of this.retainedGroups) {
+      if (group.owner === owner && group.children.some((child) => child.taskId === taskId))
+        this.loadRetainedGroup(id);
+    }
+  }
+  private loadRetainedTarget(owner: string, params: any) {
+    if (typeof params.job_id === "string") {
+      if (this.retainedGroups.get(params.job_id)?.owner === owner)
+        this.loadRetainedGroup(params.job_id);
+      return;
+    }
+    const target = params.child_id ?? params.task_id;
+    if (typeof target !== "string") return;
+    let selected: { id: string; attempt: number } | undefined;
+    for (const [id, group] of this.retainedGroups) {
+      if (group.owner !== owner) continue;
+      for (const child of group.children) {
+        if (child.childId !== target && child.taskId !== target) continue;
+        if (child.childId === target) {
+          selected = { id, attempt: child.attempt };
+          break;
+        }
+        if (!selected || child.attempt > selected.attempt)
+          selected = { id, attempt: child.attempt };
+      }
+      if (selected && group.children.some((child) => child.childId === target)) break;
+    }
+    if (selected) this.loadRetainedGroup(selected.id);
+  }
+  private evictRetainedGroups(owner: string) {
+    for (const [id, group] of this.groups) {
+      if (group.owner !== owner || !this.canEvictRetainedGroup(group)) continue;
+      this.indexRetainedGroup(group);
+      this.groups.delete(id);
+      this.savedGroups.delete(id);
+    }
+  }
+  private forgetGroup(id: string): void {
+    this.groups.delete(id);
+    this.savedGroups.delete(id);
+    this.retainedGroups.delete(id);
+    this.groupIndex.delete(id);
+  }
+  private readGroupFromDisk(id: string): Group {
+    const group = readPrivateJson(join(this.root, "groups", `${id}.json`)) as Group;
+    if (
+      group.version !== 1 ||
+      group.id !== id ||
+      !/^subagent-job-[a-f0-9]{24}$/.test(group.id) ||
+      typeof group.owner !== "string" ||
+      (this.groupIndex.get(id) !== undefined && this.groupIndex.get(id) !== group.owner) ||
+      !Array.isArray(group.children) ||
+      group.children.length > 8 ||
+      group.children.some(
+        (child) =>
+          !/^subagent-child-[a-f0-9]{24}$/.test(child.childId) ||
+          !/^subagent-task-[a-f0-9]{24}$/.test(child.taskId) ||
+          !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
+          !/^[a-f0-9]{24}$/.test(basename(child.directory)) ||
+          child.directory !== join(this.root, "workers", basename(child.directory)),
+      )
+    )
+      throw new Error("Invalid retained group identity");
+    return group;
+  }
+  private refreshGroupIndexEntry(name: string) {
+    if (!/^subagent-job-[a-f0-9]{24}\.json$/.test(name)) return;
+    const id = name.slice(0, -5);
+    try {
+      const group = this.readGroupFromDisk(id);
+      this.groupIndex.set(id, group.owner);
+      if (this.canEvictRetainedGroup(group)) {
+        this.indexRetainedGroup(group);
+        if (group.owner !== this.owner && this.groups.get(id)?.owner === group.owner) {
+          this.groups.delete(id);
+          this.savedGroups.delete(id);
+        }
+      } else {
+        this.retainedGroups.delete(id);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") this.forgetGroup(id);
+      else if (!this.inventoryErrors.includes(name)) this.inventoryErrors.push(name);
+    }
+  }
+  private refreshGroupIndex() {
+    const directory = join(this.root, "groups");
+    const names = readdirSync(directory).filter((name) =>
+      /^subagent-job-[a-f0-9]{24}\.json$/.test(name),
+    );
+    const present = new Set(names.map((name) => name.slice(0, -5)));
+    for (const id of this.groupIndex.keys()) if (!present.has(id)) this.forgetGroup(id);
+    for (const name of names) this.refreshGroupIndexEntry(name);
+  }
+  private watchGroupIndex() {
+    this.groupWatcher?.close();
+    try {
+      this.groupWatcher = watch(join(this.root, "groups"), (_event, filename) => {
+        if (!filename) {
+          try {
+            this.refreshGroupIndex();
+          } catch {}
+          return;
+        }
+        this.refreshGroupIndexEntry(String(filename));
+      });
+      this.groupWatcher.on("error", () => {
+        this.groupWatcher?.close();
+        this.groupWatcher = undefined;
+      });
+    } catch {
+      this.groupWatcher = undefined;
+    }
+    if (this.groupIndexTimer) clearInterval(this.groupIndexTimer);
+    this.groupIndexTimer = setInterval(() => {
+      try {
+        this.refreshGroupIndex();
+      } catch {}
+    }, 60_000);
+    this.groupIndexTimer.unref?.();
   }
   private serial<T>(run: () => Promise<T>): Promise<T> {
     const next = this.queue.catch(() => undefined).then(run);
     this.queue = next;
     return next;
+  }
+  private ownerLockPath(owner: string): string {
+    return join(
+      this.root,
+      `owner-${createHash("sha256").update(owner).digest("hex").slice(0, 32)}.lock`,
+    );
+  }
+  private ownerRecord(owner: string) {
+    const processToken = this.processToken(process.pid);
+    const machineId = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+      .map((path) => {
+        try {
+          return readFileSync(path, "utf8").trim();
+        } catch {
+          return "";
+        }
+      })
+      .find(Boolean);
+    const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const pidNamespace = readlinkSync("/proc/self/ns/pid");
+    const hostIdentity = machineId || (bootId ? `boot:${bootId}` : "");
+    if (!processToken || !hostIdentity || !bootId || !pidNamespace)
+      throw new Error("Native owner identity unavailable");
+    return {
+      ownerKey: basename(this.ownerLockPath(owner)).slice("owner-".length, -".lock".length),
+      hostname: hostname(),
+      machineId: hostIdentity,
+      bootId,
+      pidNamespace,
+      pid: process.pid,
+      processToken,
+      nonce: randomBytes(16).toString("hex"),
+    };
+  }
+  private ownerProcessIsLive(record: any): boolean {
+    const current = this.ownerRecordEnvironment();
+    if (
+      !record ||
+      record.hostname !== current.hostname ||
+      record.machineId !== current.machineId ||
+      !record.machineId ||
+      !record.bootId ||
+      !record.pidNamespace ||
+      !Number.isSafeInteger(record.pid) ||
+      typeof record.processToken !== "string"
+    )
+      return true;
+    if (record.bootId !== current.bootId) return false;
+    if (record.pidNamespace !== current.pidNamespace) return true;
+    const observed = this.processToken(record.pid);
+    if (observed) return observed === record.processToken;
+    try {
+      process.kill(record.pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    }
+  }
+  private ownerRecordEnvironment() {
+    let machineId = "";
+    for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+      try {
+        machineId = readFileSync(path, "utf8").trim();
+      } catch {}
+      if (machineId) break;
+    }
+    let bootId = "";
+    let pidNamespace = "";
+    try {
+      bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      pidNamespace = readlinkSync("/proc/self/ns/pid");
+    } catch {}
+    // Matching boot UUIDs identify the same running kernel even in sandboxes
+    // without machine-id. A different boot remains unknown and is never reclaimed.
+    return {
+      hostname: hostname(),
+      machineId: machineId || (bootId ? `boot:${bootId}` : ""),
+      bootId,
+      pidNamespace,
+    };
+  }
+  private ownerLockSnapshot(lock: string): { name: string; record: any; contents: string } {
+    const info = lstatSync(lock);
+    if (!info.isDirectory() || info.isSymbolicLink())
+      throw new Error("Legacy or unsafe native owner lock; refusing takeover");
+    privateDirectory(lock);
+    const names = readdirSync(lock);
+    if (names.length !== 1 || !/^owner-[a-f0-9]{32}$/.test(names[0]))
+      throw new Error("Native owner lock is ambiguous; refusing takeover");
+    const path = join(lock, names[0]);
+    const record = readPrivateJson(path) as any;
+    const contents = readFileSync(path, "utf8");
+    if (
+      record.ownerKey !== basename(lock).slice("owner-".length, -".lock".length) ||
+      record.nonce !== names[0].slice("owner-".length)
+    )
+      throw new Error("Native owner lock identity mismatch");
+    return { name: names[0], record, contents };
+  }
+  private publishOwnerCandidate(candidate: string, lock: string): void {
+    renameSync(candidate, lock);
+  }
+  private tryOwnerLease(owner: string): NativeOwnerLock | undefined {
+    const lock = this.ownerLockPath(owner);
+    for (let retry = 0; retry < 4; retry++) {
+      const candidate = join(this.root, `.owner-candidate-${randomBytes(16).toString("hex")}`);
+      const record = this.ownerRecord(owner);
+      const ownerFile = `owner-${record.nonce}`;
+      mkdirSync(candidate, { mode: 0o700 });
+      writeFileSync(join(candidate, ownerFile), `${JSON.stringify(record)}\n`, {
+        flag: "wx",
+        mode: 0o600,
+      });
+      const contents = `${JSON.stringify(record)}\n`;
+      try {
+        this.publishOwnerCandidate(candidate, lock);
+        return { owner, lock, ownerFile, contents };
+      } catch (error) {
+        rmSync(candidate, { recursive: true, force: true });
+        try {
+          const published = this.ownerLockSnapshot(lock);
+          if (published.name === ownerFile && published.contents === contents)
+            return { owner, lock, ownerFile, contents };
+        } catch {}
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        if (!existsSync(lock)) throw error;
+      }
+      let prior: { name: string; record: any; contents: string };
+      try {
+        prior = this.ownerLockSnapshot(lock);
+      } catch {
+        return;
+      }
+      if (this.ownerProcessIsLive(prior.record)) return;
+      try {
+        if (readFileSync(join(lock, prior.name), "utf8") !== prior.contents) continue;
+      } catch {
+        continue;
+      }
+      const retired = join(this.root, `.owner-retired-${prior.record.nonce}`);
+      try {
+        renameSync(join(lock, prior.name), retired);
+      } catch {
+        continue;
+      }
+      try {
+        rmdirSync(lock);
+      } catch {
+        try {
+          unlinkSync(retired);
+        } catch {}
+        continue;
+      }
+      try {
+        unlinkSync(retired);
+      } catch {}
+    }
+  }
+  private releaseOwnerLease(lease: NativeOwnerLock): void {
+    const ownerPath = join(lease.lock, lease.ownerFile);
+    const retired = join(this.root, `.owner-retired-${lease.ownerFile.slice("owner-".length)}`);
+    if (readFileSync(ownerPath, "utf8") !== lease.contents)
+      throw new Error("Native owner lease changed");
+    renameSync(ownerPath, retired);
+    try {
+      rmdirSync(lease.lock);
+    } catch (error) {
+      try {
+        unlinkSync(retired);
+      } catch {}
+      throw error;
+    }
+    try {
+      unlinkSync(retired);
+    } catch {}
   }
   activate(
     owner: string,
@@ -428,37 +894,17 @@ export class TuiNativeManager {
     reportTerminalFailure?: (message: string) => void,
   ): void {
     this.reportTerminalFailure = reportTerminalFailure;
-    const lock = join(
-      this.root,
-      `owner-${createHash("sha256").update(owner).digest("hex").slice(0, 32)}.lock`,
-    );
-    for (let retry = 0; ; retry++) {
-      try {
-        writeFileSync(
-          lock,
-          JSON.stringify({ pid: process.pid, token: this.processToken(process.pid) }),
-          { flag: "wx", mode: 0o600 },
-        );
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST" || retry >= 2) throw error;
-        const prior = readPrivateJson(lock) as any;
-        if (
-          !Number.isSafeInteger(prior.pid) ||
-          typeof prior.token !== "string" ||
-          this.processToken(prior.pid) === prior.token
-        ) {
-          this.closed = true;
-          throw new Error(
-            "Another live parent owns this session's TUI scheduler; refusing concurrent writers",
-          );
-        }
-        unlinkSync(lock);
-      }
+    const lease = this.tryOwnerLease(owner);
+    if (!lease) {
+      this.closed = true;
+      throw new Error(
+        "Another live parent owns this session's TUI scheduler; refusing concurrent writers",
+      );
     }
-    this.ownerLock = lock;
+    this.ownerLock = lease;
     this.owner = owner;
     this.notify = notify;
+    this.watchGroupIndex();
     // Restore fail-closed suppression synchronously, before quiet-state timers
     // can dispatch an older receipt after a parent restart/reload.
     for (const g of this.groups.values())
@@ -472,6 +918,15 @@ export class TuiNativeManager {
       void this.refresh(owner).catch(() => undefined);
     }, 1000);
     this.timer.unref?.();
+    if (this.retentionTimer) clearInterval(this.retentionTimer);
+    this.retentionTimer = setInterval(
+      () => {
+        void this.cleanupExpiredGroups().catch(() => undefined);
+      },
+      6 * 60 * 60 * 1000,
+    );
+    this.retentionTimer.unref?.();
+    void this.cleanupExpiredGroups().catch(() => undefined);
     void this.refresh(owner).catch(() => undefined);
   }
   private liveOperatorMode(owner: string): boolean {
@@ -507,8 +962,13 @@ export class TuiNativeManager {
     this.closed = true;
     this.generation++;
     if (this.timer) clearInterval(this.timer);
+    if (this.retentionTimer) clearInterval(this.retentionTimer);
+    if (this.groupIndexTimer) clearInterval(this.groupIndexTimer);
+    this.groupWatcher?.close();
+    this.groupWatcher = undefined;
     await this.queue.catch(() => undefined);
     while (this.reapFlights.size) await Promise.allSettled([...this.reapFlights]);
+    while (this.retentionFlights.size) await Promise.allSettled([...this.retentionFlights]);
     await this.modeQueue.catch(() => undefined);
     if (cancelForeground && this.owner) {
       for (const g of this.groups.values())
@@ -516,9 +976,7 @@ export class TuiNativeManager {
     }
     if (this.ownerLock) {
       try {
-        const lock = readPrivateJson(this.ownerLock) as any;
-        if (lock.pid === process.pid && lock.token === this.processToken(process.pid))
-          unlinkSync(this.ownerLock);
+        this.releaseOwnerLease(this.ownerLock);
       } catch {}
       this.ownerLock = undefined;
     }
@@ -576,6 +1034,48 @@ export class TuiNativeManager {
     }
     return latest;
   }
+  private isCurrentTaskAttempt(owner: string, group: Group, child: Child): boolean {
+    let latest: { groupId: string; childId: string; attempt: number } | undefined;
+    let ambiguous = false;
+    const consider = (candidate: { id: string; children: RetainedGroupIndex["children"] }) => {
+      for (const retained of candidate.children) {
+        if (retained.taskId !== child.taskId) continue;
+        const attempt = retained.attempt ?? 1;
+        if (!latest || attempt > latest.attempt) {
+          latest = { groupId: candidate.id, childId: retained.childId, attempt };
+          ambiguous = false;
+        } else if (
+          attempt === latest.attempt &&
+          (candidate.id !== latest.groupId || retained.childId !== latest.childId)
+        ) {
+          ambiguous = true;
+        }
+      }
+    };
+    const seen = new Set<string>();
+    for (const [id, indexed] of this.retainedGroups) {
+      if (indexed.owner !== owner) continue;
+      consider({ id, children: indexed.children });
+      seen.add(id);
+    }
+    for (const candidate of this.groups.values()) {
+      if (candidate.owner !== owner || seen.has(candidate.id)) continue;
+      consider({
+        id: candidate.id,
+        children: candidate.children.map((retained) => ({
+          childId: retained.childId,
+          taskId: retained.taskId,
+          attempt: retained.attempt ?? 1,
+        })),
+      });
+    }
+    return (
+      !ambiguous &&
+      latest?.groupId === group.id &&
+      latest.childId === child.childId &&
+      latest.attempt === (child.attempt ?? 1)
+    );
+  }
   /** Derive reachability only from validated worker identity and its exact retained
    * session header. Pane names, cwd and model-supplied owner IDs confer no authority. */
   private descendantGroups(
@@ -583,8 +1083,12 @@ export class TuiNativeManager {
     roots?: Group[],
     verifiedOwners?: Set<string>,
     strictWorktrees = false,
+    freshInventory = true,
   ): Group[] {
-    const disk = new TuiNativeManager(this.root, this.disposition, () => false, this.groupLimit);
+    if (freshInventory) {
+      this.refreshGroupIndex();
+      if (!roots) this.loadRetainedGroups(owner);
+    }
     const result: Group[] = [];
     const seen = new Set<string>([owner]);
     const visit = (groups: Group[], depth: number) => {
@@ -651,9 +1155,9 @@ export class TuiNativeManager {
           if (seen.has(sessionId)) continue;
           seen.add(sessionId);
           verifiedOwners?.add(sessionId);
-          const nested = [...disk.groups.values()].filter(
-            (candidate) => candidate.owner === sessionId,
-          );
+          const nested = [...this.groupIndex]
+            .filter(([, candidateOwner]) => candidateOwner === sessionId)
+            .map(([groupId]) => this.readGroupFromDisk(groupId));
           result.push(...nested);
           visit(nested, depth + 1);
         }
@@ -663,51 +1167,539 @@ export class TuiNativeManager {
   }
   /** Never overwrite a live parent's scheduler state. A stopped parent's groups
    * can be reconciled under the same PID/start-token lock, without activating a scheduler. */
+  private ownsObserverLease(owner: string): boolean {
+    const lease = this.observerLeases.get(owner);
+    if (!lease) return false;
+    try {
+      return readFileSync(join(lease.lock, lease.ownerFile), "utf8") === lease.contents;
+    } catch {
+      return false;
+    }
+  }
   private observerLease(owner: string): (() => void) | undefined {
-    const lock = join(
-      this.root,
-      `owner-${createHash("sha256").update(owner).digest("hex").slice(0, 32)}.lock`,
-    );
-    for (let retry = 0; retry < 2; retry++) {
-      try {
-        writeFileSync(
-          lock,
-          JSON.stringify({ pid: process.pid, token: this.processToken(process.pid) }),
-          { flag: "wx", mode: 0o600 },
-        );
-        return () => {
-          const current = readPrivateJson(lock) as any;
-          if (current.pid !== process.pid || current.token !== this.processToken(process.pid))
-            throw new Error("Descendant observer lease changed");
-          unlinkSync(lock);
-        };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const prior = readPrivateJson(lock) as any;
-        if (
-          !Number.isSafeInteger(prior.pid) ||
-          typeof prior.token !== "string" ||
-          this.processToken(prior.pid) === prior.token
-        )
-          return;
-        unlinkSync(lock);
+    const lease = this.tryOwnerLease(owner);
+    if (!lease) return;
+    this.observerLeases.set(owner, lease);
+    return () => {
+      this.releaseOwnerLease(lease);
+      if (this.observerLeases.get(owner) === lease) this.observerLeases.delete(owner);
+    };
+  }
+  private removalReferences(
+    candidate: Group,
+    groupsDirectory: string,
+    candidateDirectories: Set<string>,
+  ): boolean {
+    const references = new Set<string>([candidate.id]);
+    for (const child of candidate.children) {
+      references.add(child.childId);
+      references.add(child.taskId);
+      references.add(child.directory);
+      references.add(join(child.directory, "session.jsonl"));
+      if (child.started) {
+        const sessionId =
+          child.workerSessionId ?? workerSessionId(join(child.directory, "session.jsonl"));
+        if (!sessionId) return true;
+        references.add(sessionId);
       }
     }
-    return;
+    for (const name of readdirSync(groupsDirectory)) {
+      if (name === `${candidate.id}.json` || !/^subagent-job-[a-f0-9]{24}\.json$/.test(name))
+        continue;
+      try {
+        const body = JSON.stringify(readPrivateJson(join(groupsDirectory, name)));
+        if ([...references].some((reference) => body.includes(reference))) return true;
+      } catch {
+        return true;
+      }
+    }
+    const workersDirectory = join(this.root, "workers");
+    let bytesRead = 0;
+    for (const entry of readdirSync(workersDirectory, { withFileTypes: true })) {
+      const directory = join(workersDirectory, entry.name);
+      if (!entry.isDirectory() || entry.isSymbolicLink()) return true;
+      if (candidateDirectories.has(directory)) continue;
+      try {
+        privateDirectory(directory);
+        for (const name of readdirSync(directory)) {
+          if (!name.endsWith(".json")) continue;
+          const path = join(directory, name);
+          const info = lstatSync(path);
+          if (!info.isFile() || info.isSymbolicLink()) return true;
+          bytesRead += info.size;
+          if (bytesRead > MAX_REFERENCE_SCAN_BYTES) return true;
+          const contents = JSON.stringify(readPrivateJson(path));
+          if ([...references].some((reference) => contents.includes(reference))) return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+    return false;
   }
-  private async observeDescendants(owner: string): Promise<Group[]> {
-    const groups = this.descendantGroups(owner);
+  private async hasWorktreeRegistryDependency(group: Group): Promise<boolean> {
+    try {
+      const records = await ownedWorktrees();
+      return records.some((record) =>
+        group.children.some(
+          (child) =>
+            (record.ownerSessionId === group.owner &&
+              record.taskId === child.taskId &&
+              record.childId === child.childId) ||
+            record.borrowers?.some(
+              (borrower) =>
+                borrower.ownerSessionId === group.owner &&
+                borrower.taskId === child.taskId &&
+                borrower.childId === child.childId,
+            ),
+        ),
+      );
+    } catch {
+      return true;
+    }
+  }
+  private hasGoalDependency(group: Group): boolean {
+    for (const child of group.children) {
+      const assignment = child.spec.assignedGoal as ManagedGoalAssignment | undefined;
+      if (!assignment) continue;
+      if (!["complete", "cleared"].includes(child.assignedGoalStatus ?? "")) return true;
+      if (typeof assignment.entryId !== "string" || !assignment.entryId) return true;
+      let store: ReturnType<typeof delegatedGoalStore>;
+      try {
+        store = delegatedGoalStore(group.owner);
+        privateDirectory(dirname(store.path));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        return true;
+      }
+      let registry: any;
+      try {
+        registry = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES);
+        if (registry.sessionId !== group.owner) return true;
+        validateDelegatedGoals(registry.registry);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+      }
+      let intent: any;
+      try {
+        intent = readPrivateJson(store.intentPath, MAX_DELEGATED_GOALS_BYTES);
+        if (
+          intent.sessionId !== group.owner ||
+          typeof intent.intent?.requestId !== "string" ||
+          typeof intent.intent?.action !== "string" ||
+          typeof intent.intent?.entryId !== "string" ||
+          !Number.isSafeInteger(intent.intent?.expectedEntryRevision)
+        )
+          return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+      }
+      if (intent?.intent.entryId === assignment.entryId) return true;
+      const entry = registry?.registry.entries.find(
+        (candidate: any) => candidate.id === assignment.entryId,
+      );
+      if (!entry) continue;
+      const linked = entry.child;
+      if (
+        linked?.jobId === group.id &&
+        linked.taskId === child.taskId &&
+        linked.childId === child.childId &&
+        linked.attempt === (child.attempt ?? 1)
+      )
+        return true;
+      const entryText = JSON.stringify(entry);
+      if (
+        [group.id, child.childId, child.directory, join(child.directory, "session.jsonl")].some(
+          (reference) => entryText.includes(reference),
+        )
+      )
+        return true;
+      if (!(["complete", "cleared"] as string[]).includes(entry.status)) return true;
+      if (child.assignedGoalStatus !== entry.status) return true;
+    }
+    return false;
+  }
+  private async retainedWorkerEpoch(
+    group: Group,
+    child: Child,
+  ): Promise<RetainedWorkerProof | undefined> {
+    try {
+      privateDirectory(child.directory);
+      const directoryInfo = lstatSync(child.directory);
+      if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink()) return undefined;
+      const store = new TuiWorkerStore(child.directory);
+      const manifest = store.readManifest();
+      if (
+        manifest.ownerSessionId !== group.owner ||
+        manifest.groupId !== group.id ||
+        manifest.childId !== child.childId ||
+        manifest.taskId !== child.taskId ||
+        manifest.attempt !== (child.attempt ?? 1) ||
+        manifest.sessionFile !== join(child.directory, "session.jsonl")
+      )
+        return undefined;
+      const tombstone = readPrivateJson(store.path("reaped.json")) as any;
+      if (
+        tombstone.workerEpoch !== manifest.workerEpoch ||
+        tombstone.paneId !== manifest.placement?.paneId
+      )
+        return undefined;
+      const pid = manifest.execution === "rpc-headless" ? manifest.processPid : manifest.panePid;
+      const processToken =
+        manifest.execution === "rpc-headless" ? manifest.processToken : manifest.paneProcessToken;
+      if (!pid || !processToken || (await processIsAlive(pid, processToken))) return undefined;
+      try {
+        await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 });
+        return undefined;
+      } catch {
+        // A dead process plus an unavailable authenticated endpoint proves closure.
+      }
+      const sessionId = workerSessionId(manifest.sessionFile);
+      if (!sessionId || (child.workerSessionId && child.workerSessionId !== sessionId))
+        return undefined;
+      child.workerSessionId = sessionId;
+      const state = store.readState();
+      if (
+        !state.sealed ||
+        state.active ||
+        state.phase !== "closing" ||
+        state.verificationQuarantine !== undefined ||
+        state.verification?.status === "checking" ||
+        state.verification?.runs.some(
+          (run) =>
+            (run.dispatchId || run.jobId) &&
+            !["cleaned", "not-dispatched"].includes(run.dispatchState ?? ""),
+        ) ||
+        state.interactions?.some(
+          (interaction) => !interaction.resolvedAt && !interaction.cancelledAt,
+        ) ||
+        state.jobCleanup?.workerEpoch !== manifest.workerEpoch ||
+        typeof state.jobCleanup.artifact !== "string" ||
+        !/^job-cleanup-[0-9]+-[a-f0-9]{16}\.json$/.test(basename(state.jobCleanup.artifact)) ||
+        state.jobCleanup.artifact !== store.path(basename(state.jobCleanup.artifact))
+      )
+        return undefined;
+      const receipt = readPrivateJson(state.jobCleanup.artifact) as any;
+      const finalDirectoryInfo = lstatSync(child.directory);
+      if (
+        receipt.workerEpoch !== manifest.workerEpoch ||
+        finalDirectoryInfo.dev !== directoryInfo.dev ||
+        finalDirectoryInfo.ino !== directoryInfo.ino
+      )
+        return undefined;
+      return {
+        childId: child.childId,
+        taskId: child.taskId,
+        attempt: child.attempt ?? 1,
+        directory: child.directory,
+        workerEpoch: manifest.workerEpoch,
+        directoryDev: String(directoryInfo.dev),
+        directoryIno: String(directoryInfo.ino),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+  private retentionKey(): string {
+    const path = join(this.root, ".group-retention-key.json");
+    try {
+      const value = readPrivateJson(path) as any;
+      if (value.version !== 1 || !/^[a-f0-9]{64}$/.test(value.key))
+        throw new Error("Invalid group retention key");
+      return value.key;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const key = randomBytes(32).toString("hex");
+      atomicPrivateJson(path, { version: 1, key });
+      return key;
+    }
+  }
+  private removeRetainedWorkerDirectory(path: string): void {
+    rmSync(path, { recursive: true });
+  }
+  private cleanupSnapshot(group: Group): string {
+    const snapshot = { ...group };
+    delete snapshot.cleanupPending;
+    return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+  }
+  private cleanupProof(
+    group: Group,
+    pending: NonNullable<Group["cleanupPending"]>,
+    key: string,
+  ): string {
+    return createHmac("sha256", key)
+      .update(
+        JSON.stringify([group.id, group.owner, pending.at, pending.snapshot, pending.workers]),
+      )
+      .digest("hex");
+  }
+  private validCleanupPending(group: Group): boolean {
+    const pending = group.cleanupPending;
+    if (
+      !pending ||
+      !Array.isArray(pending.workers) ||
+      pending.snapshot !== this.cleanupSnapshot(group) ||
+      !/^[a-f0-9]{64}$/.test(pending.signature)
+    )
+      return false;
+    const started = group.children.filter((child) => child.started);
+    if (pending.workers.length !== started.length) return false;
+    if (
+      pending.workers.some(
+        (worker, index) =>
+          worker.childId !== started[index].childId ||
+          worker.taskId !== started[index].taskId ||
+          worker.attempt !== (started[index].attempt ?? 1) ||
+          worker.directory !== started[index].directory ||
+          !/^[a-f0-9]{32}$/.test(worker.workerEpoch) ||
+          !/^\d+$/.test(worker.directoryDev) ||
+          !/^\d+$/.test(worker.directoryIno),
+      )
+    )
+      return false;
+    try {
+      return pending.signature === this.cleanupProof(group, pending, this.retentionKey());
+    } catch {
+      return false;
+    }
+  }
+  private cleanupCandidateEligible(group: Group): boolean {
+    if (!group.cleanupPending) return this.canEvictRetainedGroup(group);
+    if (!safelyRetainedGroup(group) || !this.validCleanupPending(group)) return false;
+    for (const child of group.children) {
+      if (!child.started) {
+        if (existsSync(child.directory)) return false;
+        continue;
+      }
+      if (!existsSync(child.directory)) continue;
+      const expected = group.cleanupPending.workers.find(
+        (worker) => worker.childId === child.childId,
+      );
+      try {
+        privateDirectory(child.directory);
+        const info = lstatSync(child.directory);
+        if (
+          !expected ||
+          !info.isDirectory() ||
+          info.isSymbolicLink() ||
+          String(info.dev) !== expected.directoryDev ||
+          String(info.ino) !== expected.directoryIno ||
+          realpathSync(child.directory) !== child.directory
+        )
+          return false;
+        if (child.report) this.retainedArtifact(child, child.report, "report");
+        else if (!child.error && !["cancelled", "failed", "lost"].includes(child.state))
+          return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+  /** Bounded, explicit low-frequency cleanup for fully retained inactive-owner groups. */
+  async cleanupExpiredGroups(now = Date.now()): Promise<string[]> {
+    const flight = this.cleanupExpiredGroupFiles(now);
+    this.retentionFlights.add(flight);
+    try {
+      return await flight;
+    } finally {
+      this.retentionFlights.delete(flight);
+    }
+  }
+  private async cleanupExpiredGroupFiles(now: number): Promise<string[]> {
+    if (!Number.isSafeInteger(now) || now < 0) throw new Error("Invalid cleanup timestamp");
+    const removed: string[] = [];
+    const store = new JobStore(this.root);
+    await store.withRetentionLock(async (assertOwned) => {
+      const groupsDirectory = join(this.root, "groups");
+      privateDirectory(groupsDirectory);
+      const cursorPath = join(this.root, ".group-retention-cursor.json");
+      let cursor: string | undefined;
+      try {
+        const saved = readPrivateJson(cursorPath) as any;
+        if (saved.version !== 1 || !/^subagent-job-[a-f0-9]{24}\.json$/.test(saved.after))
+          throw new Error("Invalid group retention cursor");
+        cursor = saved.after;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      const allNames = readdirSync(groupsDirectory)
+        .filter((name) => /^subagent-job-[a-f0-9]{24}\.json$/.test(name))
+        .sort();
+      const start = cursor ? allNames.findIndex((name) => name > cursor!) : -1;
+      const rotated =
+        start < 0 ? allNames : [...allNames.slice(start), ...allNames.slice(0, start)];
+      const names = rotated.slice(0, MAX_RETENTION_SWEEP_GROUPS);
+      let attempted = cursor;
+      try {
+        for (const name of names) {
+          attempted = name;
+          await assertOwned();
+          let group: Group;
+          try {
+            group = readPrivateJson(join(groupsDirectory, name)) as Group;
+            if (
+              group.version !== 1 ||
+              `${group.id}.json` !== name ||
+              typeof group.owner !== "string" ||
+              !Array.isArray(group.children) ||
+              group.children.length < 1 ||
+              group.children.length > 8 ||
+              group.children.some(
+                (child) =>
+                  !/^subagent-child-[a-f0-9]{24}$/.test(child.childId) ||
+                  !/^subagent-task-[a-f0-9]{24}$/.test(child.taskId) ||
+                  !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
+                  !/^[a-f0-9]{24}$/.test(basename(child.directory)) ||
+                  child.directory !== join(this.root, "workers", basename(child.directory)),
+              ) ||
+              !this.cleanupCandidateEligible(group)
+            )
+              continue;
+          } catch {
+            continue;
+          }
+          const release = this.observerLease(group.owner);
+          if (!release) continue;
+          try {
+            await assertOwned();
+            group = readPrivateJson(join(groupsDirectory, name)) as Group;
+            if (
+              group.version !== 1 ||
+              group.id !== name.slice(0, -5) ||
+              !this.ownsObserverLease(group.owner) ||
+              !this.cleanupCandidateEligible(group)
+            )
+              continue;
+            const retainedAt = Date.parse(group.retainedAt ?? "");
+            if (!Number.isFinite(retainedAt)) {
+              group.retainedAt = new Date(now).toISOString();
+              atomicPrivateJson(join(groupsDirectory, name), group);
+              continue;
+            }
+            if (now - retainedAt < REAPED_GROUP_RETENTION_MS) continue;
+            if (
+              group.reaping ||
+              group.children.some(
+                (child) =>
+                  child.pendingActivitySequence !== undefined ||
+                  child.terminalNotificationRetry !== undefined ||
+                  child.terminalNotificationFailure !== undefined ||
+                  !worktreeCleanupResolved(child),
+              )
+            )
+              continue;
+            const candidateDirectories = new Set(group.children.map((child) => child.directory));
+            if (
+              (await this.hasWorktreeRegistryDependency(group)) ||
+              this.hasGoalDependency(group) ||
+              this.removalReferences(group, groupsDirectory, candidateDirectories)
+            )
+              continue;
+            let pending = group.cleanupPending;
+            if (!pending) {
+              const workers: RetainedWorkerProof[] = [];
+              let verified = true;
+              for (const child of group.children) {
+                if (!child.started) {
+                  if (existsSync(child.directory)) verified = false;
+                  continue;
+                }
+                const proof = await this.retainedWorkerEpoch(group, child);
+                if (!proof) {
+                  verified = false;
+                  break;
+                }
+                workers.push(proof);
+              }
+              if (!verified) continue;
+              pending = {
+                at: new Date(now).toISOString(),
+                snapshot: this.cleanupSnapshot(group),
+                workers,
+                signature: "",
+              };
+              group.cleanupPending = pending;
+              pending.signature = this.cleanupProof(group, pending, this.retentionKey());
+              atomicPrivateJson(join(groupsDirectory, name), group);
+            }
+            if (!this.cleanupCandidateEligible(group)) continue;
+            for (const child of group.children) {
+              if (!existsSync(child.directory)) continue;
+              if (!child.started)
+                throw new Error("Unstarted retained worker directory is untrusted");
+              const realDirectory = realpathSync(child.directory);
+              const expected = pending.workers.find((worker) => worker.childId === child.childId);
+              const proof = await this.retainedWorkerEpoch(group, child);
+              if (
+                !expected ||
+                JSON.stringify(proof) !== JSON.stringify(expected) ||
+                realDirectory !== child.directory ||
+                !pathWithin(join(this.root, "workers"), realDirectory) ||
+                !/^[a-f0-9]{24}$/.test(basename(realDirectory))
+              )
+                throw new Error("Retained worker directory identity mismatch");
+            }
+            const snapshot = JSON.stringify(group);
+            await assertOwned();
+            if (!this.ownsObserverLease(group.owner)) continue;
+            const current = readPrivateJson(join(groupsDirectory, name)) as Group;
+            if (JSON.stringify(current) !== snapshot || !this.cleanupCandidateEligible(current))
+              continue;
+            if (await this.hasWorktreeRegistryDependency(group)) continue;
+            await assertOwned();
+            if (!this.ownsObserverLease(group.owner)) continue;
+            const finalGroup = readPrivateJson(join(groupsDirectory, name)) as Group;
+            if (
+              JSON.stringify(finalGroup) !== snapshot ||
+              !this.cleanupCandidateEligible(finalGroup) ||
+              this.hasGoalDependency(group) ||
+              this.removalReferences(group, groupsDirectory, candidateDirectories)
+            )
+              continue;
+            for (const child of group.children) {
+              if (!existsSync(child.directory)) continue;
+              const directory = lstatSync(child.directory);
+              if (
+                !directory.isDirectory() ||
+                directory.isSymbolicLink() ||
+                realpathSync(child.directory) !== child.directory ||
+                !pathWithin(join(this.root, "workers"), child.directory) ||
+                directory.dev.toString() !==
+                  pending.workers.find((worker) => worker.childId === child.childId)
+                    ?.directoryDev ||
+                directory.ino.toString() !==
+                  pending.workers.find((worker) => worker.childId === child.childId)?.directoryIno
+              )
+                throw new Error("Retained worker directory changed at deletion boundary");
+            }
+            for (const child of group.children)
+              if (existsSync(child.directory)) this.removeRetainedWorkerDirectory(child.directory);
+            unlinkSync(join(groupsDirectory, name));
+            removed.push(group.id);
+            this.forgetGroup(group.id);
+            this.groupIndex.delete(group.id);
+          } finally {
+            release();
+          }
+        }
+      } finally {
+        if (attempted) atomicPrivateJson(cursorPath, { version: 1, after: attempted });
+      }
+    });
+    return removed;
+  }
+  private async observeDescendants(owner: string, freshInventory = true): Promise<Group[]> {
+    const groups = this.descendantGroups(owner, undefined, undefined, false, freshInventory);
     for (const session of new Set(groups.map((g) => g.owner))) {
       const release = this.observerLease(session);
       try {
-        const fresh = release
-          ? new TuiNativeManager(this.root, this.disposition, () => false, this.groupLimit)
-          : undefined;
+        const fresh = release ? true : false;
         for (let index = 0; index < groups.length; index++) {
           if (groups[index].owner !== session) continue;
           // Re-read after acquiring the lock: the prior owner may have
           // committed a final snapshot between ancestry discovery and leasing.
-          const g = fresh ? fresh.groups.get(groups[index].id) : groups[index];
+          const g = fresh ? this.readGroupFromDisk(groups[index].id) : groups[index];
           if (!g || g.owner !== session)
             throw new Error("Descendant ownership changed during reconciliation");
           if (release) this.savedGroups.set(g.id, JSON.stringify(g));
@@ -847,12 +1839,8 @@ export class TuiNativeManager {
       const release = this.observerLease(nested.owner);
       if (!release) continue; // Live parents recurse through their own cleanup boundary.
       try {
-        const fresh = new TuiNativeManager(
-          this.root,
-          this.disposition,
-          () => false,
-          this.groupLimit,
-        ).groups.get(nested.id);
+        const fresh = this.readGroupFromDisk(nested.id);
+        this.restoreGroup(fresh);
         if (!fresh || fresh.owner !== nested.owner)
           throw new Error("Descendant ownership changed before reap");
         nested = fresh;
@@ -1672,7 +2660,13 @@ export class TuiNativeManager {
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
       }
-      await this.observeDescendants(owner);
+      if (
+        [...this.groups.values()].some(
+          (group) => group.owner === owner && group.children.some((child) => child.reaped !== true),
+        )
+      )
+        await this.observeDescendants(owner, false);
+      this.evictRetainedGroups(owner);
     });
     this.refreshFlight = flight;
     try {
@@ -2285,6 +3279,7 @@ export class TuiNativeManager {
     return await deliverMode(targets);
   }
   taskRecord(owner: string, taskId: string): any | undefined {
+    this.loadRetainedTaskHistory(owner, taskId);
     const found = this.byChild(owner, taskId);
     if (!found) return;
     const { group: g, child: c } = found;
@@ -2319,6 +3314,7 @@ export class TuiNativeManager {
   /** Return only retained in-memory native task snapshots; never refresh/observe or write. */
   readonlyTaskList(owner: string): any[] {
     if (this.owner !== owner) throw new Error("Native task snapshots belong to another Pi session");
+    this.loadRetainedGroups(owner);
     return [...this.groups.values()]
       .filter((g) => g.owner === owner)
       .flatMap((g) =>
@@ -2741,6 +3737,7 @@ export class TuiNativeManager {
     };
   }
   taskList(owner: string): any[] {
+    this.loadRetainedGroups(owner);
     const tasks = new Map<string, any>();
     // Load order is group-ID order, not chronology: keep each task's highest attempt, as byChild() does.
     for (const g of this.groups.values())
@@ -2767,6 +3764,7 @@ export class TuiNativeManager {
   }
   async jobs(owner: string, taskId: string, params: unknown): Promise<any> {
     if (this.closed) throw new Error("Native TUI controller is closing");
+    this.loadRetainedTarget(owner, { task_id: taskId });
     const found = this.byChild(owner, taskId);
     if (!found) throw new Error("Task does not belong to this parent session");
     if (found.child.reaped)
@@ -2802,6 +3800,7 @@ export class TuiNativeManager {
     if (this.owner !== owner || this.closed || this.reapReserved)
       throw new Error("Subagent cleanup authority unavailable");
     this.reapReserved = true;
+    this.loadRetainedGroups(owner);
     try {
       await this.serial(async () => {
         const inventory = new TuiNativeManager(
@@ -2856,6 +3855,7 @@ export class TuiNativeManager {
   worktreeReapOwners(owner: string): string[] {
     if (this.owner !== owner || !this.reapReserved)
       throw new Error("Worktree cleanup requires the owning subagent reservation");
+    this.loadRetainedGroups(owner);
     const owners = new Set<string>([owner]);
     this.descendantGroups(owner, undefined, owners, true);
     return [...owners];
@@ -2864,6 +3864,7 @@ export class TuiNativeManager {
   worktreeReapTargets(owner: string) {
     if (this.owner !== owner || !this.reapReserved)
       throw new Error("Worktree cleanup requires the owning subagent reservation");
+    this.loadRetainedGroups(owner);
     const groups = [...this.groups.values()].filter((g) => g.owner === owner);
     const all = [...groups, ...this.descendantGroups(owner, groups, undefined, true)];
     return this.worktreeTargets(all);
@@ -2876,6 +3877,7 @@ export class TuiNativeManager {
   ): Promise<boolean> {
     if ((!justReaped && this.owner !== owner) || (!this.reapReserved && !justReaped))
       throw new Error("Worktree cleanup requires the owning subagent reservation");
+    this.loadRetainedGroups(owner);
     if (!isAbsolute(path) || this.inventoryErrors.length)
       throw new Error("Managed subagent activity inventory is unavailable");
     let targetPath: string;
@@ -3022,12 +4024,16 @@ export class TuiNativeManager {
     return [...latest.values()];
   }
   hasOwnedGroups(owner: string): boolean {
-    return [...this.groups.values()].some((g) => g.owner === owner);
+    return (
+      [...this.groups.values()].some((g) => g.owner === owner) ||
+      [...this.retainedGroups.values()].some((group) => group.owner === owner)
+    );
   }
   async completionInventory(owner: string) {
     if (this.owner !== owner || this.closed || this.reapReserved)
       throw new Error("Subagent inventory session changed");
     if (this.inventoryErrors.length) throw new Error("Subagent inventory is unverifiable");
+    this.loadRetainedGroups(owner);
     await this.serial(async () => {
       for (const group of this.groups.values()) {
         if (group.owner !== owner) continue;
@@ -3089,7 +4095,11 @@ export class TuiNativeManager {
         g.reaping = true;
         ownsReapFlight = true;
         for (const c of g.children)
-          if (c.spec.verification?.length && (c.verification as any)?.status !== "passed") {
+          if (
+            !c.reaped &&
+            c.spec.verification?.length &&
+            (c.verification as any)?.status !== "passed"
+          ) {
             c.verification = { status: "checking", runs: [] };
             c.acceptedDelivery = false;
           }
@@ -3116,6 +4126,13 @@ export class TuiNativeManager {
           ...(allowFinishedWaiters ? { allowFinishedWaiters: true } : {}),
         });
       await this.serial(async () => {
+        for (const child of g.children)
+          if (child.reaped && (child.verification as any)?.status === "checking")
+            this.invalidateVerification(
+              child,
+              "interrupted",
+              "Worker reaped before verification completed; retained evidence is historical",
+            );
         delete g.reaping;
         this.save(g);
       });
@@ -3135,9 +4152,20 @@ export class TuiNativeManager {
       throw error;
     }
   }
-  async operation(params: any, owner: string, signal?: AbortSignal): Promise<any | undefined> {
+  async operation(
+    params: any,
+    owner: string,
+    signal?: AbortSignal,
+    retainedReadLocked = false,
+  ): Promise<any | undefined> {
     const op = params.operation;
     if (!op) return;
+    if (op === "result" && !retainedReadLocked) {
+      return await new JobStore(this.root).withRetentionLock(async (assertOwned) => {
+        await assertOwned();
+        return await this.operation(params, owner, signal, true);
+      });
+    }
     if (params.force !== undefined && (op !== "reap" || typeof params.force !== "boolean"))
       throw new Error("force is a boolean option supported only for reap");
     if (
@@ -3169,7 +4197,9 @@ export class TuiNativeManager {
           `Subagent inventory is unverifiable: ${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
         );
     }
-    const ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
+    if (op === "list" || op === "tasks") this.loadRetainedGroups(owner);
+    else this.loadRetainedTarget(owner, params);
+    let ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
     const directTarget = ownedGroups.some((g) =>
       params.job_id
         ? g.id === params.job_id
@@ -3178,6 +4208,10 @@ export class TuiNativeManager {
     const descendantRead =
       ["list", "tasks", "reap", "cancel"].includes(op) ||
       (!directTarget && ["status", "output", "result"].includes(op));
+    if (descendantRead && op !== "list" && op !== "tasks") {
+      this.loadRetainedGroups(owner);
+      ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
+    }
     const descendants = descendantRead ? await this.observeDescendants(owner) : [];
     let descendant = descendants.find((g) =>
       params.job_id
@@ -3238,12 +4272,8 @@ export class TuiNativeManager {
         if (!release)
           throw new Error(`Descendant owner is live; ask its parent to reap ${descendant.id}`);
         try {
-          const fresh = new TuiNativeManager(
-            this.root,
-            this.disposition,
-            () => false,
-            this.groupLimit,
-          ).groups.get(descendant.id);
+          const fresh = this.readGroupFromDisk(descendant.id);
+          this.restoreGroup(fresh);
           if (!fresh || fresh.owner !== descendant.owner)
             throw new Error("Descendant ownership changed before reap");
           descendant = fresh;
@@ -3323,7 +4353,20 @@ export class TuiNativeManager {
     if (selected && params.job_id && selected.id !== params.job_id)
       throw new Error("Child does not belong to the requested group");
     const globalOp = ["list", "tasks", "wait_any", "wait_all"].includes(op);
-    if (!selected && (!globalOp || !ownedGroups.length)) return;
+    if (!selected && (!globalOp || !ownedGroups.length)) {
+      const knownOwner = params.job_id ? this.groupIndex.get(params.job_id) : undefined;
+      const target = params.child_id ?? params.task_id;
+      const foreignChild =
+        target &&
+        [...this.groups.values(), ...this.retainedGroups.values()].some(
+          (group) =>
+            group.owner !== owner &&
+            group.children.some((child) => child.childId === target || child.taskId === target),
+        );
+      if ((knownOwner !== undefined && knownOwner !== owner) || foreignChild)
+        throw new Error("Subagent belongs to a different Pi session");
+      return;
+    }
     let retainedResult = false;
     // Selected result reads observe only their selected child, outside the
     // global refresh queue. An unrelated slow worker must not delay a result.
@@ -3597,7 +4640,7 @@ export class TuiNativeManager {
           if (tombstone.workerEpoch !== m.workerEpoch)
             throw new Error("Old worker death is not verified");
         }
-        if (this.resuming.has(c.taskId) || this.byChild(owner, c.taskId)?.child !== c)
+        if (this.resuming.has(c.taskId) || !this.isCurrentTaskAttempt(owner, g, c))
           throw new Error("Task already has a successor attempt");
         this.resuming.add(c.taskId);
         try {
@@ -3661,11 +4704,13 @@ export class TuiNativeManager {
       } finally {
         this.reapFlights.delete(flight);
       }
+      g.retainedAt = new Date().toISOString();
+      this.save(g);
       const cleanup = g.children
         .filter((c) => c.worktreeCleanup)
         .map((c) => ({ child_id: c.childId, ...c.worktreeCleanup! }));
       const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
-      return response(
+      const result = response(
         this.text(g) +
           (retained.length
             ? `\nRetained parent-owned worktrees (borrower detached; original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
@@ -3677,6 +4722,8 @@ export class TuiNativeManager {
           ...(cleanup.length ? { worktree_cleanup: cleanup } : {}),
         },
       );
+      this.evictRetainedGroups(owner);
+      return result;
     }
     if (op === "wait" || op === "wait_group") {
       const deadline = Date.now() + (params.wait_ms ?? 1000);
@@ -3728,7 +4775,11 @@ export class TuiNativeManager {
             : undefined,
       });
       const page = resultPage(text, params.offset, params.limit);
-      return response(page.text, {
+      if (safelyRetainedGroup(g)) {
+        g.retainedAt = new Date().toISOString();
+        this.save(g);
+      }
+      const result = response(page.text, {
         operation: op,
         job_id: g.id,
         child_id: c.childId,
@@ -3755,6 +4806,8 @@ export class TuiNativeManager {
         accepted_delivery: c.acceptedDelivery === true,
         review: "not-configured",
       });
+      this.evictRetainedGroups(owner);
+      return result;
     }
     return response(this.text(g, op === "output"), {
       operation: op,

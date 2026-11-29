@@ -1,0 +1,1027 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { TuiNativeManager } from "./tui-native.ts";
+import { TuiWorkerStore } from "./tui-worker-store.ts";
+
+const old = new Date("2020-01-01T00:00:00.000Z").toISOString();
+const expiry = Date.parse(old) + 8 * 24 * 60 * 60 * 1000;
+const jobId = (n: number) => `subagent-job-${n.toString(16).padStart(24, "0")}`;
+const childId = (n: number) => `subagent-child-${n.toString(16).padStart(24, "0")}`;
+const taskId = (n: number) => `subagent-task-${n.toString(16).padStart(24, "0")}`;
+
+function group(root: string, n: number, changes: Record<string, unknown> = {}) {
+  const child = {
+    childId: childId(n),
+    taskId: taskId(n),
+    attempt: 1,
+    directory: join(root, "workers", n.toString(16).padStart(24, "0")),
+    spec: { task: `task ${n}`, cwd: root },
+    state: "completed",
+    operatorCapability: "a".repeat(64),
+    started: false,
+    reaped: true,
+    notifiedSequence: 0,
+    ...((changes.child as Record<string, unknown>) ?? {}),
+  };
+  const { child: _child, ...groupChanges } = changes;
+  return {
+    version: 1,
+    id: jobId(n),
+    owner: `owner-${n}`,
+    createdAt: old,
+    retainedAt: old,
+    mode: "single",
+    background: true,
+    cancelled: false,
+    children: [child],
+    caller: { kind: "headless" },
+    parentOwnerToken: "b".repeat(64),
+    operatorEnabled: false,
+    launcher: "test",
+    launchMode: "none",
+    ...groupChanges,
+  };
+}
+
+function durableWorker(root: string, value: any) {
+  const child = value.children[0];
+  mkdirSync(child.directory, { mode: 0o700 });
+  const store = new TuiWorkerStore(child.directory);
+  const manifest = {
+    protocol: 1 as const,
+    ownerSessionId: value.owner,
+    taskId: child.taskId,
+    runtimeId: "runtime",
+    groupId: value.id,
+    childId: child.childId,
+    attempt: child.attempt,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: store.path("control.sock"),
+    sessionFile: store.path("session.jsonl"),
+    execution: "rpc-headless" as const,
+    presentation: "headless-foreground" as const,
+    processPid: 2147483000,
+    processToken: "2147483000:1",
+    foregroundOwner: { pid: 1, token: "1:1" },
+    fifoPath: store.path("stdin.fifo"),
+    launchMode: "none" as const,
+  };
+  store.writeManifest(manifest);
+  writeFileSync(
+    manifest.sessionFile,
+    `${JSON.stringify({ type: "session", id: `session-${child.childId}` })}\n`,
+    { mode: 0o600 },
+  );
+  child.report = store.path(`report-1-${"e".repeat(16)}.json`);
+  writeFileSync(
+    child.report,
+    JSON.stringify({
+      assistant: { content: [{ type: "text", text: "durable worker report" }] },
+      timestamp: old,
+    }),
+    { mode: 0o600 },
+  );
+  writeFileSync(store.path("reaped.json"), JSON.stringify({ workerEpoch: manifest.workerEpoch }), {
+    mode: 0o600,
+  });
+  const artifact = store.path(`job-cleanup-1-${"f".repeat(16)}.json`);
+  writeFileSync(artifact, JSON.stringify({ workerEpoch: manifest.workerEpoch }), { mode: 0o600 });
+  store.writeState({
+    version: 1,
+    sequence: 1,
+    active: false,
+    sealed: true,
+    phase: "closing",
+    receipts: {},
+    events: [],
+    jobCleanup: { workerEpoch: manifest.workerEpoch, artifact },
+  });
+  child.started = true;
+  return value;
+}
+
+function retainedReport(root: string, value: any) {
+  const child = value.children[0];
+  mkdirSync(child.directory, { mode: 0o700 });
+  child.report = join(child.directory, `report-1-${"e".repeat(16)}.json`);
+  writeFileSync(
+    child.report,
+    JSON.stringify({
+      sessionFile: join(child.directory, "session.jsonl"),
+      assistant: { content: [{ type: "text", text: "retained report contents" }] },
+      timestamp: old,
+    }),
+    { mode: 0o600 },
+  );
+  return value;
+}
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "group-retention-"));
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  return { root, manager };
+}
+
+function allowOwnerObservation(manager: any) {
+  manager.observerLease = () => () => {};
+  manager.ownsObserverLease = () => true;
+}
+
+function persist(root: string, value: unknown) {
+  writeFileSync(join(root, "groups", `${(value as any).id}.json`), JSON.stringify(value), {
+    mode: 0o600,
+  });
+}
+
+test("restoration indexes retained summaries and target lookup loads only its group", async () => {
+  const { root, manager } = fixture();
+  try {
+    const records = Array.from({ length: 12 }, (_, index) => group(root, index + 1));
+    records.forEach((record) => persist(root, record));
+    const restored: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+
+    assert.equal(restored.groups.size, 0);
+    assert.equal(restored.retainedGroups.size, records.length);
+    restored.loadRetainedTarget("owner-7", { task_id: taskId(7) });
+    assert.deepEqual([...restored.groups.keys()], [jobId(7)]);
+    assert.equal(restored.retainedGroups.size, records.length);
+    assert.equal(restored.groups.get(jobId(7)).children[0].taskId, taskId(7));
+    assert.equal(manager.groups.size, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("removed group files release both cached payloads and sparse identities", () => {
+  for (const event of [true, false]) {
+    const { root } = fixture();
+    try {
+      const record = group(root, 1);
+      persist(root, record);
+      const manager: any = new TuiNativeManager(
+        root,
+        () => "native",
+        () => false,
+        16,
+      );
+      manager.loadRetainedTarget(record.owner, { job_id: record.id });
+      rmSync(join(root, "groups", `${record.id}.json`));
+      if (event) manager.refreshGroupIndexEntry(`${record.id}.json`);
+      else manager.refreshGroupIndex();
+      assert.equal(manager.groups.has(record.id), false);
+      assert.equal(manager.savedGroups.has(record.id), false);
+      assert.equal(manager.retainedGroups.has(record.id), false);
+      assert.equal(manager.groupIndex.has(record.id), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("one-second refresh uses the sparse ancestry index", async () => {
+  const { root, manager } = fixture();
+  const record = group(root, 1, { child: { reaped: false } });
+  manager.owner = record.owner;
+  manager.groups.set(record.id, record);
+  let indexScans = 0;
+  manager.refreshGroupIndex = () => indexScans++;
+  manager.observe = async () => {};
+  manager.observeDescendants = async (_owner: string, fresh: boolean) => {
+    assert.equal(fresh, false);
+    return [];
+  };
+  try {
+    await manager.refresh(record.owner);
+    assert.equal(indexScans, 0);
+    assert.equal(manager.groups.has(record.id), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("foreign groups that become reaped are pruned from an existing manager", () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1, { child: { state: "completed", reaped: false } });
+    persist(root, record);
+    const restored: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    restored.owner = "another-owner";
+    assert.equal(restored.groups.has(record.id), true);
+
+    const completed = retainedReport(root, {
+      ...record,
+      children: [{ ...record.children[0], reaped: true }],
+    });
+    persist(root, completed);
+    restored.refreshGroupIndexEntry(`${record.id}.json`);
+
+    assert.equal(restored.groups.has(record.id), false);
+    assert.equal(restored.savedGroups.has(record.id), false);
+    assert.equal(restored.retainedGroups.has(record.id), true);
+    assert.equal(manager.groups.size, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("terminal failures without reports evict while missing referenced reports stay loaded", () => {
+  const { root } = fixture();
+  try {
+    const failed = group(root, 1, {
+      child: { started: true, state: "failed", error: "durable failure", report: undefined },
+    });
+    const cancelled = group(root, 2, {
+      child: { started: true, state: "cancelled", report: undefined },
+    });
+    const missing = group(root, 3, {
+      child: {
+        started: true,
+        state: "completed",
+        report: join(root, "workers", "3".repeat(24), `report-1-${"e".repeat(16)}.json`),
+      },
+    });
+    [failed, cancelled, missing].forEach((record) => persist(root, record));
+    const restored: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+
+    assert.equal(restored.groups.has(failed.id), false);
+    assert.equal(restored.groups.has(cancelled.id), false);
+    assert.equal(restored.retainedGroups.has(failed.id), true);
+    assert.equal(restored.retainedGroups.has(cancelled.id), true);
+    assert.equal(restored.groups.has(missing.id), true);
+    assert.equal(restored.retainedGroups.has(missing.id), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inactive-owner expiry removes only a fully reaped durable worker", async () => {
+  const { root } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(manager);
+    assert.equal(
+      (await manager.retainedWorkerEpoch(record, record.children[0])).workerEpoch,
+      "c".repeat(32),
+    );
+
+    const removed = await manager.cleanupExpiredGroups(expiry);
+    assert.deepEqual(removed, [record.id]);
+    assert.equal(existsSync(record.children[0].directory), false);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("partial cleanup failure retains a signed retry marker and retries safely", async () => {
+  const { root } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const remove = manager.removeRetainedWorkerDirectory.bind(manager);
+    manager.removeRetainedWorkerDirectory = (path: string) => {
+      remove(path);
+      throw new Error("simulated crash after worker deletion");
+    };
+
+    await assert.rejects(
+      manager.cleanupExpiredGroups(expiry),
+      /simulated crash after worker deletion/,
+    );
+    const retained = JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8"));
+    assert.equal(typeof retained.cleanupPending.signature, "string");
+    assert.equal(existsSync(record.children[0].directory), false);
+
+    manager.removeRetainedWorkerDirectory = remove;
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [record.id]);
+    assert.equal(existsSync(record.children[0].directory), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("retained result reads its report artifact and repeated reap preserves it", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const owner = record.owner;
+    manager.owner = owner;
+    assert.equal(manager.taskRecord(owner, taskId(1)).taskId, taskId(1));
+    const before = await manager.operation({ operation: "result", job_id: record.id }, owner);
+    assert.match(before.content[0].text, /retained report contents/);
+
+    await manager.operation({ operation: "reap", job_id: record.id }, owner);
+    await manager.operation({ operation: "reap", job_id: record.id }, owner);
+    const after = await manager.operation({ operation: "result", job_id: record.id }, owner);
+    assert.match(after.content[0].text, /retained report contents/);
+    assert.equal(existsSync(record.children[0].report), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("repeated gated reap keeps retained controls addressable", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    record.children[0].spec.verification = [{ command: "true" }];
+    record.children[0].verification = { status: "checking" };
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const owner = record.owner;
+    manager.owner = owner;
+
+    await manager.operation({ operation: "reap", job_id: record.id }, owner);
+    await manager.operation({ operation: "reap", job_id: record.id }, owner);
+    assert.equal(
+      JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8")).children[0]
+        .verification.status,
+      "interrupted",
+    );
+    const result = await manager.operation({ operation: "result", job_id: record.id }, owner);
+    assert.match(result.content[0].text, /retained report contents/);
+    await assert.rejects(
+      manager.operation({ operation: "verify", job_id: record.id }, owner),
+      /Verification unavailable for closed worker/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resume resolves a retained attempt after refresh evicts its payload", async () => {
+  const { root } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => true,
+      16,
+    );
+    manager.owner = record.owner;
+    let continuation: any;
+    manager.launch = async (...args: any[]) => {
+      continuation = args[5];
+      return { details: { resumed: true } };
+    };
+    const result = await manager.operation(
+      { operation: "resume", task_id: record.children[0].taskId },
+      record.owner,
+    );
+    assert.equal(result.details.resumed, true);
+    assert.equal(continuation.child.childId, record.children[0].childId);
+    assert.equal(continuation.child.attempt, 1);
+    assert.equal(continuation.sessionFile, join(record.children[0].directory, "session.jsonl"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resume cannot revive an old child when a newer retained attempt exists", async () => {
+  const { root } = fixture();
+  try {
+    const prior = durableWorker(root, group(root, 1));
+    const latest = durableWorker(
+      root,
+      group(root, 2, {
+        owner: prior.owner,
+        child: { taskId: prior.children[0].taskId, attempt: 2 },
+      }),
+    );
+    persist(root, prior);
+    persist(root, latest);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => true,
+      16,
+    );
+    manager.owner = prior.owner;
+    let launched = false;
+    manager.launch = async () => {
+      launched = true;
+    };
+    await assert.rejects(
+      manager.operation({ operation: "resume", child_id: prior.children[0].childId }, prior.owner),
+    );
+    assert.equal(launched, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("unresolved verification cleanup prevents retention deletion", async () => {
+  const { root } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    const child = record.children[0];
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const store = new TuiWorkerStore(child.directory);
+    const settled = store.readState();
+    assert.ok(await manager.retainedWorkerEpoch(record, child));
+    store.writeState({ ...settled, verificationQuarantine: store.path("quarantine.json") });
+    assert.equal(await manager.retainedWorkerEpoch(record, child), undefined);
+    const pending: any = {
+      ...settled,
+      verification: {
+        status: "passed",
+        runs: [{ dispatchId: "verify-pending", dispatchState: "cleanup-pending" }],
+      },
+    };
+    store.writeState(pending);
+    assert.equal(await manager.retainedWorkerEpoch(record, child), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("retained task history and highest resume attempt hydrate only matching groups", () => {
+  const { root } = fixture();
+  try {
+    const stableTask = taskId(99);
+    const prior = group(root, 1, {
+      child: { taskId: stableTask, attempt: 1, state: "completed" },
+    });
+    const latest = group(root, 2, {
+      owner: prior.owner,
+      child: { taskId: stableTask, attempt: 2, state: "completed" },
+    });
+    persist(root, prior);
+    persist(root, latest);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+
+    const record = manager.taskRecord(prior.owner, stableTask);
+    assert.equal(record.attempt, 2);
+    assert.equal(record.history.length, 2);
+    const current = manager.groups.get(latest.id);
+    const currentChild = current.children[0];
+    manager.groups.set(latest.id, {
+      ...current,
+      children: current.children.map((child: any) => ({ ...child })),
+    });
+    assert.equal(manager.isCurrentTaskAttempt(prior.owner, current, currentChild), true);
+    assert.equal(
+      manager.isCurrentTaskAttempt(
+        prior.owner,
+        manager.groups.get(prior.id),
+        manager.groups.get(prior.id).children[0],
+      ),
+      false,
+    );
+    assert.deepEqual([...manager.groups.keys()].sort(), [prior.id, latest.id].sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("retained result lookup preserves identity and repeated expiry is harmless", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1);
+    persist(root, record);
+    const restored: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(restored);
+    restored.loadRetainedTarget("owner-1", { job_id: jobId(1) });
+    assert.equal(restored.groups.get(jobId(1)).children[0].childId, childId(1));
+
+    assert.deepEqual(await restored.cleanupExpiredGroups(expiry), [jobId(1)]);
+    assert.deepEqual(await restored.cleanupExpiredGroups(expiry), []);
+    assert.equal(restored.retainedGroups.has(jobId(1)), false);
+    assert.equal(existsSync(join(root, "groups", `${jobId(1)}.json`)), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("retention keeps recent, unsafe, worktree, pending, and referenced groups", async () => {
+  const { root } = fixture();
+  try {
+    const recent = group(root, 1, { retainedAt: new Date(expiry).toISOString() });
+    const pending = group(root, 2, { child: { pendingActivitySequence: 4 } });
+    const retrying = group(root, 3, { child: { terminalNotificationRetry: { attempts: 1 } } });
+    const failedNotification = group(root, 4, {
+      child: { terminalNotificationFailure: { attempts: 1 } },
+    });
+    const reaping = group(root, 5, { reaping: true });
+    const checking = group(root, 15, { child: { verification: { status: "checking" } } });
+    const active = group(root, 6, { child: { state: "running" } });
+    const unreaped = group(root, 7, { child: { reaped: false } });
+    const worktree = durableWorker(
+      root,
+      group(root, 8, {
+        child: { spec: { task: "Retain registered cleanup", worktree: true } },
+      }),
+    );
+    const worktreeInfo = group(root, 9, { child: { spec: { worktreeInfo: { path: "/tmp/w" } } } });
+    const worktreeCleanup = group(root, 10, { child: { worktreeCleanup: { removed: false } } });
+    const goal = group(root, 11, { child: { spec: { assignedGoal: { id: "goal" } } } });
+    const unknown = group(root, 12, { child: { started: true } });
+    const referenced = group(root, 13);
+    const referrer = group(root, 14, {
+      reference: referenced.id,
+      child: { reaped: false },
+    });
+    [
+      recent,
+      pending,
+      retrying,
+      failedNotification,
+      reaping,
+      checking,
+      active,
+      unreaped,
+      worktree,
+      worktreeInfo,
+      worktreeCleanup,
+      goal,
+      unknown,
+      referenced,
+      referrer,
+    ].forEach((record) => persist(root, record));
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(manager);
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.ok(JSON.parse(readFileSync(join(root, "groups", `${referenced.id}.json`), "utf8")));
+    assert.ok(JSON.parse(readFileSync(join(root, "groups", `${worktree.id}.json`), "utf8")));
+    assert.ok(JSON.parse(readFileSync(join(root, "groups", `${worktreeCleanup.id}.json`), "utf8")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a live owner lease prevents expiry cleanup", async () => {
+  const { root } = fixture();
+  const record = group(root, 1);
+  persist(root, record);
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  manager.observerLease = () => undefined;
+  try {
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.ok(existsSync(join(root, "groups", `${record.id}.json`)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cleanup progresses beyond the first eight blocked retained candidates", async () => {
+  const { root } = fixture();
+  try {
+    const blocked = Array.from({ length: 8 }, (_, index) => group(root, index + 1));
+    const eligible = group(root, 9);
+    const referrers = Array.from({ length: 8 }, (_, index) =>
+      group(root, index + 30, { reference: jobId(index + 1) }),
+    );
+    [...blocked, eligible, ...referrers].forEach((record) => persist(root, record));
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(manager);
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    const removed = await manager.cleanupExpiredGroups(expiry);
+    assert.ok(removed.includes(eligible.id));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("postvalidation child-path replacement preserves the symlink victim", async () => {
+  const { root } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(manager);
+    const victim = join(root, "victim");
+    mkdirSync(victim, { mode: 0o700 });
+    const sentinel = join(victim, "keep.txt");
+    writeFileSync(sentinel, "preserve", { mode: 0o600 });
+    const original = manager.removalReferences.bind(manager);
+    let scans = 0;
+    manager.removalReferences = (...args: any[]) => {
+      scans++;
+      const referenced = original(...args);
+      if (scans === 2) {
+        rmSync(record.children[0].directory, { recursive: true, force: true });
+        symlinkSync(victim, record.children[0].directory);
+      }
+      return referenced;
+    };
+
+    await assert.rejects(manager.cleanupExpiredGroups(expiry), /directory changed/);
+    assert.equal(readFileSync(sentinel, "utf8"), "preserve");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Goal references pin records and unreferenced finals expire", async () => {
+  const { root } = fixture();
+  const previousRoot = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+  const goalsRoot = join(root, "delegated-goals");
+  mkdirSync(goalsRoot, { mode: 0o700 });
+  process.env.PI_DELEGATED_GOALS_STATE_ROOT = goalsRoot;
+  try {
+    const makeAssigned = (n: number, status: string) => {
+      const record = group(root, n, {
+        child: {
+          assignedGoalStatus: status,
+          spec: {
+            task: `goal ${n}`,
+            cwd: root,
+            assignedGoal: {
+              entryId: `a${n.toString(16).padStart(7, "0")}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+              policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+              goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+            },
+          },
+        },
+      });
+      return record;
+    };
+    const referenced = makeAssigned(1, "complete");
+    const unreferenced = makeAssigned(2, "complete");
+    const incomplete = makeAssigned(3, "active");
+    const pendingIntent = makeAssigned(4, "complete");
+    [referenced, unreferenced, incomplete, pendingIntent].forEach((record) =>
+      persist(root, record),
+    );
+    const registryFor = (record: any, status: string, linked: boolean) => ({
+      version: 1,
+      revision: 1,
+      entries: [
+        {
+          id: record.children[0].spec.assignedGoal.entryId,
+          revision: 1,
+          text: "goal",
+          status,
+          tasks: [],
+          child: linked
+            ? {
+                taskId: record.children[0].taskId,
+                childId: record.children[0].childId,
+                jobId: record.id,
+                attempt: record.children[0].attempt,
+              }
+            : null,
+          tokenBudget: null,
+          tokensUsed: 0,
+          automaticTurns: 0,
+          noProgressTurns: 0,
+          summary: null,
+          waiting: null,
+        },
+      ],
+    });
+    for (const [record, registry] of [
+      [referenced, registryFor(referenced, "complete", true)],
+      [incomplete, registryFor(incomplete, "active", true)],
+    ] as const) {
+      const store = delegatedGoalStore(record.owner);
+      writeFileSync(store.path, JSON.stringify({ sessionId: record.owner, registry }), {
+        mode: 0o600,
+      });
+    }
+    const unreferencedStore = delegatedGoalStore(unreferenced.owner);
+    writeFileSync(
+      unreferencedStore.path,
+      JSON.stringify({
+        sessionId: unreferenced.owner,
+        registry: registryFor(unreferenced, "complete", false),
+      }),
+      { mode: 0o600 },
+    );
+    const pendingStore = delegatedGoalStore(pendingIntent.owner);
+    writeFileSync(
+      pendingStore.path,
+      JSON.stringify({
+        sessionId: pendingIntent.owner,
+        registry: { version: 1, revision: 0, entries: [] },
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      pendingStore.intentPath,
+      JSON.stringify({
+        sessionId: pendingIntent.owner,
+        intent: {
+          requestId: "goal-finalize",
+          action: "goals.complete",
+          entryId: pendingIntent.children[0].spec.assignedGoal.entryId,
+          expectedEntryRevision: 1,
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(manager);
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), [unreferenced.id]);
+    assert.ok(existsSync(join(root, "groups", `${referenced.id}.json`)));
+    assert.ok(existsSync(join(root, "groups", `${incomplete.id}.json`)));
+    assert.ok(existsSync(join(root, "groups", `${pendingIntent.id}.json`)));
+  } finally {
+    if (previousRoot === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousRoot;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("signed partial-delete proof cannot authorize modified child identities", async () => {
+  const { root } = fixture();
+  try {
+    const record = durableWorker(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const remove = manager.removeRetainedWorkerDirectory.bind(manager);
+    manager.removeRetainedWorkerDirectory = (path: string) => {
+      remove(path);
+      throw new Error("simulated crash after deletion");
+    };
+    await assert.rejects(manager.cleanupExpiredGroups(expiry), /simulated crash/);
+
+    const victim = join(root, "workers", "9".repeat(24));
+    mkdirSync(victim, { mode: 0o700 });
+    writeFileSync(join(victim, "keep"), "preserve", { mode: 0o600 });
+    const path = join(root, "groups", `${record.id}.json`);
+    const retained = JSON.parse(readFileSync(path, "utf8"));
+    retained.children[0].taskId = taskId(99);
+    retained.children[0].directory = victim;
+    writeFileSync(path, JSON.stringify(retained), { mode: 0o600 });
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(readFileSync(join(victim, "keep"), "utf8"), "preserve");
+    assert.ok(existsSync(path));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("tampered incomplete cleanup proof cannot authorize a missing worker", async () => {
+  const { root } = fixture();
+  try {
+    const record = group(root, 1, {
+      cleanupPending: {
+        at: old,
+        workers: [{ childId: childId(99), workerEpoch: "c".repeat(32) }],
+        signature: "d".repeat(64),
+      },
+    });
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(manager);
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.ok(existsSync(join(root, "groups", `${record.id}.json`)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("final group reread cannot redirect deletion to a replacement worker path", async () => {
+  const { root } = fixture();
+  try {
+    const record = group(root, 1);
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    allowOwnerObservation(manager);
+    const victim = join(root, "victim");
+    mkdirSync(victim, { mode: 0o700 });
+    writeFileSync(join(victim, "keep"), "preserve", { mode: 0o600 });
+    const ownsLease = manager.ownsObserverLease.bind(manager);
+    let checks = 0;
+    manager.ownsObserverLease = (owner: string) => {
+      const result = ownsLease(owner);
+      if (++checks === 2) {
+        persist(root, {
+          ...record,
+          children: [{ ...record.children[0], directory: victim }],
+        });
+      }
+      return result;
+    };
+
+    assert.deepEqual(await manager.cleanupExpiredGroups(expiry), []);
+    assert.equal(readFileSync(join(victim, "keep"), "utf8"), "preserve");
+    assert.ok(existsSync(join(root, "groups", `${record.id}.json`)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("activation recovers an empty generation directory after owner-token retirement", () => {
+  const { root, manager } = fixture();
+  const owner = "empty-generation-recovery";
+  try {
+    const lock = manager.ownerLockPath(owner);
+    mkdirSync(lock, { mode: 0o700 });
+    const lease = manager.tryOwnerLease(owner);
+
+    assert.ok(lease);
+    assert.equal(readFileSync(join(lock, lease.ownerFile), "utf8"), lease.contents);
+    manager.releaseOwnerLease(lease);
+    assert.equal(existsSync(lock), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ambiguous owner publication success retains its exact lease handle", () => {
+  const { root, manager } = fixture();
+  const owner = "ambiguous-publish-session";
+  try {
+    const publish = manager.publishOwnerCandidate.bind(manager);
+    let inject = true;
+    manager.publishOwnerCandidate = (candidate: string, lock: string) => {
+      publish(candidate, lock);
+      if (inject) {
+        inject = false;
+        throw new Error("publication acknowledgement lost");
+      }
+    };
+    const lease = manager.tryOwnerLease(owner);
+
+    assert.ok(lease);
+    assert.equal(readFileSync(join(lease.lock, lease.ownerFile), "utf8"), lease.contents);
+    manager.releaseOwnerLease(lease);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("activate racing stale lease reclamation preserves the winning owner generation", async () => {
+  const { root, manager } = fixture();
+  const owner = "owner-race";
+  const winnerManager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  try {
+    const lock = manager.ownerLockPath(owner);
+    const stale = manager.ownerRecord(owner);
+    stale.nonce = "e".repeat(32);
+    stale.processToken = "stale-process-token";
+    mkdirSync(lock, { mode: 0o700 });
+    writeFileSync(join(lock, `owner-${stale.nonce}`), `${JSON.stringify(stale)}\n`, {
+      mode: 0o600,
+    });
+    const snapshot = manager.ownerLockSnapshot.bind(manager);
+    let activated = false;
+    manager.ownerLockSnapshot = (path: string) => {
+      const prior = snapshot(path);
+      if (!activated) {
+        activated = true;
+        winnerManager.activate(owner);
+      }
+      return prior;
+    };
+
+    assert.equal(manager.tryOwnerLease(owner), undefined);
+    const winner = winnerManager.ownerLock;
+    assert.ok(winner);
+    assert.equal(readFileSync(join(lock, winner.ownerFile), "utf8"), winner.contents);
+  } finally {
+    await winnerManager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("replaced group identity is not deleted after an indexed lookup", async () => {
+  const { root } = fixture();
+  try {
+    const record = group(root, 1);
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.loadRetainedTarget("owner-1", { job_id: record.id });
+    const replacement = { ...record, owner: "replacement-owner" };
+    persist(root, replacement);
+
+    assert.throws(() => manager.loadRetainedTarget("owner-1", { job_id: record.id }));
+    assert.ok(JSON.parse(readFileSync(join(root, "groups", `${record.id}.json`), "utf8")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

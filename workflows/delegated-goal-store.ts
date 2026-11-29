@@ -71,6 +71,8 @@ export function delegatedGoalStore(
     }
   }
   return {
+    path,
+    intentPath: `${path}.intent`,
     load(): DelegatedGoals {
       const data = read(path);
       if (!data) return { version: 1, revision: 0, entries: [] };

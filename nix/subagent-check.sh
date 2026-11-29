@@ -180,6 +180,8 @@ runtimeTests=(
   subagent/worker-alias-projection.test.ts
   subagent/group-wait.test.ts
   subagent/tui-native-observe.test.ts
+  subagent/group-retention.test.ts
+  subagent/native-owner-lock.test.ts
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts
   subagent/task-inventory.test.ts
