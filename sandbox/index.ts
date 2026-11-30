@@ -23,7 +23,11 @@ import {
   type AutoApprovalContext,
   type AutoDecisionRecord,
 } from "./auto-approval.js";
-import { createModelClassifier, type ClassifierModel } from "./auto-approval-classifier.js";
+import {
+  classifierPromptLoader,
+  createModelClassifier,
+  type ClassifierModel,
+} from "./auto-approval-classifier.js";
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -4575,6 +4579,10 @@ export default function sandbox(pi: ExtensionAPI) {
       primary: env("PI_AGENTSH_CLASSIFIER_MODEL") || undefined,
       fallbacks: classifierFallbacks,
       attemptTimeoutMs: Number.isFinite(classifierTimeoutMs) ? classifierTimeoutMs : 20000,
+      systemPrompt: classifierPromptLoader(
+        () => env("PI_AGENTSH_CLASSIFIER_PROMPT_FILE") || undefined,
+        (message) => notify(state.ctx, message, "warning"),
+      ),
       async prepareModel(model) {
         if (!state.ctx) return model;
         // The account profile only applies to requests on the provider it routes.

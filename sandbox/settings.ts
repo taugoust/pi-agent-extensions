@@ -34,6 +34,7 @@ const fields = {
   PI_AGENTSH_CLASSIFIER_MODEL: "classifierModel",
   PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS: "classifierFallbackModels",
   PI_AGENTSH_CLASSIFIER_TIMEOUT_MS: "classifierTimeoutMs",
+  PI_AGENTSH_CLASSIFIER_PROMPT_FILE: "classifierPromptFile",
 } as const;
 
 const booleanFields = new Set(["approvalBell", "debugRestErrors", "autoApprovals"]);
@@ -50,11 +51,13 @@ const modelSelector = (value: unknown) => {
 
 /**
  * Whether a sandbox.json value is valid for the field. Null classifierModel means the session
- * model.
+ * model. Null classifierPromptFile means the shipped prompt.
  */
 export function validSandboxPreference(field: string, value: unknown): boolean {
   if (booleanFields.has(field)) return typeof value === "boolean";
   if (field === "classifierModel") return value === null || modelSelector(value);
+  if (field === "classifierPromptFile")
+    return value === null || (typeof value === "string" && value.trim() !== "");
   if (field === "classifierFallbackModels")
     return Array.isArray(value) && value.every(modelSelector);
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;

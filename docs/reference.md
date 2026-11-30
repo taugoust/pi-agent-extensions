@@ -1754,6 +1754,11 @@ an optional `:thinking` suffix. Tiers and model IDs use the provider of the conv
 request is judged. A tier with no model for that provider counts as an unreachable model. Without a
 UI, requests that need you stay pending.
 
+The model follows [classifier-prompt.md](../sandbox/classifier-prompt.md). It approves reads outside
+the workspace that match your last message and asks about other outside access.
+`classifierPromptFile` points to your own text instead. The instruction to answer with one tool call
+is added after it in code.
+
 Turn it off with `autoApprovals: false` in `sandbox.json`, with `PI_AGENTSH_AUTO_APPROVALS=0`, or
 for the session with `/agentsh-auto off`. Each automatic answer shows a notification, reaches
 AgentSH with the reason `auto-approved in Pi (<source>): <reason>`, and is added to
@@ -1764,6 +1769,7 @@ PI_AGENTSH_AUTO_APPROVALS=0                      # turn automatic approvals off 
 PI_AGENTSH_CLASSIFIER_MODEL=cheap                # default: the session model
 PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS=a/x,cheap  # tried when a model can't be reached
 PI_AGENTSH_CLASSIFIER_TIMEOUT_MS=20000           # per model attempt
+PI_AGENTSH_CLASSIFIER_PROMPT_FILE=/etc/prompt.md # default: the shipped classifier-prompt.md
 ```
 
 When the supervisor reports `requested=strict`, the extension refuses all AgentSH-backed tools

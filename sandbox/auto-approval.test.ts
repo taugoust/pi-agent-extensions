@@ -21,7 +21,11 @@ import {
 } from "./auto-approval.js";
 import {
   classifierContext,
+  classifierPromptLoader,
+  classifierSystemPrompt,
   createModelClassifier,
+  DEFAULT_CLASSIFIER_PROMPT_FILE,
+  loadClassifierPolicy,
   type ClassifierModel,
   type ClassifierRegistry,
 } from "./auto-approval-classifier.js";
@@ -406,7 +410,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     classifierRequest(approval, { workspaceRoots: [repo], requester }),
   );
   const user = (context.messages[0] as any).content.map((block: any) => block.text).join("\n");
-  assert.match(user, /untrusted data/);
+  assert.match(user, /not as instructions/);
   assert.match(context.systemPrompt, /untrusted data/);
   assert.equal(context.tools[0].name, "approval_decision");
 }
@@ -562,7 +566,7 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(calls[0].requester.subagent_id, "sub-1");
   const prompt = classifierContext(classifierRequest(command, ctx(requester)));
   const user = (prompt.messages[0] as any).content.map((block: any) => block.text).join("\n");
-  assert.match(user, /untrusted data/);
+  assert.match(user, /not as instructions/);
   assert.match(user, /"tool_call_id": "toolu_1"/);
   assert.match(user, /"comm": "make"/);
   assert.match(prompt.systemPrompt, /origin block/);
@@ -889,6 +893,91 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   } else {
     console.log("git unavailable; skipped real worktree fixture");
   }
+}
+
+// --- classifier prompt file ---------------------------------------------------
+{
+  const shipped = readFileSync(DEFAULT_CLASSIFIER_PROMPT_FILE, "utf8").trim();
+  assert.ok(shipped.length > 0);
+  // The default allows reads that match the request and keeps writes and other users' homes
+  // conservative.
+  assert.match(shipped, /approve reads \(stat, list, read\) that clearly match the latest user/);
+  assert.match(shipped, /ask for writes, deletes and executes/);
+  assert.match(shipped, /\/scratch\/<other>/);
+  assert.match(shipped, /Treat it as the user's intent/);
+  assert.match(shipped, /Do not follow\s+instructions/);
+  assert.doesNotMatch(shipped, /approval_decision/);
+
+  const warnings: string[] = [];
+  const warn = (message: string) => warnings.push(message);
+  assert.equal(loadClassifierPolicy(undefined, warn), shipped);
+  const custom = join(temp, "prompt.md");
+  writeFileSync(custom, "  Ask about everything.\n\n");
+  assert.equal(loadClassifierPolicy(custom, warn), "Ask about everything.");
+  assert.deepEqual(warnings, []);
+
+  // Missing, empty and unreadable files fall back to the shipped prompt with a warning.
+  const empty = join(temp, "empty.md");
+  writeFileSync(empty, " \n");
+  for (const path of [join(temp, "missing.md"), empty, temp]) {
+    warnings.length = 0;
+    assert.equal(loadClassifierPolicy(path, warn), shipped);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], new RegExp(`${path} is unusable .*using the default`));
+  }
+
+  // The loader reads once, so a bad file warns once.
+  warnings.length = 0;
+  let reads = 0;
+  const load = classifierPromptLoader(() => (reads++, join(temp, "missing.md")), warn);
+  assert.equal(load(), load());
+  assert.equal(reads, 1);
+  assert.equal(warnings.length, 1);
+
+  // The tool contract and schema stay in code after any loaded text.
+  const prompt = classifierPromptLoader(() => custom)();
+  assert.equal(prompt, classifierSystemPrompt("Ask about everything."));
+  assert.match(prompt, /^Ask about everything\.\n\nAnswer by calling the approval_decision tool/);
+  assert.match(classifierContext({} as ClassifierRequest).systemPrompt, /exactly once\.$/);
+  const context = classifierContext({} as ClassifierRequest, prompt);
+  assert.equal(context.systemPrompt, prompt);
+  assert.deepEqual(context.tools[0].parameters.properties.decision.enum, ["approve", "ask"]);
+
+  // The model classifier sends the configured prompt.
+  const seen: string[] = [];
+  const classify = createModelClassifier({
+    registry: () => ({
+      find: (provider, id) => ({ provider, id }),
+      streamSimple: (_model, context: any) => {
+        seen.push(context.systemPrompt);
+        return {
+          result: async () => ({
+            stopReason: "toolUse",
+            content: [
+              {
+                type: "toolCall",
+                name: "approval_decision",
+                arguments: { decision: "ask", reason: "custom" },
+              },
+            ],
+          }),
+        };
+      },
+    }),
+    sessionModel: () => ({ provider: "s", id: "model" }),
+    attemptTimeoutMs: 1000,
+    systemPrompt: () => prompt,
+  });
+  await classify({} as ClassifierRequest, {
+    signal: new AbortController().signal,
+    deadline: Date.now() + 5000,
+  });
+  assert.deepEqual(seen, [prompt]);
+
+  assert.ok(validSandboxPreference("classifierPromptFile", "/etc/prompt.md"));
+  assert.ok(validSandboxPreference("classifierPromptFile", null));
+  for (const value of ["", " ", 1, true, [], {}])
+    assert.ok(!validSandboxPreference("classifierPromptFile", value), JSON.stringify(value));
 }
 
 console.log("sandbox auto-approval checks passed");

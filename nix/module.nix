@@ -43,6 +43,7 @@ let
   modelDefaults = {
     inherit (cfg.extensions.subagent) defaultModel defaultThinkingLevel;
   };
+  inherit (cfg.extensions.sandbox) classifierPrompt;
   namedSettings = {
     # The legacy typed model selects only the separate Paseo conversation.
     # Terminal BTW retains its main-model default unless explicitly configured.
@@ -63,7 +64,12 @@ let
       inherit (cfg.extensions.memory) autoLearn consolidationModel;
     };
     slow-mode = { inherit (cfg.extensions.slow-mode) enabledByDefault; };
-    sandbox = { inherit (cfg.extensions.sandbox) classifierModel; };
+    sandbox = {
+      inherit (cfg.extensions.sandbox) classifierModel;
+    }
+    // lib.optionalAttrs (classifierPrompt != null) {
+      classifierPromptFile = "${pkgs.writeText "classifier-prompt.md" classifierPrompt}";
+    };
     subagent = modelDefaults;
     workflows.goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
     session-search = {
@@ -506,6 +512,15 @@ in
               A tier (cheap, expensive, superintelligence) or model ID uses the
               conversation's provider.
               An explicit provider/model is kept. Null uses the session model.
+            '';
+          };
+          sandbox.classifierPrompt = lib.mkOption {
+            type = lib.types.nullOr lib.types.lines;
+            default = null;
+            description = ''
+              Policy text for the AgentSH approval classifier.
+              It replaces the shipped sandbox/classifier-prompt.md and sets classifierPromptFile.
+              The tool call instruction is appended in code. Null keeps the shipped prompt.
             '';
           };
           memory = {
