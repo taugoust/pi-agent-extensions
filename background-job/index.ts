@@ -31,6 +31,7 @@ import {
   type SupervisedLaunch,
 } from "./manager.ts";
 import { normalizeByteRead } from "./supervised-read.mjs";
+import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
 import { JobStore } from "./store.ts";
 import { WatchManager, type SupervisedWatchAccess } from "./watch.ts";
@@ -144,6 +145,7 @@ export type SupervisorAPI = {
     options?: { signal?: AbortSignal },
   ): Promise<{
     approved: boolean;
+    kind?: string;
     approval_id?: string;
     reason?: string;
     /** The subject AgentSH approved, which must match the one Pi sent. */
@@ -253,17 +255,21 @@ export function adoptionGate(
         throw new Error(
           `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
         );
-      // AgentSH drops empty fields, so only send fields with a value.
-      const subject = Object.fromEntries(
-        Object.entries(request.subject).filter(([, value]) => typeof value === "string" && value),
-      );
-      const answer = await api.requestApproval({ ...request, subject, actor }, { signal });
+      // Send exactly what AgentSH accepts (one-line text, bounded sizes), and compare against it.
+      const body = normalizeApprovalRequest({ ...request, actor });
+      const subject: Record<string, string> = body.subject;
+      const answer = await api.requestApproval(body, { signal });
       if (answer?.approved !== true)
         throw new Error(
           `Adopting ${request.kind} ${what} was not approved` +
             `${answer?.reason ? `: ${answer.reason}` : ""}`,
         );
       // Adopt only exactly what was approved.
+      if (answer.kind !== request.kind)
+        throw new Error(
+          `AgentSH approved ${answer.kind ? `a ${answer.kind}` : "something"} instead of the ` +
+            `${request.kind} Pi asked for; not adopting`,
+        );
       const approved = answer.subject;
       if (!approved || typeof approved !== "object")
         throw new Error(

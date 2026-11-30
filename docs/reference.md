@@ -441,9 +441,13 @@ with `request_approval` (the supervisor must list `pane` and `process` in `appro
 otherwise the error says to update AgentSH), so it appears with the other AgentSH approvals and gets
 the same automatic answers and prompt, with only Allow once and Deny once. AgentSH answers with the
 subject it approved, and Pi adopts only if that equals the subject it sent and what it finds when it
-checks the pane or process again. Pane IDs go as `%N`, pids and start times as decimals. When
-AgentSH refuses a request at once (two once-only approvals already pending for the lane, or shortly
-after a denial), the error says so and Pi doesn't retry. A pane adoption covers the job in the
+checks the pane or process again. Pane IDs go as `%N`, pids and start times as decimals. Pi strips
+control characters (newlines and tabs too) and Unicode format characters from the summary, subject
+and actor, keeps the summary to one line, sends the actor as at most 16 flat strings in 2 KiB and
+the subject within 8 KiB, and requires the pane ID (or pid). AgentSH's answer must name the same
+kind. When AgentSH refuses a request at once (`approval_request_limited`, with two once-only
+approvals already pending for the lane or shortly after a denial) or no longer knows the session
+(`session_not_found`), the error says so and Pi doesn't retry. A pane adoption covers the job in the
 pane's foreground when it is approved (its process group leader and start token), not the shell
 around it. The prompt shows the tmux socket, pane ID, directory, title and the command line of every
 process of that job; for a pid it shows the command line and the log. Secret-looking arguments

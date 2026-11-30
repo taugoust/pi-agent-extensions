@@ -235,6 +235,7 @@ const endedGrants = [];
 const approve = async (request) => ({
   approved: true,
   approval_id: `approval-${approvals.length}`,
+  kind: request.kind,
   subject: { ...request.subject },
 });
 let approvalAnswer = approve;
@@ -946,7 +947,7 @@ try {
   const replaced = newPane("sleep 300");
   approvalAnswer = async () => {
     execFileSync(tmux, ["-S", paneSocket, "respawn-pane", "-k", "-t", replaced, "sleep 301"]);
-    return { approved: true, subject: { ...approvals.at(-1).subject } };
+    return { approved: true, kind: "pane", subject: { ...approvals.at(-1).subject } };
   };
   const approvalsBeforeReplace = approvals.length;
   await assert.rejects(
@@ -965,14 +966,33 @@ try {
   const jobsBeforeStrict = (await store.listIds()).length;
   for (const [answer, pattern] of [
     [
-      async (request) => ({ approved: true, subject: { ...request.subject, pid: "1" } }),
+      async (request) => ({
+        approved: true,
+        kind: "pane",
+        subject: { ...request.subject, pid: "1" },
+      }),
       /approved a different pane than Pi asked for \(pid\)/,
     ],
     [
-      async (request) => ({ approved: true, subject: { ...request.subject, extra: "x" } }),
+      async (request) => ({
+        approved: true,
+        kind: "pane",
+        subject: { ...request.subject, extra: "x" },
+      }),
       /approved a different pane than Pi asked for \(extra\)/,
     ],
-    [async () => ({ approved: true }), /without naming what it approved; update AgentSH/],
+    [
+      async (request) => ({ approved: true, kind: "process", subject: request.subject }),
+      /approved a process instead of the pane Pi asked for/,
+    ],
+    [
+      async (request) => ({ approved: true, subject: request.subject }),
+      /approved something instead of the pane/,
+    ],
+    [
+      async () => ({ approved: true, kind: "pane" }),
+      /without naming what it approved; update AgentSH/,
+    ],
     [
       async () => {
         throw new Error(
@@ -1006,6 +1026,29 @@ try {
   approvalAnswer = approve;
   assert.match(approvals.at(-1).subject.cmdline, /--password=\*\*\* \| sleep 300/);
   assert.doesNotMatch(JSON.stringify(approvals.at(-1)), /hunter2/);
+  // Control characters (tabs too) and format characters are stripped before sending, the
+  // summary is one line and the actor a flat map of strings.
+  approvalAnswer = async () => ({ approved: false });
+  await assert.rejects(
+    call({
+      action: "adopt",
+      pane_id: newPane("bash -c 'sleep 300; true' 'a\u2060b\tc'"),
+      tmux_socket: paneSocket,
+    }),
+    /was not approved/,
+  );
+  approvalAnswer = approve;
+  const cleaned = approvals.at(-1);
+  assert.match(cleaned.subject.cmdline, /ab c/);
+  for (const text of [
+    cleaned.summary,
+    ...Object.values(cleaned.subject),
+    ...Object.keys(cleaned.actor),
+    ...Object.values(cleaned.actor),
+  ]) {
+    assert.equal(typeof text, "string");
+    assert.doesNotMatch(text, /[\p{Cc}\p{Cf}]/u, `unsafe approval text: ${JSON.stringify(text)}`);
+  }
 
   // A subagent's adoption goes to the parent's approver through the job broker, with its log read
   // through the supervisor.
