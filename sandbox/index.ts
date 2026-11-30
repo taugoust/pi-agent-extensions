@@ -151,8 +151,11 @@ import type {
   DirenvRefreshState,
 } from "./api.js";
 import {
+  agentSHRuntimeDisposition,
   agentSHSupervisorProtocol,
   classifyAgentSHStartup,
+  failAgentSHChildRun,
+  isAgentSHChildProcess,
   type AgentSHStartupClassification,
   type AgentSHSupervisorProtocol,
 } from "../shared/agentsh-mode.js";
@@ -3740,6 +3743,10 @@ async function attachToSocket(
     );
   }
 
+  // A subagent child has no detached control token, so AgentSH answers its approval polls with
+  // 403. The parent's watcher already shows approvals for the shared session.
+  if (mode !== "mock-ndjson" && isAgentSHChildProcess()) return;
+
   state.watcher =
     mode === "mock-ndjson"
       ? new MockApprovalWatcher(
@@ -4603,7 +4610,8 @@ export default function sandbox(pi: ExtensionAPI) {
     state.autoRecent = [];
   };
 
-  globalThis.__AGENTSH_PI__ = createGlobalAPI(state);
+  const api = createGlobalAPI(state);
+  globalThis.__AGENTSH_PI__ = api;
 
   pi.on("session_start", async (_event, ctx) => {
     state.shuttingDown = false;
@@ -4613,6 +4621,26 @@ export default function sandbox(pi: ExtensionAPI) {
     } catch {
       // Status bar carries the error. Avoid startup notification spam.
     }
+  });
+
+  // A subagent child without its parent's supervisor can't run tools. Fail the run so the parent
+  // reports an error instead of the child's account of refused tools.
+  const childSupervisorUnavailable = () => {
+    if (!isAgentSHChildProcess()) return undefined;
+    if (agentSHRuntimeDisposition(startup, api.getSupervisorState()).kind !== "unavailable")
+      return undefined;
+    return state.lastError || `supervisor is ${state.status || "inactive"}`;
+  };
+  pi.on("agent_start", async (_event, ctx) => {
+    const reason = childSupervisorUnavailable();
+    if (reason) failAgentSHChildRun(reason, () => ctx.abort());
+  });
+  pi.on("tool_call", async (event, ctx) => {
+    if (!["bash", "write", "edit", "read"].includes(event.toolName)) return;
+    const reason = childSupervisorUnavailable();
+    if (!reason) return;
+    failAgentSHChildRun(reason, () => ctx.abort());
+    return { block: true, reason: `AgentSH supervisor is unavailable: ${reason}` };
   });
 
   pi.on("session_shutdown", async (event) => {

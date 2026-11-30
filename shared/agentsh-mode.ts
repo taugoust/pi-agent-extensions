@@ -89,6 +89,41 @@ export function classifyAgentSHStartup(
   };
 }
 
+/**
+ * True in a Pi process that AgentSH started as a subagent of a supervised parent. The parent
+ * owns approvals for the shared session, so the child never polls them.
+ */
+export function isAgentSHChildProcess(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return value(env, "AGENTSH_CHILD_CAPABILITY") !== "";
+}
+
+/**
+ * Fail an AgentSH subagent run that cannot reach the parent's supervisor. A clean exit would let
+ * the parent report the child's tool refusals as a normal result, so record a failing exit code
+ * and stop the run. Returns false outside a subagent child.
+ */
+export function failAgentSHChildRun(
+  reason: string,
+  abort?: () => void,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!isAgentSHChildProcess(env)) return false;
+  process.exitCode = 1;
+  try {
+    process.stderr.write(`AgentSH subagent cannot reach its supervisor: ${reason}\n`);
+  } catch {
+    // The exit code still fails the run.
+  }
+  try {
+    abort?.();
+  } catch {
+    // Nothing is running to abort.
+  }
+  return true;
+}
+
 /** Return the protocol implemented by the sandbox supervisor client. */
 export function agentSHSupervisorProtocol(
   startup: AgentSHStartupClassification,
