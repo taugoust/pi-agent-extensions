@@ -2983,7 +2983,7 @@ export default function (pi: ExtensionAPI) {
     if (extensionShutDown) return undefined;
     if (process.platform !== "linux") return undefined;
     if (!tuiNative) {
-      tuiNative = new TuiNativeManager(
+      const manager = new TuiNativeManager(
         nativeTuiStateRoot(process.env, os.homedir()),
         nativeDisposition,
         () => {
@@ -3006,7 +3006,7 @@ export default function (pi: ExtensionAPI) {
             readInheritedSessionRoutingProfile(ctx),
           ),
       );
-      tuiNative.activate(
+      manager.activate(
         stableSessionId(ctx),
         (update) => {
           if (lifecycleClosing) return false;
@@ -3017,6 +3017,9 @@ export default function (pi: ExtensionAPI) {
           pi.appendEntry("subagent-notification-failure", { message });
         },
       );
+      // Cache only after activation succeeds. A failed manager stays closed, so the next call
+      // must build a new one and retry the owner lease.
+      tuiNative = manager;
     }
     return tuiNative;
   };

@@ -47,6 +47,14 @@ function installRecord(manager: any, owner: string, update: (record: any) => any
   return { lock, ownerFile, record };
 }
 
+function writeLegacyLock(lock: string, record: { pid: number; token?: string }) {
+  writeFileSync(lock, JSON.stringify(record), { mode: 0o600 });
+}
+
+function leftoverRetiredLocks(root: string) {
+  return readdirSync(root).filter((name) => name.startsWith(".owner-retired-"));
+}
+
 function staleRecord(record: any) {
   return { ...record, pid: 2147483000, processToken: "2147483000:1" };
 }
@@ -262,6 +270,48 @@ if (childMode) {
         assert.equal(existsSync(lockPath(manager, owner)), true, owner);
       }
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a legacy file lock whose owner is gone is reclaimed", () => {
+    const { root, manager } = fixture();
+    const owner = "legacy-dead";
+    try {
+      const lock = lockPath(manager, owner);
+      writeLegacyLock(lock, { pid: 2147483000, token: "2147483000:1" });
+      const lease = manager.tryOwnerLease(owner);
+      assert.ok(lease);
+      assert.equal(manager.ownerLockSnapshot(lock).record.pid, process.pid);
+      assert.deepEqual(leftoverRetiredLocks(root), []);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a legacy file lock held by a live process is kept", () => {
+    const { root, manager } = fixture();
+    const owner = "legacy-live";
+    try {
+      const lock = lockPath(manager, owner);
+      const live = { pid: process.pid, token: manager.processToken(process.pid) };
+      writeLegacyLock(lock, live);
+      assert.equal(manager.tryOwnerLease(owner), undefined);
+      assert.deepEqual(JSON.parse(readFileSync(lock, "utf8")), live);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("activation succeeds once a dead legacy owner is reclaimed", () => {
+    const { root, manager } = fixture();
+    const owner = "legacy-activate";
+    try {
+      writeLegacyLock(lockPath(manager, owner), { pid: 2147483000, token: "2147483000:1" });
+      manager.activate(owner);
+      assert.equal(manager.closed, false);
+    } finally {
+      manager.shutdown(false);
       rmSync(root, { recursive: true, force: true });
     }
   });
