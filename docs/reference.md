@@ -424,31 +424,49 @@ fallback, when the supervisor is unavailable, isn't the REST supervisor, or does
 In that mode, logs of watches and of pid adoption are read through the supervisor's `read_file` in
 byte mode, so its file policy and approvals apply; this needs a supervisor that advertises
 `read_file.byte_range`. The first read happens in the tool call, so any approval prompt belongs to
-it, and the watch service then follows the log over the supervisor socket. A new device or inode
-counts as rotation and a smaller size as truncation. A later denial, or the end of the AgentSH
-session, ends the watch with a `denied` event. A watch is one operation: if the user allowed its
-first read once, Pi approves the watch's later polls of the same path while the file keeps the same
-device and inode. The grant ends when the watch stops, and a rotated or replaced file asks again.
+it, and the watch service then follows the log over the supervisor socket, with at most one read in
+flight per watch and a growing pause after read errors. Each later read names the device and inode
+of the first one (`expect_device`, `expect_inode`), so AgentSH returns no content from another file.
+When AgentSH reports `file_identity_changed`, the watch records a rotation and reads the new file
+from its start on the next poll; a smaller size counts as truncation. A later denial, or the end of
+the AgentSH session, ends the watch with a `denied` event. A watch is one operation: the approval
+for its first read says that it also covers the watch's polls of the file, and if the user allows it
+once, Pi approves the watch's later reads of the same path. The grant ends when the watch stops or
+sees the file change, at the watch's `watch_timeout_ms`, and after a day at the latest; after that
+Pi asks again. Reads of adopted logs name the tool call and any subagent.
+
 Adopting a pane or a pid needs an approval of that exact pane or process. Pi asks AgentSH for it
 with `request_approval` (the supervisor must list `pane` and `process` in `approvals.request_kinds`,
 otherwise the error says to update AgentSH), so it appears with the other AgentSH approvals and gets
-the same automatic answers and prompt. The prompt shows the tmux socket, pane ID, current command
-and directory (or the pid, its command line and its log), and says what it grants: reading,
-signalling and cancelling that pane only, or watching that process and its log. It offers only Allow
-once and Deny once. A replaced pane or process needs a new approval. Automatic approval may come
-only from the classifier when the latest user message clearly asks to follow that pane or its
-command; a pane running an interactive shell or something that may prompt for a secret (such as ssh,
-sudo, gpg, pinentry or pass, or a title asking for a password) always goes to the user. Rules and
-remembered answers don't apply. A delegated native child's adoption runs in the parent through the
-job broker. An AgentSH subagent asks AgentSH with its child capability, so the parent's relay shows
-the request as the child's. AgentSH subagents can adopt, but can't watch logs, since the watch
-service would poll from outside the child. After approval the pane is read with host tmux as in
-native mode. Arbitrary tmux commands and pane input are not exposed as job-tool operations. Reaping
-revalidates server, process and pane ownership; stale identities fail closed rather than risking an
-unrelated pane. Startup uses a runner/controller identity handshake and a bounded,
-cancellation-aware launch gate. If a caller-window split is explicitly rejected for lack of space,
-the backend may retile that same window and retry once; it never creates a hidden visible-job
-session or closes an unrelated pane.
+the same automatic answers and prompt, with only Allow once and Deny once. A pane adoption covers
+the job in the pane's foreground when it is approved (its process group leader and start token), not
+the shell around it. The prompt shows the tmux socket, pane ID, directory, title and the command
+line of every process of that job; for a pid it shows the command line and the log. Secret-looking
+arguments (credentials in URLs, `-p<value>`, `--password=`, tokens) are hidden before the request
+leaves Pi, and control characters never reach the prompt. While the job runs, Pi reads the pane, and
+`signal` and `cancel` reach only the job's process group; cancelling leaves the pane and its shell
+running, and reaping only releases the pane. When the job ends or another job takes the foreground,
+the adoption ends: the job is reported as ended (exit status unavailable), the pane is no longer
+captured, and signal and cancel are refused. Following the next job needs a new approval, and so
+does a replaced pane or process, an adoption made by another Pi process, and a pane the parent wants
+to take over from one of its children. Automatic approval may come only from the classifier, which
+sees the subject as untrusted data without the socket, title and start tokens, and only when the
+latest user message clearly asks to follow that pane or its command. A denial, and a classifier
+answer to ask, hold for retries of the same pane or process. The request always goes to the user
+when any process of the foreground job is an interactive shell (also after `docker exec -it`,
+`kubectl exec`, `ssh host` or in `nix shell`/`nix develop` without a command, `script`, `screen`,
+`tmux` or `zellij`), a REPL (`python`, `node`, `irb`, `ghci` and similar without a script), or
+something that may prompt for a secret (such as `ssh`, `sudo`, `gpg`, `pinentry`, `pass`,
+`mysql -p`, `psql`, `git credential`, `docker`/`npm`/`gh` login, `ssh-add`, `kinit`, or a title
+asking for a password). A delegated native child's adoption runs in the parent through the job
+broker. An AgentSH subagent asks AgentSH with its child capability, so the parent's relay shows the
+request as the child's. AgentSH subagents can adopt, but can't watch logs, since the watch service
+would poll from outside the child. Arbitrary tmux commands and pane input are not exposed as
+job-tool operations. Reaping revalidates server, process and pane ownership; stale identities fail
+closed rather than risking an unrelated pane. Startup uses a runner/controller identity handshake
+and a bounded, cancellation-aware launch gate. If a caller-window split is explicitly rejected for
+lack of space, the backend may retile that same window and retry once; it never creates a hidden
+visible-job session or closes an unrelated pane.
 
 </details>
 <details>

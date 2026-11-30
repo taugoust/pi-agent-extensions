@@ -14,6 +14,7 @@ import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { TmuxBackend } from "./tmux.js";
 import { reapExpiredRetrieved } from "./retention.js";
+import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
 
 const tmux = process.env.TEST_TMUX;
@@ -63,6 +64,15 @@ const readBytes = (body) => {
   }
   try {
     const info = fstatSync(fd);
+    // AgentSH returns no content for a file that isn't the one the caller expects.
+    if (
+      body.expect_device !== undefined &&
+      (info.dev !== body.expect_device || info.ino !== body.expect_inode)
+    )
+      return {
+        status: 409,
+        body: { code: "file_identity_changed", error: `${body.path} changed`, path: body.path },
+      };
     const length =
       body.byte_offset > info.size ? 0 : Math.min(body.max_bytes, info.size - body.byte_offset);
     const content = Buffer.alloc(length);
@@ -234,6 +244,8 @@ globalThis.__AGENTSH_PI__ = {
       byte_offset: options.byteOffset,
       max_bytes: options.maxBytes,
       actor: options.actor,
+      expect_device: options.expectDevice,
+      expect_inode: options.expectInode,
     });
     if (reply.status !== 200) throw new Error(reply.body.error);
     return reply.body.result;
@@ -581,6 +593,8 @@ try {
   assert.equal(inProcessReads.at(-1).path, logFile);
   assert.equal(inProcessReads.at(-1).byteOffset, 0);
   assert.equal(inProcessReads.at(-1).actor.tool_call_id, `supervised-call-${callNumber}`);
+  // The approval for the first read says it also covers the watch's polls of this file.
+  assert.match(inProcessReads.at(-1).actor.label, /covers the watch's polls of this file until/);
   const allEvents = async (id) =>
     (await call({ action: "events", watch_id: id, after_sequence: 0 })).details;
   const hasEvent = async (id, predicate) => (await allEvents(id)).events.some(predicate);
@@ -597,22 +611,26 @@ try {
         body.path === logFile &&
         Number.isSafeInteger(body.byte_offset) &&
         body.actor?.label === "Pi background_job watch" &&
-        body.actor?.tool_call_id === logWatchId,
+        body.actor?.tool_call_id === logWatchId &&
+        body.expect_device === statSync(logFile).dev &&
+        body.expect_inode === statSync(logFile).ino,
     ),
-    "the watch runner did not read through the supervisor socket as the watch",
+    "the watch runner did not read through the supervisor socket as the watch, expecting the file",
   );
   const logGrant = watchGrants.find((grant) => grant.watchId === logWatchId);
   assert.ok(logGrant, "the watch offered no grant for its first read");
   assert.equal(logGrant.toolCallId, logWatchCall);
   assert.equal(logGrant.path, logFile);
   assert.equal(logGrant.realPath, realpathSync(logFile));
-  assert.equal(logGrant.inode, statSync(logFile).ino);
+  // The grant lasts a day at most; AgentSH enforces the file identity on every poll.
+  assert.ok(Math.abs(logGrant.expiresAt - (Date.now() + 24 * 3600_000)) < 60_000);
   assert.equal(logGrant.active(), true);
   assert.ok(
     !(await hasEvent(logWatchId, (event) => event.rule === "old")),
     "a watch from the end matched old lines",
   );
-  // A rotated log starts over from the new file's beginning.
+  // A rotated log starts over from the new file's beginning. AgentSH refuses the poll that
+  // expected the old file, the grant for it ends, and the next poll reads the new file afresh.
   await rename(logFile, `${logFile}.1`);
   await writeFile(logFile, "stage-rotated\n");
   await waitFor(
@@ -620,6 +638,13 @@ try {
       (await hasEvent(logWatchId, (event) => event.kind === "rotated")) &&
       (await hasEvent(logWatchId, (event) => event.text === "stage-rotated")),
     "the supervised watch did not follow a rotated log",
+  );
+  assert.equal(logGrant.active(), false, "the grant outlived the file the user allowed");
+  assert.ok(
+    readRequests.some(
+      (body) => body.path === logFile && body.byte_offset === 0 && body.expect_inode === undefined,
+    ),
+    "the rotated log was not read afresh",
   );
   // So does a truncated one.
   await writeFile(logFile, "stage-cut\n");
@@ -637,7 +662,7 @@ try {
   );
   denyReads = false;
   assert.equal((await allEvents(logWatchId)).status, "failed");
-  assert.equal(logGrant.active(), false, "a failed watch kept its read grant");
+  assert.equal(logGrant.active(), false, "a failed watch kept a read grant");
   assert.match(
     (await allEvents(logWatchId)).events.find((event) => event.kind === "denied").text,
     /denied by policy/,
@@ -650,6 +675,16 @@ try {
   });
   const stoppedGrant = watchGrants.find((grant) => grant.watchId === stopped.details.watch_id);
   assert.equal(stoppedGrant.active(), true);
+  // A watch timeout below a day caps the grant.
+  const short = await call({
+    action: "watch",
+    log_path: logFile,
+    patterns: [{ name: "x", match: "x" }],
+    watch_timeout_ms: 5000,
+  });
+  const shortGrant = watchGrants.find((grant) => grant.watchId === short.details.watch_id);
+  assert.ok(shortGrant.expiresAt <= Date.now() + 5000, "the grant outlived the watch timeout");
+  await call({ action: "unwatch", watch_id: short.details.watch_id });
   await call({ action: "unwatch", watch_id: stopped.details.watch_id });
   assert.equal(stoppedGrant.active(), false, "a stopped watch kept its read grant");
   assert.ok(endedGrants.includes(stopped.details.watch_id), "unwatch did not end the grant");
@@ -711,6 +746,10 @@ try {
       /adopted-line-1/,
     );
     assert.ok(inProcessReads.length > readsBeforeOutput, "the log was not read via AgentSH");
+    // The read names the tool call and expects the adopted file.
+    assert.equal(inProcessReads.at(-1).actor.tool_call_id, `supervised-call-${callNumber}`);
+    assert.equal(inProcessReads.at(-1).expectInode, statSync(adoptedLog).ino);
+    assert.equal(inProcessReads.at(-1).expectDevice, statSync(adoptedLog).dev);
     await appendFile(adoptedLog, "adopted-line-2\n");
     assert.match(
       (await call({ action: "output", job_id: adoptedId })).content[0].text,
@@ -723,6 +762,12 @@ try {
       adoptedId,
     );
     assert.equal(approvals.length, approvalsBefore);
+    // An adoption made by another Pi process needs this process's own approval.
+    const adoptedMetadata = (await manager.get(adoptedId)).metadata;
+    await store.replaceMetadata({ ...adoptedMetadata, ownerPid: adoptedMetadata.ownerPid + 1 });
+    await call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog });
+    assert.equal(approvals.length, approvalsBefore + 1, "another process's adoption was reused");
+    await store.replaceMetadata(adoptedMetadata);
     await assert.rejects(
       call({ action: "signal", job_id: adoptedId, signal: "SIGINT" }),
       /observation-only/,
@@ -735,7 +780,8 @@ try {
     process.kill(adoptee.pid, "SIGKILL");
   }
 
-  // Pane adoption asks for approval of exactly that pane, then reads, signals and cancels only it.
+  // Pane adoption asks for approval of exactly that pane and the job in its foreground, then
+  // reads the pane, signals and cancels only that job.
   const paneSocket = join(work, "panes.sock");
   const paneCommand = "trap 'echo got-int' INT; echo pane-output; while :; do sleep 1; done";
   execFileSync(tmux, [
@@ -753,7 +799,7 @@ try {
     "40",
     "-s",
     "panes",
-    paneCommand,
+    "sleep 3000",
   ]);
   const newPane = (command) =>
     execFileSync(
@@ -761,11 +807,13 @@ try {
       ["-S", paneSocket, "new-window", "-d", "-c", work, "-P", "-F", "#{pane_id}", command],
       { encoding: "utf8" },
     ).trim();
-  const paneId = execFileSync(
-    tmux,
-    ["-S", paneSocket, "display-message", "-p", "-t", "panes", "#{pane_id}"],
-    { encoding: "utf8" },
-  ).trim();
+  const paneId = newPane(paneCommand);
+  const paneField = (pane, format) =>
+    execFileSync(tmux, ["-S", paneSocket, "display-message", "-p", "-t", pane, format], {
+      encoding: "utf8",
+    }).trim();
+  const keys = (pane, ...input) =>
+    execFileSync(tmux, ["-S", paneSocket, "send-keys", "-t", pane, ...input]);
   const jobsBeforePane = (await store.listIds()).length;
   approvalAnswer = async () => ({ approved: false });
   await assert.rejects(
@@ -780,7 +828,13 @@ try {
   assert.equal(paneApproval.subject.cwd, realpathSync(work));
   assert.match(paneApproval.subject.cmdline, /trap/);
   assert.match(paneApproval.subject.pane_start, /^linux-proc:/);
-  assert.equal(paneApproval.summary, `Let Pi read, signal and cancel tmux pane ${paneId} only`);
+  assert.equal(paneApproval.subject.pid, paneField(paneId, "#{pane_pid}"));
+  assert.match(paneApproval.subject.start_token, /^linux-proc:/);
+  assert.equal(
+    paneApproval.summary,
+    `Let Pi read tmux pane ${paneId} while its foreground job runs, and signal or cancel that ` +
+      "job only",
+  );
   assert.ok(Object.values(paneApproval.subject).every((value) => typeof value === "string"));
   approvalAnswer = approve;
   const paneJob = await call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket });
@@ -805,6 +859,62 @@ try {
   );
   assert.equal((await call({ action: "cancel", job_id: paneJobId })).details.status, "cancelled");
 
+  // In an interactive shell the adoption covers the job in the foreground, not the shell: when
+  // that job ends, so does the adoption, and the shell is neither read, signalled nor cancelled.
+  const shellPane = newPane("bash --norc --noprofile -i");
+  const startJob = async (command) => {
+    keys(shellPane, command, "Enter");
+    await waitFor(
+      () => paneField(shellPane, "#{pane_current_command}") === "sleep",
+      "the shell did not start its job",
+    );
+  };
+  await startJob("sleep 302");
+  const shellJob = await call({ action: "adopt", pane_id: shellPane, tmux_socket: paneSocket });
+  const shellJobId = shellJob.details.job_id;
+  assert.equal(approvals.at(-1).subject.cmdline, "sleep 302");
+  assert.equal(approvals.at(-1).subject.command, "sleep");
+  assert.notEqual(approvals.at(-1).subject.pid, paneField(shellPane, "#{pane_pid}"));
+  assert.equal((await manager.get(shellJobId)).status, "running");
+  keys(shellPane, "C-c");
+  await waitFor(
+    async () => (await call({ action: "status", job_id: shellJobId })).details.status === "lost",
+    "the adoption outlived its foreground job",
+  );
+  assert.match(
+    (await call({ action: "status", job_id: shellJobId })).content[0].text,
+    /foreground job ended/,
+  );
+  await assert.rejects(
+    call({ action: "signal", job_id: shellJobId, signal: "SIGINT" }),
+    /foreground job of .* has ended/,
+  );
+  keys(shellPane, "echo after-end-marker", "Enter");
+  await sleep(300);
+  assert.doesNotMatch(
+    (await call({ action: "output", job_id: shellJobId })).content[0].text,
+    /after-end-marker/,
+    "the shell was read after the adopted job ended",
+  );
+  // A new job in the same pane needs a new approval; cancelling it leaves the shell running.
+  await startJob("sleep 303");
+  const approvalsBeforeNewJob = approvals.length;
+  const nextJob = await call({ action: "adopt", pane_id: shellPane, tmux_socket: paneSocket });
+  assert.equal(approvals.length, approvalsBeforeNewJob + 1, "a new foreground job was not asked");
+  assert.notEqual(nextJob.details.job_id, shellJobId);
+  assert.equal(
+    (await call({ action: "cancel", job_id: nextJob.details.job_id })).details.status,
+    "cancelled",
+  );
+  await waitFor(
+    () => paneField(shellPane, "#{pane_current_command}") === "bash",
+    "cancel left the adopted job running",
+  );
+  assert.equal(paneField(shellPane, "#{pane_dead}"), "0", "cancel stopped the shell");
+  await call({ action: "reap", job_id: nextJob.details.job_id });
+  await call({ action: "reap", job_id: shellJobId });
+  assert.equal(paneField(shellPane, "#{pane_dead}"), "0", "reap closed the shell's pane");
+
   // The approval is bound to the pane's identity: a pane replaced while the approval was open is
   // refused, and adopting it again asks again.
   const replaced = newPane("sleep 300");
@@ -823,6 +933,20 @@ try {
   assert.match(approvals.at(-1).subject.cmdline, /sleep 301/);
   assert.notEqual(approvals.at(-1).subject.pane_start, approvals.at(-2).subject.pane_start);
 
+  // Secret-looking arguments never leave Pi, and every process of the foreground job is listed.
+  approvalAnswer = async () => ({ approved: false });
+  await assert.rejects(
+    call({
+      action: "adopt",
+      pane_id: newPane("bash -c 'sleep 300; true' job --password=hunter2"),
+      tmux_socket: paneSocket,
+    }),
+    /was not approved/,
+  );
+  approvalAnswer = approve;
+  assert.match(approvals.at(-1).subject.cmdline, /--password=\*\*\* \| sleep 300/);
+  assert.doesNotMatch(JSON.stringify(approvals.at(-1)), /hunter2/);
+
   // A subagent's adoption goes to the parent's approver through the job broker, with its log read
   // through the supervisor.
   const childId = `subagent-child-${"a".repeat(24)}`;
@@ -838,6 +962,19 @@ try {
   const brokeredRecord = await manager.get(brokered.details.job_id);
   assert.equal(brokeredRecord.metadata.childId, childId);
   assert.equal(brokeredRecord.metadata.observed.supervised, true);
+  // Its log reads name the subagent.
+  await globalThis.__paeParentJobBrokerV1.execute(
+    { sessionId: "supervised-session", childId, cwd: work },
+    "child-output-1",
+    { action: "output", job_id: brokered.details.job_id },
+  );
+  assert.equal(inProcessReads.at(-1).actor.subagent_id, childId);
+  assert.match(inProcessReads.at(-1).actor.tool_call_id, /^child-job-/);
+  // The parent doesn't take over a child's pane without its own approval.
+  const approvalsBeforeParent = approvals.length;
+  await call({ action: "adopt", pane_id: childPane, tmux_socket: paneSocket });
+  assert.equal(approvals.length, approvalsBeforeParent + 1, "the parent reused a child's pane");
+  assert.equal(approvals.at(-1).actor.kind, "tool");
 
   // An AgentSH child asks AgentSH the same way, and the parent's relay answers it. Its pid
   // adoption reads the log in process.
@@ -882,6 +1019,121 @@ try {
   );
   supervisorMetadata = withApprovals;
   assert.equal(approvals.length, approvalsBeforeOld);
+
+  // The watch service keeps at most one supervised read in flight per watch and never waits for
+  // it, so a native watch keeps its pace while a supervisor read hangs. Read errors back off.
+  const runnerRoot = join(work, "runner-watches");
+  await rm(runnerRoot, { recursive: true, force: true });
+  execFileSync("mkdir", ["-m", "700", "-p", runnerRoot]);
+  const nativeLog = join(work, "native.log");
+  await writeFile(nativeLog, "");
+  const watchRecord = (extra) => ({
+    version: 1,
+    status: "running",
+    patterns: [{ name: "stage", match: "stage-" }],
+    pollMs: 250,
+    offset: 0,
+    pending: "",
+    sequence: 0,
+    droppedThrough: 0,
+    events: [],
+    ...extra,
+  });
+  const nativeInfo = statSync(nativeLog);
+  const nativeFile = join(runnerRoot, `watch-${"1".repeat(24)}.json`);
+  const hangingFile = join(runnerRoot, `watch-${"2".repeat(24)}.json`);
+  saveWatch(
+    nativeFile,
+    watchRecord({ path: nativeLog, device: nativeInfo.dev, inode: nativeInfo.ino }),
+  );
+  saveWatch(
+    hangingFile,
+    watchRecord({
+      path: "/hanging.log",
+      supervised: { path: "/hanging.log" },
+      device: 1,
+      inode: 1,
+    }),
+  );
+  let hangingReads = 0;
+  let release;
+  const hung = new Promise((resolve) => (release = resolve));
+  let serving = true;
+  const served = serveWatches(runnerRoot, {
+    stop: () => !serving,
+    read: async () => {
+      hangingReads++;
+      await hung;
+      throw new Error("supervisor gone");
+    },
+  });
+  await appendFile(nativeLog, "stage-native\n");
+  await waitFor(
+    () => readWatch(nativeFile).events.some((event) => event.text === "stage-native"),
+    "a hanging supervised read stalled a native watch",
+  );
+  await sleep(600);
+  assert.equal(hangingReads, 1, "more than one supervised read was in flight for a watch");
+  release();
+  serving = false;
+  await served;
+  const failingWatch = join(runnerRoot, `watch-${"3".repeat(24)}.json`);
+  saveWatch(
+    failingWatch,
+    watchRecord({ path: "/f.log", supervised: { path: "/f.log" }, device: 1, inode: 1 }),
+  );
+  const broken = async () => {
+    throw new Error("connection refused");
+  };
+  let runnerWatch = await scanSupervisedWatch(failingWatch, Date.now(), broken);
+  assert.equal(runnerWatch.failures, 1);
+  assert.ok(runnerWatch.nextPoll - Date.now() > 250, "a read error did not back off");
+  runnerWatch = await scanSupervisedWatch(failingWatch, runnerWatch.nextPoll, broken);
+  assert.equal(runnerWatch.failures, 2);
+  assert.ok(
+    runnerWatch.nextPoll - Date.now() > 750,
+    "repeated read errors did not back off further",
+  );
+  assert.equal(runnerWatch.events.filter((event) => event.kind === "read-error").length, 1);
+  // AgentSH's file_identity_changed is a rotation: the next poll reads the new file afresh.
+  const rotating = join(runnerRoot, `watch-${"4".repeat(24)}.json`);
+  saveWatch(
+    rotating,
+    watchRecord({ path: "/r.log", supervised: { path: "/r.log" }, device: 7, inode: 8, offset: 5 }),
+  );
+  const expectations = [];
+  runnerWatch = await scanSupervisedWatch(
+    rotating,
+    Date.now(),
+    async (_source, _offset, _max, expect) => {
+      expectations.push(expect);
+      const error = new Error("changed");
+      error.code = "file_identity_changed";
+      throw error;
+    },
+  );
+  assert.deepEqual(expectations, [{ device: 7, inode: 8 }]);
+  assert.ok(runnerWatch.events.some((event) => event.kind === "rotated"));
+  assert.equal(runnerWatch.offset, 0);
+  assert.equal(runnerWatch.device, undefined);
+  runnerWatch = await scanSupervisedWatch(
+    rotating,
+    runnerWatch.nextPoll,
+    async (_s, offset, _m, expect) => {
+      expectations.push(expect);
+      return {
+        size: 9,
+        byteOffset: offset,
+        nextByteOffset: 9,
+        eof: true,
+        device: 7,
+        inode: 9,
+        content: Buffer.from("stage-new\n".slice(0, 9)),
+      };
+    },
+  );
+  assert.equal(expectations[1], undefined, "the rotated file was read with the old identity");
+  assert.equal(runnerWatch.inode, 9);
 
   // Auto-reap removes retrieved supervised jobs like native ones.
   const retrievedAt = await store.readRetrieved(outputJob);

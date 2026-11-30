@@ -132,6 +132,8 @@ export type SupervisorAPI = {
     options?: {
       byteOffset?: number;
       maxBytes?: number;
+      expectDevice?: number;
+      expectInode?: number;
       actor?: Record<string, unknown>;
       signal?: AbortSignal;
     },
@@ -146,8 +148,7 @@ export type SupervisorAPI = {
     toolCallId: string;
     path: string;
     realPath?: string;
-    device: number;
-    inode: number;
+    expiresAt: number;
     active: () => boolean;
   }): boolean;
   endWatchReads?(watchId: string): void;
@@ -185,8 +186,18 @@ export function supervisedLogAccess(
   return {
     source: { socketPath: state.socketPath, sessionId: state.sessionId, actor },
     logPath: (path) => api.toSupervisorPath(path, cwd),
-    read: async (path, byteOffset, maxBytes) =>
-      normalizeByteRead(await read(path, { byteOffset, maxBytes, actor, signal })),
+    read: async (path, byteOffset, maxBytes, options) =>
+      normalizeByteRead(
+        await read(path, {
+          byteOffset,
+          maxBytes,
+          actor: { ...actor, ...options?.actor },
+          signal,
+          ...(options?.expect
+            ? { expectDevice: options.expect.device, expectInode: options.expect.inode }
+            : {}),
+        }),
+      ),
     grant: (grant) =>
       typeof actor.tool_call_id === "string" && typeof api.grantWatchReads === "function"
         ? api.grantWatchReads({ ...grant, toolCallId: actor.tool_call_id }) === true
@@ -210,7 +221,7 @@ export function adoptionGate(
     (access ??= supervisedLogAccess(api, cwd, actor, signal, { inProcessOnly: true }));
   return {
     logPath: (path) => logs().logPath(path),
-    read: (path, byteOffset, maxBytes) => logs().read(path, byteOffset, maxBytes),
+    read: (path, byteOffset, maxBytes, options) => logs().read(path, byteOffset, maxBytes, options),
     async approve(request) {
       // AgentSH hosts the approval, so the parent's relay answers it for children too.
       const what = request.kind === "pane" ? request.subject.pane_id : `pid ${request.subject.pid}`;
@@ -516,10 +527,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
           const actor = { kind: "tool", label: "Pi background_job" };
-          service.supervisedLogs = (path, byteOffset, maxBytes) =>
+          service.supervisedLogs = (path, byteOffset, maxBytes, options) =>
             supervisedLogAccess(supervisorAPI(), process.cwd(), actor, undefined, {
               inProcessOnly: true,
-            }).read(path, byteOffset, maxBytes);
+            }).read(path, byteOffset, maxBytes, options);
         }
         return service;
       })();
@@ -1350,7 +1361,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
               ? preview(record.metadata.name, 80)
               : preview(record.metadata.command, 80);
             reapedJobNames.set(id, renderedJobName);
-            const snapshot = await service.output(id);
+            const snapshot = await service.output(id, { actor });
             const finalRecord = await service.get(id);
             if (finalRecord.result) await service.store.markNotified(id);
             const streams = await service.streamOutput(finalRecord.metadata.id);

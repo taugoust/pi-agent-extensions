@@ -6,6 +6,7 @@ import {
 } from "../shared/readonly-job-ancestry.ts";
 import type { JobPlacement } from "../shared/background-job.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import { constants, writeFileSync } from "node:fs";
 import { access, lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative } from "node:path";
@@ -15,10 +16,17 @@ import {
   inspectPane,
   describePane,
   describeProcess,
+  foregroundJob,
+  requireSameJob,
+  signalJob,
+  cancelJob,
+  jobEnded,
+  JobEndedError,
   capturePane,
   claimPane,
   cancelPane,
   reapPane,
+  releasePane,
   signalPane,
   requireSamePane,
   requireAvailablePane,
@@ -74,6 +82,12 @@ export type SupervisedLogReader = (
   path: string,
   byteOffset: number,
   maxBytes: number,
+  options?: {
+    /** AgentSH refuses to return content unless the opened file has this identity. */
+    expect?: { device: number; inode: number };
+    /** Who reads: merged into the read's actor. */
+    actor?: Record<string, unknown>;
+  },
 ) => Promise<SupervisedByteRead>;
 
 /**
@@ -178,20 +192,29 @@ function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
 }
 
 /** The approval subject for a pane: where it is, what runs in it and its exact identity. */
-async function paneSubject(tmux: string, pane: PaneObservation): Promise<AdoptionSubject> {
+async function paneSubject(
+  tmux: string,
+  pane: PaneObservation,
+  job: { pid: number; token: string },
+): Promise<AdoptionSubject> {
   const id = pane.identity;
-  const description = await describePane(tmux, pane);
+  const description = await describePane(tmux, pane, job);
   return {
     kind: "pane",
-    summary: `Let Pi read, signal and cancel tmux pane ${id.paneId} only`,
+    summary:
+      `Let Pi read tmux pane ${id.paneId} while its foreground job runs, and signal or cancel ` +
+      "that job only",
     subject: {
       tmux_socket: id.socket,
       pane_id: id.paneId,
       pane_start: id.paneToken ?? "(ended pane)",
-      command: description.command,
-      cmdline: description.commandLine,
+      pid: String(job.pid),
+      start_token: job.token,
+      command: redactCommandLine(description.command),
+      // Every process of the foreground job, leader first, separated by " | ".
+      cmdline: redactCommandLine(description.commandLine),
       cwd: description.cwd,
-      title: description.title,
+      title: redactCommandLine(description.title),
     },
   };
 }
@@ -516,17 +539,23 @@ export class BackgroundJobManager {
         throw new Error("Pane and optional log must be within the delegated cwd");
     };
     let supervisedLog: JobMetadata["observed"] | undefined;
+    // Supervised adoption covers the job in the pane's foreground, not the shell around it.
+    let job: { pid: number; token: string } | undefined;
     // Fail on a supervisor that can't read the log before asking for approval.
     if (request.gate && request.logPath) request.gate.logPath(request.logPath);
     if (request.gate && !(await this.ownsPane(pane, request.sessionId, request.childId))) {
-      // The approval names this exact pane. A replaced pane fails the identity check below.
+      // The approval names this exact pane and job. A replaced pane or a new foreground job
+      // fails the identity checks below.
       if (pane.cwd) within(await realpath(pane.cwd));
-      await request.gate.approve(await paneSubject(tmux, pane));
+      job = pane.dead ? undefined : await foregroundJob(pane.identity.panePid);
+      if (!job) throw new Error("The pane has no foreground job to adopt");
+      await request.gate.approve(await paneSubject(tmux, pane, job));
       const approved = pane.identity;
       pane = await inspectPane(tmux, request.paneId, request.socket);
       requireSamePane(approved, pane);
       if (!pane.dead && !pane.identity.paneToken)
         throw new PaneGoneError("Pane process identity changed after approval");
+      await requireSameJob({ ...pane.identity, job });
       await requireAvailablePane(pane);
       if (request.logPath)
         supervisedLog = await openSupervisedLog(
@@ -540,7 +569,8 @@ export class BackgroundJobManager {
     // already has a retained record. Lock order matches start/prune.
     return await this.store.withLock((assertOwned) =>
       this.store.withRetentionLock(async () => {
-        const records = await this.list(1000);
+        // An ended supervised adoption doesn't stand in for the job approved now.
+        const records = (await this.list(1000)).filter((r) => !(request.gate && r.result));
         const existing =
           records.find(
             (r) =>
@@ -592,7 +622,9 @@ export class BackgroundJobManager {
           };
           if (metadata.pane) {
             await assertOwned();
-            metadata.pane = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
+            const claimed = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
+            const boundJob = job ?? existing.metadata.pane?.job;
+            metadata.pane = boundJob ? { ...claimed, job: boundJob } : claimed;
           }
           await assertOwned();
           await this.store.replaceMetadata(metadata);
@@ -616,7 +648,8 @@ export class BackgroundJobManager {
         const id = `job-${randomBytes(12).toString("hex")}`;
         const supervised = request.supervised && supervisedRequest(request.supervised, request);
         await assertOwned();
-        const identity = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
+        const claimed = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
+        const identity = job ? { ...claimed, job } : claimed;
         const metadata: JobMetadata = {
           schemaVersion: 1,
           id,
@@ -677,8 +710,11 @@ export class BackgroundJobManager {
     const startToken = await processStartToken(request.pid);
     let supervisedLog: JobMetadata["observed"] | undefined;
     if (gate) {
+      // Only this Pi process's own live adoption is reused without a new approval.
       const existing = (await this.list(1000)).find(
         (r) =>
+          !r.result &&
+          r.metadata.ownerPid === process.pid &&
           r.metadata.sessionId === request.sessionId &&
           r.metadata.childId === request.childId &&
           r.metadata.observed?.pid === request.pid &&
@@ -772,11 +808,17 @@ export class BackgroundJobManager {
         const tmux = await resolveExecutable("tmux");
         const pane = await inspectPane(tmux, metadata.pane.paneId, metadata.pane.socket);
         requireSamePane(metadata.pane, pane);
+        // A supervised adoption ends with its foreground job, and nothing is captured after.
+        if (metadata.pane.job) {
+          if (pane.dead) throw jobEnded();
+          await requireSameJob(metadata.pane);
+        }
         let observationError: string | undefined;
         if (reconcile) {
           try {
             await this.cachePane(metadata, tmux);
           } catch (e) {
+            if (e instanceof JobEndedError) throw e;
             observationError = String(e);
           }
         }
@@ -793,6 +835,9 @@ export class BackgroundJobManager {
           return { metadata, status: "unavailable", observationError: String(error) };
         const lost = result("lost", null, String(error));
         if (reconcile) await this.store.publishResult(id, lost);
+        // Leave the pane free for others once the adopted job is gone.
+        if (reconcile && error instanceof JobEndedError)
+          await releasePane(await resolveExecutable("tmux"), metadata.pane).catch(() => undefined);
         return { metadata, result: lost, status: "lost" };
       }
     }
@@ -1041,8 +1086,14 @@ export class BackgroundJobManager {
     });
   }
 
-  async output(id: string): Promise<OutputSnapshot> {
-    return await this.store.withRetentionLock(() => this.readOutput(id, true));
+  /** actor names the tool call (and subagent) reading a supervised log. */
+  async output(
+    id: string,
+    options: { actor?: Record<string, unknown> } = {},
+  ): Promise<OutputSnapshot> {
+    return await this.store.withRetentionLock(() =>
+      this.readOutput(id, true, undefined, options.actor),
+    );
   }
 
   /** Read existing output without result reconciliation or notification writes. */
@@ -1060,10 +1111,16 @@ export class BackgroundJobManager {
     id: string,
     notify: boolean,
     authorize?: (metadata: JobMetadata) => void,
+    actor?: Record<string, unknown>,
   ): Promise<OutputSnapshot> {
     const record = await this.get(id, notify, authorize);
     if (record.metadata.observed && (this.supervisedLogs || record.metadata.observed.supervised))
-      return await this.readSupervisedLog(id, record.metadata.observed);
+      return await this.readSupervisedLog(id, record.metadata.observed, {
+        ...(record.metadata.childId
+          ? { kind: "subagent", subagent_id: record.metadata.childId }
+          : {}),
+        ...actor,
+      });
     if (record.metadata.observed) {
       const observed = record.metadata.observed;
       const fd = await open(
@@ -1147,6 +1204,7 @@ export class BackgroundJobManager {
   private async readSupervisedLog(
     id: string,
     observed: NonNullable<JobMetadata["observed"]>,
+    actor: Record<string, unknown>,
   ): Promise<OutputSnapshot> {
     const read = this.supervisedLogs;
     if (!read)
@@ -1154,7 +1212,10 @@ export class BackgroundJobManager {
         "This adopted log is read through the AgentSH supervisor, which is unavailable",
       );
     const tail = async (offset: number) => {
-      const chunk = await read(observed.logPath, offset, SUPERVISED_TAIL_BYTES);
+      const chunk = await read(observed.logPath, offset, SUPERVISED_TAIL_BYTES, {
+        expect: { device: observed.logDevice, inode: observed.logInode },
+        actor,
+      });
       if (chunk.device !== observed.logDevice || chunk.inode !== observed.logInode)
         throw new Error("Adopted log identity changed; re-adopt explicitly");
       return chunk;
@@ -1186,18 +1247,21 @@ export class BackgroundJobManager {
   ): Promise<boolean> {
     const existing = (await this.list(1000)).find(
       (r) =>
+        !r.result &&
         r.metadata.pane?.socket === pane.identity.socket &&
         r.metadata.pane?.paneId === pane.identity.paneId,
     );
+    // The parent and each child approve their own adoptions.
     if (
       !existing?.metadata.pane ||
       existing.metadata.sessionId !== sessionId ||
       existing.metadata.ownerPid !== process.pid ||
-      (childId !== undefined && existing.metadata.childId !== childId)
+      existing.metadata.childId !== childId
     )
       return false;
     try {
       requireSamePane(existing.metadata.pane, pane);
+      await requireSameJob(existing.metadata.pane);
       return true;
     } catch {
       return false;
@@ -1228,6 +1292,12 @@ export class BackgroundJobManager {
 
   async signal(id: string, signal: "SIGINT" | "SIGTERM"): Promise<JobRecord> {
     const record = await this.get(id);
+    if (record.metadata.pane?.job) {
+      // Only the adopted foreground job's process group, and only while it runs.
+      if (record.result) throw new Error(`Adopted foreground job of ${id} has ended`);
+      await signalJob(await resolveExecutable("tmux"), record.metadata.pane, signal);
+      return await this.get(id);
+    }
     if (record.metadata.pane) {
       await signalPane(await resolveExecutable("tmux"), record.metadata.pane, signal);
       return await this.get(id);
@@ -1252,6 +1322,22 @@ export class BackgroundJobManager {
 
   async cancel(id: string): Promise<JobRecord> {
     const record = await this.get(id);
+    if (record.metadata.pane?.job) {
+      if (record.result) return record;
+      const tmux = await resolveExecutable("tmux");
+      await this.cachePane(record.metadata, tmux).catch(() => undefined);
+      await cancelJob(tmux, record.metadata.pane);
+      await this.store.publishResult(
+        id,
+        result(
+          "cancelled",
+          null,
+          "The adopted foreground job was cancelled; the pane and its shell keep running",
+        ),
+      );
+      await releasePane(tmux, record.metadata.pane).catch(() => undefined);
+      return await this.get(id);
+    }
     if (record.metadata.pane) {
       if (record.result) return record;
       const tmux = await resolveExecutable("tmux");
@@ -1506,7 +1592,11 @@ export class BackgroundJobManager {
     }
     if (await this.commandProcess(id))
       throw new Error(`Background job ${id} command is still running; cancel it first`);
-    if (record.metadata.pane) await reapPane(await resolveExecutable("tmux"), record.metadata.pane);
+    // A supervised adoption covered a job, not the pane: reaping leaves the pane and its shell.
+    if (record.metadata.pane?.job)
+      await releasePane(await resolveExecutable("tmux"), record.metadata.pane);
+    else if (record.metadata.pane)
+      await reapPane(await resolveExecutable("tmux"), record.metadata.pane);
     if (record.launch) {
       if (!this.backend.reap) throw new Error("Backend does not support explicit pane reap");
       await this.backend.reap(id, record.launch);

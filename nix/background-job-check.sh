@@ -23,7 +23,7 @@ subagent_sources=(
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
   agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
-  task-presentation.ts watch-menu.ts
+  task-presentation.ts watch-menu.ts redact-command.ts
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   quiet-state.test.ts
 )

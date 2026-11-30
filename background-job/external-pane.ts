@@ -16,6 +16,8 @@ export type PaneIdentity = {
   paneToken?: string;
   created: string;
   controlToken?: string;
+  /** Supervised adoption: the foreground job (process group leader) the approval covered. */
+  job?: { pid: number; token: string };
 };
 export type PaneObservation = {
   identity: PaneIdentity;
@@ -52,6 +54,7 @@ export function validatePaneIdentity(v: any): PaneIdentity {
           "paneToken",
           "created",
           "controlToken",
+          "job",
         ].includes(k),
     )
   )
@@ -77,9 +80,21 @@ export function validatePaneIdentity(v: any): PaneIdentity {
     (typeof v.paneToken !== "string" || !v.paneToken || v.paneToken.length > 256)
   )
     throw new Error("Invalid pane process token");
+  if (
+    v.job !== undefined &&
+    (!v.job ||
+      typeof v.job !== "object" ||
+      Object.keys(v.job).some((k) => !["pid", "token"].includes(k)) ||
+      !Number.isSafeInteger(v.job.pid) ||
+      v.job.pid < 2 ||
+      typeof v.job.token !== "string" ||
+      !v.job.token ||
+      v.job.token.length > 256)
+  )
+    throw new Error("Invalid adopted foreground job");
   if (v.controlToken !== undefined && !/^[a-f0-9]{32}$/.test(v.controlToken))
     throw new Error("Invalid pane management token");
-  return { ...v };
+  return { ...v, ...(v.job ? { job: { pid: v.job.pid, token: v.job.token } } : {}) };
 }
 function isLegacyPaneGone(message: string): boolean {
   return /can't find pane|no server running|no sessions|error connecting .*No such file/i.test(
@@ -227,12 +242,15 @@ export function requireSamePane(expected: PaneIdentity, actual: PaneObservation)
 export async function capturePane(tmux: string, identity: PaneIdentity): Promise<string> {
   const before = await inspectPane(tmux, identity.paneId, identity.socket);
   requireSamePane(identity, before);
+  await requireSameJob(identity);
   const output = await run(
     tmux,
     ["capture-pane", "-p", "-J", "-S", "-2000", "-t", identity.paneId],
     identity.socket,
   );
   requireSamePane(identity, await inspectPane(tmux, identity.paneId, identity.socket));
+  // A capture taken while another job reached the foreground is discarded.
+  await requireSameJob(identity);
   return before.dead ? stripTmuxExitFooter(output) : output;
 }
 export async function requireAvailablePane(pane: PaneObservation): Promise<void> {
@@ -337,6 +355,27 @@ export async function reapPane(tmux: string, id: PaneIdentity): Promise<void> {
   if (!pane.dead) throw new Error("Pane is still running; cancel it before reap");
   await guardedPaneCommand(tmux, id, `kill-pane -t ${id.paneId}`);
 }
+/**
+ * Give up the management claim on a pane whose adopted foreground job ended, without touching the
+ * pane or its shell. A replaced or missing pane needs nothing.
+ */
+export async function releasePane(tmux: string, id: PaneIdentity): Promise<void> {
+  if (!id.controlToken) return;
+  let pane: PaneObservation;
+  try {
+    pane = await inspectPane(tmux, id.paneId, id.socket);
+    requireSamePane(id, pane);
+  } catch (error) {
+    if (error instanceof PaneGoneError) return;
+    throw error;
+  }
+  await guardedPaneCommand(
+    tmux,
+    id,
+    `set-option -pu -t ${id.paneId} @pi_managed_job_owner ; set-option -pu -t ${id.paneId} ` +
+      `@pi_managed_job_token`,
+  );
+}
 export async function cancelPane(tmux: string, id: PaneIdentity): Promise<void> {
   if (!id.controlToken) throw new Error("Pane has no management claim");
   let pane = await inspectPane(tmux, id.paneId, id.socket);
@@ -393,6 +432,19 @@ export async function signalPane(
     process.kill(id.panePid, "SIGTERM");
   }
 }
+// Control and bidirectional formatting characters could disguise what an approval shows.
+const DISPLAY_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+function displayText(value: string, maximum = 1024): string {
+  return value.replace(DISPLAY_CONTROLS, " ").replace(/\s+/g, " ").trim().slice(0, maximum);
+}
+async function procStat(pid: number): Promise<string[]> {
+  const { readFile } = await import("node:fs/promises");
+  const text = await readFile(`/proc/${pid}/stat`, "utf8");
+  return text
+    .slice(text.lastIndexOf(")") + 2)
+    .trim()
+    .split(/\s+/);
+}
 /** What an adoption approval shows about a process: its command line and directory. */
 export async function describeProcess(pid: number): Promise<{ commandLine: string; cwd: string }> {
   const { readFile, readlink } = await import("node:fs/promises");
@@ -416,45 +468,114 @@ export async function describeProcess(pid: number): Promise<{ commandLine: strin
   try {
     cwd = await readlink(`/proc/${pid}/cwd`);
   } catch {}
-  return { commandLine: commandLine.slice(0, 1024), cwd };
-}
-/** The foreground process group of a terminal process, or the process itself. */
-async function foregroundProcess(pid: number): Promise<number> {
-  try {
-    const { readFile } = await import("node:fs/promises");
-    const text = await readFile(`/proc/${pid}/stat`, "utf8");
-    const fields = text
-      .slice(text.lastIndexOf(")") + 2)
-      .trim()
-      .split(/\s+/);
-    const group = Number(fields[5]);
-    return Number.isSafeInteger(group) && group > 1 ? group : pid;
-  } catch {
-    return pid;
-  }
+  return { commandLine: displayText(commandLine), cwd: displayText(cwd, 4096) };
 }
 /**
- * What a pane adoption approval shows: the pane's current command, the foreground command line,
- * its title and its directory.
+ * The job in the foreground of a pane's terminal: its process group leader and start token, or
+ * undefined when nothing identifiable runs there.
+ */
+export async function foregroundJob(
+  panePid: number,
+): Promise<{ pid: number; token: string } | undefined> {
+  try {
+    const group = Number((await procStat(panePid))[5]);
+    if (!Number.isSafeInteger(group) || group < 2) return undefined;
+    return { pid: group, token: await processStartToken(group) };
+  } catch {
+    return undefined;
+  }
+}
+/** Every process of a foreground job, leader first. */
+export async function foregroundMembers(job: {
+  pid: number;
+}): Promise<Array<{ pid: number; command: string; commandLine: string }>> {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const members: Array<{ pid: number; command: string; commandLine: string }> = [];
+  for (const name of await readdir("/proc").catch(() => [] as string[])) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    const pid = Number(name);
+    try {
+      if (Number((await procStat(pid))[2]) !== job.pid) continue;
+      const command = displayText((await readFile(`/proc/${pid}/comm`, "utf8")).trim(), 64);
+      members.push({ pid, command, commandLine: (await describeProcess(pid)).commandLine });
+    } catch {}
+  }
+  return members.sort((a, b) => Number(b.pid === job.pid) - Number(a.pid === job.pid));
+}
+/** Raised when an adopted pane's foreground job has ended or left the foreground. */
+export class JobEndedError extends PaneGoneError {}
+/**
+ * Supervised adoption binds a pane to the job in its foreground. Once that job ends or another
+ * takes the foreground, the adoption ends with it.
+ */
+export async function requireSameJob(id: PaneIdentity): Promise<void> {
+  if (!id.job) return;
+  const current = await foregroundJob(id.panePid);
+  if (!current || current.pid !== id.job.pid || current.token !== id.job.token) throw jobEnded();
+}
+export function jobEnded(): JobEndedError {
+  return new JobEndedError(
+    "The adopted foreground job ended or left the foreground; the adoption ended with it " +
+      "(exit status unavailable)",
+  );
+}
+/** Signal only the adopted foreground job's process group. */
+export async function signalJob(
+  tmux: string,
+  id: PaneIdentity,
+  signal: NodeJS.Signals,
+): Promise<void> {
+  if (!id.job) throw new Error("Pane adoption is not bound to a foreground job");
+  requireSamePane(id, await inspectPane(tmux, id.paneId, id.socket));
+  await requireSameJob(id);
+  process.kill(-id.job.pid, signal);
+}
+/** Stop the adopted foreground job, leaving the pane and its shell running. */
+export async function cancelJob(tmux: string, id: PaneIdentity): Promise<void> {
+  if (!id.job) throw new Error("Pane adoption is not bound to a foreground job");
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    try {
+      await signalJob(tmux, id, signal);
+    } catch (error) {
+      // A job (or pane) that is already gone is cancelled.
+      if (error instanceof PaneGoneError || (error as any)?.code === "ESRCH") return;
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, signal === "SIGTERM" ? 500 : 100));
+  }
+  try {
+    requireSamePane(id, await inspectPane(tmux, id.paneId, id.socket));
+    await requireSameJob(id);
+  } catch (error) {
+    if (error instanceof PaneGoneError) return;
+    throw error;
+  }
+  throw new Error("The adopted foreground job did not stop");
+}
+/**
+ * What a pane adoption approval shows: the pane's foreground job (every process of it), its
+ * title and its directory.
  */
 export async function describePane(
   tmux: string,
   pane: PaneObservation,
+  job: { pid: number },
 ): Promise<{ command: string; commandLine: string; title: string; cwd: string }> {
-  const { paneId, socket, panePid } = pane.identity;
+  const { paneId, socket } = pane.identity;
   const field = async (format: string) =>
-    (await run(tmux, ["display-message", "-p", "-t", paneId, format], socket))
-      .replace(/\n$/, "")
-      .slice(0, 512);
-  const command = await field("#{pane_current_command}");
+    displayText(
+      (await run(tmux, ["display-message", "-p", "-t", paneId, format], socket)).replace(/\n$/, ""),
+      512,
+    );
   const title = await field("#{pane_title}");
-  const foreground = pane.dead
-    ? undefined
-    : await describeProcess(await foregroundProcess(panePid));
+  const members = await foregroundMembers(job);
   return {
-    command,
-    commandLine: foreground?.commandLine || command,
+    command: members[0]?.command || (await field("#{pane_current_command}")),
+    commandLine: members
+      .map((member) => member.commandLine || member.command)
+      .join(" | ")
+      .slice(0, 4096),
     title,
-    cwd: pane.cwd,
+    cwd: displayText(pane.cwd, 4096),
   };
 }
