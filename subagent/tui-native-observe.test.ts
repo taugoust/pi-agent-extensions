@@ -8,6 +8,44 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 
+test("cancelling a proven-dead assigned Goal skips both stale control sockets", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-dead-goal-cancel-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  const goalCalls: unknown[] = [];
+  const child: any = {
+    childId: `subagent-child-${"a".repeat(24)}`,
+    taskId: `subagent-task-${"b".repeat(24)}`,
+    attempt: 1,
+    directory: join(root, "worker"),
+    state: "lost",
+    reaped: false,
+    spec: { task: "resume", assignedGoal: { entryId: "goal-entry" } },
+  };
+  const group: any = {
+    id: `subagent-job-${"c".repeat(24)}`,
+    owner: "parent",
+    cancelled: false,
+    children: [child],
+  };
+  manager.tmux.inspect = async () => ({ dead: true, gone: true });
+  manager.goalRequest = async (...args: unknown[]) => goalCalls.push(args);
+  manager.manifest = () => ({ placement: { paneId: "%1" } });
+  try {
+    await manager.cancelGroup(group);
+    assert.equal(group.cancelled, true);
+    assert.equal(child.state, "cancelled");
+    assert.deepEqual(goalCalls, []);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test(
   "task lookup after disk reload selects highest attempt, not random group ID " + "order",
   async () => {

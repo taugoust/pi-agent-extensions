@@ -3407,6 +3407,10 @@ export class TuiNativeManager {
       const m = this.manifest(c);
       if (m && !c.reaped) {
         try {
+          if ((await this.tmux.inspect(m)).dead) {
+            c.state = "cancelled";
+            continue;
+          }
           let goal: ChildGoalSnapshot | undefined;
           const ref = { taskId: c.taskId, childId: c.childId, jobId: g.id, attempt: c.attempt };
           if (c.spec.assignedGoal) {
