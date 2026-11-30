@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  FILE_IDENTITY_CHANGED,
   readSupervisedLog,
   SUPERVISED_READ_MAX_BYTES,
   SupervisedReadRefused,
@@ -150,9 +151,11 @@ function due(w, file, emit, now) {
   return true;
 }
 /**
- * Follow a log through the AgentSH supervisor's read_file byte ranges. A new device or inode
- * means the log was rotated and a size below the offset means it was truncated; both restart
- * from the beginning. A denial or an ended session stops the watch with an error event.
+ * Follow a log through the AgentSH supervisor's read_file byte ranges. Each poll names the file's
+ * device and inode, and AgentSH refuses to return another file's content. A changed identity counts
+ * as rotation: the next poll reads the new file from its start without an expectation, so any
+ * grant for the old file no longer covers it. A size below the offset means truncation. A denial or
+ * an ended session stops the watch with an error event, and other errors back off.
  */
 export async function scanSupervisedWatch(file, now = Date.now(), read = readSupervisedLog) {
   const w = readWatch(file);
@@ -160,18 +163,41 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
   const emit = emitter(w, now);
   if (!due(w, file, emit, now)) return w;
   let backlog = false;
+  const rotated = () => {
+    emit("rotated");
+    w.offset = 0;
+    w.pending = "";
+    delete w.device;
+    delete w.inode;
+  };
   try {
-    let restarted = false;
     for (let budget = SCAN_BUDGET_BYTES; ; ) {
-      const chunk = await read(w.supervised, w.offset, Math.min(SUPERVISED_READ_MAX_BYTES, budget));
-      if (chunk.device !== w.device || chunk.inode !== w.inode || chunk.size < w.offset) {
-        if (restarted) throw new Error("The watched log kept changing identity");
-        restarted = true;
-        emit(chunk.device !== w.device || chunk.inode !== w.inode ? "rotated" : "truncated");
-        w.offset = 0;
-        w.pending = "";
+      const known = Number.isSafeInteger(w.device) && Number.isSafeInteger(w.inode);
+      let chunk;
+      try {
+        chunk = await read(
+          w.supervised,
+          w.offset,
+          Math.min(SUPERVISED_READ_MAX_BYTES, budget),
+          known ? { device: w.device, inode: w.inode } : undefined,
+        );
+      } catch (error) {
+        if (error?.code !== FILE_IDENTITY_CHANGED || !known) throw error;
+        rotated();
+        break;
+      }
+      if (!known) {
         w.device = chunk.device;
         w.inode = chunk.inode;
+      } else if (chunk.device !== w.device || chunk.inode !== w.inode) {
+        // A supervisor that ignored the expectation: drop the content and start over.
+        rotated();
+        break;
+      }
+      if (chunk.size < w.offset) {
+        emit("truncated");
+        w.offset = 0;
+        w.pending = "";
         continue;
       }
       if (chunk.byteOffset !== w.offset)
@@ -184,6 +210,7 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
         break;
       }
     }
+    delete w.failures;
     if (w.lastError) {
       emit("recovered");
       delete w.lastError;
@@ -197,6 +224,9 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
       saveWatch(file, w);
       return w;
     }
+    // Back off: twice the poll interval per failure in a row, at most a minute.
+    w.failures = Math.min(16, (w.failures ?? 0) + 1);
+    w.nextPoll = Date.now() + Math.min(60_000, w.pollMs * 2 ** w.failures);
     if (w.lastError !== message) {
       w.lastError = message;
       emit("read-error", { text: message });
@@ -270,19 +300,37 @@ export function jobOutputEnd(logPath, positionPath) {
   }
   throw new Error("Job output kept changing while locating its end");
 }
-async function main(root) {
+/** Serve every watch in root until none has run for 15 seconds, or until stop() says so. */
+export async function serveWatches(root, { read = readSupervisedLog, stop = () => false } = {}) {
   let emptySince;
+  // At most one supervised read per watch is in flight, and the loop never waits for it, so
+  // native watches keep their pace.
+  const inflight = new Map();
   for (;;) {
-    let active = 0;
+    let active = inflight.size;
     for (const name of fs.readdirSync(root).filter((n) => /^watch-[0-9a-f]{24}\.json$/.test(n))) {
+      const file = path.join(root, name);
+      if (inflight.has(file)) continue;
       try {
-        const file = path.join(root, name);
-        const w = readWatch(file).supervised ? await scanSupervisedWatch(file) : scanWatch(file);
+        const record = readWatch(file);
+        if (record.supervised) {
+          if (record.version !== 1 || record.status !== "running") continue;
+          const scan = scanSupervisedWatch(file, Date.now(), read)
+            .catch((e) => {
+              console.error("watch record error:", name, String(e.message).slice(0, 256));
+            })
+            .finally(() => inflight.delete(file));
+          inflight.set(file, scan);
+          active++;
+          continue;
+        }
+        const w = scanWatch(file);
         if (w.status === "running") active++;
       } catch (e) {
         console.error("watch record error:", name, String(e.message).slice(0, 256));
       }
     }
+    if (stop()) return;
     if (active) {
       emptySince = undefined;
     } else {
@@ -303,7 +351,7 @@ function isEntrypoint() {
   } // Importing from embedded runtimes has no filesystem argv[1].
 }
 if (isEntrypoint()) {
-  main(process.argv[2]).catch((error) => {
+  serveWatches(process.argv[2]).catch((error) => {
     console.error(String(error));
     process.exitCode = 1;
   });

@@ -31,11 +31,15 @@ export type SupervisedWatchAccess = {
     watchId: string;
     path: string;
     realPath: string;
-    device: number;
-    inode: number;
+    expiresAt: number;
     active: () => boolean;
   }): boolean;
 };
+/** A watch's first read is approved for its later polls too, for at most a day. */
+const WATCH_GRANT_MS = 24 * 60 * 60 * 1000;
+const WATCH_READ_LABEL =
+  "Pi background_job watch (allowing it also covers the watch's polls of this file until unwatch " +
+  "or expiry)";
 const runnerPath = pinRuntimePath(
   new URL("./watch-runner.mjs", import.meta.url),
   "background-job watch runner",
@@ -144,20 +148,22 @@ export class WatchManager {
       // Supervised sessions read logs only through AgentSH, under its file policy.
       access = supervisor();
       file = p.log_path ? access.logPath(p.log_path) : jobLog!;
-      const first = await access.read(file, 0, 1);
+      // The approval for this read says it also covers the watch's later polls of the file.
+      const first = await access.read(file, 0, 1, { actor: { label: WATCH_READ_LABEL } });
       info = { dev: first.device, ino: first.inode, size: first.size };
       supervised = {
         ...access.source,
         actor: { ...access.source.actor, label: "Pi background_job watch", tool_call_id: id },
         path: file,
       };
+      // The grant ends with the watch, at its timeout or after a day, or when the file changes.
+      const lifetime = Math.min(p.watch_timeout_ms ?? WATCH_GRANT_MS, WATCH_GRANT_MS);
       grant = {
         watchId: id,
         path: file,
         realPath: first.realPath,
-        device: first.device,
-        inode: first.inode,
-        active: () => this.running(id),
+        expiresAt: Date.now() + lifetime,
+        active: () => this.running(id, { device: first.device, inode: first.inode }),
       };
     } else {
       file = await realpath(p.log_path ?? jobLog ?? "");
@@ -217,11 +223,19 @@ export class WatchManager {
       return this.summary(w);
     });
   }
-  /** Whether a watch still runs; a stop request counts as stopped. */
-  running(id: string): boolean {
+  /**
+   * Whether a watch still runs, still on the file with this identity when one is given. A stop
+   * request counts as stopped, and so does a rotation the runner has seen.
+   */
+  running(id: string, identity?: { device: number; inode: number }): boolean {
     try {
       const file = this.file(id);
-      return readWatch(file).status === "running" && !existsSync(file + ".stop");
+      const w = readWatch(file);
+      return (
+        w.status === "running" &&
+        !existsSync(file + ".stop") &&
+        (!identity || (w.device === identity.device && w.inode === identity.inode))
+      );
     } catch {
       return false;
     }

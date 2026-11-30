@@ -167,9 +167,23 @@ async function handleReadBytes(peer, id, params) {
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("byte_offset must be >= 0");
   const maxBytes =
     Number.isSafeInteger(params.max_bytes) && params.max_bytes > 0 ? params.max_bytes : 65536;
+  const expect = [params.expect_device, params.expect_inode];
+  if (expect.some((value) => value !== undefined) && !expect.every(Number.isSafeInteger))
+    throw new Error("expect_device and expect_inode go together");
   const handle = await fs.open(file, "r");
   try {
     const info = await handle.stat();
+    // A file that isn't the one the caller expects returns no content.
+    if (
+      expect[0] !== undefined &&
+      (info.dev !== params.expect_device || info.ino !== params.expect_inode)
+    )
+      return send(peer, {
+        id,
+        ok: false,
+        code: "file_identity_changed",
+        error: `${params.path} is no longer the expected file`,
+      });
     const length = offset > info.size ? 0 : Math.min(maxBytes, info.size - offset);
     const buffer = Buffer.alloc(length);
     const { bytesRead } = length ? await handle.read(buffer, 0, length, offset) : { bytesRead: 0 };
@@ -298,21 +312,41 @@ function handleWatchApprovals(peer, id, params = {}) {
     setTimeout(createFakeApproval, approvalDelayMs).unref?.();
 }
 
-// A pane or process approval that Pi asks for. It is listed like other approvals, with the
-// subject in fields, and the call waits until the approval is resolved once.
+// A pane or process approval that Pi asks for, listed the way AgentSH lists it: a one-line
+// target, the full summary as message and fields.summary, the subject nested in fields.subject,
+// and the caller's actor in fields and origin. The call waits until it is resolved once.
 function handleRequestApproval(peer, id, params = {}) {
   if (params.kind !== "pane" && params.kind !== "process")
     return send(peer, { id, ok: false, error: `unsupported approval kind: ${params.kind}` });
   const subject = params.subject && typeof params.subject === "object" ? params.subject : {};
   const actor = params.actor && typeof params.actor === "object" ? params.actor : undefined;
+  const summary = typeof params.summary === "string" ? params.summary.slice(0, 500) : "";
+  const target = String(params.kind === "pane" ? subject.pane_id : `pid ${subject.pid}`)
+    .replace(/\s+/g, " ")
+    .slice(0, 160);
   const approval = {
     id: `approval-${params.kind}-${Date.now()}-${approvals.size}`,
     session_id: sessionId,
     kind: params.kind,
-    target: params.kind === "pane" ? subject.pane_id : subject.pid,
-    message: typeof params.summary === "string" ? params.summary.slice(0, 500) : "",
-    fields: { ...subject, ...(actor ? { actor } : {}) },
-    ...(actor ? { origin: { actor, subagent_id: actor.subagent_id } } : {}),
+    target,
+    message: summary,
+    fields: {
+      summary,
+      subject,
+      once_only: true,
+      ...(actor ? { actor } : {}),
+      ...(subject.cwd ? { cwd: subject.cwd } : {}),
+    },
+    ...(actor
+      ? {
+          origin: {
+            actor,
+            ...(actor.tool_call_id ? { tool_call_id: actor.tool_call_id } : {}),
+            ...(actor.subagent_id ? { subagent_id: actor.subagent_id } : {}),
+            ...(subject.cwd ? { cwd: subject.cwd } : {}),
+          },
+        }
+      : {}),
   };
   approvals.set(approval.id, approval);
   waitingRequests.set(approval.id, { peer, id });

@@ -72,16 +72,26 @@ export function refusalOf(statusCode, body) {
   return undefined;
 }
 
+/** AgentSH's code for a read whose file no longer has the expected device and inode. */
+export const FILE_IDENTITY_CHANGED = "file_identity_changed";
+
 /**
  * Read up to maxBytes from byteOffset through the supervisor socket. source holds socketPath,
- * sessionId, path, optional cwd and the actor.
+ * sessionId, path, optional cwd and the actor. With expect ({device, inode}) AgentSH returns no
+ * content unless the opened file has that identity, and fails with file_identity_changed.
  */
-export function readSupervisedLog(source, byteOffset, maxBytes = SUPERVISED_READ_MAX_BYTES) {
+export function readSupervisedLog(
+  source,
+  byteOffset,
+  maxBytes = SUPERVISED_READ_MAX_BYTES,
+  expect = undefined,
+) {
   const data = JSON.stringify({
     path: source.path,
     ...(source.cwd ? { cwd: source.cwd } : {}),
     byte_offset: byteOffset,
     max_bytes: maxBytes,
+    ...(expect ? { expect_device: expect.device, expect_inode: expect.inode } : {}),
     ...(source.actor ? { actor: source.actor } : {}),
   });
   const path = `/api/v1/sessions/${encodeURIComponent(source.sessionId)}/tools/read_file`;
@@ -122,7 +132,9 @@ export function readSupervisedLog(source, byteOffset, maxBytes = SUPERVISED_READ
             if (refusal) return reject(refusal);
             const reason =
               typeof body?.error === "string" ? body.error.slice(0, 256) : raw.trim().slice(0, 256);
-            return reject(new Error(`read_file failed with HTTP ${status}: ${reason}`));
+            const failure = new Error(`read_file failed with HTTP ${status}: ${reason}`);
+            if (typeof payload?.code === "string") failure.code = payload.code;
+            return reject(failure);
           }
           try {
             resolve(normalizeByteRead(body));

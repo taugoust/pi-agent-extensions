@@ -162,6 +162,9 @@ export type AgentSHReadFileOptions = {
   limit?: number;
   /** Selects byte mode: read maxBytes from this byte offset, base64-encoded. */
   byteOffset?: number;
+  /** Byte mode: AgentSH returns file_identity_changed instead of content for another file. */
+  expectDevice?: number;
+  expectInode?: number;
   maxBytes?: number;
   cwd?: string;
   actor?: AgentSHActor;
@@ -265,9 +268,9 @@ export type AgentSHWatchReadGrant = {
   toolCallId: string;
   path: string;
   realPath?: string;
-  device: number;
-  inode: number;
-  /** Whether the watch still runs; the grant ends when it doesn't. */
+  /** When the grant ends at the latest (epoch ms). Pi caps it at a day. */
+  expiresAt?: number;
+  /** Whether the watch still runs on the file the user allowed; the grant ends when it doesn't. */
   active: () => boolean;
 };
 

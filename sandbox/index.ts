@@ -308,6 +308,9 @@ type ReadFileOptions = {
   offset?: number;
   limit?: number;
   byteOffset?: number;
+  /** Byte mode: AgentSH refuses to return content unless the file has this identity. */
+  expectDevice?: number;
+  expectInode?: number;
   maxBytes?: number;
   cwd?: string;
   actor?: Actor;
@@ -384,10 +387,12 @@ type SupervisorState = {
 
 type WatchReadGrant = {
   paths: string[];
-  device: number;
-  inode: number;
+  expiresAt: number;
   active: () => boolean;
 };
+
+/** No watch grant outlives a day, whatever the watch's own timeout. */
+const WATCH_GRANT_MAX_MS = 24 * 60 * 60 * 1000;
 
 const PROTOCOL_VERSION = 1;
 const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
@@ -1417,7 +1422,7 @@ class MockSupervisorClient {
         cwd: options.cwd,
         ...(options.byteOffset === undefined
           ? { offset: options.offset, limit: options.limit }
-          : { byte_offset: options.byteOffset }),
+          : { byte_offset: options.byteOffset, ...expectedIdentity(options) }),
         max_bytes: options.maxBytes,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
@@ -2872,7 +2877,7 @@ class RestSupervisorClient {
         // A byte offset selects AgentSH's byte mode instead of lines.
         ...(options.byteOffset === undefined
           ? { offset: options.offset, limit: options.limit }
-          : { byte_offset: options.byteOffset }),
+          : { byte_offset: options.byteOffset, ...expectedIdentity(options) }),
         max_bytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
@@ -3623,6 +3628,13 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
   }
 }
 
+/** Both expected identity fields, or neither. */
+function expectedIdentity(options: ReadFileOptions) {
+  return Number.isSafeInteger(options.expectDevice) && Number.isSafeInteger(options.expectInode)
+    ? { expect_device: options.expectDevice, expect_inode: options.expectInode }
+    : {};
+}
+
 /** The request_approval body: kind, a summary of at most 500 bytes, string subject fields. */
 function approvalRequestBody(request: AgentSHApprovalRequest) {
   if (request?.kind !== "pane" && request?.kind !== "process")
@@ -3691,8 +3703,9 @@ function recordUserReadApproval(
 
 /**
  * A watch is one operation. When the user allowed its first read in the tool call that started
- * it, later polls of that watch may read the same file without asking again. The grant covers the
- * exact path and file identity, and ends when the watch stops or the file is replaced.
+ * it, later polls of that watch may read the same path without asking again. AgentSH enforces the
+ * file identity on each poll; the watch reports itself inactive once it stopped or saw the file
+ * change. The grant ends then, or at the watch's timeout, and after a day at the latest.
  */
 function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): boolean {
   if (
@@ -3700,8 +3713,6 @@ function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): 
     typeof grant.toolCallId !== "string" ||
     !grant.toolCallId ||
     typeof grant.path !== "string" ||
-    !Number.isSafeInteger(grant.device) ||
-    !Number.isSafeInteger(grant.inode) ||
     typeof grant.active !== "function"
   )
     return false;
@@ -3716,28 +3727,23 @@ function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): 
       entry.paths.some((path) => paths.includes(path)),
   );
   if (!allowed) return false;
+  const latest = now + WATCH_GRANT_MAX_MS;
   state.watchReadGrants.set(grant.watchId, {
     paths,
-    device: grant.device,
-    inode: grant.inode,
+    expiresAt: Number.isSafeInteger(grant.expiresAt) ? Math.min(grant.expiresAt, latest) : latest,
     active: grant.active,
   });
   return true;
 }
 
-/** Whether a watch grant covers this approval. Ends grants whose watch or file has changed. */
+/** Whether a watch grant covers this approval. Ends grants that expired or whose watch ended. */
 function watchGrantResolution(state: SupervisorState, approval: ApprovalRequest) {
   const read = fileReadApproval(approval);
   const grant = read && state.watchReadGrants.get(read.toolCallId);
   if (!read || !grant || !read.paths.every((path) => grant.paths.includes(path))) return false;
   let current = false;
   try {
-    current = grant.active() === true;
-    if (current) {
-      const host = virtualToAbsolute(state.metadata, read.paths[0]) || read.paths[0];
-      const info = statSync(host);
-      current = info.dev === grant.device && info.ino === grant.inode;
-    }
+    current = Date.now() < grant.expiresAt && grant.active() === true;
   } catch {
     current = false;
   }

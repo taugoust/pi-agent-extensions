@@ -102,6 +102,26 @@ try {
     !Number.isSafeInteger(bytes.result.inode)
   )
     throw new Error(`read_file byte mode returned ${JSON.stringify(bytes.result)}`);
+  let changed;
+  try {
+    await request("read_file", {
+      path: "file.txt",
+      byte_offset: 0,
+      expect_device: bytes.result.device,
+      expect_inode: bytes.result.inode + 1,
+    });
+  } catch (error) {
+    changed = error;
+  }
+  if (!/no longer the expected file/.test(changed?.message || ""))
+    throw new Error("read_file returned another file's content");
+  const expected = await request("read_file", {
+    path: "file.txt",
+    byte_offset: 0,
+    expect_device: bytes.result.device,
+    expect_inode: bytes.result.inode,
+  });
+  if (expected.result.size !== 11) throw new Error("read_file refused the expected file");
   const past = await request("read_file", { path: "file.txt", byte_offset: 50 });
   if (past.result.content !== "" || past.result.eof !== true || past.result.size !== 11)
     throw new Error(`read_file past the end returned ${JSON.stringify(past.result)}`);
@@ -143,7 +163,11 @@ try {
   const paneApproval = await waitEvent(
     (message) => message.id === "watch" && message.approval?.kind === "pane",
   );
-  if (paneApproval.approval.fields.pane_id !== "%3" || !paneApproval.approval.origin)
+  if (
+    paneApproval.approval.fields.subject?.pane_id !== "%3" ||
+    paneApproval.approval.fields.once_only !== true ||
+    paneApproval.approval.origin?.tool_call_id !== "call-1"
+  )
     throw new Error(`pane approval listing ${JSON.stringify(paneApproval.approval)}`);
   let scoped;
   try {
