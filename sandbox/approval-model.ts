@@ -109,34 +109,36 @@ const SUBJECT_KEYS = [
   "log_path",
 ] as const;
 
+// Control and bidirectional formatting characters could disguise what a prompt shows.
+const DISPLAY_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Text safe to show in an approval prompt: no control characters, one line. */
+export function displayText(value: string) {
+  return value.replace(DISPLAY_CONTROLS, " ").replace(/\s+/g, " ").trim();
+}
+
 function subjectText(value: unknown) {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return stringField(value)?.trim();
+  const text = typeof value === "string" ? displayText(value) : "";
+  return text || undefined;
 }
 
 /**
- * The subject of a pane or process approval as AgentSH lists it. The listing shape isn't final,
- * so this is the only place that reads it: subject keys under `fields`, under `fields.subject`
- * or under a top-level `subject`, and the summary in `fields.summary` or `message`.
+ * The subject of a pane or process approval as AgentSH lists it: a nested `fields.subject`, with
+ * the full summary in `fields.summary` (or `message`). This is the only place that reads it.
  */
 export function localApprovalSubject(a: ApprovalRequest): LocalApprovalSubject {
-  const record = (value: unknown) =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
+  const subjectField = a.fields?.subject;
+  const source =
+    subjectField && typeof subjectField === "object" && !Array.isArray(subjectField)
+      ? (subjectField as Record<string, unknown>)
       : {};
-  const fields = record(a.fields);
-  const sources = [record((a as Record<string, unknown>).subject), record(fields.subject), fields];
   const subject: LocalApprovalSubject = {};
   for (const key of SUBJECT_KEYS) {
-    for (const source of sources) {
-      const value = subjectText(source[key]);
-      if (value) {
-        subject[key] = value.slice(0, 1024);
-        break;
-      }
-    }
+    const value = subjectText(source[key]);
+    if (value) subject[key] = value.slice(0, 1024);
   }
-  const summary = subjectText(fields.summary) || subjectText(a.message);
+  const summary = subjectText(a.fields?.summary) || subjectText(a.message);
   if (summary) subject.summary = summary.slice(0, 500);
   return subject;
 }
@@ -388,7 +390,8 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       if (subject.cwd) details.push(`In: ${subject.cwd}`);
       if (subject.title) details.push(`Title: ${subject.title}`);
       details.push(
-        "Pi may read, signal and cancel this pane only. A replaced pane needs a new approval.",
+        "Pi may read this pane while its foreground job runs, and signal or cancel that job " +
+          "only. When the job ends, so does the adoption.",
       );
       break;
     }
@@ -426,7 +429,14 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
 
   const message = isLocalApproval(a) ? undefined : meaningfulApprovalMessage(a, target);
   if (message && !details.includes(message)) details.push(message);
-  const actor = formatActor(approvalActor(a));
+  // AgentSH names a child requester in origin.subagent_id even when the actor doesn't.
+  const requester = approvalActor(a);
+  const childId = stringField(a.origin?.subagent_id);
+  const actor = formatActor(
+    childId && requester && !stringField(requester.subagent_id)
+      ? { ...requester, subagent_id: childId }
+      : requester,
+  );
   if (actor) details.push(`Requested by ${actor}`);
   return { title, details };
 }

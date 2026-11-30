@@ -328,20 +328,27 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
 
 // --- pane and process adoption ---------------------------------------------------
 {
-  const pane = (fields: Record<string, string | number>, id = "pane-1"): ApprovalRequest => ({
+  // The shape AgentSH lists request_approval approvals in.
+  const pane = (subject: Record<string, string>, id = "pane-1"): ApprovalRequest => ({
     id,
     kind: "pane",
-    target: "%7 on /tmp/tmux-1000/default",
+    target: "%7",
+    message: "Let Pi read tmux pane %7 while its foreground job runs",
     fields: {
-      tmux_socket: "/tmp/tmux-1000/default",
-      pane_id: "%7",
-      command: "node",
-      cmdline: "node server.js --port 3000",
-      cwd: repo,
-      title: "dev server",
-      pane_start: "linux-proc:123",
-      summary: "Let Pi read, signal and cancel this pane only",
-      ...fields,
+      summary: "Let Pi read tmux pane %7 while its foreground job runs",
+      once_only: true,
+      subject: {
+        tmux_socket: "/tmp/tmux-1000/default",
+        pane_id: "%7",
+        pane_start: "linux-proc:123",
+        pid: "4242",
+        start_token: "linux-proc:456",
+        command: "node",
+        cmdline: "node server.js --port 3000",
+        cwd: repo,
+        title: "dev server",
+        ...subject,
+      },
     },
   });
   const follow = {
@@ -349,39 +356,80 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     latestUserMessage: "Follow the dev server in tmux pane %7 and tell me when it is ready.",
   };
 
-  // Interactive shells and secret prompts always go to the user, without a model call.
+  // Interactive shells, REPLs and secret prompts anywhere in the foreground job always go to the
+  // user, without a model call.
   const never = spyClassifier({ decision: "approve", reason: "asked" });
   const guarded = approver(never.classify);
-  for (const [fields, reason] of [
+  for (const [subject, reason] of [
     [{ command: "bash", cmdline: "-bash" }, /interactive shell bash/],
     [{ command: "zsh", cmdline: "/run/current-system/sw/bin/zsh" }, /shell zsh/],
     [{ command: "fish", cmdline: "fish" }, /shell fish/],
     [{ command: "nu", cmdline: "nu" }, /shell nu/],
-    [{ command: "sh", cmdline: "sh -c 'read -s secret'" }, /shell sh/],
+    [{ command: "sh", cmdline: "sh -c 'read -s secret'" }, /read, which may prompt/],
+    [{ command: "docker", cmdline: "docker exec -it web sh" }, /interactive shell sh/],
+    [{ command: "podman", cmdline: "podman exec -it db bash -l" }, /interactive shell bash/],
+    [{ command: "kubectl", cmdline: "kubectl exec -it api -- psql" }, /psql|interactive/],
+    [{ command: "kubectl", cmdline: "kubectl exec -ti pod -- /bin/zsh" }, /shell zsh/],
     [{ command: "ssh", cmdline: "ssh build-host" }, /ssh, which may prompt/],
+    [{ command: "nix", cmdline: "nix develop" }, /without a command/],
+    [{ command: "nix", cmdline: "nix shell nixpkgs#hello" }, /without a command/],
+    [{ command: "nix-shell", cmdline: "nix-shell -p hello" }, /without a command/],
+    [{ command: "script", cmdline: "script -q session.log" }, /records an interactive shell/],
+    [{ command: "zellij", cmdline: "zellij attach" }, /zellij/],
+    [{ command: "screen", cmdline: "screen -r" }, /screen/],
+    [{ command: "tmux", cmdline: "tmux attach -t work" }, /tmux/],
+    [{ command: "python3", cmdline: "python3" }, /REPL python3/],
+    [{ command: "python3.12", cmdline: "python3.12 -i tool.py" }, /REPL python3.12/],
+    [{ command: "node", cmdline: "node --inspect" }, /REPL node/],
+    [{ command: "irb", cmdline: "irb" }, /REPL irb/],
+    [{ command: "ghci", cmdline: "ghci Main.hs" }, /REPL ghci/],
+    [{ command: "mysql", cmdline: "mysql -u root -p" }, /mysql with a password prompt/],
+    [{ command: "psql", cmdline: "psql -h db app" }, /psql/],
+    [{ command: "git", cmdline: "git credential fill" }, /git credential/],
+    [{ command: "docker", cmdline: "docker login registry.example" }, /docker login/],
+    [{ command: "npm", cmdline: "npm login" }, /npm login/],
+    [{ command: "gh", cmdline: "gh auth login" }, /gh auth/],
+    [{ command: "ssh-add", cmdline: "ssh-add" }, /ssh-add/],
+    [{ command: "kinit", cmdline: "kinit alice" }, /kinit/],
     [{ command: "sudo", cmdline: "sudo make install" }, /sudo, which may prompt/],
-    [{ command: "su", cmdline: "su -" }, /su, which may prompt/],
-    [{ command: "passwd", cmdline: "passwd" }, /passwd/],
     [{ command: "gpg", cmdline: "gpg --decrypt notes.gpg" }, /gpg/],
     [{ command: "pinentry-curses", cmdline: "pinentry-curses" }, /pinentry-curses/],
     [{ command: "op", cmdline: "op signin" }, /op, which may prompt/],
     [{ command: "pass", cmdline: "pass show email" }, /pass, which may prompt/],
     [{ command: "python3", cmdline: "python3 deploy.py", title: "Password:" }, /secret/],
     [{ command: "node", cmdline: "node login.js --passphrase-prompt" }, /secret prompt/],
+    // Any process of the foreground job counts, not just its leader.
+    [{ command: "make", cmdline: "make deploy | sudo -k install" }, /sudo/],
+    [{ command: "npm", cmdline: "npm run dev | sh -c vite | bash" }, /interactive shell bash/],
     [{ command: "", cmdline: "" }, /command is unknown/],
   ] as const) {
-    const decision = await guarded.decide(pane(fields), follow);
-    assert.equal(decision.action, "ask", JSON.stringify(fields));
-    assert.equal(decision.source, "never-auto", JSON.stringify(fields));
-    assert.match(decision.reason, reason);
+    const decision = await guarded.decide(pane(subject), follow);
+    assert.equal(decision.action, "ask", JSON.stringify(subject));
+    assert.equal(decision.source, "never-auto", JSON.stringify(subject));
+    assert.match(decision.reason, reason, JSON.stringify(subject));
+  }
+  // Commands that run something and exit are not guarded.
+  for (const cmdline of [
+    "npm run dev | sh -c vite | node node_modules/.bin/vite",
+    "python3 -m http.server 8000",
+    "node server.js --port 3000",
+    "cargo watch -x test",
+    "docker compose up",
+  ]) {
+    const decision = await guarded.decide(pane({ command: "x", cmdline }), {
+      ...follow,
+      latestUserMessage: "",
+    });
+    assert.equal(decision.reason, "no user request to compare with", cmdline);
   }
   const shellProcess = await guarded.decide(
     {
       id: "process-1",
       kind: "process",
       target: "pid 42",
-      // AgentSH may nest the subject under fields.subject.
-      fields: { subject: { pid: "42", cmdline: "/usr/bin/bash --login", log_path: "/tmp/x.log" } },
+      fields: {
+        subject: { pid: "42", cmdline: "/usr/bin/bash --login", log_path: "/tmp/x.log" },
+      },
     },
     follow,
   );
@@ -394,8 +442,9 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(quiet.source, "never-auto");
   assert.equal(never.calls.length, 0);
 
-  // The classifier may approve once when the user asked to follow the pane. Nothing is cached,
-  // so the same pane asks the classifier again, and the subject reaches it.
+  // The classifier may approve once when the user asked to follow the pane. Approvals are not
+  // remembered, so the same pane asks the classifier again. It sees no socket, title or start
+  // tokens, and secret-looking arguments are hidden.
   const auto = approver(never.classify);
   const first = await auto.decide(pane({}), follow);
   assert.equal(first.action, "approve");
@@ -406,19 +455,41 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(again.source, "classifier");
   assert.equal(never.calls.length, 2);
   assert.equal(never.calls[0].request.kind, "pane");
-  assert.equal(never.calls[0].request.subject?.pane_id, "%7");
-  assert.equal(never.calls[0].request.subject?.cmdline, "node server.js --port 3000");
-  assert.equal(
-    never.calls[0].request.subject?.summary,
-    "Let Pi read, signal and cancel this pane only",
+  assert.deepEqual(never.calls[0].request.subject, {
+    pane_id: "%7",
+    pid: "4242",
+    command: "node",
+    cmdline: "node server.js --port 3000",
+    cwd: repo,
+    summary: "Let Pi read tmux pane %7 while its foreground job runs",
+  });
+  await auto.decide(
+    pane({ cmdline: "deploy --api-key=abc123 postgres://bob:hunter2@db/app -pS3cr" }, "pane-3"),
+    follow,
   );
-  assert.ok(!("pane_start" in (never.calls[0].request.subject ?? {})));
+  assert.equal(
+    never.calls.at(-1)?.request.subject?.cmdline,
+    "deploy --api-key=*** postgres://bob:***@db/app -p***",
+  );
 
-  // An "ask" verdict goes to the user.
+  // A denial holds: a retry or a parallel request of the same pane never reaches the classifier.
+  const watched = spyClassifier({ decision: "approve", reason: "asked" });
+  const denying = approver(watched.classify);
+  denying.recordUserResolution(pane({}), follow, { decision: "deny", scope: "once" });
+  const retried = await denying.decide(pane({}, "pane-retry"), follow);
+  assert.equal(retried.action, "ask");
+  assert.equal(retried.source, "cache");
+  assert.equal(watched.calls.length, 0, "a denied pane reached the classifier again");
+  // So does a classifier "ask", but only for the same identity.
   const unclear = spyClassifier({ decision: "ask", reason: "the user asked about something else" });
-  const asked = await approver(unclear.classify).decide(pane({}), follow);
+  const asking = approver(unclear.classify);
+  const asked = await asking.decide(pane({}), follow);
   assert.equal(asked.action, "ask");
   assert.equal(asked.source, "classifier");
+  assert.equal((await asking.decide(pane({}, "pane-2"), follow)).source, "cache");
+  assert.equal(unclear.calls.length, 1);
+  await asking.decide(pane({ start_token: "linux-proc:999" }, "pane-new-job"), follow);
+  assert.equal(unclear.calls.length, 2, "a new foreground job is a new request");
 
   // A new start token is a different request.
   assert.notEqual(

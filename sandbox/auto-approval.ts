@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
+import { redactCommandLine } from "../shared/redact-command.ts";
 import {
   approvalActor,
   isLocalApproval,
@@ -131,10 +132,94 @@ const SHELL_COMMANDS = new Set([
   "es",
   "murex",
   "busybox",
-  "login",
-  "tmux",
-  "screen",
 ]);
+
+/** Programs that host interactive shells wherever they appear. */
+const TERMINAL_HOSTS = new Set(["login", "tmux", "screen", "zellij", "byobu", "dtach", "abduco"]);
+
+/** REPLs that read input whatever their arguments. */
+const ALWAYS_REPLS = new Set([
+  "ipython",
+  "ipython3",
+  "bpython",
+  "ptpython",
+  "irb",
+  "pry",
+  "ghci",
+  "utop",
+  "iex",
+  "sqlite3",
+  "mysql",
+  "mariadb",
+  "redis-cli",
+  "mongo",
+  "mongosh",
+  "psql",
+  "rlwrap",
+]);
+
+/** Interpreters that are REPLs when started without a script or code to run. */
+const SCRIPT_REPLS = new RegExp(
+  "^(?:" +
+    [
+      "python[0-9.]*",
+      "pypy[0-9.]*",
+      "node",
+      "nodejs",
+      "deno",
+      "bun",
+      "ruby",
+      "perl",
+      "lua[0-9.]*",
+      "luajit",
+      "r",
+      "julia",
+      "erl",
+      "scala",
+      "guile",
+      "racket",
+      "sbcl",
+      "clojure",
+      "clj",
+      "ocaml",
+      "php",
+      "gjs",
+      "tclsh",
+      "wish",
+      "octave",
+      "swipl",
+      "gforth",
+      "ghc",
+    ].join("|") +
+    ")$",
+);
+const CODE_FLAGS = new Set(["-c", "-e", "-m", "-p", "--eval", "--print", "--command"]);
+const INTERACTIVE_FLAGS = new Set(["-i", "--interactive", "-a"]);
+
+/** Tools whose login or credential subcommands prompt for secrets. */
+const LOGIN_TOOLS = new Set([
+  "docker",
+  "podman",
+  "npm",
+  "pnpm",
+  "yarn",
+  "gh",
+  "glab",
+  "az",
+  "gcloud",
+  "aws",
+  "heroku",
+  "vercel",
+  "netlify",
+  "firebase",
+  "fly",
+  "flyctl",
+  "doctl",
+  "wrangler",
+  "huggingface-cli",
+  "cargo",
+]);
+const LOGIN_WORDS = new Set(["login", "adduser", "auth", "configure", "credential"]);
 
 /** Programs that prompt for passwords, passphrases or other secrets. */
 const SECRET_PROMPT_COMMANDS = new Set([
@@ -188,25 +273,93 @@ function commandName(word: string) {
   return posixPath.basename(word.replace(/^["'-]+|["']+$/g, "")).toLowerCase();
 }
 
-/** Why a pane or process must go to the user, if it must. */
+function argvOf(line: string) {
+  return line
+    .split(/\s+/)
+    .map((word) => word.replace(/^["']+|["']+$/g, ""))
+    .filter(Boolean);
+}
+
+/** Why one command of a pane's foreground job is interactive, if it is. */
+function interactiveReason(argv: string[]): string | undefined {
+  const program = commandName(argv[0] || "");
+  const args = argv.slice(1);
+  const flag = (...names: string[]) => args.some((arg) => names.includes(arg));
+  for (let index = 0; index < argv.length; index++) {
+    const name = commandName(argv[index]!);
+    if (TERMINAL_HOSTS.has(name) && (index === 0 || name !== "login"))
+      return `runs ${name}, which hosts interactive shells`;
+    if (!SHELL_COMMANDS.has(name)) continue;
+    // A shell given a command string or a script runs it and exits; anything else is interactive,
+    // wherever it appears, as in `docker exec -it box bash` or `ssh host zsh`.
+    const rest = argv.slice(index + 1);
+    const runs = rest.some((arg) => /^-[a-z]*c[a-z]*$/i.test(arg) || !arg.startsWith("-"));
+    if (!runs) return `runs the interactive shell ${name}`;
+  }
+  if (program === "script") return "runs script, which records an interactive shell";
+  if (
+    ["docker", "podman", "nerdctl", "kubectl", "oc", "lxc", "incus"].includes(program) &&
+    args.some((arg) => ["exec", "attach", "run", "shell", "console"].includes(arg)) &&
+    args.some((arg) => /^-[a-z]*[it][a-z]*$/i.test(arg) || ["--interactive", "--tty"].includes(arg))
+  )
+    return `runs an interactive ${program} session`;
+  if (
+    (program === "nix" && ["shell", "develop"].includes(args[0] || "")) ||
+    program === "nix-shell"
+  ) {
+    if (!flag("--command", "-c", "--run"))
+      return `runs ${program} ${args[0] || ""} without a command`;
+  }
+  if (ALWAYS_REPLS.has(program)) return `runs the REPL ${program}`;
+  if (SCRIPT_REPLS.test(program)) {
+    const repl =
+      flag(...INTERACTIVE_FLAGS) ||
+      args[0] === "repl" ||
+      (!args.some((arg) => CODE_FLAGS.has(arg)) && !args.some((arg) => !arg.startsWith("-")));
+    if (repl) return `runs the REPL ${program}`;
+  }
+  return undefined;
+}
+
+/** Why one command of a pane's foreground job may prompt for a secret, if it may. */
+function secretPromptReason(argv: string[]): string | undefined {
+  const program = commandName(argv[0] || "");
+  const args = argv.slice(1);
+  for (const word of argv) {
+    const name = commandName(word);
+    if (SECRET_PROMPT_COMMANDS.has(name) || name.startsWith("pinentry") || name.includes("askpass"))
+      return `runs ${name}, which may prompt for a secret`;
+  }
+  if (
+    (program === "mysql" || program === "mariadb") &&
+    args.some((arg) => arg.startsWith("-p") || arg.startsWith("--password"))
+  )
+    return `runs ${program} with a password prompt`;
+  if (program === "psql") return "runs psql, which may prompt for a password";
+  if (program === "git" && args.some((arg) => arg.startsWith("credential")))
+    return "runs git credential, which may prompt for a secret";
+  const login = LOGIN_TOOLS.has(program) && args.find((arg) => LOGIN_WORDS.has(arg));
+  if (login) return `runs ${program} ${login}, which may prompt for a secret`;
+  return undefined;
+}
+
+/**
+ * Why a pane or process must go to the user, if it must. The command line of a pane lists every
+ * process of its foreground job, separated by " | ", and any of them can make it interactive.
+ */
 function localNeverAutoReason(approval: ApprovalRequest): string | undefined {
   const fields = localApprovalSubject(approval);
   const kind = (approval.kind || "").trim().toLowerCase();
   const subject = kind === "pane" ? "pane" : "process";
-  const lines = [text(fields.command), text(fields.cmdline)].filter((value): value is string =>
-    Boolean(value),
+  // The command lines, or the bare command name when AgentSH lists none.
+  const lines = (text(fields.cmdline)?.split(" | ") ?? [text(fields.command)]).filter(
+    (value): value is string => Boolean(value?.trim()),
   );
   if (!lines.length) return `the ${subject}'s command is unknown`;
-  const words = lines.flatMap((line) => line.split(/\s+/)).filter(Boolean);
-  // The program that runs is the current command or the command line's first word.
   for (const line of lines) {
-    const name = commandName(line.split(/\s+/)[0] || "");
-    if (SHELL_COMMANDS.has(name)) return `the ${subject} runs the interactive shell ${name}`;
-  }
-  for (const word of words) {
-    const name = commandName(word);
-    if (SECRET_PROMPT_COMMANDS.has(name) || name.startsWith("pinentry") || name.includes("askpass"))
-      return `the ${subject} runs ${name}, which may prompt for a secret`;
+    const argv = argvOf(line);
+    const reason = secretPromptReason(argv) || interactiveReason(argv);
+    if (reason) return `the ${subject} ${reason}`;
   }
   for (const value of [...lines, text(fields.title)]) {
     if (value && SECRET_PROMPT_TEXT.test(value)) return `the ${subject} looks like a secret prompt`;
@@ -616,15 +769,19 @@ function classifierOrigin(approval: ApprovalRequest): ClassifierRequest["origin"
 }
 
 /**
- * The pane or process the classifier judges, without start tokens: they bind the approval to one
- * identity but say nothing about the request.
+ * The pane or process the classifier judges. Start tokens, the tmux socket and the pane title say
+ * nothing about the request, and secret-looking arguments are hidden.
  */
 function localSubject(approval: ApprovalRequest) {
   const {
     pane_start: _paneStart,
     start_token: _startToken,
+    tmux_socket: _socket,
+    title: _title,
     ...subject
   } = localApprovalSubject(approval);
+  for (const key of ["command", "cmdline", "summary"] as const)
+    if (subject[key]) subject[key] = redactCommandLine(subject[key]!);
   return subject as Record<string, string>;
 }
 
@@ -724,6 +881,20 @@ export function requestSignature(approval: ApprovalRequest, requesterCwd?: strin
   const fields = approval.fields || {};
   const origin = originOf(approval);
   const kind = (approval.kind || "").trim().toLowerCase();
+  // A pane or process approval names one identity; a new start token is a new request.
+  if (isLocalApproval(approval)) {
+    const subject = localApprovalSubject(approval);
+    return JSON.stringify([
+      kind,
+      subject.tmux_socket || "",
+      subject.pane_id || "",
+      subject.pane_start || "",
+      subject.pid || "",
+      subject.start_token || "",
+      subject.log_path || "",
+      requesterCwd || "",
+    ]);
+  }
   const executable = (value: string | undefined) =>
     (kind === "command" && nixStorePath(value)) || value || "";
   return JSON.stringify([
@@ -738,13 +909,6 @@ export function requestSignature(approval: ApprovalRequest, requesterCwd?: strin
     text(origin?.command) || "",
     stringList(origin?.args),
     text(origin?.cwd) || "",
-    // A pane or process approval names one identity; a new start token is a new request.
-    ...(isLocalApproval(approval)
-      ? [
-          localApprovalSubject(approval).pane_start || "",
-          localApprovalSubject(approval).start_token || "",
-        ]
-      : []),
   ]);
 }
 
@@ -831,7 +995,7 @@ export class AutoApprover {
   }
 
   /**
-   * Pane and process approvals: no rules and no remembered answers, since each covers one exact
+   * Pane and process approvals: no rules and no remembered approvals, since each covers one exact
    * identity. Only the classifier may approve, and only for a clear request from the user.
    */
   async #decideLocal(
@@ -841,7 +1005,14 @@ export class AutoApprover {
   ): Promise<AutoDecision> {
     if (!context.latestUserMessage?.trim())
       return { action: "ask", source: "never-auto", reason: "no user request to compare with" };
+    // A denial or an earlier "ask" holds for retries and parallel requests of the same pane or
+    // process. Approvals are never remembered.
+    const signature = requestSignature(approval, context.requester.cwd);
+    const cached = this.#cache.get(signature);
+    if (cached?.decision === "ask")
+      return { action: "ask", source: "cache", reason: cached.reason };
     const verdict = await this.#classify(approval, context, signal);
+    if (verdict.decision === "ask" && !verdict.failure) this.#cache.set(signature, verdict);
     if (verdict.decision === "approve" && !verdict.failure)
       return withReason({
         action: "approve",
