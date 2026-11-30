@@ -1762,7 +1762,9 @@ is added after it in code.
 Turn it off with `autoApprovals: false` in `sandbox.json`, with `PI_AGENTSH_AUTO_APPROVALS=0`, or
 for the session with `/agentsh-auto off`. Each automatic answer shows a notification, reaches
 AgentSH with the reason `auto-approved in Pi (<source>): <reason>`, and is added to
-`<agentDir>/sandbox/auto-approvals.jsonl`. `/agentsh-auto` lists recent ones.
+`<agentDir>/sandbox/auto-approvals.jsonl`. When AgentSH reports the requesting command, the record
+also has `origin` with its `command`, the first 64 `args` and `cwd`, each string cut to 512
+characters. `/agentsh-auto` lists recent ones.
 
 ```sh
 PI_AGENTSH_AUTO_APPROVALS=0                      # turn automatic approvals off (default: on)
