@@ -205,13 +205,16 @@ function parseSupervised(value: unknown): NonNullable<JobMetadata["supervised"]>
 
 function parseObserved(value: unknown): NonNullable<JobMetadata["observed"]> {
   const data = object(value, "observed job");
-  exactKeys(data, ["pid", "startToken", "logPath", "logDevice", "logInode"]);
+  exactKeys(data, ["pid", "startToken", "logPath", "logDevice", "logInode"], ["supervised"]);
+  if (data.supervised !== undefined && data.supervised !== true)
+    throw new Error("invalid observed log source");
   return {
     pid: integer(data.pid, "pid", 1),
     startToken: string(data.startToken, "start token", 256),
     logPath: string(data.logPath, "log path", 4096),
     logDevice: integer(data.logDevice, "log device"),
     logInode: integer(data.logInode, "log inode"),
+    ...(data.supervised === true ? { supervised: true as const } : {}),
   };
 }
 

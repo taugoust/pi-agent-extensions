@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +42,52 @@ const waitFor = async (predicate, message, timeout = 15_000) => {
     await sleep(25);
   }
   assert.fail(message);
+};
+
+// Byte-range read_file, as AgentSH serves it to follow logs. Reads of paths containing "denied"
+// are refused by policy, and denyReads refuses every read.
+const readRequests = [];
+const inProcessReads = [];
+let denyReads = false;
+const readBytes = (body) => {
+  if (denyReads || body.path.includes("denied"))
+    return {
+      status: 403,
+      body: { code: "policy_denied", error: `reading ${body.path} is denied by policy` },
+    };
+  let fd;
+  try {
+    fd = openSync(body.path, "r");
+  } catch {
+    return { status: 404, body: { code: "file_not_found", error: "not found", path: body.path } };
+  }
+  try {
+    const info = fstatSync(fd);
+    const length =
+      body.byte_offset > info.size ? 0 : Math.min(body.max_bytes, info.size - body.byte_offset);
+    const content = Buffer.alloc(length);
+    const read = length ? readSync(fd, content, 0, length, body.byte_offset) : 0;
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        result: {
+          path: body.path,
+          real_path: realpathSync(body.path),
+          size: info.size,
+          byte_offset: body.byte_offset,
+          next_byte_offset: body.byte_offset + read,
+          eof: body.byte_offset + read >= info.size,
+          device: info.dev,
+          inode: info.ino,
+          encoding: "base64",
+          content: content.subarray(0, read).toString("base64"),
+        },
+      },
+    };
+  } finally {
+    closeSync(fd);
+  }
 };
 
 // Mock supervisor.
@@ -87,6 +134,14 @@ const server = createServer((req, res) => {
       if (command) process.kill(-command.pid, "SIGKILL");
       res.writeHead(command ? 200 : 404, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: Boolean(command) }));
+      return;
+    }
+    if (req.method === "POST" && req.url === `/api/v1/sessions/${sessionId}/tools/read_file`) {
+      const body = JSON.parse(raw);
+      readRequests.push(body);
+      const reply = readBytes(body);
+      res.writeHead(reply.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(reply.body));
       return;
     }
     if (sessionEnded) {
@@ -159,11 +214,31 @@ let supervisorState = {
 };
 let supervisorMetadata = {
   background_exec: { supported: true, max_concurrency: 4, signal: true },
+  read_file: { byte_range: true },
 };
+// Pi-side approvals: each request is recorded and answered by approvalAnswer.
+const approvals = [];
+const approve = async () => ({ decision: "approve", scope: "once" });
+let approvalAnswer = approve;
 globalThis.__AGENTSH_PI__ = {
   getSupervisorState: () => supervisorState,
   getSupervisorMetadata: () => supervisorMetadata,
   toSupervisorPath: (path) => path,
+  async readFile(path, options) {
+    inProcessReads.push({ path, ...options });
+    const reply = readBytes({
+      path,
+      byte_offset: options.byteOffset,
+      max_bytes: options.maxBytes,
+      actor: options.actor,
+    });
+    if (reply.status !== 200) throw new Error(reply.body.error);
+    return reply.body.result;
+  },
+  async requestApproval(request) {
+    approvals.push(request);
+    return await approvalAnswer(request);
+  },
 };
 
 // The launch resolver refuses every unsupported supervisor state.
@@ -454,9 +529,10 @@ try {
 
   // Jobs started on a supervisor without the signal endpoint refuse signal instead of killing,
   // and cancel still stops them.
+  const currentMetadata = supervisorMetadata;
   supervisorMetadata = { background_exec: { supported: true } };
   const legacy = await call({ action: "start", command: "sleep 60" });
-  supervisorMetadata = { background_exec: { supported: true, signal: true } };
+  supervisorMetadata = currentMetadata;
   const legacyId = legacy.details.job_id;
   const legacyRequest = (await manager.get(legacyId)).metadata.supervised.requestId;
   await waitFor(() => running.has(legacyRequest), "supervisor did not start the legacy command");
@@ -474,17 +550,272 @@ try {
   assert.ok(cancels.includes(legacyRequest), "legacy cancel did not reach the supervisor");
   assert.ok(!signals.some((entry) => entry.requestId === legacyRequest));
 
+  // Log watches read through the supervisor's read_file byte ranges. The first read happens in the
+  // tool call, so an approval prompt belongs to it; the watch runner then polls the socket.
+  const logFile = join(work, "build.log");
+  await writeFile(logFile, "old-line\n");
+  const readsBefore = inProcessReads.length;
+  const logWatch = await call({
+    action: "watch",
+    log_path: logFile,
+    from: "end",
+    patterns: [
+      { name: "stage", match: "stage-" },
+      { name: "old", match: "old-line" },
+    ],
+    poll_ms: 250,
+  });
+  const logWatchId = logWatch.details.watch_id;
+  assert.equal(inProcessReads.length, readsBefore + 1, "the first read was not in the tool call");
+  assert.equal(inProcessReads.at(-1).path, logFile);
+  assert.equal(inProcessReads.at(-1).byteOffset, 0);
+  assert.equal(inProcessReads.at(-1).actor.tool_call_id, `supervised-call-${callNumber}`);
+  const allEvents = async (id) =>
+    (await call({ action: "events", watch_id: id, after_sequence: 0 })).details;
+  const hasEvent = async (id, predicate) => (await allEvents(id)).events.some(predicate);
+  await appendFile(logFile, "stage-one\n");
+  await waitFor(
+    () => hasEvent(logWatchId, (event) => event.kind === "match" && event.text === "stage-one"),
+    "the supervised watch did not see an appended line",
+  );
+  assert.ok(
+    readRequests.some(
+      (body) =>
+        body.path === logFile &&
+        Number.isSafeInteger(body.byte_offset) &&
+        body.actor?.label === "Pi background_job",
+    ),
+    "the watch runner did not read through the supervisor socket",
+  );
+  assert.ok(
+    !(await hasEvent(logWatchId, (event) => event.rule === "old")),
+    "a watch from the end matched old lines",
+  );
+  // A rotated log starts over from the new file's beginning.
+  await rename(logFile, `${logFile}.1`);
+  await writeFile(logFile, "stage-rotated\n");
+  await waitFor(
+    async () =>
+      (await hasEvent(logWatchId, (event) => event.kind === "rotated")) &&
+      (await hasEvent(logWatchId, (event) => event.text === "stage-rotated")),
+    "the supervised watch did not follow a rotated log",
+  );
+  // So does a truncated one.
+  await writeFile(logFile, "stage-cut\n");
+  await waitFor(
+    async () =>
+      (await hasEvent(logWatchId, (event) => event.kind === "truncated")) &&
+      (await hasEvent(logWatchId, (event) => event.text === "stage-cut")),
+    "the supervised watch did not follow a truncated log",
+  );
+  // A later denial ends the watch with an error event.
+  denyReads = true;
+  await waitFor(
+    () => hasEvent(logWatchId, (event) => event.kind === "denied"),
+    "a denied read did not end the watch",
+  );
+  denyReads = false;
+  assert.equal((await allEvents(logWatchId)).status, "failed");
+  assert.match(
+    (await allEvents(logWatchId)).events.find((event) => event.kind === "denied").text,
+    /denied by policy/,
+  );
+  // The host file is never read for a supervised watch, and a denied first read creates none.
+  const watchesBefore = (await call({ action: "watches" })).details.watches.length;
+  await assert.rejects(
+    call({
+      action: "watch",
+      log_path: join(work, "denied.log"),
+      patterns: [{ name: "x", match: "x" }],
+    }),
+    /denied by policy/,
+  );
+  // A supervisor without byte ranges can't follow logs.
+  supervisorMetadata = { background_exec: { supported: true, signal: true } };
+  await assert.rejects(
+    call({ action: "watch", log_path: logFile, patterns: [{ name: "x", match: "x" }] }),
+    /can't read logs by byte range; update AgentSH/,
+  );
+  supervisorMetadata = {
+    background_exec: { supported: true, signal: true },
+    read_file: { byte_range: true },
+  };
+  assert.equal((await call({ action: "watches" })).details.watches.length, watchesBefore);
+
+  // pid + log_path adoption asks for approval of exactly that process, then reads its log
+  // through the supervisor. Liveness still comes from the process itself.
+  const adoptedLog = join(work, "adopted.log");
+  await writeFile(adoptedLog, "adopted-line-1\n");
+  const adoptee = spawn("sleep", ["300"], { cwd: work, stdio: "ignore", detached: true });
+  try {
+    const jobsBefore = (await store.listIds()).length;
+    approvalAnswer = async () => ({ decision: "deny", scope: "once", reason: "denied in Pi" });
+    await assert.rejects(
+      call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog }),
+      /Adopting process pid \d+ was not approved: denied in Pi/,
+    );
+    assert.equal((await store.listIds()).length, jobsBefore, "a refused adoption created a job");
+    const processApproval = approvals.at(-1);
+    assert.equal(processApproval.kind, "process");
+    assert.equal(processApproval.fields.pid, adoptee.pid);
+    assert.match(processApproval.fields.command_line, /sleep 300/);
+    assert.match(processApproval.fields.start_token, /^linux-proc:/);
+    assert.equal(processApproval.fields.log_path, adoptedLog);
+    assert.equal(processApproval.actor.kind, "tool");
+    approvalAnswer = approve;
+    const adopted = await call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog });
+    assert.match(adopted.content[0].text, /Observation only/);
+    const adoptedId = adopted.details.job_id;
+    const observed = (await manager.get(adoptedId)).metadata.observed;
+    assert.equal(observed.supervised, true);
+    assert.equal(observed.logPath, adoptedLog);
+    const readsBeforeOutput = inProcessReads.length;
+    assert.match(
+      (await call({ action: "output", job_id: adoptedId })).content[0].text,
+      /adopted-line-1/,
+    );
+    assert.ok(inProcessReads.length > readsBeforeOutput, "the log was not read via AgentSH");
+    await appendFile(adoptedLog, "adopted-line-2\n");
+    assert.match(
+      (await call({ action: "output", job_id: adoptedId })).content[0].text,
+      /adopted-line-1\nadopted-line-2/,
+    );
+    // Re-adopting the same process asks nothing new.
+    const approvalsBefore = approvals.length;
+    assert.equal(
+      (await call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog })).details.job_id,
+      adoptedId,
+    );
+    assert.equal(approvals.length, approvalsBefore);
+    await assert.rejects(
+      call({ action: "signal", job_id: adoptedId, signal: "SIGINT" }),
+      /observation-only/,
+    );
+    // A later denial surfaces as an error instead of a host read.
+    denyReads = true;
+    await assert.rejects(call({ action: "output", job_id: adoptedId }), /denied by policy/);
+    denyReads = false;
+  } finally {
+    process.kill(adoptee.pid, "SIGKILL");
+  }
+
+  // Pane adoption asks for approval of exactly that pane, then reads, signals and cancels only it.
+  const paneSocket = join(work, "panes.sock");
+  const paneCommand = "trap 'echo got-int' INT; echo pane-output; while :; do sleep 1; done";
+  execFileSync(tmux, [
+    "-S",
+    paneSocket,
+    "-f",
+    "/dev/null",
+    "new-session",
+    "-d",
+    "-c",
+    work,
+    "-x",
+    "120",
+    "-y",
+    "40",
+    "-s",
+    "panes",
+    paneCommand,
+  ]);
+  const newPane = (command) =>
+    execFileSync(
+      tmux,
+      ["-S", paneSocket, "new-window", "-d", "-c", work, "-P", "-F", "#{pane_id}", command],
+      { encoding: "utf8" },
+    ).trim();
+  const paneId = execFileSync(
+    tmux,
+    ["-S", paneSocket, "display-message", "-p", "-t", "panes", "#{pane_id}"],
+    { encoding: "utf8" },
+  ).trim();
+  const jobsBeforePane = (await store.listIds()).length;
+  approvalAnswer = async () => ({ decision: "deny", scope: "once" });
+  await assert.rejects(
+    call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket }),
+    new RegExp(`Adopting pane ${paneId} on .* was not approved`),
+  );
+  assert.equal((await store.listIds()).length, jobsBeforePane, "a refused pane was adopted");
+  const paneApproval = approvals.at(-1);
+  assert.equal(paneApproval.kind, "pane");
+  assert.equal(paneApproval.fields.pane_id, paneId);
+  assert.equal(paneApproval.fields.socket, realpathSync(paneSocket));
+  assert.equal(paneApproval.fields.cwd, realpathSync(work));
+  assert.match(paneApproval.fields.command_line, /trap/);
+  assert.match(paneApproval.fields.start_token, /^linux-proc:/);
+  assert.equal(paneApproval.fields.grants, "read, signal and cancel this pane only");
+  approvalAnswer = approve;
+  const paneJob = await call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket });
+  const paneJobId = paneJob.details.job_id;
+  assert.equal(paneJob.details.adopted, true);
+  await waitFor(
+    async () =>
+      /pane-output/.test((await call({ action: "output", job_id: paneJobId })).content[0].text),
+    "the adopted pane is not readable",
+  );
+  const approvalsBeforeReadopt = approvals.length;
+  assert.equal(
+    (await call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket })).details.job_id,
+    paneJobId,
+  );
+  assert.equal(approvals.length, approvalsBeforeReadopt, "re-adopting an owned pane asked again");
+  await call({ action: "signal", job_id: paneJobId, signal: "SIGINT" });
+  await waitFor(
+    async () =>
+      /got-int/.test((await call({ action: "output", job_id: paneJobId })).content[0].text),
+    "SIGINT did not reach the adopted pane",
+  );
+  assert.equal((await call({ action: "cancel", job_id: paneJobId })).details.status, "cancelled");
+
+  // The approval is bound to the pane's identity: a pane replaced while the approval was open is
+  // refused, and adopting it again asks again.
+  const replaced = newPane("sleep 300");
+  approvalAnswer = async () => {
+    execFileSync(tmux, ["-S", paneSocket, "respawn-pane", "-k", "-t", replaced, "sleep 301"]);
+    return { decision: "approve", scope: "once" };
+  };
+  const approvalsBeforeReplace = approvals.length;
+  await assert.rejects(
+    call({ action: "adopt", pane_id: replaced, tmux_socket: paneSocket }),
+    /identity changed/,
+  );
+  approvalAnswer = approve;
+  await call({ action: "adopt", pane_id: replaced, tmux_socket: paneSocket });
+  assert.equal(approvals.length, approvalsBeforeReplace + 2, "the replaced pane was not re-asked");
+  assert.match(approvals.at(-1).fields.command_line, /sleep 301/);
+  assert.notEqual(approvals.at(-1).fields.start_token, approvals.at(-2).fields.start_token);
+
+  // A subagent's adoption goes to the parent's approver through the job broker, with its log read
+  // through the supervisor.
+  const childId = `subagent-child-${"a".repeat(24)}`;
+  const childPane = newPane("sleep 300");
+  const brokered = await globalThis.__paeParentJobBrokerV1.execute(
+    { sessionId: "supervised-session", childId, cwd: work },
+    "child-adopt-1",
+    { action: "adopt", pane_id: childPane, tmux_socket: paneSocket, log_path: adoptedLog },
+  );
+  assert.equal(approvals.at(-1).actor.kind, "subagent");
+  assert.equal(approvals.at(-1).actor.subagent_id, childId);
+  assert.equal(approvals.at(-1).fields.pane_id, childPane);
+  const brokeredRecord = await manager.get(brokered.details.job_id);
+  assert.equal(brokeredRecord.metadata.childId, childId);
+  assert.equal(brokeredRecord.metadata.observed.supervised, true);
+
+  // Without any approver, adoption is refused.
+  const { requestApproval } = globalThis.__AGENTSH_PI__;
+  delete globalThis.__AGENTSH_PI__.requestApproval;
+  await assert.rejects(
+    call({ action: "adopt", pane_id: newPane("sleep 300"), tmux_socket: paneSocket }),
+    /no approver is available/,
+  );
+  globalThis.__AGENTSH_PI__.requestApproval = requestApproval;
+
   // Auto-reap removes retrieved supervised jobs like native ones.
   const retrievedAt = await store.readRetrieved(outputJob);
   assert.ok(Number.isSafeInteger(retrievedAt), "output must start the retention timer");
   await reapExpiredRetrieved(manager, store, retrievedAt + OUTPUT_RETENTION_MS);
   assert.ok(!(await store.listIds()).includes(outputJob), "retrieved supervised job not reaped");
-
-  // Adoption would read outside the supervisor, so supervised sessions refuse it.
-  await assert.rejects(
-    call({ action: "adopt", pid: process.pid, log_path: join(work, "log") }),
-    /unavailable in supervised sessions/,
-  );
 
   // Starting fails closed when the supervisor lacks support or is unavailable.
   supervisorMetadata = {};
@@ -549,6 +880,9 @@ try {
   for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
   try {
     execFileSync(tmux, ["-S", callerSocket, "kill-server"]);
+  } catch {}
+  try {
+    execFileSync(tmux, ["-S", join(work, "panes.sock"), "kill-server"]);
   } catch {}
   try {
     execFileSync(tmux, ["-S", join(runtimeRoot, "tmux.sock"), "kill-server"]);

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   MAX_READONLY_SNAPSHOT_BYTES,
   privateEvidenceDirectory as privateDirectory,
@@ -13,6 +13,8 @@ import { processStartToken, type JobProcessBackend } from "./tmux.ts";
 import { JobStore } from "./store.ts";
 import {
   inspectPane,
+  describePane,
+  describeProcess,
   capturePane,
   claimPane,
   cancelPane,
@@ -21,6 +23,7 @@ import {
   requireSamePane,
   requireAvailablePane,
   PaneGoneError,
+  type PaneObservation,
 } from "./external-pane.ts";
 import {
   JOB_SCHEMA_VERSION,
@@ -52,6 +55,46 @@ export type StartRequest = {
   placement?: JobPlacement;
   supervised?: SupervisedLaunch;
 };
+
+/** One byte range of a log, read through the AgentSH supervisor (supervised-read.mjs). */
+export type SupervisedByteRead = {
+  path: string;
+  realPath: string;
+  size: number;
+  byteOffset: number;
+  nextByteOffset: number;
+  eof: boolean;
+  device: number;
+  inode: number;
+  content: Buffer;
+};
+
+/** Reads a log through the supervisor in process, so its approvals belong to the tool call. */
+export type SupervisedLogReader = (
+  path: string,
+  byteOffset: number,
+  maxBytes: number,
+) => Promise<SupervisedByteRead>;
+
+/** What an adoption approval names. The approval is bound to exactly these fields. */
+export type AdoptionSubject = {
+  kind: "pane" | "process";
+  target: string;
+  fields: Record<string, string | number>;
+};
+
+/**
+ * Adoption in a supervised session: an explicit approval of the exact pane or process, and logs
+ * read through the supervisor instead of the host.
+ */
+export type AdoptionGate = {
+  approve(subject: AdoptionSubject): Promise<void>;
+  /** The log path as the supervisor sees it. */
+  logPath(path: string): string;
+  read: SupervisedLogReader;
+};
+
+const SUPERVISED_TAIL_BYTES = 64 * 1024;
 
 /** Where and how AgentSH runs a supervised job's command. */
 export type SupervisedLaunch = {
@@ -130,6 +173,62 @@ function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
   };
 }
 
+function identityKey(parts: Array<string | number | undefined>): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
+}
+
+/** The approval subject for a pane: where it is, what runs in it and its exact identity. */
+async function paneSubject(tmux: string, pane: PaneObservation): Promise<AdoptionSubject> {
+  const id = pane.identity;
+  const description = await describePane(tmux, pane);
+  return {
+    kind: "pane",
+    target: `${id.paneId} on ${id.socket}`,
+    fields: {
+      socket: id.socket,
+      pane_id: id.paneId,
+      command: description.command,
+      command_line: description.commandLine,
+      cwd: description.cwd,
+      title: description.title,
+      pane_pid: id.panePid,
+      start_token: id.paneToken ?? "(ended pane)",
+      server_pid: id.serverPid,
+      created: id.created,
+      identity: identityKey([
+        "pane",
+        id.socket,
+        id.serverPid,
+        id.serverToken,
+        id.paneId,
+        id.panePid,
+        id.paneToken,
+        id.created,
+      ]),
+      grants: "read, signal and cancel this pane only",
+    },
+  };
+}
+
+/** Read a log once through the supervisor and record its identity for later reads. */
+async function openSupervisedLog(
+  gate: AdoptionGate,
+  path: string,
+  pid: number,
+  startToken: string,
+): Promise<NonNullable<JobMetadata["observed"]>> {
+  const logPath = gate.logPath(path);
+  const first = await gate.read(logPath, 0, 1);
+  return {
+    pid,
+    startToken,
+    logPath,
+    logDevice: first.device,
+    logInode: first.inode,
+    supervised: true,
+  };
+}
+
 function sanitizeJobName(name: string): string {
   return name
     .replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
@@ -196,6 +295,10 @@ export async function resolveExecutable(
 
 export class BackgroundJobManager {
   private readonly paneCaptureAt = new Map<string, number>();
+  /** Last known size of supervised adopted logs, so a tail read usually takes one request. */
+  private readonly supervisedLogSize = new Map<string, number>();
+  /** Set in supervised sessions: adopted logs are then only read through AgentSH. */
+  supervisedLogs?: SupervisedLogReader;
   constructor(
     readonly store: JobStore,
     readonly backend: JobProcessBackend,
@@ -402,6 +505,7 @@ export class BackgroundJobManager {
     sessionId: string;
     childId?: string;
     name?: string;
+    gate?: AdoptionGate;
   }): Promise<JobRecord> {
     if (
       !request.sessionId ||
@@ -410,7 +514,7 @@ export class BackgroundJobManager {
     )
       throw new Error("Invalid pane adoption owner/name");
     const tmux = await resolveExecutable("tmux");
-    const pane = await inspectPane(tmux, request.paneId, request.socket);
+    let pane = await inspectPane(tmux, request.paneId, request.socket);
     const cwd = await realpath(request.cwd);
     const currentSocket = process.env.TMUX?.split(",")[0];
     if (
@@ -425,6 +529,27 @@ export class BackgroundJobManager {
       if (rel === ".." || rel.startsWith("../") || isAbsolute(rel))
         throw new Error("Pane and optional log must be within the delegated cwd");
     };
+    let supervisedLog: JobMetadata["observed"] | undefined;
+    // Fail on a supervisor that can't read the log before asking for approval.
+    if (request.gate && request.logPath) request.gate.logPath(request.logPath);
+    if (request.gate && !(await this.ownsPane(pane, request.sessionId, request.childId))) {
+      // The approval names this exact pane. A replaced pane fails the identity check below.
+      if (pane.cwd) within(await realpath(pane.cwd));
+      await request.gate.approve(await paneSubject(tmux, pane));
+      const approved = pane.identity;
+      pane = await inspectPane(tmux, request.paneId, request.socket);
+      requireSamePane(approved, pane);
+      if (!pane.dead && !pane.identity.paneToken)
+        throw new PaneGoneError("Pane process identity changed after approval");
+      await requireAvailablePane(pane);
+      if (request.logPath)
+        supervisedLog = await openSupervisedLog(
+          request.gate,
+          request.logPath,
+          pane.identity.panePid,
+          pane.identity.paneToken ?? "(ended pane)",
+        );
+    }
     // Keep ownership transfer from racing global expiry of a native pane that
     // already has a retained record. Lock order matches start/prune.
     return await this.store.withLock((assertOwned) =>
@@ -487,8 +612,8 @@ export class BackgroundJobManager {
           await this.store.replaceMetadata(metadata);
           return await this.get(metadata.id);
         }
-        let observed: JobMetadata["observed"];
-        if (request.logPath) {
+        let observed: JobMetadata["observed"] = supervisedLog;
+        if (request.logPath && !request.gate) {
           const logPath = await realpath(request.logPath);
           within(logPath);
           const info = await lstat(logPath);
@@ -542,22 +667,57 @@ export class BackgroundJobManager {
     sessionId: string;
     childId?: string;
     name?: string;
+    gate?: AdoptionGate;
   }): Promise<JobRecord> {
     if (process.platform !== "linux" || !Number.isSafeInteger(request.pid) || request.pid < 1)
       throw new Error("adopt requires a Linux process identity");
     const cwd = await realpath(request.cwd);
-    const logPath = await realpath(request.logPath);
+    const gate = request.gate;
+    // In a supervised session the log is only read through AgentSH, never on the host.
+    const logPath = gate ? gate.logPath(request.logPath) : await realpath(request.logPath);
     const processCwd = await realpath(`/proc/${request.pid}/cwd`);
-    for (const candidate of [logPath, processCwd]) {
+    for (const candidate of gate ? [processCwd] : [logPath, processCwd]) {
       const rel = relative(cwd, candidate);
       if (rel === ".." || rel.startsWith("../") || isAbsolute(rel))
         throw new Error("Adopted process and log must be within the delegated cwd");
     }
     const owner = await lstat(`/proc/${request.pid}`);
-    const log = await lstat(logPath);
-    if (owner.uid !== process.getuid?.() || log.uid !== process.getuid?.() || !log.isFile())
+    const log = gate ? undefined : await lstat(logPath);
+    if (
+      owner.uid !== process.getuid?.() ||
+      (log && (log.uid !== process.getuid?.() || !log.isFile()))
+    )
       throw new Error("Adoption requires same-user process and regular log");
     const startToken = await processStartToken(request.pid);
+    let supervisedLog: JobMetadata["observed"] | undefined;
+    if (gate) {
+      const existing = (await this.list(1000)).find(
+        (r) =>
+          r.metadata.sessionId === request.sessionId &&
+          r.metadata.childId === request.childId &&
+          r.metadata.observed?.pid === request.pid &&
+          r.metadata.observed?.startToken === startToken &&
+          r.metadata.observed?.logPath === logPath,
+      );
+      if (existing) return existing;
+      const description = await describeProcess(request.pid);
+      await gate.approve({
+        kind: "process",
+        target: `pid ${request.pid}`,
+        fields: {
+          pid: request.pid,
+          start_token: startToken,
+          command_line: description.commandLine,
+          cwd: description.cwd || processCwd,
+          log_path: logPath,
+          identity: identityKey(["process", request.pid, startToken, logPath]),
+          grants: "check that this process is alive and read its log through AgentSH",
+        },
+      });
+      if ((await processStartToken(request.pid)) !== startToken)
+        throw new Error("Process identity changed during adoption");
+      supervisedLog = await openSupervisedLog(gate, logPath, request.pid, startToken);
+    }
     return await this.store.withLock(async (assertOwned) => {
       const records = await this.list(1000);
       const existing = records.find(
@@ -580,7 +740,13 @@ export class BackgroundJobManager {
         ownerPid: process.pid,
         sessionId: request.sessionId,
         childId: request.childId,
-        observed: { pid: request.pid, startToken, logPath, logDevice: log.dev, logInode: log.ino },
+        observed: supervisedLog ?? {
+          pid: request.pid,
+          startToken,
+          logPath,
+          logDevice: log!.dev,
+          logInode: log!.ino,
+        },
       };
       // shell remains nonempty for compatibility with the existing metadata schema.
       metadata.shell = "(external)";
@@ -912,6 +1078,8 @@ export class BackgroundJobManager {
     authorize?: (metadata: JobMetadata) => void,
   ): Promise<OutputSnapshot> {
     const record = await this.get(id, notify, authorize);
+    if (record.metadata.observed && (this.supervisedLogs || record.metadata.observed.supervised))
+      return await this.readSupervisedLog(id, record.metadata.observed);
     if (record.metadata.observed) {
       const observed = record.metadata.observed;
       const fd = await open(
@@ -989,6 +1157,67 @@ export class BackgroundJobManager {
       }
     }
     return { ...bounded, source };
+  }
+
+  /** The tail of an adopted log, read through the supervisor. */
+  private async readSupervisedLog(
+    id: string,
+    observed: NonNullable<JobMetadata["observed"]>,
+  ): Promise<OutputSnapshot> {
+    const read = this.supervisedLogs;
+    if (!read)
+      throw new Error(
+        "This adopted log is read through the AgentSH supervisor, which is unavailable",
+      );
+    const tail = async (offset: number) => {
+      const chunk = await read(observed.logPath, offset, SUPERVISED_TAIL_BYTES);
+      if (chunk.device !== observed.logDevice || chunk.inode !== observed.logInode)
+        throw new Error("Adopted log identity changed; re-adopt explicitly");
+      return chunk;
+    };
+    let offset = Math.max(0, (this.supervisedLogSize.get(id) ?? 0) - SUPERVISED_TAIL_BYTES);
+    let chunk = await tail(offset);
+    // A shorter log or a longer one than last time: read the tail at its current size.
+    if (chunk.size < offset || chunk.size > chunk.nextByteOffset) {
+      offset = Math.max(0, chunk.size - SUPERVISED_TAIL_BYTES);
+      chunk = await tail(offset);
+    }
+    this.supervisedLogSize.set(id, chunk.size);
+    let start = 0;
+    if (offset > 0)
+      while (start < chunk.content.length && (chunk.content[start]! & 0xc0) === 0x80) start++;
+    const bounded = boundedTail(chunk.content.subarray(start).toString("utf8"));
+    return {
+      ...bounded,
+      truncated: bounded.truncated || offset > 0,
+      source: "log",
+    };
+  }
+
+  /** Whether this session already manages the pane, so re-adopting needs no new approval. */
+  private async ownsPane(
+    pane: PaneObservation,
+    sessionId: string,
+    childId?: string,
+  ): Promise<boolean> {
+    const existing = (await this.list(1000)).find(
+      (r) =>
+        r.metadata.pane?.socket === pane.identity.socket &&
+        r.metadata.pane?.paneId === pane.identity.paneId,
+    );
+    if (
+      !existing?.metadata.pane ||
+      existing.metadata.sessionId !== sessionId ||
+      existing.metadata.ownerPid !== process.pid ||
+      (childId !== undefined && existing.metadata.childId !== childId)
+    )
+      return false;
+    try {
+      requireSamePane(existing.metadata.pane, pane);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async wait(

@@ -393,3 +393,68 @@ export async function signalPane(
     process.kill(id.panePid, "SIGTERM");
   }
 }
+/** What an adoption approval shows about a process: its command line and directory. */
+export async function describeProcess(pid: number): Promise<{ commandLine: string; cwd: string }> {
+  const { readFile, readlink } = await import("node:fs/promises");
+  let commandLine = "";
+  try {
+    commandLine = (await readFile(`/proc/${pid}/cmdline`))
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean)
+      .join(" ");
+  } catch {
+    try {
+      const { stdout } = await exec("ps", ["-o", "args=", "-p", String(pid)], {
+        timeout: 5000,
+        maxBuffer: 64 * 1024,
+      });
+      commandLine = stdout.trim();
+    } catch {}
+  }
+  let cwd = "";
+  try {
+    cwd = await readlink(`/proc/${pid}/cwd`);
+  } catch {}
+  return { commandLine: commandLine.slice(0, 1024), cwd };
+}
+/** The foreground process group of a terminal process, or the process itself. */
+async function foregroundProcess(pid: number): Promise<number> {
+  try {
+    const { readFile } = await import("node:fs/promises");
+    const text = await readFile(`/proc/${pid}/stat`, "utf8");
+    const fields = text
+      .slice(text.lastIndexOf(")") + 2)
+      .trim()
+      .split(/\s+/);
+    const group = Number(fields[5]);
+    return Number.isSafeInteger(group) && group > 1 ? group : pid;
+  } catch {
+    return pid;
+  }
+}
+/**
+ * What a pane adoption approval shows: the pane's current command, the foreground command line,
+ * its title and its directory.
+ */
+export async function describePane(
+  tmux: string,
+  pane: PaneObservation,
+): Promise<{ command: string; commandLine: string; title: string; cwd: string }> {
+  const { paneId, socket, panePid } = pane.identity;
+  const field = async (format: string) =>
+    (await run(tmux, ["display-message", "-p", "-t", paneId, format], socket))
+      .replace(/\n$/, "")
+      .slice(0, 512);
+  const command = await field("#{pane_current_command}");
+  const title = await field("#{pane_title}");
+  const foreground = pane.dead
+    ? undefined
+    : await describeProcess(await foregroundProcess(panePid));
+  return {
+    command,
+    commandLine: foreground?.commandLine || command,
+    title,
+    cwd: pane.cwd,
+  };
+}

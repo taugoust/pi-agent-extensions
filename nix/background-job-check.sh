@@ -34,7 +34,8 @@ background_sources=(
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
   startup.test.mjs completion.test.mjs
   readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
-  output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised.test.mjs
+  output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
+  supervised.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -67,7 +68,7 @@ background_tests=(
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
   startup.test.mjs completion.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
-  supervised.test.mjs
+  supervised-read.mjs supervised.test.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"

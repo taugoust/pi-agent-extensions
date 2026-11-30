@@ -3,7 +3,7 @@ import { mkdir, realpath, stat, readdir, writeFile, readFile } from "node:fs/pro
 import { join, relative, isAbsolute, basename, dirname } from "node:path";
 import { pinRuntimePath } from "./runtime-path.ts";
 import { JobStore } from "./store.ts";
-import { BackgroundJobManager, resolveExecutable } from "./manager.ts";
+import { BackgroundJobManager, resolveExecutable, type SupervisedLogReader } from "./manager.ts";
 import { jobOutputEnd, readWatch, saveWatch } from "./watch-runner.mjs";
 
 export type WatchRequest = {
@@ -13,6 +13,15 @@ export type WatchRequest = {
   poll_ms?: number;
   watch_timeout_ms?: number;
   job_id?: string;
+};
+/**
+ * Log access in a supervised session. The first read runs in the tool call, so an approval
+ * prompt belongs to it; the watch runner then polls the supervisor socket directly.
+ */
+export type SupervisedWatchAccess = {
+  source: { socketPath: string; sessionId: string; actor: Record<string, unknown> };
+  logPath(path: string): string;
+  read: SupervisedLogReader;
 };
 const runnerPath = pinRuntimePath(
   new URL("./watch-runner.mjs", import.meta.url),
@@ -48,7 +57,12 @@ export class WatchManager {
       throw new Error("Watch belongs to another session or task");
     return w;
   }
-  async create(cwd: string, p: WatchRequest, childId?: string): Promise<any> {
+  async create(
+    cwd: string,
+    p: WatchRequest,
+    childId?: string,
+    supervisor?: () => SupervisedWatchAccess,
+  ): Promise<any> {
     if (
       !Array.isArray(p.patterns) ||
       p.patterns.length < 1 ||
@@ -105,9 +119,17 @@ export class WatchManager {
     }
     let file: string;
     let info: { dev?: number; ino?: number; size: number };
+    let supervised: (SupervisedWatchAccess["source"] & { path: string }) | undefined;
     if (jobOutput) {
       file = jobLog!;
       info = { size: p.from === "start" ? 0 : jobOutputEnd(file, jobOutput.position) };
+    } else if (supervisor) {
+      // Supervised sessions read logs only through AgentSH, under its file policy.
+      const access = supervisor();
+      file = p.log_path ? access.logPath(p.log_path) : jobLog!;
+      const first = await access.read(file, 0, 1);
+      info = { dev: first.device, ino: first.inode, size: first.size };
+      supervised = { ...access.source, path: file };
     } else {
       file = await realpath(p.log_path ?? jobLog ?? "");
       const rel = relative(base, file);
@@ -140,6 +162,7 @@ export class WatchManager {
         pollMs,
         resultPath,
         jobOutput,
+        ...(supervised ? { supervised } : {}),
         status: "running",
         createdAt: new Date().toISOString(),
         deadline: p.watch_timeout_ms ? Date.now() + p.watch_timeout_ms : undefined,

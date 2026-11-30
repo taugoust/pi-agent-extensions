@@ -36,6 +36,8 @@ export type JobMetadata = {
     logPath: string;
     logDevice: number;
     logInode: number;
+    /** The log is read through the AgentSH supervisor's read_file, never from the host. */
+    supervised?: true;
   };
 };
 

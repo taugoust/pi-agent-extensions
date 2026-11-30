@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  readSupervisedLog,
+  SUPERVISED_READ_MAX_BYTES,
+  SupervisedReadRefused,
+} from "./supervised-read.mjs";
 const SCAN_BUDGET_BYTES = 1024 * 1024;
 export const MAX_EVENTS = 128;
 export function readWatch(file) {
@@ -27,27 +32,10 @@ export function saveWatch(file, value) {
 export function scanWatch(file, now = Date.now()) {
   const w = readWatch(file);
   if (w.version !== 1 || w.status !== "running") return w;
-  const emit = (kind, detail = {}) => {
-    w.sequence++;
-    w.events.push({ sequence: w.sequence, time: new Date(now).toISOString(), kind, ...detail });
-    while (w.events.length > MAX_EVENTS) {
-      w.droppedThrough = w.events.shift().sequence;
-    }
-  };
-  if (fs.existsSync(file + ".stop")) {
-    w.status = "stopped";
-    emit("stopped");
-    saveWatch(file, w);
-    return w;
-  }
-  if (w.deadline && now >= w.deadline) {
-    w.status = "expired";
-    emit("expired");
-    saveWatch(file, w);
-    return w;
-  }
-  if (w.nextPoll && now < w.nextPoll) return w;
-  w.nextPoll = now + w.pollMs;
+  // Supervised watches never read the log from the host.
+  if (w.supervised) return w;
+  const emit = emitter(w, now);
+  if (!due(w, file, emit, now)) return w;
   let backlog = false;
   try {
     const fd = openLog(w);
@@ -86,37 +74,9 @@ export function scanWatch(file, now = Date.now()) {
             break;
           }
           const n = fs.readSync(fd, bytes, 0, bytes.length, w.offset - start);
-          w.offset += n;
           budget -= n;
           if (n === 0) break;
-          const data = Buffer.concat([
-            Buffer.from(w.pending || "", "base64"),
-            bytes.subarray(0, n),
-          ]);
-          let begin = 0;
-          for (let i = 0; i < data.length; i++)
-            if (data[i] === 10) {
-              const line = data.subarray(begin, i).toString("utf8").replace(/\r$/, "");
-              for (const rule of w.patterns)
-                if (line.includes(rule.match))
-                  emit("match", {
-                    rule: rule.name,
-                    offset: w.offset - (data.length - i - 1),
-                    text: line.slice(0, 512),
-                  });
-              if (i - begin > 4096)
-                emit("line-truncated", { offset: w.offset - (data.length - i - 1) });
-              begin = i + 1;
-            }
-          const pending = data.subarray(begin);
-          if (pending.length > 4096) {
-            if (!w.longLine) emit("line-truncated", { offset: w.offset });
-            w.longLine = true;
-            w.pending = pending.subarray(pending.length - 4096).toString("base64");
-          } else {
-            w.pending = pending.toString("base64");
-            w.longLine = false;
-          }
+          consume(w, bytes.subarray(0, n), emit);
         }
       } finally {
         fs.closeSync(fd);
@@ -127,6 +87,116 @@ export function scanWatch(file, now = Date.now()) {
     }
   } catch (error) {
     const message = String(error.message).slice(0, 256);
+    if (w.lastError !== message) {
+      w.lastError = message;
+      emit("read-error", { text: message });
+    }
+  }
+  return finish(w, file, emit, backlog);
+}
+/** Match the complete lines in the next chunk of the log, which starts at w.offset. */
+function consume(w, chunk, emit) {
+  w.offset += chunk.length;
+  const data = Buffer.concat([Buffer.from(w.pending || "", "base64"), chunk]);
+  let begin = 0;
+  for (let i = 0; i < data.length; i++)
+    if (data[i] === 10) {
+      const line = data.subarray(begin, i).toString("utf8").replace(/\r$/, "");
+      for (const rule of w.patterns)
+        if (line.includes(rule.match))
+          emit("match", {
+            rule: rule.name,
+            offset: w.offset - (data.length - i - 1),
+            text: line.slice(0, 512),
+          });
+      if (i - begin > 4096) emit("line-truncated", { offset: w.offset - (data.length - i - 1) });
+      begin = i + 1;
+    }
+  const pending = data.subarray(begin);
+  if (pending.length > 4096) {
+    if (!w.longLine) emit("line-truncated", { offset: w.offset });
+    w.longLine = true;
+    w.pending = pending.subarray(pending.length - 4096).toString("base64");
+  } else {
+    w.pending = pending.toString("base64");
+    w.longLine = false;
+  }
+}
+function emitter(w, now) {
+  return (kind, detail = {}) => {
+    w.sequence++;
+    w.events.push({ sequence: w.sequence, time: new Date(now).toISOString(), kind, ...detail });
+    while (w.events.length > MAX_EVENTS) {
+      w.droppedThrough = w.events.shift().sequence;
+    }
+  };
+}
+/** Stop, expiry and poll pacing shared by local and supervised watches. */
+function due(w, file, emit, now) {
+  if (fs.existsSync(file + ".stop")) {
+    w.status = "stopped";
+    emit("stopped");
+    saveWatch(file, w);
+    return false;
+  }
+  if (w.deadline && now >= w.deadline) {
+    w.status = "expired";
+    emit("expired");
+    saveWatch(file, w);
+    return false;
+  }
+  if (w.nextPoll && now < w.nextPoll) return false;
+  w.nextPoll = now + w.pollMs;
+  return true;
+}
+/**
+ * Follow a log through the AgentSH supervisor's read_file byte ranges. A new device or inode
+ * means the log was rotated and a size below the offset means it was truncated; both restart
+ * from the beginning. A denial or an ended session stops the watch with an error event.
+ */
+export async function scanSupervisedWatch(file, now = Date.now(), read = readSupervisedLog) {
+  const w = readWatch(file);
+  if (w.version !== 1 || w.status !== "running" || !w.supervised) return w;
+  const emit = emitter(w, now);
+  if (!due(w, file, emit, now)) return w;
+  let backlog = false;
+  try {
+    let restarted = false;
+    for (let budget = SCAN_BUDGET_BYTES; ; ) {
+      const chunk = await read(w.supervised, w.offset, Math.min(SUPERVISED_READ_MAX_BYTES, budget));
+      if (chunk.device !== w.device || chunk.inode !== w.inode || chunk.size < w.offset) {
+        if (restarted) throw new Error("The watched log kept changing identity");
+        restarted = true;
+        emit(chunk.device !== w.device || chunk.inode !== w.inode ? "rotated" : "truncated");
+        w.offset = 0;
+        w.pending = "";
+        w.device = chunk.device;
+        w.inode = chunk.inode;
+        continue;
+      }
+      if (chunk.byteOffset !== w.offset)
+        throw new Error("The supervisor returned a different byte range than requested");
+      if (chunk.content.length) consume(w, chunk.content, emit);
+      budget -= chunk.content.length;
+      if (chunk.eof || chunk.content.length === 0) break;
+      if (budget <= 0) {
+        backlog = true;
+        break;
+      }
+    }
+    if (w.lastError) {
+      emit("recovered");
+      delete w.lastError;
+    }
+  } catch (error) {
+    const message = String(error.message).slice(0, 256);
+    if (error instanceof SupervisedReadRefused) {
+      w.status = "failed";
+      w.lastError = message;
+      emit("denied", { text: message });
+      saveWatch(file, w);
+      return w;
+    }
     if (w.lastError !== message) {
       w.lastError = message;
       emit("read-error", { text: message });
@@ -206,7 +276,8 @@ async function main(root) {
     let active = 0;
     for (const name of fs.readdirSync(root).filter((n) => /^watch-[0-9a-f]{24}\.json$/.test(n))) {
       try {
-        const w = scanWatch(path.join(root, name));
+        const file = path.join(root, name);
+        const w = readWatch(file).supervised ? await scanSupervisedWatch(file) : scanWatch(file);
         if (w.status === "running") active++;
       } catch (e) {
         console.error("watch record error:", name, String(e.message).slice(0, 256));
