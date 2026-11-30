@@ -157,7 +157,7 @@ async function fixture(action, branch = "pi/fixture") {
       hasPendingMessages: () => false,
     };
     const host = ownedWorktreeCompletionHost(ctx, async () => ({ active: false, retained: false }));
-    await action({ root, repo, path, row, ctx, host });
+    await action({ root, repo, path, commonDir, row, ctx, host });
   } finally {
     delete process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;
     await fs.rm(root, { recursive: true, force: true });
@@ -183,14 +183,39 @@ test("descriptive registered branch retains completion and cleanup identity chec
     assert.equal((await cleanup(f.host, task)).phase, "cleaned");
     assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
   }, "feat/fixture-work"));
-for (const artifact of ["untracked", "ignored"])
-  test(`${artifact} fixture artifact blocks deletion`, () =>
-    fixture(async (f) => {
-      await mark(f.host, task, "Reviewed");
-      await fs.writeFile(join(f.path, artifact), "valuable");
-      assert.match((await cleanup(f.host, task)).blockedReason, /remaining files/);
-      assert.equal(await fs.readFile(join(f.path, artifact), "utf8"), "valuable");
-    }));
+test("untracked fixture artifact blocks deletion", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    await fs.writeFile(join(f.path, "untracked"), "valuable");
+    assert.match((await cleanup(f.host, task)).blockedReason, /remaining files/);
+    assert.equal(await fs.readFile(join(f.path, "untracked"), "utf8"), "valuable");
+  }));
+test("marked completion cleans an externally removed path while preserving its branch", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    await git(["worktree", "remove", f.path], f.repo);
+    assert.equal(await fs.readFile(join(f.repo, "tracked"), "utf8"), "fixture\n");
+    assert.ok((await git(["branch", "--list", f.row.branch], f.repo)).trim());
+    const result = await cleanup(f.host, task);
+    assert.equal(result.phase, "cleaned");
+    assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
+  }));
+test("marked completion reconciles an externally removed path and branch", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    await git(["worktree", "remove", f.path], f.repo);
+    await git(["branch", "-d", f.row.branch], f.repo);
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
+    assert.equal(await fs.readFile(join(f.repo, "tracked"), "utf8"), "fixture\n");
+  }));
+test("ignored fixture artifact is removed without deleting untracked work", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    await fs.writeFile(join(f.path, "ignored"), "generated");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+  }));
 test("advance then reset to same OID remains blocked by ref history", () =>
   fixture(async (f) => {
     const initial = await mark(f.host, task, "Reviewed");
@@ -419,7 +444,7 @@ test("unexpected proc read errors still reject inspection", () =>
       );
     }
   }));
-test("empty untracked directory and late ignored artifact are protected", () =>
+test("empty untracked directory blocks cleanup and late ignored output is removed", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     await fs.mkdir(join(f.path, "empty"));
@@ -430,8 +455,8 @@ test("empty untracked directory and late ignored artifact are protected", () =>
       await fs.writeFile(join(f.path, "ignored"), "late artifact");
       return remove(...args);
     };
-    assert.match((await cleanup(f.host, task)).blockedReason, /preconditions changed/);
-    assert.equal(await fs.readFile(join(f.path, "ignored"), "utf8"), "late artifact");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
 test("failed worker/crash evidence and unavailable verified source remain retained", () =>
   fixture(async (f) => {
