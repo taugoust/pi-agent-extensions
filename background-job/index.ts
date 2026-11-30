@@ -160,6 +160,8 @@ export function supervisedLaunch(
     sessionId: state.sessionId,
     cwd: api.toSupervisorPath(cwd),
     actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
+    // Older supervisors only cancel, so the job can't be signalled without being killed.
+    ...(support.signal === true ? { signal: true } : {}),
   };
 }
 

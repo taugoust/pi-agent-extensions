@@ -29,7 +29,7 @@ export type JobMetadata = {
   /** Supervisor-only verification evidence: never expire on ordinary output retrieval. */
   verification?: true;
   /** The command runs in this AgentSH session; the job's process is only its client. */
-  supervised?: { sessionId: string; requestId: string; cwd: string };
+  supervised?: { sessionId: string; requestId: string; cwd: string; signal?: true };
   observed?: {
     pid: number;
     startToken: string;

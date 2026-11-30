@@ -192,11 +192,14 @@ export function parseMetadata(value: unknown): JobMetadata {
 
 function parseSupervised(value: unknown): NonNullable<JobMetadata["supervised"]> {
   const data = object(value, "supervised job");
-  exactKeys(data, ["sessionId", "requestId", "cwd"]);
+  exactKeys(data, ["sessionId", "requestId", "cwd"], ["signal"]);
+  if (data.signal !== undefined && data.signal !== true)
+    throw new Error("invalid supervisor signal support");
   return {
     sessionId: string(data.sessionId, "supervisor session id", 512),
     requestId: string(data.requestId, "supervisor request id", 64),
     cwd: string(data.cwd, "supervisor cwd", 4096),
+    ...(data.signal === true ? { signal: true as const } : {}),
   };
 }
 

@@ -46,6 +46,7 @@ const waitFor = async (predicate, message, timeout = 15_000) => {
 // Mock supervisor.
 const requests = [];
 const cancels = [];
+const signals = [];
 const running = new Map();
 // Ending the session kills its running commands and refuses later requests.
 let sessionEnded = false;
@@ -59,6 +60,25 @@ const server = createServer((req, res) => {
   req.setEncoding("utf8");
   req.on("data", (chunk) => (raw += chunk));
   req.on("end", () => {
+    const signalled = req.url.match(/^(.*)\/([^/]+)\/signal$/);
+    if (req.method === "POST" && signalled && signalled[1] === toolPath) {
+      // AgentSH signals the command's group and keeps the request running.
+      const requestId = decodeURIComponent(signalled[2]);
+      const { signal } = JSON.parse(raw);
+      signals.push({ requestId, signal });
+      const command = running.get(requestId);
+      if (command) process.kill(-command.pid, signal);
+      res.writeHead(202, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          signalled: Boolean(command),
+          request_id: requestId,
+          signal,
+          ...(command ? {} : { reason: "not running" }),
+        }),
+      );
+      return;
+    }
     const cancel = req.url.match(/^(.*)\/([^/]+)\/cancel$/);
     if (req.method === "POST" && cancel && cancel[1] === toolPath) {
       const requestId = decodeURIComponent(cancel[2]);
@@ -137,7 +157,9 @@ let supervisorState = {
   socketPath: supervisorSocket,
   sessionId,
 };
-let supervisorMetadata = { background_exec: { supported: true, max_concurrency: 4 } };
+let supervisorMetadata = {
+  background_exec: { supported: true, max_concurrency: 4, signal: true },
+};
 globalThis.__AGENTSH_PI__ = {
   getSupervisorState: () => supervisorState,
   getSupervisorMetadata: () => supervisorMetadata,
@@ -201,7 +223,20 @@ assert.deepEqual(supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-1"), {
   sessionId,
   cwd: work,
   actor: { kind: "tool", label: "Pi background_job", tool_call_id: "call-1" },
+  signal: true,
 });
+// A supervisor without the signal endpoint can still run jobs, but only cancel them.
+assert.equal(
+  supervisedLaunch(
+    {
+      ...globalThis.__AGENTSH_PI__,
+      getSupervisorMetadata: () => ({ background_exec: { supported: true } }),
+    },
+    work,
+    "call-2",
+  ).signal,
+  undefined,
+);
 
 const root = join(agentDir, "state", "background-jobs-v1");
 const runtimeRoot = join(
@@ -348,8 +383,27 @@ try {
   await terminal(watched.details.job_id);
   await call({ action: "unwatch", watch_id: watchId });
 
-  // Cancel reaches the supervised process group through the supervisor.
-  const long = await call({ action: "start", command: "sleep 60 & sleep 60; wait" });
+  // Cancel sends SIGTERM through the supervisor, and a command that exits on it ends cancelled
+  // without a kill.
+  const polite = await call({ action: "start", command: "sleep 60" });
+  const politeRequest = (await manager.get(polite.details.job_id)).metadata.supervised.requestId;
+  await waitFor(() => running.has(politeRequest), "supervisor did not start the command");
+  const politePid = running.get(politeRequest).pid;
+  const politeCancel = await call({ action: "cancel", job_id: polite.details.job_id });
+  assert.equal(politeCancel.details.status, "cancelled", JSON.stringify(politeCancel.details));
+  await waitFor(() => !alive(politePid), "SIGTERM left the supervised command running");
+  assert.deepEqual(
+    signals.filter((entry) => entry.requestId === politeRequest).map((entry) => entry.signal),
+    ["SIGTERM"],
+  );
+  assert.ok(!cancels.includes(politeRequest), "a command that exited on SIGTERM was killed");
+
+  // A command that ignores SIGTERM is killed: the runner's SIGUSR2 makes the client cancel the
+  // request, and the supervisor kills the whole group.
+  const long = await call({
+    action: "start",
+    command: "trap '' TERM; sleep 60 & sleep 60; wait",
+  });
   const longId = long.details.job_id;
   const requestId = (await manager.get(longId)).metadata.supervised.requestId;
   await waitFor(() => running.has(requestId), "supervisor did not start the long command");
@@ -357,19 +411,68 @@ try {
   const cancelled = await call({ action: "cancel", job_id: longId });
   assert.equal(cancelled.details.status, "cancelled", JSON.stringify(cancelled.details));
   await waitFor(() => !alive(supervisedPid), "cancel left the supervised command running");
+  assert.ok(
+    signals.some((entry) => entry.requestId === requestId && entry.signal === "SIGTERM"),
+    "cancel did not try SIGTERM first",
+  );
   assert.ok(cancels.includes(requestId), "cancel was not sent to the supervisor");
+  assert.match(
+    await readFile(store.path(longId, "stderr.log"), "utf8"),
+    /SIGUSR2 received, cancelling the supervised command/,
+  );
 
-  // Signals also reach the supervised tree.
-  const signalled = await call({ action: "start", command: "sleep 60" });
+  // background_job signal reaches the command through the supervisor without cancelling it. The
+  // job keeps running and ends with the command's own exit status.
+  const signalled = await call({
+    action: "start",
+    command:
+      "trap 'echo caught-int' INT; echo ready; i=0; " +
+      "while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; echo finished-normally",
+  });
   const signalledId = signalled.details.job_id;
   const signalledRequest = (await manager.get(signalledId)).metadata.supervised.requestId;
-  await waitFor(() => running.has(signalledRequest), "supervisor did not start the command");
-  const signalledPid = running.get(signalledRequest).pid;
-  await call({ action: "signal", job_id: signalledId, signal: "SIGINT" });
+  await waitFor(
+    async () => /ready/.test(await readFile(store.path(signalledId, "stdout.log"), "utf8")),
+    "the signalled command did not start",
+  );
+  const sentSignal = await call({ action: "signal", job_id: signalledId, signal: "SIGINT" });
+  assert.match(sentSignal.content[0].text, /Sent SIGINT/);
+  await waitFor(
+    async () => /caught-int/.test(await readFile(store.path(signalledId, "stdout.log"), "utf8")),
+    "SIGINT did not reach the supervised command",
+  );
+  assert.equal((await manager.get(signalledId)).status, "running", "SIGINT ended the job");
   record = await terminal(signalledId);
-  assert.equal(record.status, "failed");
-  assert.ok(cancels.includes(signalledRequest), "SIGINT was not sent to the supervisor");
-  await waitFor(() => !alive(signalledPid), "SIGINT left the supervised command running");
+  assert.equal(record.status, "completed", JSON.stringify(record.result));
+  assert.equal(record.result.exitCode, 0);
+  assert.match(await readFile(store.path(signalledId, "stdout.log"), "utf8"), /finished-normally/);
+  assert.deepEqual(
+    signals.filter((entry) => entry.requestId === signalledRequest).map((entry) => entry.signal),
+    ["SIGINT"],
+  );
+  assert.ok(!cancels.includes(signalledRequest), "SIGINT cancelled the supervised request");
+
+  // Jobs started on a supervisor without the signal endpoint refuse signal instead of killing,
+  // and cancel still stops them.
+  supervisorMetadata = { background_exec: { supported: true } };
+  const legacy = await call({ action: "start", command: "sleep 60" });
+  supervisorMetadata = { background_exec: { supported: true, signal: true } };
+  const legacyId = legacy.details.job_id;
+  const legacyRequest = (await manager.get(legacyId)).metadata.supervised.requestId;
+  await waitFor(() => running.has(legacyRequest), "supervisor did not start the legacy command");
+  const legacyPid = running.get(legacyRequest).pid;
+  await assert.rejects(
+    call({ action: "signal", job_id: legacyId, signal: "SIGTERM" }),
+    /can't signal background commands without cancelling them; update AgentSH/,
+  );
+  await sleep(200);
+  assert.ok(alive(legacyPid), "a refused signal stopped the legacy job");
+  assert.equal((await manager.get(legacyId)).status, "running");
+  const legacyCancel = await call({ action: "cancel", job_id: legacyId });
+  assert.equal(legacyCancel.details.status, "cancelled");
+  await waitFor(() => !alive(legacyPid), "legacy cancel left the command running");
+  assert.ok(cancels.includes(legacyRequest), "legacy cancel did not reach the supervisor");
+  assert.ok(!signals.some((entry) => entry.requestId === legacyRequest));
 
   // Auto-reap removes retrieved supervised jobs like native ones.
   const retrievedAt = await store.readRetrieved(outputJob);

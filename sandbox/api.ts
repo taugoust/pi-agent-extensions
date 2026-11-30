@@ -70,7 +70,13 @@ export type AgentSHSupervisorMetadata = {
   network_enforcement_error?: string;
   command_timeout?: unknown;
   /** Whether exec_bash can run background commands on their own lane. */
-  background_exec?: { supported?: unknown; max_concurrency?: unknown; reason?: unknown };
+  background_exec?: {
+    supported?: unknown;
+    max_concurrency?: unknown;
+    reason?: unknown;
+    /** Whether exec_bash/{request_id}/signal delivers SIGINT/SIGTERM without cancelling. */
+    signal?: unknown;
+  };
   [key: string]: unknown;
 };
 

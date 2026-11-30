@@ -38,6 +38,8 @@ const MAX_RUNNING = 64;
 const MAX_RUNNING_PER_CWD = 32;
 const MAX_WAIT_MS = 12 * 60 * 60 * 1000;
 const STARTING_GRACE_MS = 30_000;
+/** How long a supervised cancel waits for AgentSH to confirm the kill before dropping it. */
+const SUPERVISED_CANCEL_MS = 5_000;
 
 export type StartRequest = {
   command: string;
@@ -58,6 +60,8 @@ export type SupervisedLaunch = {
   /** The working directory as the supervisor sees it. */
   cwd: string;
   actor: Record<string, unknown>;
+  /** The supervisor delivers SIGINT/SIGTERM to the command without cancelling it. */
+  signal?: boolean;
 };
 
 function result(
@@ -108,7 +112,12 @@ function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
     throw new Error("AgentSH supervisor cwd is invalid");
   const requestId = randomUUID();
   return {
-    metadata: { sessionId: launch.sessionId, requestId, cwd: launch.cwd },
+    metadata: {
+      sessionId: launch.sessionId,
+      requestId,
+      cwd: launch.cwd,
+      ...(launch.signal ? { signal: true as const } : {}),
+    },
     request: {
       socketPath: launch.socketPath,
       sessionId: launch.sessionId,
@@ -116,6 +125,7 @@ function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
       cwd: launch.cwd,
       actor: launch.actor,
       command: request.command,
+      signal: launch.signal === true,
     },
   };
 }
@@ -1013,6 +1023,12 @@ export class BackgroundJobManager {
       throw new Error("Adopted jobs are observation-only; no signal authority was acquired");
     if (record.status !== "running" || !record.launch)
       throw new Error(`Background job ${id} is not running`);
+    // An older supervisor can only cancel; the client would turn the signal into a kill.
+    if (record.metadata.supervised && !record.metadata.supervised.signal)
+      throw new Error(
+        "The AgentSH supervisor can't signal background commands without cancelling them; " +
+          "update AgentSH. cancel still stops the job.",
+      );
     try {
       await this.backend.signal(id, record.launch, signal);
     } catch (error) {
@@ -1065,11 +1081,20 @@ export class BackgroundJobManager {
     } catch {
       await this.signalCommandProcess(id, "SIGTERM");
     }
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
-      const terminal = await this.store.readResult(id);
-      if (terminal) return await this.get(id);
-      await sleep(100);
+    const settled = async (milliseconds: number) => {
+      const deadline = Date.now() + milliseconds;
+      while (Date.now() < deadline) {
+        if (await this.store.readResult(id)) return true;
+        await sleep(100);
+      }
+      return false;
+    };
+    if (await settled(2000)) return await this.get(id);
+    if (record.metadata.supervised) {
+      // SIGUSR2 makes the client cancel the request, and AgentSH kills the command's group.
+      // Killing the client below only drops its connection, which AgentSH also treats as cancel.
+      await this.backend.requestKill?.(id, record.launch).catch(() => undefined);
+      if (await settled(SUPERVISED_CANCEL_MS)) return await this.get(id);
     }
     await this.signalCommandProcess(id, "SIGKILL");
     await this.backend.kill(id, record.launch).catch(() => undefined);
