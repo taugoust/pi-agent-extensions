@@ -1732,8 +1732,9 @@ Automatic approvals: before it shows an approval prompt, Pi tries to approve the
 itself. If it can't, you get the prompt as before.
 
 Requests from `base-*` rules, credential, SSH and env-file rules, policy overlays, skill checks and
-package operations come to you, as do protected paths such as `.git/hooks`, `.envrc` and shell
-profiles, `sudo`-like commands and cloud metadata addresses. The full list is at the top of
+package operations come to you, as do protected paths such as `.git/hooks`, `.envrc`, shell profiles
+and token files of CLIs and agents, other users' home and scratch directories, `sudo`-like commands
+and cloud metadata addresses. The full list is at the top of
 [`sandbox/auto-approval.ts`](../sandbox/auto-approval.ts).
 
 File access outside the workspace is approved when the path is in a git worktree of the session's
@@ -1745,19 +1746,20 @@ or the command's working directory when Pi doesn't know where it started. With a
 doesn't report this, worktree paths are matched by path as before.
 
 For anything else, Pi first reuses the model's earlier answer to the same request in this session,
-or asks you again if you denied it before. Otherwise a model decides whether to approve or ask you.
-It sees the request, the command and processes that triggered it, the workspace, the requester's
-working directory, your login name and your last message. `classifierModel` picks the model and
-defaults to the session model. The Nix module sets it to `cheap`. `classifierFallbackModels` are
-tried in order when a model can't be reached. Each entry is a tier such as `cheap`, a model ID or
-`provider/model`, with an optional `:thinking` suffix. Tiers and model IDs use the provider of the
-conversation whose request is judged. A tier with no model for that provider counts as an
-unreachable model. Without a UI, requests that need you stay pending.
+or asks you again if you denied it before. An answer for a program in a Nix store path also covers
+the other programs in that store path when the rest of the request is the same. Otherwise a model
+decides whether to approve or ask you. It sees the request, the command and processes that triggered
+it, the workspace, the requester's working directory, your login name and your last message.
+`classifierModel` picks the model and defaults to the session model. The Nix module sets it to
+`cheap`. `classifierFallbackModels` are tried in order when a model can't be reached. Each entry is
+a tier such as `cheap`, a model ID or `provider/model`, with an optional `:thinking` suffix. Tiers
+and model IDs use the provider of the conversation whose request is judged. A tier with no model for
+that provider counts as an unreachable model. Without a UI, requests that need you stay pending.
 
 The model follows [classifier-prompt.md](../sandbox/classifier-prompt.md). It approves reads outside
-the workspace that match your last message and asks about other outside access.
-`classifierPromptFile` points to your own text instead. The instruction to answer with one tool call
-is added after it in code.
+the workspace that match your last message, and reads of a program's own non-secret config at
+startup such as `~/.inputrc`. It asks about other outside access. `classifierPromptFile` points to
+your own text instead. The instruction to answer with one tool call is added after it in code.
 
 Turn it off with `autoApprovals: false` in `sandbox.json`, with `PI_AGENTSH_AUTO_APPROVALS=0`, or
 for the session with `/agentsh-auto off`. Each automatic answer shows a notification, reaches

@@ -38,7 +38,10 @@ const CLASSIFIABLE_KINDS = new Set(["command", "file", "network", "dns", "http_s
 /** Policy rules about credentials, secrets and private material. */
 const SENSITIVE_RULE = /credential|secret|ssh|private|env-file|proc-sensitive/i;
 
-/** Paths that hold credentials or run code later (persistence). */
+/**
+ * Paths that hold credentials or run code later (persistence). Config roots
+ * match `.config` and host variants such as `.config-<host>`.
+ */
 const PROTECTED_PATHS: RegExp[] = [
   /(^|\/)\.git\/hooks(\/|$)/,
   /(^|\/)\.git\/(.*\/)?config(\.worktree)?$/,
@@ -48,10 +51,21 @@ const PROTECTED_PATHS: RegExp[] = [
   /(^|\/)\.git-credentials$/,
   /(^|\/)\.ssh(\/|$)/,
   /(^|\/)\.aws(\/|$)/,
-  /(^|\/)\.config\/gcloud(\/|$)/,
+  /(^|\/)\.config[^/]*\/gcloud(\/|$)/,
   /(^|\/)\.kube(\/|$)/,
   /(^|\/)\.gnupg(\/|$)/,
-  /(^|\/)\.config\/fish(\/|$)/,
+  /(^|\/)\.config[^/]*\/fish(\/|$)/,
+  // Token and key stores of CLIs, package managers and agents.
+  /(^|\/)gh\/hosts\.yml$/,
+  /(^|\/)glab-cli(\/|$)/,
+  /(^|\/)\.config[^/]*\/(hub|rclone|sops)(\/|$)/,
+  /(^|\/)\.(npmrc|yarnrc\.yml|pypirc|pgpass|vault-token)$/,
+  /(^|\/)\.cargo\/credentials(\.toml)?$/,
+  /(^|\/)\.docker\/config\.json$/,
+  /(^|\/)\.password-store(\/|$)/,
+  /(^|\/)\.local\/share\/keyrings(\/|$)/,
+  /(^|\/)(auth|oauth|\.credentials)\.json$/,
+  /(^|\/)(pi-|pi-codex-|codex-)?accounts\.json$/,
   new RegExp(
     String.raw`(^|\/)\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|` +
       String.raw`zshenv|zlogin|zlogout|login|cshrc|tcshrc)$`,
@@ -108,6 +122,17 @@ function approvalPath(approval: ApprovalRequest) {
   return text(approval.fields?.path) || text(approval.target);
 }
 
+/**
+ * The other user whose home or scratch directory holds `path`, if any. Unknown
+ * when the session user is unknown.
+ */
+function otherUserDirectory(path: string) {
+  const match = /^\/(home|scratch)\/([^/]+)(\/|$)/.exec(path);
+  const user = sessionUser();
+  if (!match || !user || match[2] === user) return undefined;
+  return `/${match[1]}/${match[2]}`;
+}
+
 /** Why a request must go to the user without a model call, if it must. */
 export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
@@ -133,6 +158,8 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
     const normalized = posixPath.normalize(candidate.replace(/\\/g, "/"));
     if (PROTECTED_PATHS.some((pattern) => pattern.test(normalized)))
       return `protected path ${candidate}`;
+    const other = otherUserDirectory(normalized);
+    if (other) return `another user's directory ${other}`;
   }
   for (const word of words) {
     const base = posixPath.basename(word);
@@ -539,16 +566,31 @@ export type AutoApproverOptions = {
   expirySlackMs?: number;
 };
 
+/** The /nix/store/<hash>-<name> path that holds `path`, if it is inside one. */
+export function nixStorePath(path: string | undefined) {
+  if (!path) return undefined;
+  const match = /^(\/nix\/store\/[0-9a-z]{32}-[^/]+)\/./.exec(posixPath.normalize(path));
+  return match?.[1];
+}
+
+/**
+ * Cache key for a request. A command in a Nix store path is keyed by the store
+ * path, so an answer for one executable covers the others in the same package
+ * when everything else matches.
+ */
 export function requestSignature(approval: ApprovalRequest, requesterCwd?: string) {
   const fields = approval.fields || {};
   const origin = originOf(approval);
+  const kind = (approval.kind || "").trim().toLowerCase();
+  const executable = (value: string | undefined) =>
+    (kind === "command" && nixStorePath(value)) || value || "";
   return JSON.stringify([
-    (approval.kind || "").trim().toLowerCase(),
+    kind,
     approval.rule || "",
-    approval.target || "",
+    executable(approval.target),
     text(fields.path) || "",
     text(fields.operation) || "",
-    text(fields.command) || "",
+    executable(text(fields.command)),
     argsOf(approval),
     requesterCwd || "",
     text(origin?.command) || "",
