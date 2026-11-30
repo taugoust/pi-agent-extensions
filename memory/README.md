@@ -8,10 +8,11 @@ The extension only opens memory in a main interactive TUI session. It records no
 Automatic learning is enabled by default. After at least **3 new confirmed human turns**, it waits
 for **30 seconds of continuous idle after `agent_settled`** before extracting candidates. Activity,
 new input, agent starts, and human dialogs cancel the idle timer; busy sessions and queued messages
-prevent automatic requests. Only user inputs observed from Pi's `input` event with
-`source: "interactive"` and matched to a user-started run are eligible. Worker, coordinator-worker,
-and headless sessions cannot learn. The extraction model is `openai-codex/gpt-6-luna` by default and
-is called through Pi's built-in model registry.
+prevent automatic requests. Typed inputs observed from Pi's `input` event with
+`source: "interactive"` and matched to a user-started run are eligible; accepted human prompts
+submitted through the Paseo bridge are also eligible. Other extension inputs and notifications are
+ignored. Worker, coordinator-worker, and headless sessions cannot learn. The extraction model is
+`openai-codex/gpt-6-luna` by default and is called through Pi's built-in model registry.
 
 `/memory learn` is the manual fallback, including when `autoLearn` is false. Both triggers use the
 same bounded, cancellable extraction. Successful extraction consumes only its input snapshot,
