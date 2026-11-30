@@ -42,6 +42,7 @@ import {
   readSync,
   constants,
   lstatSync,
+  linkSync,
   realpathSync,
   rmSync,
   mkdirSync,
@@ -858,6 +859,12 @@ export class TuiNativeManager {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         if (!existsSync(lock)) throw error;
       }
+      const legacy = this.legacyOwnerLock(lock);
+      if (legacy !== undefined) {
+        if (!legacy || this.legacyOwnerIsLive(legacy.record)) return;
+        this.retireLegacyOwnerLock(lock, legacy.contents);
+        continue;
+      }
       let prior: { name: string; record: any; contents: string };
       try {
         prior = this.ownerLockSnapshot(lock);
@@ -888,6 +895,49 @@ export class TuiNativeManager {
         unlinkSync(retired);
       } catch {}
     }
+  }
+  /** Owner locks written before the directory format were a JSON file of {pid, token}.
+   * Returns undefined when the lock is not such a file and null when the file is unreadable. */
+  private legacyOwnerLock(lock: string): { record: any; contents: string } | null | undefined {
+    let info: ReturnType<typeof lstatSync>;
+    try {
+      info = lstatSync(lock);
+    } catch {
+      return undefined;
+    }
+    if (!info.isFile()) return undefined;
+    try {
+      const contents = readFileSync(lock, "utf8");
+      return { record: JSON.parse(contents), contents };
+    } catch {
+      return null;
+    }
+  }
+  /** The rule the file format used: the owner is gone once its process token no longer matches. */
+  private legacyOwnerIsLive(record: any): boolean {
+    if (!Number.isSafeInteger(record?.pid) || typeof record?.token !== "string") return true;
+    return this.processToken(record.pid) === record.token;
+  }
+  /** Removes a dead legacy lock, restoring it if another writer replaced it in between. */
+  private retireLegacyOwnerLock(lock: string, contents: string): void {
+    const retired = join(this.root, `.owner-retired-${randomBytes(16).toString("hex")}`);
+    try {
+      renameSync(lock, retired);
+    } catch {
+      return;
+    }
+    let moved = "";
+    try {
+      moved = readFileSync(retired, "utf8");
+    } catch {}
+    if (moved !== contents) {
+      try {
+        linkSync(retired, lock);
+      } catch {}
+    }
+    try {
+      unlinkSync(retired);
+    } catch {}
   }
   private releaseOwnerLease(lease: NativeOwnerLock): void {
     const ownerPath = join(lease.lock, lease.ownerFile);
