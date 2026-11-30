@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, realpath, stat, readdir, writeFile, readFile } from "node:fs/promises";
 import { join, relative, isAbsolute, basename, dirname } from "node:path";
 import { pinRuntimePath } from "./runtime-path.ts";
@@ -22,6 +23,18 @@ export type SupervisedWatchAccess = {
   source: { socketPath: string; sessionId: string; actor: Record<string, unknown> };
   logPath(path: string): string;
   read: SupervisedLogReader;
+  /**
+   * Extend a first read the user allowed to the watch's later polls of the same file. Returns
+   * whether the sandbox granted it.
+   */
+  grant?(grant: {
+    watchId: string;
+    path: string;
+    realPath: string;
+    device: number;
+    inode: number;
+    active: () => boolean;
+  }): boolean;
 };
 const runnerPath = pinRuntimePath(
   new URL("./watch-runner.mjs", import.meta.url),
@@ -117,19 +130,35 @@ export class WatchManager {
       if (!job.metadata.observed && !p.log_path)
         jobOutput = { position: this.jobs.store.path(p.job_id, "output-position.json") };
     }
+    // Supervised polls name the watch, so a grant for its first read can cover them.
+    const id = `watch-${randomBytes(12).toString("hex")}`;
     let file: string;
     let info: { dev?: number; ino?: number; size: number };
+    let grant: Parameters<NonNullable<SupervisedWatchAccess["grant"]>>[0] | undefined;
+    let access: SupervisedWatchAccess | undefined;
     let supervised: (SupervisedWatchAccess["source"] & { path: string }) | undefined;
     if (jobOutput) {
       file = jobLog!;
       info = { size: p.from === "start" ? 0 : jobOutputEnd(file, jobOutput.position) };
     } else if (supervisor) {
       // Supervised sessions read logs only through AgentSH, under its file policy.
-      const access = supervisor();
+      access = supervisor();
       file = p.log_path ? access.logPath(p.log_path) : jobLog!;
       const first = await access.read(file, 0, 1);
       info = { dev: first.device, ino: first.inode, size: first.size };
-      supervised = { ...access.source, path: file };
+      supervised = {
+        ...access.source,
+        actor: { ...access.source.actor, label: "Pi background_job watch", tool_call_id: id },
+        path: file,
+      };
+      grant = {
+        watchId: id,
+        path: file,
+        realPath: first.realPath,
+        device: first.device,
+        inode: first.inode,
+        active: () => this.running(id),
+      };
     } else {
       file = await realpath(p.log_path ?? jobLog ?? "");
       const rel = relative(base, file);
@@ -150,7 +179,6 @@ export class WatchManager {
         );
       if (all.filter((w) => w.status === "running").length >= 64)
         throw new Error("Watch limit reached");
-      const id = `watch-${randomBytes(12).toString("hex")}`;
       const w = {
         version: 1,
         id,
@@ -185,8 +213,18 @@ export class WatchManager {
         saveWatch(this.file(id), w);
         throw error;
       }
+      if (grant) access?.grant?.(grant);
       return this.summary(w);
     });
+  }
+  /** Whether a watch still runs; a stop request counts as stopped. */
+  running(id: string): boolean {
+    try {
+      const file = this.file(id);
+      return readWatch(file).status === "running" && !existsSync(file + ".stop");
+    } catch {
+      return false;
+    }
   }
   private summary(w: any) {
     // An owned job's own log is internal; name the job instead of its log file.

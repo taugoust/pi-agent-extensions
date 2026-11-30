@@ -141,6 +141,16 @@ export type SupervisorAPI = {
     request: AdoptionSubject & { actor?: Record<string, unknown> },
     options?: { signal?: AbortSignal },
   ): Promise<{ decision: "approve" | "deny"; reason?: string }>;
+  grantWatchReads?(grant: {
+    watchId: string;
+    toolCallId: string;
+    path: string;
+    realPath?: string;
+    device: number;
+    inode: number;
+    active: () => boolean;
+  }): boolean;
+  endWatchReads?(watchId: string): void;
 };
 
 /**
@@ -175,6 +185,10 @@ export function supervisedLogAccess(
     logPath: (path) => api.toSupervisorPath(path, cwd),
     read: async (path, byteOffset, maxBytes) =>
       normalizeByteRead(await read(path, { byteOffset, maxBytes, actor, signal })),
+    grant: (grant) =>
+      typeof actor.tool_call_id === "string" && typeof api.grantWatchReads === "function"
+        ? api.grantWatchReads({ ...grant, toolCallId: actor.tool_call_id }) === true
+        : false,
   };
 }
 
@@ -1181,7 +1195,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 params.through_sequence!,
                 internal?.childId,
               );
-            else data = await watches.stop(params.watch_id!, internal?.childId);
+            else {
+              data = await watches.stop(params.watch_id!, internal?.childId);
+              supervisorAPI()?.endWatchReads?.(params.watch_id!);
+            }
             response = toolResult(watchResultText(params.action, data), {
               action: params.action,
               ...data,

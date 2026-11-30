@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -218,6 +218,8 @@ let supervisorMetadata = {
 };
 // Pi-side approvals: each request is recorded and answered by approvalAnswer.
 const approvals = [];
+const watchGrants = [];
+const endedGrants = [];
 const approve = async () => ({ decision: "approve", scope: "once" });
 let approvalAnswer = approve;
 globalThis.__AGENTSH_PI__ = {
@@ -238,6 +240,13 @@ globalThis.__AGENTSH_PI__ = {
   async requestApproval(request) {
     approvals.push(request);
     return await approvalAnswer(request);
+  },
+  grantWatchReads(grant) {
+    watchGrants.push(grant);
+    return true;
+  },
+  endWatchReads(watchId) {
+    endedGrants.push(watchId);
   },
 };
 
@@ -566,6 +575,7 @@ try {
     poll_ms: 250,
   });
   const logWatchId = logWatch.details.watch_id;
+  const logWatchCall = `supervised-call-${callNumber}`;
   assert.equal(inProcessReads.length, readsBefore + 1, "the first read was not in the tool call");
   assert.equal(inProcessReads.at(-1).path, logFile);
   assert.equal(inProcessReads.at(-1).byteOffset, 0);
@@ -578,15 +588,25 @@ try {
     () => hasEvent(logWatchId, (event) => event.kind === "match" && event.text === "stage-one"),
     "the supervised watch did not see an appended line",
   );
+  // Polls name the watch as their tool call, and the first read the user allowed in the tool call
+  // is offered to the sandbox as a grant for exactly this file and watch.
   assert.ok(
     readRequests.some(
       (body) =>
         body.path === logFile &&
         Number.isSafeInteger(body.byte_offset) &&
-        body.actor?.label === "Pi background_job",
+        body.actor?.label === "Pi background_job watch" &&
+        body.actor?.tool_call_id === logWatchId,
     ),
-    "the watch runner did not read through the supervisor socket",
+    "the watch runner did not read through the supervisor socket as the watch",
   );
+  const logGrant = watchGrants.find((grant) => grant.watchId === logWatchId);
+  assert.ok(logGrant, "the watch offered no grant for its first read");
+  assert.equal(logGrant.toolCallId, logWatchCall);
+  assert.equal(logGrant.path, logFile);
+  assert.equal(logGrant.realPath, realpathSync(logFile));
+  assert.equal(logGrant.inode, statSync(logFile).ino);
+  assert.equal(logGrant.active(), true);
   assert.ok(
     !(await hasEvent(logWatchId, (event) => event.rule === "old")),
     "a watch from the end matched old lines",
@@ -616,10 +636,23 @@ try {
   );
   denyReads = false;
   assert.equal((await allEvents(logWatchId)).status, "failed");
+  assert.equal(logGrant.active(), false, "a failed watch kept its read grant");
   assert.match(
     (await allEvents(logWatchId)).events.find((event) => event.kind === "denied").text,
     /denied by policy/,
   );
+  // Unwatching ends the grant.
+  const stopped = await call({
+    action: "watch",
+    log_path: logFile,
+    patterns: [{ name: "x", match: "x" }],
+  });
+  const stoppedGrant = watchGrants.find((grant) => grant.watchId === stopped.details.watch_id);
+  assert.equal(stoppedGrant.active(), true);
+  await call({ action: "unwatch", watch_id: stopped.details.watch_id });
+  assert.equal(stoppedGrant.active(), false, "a stopped watch kept its read grant");
+  assert.ok(endedGrants.includes(stopped.details.watch_id), "unwatch did not end the grant");
+
   // The host file is never read for a supervised watch, and a denied first read creates none.
   const watchesBefore = (await call({ action: "watches" })).details.watches.length;
   await assert.rejects(
