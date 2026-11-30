@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { link, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
@@ -375,6 +375,125 @@ for (const kind of ["foreground", "tui"] as const)
       }
     },
   );
+
+test("evicted retained workers remain available to read-only identity queries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-session-source-evicted-"));
+  const owner = "evicted-owner";
+  const directory = join(root, "workers", "d".repeat(24));
+  const groupPath = join(root, "groups", `${groupId}.json`);
+  try {
+    await mkdir(join(root, "groups"), { recursive: true, mode: 0o700 });
+    const store = new TuiWorkerStore(directory, true);
+    const manifest = {
+      protocol: 1 as const,
+      ownerSessionId: owner,
+      taskId,
+      runtimeId,
+      groupId,
+      childId,
+      attempt: 2,
+      workerEpoch: "e".repeat(32),
+      controlSocket: store.path("control.sock"),
+      controlToken: "f".repeat(64),
+      sessionFile: store.path("session.jsonl"),
+      presentation: "background" as const,
+      launchMode: "none" as const,
+      placement: {
+        socketPath: "/tmp/test.sock",
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: "%1",
+        ownershipNonce: "1".repeat(64),
+      },
+    };
+    store.writeManifest(manifest);
+    store.writeState({
+      version: 1,
+      sequence: 0,
+      active: false,
+      sealed: false,
+      phase: "settled",
+      receipts: {},
+      events: [],
+    });
+    await writeFile(
+      manifest.sessionFile,
+      `${JSON.stringify({ type: "session", id: "retained-session" })}\n`,
+      { mode: 0o600 },
+    );
+    const group = {
+      version: 1,
+      id: groupId,
+      owner,
+      createdAt: new Date(0).toISOString(),
+      mode: "single",
+      cancelled: false,
+      launchMode: "none",
+      launcher: "test",
+      children: [
+        {
+          taskId,
+          childId,
+          attempt: 2,
+          directory,
+          spec: { task: "retained", cwd: root },
+          state: "completed",
+          operatorCapability: "2".repeat(64),
+          started: false,
+          reaped: true,
+        },
+      ],
+    };
+    await writeFile(groupPath, JSON.stringify(group), { mode: 0o600 });
+
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => true,
+      16,
+    );
+    manager.owner = owner;
+    assert.equal(manager.groups.has(groupId), false, "completed group starts evicted");
+    assert.equal(manager.readonlyTaskList(owner)[0].childId, childId);
+    assert.equal(manager.groups.has(groupId), false, "task listing evicts retained payloads");
+    assert.equal(manager.retainedGroups.has(groupId), true);
+
+    const identity = { taskId, childId, attempt: 2 };
+    assert.equal(manager.readonlyHasTask(owner, identity), true);
+    assert.equal(manager.groups.has(groupId), false, "identity lookup evicts retained payloads");
+    const source = manager.readonlyTaskSessionSource(owner, identity);
+    assert.equal(source.runtimeId, runtimeId);
+    assert.equal(source.sessionFile, manifest.sessionFile);
+    assert.equal(manager.groups.has(groupId), false, "source lookup evicts retained payloads");
+    assert.equal(manager.retainedGroups.has(groupId), true);
+    assert.throws(() =>
+      manager.readonlyTaskSessionSource(owner, { ...identity, runtimeId: "wrong-runtime" }),
+    );
+    assert.equal(manager.groups.has(groupId), false, "failed source lookup also evicts payloads");
+
+    assert.equal(manager.readonlyHasTask("foreign-owner", identity), false);
+    assert.equal(manager.readonlyHasTask(owner, { ...identity, taskId: "another-task" }), false);
+    assert.equal(manager.readonlyHasTask(owner, { ...identity, childId: "missing-child" }), false);
+    assert.equal(manager.readonlyHasTask(owner, { ...identity, attempt: 1 }), false);
+    assert.throws(() => manager.readonlyTaskSessionSource("foreign-owner", identity));
+    assert.throws(() =>
+      manager.readonlyTaskSessionSource(owner, { ...identity, taskId: "another-task" }),
+    );
+    assert.throws(() => manager.readonlyTaskSessionSource(owner, { ...identity, attempt: 1 }));
+    assert.throws(() =>
+      manager.readonlyTaskSessionSource(owner, { ...identity, childId: "missing-child" }),
+    );
+    assert.equal(
+      manager.groups.has(groupId),
+      false,
+      "unsuccessful lookups evict retained payloads",
+    );
+    assert.equal(manager.retainedGroups.has(groupId), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test(
   "foreground sessionSource resolves the current resumed attempt, not the retained prior " +
