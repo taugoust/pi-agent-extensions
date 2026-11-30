@@ -21,7 +21,7 @@ export interface CompletionInspection {
   retained: boolean;
   active: boolean;
   activityUnavailable?: string;
-  /** Includes ignored/untracked files, index flags and initialized submodules. */
+  /** Untracked/modified files, index flags and initialized submodules; excludes ignored output. */
   remainingFiles: boolean;
   /** Path/administrative identity changed, nested or linked checkout, branch used elsewhere. */
   identityChanged: boolean;
@@ -52,10 +52,13 @@ function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | 
   if (s.remainingFiles) return "Worktree contains remaining files or protected repository state";
   if (s.branchOid && marker.branchIdentity && s.branchIdentity !== marker.branchIdentity)
     return "Branch reference history changed since completion";
-  if (s.branchOid !== marker.branchOid && !(marker.phase === "worktree-removed" && !s.branchOid))
+  const externallyRemoved = !s.worktreeExists && !s.branchOid;
+  if (
+    s.branchOid !== marker.branchOid &&
+    !externallyRemoved &&
+    !(marker.phase === "worktree-removed" && !s.branchOid)
+  )
     return "Branch advanced, was replaced, or disappeared since completion";
-  if (marker.phase === "marked" && !s.worktreeExists)
-    return "Worktree disappeared before cleanup began";
   if (marker.phase === "worktree-removed" && s.worktreeExists)
     return "Worktree path was reused after removal";
 }

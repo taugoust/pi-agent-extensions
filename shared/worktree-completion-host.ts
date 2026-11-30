@@ -283,15 +283,21 @@ export function ownedWorktreeCompletionHost(
         ).trim() !== r.commonDir
       )
         identityChanged = true;
-      if ((await worktreeInventory({ exec }, r.path, signal)).length) remainingFiles = true;
+      const inventory = await worktreeInventory({ exec }, r.path, signal);
+      const ignoredPaths = inventory
+        .filter((entry) => entry.startsWith("!! "))
+        .map((entry) => entry.slice(3).replace(/\/$/, ""));
+      if (inventory.some((entry) => !entry.startsWith("!! "))) remainingFiles = true;
       // Git status omits empty untracked directories: preserve those artifacts too.
       const tracked = (await worktreeGit(["ls-files", "-z"], r.path, signal))
         .split("\0")
         .filter(Boolean);
+      const ignored = (path: string) =>
+        ignoredPaths.some((entry) => path === entry || path.startsWith(`${entry}/`));
       const inspectDirectory = async (directory: string, prefix = ""): Promise<void> => {
         for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
           const path = prefix + entry.name;
-          if (path === ".git") continue;
+          if (path === ".git" || ignored(path)) continue;
           if (entry.isDirectory()) {
             if (!tracked.some((file) => file.startsWith(`${path}/`))) remainingFiles = true;
             else await inspectDirectory(join(directory, entry.name), `${path}/`);
@@ -408,6 +414,7 @@ export function ownedWorktreeCompletionHost(
     inspect: async (_session, task) => inspect(task),
     removeWorktree: async (_session, task, oid) => {
       const r = await guarded(task, oid, false);
+      await removeIgnoredWorktreeFiles(r.path, signal);
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
     },
     deleteBranch: async (_session, task, oid) => {
@@ -441,9 +448,14 @@ export function ownedWorktreeCompletionHost(
         throw new Error("Recorded worktree path is missing before removal");
       if (state.branchOid !== oid || state.branchIdentity !== expectedBranchIdentity)
         throw new Error("Branch identity or history changed since reap intent");
+      await removeIgnoredWorktreeFiles(r.path, signal);
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
     },
   });
+}
+
+async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {
+  await worktreeGit(["clean", "-fdX"], path, signal);
 }
 
 export function ownedWorktreeReapHost(
