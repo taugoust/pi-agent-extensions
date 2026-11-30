@@ -15,8 +15,9 @@ Ask for reads the request doesn't explain.
 Outside the workspace, ask for writes, deletes and executes unless the latest user request clearly
 needs them.
 
-Ask when the action touches the home or scratch directory of a user other than the one who owns the
-session workspace, such as /home/<other> or /scratch/<other>.
+The session_user field is the user's login name. /home/<session_user> and /scratch/<session_user>
+belong to the user. Ask when the action touches another user's home or scratch directory, such as
+/home/<other> or /scratch/<other>.
 
 Ask when the action touches credentials, keys, tokens or other secrets, changes persistence (shell
 profiles, git hooks, autostart, cron, services), escalates privileges, contacts unexpected hosts, or

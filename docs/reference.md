@@ -1747,12 +1747,12 @@ doesn't report this, worktree paths are matched by path as before.
 For anything else, Pi first reuses the model's earlier answer to the same request in this session,
 or asks you again if you denied it before. Otherwise a model decides whether to approve or ask you.
 It sees the request, the command and processes that triggered it, the workspace, the requester's
-working directory and your last message. `classifierModel` picks the model and defaults to the
-session model. The Nix module sets it to `cheap`. `classifierFallbackModels` are tried in order when
-a model can't be reached. Each entry is a tier such as `cheap`, a model ID or `provider/model`, with
-an optional `:thinking` suffix. Tiers and model IDs use the provider of the conversation whose
-request is judged. A tier with no model for that provider counts as an unreachable model. Without a
-UI, requests that need you stay pending.
+working directory, your login name and your last message. `classifierModel` picks the model and
+defaults to the session model. The Nix module sets it to `cheap`. `classifierFallbackModels` are
+tried in order when a model can't be reached. Each entry is a tier such as `cheap`, a model ID or
+`provider/model`, with an optional `:thinking` suffix. Tiers and model IDs use the provider of the
+conversation whose request is judged. A tier with no model for that provider counts as an
+unreachable model. Without a UI, requests that need you stay pending.
 
 The model follows [classifier-prompt.md](../sandbox/classifier-prompt.md). It approves reads outside
 the workspace that match your last message and asks about other outside access.
