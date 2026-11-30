@@ -1150,8 +1150,19 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
     saveGoal("complete", `subagent-child-${"d".repeat(24)}`);
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), false);
+    let reapOptions: any;
+    manager.reapStoppedDescendants = async (_groups: unknown, options: unknown) => {
+      reapOptions = options;
+    };
+    manager.reapChild = async () => {};
+    manager.save = () => {};
+    manager.descendantGroups = () => [];
+    await manager.reapGroup(group, "parent", [], {});
+    assert.equal(reapOptions.allowFinishedWaiters, undefined);
     saveGoal("complete");
     assert.equal(await manager.finishedGoalOwner("coordinator-session"), true);
+    await manager.reapGroup(group, "parent", [], {});
+    assert.equal(reapOptions.allowFinishedWaiters, true);
 
     const intent = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
     writeFileSync(store.intentPath, JSON.stringify({ sessionId: "parent", intent }), {
