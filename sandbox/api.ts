@@ -239,6 +239,19 @@ export type AgentSHLocalApprovalRequest = {
   actor?: AgentSHActor | Record<string, unknown>;
 };
 
+/** A watch's first read, which the user allowed, extended to the watch's later polls. */
+export type AgentSHWatchReadGrant = {
+  watchId: string;
+  /** The tool call whose read the user allowed. */
+  toolCallId: string;
+  path: string;
+  realPath?: string;
+  device: number;
+  inode: number;
+  /** Whether the watch still runs; the grant ends when it doesn't. */
+  active: () => boolean;
+};
+
 export type DirenvRefreshState =
   | "no_envrc"
   | "not_allowed"
@@ -309,6 +322,12 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
     request: AgentSHLocalApprovalRequest,
     options?: { signal?: AbortSignal },
   ): Promise<AgentSHApprovalResolution>;
+  /**
+   * Let later polls of a watch read the file whose first read the user allowed in the watch's
+   * tool call. Polls carry the watch ID as their tool call ID. Returns false without such a read.
+   */
+  grantWatchReads(grant: AgentSHWatchReadGrant): boolean;
+  endWatchReads(watchId: string): void;
   /**
    * Resolve a control-plane, real-workspace, shadow-worktree, or relative path to the
    * supervisor-visible path.

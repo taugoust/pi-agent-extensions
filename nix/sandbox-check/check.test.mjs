@@ -1067,6 +1067,124 @@ async function main() {
     }
   });
 
+  // A watch is one operation: once the user allowed its first read, the watch's later polls of
+  // the same file are approved in Pi. Other callers, a replaced file and a stopped watch ask again.
+  await check("a watch's polls reuse the read the user allowed", async () => {
+    clearAgentSHEnv();
+    process.env.PI_AGENTSH_AUTO_APPROVALS = "0";
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-watch-grant-")));
+    const log = path.join(root, "build.log");
+    fs.writeFileSync(log, "first\n");
+    const read = (id, toolCallId) => ({
+      id,
+      kind: "file",
+      rule: "outside-workspace-read",
+      target: log,
+      fields: { path: log, operation: "read" },
+      actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
+    });
+    let approvals = [read("appr-first-read", "call-watch")];
+    const resolved = [];
+    const server = await withApprovalServer(async (request) => {
+      if (request.op === "list") return { ok: true, approvals };
+      if (request.op === "resolve") {
+        resolved.push(request);
+        approvals = approvals.filter((candidate) => candidate.id !== request.id);
+        return { ok: true };
+      }
+      return { ok: false, error: "unknown op" };
+    });
+    setAgentSHEnv(server.socketPath);
+    const pi = createPi();
+    sandbox(pi);
+    const ctx = createContext({
+      choices: ["Allow once", "Deny once", "Deny once", "Deny once", "Deny once", "Deny once"],
+      cwd: root,
+    });
+    const next = async (approval, message) => {
+      const count = resolved.length;
+      approvals = [approval];
+      await waitFor(() => resolved.length === count + 1, message);
+      return resolved.at(-1);
+    };
+    try {
+      await startSession(pi, ctx);
+      await waitFor(() => resolved.length === 1, "the first read was not answered");
+      assert(resolved[0].decision === "approve" && ctx.selectCalls.length === 1, "no user allow");
+      const api = globalThis.__AGENTSH_PI__;
+      const watchId = "watch-" + "b".repeat(24);
+      let active = true;
+      let info = fs.statSync(log);
+      const grant = (fields = {}) =>
+        api.grantWatchReads({
+          watchId,
+          toolCallId: "call-watch",
+          path: log,
+          realPath: log,
+          device: info.dev,
+          inode: info.ino,
+          active: () => active,
+          ...fields,
+        });
+      assert(
+        !grant({ watchId: "watch-" + "c".repeat(24), toolCallId: "call-unrelated" }),
+        "a read the user never allowed was granted to a watch",
+      );
+      assert(grant(), "the allowed first read was not granted to its watch");
+
+      const poll = await next(read("appr-poll-1", watchId), "the watch poll was not answered");
+      assert(
+        poll.id === "appr-poll-1" && poll.decision === "approve" && poll.scope === "once",
+        "the watch poll was not approved once: " + JSON.stringify(poll),
+      );
+      assert(ctx.selectCalls.length === 1, "the watch poll prompted the user again");
+
+      // Another caller reading the same file still asks.
+      const other = await next(read("appr-other", "call-other"), "another read was not answered");
+      assert(other.decision === "deny" && ctx.selectCalls.length === 2, "another caller skipped");
+
+      // A rotated log is a new inode: the grant ends and the user is asked again.
+      fs.renameSync(log, log + ".1");
+      fs.writeFileSync(log, "rotated\n");
+      const rotated = await next(read("appr-rotated", watchId), "rotated read not answered");
+      assert(rotated.decision === "deny" && ctx.selectCalls.length === 3, "rotation did not ask");
+      info = fs.statSync(log);
+      const again = await next(read("appr-rotated-2", watchId), "second rotated read");
+      assert(again.decision === "deny" && ctx.selectCalls.length === 4, "the ended grant revived");
+
+      // A stopped watch, or one Pi ended, asks again.
+      assert(grant(), "the watch could not be granted again for its new file");
+      active = false;
+      const stopped = await next(read("appr-stopped", watchId), "stopped read not answered");
+      assert(
+        stopped.decision === "deny" && ctx.selectCalls.length === 5,
+        "a stopped watch skipped",
+      );
+      active = true;
+      assert(grant(), "the watch could not be granted again");
+      api.endWatchReads(watchId);
+      const ended = await next(read("appr-ended", watchId), "ended read not answered");
+      assert(ended.decision === "deny" && ctx.selectCalls.length === 6, "an ended grant skipped");
+      const audit = fs
+        .readFileSync(
+          path.join(process.env.PI_TEST_AGENT_DIR, "sandbox", "auto-approvals.jsonl"),
+          "utf8",
+        )
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert(
+        audit.some((record) => record.approval_id === "appr-poll-1" && record.source === "watch"),
+        "the watch grant was not audited: " + JSON.stringify(audit),
+      );
+    } finally {
+      delete process.env.PI_AGENTSH_AUTO_APPROVALS;
+      await shutdownSession(pi);
+      await server.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Paseo transports the choice only; the sandbox maps the selected
   // label back to the AgentSH-owned approval ID and exact scope.
   await check("Paseo approval choice mapping", async () => {
