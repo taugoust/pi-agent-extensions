@@ -47,6 +47,12 @@ const waitFor = async (predicate, message, timeout = 15_000) => {
 const requests = [];
 const cancels = [];
 const running = new Map();
+// Ending the session kills its running commands and refuses later requests.
+let sessionEnded = false;
+const endSession = () => {
+  sessionEnded = true;
+  for (const child of running.values()) process.kill(-child.pid, "SIGKILL");
+};
 const toolPath = `/api/v1/sessions/${sessionId}/tools/exec_bash`;
 const server = createServer((req, res) => {
   let raw = "";
@@ -61,6 +67,11 @@ const server = createServer((req, res) => {
       if (command) process.kill(-command.pid, "SIGKILL");
       res.writeHead(command ? 200 : 404, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: Boolean(command) }));
+      return;
+    }
+    if (sessionEnded) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, code: "session_not_found", error: "session not found" }));
       return;
     }
     if (req.method !== "POST" || req.url !== toolPath) {
@@ -390,6 +401,32 @@ try {
   supervisorState = { ...supervisorState, active: true, status: "connected" };
   assert.equal((await store.listIds()).length, before, "a refused start created a job");
   await assert.rejects(readFile(join(work, "should-not-exist")), /ENOENT/);
+
+  // Ending the supervised session kills running jobs' commands, and the job fails.
+  const survivor = await call({ action: "start", command: "sleep 60" });
+  const survivorRequest = (await manager.get(survivor.details.job_id)).metadata.supervised
+    .requestId;
+  await waitFor(() => running.has(survivorRequest), "supervisor did not start the command");
+  const survivorPid = running.get(survivorRequest).pid;
+  endSession();
+  record = await terminal(survivor.details.job_id);
+  assert.equal(record.status, "failed");
+  await waitFor(() => !alive(survivorPid), "session end left the supervised command running");
+  // A start the sandbox still allows reaches the ended session and fails without running.
+  const late = await call({ action: "start", command: "touch should-not-exist" });
+  record = await terminal(late.details.job_id);
+  assert.equal(record.status, "failed");
+  assert.match(record.result.reason, /session_not_found: session not found/);
+  await assert.rejects(readFile(join(work, "should-not-exist")), /ENOENT/);
+  // Once the sandbox reports the session lost, starts are refused before any job exists.
+  supervisorState = { ...supervisorState, active: false, status: "error" };
+  const countBeforeLost = (await store.listIds()).length;
+  await assert.rejects(
+    call({ action: "start", command: "touch should-not-exist" }),
+    /Full AgentSH mode is selected but unavailable/,
+  );
+  assert.equal((await store.listIds()).length, countBeforeLost, "a refused start created a job");
+  supervisorState = { ...supervisorState, active: true, status: "connected" };
 
   // A supervisor that goes away fails the job instead of running it natively.
   await new Promise((resolve) => server.close(resolve));
