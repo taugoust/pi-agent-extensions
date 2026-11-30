@@ -438,15 +438,19 @@ Pi asks again. Reads of adopted logs name the tool call and any subagent.
 Adopting a pane or a pid needs an approval of that exact pane or process. Pi asks AgentSH for it
 with `request_approval` (the supervisor must list `pane` and `process` in `approvals.request_kinds`,
 otherwise the error says to update AgentSH), so it appears with the other AgentSH approvals and gets
-the same automatic answers and prompt, with only Allow once and Deny once. A pane adoption covers
-the job in the pane's foreground when it is approved (its process group leader and start token), not
-the shell around it. The prompt shows the tmux socket, pane ID, directory, title and the command
-line of every process of that job; for a pid it shows the command line and the log. Secret-looking
-arguments (credentials in URLs, `-p<value>`, `--password=`, tokens) are hidden before the request
-leaves Pi, and control characters never reach the prompt. While the job runs, Pi reads the pane, and
-`signal` and `cancel` reach only the job's process group; cancelling leaves the pane and its shell
-running, and reaping only releases the pane. When the job ends or another job takes the foreground,
-the adoption ends: the job is reported as ended (exit status unavailable), the pane is no longer
+the same automatic answers and prompt, with only Allow once and Deny once. AgentSH answers with the
+subject it approved, and Pi adopts only if that equals the subject it sent and what it finds when it
+checks the pane or process again. Pane IDs go as `%N`, pids and start times as decimals. When
+AgentSH refuses a request at once (two once-only approvals already pending for the lane, or shortly
+after a denial), the error says so and Pi doesn't retry. A pane adoption covers the job in the
+pane's foreground when it is approved (its process group leader and start token), not the shell
+around it. The prompt shows the tmux socket, pane ID, directory, title and the command line of every
+process of that job; for a pid it shows the command line and the log. Secret-looking arguments
+(credentials in URLs, `-p<value>`, `--password=`, tokens) are hidden before the request leaves Pi,
+and control characters never reach the prompt. While the job runs, Pi reads the pane, and `signal`
+and `cancel` reach only the job's process group; cancelling leaves the pane and its shell running,
+and reaping only releases the pane. When the job ends or another job takes the foreground, the
+adoption ends: the job is reported as ended (exit status unavailable), the pane is no longer
 captured, and signal and cancel are refused. Following the next job needs a new approval, and so
 does a replaced pane or process, an adoption made by another Pi process, and a pane the parent wants
 to take over from one of its children. Automatic approval may come only from the classifier, which

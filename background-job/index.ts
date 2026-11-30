@@ -142,7 +142,13 @@ export type SupervisorAPI = {
   requestApproval?(
     request: AdoptionSubject & { actor?: Record<string, unknown> },
     options?: { signal?: AbortSignal },
-  ): Promise<{ approved: boolean; approval_id?: string; reason?: string }>;
+  ): Promise<{
+    approved: boolean;
+    approval_id?: string;
+    reason?: string;
+    /** The subject AgentSH approved, which must match the one Pi sent. */
+    subject?: Record<string, unknown>;
+  }>;
   grantWatchReads?(grant: {
     watchId: string;
     toolCallId: string;
@@ -240,12 +246,30 @@ export function adoptionGate(
         throw new Error(
           `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
         );
-      const answer = await api.requestApproval({ ...request, actor }, { signal });
+      // AgentSH drops empty fields, so only send fields with a value.
+      const subject = Object.fromEntries(
+        Object.entries(request.subject).filter(([, value]) => typeof value === "string" && value),
+      );
+      const answer = await api.requestApproval({ ...request, subject, actor }, { signal });
       if (answer?.approved !== true)
         throw new Error(
           `Adopting ${request.kind} ${what} was not approved` +
             `${answer?.reason ? `: ${answer.reason}` : ""}`,
         );
+      // Adopt only exactly what was approved.
+      const approved = answer.subject;
+      if (!approved || typeof approved !== "object")
+        throw new Error(
+          `AgentSH approved ${request.kind} ${what} without naming what it approved; ` +
+            "update AgentSH",
+        );
+      const keys = new Set([...Object.keys(subject), ...Object.keys(approved)]);
+      for (const key of keys)
+        if (approved[key] !== subject[key])
+          throw new Error(
+            `AgentSH approved a different ${request.kind} than Pi asked for (${key}); not adopting`,
+          );
+      return approved;
     },
   };
 }

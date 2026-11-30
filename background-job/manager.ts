@@ -106,7 +106,8 @@ export type AdoptionSubject = {
  * read through the supervisor instead of the host.
  */
 export type AdoptionGate = {
-  approve(subject: AdoptionSubject): Promise<void>;
+  /** Resolves to the subject AgentSH approved, which equals the one sent. */
+  approve(subject: AdoptionSubject): Promise<Record<string, unknown>>;
   /** The log path as the supervisor sees it. */
   logPath(path: string): string;
   read: SupervisedLogReader;
@@ -207,9 +208,9 @@ async function paneSubject(
     subject: {
       tmux_socket: id.socket,
       pane_id: id.paneId,
-      pane_start: id.paneToken ?? "(ended pane)",
+      pane_start: startTicks(id.paneToken),
       pid: String(job.pid),
-      start_token: job.token,
+      start_token: startTicks(job.token),
       command: redactCommandLine(description.command),
       // Every process of the foreground job, leader first, separated by " | ".
       cmdline: redactCommandLine(description.commandLine),
@@ -217,6 +218,26 @@ async function paneSubject(
       title: redactCommandLine(description.title),
     },
   };
+}
+
+/** A process start token as the decimal start time AgentSH expects in approval subjects. */
+function startTicks(token: string | undefined): string {
+  const match = /^linux-proc:([0-9]+)$/.exec(token ?? "");
+  if (!match) throw new Error("Supervised adoption needs a running Linux process to identify");
+  return match[1]!;
+}
+
+/** Refuse unless what is there now is exactly what AgentSH approved. */
+function requireApproved(
+  kind: string,
+  approved: Record<string, unknown>,
+  current: Record<string, string>,
+): void {
+  for (const [key, value] of Object.entries(current))
+    if (approved[key] !== value)
+      throw new PaneGoneError(
+        `The ${kind} changed after approval (${key}); adopt it again to ask for a new approval`,
+      );
 }
 
 /** Read a log once through the supervisor and record its identity for later reads. */
@@ -549,13 +570,22 @@ export class BackgroundJobManager {
       if (pane.cwd) within(await realpath(pane.cwd));
       job = pane.dead ? undefined : await foregroundJob(pane.identity.panePid);
       if (!job) throw new Error("The pane has no foreground job to adopt");
-      await request.gate.approve(await paneSubject(tmux, pane, job));
+      const approvedSubject = await request.gate.approve(await paneSubject(tmux, pane, job));
       const approved = pane.identity;
       pane = await inspectPane(tmux, request.paneId, request.socket);
       requireSamePane(approved, pane);
       if (!pane.dead && !pane.identity.paneToken)
         throw new PaneGoneError("Pane process identity changed after approval");
       await requireSameJob({ ...pane.identity, job });
+      // The pane and job there now are exactly the ones AgentSH approved.
+      const current = await foregroundJob(pane.identity.panePid);
+      requireApproved("pane", approvedSubject, {
+        tmux_socket: pane.identity.socket,
+        pane_id: pane.identity.paneId,
+        pane_start: startTicks(pane.identity.paneToken),
+        pid: String(current?.pid ?? ""),
+        start_token: startTicks(current?.token),
+      });
       await requireAvailablePane(pane);
       if (request.logPath)
         supervisedLog = await openSupervisedLog(
@@ -723,19 +753,24 @@ export class BackgroundJobManager {
       );
       if (existing) return existing;
       const description = await describeProcess(request.pid);
-      await gate.approve({
+      const approvedSubject = await gate.approve({
         kind: "process",
         summary: `Let Pi check that pid ${request.pid} is alive and read its log through AgentSH`,
         subject: {
           pid: String(request.pid),
-          start_token: startToken,
-          cmdline: description.commandLine,
+          start_token: startTicks(startToken),
+          cmdline: redactCommandLine(description.commandLine),
           cwd: description.cwd || processCwd,
           log_path: logPath,
         },
       });
       if ((await processStartToken(request.pid)) !== startToken)
         throw new Error("Process identity changed during adoption");
+      requireApproved("process", approvedSubject, {
+        pid: String(request.pid),
+        start_token: startTicks(await processStartToken(request.pid)),
+        log_path: logPath,
+      });
       supervisedLog = await openSupervisedLog(gate, logPath, request.pid, startToken);
     }
     return await this.store.withLock(async (assertOwned) => {

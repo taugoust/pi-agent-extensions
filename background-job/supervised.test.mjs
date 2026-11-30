@@ -231,7 +231,12 @@ let supervisorMetadata = {
 const approvals = [];
 const watchGrants = [];
 const endedGrants = [];
-const approve = async () => ({ approved: true, approval_id: `approval-${approvals.length}` });
+// AgentSH returns the subject it approved.
+const approve = async (request) => ({
+  approved: true,
+  approval_id: `approval-${approvals.length}`,
+  subject: { ...request.subject },
+});
 let approvalAnswer = approve;
 globalThis.__AGENTSH_PI__ = {
   getSupervisorState: () => supervisorState,
@@ -729,7 +734,7 @@ try {
     assert.equal(processApproval.kind, "process");
     assert.equal(processApproval.subject.pid, String(adoptee.pid));
     assert.match(processApproval.subject.cmdline, /sleep 300/);
-    assert.match(processApproval.subject.start_token, /^linux-proc:/);
+    assert.match(processApproval.subject.start_token, /^\d+$/);
     assert.equal(processApproval.subject.log_path, adoptedLog);
     assert.ok(Buffer.byteLength(processApproval.summary) <= 500);
     assert.equal(processApproval.actor.kind, "tool");
@@ -827,9 +832,11 @@ try {
   assert.equal(paneApproval.subject.tmux_socket, realpathSync(paneSocket));
   assert.equal(paneApproval.subject.cwd, realpathSync(work));
   assert.match(paneApproval.subject.cmdline, /trap/);
-  assert.match(paneApproval.subject.pane_start, /^linux-proc:/);
+  // AgentSH wants pane IDs as %N and pids and start times as decimals.
+  assert.match(paneApproval.subject.pane_id, /^%\d+$/);
+  assert.match(paneApproval.subject.pane_start, /^\d+$/);
   assert.equal(paneApproval.subject.pid, paneField(paneId, "#{pane_pid}"));
-  assert.match(paneApproval.subject.start_token, /^linux-proc:/);
+  assert.match(paneApproval.subject.start_token, /^\d+$/);
   assert.equal(
     paneApproval.summary,
     `Let Pi read tmux pane ${paneId} while its foreground job runs, and signal or cancel that ` +
@@ -920,7 +927,7 @@ try {
   const replaced = newPane("sleep 300");
   approvalAnswer = async () => {
     execFileSync(tmux, ["-S", paneSocket, "respawn-pane", "-k", "-t", replaced, "sleep 301"]);
-    return { approved: true };
+    return { approved: true, subject: { ...approvals.at(-1).subject } };
   };
   const approvalsBeforeReplace = approvals.length;
   await assert.rejects(
@@ -932,6 +939,40 @@ try {
   assert.equal(approvals.length, approvalsBeforeReplace + 2, "the replaced pane was not re-asked");
   assert.match(approvals.at(-1).subject.cmdline, /sleep 301/);
   assert.notEqual(approvals.at(-1).subject.pane_start, approvals.at(-2).subject.pane_start);
+
+  // Pi adopts only exactly what AgentSH approved: an answer naming another subject, or none, is
+  // refused, and so is a refusal AgentSH gives at once (no retry).
+  const strict = newPane("sleep 300");
+  const jobsBeforeStrict = (await store.listIds()).length;
+  for (const [answer, pattern] of [
+    [
+      async (request) => ({ approved: true, subject: { ...request.subject, pid: "1" } }),
+      /approved a different pane than Pi asked for \(pid\)/,
+    ],
+    [
+      async (request) => ({ approved: true, subject: { ...request.subject, extra: "x" } }),
+      /approved a different pane than Pi asked for \(extra\)/,
+    ],
+    [async () => ({ approved: true }), /without naming what it approved; update AgentSH/],
+    [
+      async () => {
+        throw new Error(
+          "AgentSH refused the pane approval request: approval_cooldown: denied moments ago",
+        );
+      },
+      /AgentSH refused the pane approval request: approval_cooldown/,
+    ],
+  ]) {
+    approvalAnswer = answer;
+    const asked = approvals.length;
+    await assert.rejects(
+      call({ action: "adopt", pane_id: strict, tmux_socket: paneSocket }),
+      pattern,
+    );
+    assert.equal(approvals.length, asked + 1, "Pi retried an approval request on its own");
+  }
+  approvalAnswer = approve;
+  assert.equal((await store.listIds()).length, jobsBeforeStrict, "an unapproved pane was adopted");
 
   // Secret-looking arguments never leave Pi, and every process of the foreground job is listed.
   approvalAnswer = async () => ({ approved: false });
