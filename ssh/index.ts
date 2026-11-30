@@ -32,6 +32,7 @@ import {
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
+  failAgentSHChildRun,
   type AgentSHRuntimeState,
 } from "../shared/agentsh-mode.js";
 import type { AgentSHExecutionTarget, AgentSHPiAPI } from "../sandbox/api.js";
@@ -244,6 +245,15 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
     }
     return disposition;
   };
+  const supervisorError = () => {
+    try {
+      const error = sandboxAPI()?.getSupervisorState?.().lastError;
+      if (typeof error === "string" && error) return error;
+    } catch {
+      // Fall through to the generic reason.
+    }
+    return "supervisor is unavailable";
+  };
   const sandboxBackendSelected = () => {
     const disposition = sandboxDisposition();
     return disposition.kind === "full" || disposition.kind === "unavailable";
@@ -402,12 +412,13 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
     });
   }
 
-  pi.on("tool_call", async (event) => {
+  pi.on("tool_call", async (event, ctx) => {
     const disposition = sandboxDisposition();
     if (
       disposition.kind === "unavailable" &&
       ["bash", "write", "edit", "read"].includes(event.toolName)
     ) {
+      failAgentSHChildRun(supervisorError(), () => ctx.abort());
       return {
         block: true,
         reason:
