@@ -52,12 +52,11 @@ const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<voi
 
 /** Best-effort presentation: coalesce edits, retry unchanged desired aliases, stop on reload. */
 /** Running background jobs a worker session started. Workers share the parent's
- * agent directory, so its job store holds them. Used only for a forced reap of a
- * worker that died before it could clean up and seal itself. */
+ * agent directory, so its job store holds them. Used to verify child jobs before reap. */
 async function runningWorkerJobs(sessionFile: string): Promise<string[]> {
   const header = JSON.parse((await readFile(sessionFile, "utf8")).split("\n", 1)[0]);
   if (header?.type !== "session" || typeof header.id !== "string")
-    throw new Error("Worker session identity unavailable; refusing reap");
+    throw new Error("Worker session identity unavailable. Refusing reap.");
   const jobStore = join(getAgentDir(), "state", "background-jobs-v1");
   const jobs = join(jobStore, "jobs");
   let ids: string[];
@@ -65,14 +64,14 @@ async function runningWorkerJobs(sessionFile: string): Promise<string[]> {
     ids = await readdir(jobs);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-      throw new Error("Worker job inventory is unavailable; refusing reap");
+      throw new Error("Worker job inventory is unavailable. Refusing reap.");
     try {
       await access(jobStore);
     } catch (missingStore) {
       if ((missingStore as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw new Error("Worker job inventory is unavailable; refusing reap");
+      throw new Error("Worker job inventory is unavailable. Refusing reap.");
     }
-    throw new Error("Worker job inventory is unknown; refusing reap");
+    throw new Error("Worker job inventory is unknown. Refusing reap.");
   }
   const running: string[] = [];
   for (const id of ids.filter((name) => /^job-[0-9a-f]{24}$/.test(name))) {
@@ -80,14 +79,14 @@ async function runningWorkerJobs(sessionFile: string): Promise<string[]> {
     try {
       metadata = JSON.parse(await readFile(join(jobs, id, "metadata.json"), "utf8"));
     } catch {
-      throw new Error("Worker job inventory is unknown; refusing reap");
+      throw new Error("Worker job inventory is unknown. Refusing reap.");
     }
     if (metadata.sessionId !== header.id) continue;
     try {
       await access(join(jobs, id, "result.json"));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") running.push(id);
-      else throw new Error("Worker job inventory is unavailable; refusing reap");
+      else throw new Error("Worker job inventory is unavailable. Refusing reap.");
     }
   }
   return running;
@@ -331,7 +330,7 @@ export class TuiWorkerTmux {
       if (currentEpoch !== p.serverEpoch) {
         if (await this.proveRestartedWorkerGone(m, true))
           return { dead: true, gone: true, panePid: m.panePid!, placement: p };
-        throw new Error("Tmux server identity changed while worker process may still be alive");
+        throw new Error("Tmux server identity changed. The worker process may still be alive.");
       }
       const line = await this.run(p.socketPath, [
         "display-message",
@@ -374,7 +373,7 @@ export class TuiWorkerTmux {
       if (placementEpoch !== p.serverEpoch) {
         if (await this.proveRestartedWorkerGone(m, true))
           return { dead: true, gone: true, panePid: m.panePid!, placement: p };
-        throw new Error("Tmux server identity changed while worker process may still be alive");
+        throw new Error("Tmux server identity changed. The worker process may still be alive.");
       }
       const placement = await this.locate(p.socketPath, p.paneId, p.ownershipNonce);
       if (placement.serverEpoch !== p.serverEpoch) throw new Error("Tmux server identity changed");
@@ -1026,8 +1025,8 @@ export class TuiWorkerTmux {
       const running = await runningWorkerJobs(manifest.sessionFile);
       if (running.length)
         throw new Error(
-          `Worker still owns running jobs (${running.join(", ")}); recover or cancel them ` +
-            "before reap",
+          `Worker still owns running jobs (${running.join(", ")}). ` +
+            "Recover or cancel them before reap.",
         );
     };
     /** A worker that died before sealing requires explicit force unless its placement vanished. */

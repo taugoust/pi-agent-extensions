@@ -405,10 +405,12 @@ test(
       await t.test("missing socket and live recorded server remain uncertain", async () => {
         const f = fixture([live]);
         (f.backend as any).epoch = async () => {
-          throw Object.assign(new Error("missing socket"), { code: "ENOENT" });
+          throw Object.assign(new Error("Missing socket. No server responded."), {
+            code: "ENOENT",
+          });
         };
         (f.backend as any).run = async () => {
-          throw new Error("missing socket must not issue pane commands");
+          throw new Error("Unexpected pane request. Socket is missing.");
         };
         await assert.rejects(f.backend.inspect(manifest));
         assert.equal(f.reads(), 0);
@@ -416,7 +418,9 @@ test(
       await t.test("missing socket proves death only when both processes are gone", async () => {
         const f = fixture([live]);
         (f.backend as any).epoch = async () => {
-          throw Object.assign(new Error("missing socket"), { code: "ENOENT" });
+          throw Object.assign(new Error("Missing socket. No server responded."), {
+            code: "ENOENT",
+          });
         };
         const goneManifest = {
           ...manifest,
@@ -430,7 +434,9 @@ test(
       await t.test("dead server with live pane process remains uncertain", async () => {
         const f = fixture([live]);
         (f.backend as any).epoch = async () => {
-          throw Object.assign(new Error("missing socket"), { code: "ENOENT" });
+          throw Object.assign(new Error("Missing socket. No server responded."), {
+            code: "ENOENT",
+          });
         };
         const liveManifest = {
           ...manifest,
@@ -479,7 +485,7 @@ test(
           });
           (backend as any).run = async () => {
             killCalls++;
-            throw new Error("gone placement must not touch any tmux pane");
+            throw new Error("Unexpected tmux request. Placement is gone.");
           };
           try {
             await backend.reap(manifest);
@@ -499,10 +505,16 @@ test(
           await rm(join(root, "reaped.json"), { force: true });
           const backend = new TuiWorkerTmux();
           (backend as any).inspect = async () => ({ dead: true, gone: true });
+          let killCalls = 0;
+          (backend as any).run = async () => {
+            killCalls++;
+            throw new Error("Unexpected tmux request. Verification blocks reap.");
+          };
           await assert.rejects(
             backend.reap({ ...manifest, verification: [{ command: "true" }] } as any),
-            /Configured verification cannot be freshly run/,
           );
+          assert.equal(killCalls, 0);
+          await assert.rejects(readFile(join(root, "reaped.json")), { code: "ENOENT" });
         },
       );
       await t.test("missing /proc never implies death and retry count is bounded", async () => {
