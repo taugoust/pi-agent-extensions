@@ -92,7 +92,8 @@ test(
     let exited = false,
       failure = false,
       stops = 0,
-      launches = 0;
+      launches = 0,
+      retainedLookups = 0;
     const entry = { id: "live-parent", status: "paused", child: null } as DelegatedGoalEntry;
     const active = {
       goalId: "live-contract",
@@ -106,6 +107,10 @@ test(
       async verifyStopped(e) {
         assert.equal(e.child?.taskId, "owned-task");
         if (!exited) throw new Error("exact owned child is still running");
+      },
+      async retainedCompletion() {
+        retainedLookups++;
+        return null;
       },
       async launch() {
         launches++;
@@ -152,6 +157,7 @@ test(
     assert.match(observed?.summary!, /execution exited/);
     assert.equal(executor.executionAvailable(), true);
     assert.equal(stops, 1);
+    assert.equal(retainedLookups, 1);
     assert.equal(launches, 1, "exit reconciliation never relaunches");
   },
 );

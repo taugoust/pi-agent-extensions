@@ -428,6 +428,19 @@ export function createDelegatedGoalExecutor(options: {
               throw new Error("Exact retained execution stop proof is unavailable");
             await options.verifyStopped(entry);
             binding(entry);
+            const completed = await options.retainedCompletion?.(entry);
+            if (completed) {
+              const receipt = validate(completed, b.goalId);
+              if (receipt.status !== "complete" || !receipt.executionStopped)
+                throw new Error("Invalid retained completion");
+              binding(entry);
+              await b.handle.stop(receipt);
+              binding(entry);
+              b.stopped = true;
+              b.last = structuredClone(receipt);
+              restorationFailures.delete(entry.id);
+              return structuredClone(b.last);
+            }
             await b.handle.stop();
             binding(entry);
             b.stopped = true;
