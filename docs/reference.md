@@ -412,16 +412,37 @@ Starts pass through the same Permission Gate classification as ordinary Bash. Gu
 authorize native starts. In full AgentSH mode the job's pane runs a small client instead of a shell.
 It sends the command to the supervisor's `exec_bash` as a streamed background request, so policy,
 approvals and the command timeout apply as for Bash, and output reaches the job's logs as it
-arrives. Signals and cancel ask the supervisor to cancel the request, which kills the supervised
-process group. SIGINT and SIGTERM both become that cancellation. Starts fail closed, with no native
+arrives. `signal` asks the supervisor to send SIGINT or SIGTERM to the supervised process group
+without cancelling the request, so the command decides what to do and the job ends with its own exit
+status. `cancel` sends SIGTERM the same way, and if the command is still running two seconds later
+it asks the supervisor to cancel the request, which kills the group. A job started on a supervisor
+that doesn't advertise `background_exec.signal` refuses `signal` with an "update AgentSH" error,
+since that supervisor could only cancel; `cancel` still works. Starts fail closed, with no native
 fallback, when the supervisor is unavailable, isn't the REST supervisor, or doesn't advertise
-`background_exec` support for the session. Adopting panes or logs is refused in that mode because it
-would read outside the supervisor. Arbitrary tmux commands and pane input are not exposed as
-job-tool operations. Reaping revalidates server, process and pane ownership; stale identities fail
-closed rather than risking an unrelated pane. Startup uses a runner/controller identity handshake
-and a bounded, cancellation-aware launch gate. If a caller-window split is explicitly rejected for
-lack of space, the backend may retile that same window and retry once; it never creates a hidden
-visible-job session or closes an unrelated pane.
+`background_exec` support for the session.
+
+In that mode, logs of watches and of pid adoption are read through the supervisor's `read_file` in
+byte mode, so its file policy and approvals apply; this needs a supervisor that advertises
+`read_file.byte_range`. The first read happens in the tool call, so any approval prompt belongs to
+it, and the watch service then follows the log over the supervisor socket. A new device or inode
+counts as rotation and a smaller size as truncation. A later denial, or the end of the AgentSH
+session, ends the watch with a `denied` event. Adopting a pane or a pid needs an approval of that
+exact pane or process, through the same automatic answers and prompt as AgentSH approvals. The
+prompt shows the tmux socket, pane ID, current command and directory (or the pid, its command line
+and its log), and says what it grants: reading, signalling and cancelling that pane only, or
+watching that process and its log. It offers only Allow once and Deny once. A replaced pane or
+process needs a new approval. Automatic approval may come only from the classifier when the latest
+user message clearly asks to follow that pane or its command; a pane running an interactive shell or
+something that may prompt for a secret (such as ssh, sudo, gpg, pinentry or pass, or a title asking
+for a password) always goes to the user. A delegated child's adoption reaches the parent's approver
+through the job broker. AgentSH subagent processes have no way to ask the parent for such an
+approval, so they are refused, as is a session without UI when the classifier doesn't approve. After
+approval the pane is read with host tmux as in native mode. Arbitrary tmux commands and pane input
+are not exposed as job-tool operations. Reaping revalidates server, process and pane ownership;
+stale identities fail closed rather than risking an unrelated pane. Startup uses a runner/controller
+identity handshake and a bounded, cancellation-aware launch gate. If a caller-window split is
+explicitly rejected for lack of space, the backend may retile that same window and retry once; it
+never creates a hidden visible-job session or closes an unrelated pane.
 
 </details>
 <details>
