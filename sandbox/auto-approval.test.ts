@@ -13,7 +13,9 @@ import {
   findGitCheckout,
   linkedWorktrees,
   neverAutoReason,
+  nixStorePath,
   nodeAutoApprovalFs,
+  requestSignature,
   ruleApproval,
   type AutoApprovalContext,
   type ClassifierRequest,
@@ -588,6 +590,158 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     ctx(requester),
   );
   assert.equal(approve.calls.length, 2);
+}
+
+// --- startup config reads and secrets -------------------------------------------
+{
+  // Requests as AgentSH raised them for `nix shell nixpkgs#python3Packages.pytest
+  // --command pytest` in the session workspace.
+  const me = userInfo().username;
+  const store = "/nix/store/3ppv9cfz2bvhcir1pmk9y0rnqb63sylh-python3.13-pytest-9.0.3";
+  const python = "/nix/store/h3l4z7p6wny3phbckwwhy1i2g52pdnj4-python3-3.13.15/bin/python3.13";
+  const origin: ApprovalRequest["origin"] = {
+    command: "bash",
+    args: ["-c", "nix shell nixpkgs#python3Packages.pytest --command pytest -q"],
+    cwd: repo,
+    processes: [
+      {
+        comm: ".pytest-wrappe",
+        exe: python,
+        args: [python, `${store}/bin/.pytest-wrapped`, "-q"],
+      },
+    ],
+  };
+  const read = (path: string, rule = "approve-outside-workspace-reads"): ApprovalRequest => ({
+    ...file(path, rule, { operation: "open" }),
+    origin,
+  });
+  const ctx: AutoApprovalContext = {
+    workspaceRoots: [repo],
+    requester: { kind: "parent", cwd: repo },
+    latestUserMessage: "Run the tests with pytest from nixpkgs.",
+  };
+
+  // Startup config reads reach the classifier with the requesting command.
+  const { calls, classify } = spyClassifier({ decision: "approve", reason: "readline config" });
+  const auto = approver(classify);
+  for (const path of [`/home/${me}/.inputrc`, "/etc/inputrc", `/scratch/${me}/.cache/x`]) {
+    assert.equal(neverAutoReason(read(path)), undefined, path);
+    const decision = await auto.decide(read(path), ctx);
+    assert.equal(decision.source, "classifier", path);
+  }
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].request.path, `/home/${me}/.inputrc`);
+  assert.deepEqual(calls[0].origin?.args, origin.args);
+  assert.equal(calls[0].origin?.processes?.[0].exe, python);
+  const prompt = classifierContext(calls[0]).systemPrompt;
+  assert.match(prompt, /Programs read their own configuration when they start/);
+  assert.match(prompt, /reads only, never writes/);
+
+  // Credentials, keys, tokens and other users' directories never reach it.
+  const home = `/home/${me}`;
+  const secrets = [
+    read(`${home}/.git-credentials`, "base-credential-stores"),
+    read(`${home}/.ssh/id_ed25519`, "base-ssh-private-keys"),
+    read(`${home}/.git-credentials`),
+    read(`${home}/.ssh/id_ed25519`),
+    read(`${home}/.config/gh/hosts.yml`),
+    read(`${home}/.config-adelaide/gh/hosts.yml`),
+    read(`${home}/.config/glab-cli/config.yml`),
+    read(`${home}/.config/hub`),
+    read(`${home}/.npmrc`),
+    read(`${home}/.yarnrc.yml`),
+    read(`${home}/.cargo/credentials`),
+    read(`${home}/.cargo/credentials.toml`),
+    read(`${home}/.kube/config`),
+    read(`${home}/.config/rclone/rclone.conf`),
+    read(`${home}/.config/sops/age/keys.txt`),
+    read(`${home}/.gnupg/pubring.kbx`),
+    read(`${home}/.password-store/x.gpg`),
+    read(`${home}/.local/share/keyrings/login.keyring`),
+    read(`${home}/.pi/agent/auth.json`),
+    read(`${home}/.config-adelaide/pi/oauth.json`),
+    read(`${home}/.pi/agent/pi-accounts.json`),
+    read(`${home}/.codex/auth.json`),
+    read(`${home}/.claude/.credentials.json`),
+    read(`${home}/.docker/config.json`),
+    read(`${home}/.pypirc`),
+    read("/home/not-me-user/.inputrc"),
+    read("/scratch/not-me-user/project/notes.txt"),
+    read("/home/not-me-user"),
+  ];
+  const before = calls.length;
+  for (const approval of secrets) {
+    const name = approval.fields?.path as string;
+    assert.ok(neverAutoReason(approval), `${name} is never-auto`);
+    const decision = await auto.decide(approval, ctx);
+    assert.equal(decision.action, "ask", name);
+    assert.equal(decision.source, "never-auto", name);
+  }
+  assert.equal(calls.length, before, "secrets never reach the classifier");
+  assert.match(neverAutoReason(read("/home/not-me-user/x")) || "", /another user's directory/);
+  // Directories above the users' own folders are not someone else's.
+  assert.equal(neverAutoReason(read("/home")), undefined);
+  assert.equal(neverAutoReason(read("/scratch")), undefined);
+  assert.equal(neverAutoReason(read(`${home}/.config/gh/config.yml`)), undefined);
+}
+
+// --- Nix store path cache ---------------------------------------------------------
+{
+  const pkg = "/nix/store/3ppv9cfz2bvhcir1pmk9y0rnqb63sylh-python3.13-pytest-9.0.3";
+  const otherPkg = "/nix/store/h3l4z7p6wny3phbckwwhy1i2g52pdnj4-python3-3.13.15";
+  const exec = (id: string, path: string, rule = "approve-unknown-nix-store-executables") =>
+    ({
+      id,
+      kind: "command",
+      rule,
+      target: path,
+      fields: { command: path, args: [`${pkg}/bin/pytest`, "-q"] },
+    }) satisfies ApprovalRequest;
+  assert.equal(nixStorePath(`${pkg}/bin/.pytest-wrapped`), pkg);
+  assert.equal(nixStorePath(`${pkg}/bin/../../x/bin/y`), undefined);
+  assert.equal(nixStorePath(pkg), undefined);
+  assert.equal(nixStorePath("/usr/bin/pytest"), undefined);
+  assert.equal(
+    requestSignature(exec("a", `${pkg}/bin/pytest`)),
+    requestSignature(exec("b", `${pkg}/bin/.pytest-wrapped`)),
+  );
+
+  const approve = spyClassifier({ decision: "approve", reason: "run tests" });
+  const auto = approver(approve.classify);
+  assert.equal(
+    (await auto.decide(exec("a", `${pkg}/bin/pytest`), parentCtx(repo))).source,
+    "classifier",
+  );
+  // A sibling in the same store path is answered from the cache.
+  const sibling = await auto.decide(exec("b", `${pkg}/bin/.pytest-wrapped`), parentCtx(repo));
+  assert.equal(sibling.source, "cache");
+  assert.equal(sibling.action, "approve");
+  // Another store path, another rule or other args are new requests.
+  await auto.decide(exec("c", `${otherPkg}/bin/python3.13`), parentCtx(repo));
+  await auto.decide(exec("d", `${pkg}/bin/.pytest-wrapped`, "approve-other"), parentCtx(repo));
+  await auto.decide(
+    { ...exec("e", `${pkg}/bin/py.test`), fields: { command: `${pkg}/bin/py.test`, args: ["x"] } },
+    parentCtx(repo),
+  );
+  assert.equal(approve.calls.length, 4);
+
+  // A user denial covers the siblings too.
+  const fresh = spyClassifier({ decision: "approve", reason: "ok" });
+  const user = approver(fresh.classify);
+  user.recordUserResolution(exec("a", `${pkg}/bin/pytest`), parentCtx(repo), {
+    decision: "deny",
+    scope: "once",
+  });
+  const denied = await user.decide(exec("b", `${pkg}/bin/.pytest-wrapped`), parentCtx(repo));
+  assert.equal(denied.action, "ask");
+  assert.equal(denied.source, "cache");
+  assert.equal(fresh.calls.length, 0);
+
+  // Files are keyed by their exact path.
+  assert.notEqual(
+    requestSignature(file(`${pkg}/bin/pytest`)),
+    requestSignature(file(`${pkg}/bin/.pytest-wrapped`)),
+  );
 }
 
 // --- model classifier and fallback order -----------------------------------------

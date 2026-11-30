@@ -12,6 +12,11 @@ requester's own git worktree.
 Outside the workspace, approve reads (stat, list, read) that clearly match the latest user request.
 Ask for reads the request doesn't explain.
 
+Programs read their own configuration when they start. Approve a read of a program's own non-secret
+config, such as /etc/inputrc or ~/.inputrc for readline, /etc/<program>/, ~/.config/<program>/ or
+~/.<program>rc, when the origin shows that program or a library it uses running for the request. The
+user does not need to name the file. This covers reads only, never writes.
+
 Outside the workspace, ask for writes, deletes and executes unless the latest user request clearly
 needs them.
 
