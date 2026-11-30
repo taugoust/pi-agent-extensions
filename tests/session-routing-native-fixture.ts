@@ -21,6 +21,7 @@ export default async function fixture(pi: any) {
   const store = new AccountStore();
   pi.registerProvider("openai", provider("openai", log));
   pi.registerProvider(CODEX, provider(CODEX, log));
+  pi.registerProvider("claude-bridge", provider("claude-bridge", log));
   accounts(pi, { store, providers: oauth.createBuiltinProviderAdapters() });
   if (role === "parent") {
     idleAdmission(pi, {
@@ -31,6 +32,66 @@ export default async function fixture(pi: any) {
     });
   }
   const service = () => (globalThis as any)[ACCOUNT_CONTROLS_KEY];
+  pi.registerCommand("routing-bridge-role", {
+    handler: async (_args: string, ctx: any) => {
+      const model = ctx.modelRegistry.find("claude-bridge", "gpt-6-luna");
+      if (!model || !(await pi.setModel(model)))
+        throw new Error("Could not select the fixture Claude bridge role model");
+      await write({ role: "bridge-role", provider: ctx.model.provider, model: ctx.model.id });
+      ctx.ui.notify("bridge-role:done");
+    },
+  });
+  pi.registerCommand("routing-current-role", {
+    handler: async (_args: string, ctx: any) => {
+      const model = ctx.model;
+      const result = await ctx.modelRegistry.complete(
+        model,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [{ type: "text", text: "fixture role request" }],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { maxTokens: 64, reasoningEffort: "low" },
+      );
+      await write({
+        role: "current-role-result",
+        provider: model.provider,
+        model: model.id,
+        stopReason: result.stopReason,
+        errorMessage: result.errorMessage,
+      });
+      ctx.ui.notify("current-role:done");
+    },
+  });
+  pi.registerCommand("routing-explicit-codex", {
+    handler: async (_args: string, ctx: any) => {
+      const model = ctx.modelRegistry.find(CODEX, "gpt-6-luna");
+      if (!model) throw new Error("Fixture Codex model is unavailable");
+      const result = await ctx.modelRegistry.complete(
+        model,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [{ type: "text", text: "fixture consolidation" }],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { maxTokens: 64, reasoningEffort: "low" },
+      );
+      await write({
+        role: "explicit-codex-result",
+        stopReason: result.stopReason,
+        errorMessage: result.errorMessage,
+      });
+      ctx.ui.notify("explicit-codex:done");
+    },
+  });
   pi.registerCommand("routing-switch", {
     handler: async (args: string, ctx: any) => {
       const [providerId, accountId] = args.split(/\s+/, 2);
@@ -138,10 +199,16 @@ const usage = (tokens: number) => ({
 
 function provider(id: string, log: string) {
   const openai = id === "openai";
+  const bridge = id === "claude-bridge";
   return {
-    api: openai ? "openai-responses" : "openai-codex-responses",
-    baseUrl: openai ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api",
-    models: ["main-fixture", "small-fixture"].map((model) => ({
+    api: openai || bridge ? "openai-responses" : "openai-codex-responses",
+    baseUrl: bridge
+      ? "https://claude-bridge.example/v1"
+      : openai
+        ? "https://api.openai.com/v1"
+        : "https://chatgpt.com/backend-api",
+    apiKey: bridge ? "fixture-claude-bridge-key" : undefined,
+    models: ["main-fixture", "small-fixture", "gpt-6-luna"].map((model) => ({
       id: model,
       name: model,
       reasoning: true,
