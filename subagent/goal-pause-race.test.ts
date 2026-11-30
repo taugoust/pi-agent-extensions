@@ -338,6 +338,126 @@ test("retained session identity mismatch and other IO errors reject saved Pause"
   assert.equal(ioRegistry.snapshot().entries[0].status, "active");
 });
 
+test("live exited child uses its retained completion instead of pausing", async () => {
+  let retainedLookups = 0,
+    stops = 0;
+  const completion: ChildGoalSnapshot = {
+    goalId: "live-contract",
+    status: "complete",
+    executionStopped: true,
+    waiting: null,
+    summary: "Retained child completion",
+  };
+  const entry = { id: "live-parent", status: "paused", child: null } as DelegatedGoalEntry;
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "s",
+    runtimeId: "r",
+    async verifyStopped() {},
+    async retainedCompletion() {
+      retainedLookups++;
+      return completion;
+    },
+    async launch() {
+      return {
+        model: "fixture",
+        identity: {
+          sessionId: "s",
+          runtimeId: "r",
+          taskId: "owned-task",
+          childId: "owned-child",
+          jobId: "owned-job",
+          attempt: 1,
+          workerEpoch: "owned-epoch",
+        },
+        async start() {
+          return {
+            goalId: "live-contract",
+            status: "active",
+            executionStopped: false,
+            waiting: null,
+          };
+        },
+        async resume() {
+          throw new Error("not called");
+        },
+        async pause() {
+          throw new Error("not called");
+        },
+        async observe() {
+          throw new Error("owned workflow socket closed");
+        },
+        async stop(receipt) {
+          stops++;
+          assert.equal(receipt?.status, "complete");
+        },
+      };
+    },
+  });
+  entry.child = await executor.start(entry);
+  const observed = await executor.observe(entry);
+  assert.equal(observed?.status, "complete");
+  assert.equal(observed?.goalId, "live-contract");
+  assert.equal(observed?.executionStopped, true);
+  assert.equal(retainedLookups, 1);
+  assert.equal(stops, 1);
+});
+
+test("live exited child rejects a retained completion for another goal", async () => {
+  let stops = 0;
+  const entry = { id: "live-parent", status: "paused", child: null } as DelegatedGoalEntry;
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "s",
+    runtimeId: "r",
+    async verifyStopped() {},
+    async retainedCompletion() {
+      return {
+        goalId: "stale-goal",
+        status: "complete" as const,
+        executionStopped: true,
+        waiting: null,
+      };
+    },
+    async launch() {
+      return {
+        model: "fixture",
+        identity: {
+          sessionId: "s",
+          runtimeId: "r",
+          taskId: "owned-task",
+          childId: "owned-child",
+          jobId: "owned-job",
+          attempt: 1,
+          workerEpoch: "owned-epoch",
+        },
+        async start() {
+          return {
+            goalId: "live-contract",
+            status: "active",
+            executionStopped: false,
+            waiting: null,
+          };
+        },
+        async resume() {
+          throw new Error("not called");
+        },
+        async pause() {
+          throw new Error("not called");
+        },
+        async observe() {
+          throw new Error("owned workflow socket closed");
+        },
+        async stop() {
+          stops++;
+        },
+      };
+    },
+  });
+  entry.child = await executor.start(entry);
+  assert.equal(await executor.observe(entry), null);
+  assert.equal(executor.executionAvailable(), false);
+  assert.equal(stops, 0);
+});
+
 for (const action of ["goals.pause", "goals.resume"] as const)
   test(`reload stale ${action} reconciles terminal before intent`, async () => {
     let launches = 0,
