@@ -324,28 +324,44 @@ function handleRequestApproval(peer, id, params = {}) {
     return send(peer, { id, ok: false, error: `unsupported approval kind: ${params.kind}` });
   const subject = params.subject && typeof params.subject === "object" ? params.subject : {};
   const actor = params.actor && typeof params.actor === "object" ? params.actor : undefined;
-  const summary = typeof params.summary === "string" ? params.summary.slice(0, 500) : "";
+  const summary = typeof params.summary === "string" ? params.summary : "";
+  const invalid = (error) => send(peer, { id, ok: false, code: "invalid_request", error });
+  // The same checks as AgentSH (agentsh#62): one-line text, flat bounded actor, bounded sizes.
+  const unsafe = (text) => typeof text !== "string" || /[\p{Cc}\p{Cf}]/u.test(text);
+  const flat = (value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.entries(value).every(([key, item]) => !unsafe(key) && !unsafe(item))
+      : false;
+  if (unsafe(summary) || Buffer.byteLength(summary) > 500) return invalid("invalid summary");
+  if (!flat(subject) || Buffer.byteLength(JSON.stringify(subject)) > 8 * 1024)
+    return invalid("invalid subject");
+  if (
+    actor &&
+    (!flat(actor) ||
+      Object.keys(actor).length > 16 ||
+      Buffer.byteLength(JSON.stringify(actor)) > 2 * 1024)
+  )
+    return invalid("invalid actor");
+  if (Buffer.byteLength(JSON.stringify(params)) > 64 * 1024) return invalid("request too large");
+  if (params.kind === "pane" ? !subject.pane_id : !subject.pid)
+    return invalid(`a ${params.kind} request needs ${params.kind === "pane" ? "pane_id" : "pid"}`);
   if (
     (subject.pane_id !== undefined && !/^%\d+$/.test(subject.pane_id)) ||
     ["pid", "pane_start"].some((key) => subject[key] !== undefined && !/^\d+$/.test(subject[key]))
   )
-    return send(peer, { id, ok: false, code: "invalid_request", error: "invalid subject" });
+    return invalid("invalid subject");
   const lane = actor?.subagent_id || "parent";
-  if ((laneCooldowns.get(lane) ?? 0) > Date.now())
-    return send(peer, {
+  const limited = (seconds) =>
+    send(peer, {
       id,
       ok: false,
-      code: "approval_cooldown",
-      error: "a pane or process approval was denied moments ago; wait before asking again",
+      code: "approval_request_limited",
+      error: `too many pane or process approval requests; retry in ${seconds}s`,
     });
+  const cooldown = (laneCooldowns.get(lane) ?? 0) - Date.now();
+  if (cooldown > 0) return limited(Math.ceil(cooldown / 1000));
   const pending = [...waitingRequests.values()].filter((entry) => entry.lane === lane).length;
-  if (pending >= MAX_PENDING_PER_LANE)
-    return send(peer, {
-      id,
-      ok: false,
-      code: "approval_limit",
-      error: "two pane or process approvals are already pending for this lane",
-    });
+  if (pending >= MAX_PENDING_PER_LANE) return limited(5);
   const target = String(params.kind === "pane" ? subject.pane_id : `pid ${subject.pid}`)
     .replace(/\s+/g, " ")
     .slice(0, 160);
@@ -374,7 +390,7 @@ function handleRequestApproval(peer, id, params = {}) {
       : {}),
   };
   approvals.set(approval.id, approval);
-  waitingRequests.set(approval.id, { peer, id, lane, subject });
+  waitingRequests.set(approval.id, { peer, id, lane, subject, kind: params.kind });
   broadcast({ event: "approval_pending", approval });
 }
 
@@ -403,6 +419,7 @@ function handleResolveApproval(peer, id, params = {}) {
       result: {
         approved: params.decision === "approve",
         approval_id: approvalId,
+        kind: waiting.kind,
         subject: waiting.subject,
         ...(params.reason ? { reason: params.reason } : {}),
       },

@@ -30,6 +30,7 @@ import {
   type ClassifierModel,
 } from "./auto-approval-classifier.js";
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
+import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -2911,8 +2912,18 @@ class RestSupervisorClient {
         throw new Error(
           `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
         );
+      if (error instanceof SupervisorSessionLostError)
+        throw new Error(
+          `The AgentSH session is gone, so the ${request.kind} approval can't be asked: ` +
+            error.message,
+        );
       // AgentSH refuses at once while two once-only approvals of this lane are pending, or
-      // shortly after a denial. Say why; never retry on our own.
+      // shortly after a denial (429 approval_request_limited). Say why; never retry on our own.
+      if (error instanceof RestHTTPError && error.statusCode === 429)
+        throw new Error(
+          `AgentSH is limiting ${request.kind} approval requests (${refusal(error)}); ` +
+            "Pi won't retry on its own",
+        );
       if (error instanceof RestHTTPError && error.statusCode >= 400 && error.statusCode < 500)
         throw new Error(`AgentSH refused the ${request.kind} approval request: ${refusal(error)}`);
       throw error;
@@ -3639,22 +3650,9 @@ function expectedIdentity(options: ReadFileOptions) {
     : {};
 }
 
-/** The request_approval body: kind, a summary of at most 500 bytes, string subject fields. */
+/** The request_approval body as AgentSH accepts it; see shared/approval-request.ts. */
 function approvalRequestBody(request: AgentSHApprovalRequest) {
-  if (request?.kind !== "pane" && request?.kind !== "process")
-    throw new Error(`Unsupported approval kind ${String(request?.kind)}`);
-  const subject: Record<string, string> = {};
-  for (const [key, value] of Object.entries(request.subject || {}))
-    if (typeof value === "string" && value) subject[key] = value;
-  return {
-    kind: request.kind,
-    summary: Buffer.from(String(request.summary || ""), "utf8")
-      .subarray(0, 500)
-      .toString("utf8")
-      .replace(/\uFFFD$/, ""),
-    subject,
-    ...(request.actor ? { actor: request.actor } : {}),
-  };
+  return normalizeApprovalRequest(request);
 }
 
 function approvalRequestResult(raw: unknown): AgentSHApprovalRequestResult {
@@ -3664,6 +3662,7 @@ function approvalRequestResult(raw: unknown): AgentSHApprovalRequestResult {
   const subject = objectField(value.subject);
   return {
     approved: value.approved,
+    ...(typeof value.kind === "string" ? { kind: value.kind } : {}),
     ...(typeof value.approval_id === "string" ? { approval_id: value.approval_id } : {}),
     ...(typeof value.reason === "string" ? { reason: value.reason.slice(0, 500) } : {}),
     // What AgentSH approved, passed on unchanged for the caller to compare.

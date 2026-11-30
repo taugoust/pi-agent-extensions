@@ -261,6 +261,8 @@ export type AgentSHApprovalRequest = {
 
 export type AgentSHApprovalRequestResult = {
   approved: boolean;
+  /** The kind AgentSH approved, which must match the request. */
+  kind?: string;
   approval_id?: string;
   reason?: string;
   /** The subject AgentSH approved; callers adopt only if it equals the one they sent. */

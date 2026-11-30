@@ -3,9 +3,11 @@
 
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const worktree = await mkdtemp("sandbox-mock-check-");
+// Outside the checkout, so an aborted run leaves nothing in the worktree.
+const worktree = await mkdtemp(join(tmpdir(), "sandbox-mock-check-"));
 await writeFile(join(worktree, "file.txt"), "hello\nworld\n", "utf8");
 
 const child = spawn(
@@ -190,7 +192,11 @@ try {
     scope: "once",
   });
   const answered = await pending;
-  if (answered.result.approved !== true || answered.result.subject?.pane_id !== "%3")
+  if (
+    answered.result.approved !== true ||
+    answered.result.kind !== "pane" ||
+    answered.result.subject?.pane_id !== "%3"
+  )
     throw new Error("request_approval did not approve the subject it was asked for");
   // Malformed subjects, a third pending request per lane and requests right after a denial are
   // refused at once.
@@ -205,22 +211,43 @@ try {
   };
   await refused({ subject: { pane_id: "3" } }, /invalid subject/);
   await refused({ subject: { pane_id: "%3", pane_start: "linux-proc:1" } }, /invalid subject/);
+  await refused({ subject: {} }, /needs pane_id/);
+  await refused({ subject: { pane_id: "%3", title: "a\nb" } }, /invalid subject/);
+  await refused({ subject: { pane_id: "%3", title: "a\u200bb" } }, /invalid subject/);
+  await refused({ summary: "two\tlines", subject: { pane_id: "%3" } }, /invalid summary/);
+  await refused({ subject: { pane_id: "%3", cmdline: "x".repeat(9000) } }, /invalid subject/);
+  await refused({ subject: { pane_id: "%3" }, actor: { nested: { a: "b" } } }, /invalid actor/);
+  await refused(
+    {
+      subject: { pane_id: "%3" },
+      actor: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, "v"])),
+    },
+    /invalid actor/,
+  );
+  let missingPid;
+  try {
+    await request("request_approval", { kind: "process", summary: "s", subject: {} });
+  } catch (error) {
+    missingPid = error;
+  }
+  if (!/needs pid/.test(missingPid?.message || "")) throw new Error("a process without pid passed");
   const lane = { kind: "subagent", subagent_id: "lane-1" };
   const laneEvent = waitEvent(
     (message) => message.id === "watch" && message.approval?.message === "a",
   );
+  const paneSubject = { pane_id: "%4" };
   const first = request("request_approval", {
     kind: "pane",
     summary: "a",
-    subject: {},
+    subject: paneSubject,
     actor: lane,
   });
-  request("request_approval", { kind: "pane", summary: "b", subject: {}, actor: lane });
-  await refused({ subject: {}, actor: lane }, /already pending/);
+  request("request_approval", { kind: "pane", summary: "b", subject: paneSubject, actor: lane });
+  await refused({ subject: paneSubject, actor: lane }, /retry in \d+s/);
   const laneApproval = await laneEvent;
   await request("resolve_approval", { approval_id: laneApproval.approval.id, decision: "deny" });
   if ((await first).result.approved !== false) throw new Error("the denial was not returned");
-  await refused({ subject: {}, actor: lane }, /denied moments ago/);
+  await refused({ subject: paneSubject, actor: lane }, /retry in \d+s/);
 
   console.log("sandbox mock supervisor checks passed");
 } finally {

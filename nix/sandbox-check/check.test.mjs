@@ -919,7 +919,9 @@ async function main() {
     let approvals = [];
     let unsupported = false;
     let cooling = false;
+    let sessionGone = false;
     const subjects = new Map();
+    const kinds = new Map();
     let count = 0;
     const waiting = new Map();
     const resolutions = [];
@@ -945,8 +947,28 @@ async function main() {
         if (cooling)
           return {
             statusCode: 429,
-            body: { code: "approval_cooldown", error: "a denial was given moments ago" },
+            body: { code: "approval_request_limited", error: "retry in 3s" },
           };
+        if (sessionGone)
+          return { statusCode: 404, body: { code: "session_not_found", error: "no session" } };
+        // AgentSH's checks (agentsh#62): one-line text, flat bounded actor, bounded sizes.
+        const unsafe = (text) => typeof text !== "string" || /[\p{Cc}\p{Cf}]/u.test(text);
+        const flat = (value) =>
+          value &&
+          typeof value === "object" &&
+          Object.entries(value).every(([key, item]) => !unsafe(key) && !unsafe(item));
+        const body = request.body;
+        if (
+          unsafe(body.summary) ||
+          !flat(body.subject) ||
+          JSON.stringify(body.subject).length > 8192 ||
+          (body.actor &&
+            (!flat(body.actor) ||
+              Object.keys(body.actor).length > 16 ||
+              JSON.stringify(body.actor).length > 2048)) ||
+          (body.kind === "pane" ? !body.subject.pane_id : !body.subject.pid)
+        )
+          return { statusCode: 400, body: { code: "invalid_request", error: "invalid request" } };
         const { kind, summary, subject, actor } = request.body;
         // AgentSH resolves a child-lane request's origin to that child.
         const child = request.headers["x-agentsh-child-capability"] === fixtureCapability;
@@ -968,6 +990,7 @@ async function main() {
           },
         });
         subjects.set(id, subject);
+        kinds.set(id, kind);
         return await new Promise((resolve) => waiting.set(id, resolve));
       }
       const resolve = /^\/api\/v1\/approvals\/([^/]+)$/.exec(request.url);
@@ -979,6 +1002,7 @@ async function main() {
         waiting.get(resolve[1])?.({
           approved: request.body.decision === "approve",
           approval_id: resolve[1],
+          kind: kinds.get(resolve[1]),
           subject: subjects.get(resolve[1]),
           reason: request.body.reason,
         });
@@ -1048,7 +1072,7 @@ async function main() {
       await startSession(parentPi, ctx);
       const answer = await fromChild;
       assert(
-        answer.approved === true && answer.subject?.pane_id === "%5",
+        answer.approved === true && answer.kind === "pane" && answer.subject?.pane_id === "%5",
         "the child's pane approval was not granted with its subject: " + JSON.stringify(answer),
       );
       const prompt = ctx.selectCalls[0];
@@ -1120,7 +1144,9 @@ async function main() {
         cooled = error;
       }
       assert(
-        /AgentSH refused the pane approval request: approval_cooldown/.test(cooled?.message),
+        /limiting pane approval requests \(approval_request_limited: retry in 3s\)/.test(
+          cooled?.message,
+        ) && /Pi won't retry/.test(cooled?.message),
         "the cooldown refusal was unclear: " + cooled,
       );
       assert(
@@ -1129,6 +1155,38 @@ async function main() {
         "a refused approval request was retried",
       );
       cooling = false;
+
+      // Control characters, newlines, tabs and format characters are stripped rather than sent,
+      // and the actor becomes a flat map of at most 16 strings.
+      const posts = () => supervisor.requests.filter((r) => r.url.endsWith("/request_approval"));
+      const dirty = parentApi.requestApproval({
+        ...pane({ title: "dev\tserver\u200b", cmdline: "node\nserver.js\u202e" }),
+        summary: "Let Pi read\npane %5",
+        actor: {
+          kind: "tool",
+          label: "Pi\u0007 background_job",
+          subagent_depth: 2,
+          nested: { ignored: true },
+          ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`extra${i}`, "x"])),
+        },
+      });
+      await waitFor(
+        () => posts().length && posts().at(-1).body.summary === "Let Pi read pane %5",
+        "the dirty request did not arrive cleaned",
+      );
+      const clean = posts().at(-1).body;
+      assert(
+        clean.summary === "Let Pi read pane %5" &&
+          clean.subject.title === "dev server" &&
+          clean.subject.cmdline === "node server.js" &&
+          clean.actor.label === "Pi background_job" &&
+          clean.actor.subagent_depth === "2" &&
+          !("nested" in clean.actor) &&
+          Object.keys(clean.actor).length === 16,
+        "the request was not cleaned: " + JSON.stringify(clean),
+      );
+      // The relay answers it with the default Deny once.
+      assert((await dirty).approved === false, "the cleaned request was not answered");
 
       // A supervisor without request_approval asks to update AgentSH.
       unsupported = true;
@@ -1139,6 +1197,22 @@ async function main() {
         old = error;
       }
       assert(/update AgentSH/.test(old?.message), "unsupported request_approval: " + old);
+      unsupported = false;
+
+      // A session AgentSH no longer knows is reported once, not retried.
+      sessionGone = true;
+      const beforeGone = posts().length;
+      let gone;
+      try {
+        await parentApi.requestApproval(pane());
+      } catch (error) {
+        gone = error;
+      }
+      assert(
+        /AgentSH session is gone/.test(gone?.message),
+        "session_not_found was unclear: " + gone,
+      );
+      assert(posts().length === beforeGone + 1, "a session_not_found request was retried");
     } finally {
       delete process.env.AGENTSH_CHILD_CAPABILITY;
       await shutdownSession(parentPi);
