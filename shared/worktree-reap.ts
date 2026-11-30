@@ -360,16 +360,30 @@ export async function reapOwnedWorktrees(
             report.removed.push(record.path);
             return;
           }
-          const blocked = blockerReason(state, root);
-          if (blocked) throw new Error(blocked);
-          if (!state.worktreeExists)
-            throw new Error("Recorded worktree path is missing before reap intent");
-          if (!state.branchOid) throw new Error("Recorded branch identity is unavailable");
+          if (reconcileMissingWorktree(latest, state, undefined, root)) {
+            if (!state.branchOid) {
+              reap = {
+                version: 1,
+                phase: "cleaned",
+                requestedAt: new Date().toISOString(),
+                branchOid: latest.baseCommit,
+              };
+              await saveOwnedWorktree({ ...latest, reap });
+              report.removed.push(record.path);
+              return;
+            }
+          } else {
+            const blocked = blockerReason(state, root);
+            if (blocked) throw new Error(blocked);
+            if (!state.worktreeExists)
+              throw new Error("Recorded worktree path is missing before reap intent");
+            if (!state.branchOid) throw new Error("Recorded branch identity is unavailable");
+          }
           reap = {
             version: 1,
             phase: "intent",
             requestedAt: new Date().toISOString(),
-            branchOid: state.branchOid,
+            branchOid: state.branchOid!,
             branchIdentity: state.branchIdentity,
           };
           await saveOwnedWorktree({ ...latest, reap });
@@ -379,6 +393,11 @@ export async function reapOwnedWorktrees(
             throw new Error(
               blockerReason(state, root) ?? "Cleaned worktree path or identity was reused",
             );
+          report.removed.push(record.path);
+          return;
+        }
+        if (reconcileMissingWorktree(latest, state, reap, root) && !state.branchOid) {
+          await saveOwnedWorktree({ ...latest, reap: { ...reap, phase: "cleaned" } });
           report.removed.push(record.path);
           return;
         }
@@ -509,7 +528,7 @@ function completionRemovalVerified(
   const completion = record.completion;
   if (
     !completion ||
-    !["worktree-removed", "cleaned"].includes(completion.phase) ||
+    !["marked", "worktree-removed", "cleaned"].includes(completion.phase) ||
     !state.owned ||
     !state.released ||
     state.retained ||
@@ -520,11 +539,41 @@ function completionRemovalVerified(
     state.worktreeExists
   )
     return false;
+  if (completion.phase === "marked") return !state.worktreeExists && state.branchOid === undefined;
   if (completion.phase === "worktree-removed")
     return (
       state.branchOid === completion.branchOid && state.branchIdentity === completion.branchIdentity
     );
   return state.branchOid === undefined;
+}
+function reconcileMissingWorktree(
+  record: OwnedWorktree,
+  state: Awaited<ReturnType<ReapHost["inspectForReap"]>>,
+  reap?: NonNullable<OwnedWorktree["reap"]>,
+  reservedRoot = false,
+) {
+  if (
+    state.worktreeExists ||
+    state.identityChanged ||
+    state.active ||
+    state.activityUnavailable ||
+    state.remainingFiles ||
+    !state.owned ||
+    (!state.released && !reservedRoot) ||
+    state.retained
+  )
+    return false;
+  if (!reap) {
+    if (!/^[a-f0-9]{40,64}$/.test(record.baseCommit)) return false;
+    if (state.branchOid === undefined) return true;
+    return /^[a-f0-9]{40,64}$/.test(state.branchOid) && /^[a-f0-9]{64}$/.test(state.branchIdentity);
+  }
+  if (!/^[a-f0-9]{40,64}$/.test(reap.branchOid)) return false;
+  if (state.branchOid === undefined) return true;
+  return (
+    state.branchOid === reap.branchOid &&
+    (!reap.branchIdentity || state.branchIdentity === reap.branchIdentity)
+  );
 }
 function blockerReason(
   state: Awaited<ReturnType<ReapHost["inspectForReap"]>>,
