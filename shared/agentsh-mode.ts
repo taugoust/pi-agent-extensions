@@ -91,7 +91,7 @@ export function classifyAgentSHStartup(
 
 /**
  * True in a Pi process that AgentSH started as a subagent of a supervised parent. The parent
- * owns approvals for the shared session, so the child never polls them.
+ * owns approvals for the shared session, so the child doesn't poll them.
  */
 export function isAgentSHChildProcess(
   env: Record<string, string | undefined> = process.env,
