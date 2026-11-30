@@ -98,6 +98,7 @@ tsc \
 # source tree for that local TypeScript dependency in this JS harness.
 cp -r "$srcdir/subagent" "$outdir/"
 cp -r "$srcdir/shared" "$outdir/"
+cp "$srcdir/sandbox/classifier-prompt.md" "$outdir/sandbox/"
 
 node "$outdir/sandbox/approval-model.test.js"
 node "$outdir/sandbox/auto-approval.test.js"

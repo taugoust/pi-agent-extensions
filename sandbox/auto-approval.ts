@@ -16,6 +16,7 @@ import {
   statSync,
   writeSync,
 } from "node:fs";
+import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
 import {
   approvalActor,
@@ -395,6 +396,8 @@ export type ClassifierRequest = {
     worktree?: string;
     subagent_id?: string;
   };
+  /** Login name of the user running Pi, from the Pi process. */
+  session_user?: string;
   latest_user_message?: string;
 };
 
@@ -412,6 +415,19 @@ export type ClassifyFn = (
 ) => Promise<ClassifierVerdict>;
 
 const USER_MESSAGE_LIMIT = 2000;
+
+let processUser: string | undefined | null = null;
+/** Login name of the user running Pi. The agent can't change it. */
+export function sessionUser() {
+  if (processUser === null) {
+    try {
+      processUser = userInfo().username || undefined;
+    } catch {
+      processUser = undefined;
+    }
+  }
+  return processUser;
+}
 const ORIGIN_PROCESS_LIMIT = 4;
 const ORIGIN_PROCESS_ARGS_LIMIT = 16;
 
@@ -474,6 +490,7 @@ export function classifierRequest(
           : undefined,
       subagent_id: context.requester.subagentId,
     },
+    session_user: sessionUser(),
     latest_user_message: user
       ? user.length > USER_MESSAGE_LIMIT
         ? `${user.slice(0, USER_MESSAGE_LIMIT)}…`

@@ -58,6 +58,16 @@ let
   subagent = builtins.fromJSON precedence.home.file.".pi/agent/defaults/subagent.json".text;
   sandbox = evaluate { extensions.sandbox.enable = true; };
   sandboxSettings = builtins.fromJSON sandbox.home.file.".pi/agent/defaults/sandbox.json".text;
+  sandboxPrompt = evaluate {
+    extensions.sandbox = {
+      enable = true;
+      classifierPrompt = "Ask about everything.";
+    };
+  };
+  sandboxPromptJSON = sandboxPrompt.home.file.".pi/agent/defaults/sandbox.json".text;
+  # The settings refer to the written prompt, so drop the store context before parsing.
+  sandboxPromptSettings = builtins.fromJSON (builtins.unsafeDiscardStringContext sandboxPromptJSON);
+  sandboxPromptFile = sandboxPromptSettings.classifierPromptFile;
   tiers = evaluate { modelTiers.claude-bridge.cheap = "claude-sonnet-5-5"; };
   withPackages = evaluate {
     settings.packages = [ "npm:fixture" ];
@@ -258,6 +268,9 @@ assert
     nested.custom = true;
   };
 assert sandboxSettings.classifierModel == "cheap";
+assert !(sandboxSettings ? classifierPromptFile);
+assert lib.hasPrefix builtins.storeDir sandboxPromptFile;
+assert lib.hasSuffix "-classifier-prompt.md" sandboxPromptFile;
 assert !(precedence.home.file ? ".pi/agent/defaults/model-tiers.json");
 assert
   builtins.fromJSON tiers.home.file.".pi/agent/defaults/model-tiers.json".text == {

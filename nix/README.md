@@ -147,6 +147,7 @@ Named typed options remain compatible:
 | `idle-context-warning.contextPercent`       | `20` (1–100)                                           |
 | `idle-context-warning.cheapCompactionModel` | `"cheap"`                                              |
 | `sandbox.classifierModel`                   | `"cheap"` (null uses the session model)                |
+| `sandbox.classifierPrompt`                  | `null` (uses the shipped classifier prompt)            |
 | `subagent.defaultModel`                     | `"cheap"`                                              |
 | `subagent.defaultThinkingLevel`             | `"low"`                                                |
 

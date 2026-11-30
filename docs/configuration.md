@@ -162,7 +162,7 @@ default `300000` (five minutes). It sets how long a permission prompt waits.
 
 ### sandbox
 
-`extensions.sandbox.classifierModel` or `.settings` write `sandbox.json`
+`extensions.sandbox.classifierModel`, `.classifierPrompt` or `.settings` write `sandbox.json`
 ([validation](../sandbox/settings.ts)).
 
 - `autoApprovals`, default `true`: let a model answer AgentSH approvals.
@@ -170,6 +170,10 @@ default `300000` (five minutes). It sets how long a permission prompt waits.
   or `provider/model`. Unset or `null` uses the session model.
 - `classifierFallbackModels`, default `[]`: models to try when a request fails or times out.
 - `classifierTimeoutMs`, default `20000`: time limit for each classifier attempt.
+- `classifierPromptFile`, default unset: file with the classifier's policy text. Unset uses the
+  shipped [classifier-prompt.md](../sandbox/classifier-prompt.md). A missing, empty or unreadable
+  file falls back to it with a warning. The Nix option `classifierPrompt` takes the text, writes it
+  to the store and sets this path.
 
 The file also takes the timeout, reconnect, approval and debug values listed in the validation
 source. Each one matches a `PI_AGENTSH_*` environment variable, which wins when set.
