@@ -2833,6 +2833,10 @@ export class TuiNativeManager {
       return false;
     }
   }
+  /** The Goal is complete by the coordinator's own record or the parent's. */
+  private goalDone(group: Group, child: Child): boolean {
+    return finishedGoal(child) || this.parentCompletedGoal(group, child);
+  }
   private async finishedGoalOwner(owner: string): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
@@ -4246,7 +4250,9 @@ export class TuiNativeManager {
       await this.serial(async () => {
         if (g.reaping) throw new Error("Group reap is already in progress");
         const coordinator =
-          g.children.length === 1 && finishedGoal(g.children[0]) && this.finishedRun(g.children[0])
+          g.children.length === 1 &&
+          this.goalDone(g, g.children[0]) &&
+          this.finishedRun(g.children[0])
             ? g.children[0]
             : undefined;
         allowFinishedWaiters =
@@ -4257,7 +4263,7 @@ export class TuiNativeManager {
             (c) =>
               c.state === "running" ||
               (c.state === "waiting" &&
-                !(allowFinishedWaiters && finishedGoal(c) && this.finishedRun(c))),
+                !(allowFinishedWaiters && this.goalDone(g, c) && this.finishedRun(c))),
           )
         )
           throw new Error("Group is busy; reap never cancels active or waiting work");
