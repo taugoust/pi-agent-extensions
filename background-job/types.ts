@@ -28,6 +28,8 @@ export type JobMetadata = {
   infrastructure?: boolean;
   /** Supervisor-only verification evidence: never expire on ordinary output retrieval. */
   verification?: true;
+  /** The command runs in this AgentSH session; the job's process is only its client. */
+  supervised?: { sessionId: string; requestId: string; cwd: string };
   observed?: {
     pid: number;
     startToken: string;

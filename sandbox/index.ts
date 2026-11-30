@@ -1858,6 +1858,13 @@ function sessionMetadataFromRest(
   };
   if (commandTimeout.present) metadata.command_timeout = commandTimeout.value;
   else delete metadata.command_timeout;
+  // Background support depends on the live session, so a stale seed never counts.
+  const backgroundExec = [obj, session, responseMetadata, sessionMetadata]
+    .map((source) => source.background_exec)
+    .find((value) => value !== undefined);
+  if (backgroundExec && typeof backgroundExec === "object")
+    metadata.background_exec = backgroundExec as SupervisorMetadata["background_exec"];
+  else delete metadata.background_exec;
   return metadata;
 }
 

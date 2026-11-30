@@ -158,6 +158,7 @@ export function parseMetadata(value: unknown): JobMetadata {
       "verification",
       "pane",
       "ownerToken",
+      "supervised",
     ],
   );
   if (data.schemaVersion !== JOB_SCHEMA_VERSION) throw new Error("unsupported job metadata schema");
@@ -185,6 +186,17 @@ export function parseMetadata(value: unknown): JobMetadata {
     ...(data.observed === undefined ? {} : { observed: parseObserved(data.observed) }),
     ...(data.infrastructure === true ? { infrastructure: true } : {}),
     ...(data.verification === true ? { verification: true as const } : {}),
+    ...(data.supervised === undefined ? {} : { supervised: parseSupervised(data.supervised) }),
+  };
+}
+
+function parseSupervised(value: unknown): NonNullable<JobMetadata["supervised"]> {
+  const data = object(value, "supervised job");
+  exactKeys(data, ["sessionId", "requestId", "cwd"]);
+  return {
+    sessionId: string(data.sessionId, "supervisor session id", 512),
+    requestId: string(data.requestId, "supervisor request id", 64),
+    cwd: string(data.cwd, "supervisor cwd", 4096),
   };
 }
 
@@ -351,6 +363,7 @@ export class JobStore {
       | "result.lock"
       | "command"
       | "environment"
+      | "supervised-request.json"
       | "output.log"
       | "output-position.json"
       | "stdout.log"
@@ -388,11 +401,22 @@ export class JobStore {
       throw new Error(`${path} must not be accessible by group or other users`);
   }
 
-  async create(metadata: JobMetadata, command: string, environment: Buffer): Promise<void> {
+  async create(
+    metadata: JobMetadata,
+    command: string,
+    environment: Buffer,
+    supervisedRequest?: Record<string, unknown>,
+  ): Promise<void> {
     const dir = this.jobDir(metadata.id);
     await mkdir(dir, { mode: 0o700 });
     try {
       await writeFile(this.path(metadata.id, "command"), command, { mode: 0o600, flag: "wx" });
+      if (supervisedRequest)
+        await writeFile(
+          this.path(metadata.id, "supervised-request.json"),
+          `${JSON.stringify(supervisedRequest)}\n`,
+          { mode: 0o600, flag: "wx" },
+        );
       await writeFile(this.path(metadata.id, "environment"), environment, {
         mode: 0o600,
         flag: "wx",

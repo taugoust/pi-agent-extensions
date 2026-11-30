@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 
 const [, , jobDir, shell, maximumRaw = "1048576"] = process.argv;
@@ -42,6 +43,21 @@ const cancelPath = join(jobDir, "cancel-requested");
 const launchReadyPath = join(jobDir, "launch-ready");
 const runnerReadyPath = join(jobDir, "runner-ready");
 const metadataPath = join(jobDir, "metadata.json");
+const supervisedOutcomePath = join(jobDir, "supervised-outcome.json");
+// Supervised jobs run this client instead of the shell. It asks AgentSH to run
+// the command and relays its output, so the job's own process is the client.
+const supervisedClientPath = fileURLToPath(new URL("./supervised-client.mjs", import.meta.url));
+
+function supervisedOutcome() {
+  try {
+    const outcome = JSON.parse(readFileSync(supervisedOutcomePath, "utf8"));
+    return typeof outcome?.reason === "string" && outcome.reason
+      ? { reason: outcome.reason.slice(0, 1024) }
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -289,20 +305,23 @@ try {
   if (process.env.TMUX) environment.TMUX = process.env.TMUX;
   if (process.env.TMUX_PANE) environment.TMUX_PANE = process.env.TMUX_PANE;
   const command = readFileSync(commandPath, "utf8");
+  const supervised = JSON.parse(readFileSync(metadataPath, "utf8")).supervised !== undefined;
   rmSync(environmentPath, { force: true });
   rmSync(commandPath, { force: true });
   // Hold the command behind stdin until its process identity is durably saved.
   // The gate avoids SIGCONT-before-SIGSTOP scheduling races entirely.
   const gateToken = randomBytes(24).toString("hex");
-  const quotedShell = `'${shell.replaceAll("'", `'\\''`)}'`;
-  const quotedCommand = `'${command.replaceAll("'", `'\\''`)}'`;
+  const quote = (value) => `'${value.replaceAll("'", `'\\''`)}'`;
   const quotedToken = `'${gateToken}'`;
+  const target = supervised
+    ? `exec ${quote(process.execPath)} ${quote(supervisedClientPath)} ${quote(jobDir)}`
+    : `exec ${quote(shell)} -c ${quote(command)} background-job`;
   child = spawn(
     shell,
     [
       "-c",
       `IFS= read -r gate <&3 || exit 125; exec 3<&-; [ \"$gate\" = ${quotedToken} ] || exit 125; ` +
-        `exec ${quotedShell} -c ${quotedCommand} background-job`,
+        target,
     ],
     {
       cwd: process.cwd(),
@@ -362,6 +381,7 @@ try {
       ...(signal || requestedSignal ? { signal: signal || requestedSignal } : {}),
       finishedAt: new Date().toISOString(),
       output: outputTiming(),
+      ...supervisedOutcome(),
       ...(loggerFailed ? { reason: "bounded output logger failed" } : {}),
     });
     process.exit(status === "completed" ? 0 : (effectiveCode ?? 128));
@@ -382,6 +402,7 @@ try {
   }
   rmSync(environmentPath, { force: true });
   rmSync(commandPath, { force: true });
+  rmSync(join(jobDir, "supervised-request.json"), { force: true });
   capture(
     Buffer.from(
       `background-job runner failed: ${error instanceof Error ? error.message : String(error)}\n`,
