@@ -193,6 +193,11 @@ const req = request(
         }
         if (message.event === "stdout") process.stdout.write(text(message.data));
         else if (message.event === "stderr") process.stderr.write(text(message.data));
+        else if (message.event === "output_dropped")
+          process.stderr.write(
+            `background-job: the supervisor dropped ${Number(message.bytes) || 0} bytes of ` +
+              `${message.stream === "stderr" ? "stderr" : "stdout"} while the log fell behind\n`,
+          );
         else if (message.event === "done") finish(message);
       }
     });

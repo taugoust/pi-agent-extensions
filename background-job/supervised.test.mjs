@@ -93,6 +93,8 @@ const server = createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "application/x-ndjson" });
     const emit = (value) => res.write(`${JSON.stringify(value)}\n`);
     emit({ event: "start", request_id: body.request_id, command_id: `cmd-${child.pid}` });
+    if (body.command.includes("drop-notice"))
+      emit({ event: "output_dropped", stream: "stdout", bytes: 42 });
     child.stdout.on("data", (data) => emit({ event: "stdout", data: data.toString() }));
     child.stderr.on("data", (data) => emit({ event: "stderr", data: data.toString() }));
     // A dropped client connection cancels the command, as AgentSH does.
@@ -293,6 +295,14 @@ try {
   );
   assert.equal((await readFile(store.path(outputJob, "stderr.log"), "utf8")).trim(), "err-line");
   await assert.rejects(readFile(store.path(outputJob, "supervised-request.json")), /ENOENT/);
+
+  // Output the supervisor dropped for a slow reader is noted in the job's log.
+  const dropped = await call({ action: "start", command: "echo drop-notice" });
+  await terminal(dropped.details.job_id);
+  assert.match(
+    await readFile(store.path(dropped.details.job_id, "stderr.log"), "utf8"),
+    /supervisor dropped 42 bytes of stdout/,
+  );
 
   // Exit codes come back from the supervisor.
   const failing = await call({ action: "start", command: "echo failing; exit 3" });
