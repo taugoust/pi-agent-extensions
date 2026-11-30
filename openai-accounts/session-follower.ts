@@ -17,6 +17,6 @@ export async function installSessionFollower(
   const profile = await prepareSessionRoutingRequest(ctx);
   const physical = profile && ctx.modelRegistry.find(profile.providerId, ctx.model.id);
   if (!physical || physical.api === "pi-virtual")
-    throw new Error("Inherited physical role model is unavailable; request blocked");
+    throw new Error("Inherited physical role model is unavailable. Request blocked");
   return () => {};
 }

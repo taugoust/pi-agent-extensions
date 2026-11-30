@@ -8,7 +8,10 @@ import { createInterface } from "node:readline";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { readSessionRoutingProfile } from "../shared/session-routing.ts";
+import {
+  readSessionRoutingProfile,
+  writeSessionRoutingProfile,
+} from "../shared/session-routing.ts";
 
 const CODEX = "openai-codex";
 const [binaryArg, fixtureArg] = process.argv.slice(2);
@@ -42,6 +45,7 @@ const base = {
 const startModels = {
   parent: [CODEX, "main-fixture"],
   "plain-parent": ["openai", "main-fixture"],
+  "bridge-routed": [CODEX, "gpt-6-luna"],
 };
 
 async function start(role, extra = {}) {
@@ -167,7 +171,7 @@ const legacyOpenAI = {
 };
 const accountsFile = join(agent, "pi-accounts.json");
 
-let parent, child, sibling, grandchild, plainParent, orphan;
+let parent, child, sibling, grandchild, plainParent, orphan, bridgeRouted;
 try {
   await writeFile(
     join(agent, "auth.json"),
@@ -433,6 +437,62 @@ try {
   );
   assert.equal((await dispatch(sibling, "sibling")).key, alpha);
 
+  // An explicit Codex request made under a Claude-bridge role profile keeps the Codex provider
+  // and its active named account, even when the requested ID matches the Claude role ID.
+  const bridgeProfile = join(agent, "claude-bridge-routing.json");
+  writeSessionRoutingProfile(bridgeProfile, {
+    version: 1,
+    ownerSessionId: "fixture-claude-parent",
+    providerId: "claude-bridge",
+    accountId: null,
+    revision: 0,
+  });
+  bridgeRouted = await start("bridge-routed", {
+    PI_SESSION_ROUTING_FILE: bridgeProfile,
+    PI_SESSION_ROUTING_OWNER_SESSION: "fixture-claude-parent",
+  });
+  await command(bridgeRouted, "/routing-current-role", "Claude-profile Codex role request");
+  const blockedRole = lines(log)
+    .filter((row) => row.role === "current-role-result")
+    .at(-1);
+  assert.equal(blockedRole.stopReason, "error", "unavailable role routing fails closed");
+  assert.equal(
+    lines(log).filter((row) => row.role === "bridge-routed").length,
+    0,
+    "blocked role request dispatches to no provider",
+  );
+
+  await command(bridgeRouted, "/routing-bridge-role", "Claude bridge role selection");
+  const bridgeRole = lines(log)
+    .filter((row) => row.role === "bridge-role")
+    .at(-1);
+  assert.deepEqual([bridgeRole.provider, bridgeRole.model], ["claude-bridge", "gpt-6-luna"]);
+  await command(bridgeRouted, "/routing-explicit-codex", "explicit Codex request");
+  const explicitResult = lines(log)
+    .filter((row) => row.role === "explicit-codex-result")
+    .at(-1);
+  assert.equal(explicitResult.stopReason, "stop", JSON.stringify(explicitResult));
+  const explicitRows = lines(log).filter(
+    (row) =>
+      row.role === "bridge-routed" &&
+      [CODEX, "claude-bridge"].includes(row.provider) &&
+      row.model === "gpt-6-luna",
+  );
+  assert.deepEqual(
+    [explicitRows.at(-1)?.provider, explicitRows.at(-1)?.key],
+    [CODEX, alpha],
+    "explicit Codex model stays with Codex and the active named Alpha account",
+  );
+  await command(bridgeRouted, "/routing-current-role", "Claude bridge role request");
+  const bridgeRoleResult = lines(log)
+    .filter((row) => row.role === "current-role-result")
+    .at(-1);
+  assert.equal(bridgeRoleResult.stopReason, "stop", JSON.stringify(bridgeRoleResult));
+  const bridgeRows = lines(log).filter(
+    (row) => row.role === "bridge-routed" && row.provider === "claude-bridge",
+  );
+  assert.equal(bridgeRows.at(-1)?.model, "gpt-6-luna", "current role dispatches to Claude bridge");
+
   // A Codex child of a session on plain `openai` fails closed instead of using either login.
   plainParent = await start("plain-parent");
   const plainRow = await dispatch(plainParent, "plain-parent");
@@ -475,7 +535,7 @@ try {
       "rejection, legacy openai section preserved, non-Codex parent route fails closed, zero HTTP",
   );
 } finally {
-  for (const target of [orphan, plainParent, grandchild, sibling, child, parent])
+  for (const target of [bridgeRouted, orphan, plainParent, grandchild, sibling, child, parent])
     if (target) await target.close();
   await rm(root, { recursive: true, force: true });
 }
