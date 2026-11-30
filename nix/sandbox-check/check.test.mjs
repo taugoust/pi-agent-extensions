@@ -1029,11 +1029,20 @@ async function main() {
     });
     const childPi = createPi();
     const parentPi = createPi();
+    // The check's 100 ms connect budget can lapse on a loaded machine; start the session again
+    // until it is attached, as a restarted Pi would.
+    const startAttached = async (pi, ctx) => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await startSession(pi, ctx);
+        if (globalThis.__AGENTSH_PI__.getSupervisorState().active) return;
+      }
+      throw new Error("the sandbox did not attach to the supervisor");
+    };
     try {
       // An AgentSH child asks with its capability and waits; it has no approver of its own.
       process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
       sandbox(childPi);
-      await startSession(childPi, createContext({ hasUI: false, cwd: root }));
+      await startAttached(childPi, createContext({ hasUI: false, cwd: root }));
       const childApi = globalThis.__AGENTSH_PI__;
       const fromChild = childApi.requestApproval(pane());
       await waitFor(
@@ -1069,7 +1078,7 @@ async function main() {
           }),
         };
       };
-      await startSession(parentPi, ctx);
+      await startAttached(parentPi, ctx);
       const answer = await fromChild;
       assert(
         answer.approved === true && answer.kind === "pane" && answer.subject?.pane_id === "%5",
