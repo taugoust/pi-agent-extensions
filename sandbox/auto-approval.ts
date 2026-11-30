@@ -430,6 +430,10 @@ export function sessionUser() {
 }
 const ORIGIN_PROCESS_LIMIT = 4;
 const ORIGIN_PROCESS_ARGS_LIMIT = 16;
+/** Args kept in the classifier view and in audit-log origins. */
+const ARGS_LIMIT = 64;
+/** Longest origin string kept in the audit log before it is cut. */
+const ORIGIN_TEXT_LIMIT = 512;
 
 function classifierOrigin(approval: ApprovalRequest): ClassifierRequest["origin"] {
   const origin = originOf(approval);
@@ -448,7 +452,7 @@ function classifierOrigin(approval: ApprovalRequest): ClassifierRequest["origin"
     .filter((proc) => proc.comm || proc.exe || proc.args);
   return {
     command: text(origin.command),
-    args: args.length ? args.slice(0, 64) : undefined,
+    args: args.length ? args.slice(0, ARGS_LIMIT) : undefined,
     cwd: text(origin.cwd),
     subagent_id: text(origin.subagent_id),
     tool_call_id: text(origin.tool_call_id),
@@ -473,7 +477,7 @@ export function classifierRequest(
       path: text(fields.path),
       operation: text(fields.operation),
       command: text(fields.command),
-      args: args.length ? args.slice(0, 64) : undefined,
+      args: args.length ? args.slice(0, ARGS_LIMIT) : undefined,
       policy_message: text(approval.message),
     },
     origin: classifierOrigin(approval),
@@ -752,6 +756,13 @@ export function approvalRequester(
   return { kind: "subagent", label, cwd, subagentId, ownWorktreeOnly: true };
 }
 
+/** The command AgentSH reports as the trigger. Logged only; never used for decisions. */
+export type AutoDecisionOrigin = {
+  command?: string;
+  args?: string[];
+  cwd?: string;
+};
+
 export type AutoDecisionRecord = {
   timestamp: string;
   approval_id: string;
@@ -763,7 +774,42 @@ export type AutoDecisionRecord = {
   reason: string;
   model?: string;
   requester?: string;
+  origin?: AutoDecisionOrigin;
 };
+
+function boundedText(value: string, limit = ORIGIN_TEXT_LIMIT) {
+  return value.length > limit ? `${value.slice(0, limit)}…` : value;
+}
+
+/**
+ * The origin fields for the audit log. Undefined when AgentSH sent no origin or
+ * none of its fields are usable. Strings and the arg count are bounded.
+ */
+function auditOrigin(approval: ApprovalRequest): AutoDecisionOrigin | undefined {
+  const origin = originOf(approval);
+  if (!origin) return undefined;
+  const command = text(origin.command);
+  const args = stringList(origin.args)
+    .slice(0, ARGS_LIMIT)
+    .map((arg) => boundedText(arg));
+  const cwd = text(origin.cwd);
+  if (!command && !args.length && !cwd) return undefined;
+  return {
+    ...(command ? { command: boundedText(command) } : {}),
+    ...(args.length ? { args } : {}),
+    ...(cwd ? { cwd: boundedText(cwd) } : {}),
+  };
+}
+
+/**
+ * One line naming the origin command and args for status lists. Undefined when
+ * the origin has no command.
+ */
+export function autoDecisionOriginSummary(origin: AutoDecisionOrigin | undefined, limit = 120) {
+  if (!origin?.command) return undefined;
+  const line = [origin.command, ...(origin.args || [])].join(" ").replace(/\s+/g, " ").trim();
+  return line.length > limit ? `${line.slice(0, limit)}…` : line;
+}
 
 export function autoDecisionRecord(
   approval: ApprovalRequest,
@@ -771,6 +817,7 @@ export function autoDecisionRecord(
   requester: RequesterContext,
   now = new Date(),
 ): AutoDecisionRecord {
+  const origin = auditOrigin(approval);
   return {
     timestamp: now.toISOString(),
     approval_id: approval.id,
@@ -786,6 +833,7 @@ export function autoDecisionRecord(
         ? `subagent${requester.label ? ` ${requester.label}` : ""}` +
           `${requester.cwd ? ` in ${requester.cwd}` : ""}`
         : "parent",
+    ...(origin ? { origin } : {}),
   };
 }
 

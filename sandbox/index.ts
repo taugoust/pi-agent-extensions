@@ -18,6 +18,7 @@ import {
 import {
   appendAutoDecisionLog,
   approvalRequester,
+  autoDecisionOriginSummary,
   autoDecisionRecord,
   AutoApprover,
   type AutoApprovalContext,
@@ -3541,9 +3542,11 @@ function formatAutoStatus(state: SupervisorState) {
   if (state.autoOverride !== undefined) lines[0] += " (this session)";
   if (state.autoRecent.length === 0) lines.push("No automatic decisions yet.");
   for (const record of state.autoRecent.slice().reverse()) {
+    const origin = autoDecisionOriginSummary(record.origin);
     lines.push(
       `${record.timestamp} ${record.decision === "approve" ? "approved" : "asked user"} ` +
-        `${record.kind || "approval"}: ${record.target || record.approval_id} ` +
+        `${record.kind || "approval"}: ${record.target || record.approval_id}` +
+        `${origin ? ` from ${origin}` : ""} ` +
         `(${record.source}${record.model ? ` ${record.model}` : ""}: ${record.reason})`,
     );
   }

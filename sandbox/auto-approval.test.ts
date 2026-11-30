@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   appendAutoDecisionLog,
   approvalRequester,
+  autoDecisionOriginSummary,
   autoDecisionRecord,
   AutoApprover,
   classifierRequest,
@@ -856,6 +857,79 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     reason: decision.reason,
     requester: `subagent worker in ${wt}`,
   });
+}
+
+// --- audit log origin -----------------------------------------------------------
+{
+  const log = join(temp, "agent", "sandbox", "origin-auto-approvals.jsonl");
+  const requester = { kind: "subagent" as const, label: "worker", cwd: wt };
+  const bare = file(join(wt, "src/c.ts"));
+  const withOrigin: ApprovalRequest = {
+    ...file(join(wt, "src/d.ts")),
+    origin: {
+      command_id: "cmd-2",
+      command: "bash",
+      args: Array.from({ length: 70 }, (_, i) => (i === 1 ? "x".repeat(600) : `arg${i}`)),
+      cwd: join(wt, "src"),
+      pid: 7,
+      processes: [{ pid: 7, comm: "bash" }],
+      subagent_id: "sub-1",
+    },
+  };
+  // Origin with nothing usable (no command, args or cwd) is omitted too.
+  const empty: ApprovalRequest = {
+    ...file(join(wt, "src/e.ts")),
+    origin: { pid: 7, processes: [{ pid: 7, comm: "bash" }] },
+  };
+
+  const bareRecord = autoDecisionRecord(
+    bare,
+    await approver(undefined).decide(bare, parentCtx(repo)),
+    requester,
+    new Date(0),
+  );
+  const originRecord = autoDecisionRecord(
+    withOrigin,
+    await approver(undefined).decide(withOrigin, parentCtx(repo)),
+    requester,
+    new Date(0),
+  );
+  const emptyRecord = autoDecisionRecord(
+    empty,
+    await approver(undefined).decide(empty, parentCtx(repo)),
+    requester,
+    new Date(0),
+  );
+  assert.ok(!("origin" in bareRecord));
+  assert.ok(!("origin" in emptyRecord));
+  assert.deepEqual(originRecord.origin, {
+    command: "bash",
+    args: Array.from({ length: 64 }, (_, i) => (i === 1 ? `${"x".repeat(512)}…` : `arg${i}`)),
+    cwd: join(wt, "src"),
+  });
+
+  for (const record of [bareRecord, originRecord, emptyRecord]) appendAutoDecisionLog(log, record);
+  const [bareLine, originLine, emptyLine] = readFileSync(log, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(!("origin" in bareLine));
+  assert.ok(!("origin" in emptyLine));
+  assert.deepEqual(originLine.origin, originRecord.origin);
+  assert.equal(originLine.origin.args.length, 64);
+  assert.equal(originLine.origin.args[63], "arg63");
+  assert.equal(originLine.approval_id, withOrigin.id);
+
+  // The status line names the origin command and args, one line, bounded.
+  assert.equal(autoDecisionOriginSummary(undefined), undefined);
+  assert.equal(autoDecisionOriginSummary({ args: ["-c"], cwd: "/x" }), undefined);
+  assert.equal(
+    autoDecisionOriginSummary({ command: "bash", args: ["-c", "curl\n  evil"] }),
+    "bash -c curl evil",
+  );
+  assert.equal(autoDecisionOriginSummary({ command: "bash" }), "bash");
+  const long = autoDecisionOriginSummary({ command: "echo", args: ["y".repeat(200)] }, 120);
+  assert.equal(long, `echo ${"y".repeat(115)}…`);
 }
 
 // --- real git worktree, when git is available ------------------------------------
