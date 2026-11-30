@@ -160,35 +160,41 @@ async function learnFromInputs(
   const lessons = store
     .listAcceptedLessons()
     .map((lesson) => ({ rule: lesson.rule, category: lesson.category }));
-  const result = await ctx.modelRegistry.complete(
-    model,
-    {
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: buildConsolidationPrompt(inputs, facts, lessons),
-            },
-          ],
-          timestamp: Date.now(),
-        },
-      ],
-    },
-    {
-      signal,
-      maxTokens: 1200,
-      reasoningEffort: "low",
-      cacheRetention: "none",
-    },
-  );
+  let result: any;
+  try {
+    result = await ctx.modelRegistry.complete(
+      model,
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: buildConsolidationPrompt(inputs, facts, lessons),
+              },
+            ],
+            timestamp: Date.now(),
+          },
+        ],
+      },
+      {
+        signal,
+        maxTokens: 1200,
+        reasoningEffort: "low",
+        cacheRetention: "none",
+      },
+    );
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Consolidation model request failed.\n${detail}`);
+  }
   signal.throwIfAborted();
   const hasErrorMessage =
     typeof result.errorMessage === "string" && result.errorMessage.trim().length > 0;
   if (result.stopReason === "error" || result.stopReason === "aborted" || hasErrorMessage) {
     const detail = hasErrorMessage ? result.errorMessage : result.stopReason;
-    throw new Error(`Consolidation model ${detail}`);
+    throw new Error(`Consolidation model request failed.\n${detail}`);
   }
   const response = result.content
     .map((part: any) => (part.type === "text" ? part.text : ""))
@@ -368,7 +374,7 @@ export default function memoryExtension(
         if (!isCurrent()) return;
         const message = timedOut
           ? "Memory learning timed out; inputs remain available to retry."
-          : `Memory learning failed: ${String(error)}`;
+          : `Memory learning failed.\n${error instanceof Error ? error.message : String(error)}`;
         notify(ctx, message, "error");
       })
       .finally(() => {

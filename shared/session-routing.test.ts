@@ -183,7 +183,7 @@ test(
       () => resolveSessionModelSelector(ctx, "openai/gpt-6-luna"),
       /refusing provider fallback/,
     );
-    await assert.rejects(prepareSessionRoutingRequest(ctx), /request blocked/);
+    await assert.rejects(prepareSessionRoutingRequest(ctx), /Request blocked/i);
   },
 );
 
