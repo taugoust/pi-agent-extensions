@@ -756,7 +756,7 @@ export function approvalRequester(
   return { kind: "subagent", label, cwd, subagentId, ownWorktreeOnly: true };
 }
 
-/** The command AgentSH reports as the trigger. Logged only; never used for decisions. */
+/** The command AgentSH reports as the trigger. Logged only, not used for decisions. */
 export type AutoDecisionOrigin = {
   command?: string;
   args?: string[];
