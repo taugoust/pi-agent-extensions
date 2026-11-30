@@ -160,13 +160,13 @@ async function assertBoundRoutingProfile(
   const bound = getSessionModelRequestProfile(model);
   if (!bound) return;
   if (bound.providerId !== providerId)
-    throw new Error("Inherited request provider changed after routing; request blocked.");
+    throw new Error("Inherited request provider changed after routing. Request blocked.");
   const current = await prepareSessionRoutingRequest(ctx);
   if (
     !sameRoutingProfile(bound, current) ||
     !sameRoutingProfile(bound, getSessionRoutingProfile(ctx))
   )
-    throw new Error("Inherited account/provider revision changed after routing; request blocked.");
+    throw new Error("Inherited account/provider revision changed after routing. Request blocked.");
 }
 
 function assertBoundRoutingProfileSnapshot(
@@ -177,14 +177,14 @@ function assertBoundRoutingProfileSnapshot(
   const bound = getSessionModelRequestProfile(model);
   if (!bound) return;
   if (bound.providerId !== providerId)
-    throw new Error("Inherited request provider changed before dispatch; request blocked.");
+    throw new Error("Inherited request provider changed before dispatch. Request blocked.");
   const current = readInheritedSessionRoutingProfile(ctx) ?? getSessionRoutingProfile(ctx);
   if (
     !sameRoutingProfile(bound, current) ||
     !sameRoutingProfile(bound, getSessionRoutingProfile(ctx))
   )
     throw new Error(
-      "Inherited account/provider revision changed before dispatch; request blocked.",
+      "Inherited account/provider revision changed before dispatch. Request blocked.",
     );
 }
 
@@ -1173,7 +1173,7 @@ export default function accountsExtension(
         : {}),
       getProfile: () => {
         if (!isOwnerCurrent(owner) || owner.sessionId !== owner.sessionManager.getSessionId())
-          throw new Error("Accounts routing owner is stale; request blocked.");
+          throw new Error("Accounts routing owner is stale. Request blocked.");
         if (
           owner.routingProfile &&
           !sameRoutingProfile(
@@ -1181,19 +1181,19 @@ export default function accountsExtension(
             readSessionRoutingProfile(owner.routingFile, owner.sessionId),
           )
         )
-          throw new Error("Session routing descriptor changed or disappeared; request blocked.");
+          throw new Error("Session routing descriptor changed or disappeared. Request blocked.");
         return owner.routingProfile;
       },
       prepareRequest: async () => {
         await owner.ready;
         if (!isOwnerCurrent(owner) || owner.sessionId !== owner.sessionManager.getSessionId())
-          throw new Error("Accounts routing owner is stale; request blocked.");
+          throw new Error("Accounts routing owner is stale. Request blocked.");
         const inherited = readInheritedSessionRoutingProfile(ctx);
         if (inherited) {
           const role = getConfiguredSessionModelReference(ctx);
           const physical = role && ctx.modelRegistry.find(inherited.providerId, role.id);
           if (!physical || physical.api === "pi-virtual")
-            throw new Error("Inherited physical role model is unavailable; request blocked.");
+            throw new Error("Inherited physical role model is unavailable. Request blocked.");
           const providerId = toProviderId(inherited.providerId);
           if (providerId) {
             const previousAccount = owner.selections[providerId] ?? null;
@@ -1210,16 +1210,16 @@ export default function accountsExtension(
             }
             await syncProvider(providerId, ctx, owner, undefined, physical);
             if (!isOwnerCurrent(owner))
-              throw new Error("Helper account session changed; request blocked.");
+              throw new Error("Helper account session changed. Request blocked.");
             const result = owner.results.get(providerId);
             if (
               result?.status === "error" ||
               (inherited.accountId !== null &&
                 (result?.status !== "active" || result.accountName !== inherited.accountId))
             )
-              throw new Error("Inherited account activation failed; request blocked.");
+              throw new Error("Inherited account activation failed. Request blocked.");
           } else if (inherited.accountId !== null)
-            throw new Error("Inherited account provider is unsupported; request blocked.");
+            throw new Error("Inherited account provider is unsupported. Request blocked.");
           const previousProfile = owner.routingProfile;
           owner.routingProfile = inherited;
           owner.routingProviderId = providerId;
@@ -1409,12 +1409,14 @@ export default function accountsExtension(
 
   const routeNativeRequest = async (owner: SessionSelectionOwner, model: any): Promise<any> => {
     if (getSessionModelRequestProfile(model)) return model;
+    const role = getConfiguredSessionModelReference(owner.context);
+    if (!role || role.provider !== model.provider || role.id !== model.id) return model;
     const profile = await prepareSessionRoutingRequest(owner.context);
-    if (!profile) throw new Error("Session routing unavailable; request blocked.");
+    if (!profile) throw new Error("Session routing unavailable. Request blocked.");
     const physical = owner.context.modelRegistry.find(profile.providerId, model.id);
     if (!physical || physical.api === "pi-virtual" || !toProviderId(physical.provider))
       throw new Error(
-        `Unavailable physical role model ${profile.providerId}/${model.id}; request blocked.`,
+        `Unavailable physical role model ${profile.providerId}/${model.id}. Request blocked.`,
       );
     return bindSessionModelRequest(
       model.provider === profile.providerId ? model : physical,
@@ -1462,7 +1464,7 @@ export default function accountsExtension(
           !isOwnerCurrent(owner) ||
           owner.sessionId !== owner.sessionManager.getSessionId()
         )
-          throw new Error("OpenAI Codex account session is stale; request blocked.");
+          throw new Error("OpenAI Codex account session is stale. Request blocked.");
         owner.openAIRequestCount += 1;
         let released = false;
         const release = () => {
@@ -1494,20 +1496,20 @@ export default function accountsExtension(
             activeOwner !== owner ||
             owner.sessionId !== owner.sessionManager.getSessionId()
           )
-            throw new Error("OpenAI Codex account session changed; request blocked.");
+            throw new Error("OpenAI Codex account session changed. Request blocked.");
           if (
             activation.status === "error" ||
             (selection !== null &&
               (activation.status !== "active" || activation.accountName !== selection))
           ) {
             owner.abortProviders.add("openai-codex");
-            throw new Error("OpenAI Codex account authentication failed; request blocked.");
+            throw new Error("OpenAI Codex account authentication failed. Request blocked.");
           }
           if (
             (owner.selectionRevisions.get("openai-codex") ?? 0) !== revision ||
             (owner.selections["openai-codex"] ?? null) !== selection
           )
-            throw new Error("OpenAI Codex account selection changed; request blocked.");
+            throw new Error("OpenAI Codex account selection changed. Request blocked.");
           if (
             !registry
               .getProvider("openai-codex")
@@ -1517,18 +1519,18 @@ export default function accountsExtension(
                   candidate.id === model.id && candidate.api === "openai-codex-responses",
               )
           )
-            throw new Error("OpenAI Codex model is unavailable; request blocked.");
+            throw new Error("OpenAI Codex model is unavailable. Request blocked.");
           let resolved: Awaited<ReturnType<typeof registry.getApiKeyAndHeaders>>;
           try {
             resolved = await registry.getApiKeyAndHeaders(model);
           } catch {
             throw new Error(
-              "OpenAI Codex account authentication could not be verified; request blocked.",
+              "OpenAI Codex account authentication could not be verified. Request blocked.",
             );
           }
           if (!resolved.ok || typeof resolved.apiKey !== "string" || !resolved.apiKey)
             throw new Error(
-              "OpenAI Codex account authentication could not be verified; request blocked.",
+              "OpenAI Codex account authentication could not be verified. Request blocked.",
             );
           const effectiveBaseUrl = resolved.baseUrl ?? model.baseUrl;
           if (
@@ -1536,7 +1538,7 @@ export default function accountsExtension(
             !isOfficialCodexUrl(registry.getProvider("openai-codex")?.baseUrl)
           )
             throw new Error(
-              "OpenAI Codex account requires the official ChatGPT origin; request blocked.",
+              "OpenAI Codex account requires the official ChatGPT origin. Request blocked.",
             );
           let dispatchApiKey = resolved.apiKey;
           if (selection !== null) {
@@ -1562,7 +1564,7 @@ export default function accountsExtension(
               credential.type !== "oauth" ||
               owner.appliedIdentities.get("openai-codex") !== `${selection}:${credential.access}`
             )
-              throw new Error("OpenAI Codex selected account changed; request blocked.");
+              throw new Error("OpenAI Codex selected account changed. Request blocked.");
             const selectedAuthorization = Object.entries(resolved.headers ?? {}).filter(
               ([name]) => name.toLowerCase() === "authorization",
             );
@@ -1571,7 +1573,7 @@ export default function accountsExtension(
               selectedAuthorization[0]?.[1] !== `Bearer ${credential.access}`
             )
               throw new Error(
-                "OpenAI Codex selected account Authorization does not match; request blocked.",
+                "OpenAI Codex selected account Authorization does not match. Request blocked.",
               );
             dispatchApiKey = credential.access;
           } else {
@@ -1581,7 +1583,7 @@ export default function accountsExtension(
             if (defaultAuthorization.some(([, value]) => value !== `Bearer ${dispatchApiKey}`))
               throw new Error(
                 "OpenAI Codex default Authorization override conflicts with the configured " +
-                  "account; request blocked.",
+                  "account. Request blocked.",
               );
           }
           const originalOnPayload = options?.onPayload;
@@ -1598,7 +1600,7 @@ export default function accountsExtension(
                 latest = await registry.getApiKeyAndHeaders(model);
               } catch {
                 throw new Error(
-                  "OpenAI Codex authentication changed before dispatch; request blocked.",
+                  "OpenAI Codex authentication changed before dispatch. Request blocked.",
                 );
               }
               if (
@@ -1614,7 +1616,7 @@ export default function accountsExtension(
                 )
               )
                 throw new Error(
-                  "OpenAI Codex authentication changed before dispatch; request blocked.",
+                  "OpenAI Codex authentication changed before dispatch. Request blocked.",
                 );
               let transformed: unknown;
               try {
@@ -1622,7 +1624,7 @@ export default function accountsExtension(
                   ? await originalOnPayload(payload, payloadModel)
                   : undefined;
               } catch {
-                throw new Error("OpenAI Codex request payload validation failed; request blocked.");
+                throw new Error("OpenAI Codex request payload validation failed. Request blocked.");
               }
               assertBoundRoutingProfileSnapshot(owner.context, model, "openai-codex");
               const providerNow = registry.getProvider("openai-codex");
@@ -1645,7 +1647,7 @@ export default function accountsExtension(
                 codexAuthHeadersMatch(registeredNow?.headers, dispatchApiKey);
               if (!current)
                 throw new Error(
-                  "OpenAI Codex account selection changed before dispatch; request blocked.",
+                  "OpenAI Codex account selection changed before dispatch. Request blocked.",
                 );
               return transformed;
             },

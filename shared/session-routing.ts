@@ -377,7 +377,7 @@ export async function prepareSessionRoutingRequest(
     : getSessionRoutingProfile(ctx);
   if (owner && profile === undefined)
     throw new Error(
-      "Session routing is not ready or failed; request blocked without provider/account fallback",
+      "Session routing is not ready or failed. Request blocked without provider/account fallback",
     );
   return profile === undefined ? undefined : validateRoutingProfile(profile);
 }

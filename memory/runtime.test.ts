@@ -927,6 +927,24 @@ test("learning consumes only its snapshot and retains new inflight human input",
   assert.equal(fixture.calls.length, 2);
 });
 
+test("learning failure notice renders the model error as a readable chain", async (t) => {
+  const fixture = await runtimeFixture(t, {
+    complete: async () => {
+      throw new Error("Unavailable physical role model claude-bridge/gpt-6-luna. Request blocked.");
+    },
+  });
+  await fixture.emit("session_start");
+  await confirmInput(fixture, "I prefer the helix editor.");
+  await fixture.command("learn");
+  await flushTasks();
+  assert.equal(
+    fixture.notifications.find((notice) => notice.level === "error")?.text,
+    "Memory learning failed.\n" +
+      "Consolidation model request failed.\n" +
+      "Unavailable physical role model claude-bridge/gpt-6-luna. Request blocked.",
+  );
+});
+
 for (const failure of [
   { stopReason: "error", errorMessage: "Fake provider failure" },
   { stopReason: "aborted" },
@@ -951,6 +969,13 @@ for (const failure of [
     assert.ok(
       fixture.notifications.some(
         (notice) => notice.level === "error" || notice.level === "warning",
+      ),
+    );
+    const detail = failure.errorMessage ?? failure.stopReason;
+    assert.ok(
+      fixture.notifications.some(
+        (notice) =>
+          notice.text === `Memory learning failed.\nConsolidation model request failed.\n${detail}`,
       ),
     );
     await fixture.command("learn");
