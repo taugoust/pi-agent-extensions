@@ -12,11 +12,13 @@ import {
 } from "./approval-model.js";
 
 assert.deepEqual(Object.keys(approvalModel).sort(), [
+  "LOCAL_APPROVAL_KINDS",
   "approvalActor",
   "approvalChoices",
   "approvalPresentation",
   "approvalResolutionBody",
   "approvalTitle",
+  "isLocalApproval",
   "resolveChoice",
 ]);
 
@@ -500,6 +502,68 @@ const bodyCases: Array<{
 
 for (const testCase of bodyCases) {
   assert.deepEqual(approvalResolutionBody(testCase.resolution), testCase.expected, testCase.name);
+}
+
+// Pane and process approvals name exactly what Pi would follow and what that grants, and offer
+// no session or permanent choice even when scope fields are present.
+{
+  const pane: ApprovalRequest = {
+    id: "pi-pane-1",
+    kind: "pane",
+    target: "%7 on /tmp/tmux-1000/default",
+    actor: { kind: "subagent", label: "Pi background_job", subagent_id: "child-1" },
+    fields: {
+      socket: "/tmp/tmux-1000/default",
+      pane_id: "%7",
+      command: "node",
+      command_line: "node server.js",
+      cwd: "/workspace",
+      title: "dev",
+      start_token: "linux-proc:1",
+      scope_kind: "file",
+      scope_key: "file:read:/workspace",
+      scope_options: [{ scope_kind: "file-tree", scope_key: "file-tree:read:/", scope_path: "/" }],
+    },
+  };
+  assert.deepEqual(approvalPresentation(pane), {
+    title: "Let Pi follow this tmux pane?",
+    details: [
+      "Pane %7 on /tmp/tmux-1000/default",
+      "Running: node server.js",
+      "In: /workspace",
+      "Title: dev",
+      "Pi may read, signal and cancel this pane only. A replaced pane needs a new approval.",
+      "Requested by Pi background_job (subagent)",
+    ],
+  });
+  const choices = approvalChoices(pane);
+  assert.deepEqual(
+    choices.map((choice) => [choice.label, choice.decision, choice.scope, choice.scope_kind]),
+    [
+      ["Deny once", "deny", "once", undefined],
+      ["Allow once", "approve", "once", undefined],
+    ],
+  );
+  const process: ApprovalRequest = {
+    id: "pi-process-1",
+    kind: "process",
+    target: "pid 42",
+    fields: { pid: 42, command_line: "make watch", cwd: "/workspace", log_path: "/tmp/build.log" },
+  };
+  assert.deepEqual(approvalPresentation(process), {
+    title: "Let Pi watch this process?",
+    details: [
+      "PID 42: make watch",
+      "In: /workspace",
+      "Log: /tmp/build.log",
+      "Pi may check that this process is alive and read its log through AgentSH. It can't " +
+        "signal or cancel it.",
+    ],
+  });
+  assert.deepEqual(
+    approvalChoices(process).map((choice) => choice.label),
+    ["Deny once", "Allow once"],
+  );
 }
 
 console.log("sandbox approval model checks passed");

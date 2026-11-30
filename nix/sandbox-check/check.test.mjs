@@ -906,6 +906,167 @@ async function main() {
     }
   });
 
+  // Adopting a tmux pane or process is a Pi-side approval on the same path as AgentSH requests:
+  // the never-auto guard, the classifier only for a clear user request, then the prompt, which
+  // offers no session or permanent choice. Without UI or in an AgentSH child nobody can answer.
+  await check("pane and process approvals take the AgentSH approval path once", async () => {
+    clearAgentSHEnv();
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-pane-")));
+    const previousAgentDir = process.env.PI_TEST_AGENT_DIR;
+    process.env.PI_TEST_AGENT_DIR = path.join(root, "agent");
+    const pane = (fields = {}) => ({
+      kind: "pane",
+      target: "%3 on /tmp/tmux-test/default",
+      actor: { kind: "tool", label: "Pi background_job", tool_call_id: "call-1" },
+      fields: {
+        socket: "/tmp/tmux-test/default",
+        pane_id: "%3",
+        command: "node",
+        command_line: "node server.js",
+        cwd: root,
+        title: "dev server",
+        start_token: "linux-proc:42",
+        identity: "pane-identity",
+        grants: "read, signal and cancel this pane only",
+        ...fields,
+      },
+    });
+    const classified = [];
+    const withClassifier = (ctx, decision, message) => {
+      ctx.sessionManager.getBranch = () =>
+        message ? [{ type: "message", message: { role: "user", content: message } }] : [];
+      ctx.modelRegistry.streamSimple = (_model, context) => {
+        classified.push(JSON.parse(context.messages[0].content[1].text));
+        return {
+          result: async () => ({
+            stopReason: "toolUse",
+            content: [
+              {
+                type: "toolCall",
+                name: "approval_decision",
+                arguments: { decision, reason: `fixture ${decision}` },
+              },
+            ],
+          }),
+        };
+      };
+      return ctx;
+    };
+    const run = async (ctx, request) => {
+      const pi = createPi();
+      sandbox(pi);
+      try {
+        await startSession(pi, ctx);
+        return await globalThis.__AGENTSH_PI__.requestApproval(request);
+      } finally {
+        await shutdownSession(pi);
+      }
+    };
+    try {
+      // The user decides between Deny once and Allow once, nothing broader.
+      const allowed = withClassifier(createContext({ choices: ["Allow once"], cwd: root }), "ask");
+      const approved = await run(allowed, pane({ scope_kind: "file", scope_key: "file:x" }));
+      assert(
+        approved.decision === "approve" && approved.scope === "once" && !approved.scope_kind,
+        "pane approval was not a plain once approval: " + JSON.stringify(approved),
+      );
+      const prompt = allowed.selectCalls[0];
+      assert(
+        JSON.stringify(prompt.items) === JSON.stringify(["Deny once", "Allow once"]),
+        "pane approval offered more than once choices: " + JSON.stringify(prompt.items),
+      );
+      for (const text of [
+        "Let Pi follow this tmux pane?",
+        "Pane %3 on /tmp/tmux-test/default",
+        "Running: node server.js",
+        "Pi may read, signal and cancel this pane only",
+      ])
+        assert(prompt.title.includes(text), "pane prompt lacks " + text + ": " + prompt.title);
+      assert(classified.length === 0, "the classifier ran without a user request");
+
+      const denying = withClassifier(createContext({ choices: ["Deny once"], cwd: root }), "ask");
+      const denied = await run(denying, pane());
+      assert(denied.decision === "deny" && denied.scope === "once", "pane denial was not once");
+
+      // The classifier may approve when the user asked to follow the pane.
+      const asked = withClassifier(
+        createContext({ cwd: root }),
+        "approve",
+        "Follow the dev server in tmux pane %3 and tell me when it is up.",
+      );
+      const auto = await run(asked, pane());
+      assert(auto.decision === "approve" && auto.scope === "once", "classifier did not approve");
+      assert(asked.selectCalls.length === 0, "an auto-approved pane still prompted");
+      assert(
+        classified.at(-1)?.request?.kind === "pane" &&
+          classified.at(-1)?.request?.subject?.pane_id === "%3",
+        "the classifier did not see the pane: " + JSON.stringify(classified.at(-1)),
+      );
+
+      // Shells and secret prompts always reach the user, even when the user asked.
+      for (const fields of [
+        { command: "zsh", command_line: "-zsh" },
+        { command: "ssh", command_line: "ssh prod" },
+        { command: "python3", command_line: "python3 x.py", title: "Enter passphrase" },
+      ]) {
+        const guarded = withClassifier(
+          createContext({ choices: ["Deny once"], cwd: root }),
+          "approve",
+          "Follow tmux pane %3.",
+        );
+        const before = classified.length;
+        const result = await run(guarded, pane(fields));
+        assert(
+          result.decision === "deny",
+          "a guarded pane was approved: " + JSON.stringify(fields),
+        );
+        assert(guarded.selectCalls.length === 1, "a guarded pane did not ask the user");
+        assert(classified.length === before, "a guarded pane reached the classifier");
+      }
+
+      // Process adoption shows the process and its log.
+      const processCtx = withClassifier(createContext({ choices: ["Allow once"], cwd: root }));
+      await run(processCtx, {
+        kind: "process",
+        target: "pid 42",
+        fields: { pid: 42, command_line: "make watch", cwd: root, log_path: "/tmp/build.log" },
+      });
+      assert(
+        processCtx.selectCalls[0].title.includes("Let Pi watch this process?") &&
+          processCtx.selectCalls[0].title.includes("Log: /tmp/build.log"),
+        "process prompt lacks its details: " + processCtx.selectCalls[0].title,
+      );
+
+      // Nobody can answer without UI, or in an AgentSH child.
+      let headless;
+      try {
+        await run(withClassifier(createContext({ hasUI: false, cwd: root }), "ask"), pane());
+      } catch (error) {
+        headless = error;
+      }
+      assert(/No approver for this pane/.test(headless?.message), "headless pane was not refused");
+      process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+      let child;
+      const childCtx = withClassifier(createContext({ choices: ["Allow once"], cwd: root }));
+      try {
+        await run(childCtx, pane());
+      } catch (error) {
+        child = error;
+      } finally {
+        delete process.env.AGENTSH_CHILD_CAPABILITY;
+      }
+      assert(
+        /AgentSH subagents can't ask the parent/.test(child?.message),
+        "child was not refused",
+      );
+      assert(childCtx.selectCalls.length === 0, "an AgentSH child prompted for a pane");
+    } finally {
+      if (previousAgentDir === undefined) delete process.env.PI_TEST_AGENT_DIR;
+      else process.env.PI_TEST_AGENT_DIR = previousAgentDir;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Paseo transports the choice only; the sandbox maps the selected
   // label back to the AgentSH-owned approval ID and exact scope.
   await check("Paseo approval choice mapping", async () => {

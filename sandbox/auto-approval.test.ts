@@ -326,6 +326,104 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(failing.calls.length, 2);
 }
 
+// --- pane and process adoption ---------------------------------------------------
+{
+  const pane = (fields: Record<string, string | number>, id = "pane-1"): ApprovalRequest => ({
+    id,
+    kind: "pane",
+    target: "%7 on /tmp/tmux-1000/default",
+    fields: {
+      socket: "/tmp/tmux-1000/default",
+      pane_id: "%7",
+      command: "node",
+      command_line: "node server.js --port 3000",
+      cwd: repo,
+      title: "dev server",
+      start_token: "linux-proc:123",
+      identity: "abc",
+      grants: "read, signal and cancel this pane only",
+      ...fields,
+    },
+  });
+  const follow = {
+    ...parentCtx(repo),
+    latestUserMessage: "Follow the dev server in tmux pane %7 and tell me when it is ready.",
+  };
+
+  // Interactive shells and secret prompts always go to the user, without a model call.
+  const never = spyClassifier({ decision: "approve", reason: "asked" });
+  const guarded = approver(never.classify);
+  for (const [fields, reason] of [
+    [{ command: "bash", command_line: "-bash" }, /interactive shell bash/],
+    [{ command: "zsh", command_line: "/run/current-system/sw/bin/zsh" }, /shell zsh/],
+    [{ command: "fish", command_line: "fish" }, /shell fish/],
+    [{ command: "nu", command_line: "nu" }, /shell nu/],
+    [{ command: "sh", command_line: "sh -c 'read -s secret'" }, /shell sh/],
+    [{ command: "ssh", command_line: "ssh build-host" }, /ssh, which may prompt/],
+    [{ command: "sudo", command_line: "sudo make install" }, /sudo, which may prompt/],
+    [{ command: "su", command_line: "su -" }, /su, which may prompt/],
+    [{ command: "passwd", command_line: "passwd" }, /passwd/],
+    [{ command: "gpg", command_line: "gpg --decrypt notes.gpg" }, /gpg/],
+    [{ command: "pinentry-curses", command_line: "pinentry-curses" }, /pinentry-curses/],
+    [{ command: "op", command_line: "op signin" }, /op, which may prompt/],
+    [{ command: "pass", command_line: "pass show email" }, /pass, which may prompt/],
+    [{ command: "python3", command_line: "python3 deploy.py", title: "Password:" }, /secret/],
+    [{ command: "node", command_line: "node login.js --passphrase-prompt" }, /secret prompt/],
+    [{ command: "", command_line: "" }, /command is unknown/],
+  ] as const) {
+    const decision = await guarded.decide(pane(fields), follow);
+    assert.equal(decision.action, "ask", JSON.stringify(fields));
+    assert.equal(decision.source, "never-auto", JSON.stringify(fields));
+    assert.match(decision.reason, reason);
+  }
+  const shellProcess = await guarded.decide(
+    {
+      id: "process-1",
+      kind: "process",
+      target: "pid 42",
+      fields: { pid: 42, command_line: "/usr/bin/bash --login", log_path: "/tmp/x.log" },
+    },
+    follow,
+  );
+  assert.equal(shellProcess.source, "never-auto");
+  assert.equal(never.calls.length, 0);
+
+  // Without a user request there is nothing to compare with, so the user decides.
+  const quiet = await guarded.decide(pane({}), { ...follow, latestUserMessage: "  " });
+  assert.equal(quiet.action, "ask");
+  assert.equal(quiet.source, "never-auto");
+  assert.equal(never.calls.length, 0);
+
+  // The classifier may approve once when the user asked to follow the pane. Nothing is cached,
+  // so the same pane asks the classifier again, and the subject reaches it.
+  const auto = approver(never.classify);
+  const first = await auto.decide(pane({}), follow);
+  assert.equal(first.action, "approve");
+  assert.equal(first.source, "classifier");
+  assert.ok(first.action === "approve" && first.resolution.scope === "once");
+  assert.equal(first.resolution.scope_kind, undefined);
+  const again = await auto.decide(pane({}, "pane-2"), follow);
+  assert.equal(again.source, "classifier");
+  assert.equal(never.calls.length, 2);
+  assert.equal(never.calls[0].request.kind, "pane");
+  assert.equal(never.calls[0].request.subject?.pane_id, "%7");
+  assert.equal(never.calls[0].request.subject?.command_line, "node server.js --port 3000");
+  assert.equal(never.calls[0].request.subject?.grants, "read, signal and cancel this pane only");
+  assert.ok(!("start_token" in (never.calls[0].request.subject ?? {})));
+
+  // An "ask" verdict goes to the user.
+  const unclear = spyClassifier({ decision: "ask", reason: "the user asked about something else" });
+  const asked = await approver(unclear.classify).decide(pane({}), follow);
+  assert.equal(asked.action, "ask");
+  assert.equal(asked.source, "classifier");
+
+  // A new start token is a different request.
+  assert.notEqual(
+    requestSignature(pane({ identity: "one" })),
+    requestSignature(pane({ identity: "two" })),
+  );
+}
+
 // --- engine failure handling ----------------------------------------------------
 {
   const request: ApprovalRequest = {

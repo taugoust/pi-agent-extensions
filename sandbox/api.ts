@@ -226,6 +226,19 @@ export type AgentSHApprovalResolution = {
   scope_prefix?: boolean;
 };
 
+/**
+ * An approval Pi raises itself, for access AgentSH doesn't mediate: adopting a tmux pane
+ * ("pane") or following a process and its log ("process"). It goes through the same rules,
+ * classifier and prompt as AgentSH approvals, is answered once and is never remembered.
+ */
+export type AgentSHLocalApprovalRequest = {
+  kind: "pane" | "process";
+  target: string;
+  /** Everything the approval is bound to, including the pane or process start token. */
+  fields: Record<string, string | number>;
+  actor?: AgentSHActor | Record<string, unknown>;
+};
+
 export type DirenvRefreshState =
   | "no_envrc"
   | "not_allowed"
@@ -291,6 +304,11 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   spawnSubagent(params: JsonObject, options?: AgentSHSpawnSubagentOptions): Promise<unknown>;
   subagentAdapter?: AgentSHSubagentAdapter;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
+  /** Ask for a Pi-side approval. Throws when nobody can answer it. */
+  requestApproval(
+    request: AgentSHLocalApprovalRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<AgentSHApprovalResolution>;
   /**
    * Resolve a control-plane, real-workspace, shadow-worktree, or relative path to the
    * supervisor-visible path.

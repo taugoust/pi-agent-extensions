@@ -71,6 +71,22 @@ function stringField(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
+/**
+ * Approvals Pi raises itself for one exact pane or process. They are answered once and never
+ * offer a session or permanent choice.
+ */
+export const LOCAL_APPROVAL_KINDS = new Set(["pane", "process"]);
+
+export function isLocalApproval(a: ApprovalRequest) {
+  return LOCAL_APPROVAL_KINDS.has((a.kind || "").trim().toLowerCase());
+}
+
+function fieldText(a: ApprovalRequest, name: string) {
+  const value = a.fields?.[name];
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return stringField(value)?.trim();
+}
+
 export function approvalTitle(a: ApprovalRequest) {
   const kind = a.kind || "approval";
   const target = a.target || a.command_id || a.id;
@@ -308,6 +324,37 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       if (Number.isSafeInteger(Number(fields.findings)) && Number(fields.findings) > 0)
         details.push(`Findings: ${Number(fields.findings)}`);
       break;
+    case "pane": {
+      title = "Let Pi follow this tmux pane?";
+      const pane = fieldText(a, "pane_id") || "unknown pane";
+      const socket = fieldText(a, "socket");
+      details.push(`Pane ${pane}${socket ? ` on ${socket}` : ""}`);
+      const command = fieldText(a, "command_line") || fieldText(a, "command");
+      if (command) details.push(`Running: ${command}`);
+      const cwd = fieldText(a, "cwd");
+      if (cwd) details.push(`In: ${cwd}`);
+      const paneTitle = fieldText(a, "title");
+      if (paneTitle) details.push(`Title: ${paneTitle}`);
+      details.push(
+        "Pi may read, signal and cancel this pane only. A replaced pane needs a new approval.",
+      );
+      break;
+    }
+    case "process": {
+      title = "Let Pi watch this process?";
+      const pid = fieldText(a, "pid") || "unknown";
+      const command = fieldText(a, "command_line");
+      details.push(`PID ${pid}${command ? `: ${command}` : ""}`);
+      const cwd = fieldText(a, "cwd");
+      if (cwd) details.push(`In: ${cwd}`);
+      const log = fieldText(a, "log_path");
+      if (log) details.push(`Log: ${log}`);
+      details.push(
+        "Pi may check that this process is alive and read its log through AgentSH. It can't " +
+          "signal or cancel it.",
+      );
+      break;
+    }
     case "skillcheck": {
       title = "Allow this flagged skill?";
       details.push(target || stringField(fields.skill_name)?.trim() || "unknown skill");
@@ -327,7 +374,7 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       break;
   }
 
-  const message = meaningfulApprovalMessage(a, target);
+  const message = isLocalApproval(a) ? undefined : meaningfulApprovalMessage(a, target);
   if (message && !details.includes(message)) details.push(message);
   const actor = formatActor(approvalActor(a));
   if (actor) details.push(`Requested by ${actor}`);
@@ -454,6 +501,8 @@ export function approvalChoices(approval: ApprovalRequest): ApprovalChoice[] {
     scope: "once",
     reason: "denied in parent Pi",
   };
+  // A pane or process approval covers one exact identity, once.
+  if (isLocalApproval(approval)) return [denyOnce, approveOnce];
   const options = sessionScopeOptions(approval);
   const commandRun = options.find(commandRunScope);
   const sessionOptions = options.filter((option) => option.scope === "session");

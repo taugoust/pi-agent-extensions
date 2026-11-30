@@ -20,6 +20,7 @@ import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
 import {
   approvalActor,
+  isLocalApproval,
   type ApprovalOrigin,
   type ApprovalRequest,
   type ApprovalResolution,
@@ -33,7 +34,15 @@ import {
 const NEVER_AUTO_KINDS = new Set(["policy_overlay", "skillcheck", "package"]);
 
 /** Kinds the classifier may judge. Anything else goes to the user. */
-const CLASSIFIABLE_KINDS = new Set(["command", "file", "network", "dns", "http_service"]);
+const CLASSIFIABLE_KINDS = new Set([
+  "command",
+  "file",
+  "network",
+  "dns",
+  "http_service",
+  "pane",
+  "process",
+]);
 
 /** Policy rules about credentials, secrets and private material. */
 const SENSITIVE_RULE = /credential|secret|ssh|private|env-file|proc-sensitive/i;
@@ -89,6 +98,121 @@ const PRIVILEGE_COMMANDS = new Set([
   "gpasswd",
 ]);
 
+/**
+ * Interactive shells. A pane running one may be at a prompt for anything, including a secret
+ * read with `read -s`, so adopting it always goes to the user.
+ */
+const SHELL_COMMANDS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "dash",
+  "ash",
+  "ksh",
+  "mksh",
+  "oksh",
+  "pdksh",
+  "yash",
+  "csh",
+  "tcsh",
+  "nu",
+  "nushell",
+  "elvish",
+  "xonsh",
+  "pwsh",
+  "powershell",
+  "ion",
+  "osh",
+  "oil",
+  "ysh",
+  "rc",
+  "es",
+  "murex",
+  "busybox",
+  "login",
+  "tmux",
+  "screen",
+]);
+
+/** Programs that prompt for passwords, passphrases or other secrets. */
+const SECRET_PROMPT_COMMANDS = new Set([
+  ...PRIVILEGE_COMMANDS,
+  "ssh",
+  "scp",
+  "sftp",
+  "mosh",
+  "ssh-add",
+  "ssh-keygen",
+  "ssh-copy-id",
+  "gpg",
+  "gpg2",
+  "gpg-agent",
+  "op",
+  "pass",
+  "gopass",
+  "passage",
+  "age",
+  "rage",
+  "kinit",
+  "vault",
+  "bw",
+  "rbw",
+  "keepassxc-cli",
+  "kpcli",
+  "secret-tool",
+  "systemd-ask-password",
+  "cryptsetup",
+  "read",
+]);
+
+/** Prompt words in a pane title or command line. */
+const SECRET_PROMPT_TEXT = new RegExp(
+  [
+    String.raw`pass(?:word|phrase|code|wd)`,
+    String.raw`\bpin\b`,
+    "secret",
+    String.raw`\btoken\b`,
+    String.raw`\botp\b`,
+    String.raw`\b2fa\b`,
+    "one[- ]time",
+    "verification code",
+    // `read -s` and its option clusters such as `read -rs`.
+    String.raw`\bread\s+(?:-\w*\s+)*-\w*s`,
+  ].join("|"),
+  "i",
+);
+
+function commandName(word: string) {
+  return posixPath.basename(word.replace(/^["'-]+|["']+$/g, "")).toLowerCase();
+}
+
+/** Why a pane or process must go to the user, if it must. */
+function localNeverAutoReason(approval: ApprovalRequest): string | undefined {
+  const fields = approval.fields || {};
+  const kind = (approval.kind || "").trim().toLowerCase();
+  const subject = kind === "pane" ? "pane" : "process";
+  const lines = [text(fields.command), text(fields.command_line)].filter((value): value is string =>
+    Boolean(value),
+  );
+  if (!lines.length) return `the ${subject}'s command is unknown`;
+  const words = lines.flatMap((line) => line.split(/\s+/)).filter(Boolean);
+  // The program that runs is the current command or the command line's first word.
+  for (const line of lines) {
+    const name = commandName(line.split(/\s+/)[0] || "");
+    if (SHELL_COMMANDS.has(name)) return `the ${subject} runs the interactive shell ${name}`;
+  }
+  for (const word of words) {
+    const name = commandName(word);
+    if (SECRET_PROMPT_COMMANDS.has(name) || name.startsWith("pinentry") || name.includes("askpass"))
+      return `the ${subject} runs ${name}, which may prompt for a secret`;
+  }
+  for (const value of [...lines, text(fields.title)]) {
+    if (value && SECRET_PROMPT_TEXT.test(value)) return `the ${subject} looks like a secret prompt`;
+  }
+  return undefined;
+}
+
 /** Cloud instance metadata services. */
 const METADATA_DESTINATIONS = [
   "169.254.169.254",
@@ -140,6 +264,7 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   if (rule.toLowerCase().startsWith("base-")) return `base policy rule ${rule}`;
   if (NEVER_AUTO_KINDS.has(kind)) return `${kind} approvals go to the user`;
   if (!CLASSIFIABLE_KINDS.has(kind)) return `unsupported approval kind ${kind || "(none)"}`;
+  if (isLocalApproval(approval)) return localNeverAutoReason(approval);
   if (SENSITIVE_RULE.test(rule)) return `sensitive rule ${rule}`;
 
   // Command words: the executable, its arguments and the displayed command line.
@@ -404,6 +529,8 @@ export type ClassifierRequest = {
     command?: string;
     args?: string[];
     policy_message?: string;
+    /** For pane and process requests: what Pi would follow and what that grants. */
+    subject?: Record<string, string>;
   };
   /** What AgentSH reports about the command that triggered the request. */
   origin?: {
@@ -487,6 +614,28 @@ function classifierOrigin(approval: ApprovalRequest): ClassifierRequest["origin"
   };
 }
 
+const SUBJECT_FIELDS = [
+  "socket",
+  "pane_id",
+  "command",
+  "command_line",
+  "cwd",
+  "title",
+  "pid",
+  "log_path",
+  "grants",
+];
+
+function localSubject(fields: Record<string, unknown>) {
+  const subject: Record<string, string> = {};
+  for (const name of SUBJECT_FIELDS) {
+    const value = fields[name];
+    if (typeof value === "string" && value.trim()) subject[name] = value.slice(0, 1024);
+    else if (typeof value === "number" && Number.isFinite(value)) subject[name] = String(value);
+  }
+  return subject;
+}
+
 export function classifierRequest(
   approval: ApprovalRequest,
   context: AutoApprovalContext,
@@ -506,6 +655,7 @@ export function classifierRequest(
       command: text(fields.command),
       args: args.length ? args.slice(0, ARGS_LIMIT) : undefined,
       policy_message: text(approval.message),
+      subject: isLocalApproval(approval) ? localSubject(fields) : undefined,
     },
     origin: classifierOrigin(approval),
     session_workspace: context.workspaceRoots,
@@ -596,6 +746,7 @@ export function requestSignature(approval: ApprovalRequest, requesterCwd?: strin
     text(origin?.command) || "",
     stringList(origin?.args),
     text(origin?.cwd) || "",
+    text(fields.identity) || "",
   ]);
 }
 
@@ -647,6 +798,7 @@ export class AutoApprover {
       return { action: "ask", source: "disabled", reason: "automatic approvals are off" };
     const never = neverAutoReason(approval);
     if (never) return { action: "ask", source: "never-auto", reason: never };
+    if (isLocalApproval(approval)) return await this.#decideLocal(approval, context, signal);
 
     let rule: RuleApproval | undefined;
     try {
@@ -669,6 +821,29 @@ export class AutoApprover {
 
     const verdict = await this.#classify(approval, context, signal);
     if (!verdict.failure) this.#cache.set(signature, verdict);
+    if (verdict.decision === "approve" && !verdict.failure)
+      return withReason({
+        action: "approve",
+        source: "classifier",
+        reason: verdict.reason,
+        model: verdict.model,
+        resolution: { decision: "approve", scope: "once" },
+      });
+    return { action: "ask", source: "classifier", reason: verdict.reason, model: verdict.model };
+  }
+
+  /**
+   * Pane and process approvals: no rules and no remembered answers, since each covers one exact
+   * identity. Only the classifier may approve, and only for a clear request from the user.
+   */
+  async #decideLocal(
+    approval: ApprovalRequest,
+    context: AutoApprovalContext,
+    signal?: AbortSignal,
+  ): Promise<AutoDecision> {
+    if (!context.latestUserMessage?.trim())
+      return { action: "ask", source: "never-auto", reason: "no user request to compare with" };
+    const verdict = await this.#classify(approval, context, signal);
     if (verdict.decision === "approve" && !verdict.failure)
       return withReason({
         action: "approve",
