@@ -918,6 +918,8 @@ async function main() {
     const sessionId = "sess-pane";
     let approvals = [];
     let unsupported = false;
+    let cooling = false;
+    const subjects = new Map();
     let count = 0;
     const waiting = new Map();
     const resolutions = [];
@@ -940,6 +942,11 @@ async function main() {
             statusCode: 404,
             body: { code: "unsupported_endpoint", error: "unsupported endpoint" },
           };
+        if (cooling)
+          return {
+            statusCode: 429,
+            body: { code: "approval_cooldown", error: "a denial was given moments ago" },
+          };
         const { kind, summary, subject, actor } = request.body;
         // AgentSH resolves a child-lane request's origin to that child.
         const child = request.headers["x-agentsh-child-capability"] === fixtureCapability;
@@ -960,6 +967,7 @@ async function main() {
             ...(child ? { subagent_id: "agentsh-child-1" } : {}),
           },
         });
+        subjects.set(id, subject);
         return await new Promise((resolve) => waiting.set(id, resolve));
       }
       const resolve = /^\/api\/v1\/approvals\/([^/]+)$/.exec(request.url);
@@ -971,6 +979,7 @@ async function main() {
         waiting.get(resolve[1])?.({
           approved: request.body.decision === "approve",
           approval_id: resolve[1],
+          subject: subjects.get(resolve[1]),
           reason: request.body.reason,
         });
         return {};
@@ -985,7 +994,7 @@ async function main() {
       subject: {
         tmux_socket: "/tmp/tmux-test/default",
         pane_id: "%5",
-        pane_start: "linux-proc:42",
+        pane_start: "42",
         command: "node",
         cmdline: "node server.js",
         cwd: root,
@@ -1038,7 +1047,10 @@ async function main() {
       };
       await startSession(parentPi, ctx);
       const answer = await fromChild;
-      assert(answer.approved === true, "the child's pane approval was not granted");
+      assert(
+        answer.approved === true && answer.subject?.pane_id === "%5",
+        "the child's pane approval was not granted with its subject: " + JSON.stringify(answer),
+      );
       const prompt = ctx.selectCalls[0];
       assert(
         JSON.stringify(prompt.items) === JSON.stringify(["Deny once", "Allow once"]),
@@ -1088,7 +1100,7 @@ async function main() {
       const watched = await parentApi.requestApproval({
         kind: "process",
         summary: "Let Pi check that pid 42 is alive and read its log through AgentSH",
-        subject: { pid: "42", start_token: "linux-proc:7", cmdline: "make watch", cwd: root },
+        subject: { pid: "42", start_token: "7", cmdline: "make watch", cwd: root },
         actor: { kind: "tool", label: "Pi background_job" },
       });
       assert(watched.approved === false, "the process denial was not returned");
@@ -1097,6 +1109,26 @@ async function main() {
           ctx.selectCalls[2].title.includes("PID 42: make watch"),
         "process prompt lacks its details: " + ctx.selectCalls[2].title,
       );
+
+      // A refusal AgentSH gives at once (two pending, or a recent denial) is reported, not retried.
+      cooling = true;
+      const before = supervisor.requests.filter((r) => r.url.endsWith("/request_approval")).length;
+      let cooled;
+      try {
+        await parentApi.requestApproval(pane());
+      } catch (error) {
+        cooled = error;
+      }
+      assert(
+        /AgentSH refused the pane approval request: approval_cooldown/.test(cooled?.message),
+        "the cooldown refusal was unclear: " + cooled,
+      );
+      assert(
+        supervisor.requests.filter((r) => r.url.endsWith("/request_approval")).length ===
+          before + 1,
+        "a refused approval request was retried",
+      );
+      cooling = false;
 
       // A supervisor without request_approval asks to update AgentSH.
       unsupported = true;

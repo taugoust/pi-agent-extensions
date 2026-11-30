@@ -187,7 +187,37 @@ try {
     scope: "once",
   });
   const answered = await pending;
-  if (answered.result.approved !== true) throw new Error("request_approval was not approved");
+  if (answered.result.approved !== true || answered.result.subject?.pane_id !== "%3")
+    throw new Error("request_approval did not approve the subject it was asked for");
+  // Malformed subjects, a third pending request per lane and requests right after a denial are
+  // refused at once.
+  const refused = async (params, pattern) => {
+    let failure;
+    try {
+      await request("request_approval", { kind: "pane", summary: "s", ...params });
+    } catch (error) {
+      failure = error;
+    }
+    if (!pattern.test(failure?.message || "")) throw new Error(`not refused: ${failure}`);
+  };
+  await refused({ subject: { pane_id: "3" } }, /invalid subject/);
+  await refused({ subject: { pane_id: "%3", pane_start: "linux-proc:1" } }, /invalid subject/);
+  const lane = { kind: "subagent", subagent_id: "lane-1" };
+  const laneEvent = waitEvent(
+    (message) => message.id === "watch" && message.approval?.message === "a",
+  );
+  const first = request("request_approval", {
+    kind: "pane",
+    summary: "a",
+    subject: {},
+    actor: lane,
+  });
+  request("request_approval", { kind: "pane", summary: "b", subject: {}, actor: lane });
+  await refused({ subject: {}, actor: lane }, /already pending/);
+  const laneApproval = await laneEvent;
+  await request("resolve_approval", { approval_id: laneApproval.approval.id, decision: "deny" });
+  if ((await first).result.approved !== false) throw new Error("the denial was not returned");
+  await refused({ subject: {}, actor: lane }, /denied moments ago/);
 
   console.log("sandbox mock supervisor checks passed");
 } finally {

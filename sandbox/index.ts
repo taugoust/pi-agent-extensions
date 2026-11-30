@@ -2911,6 +2911,10 @@ class RestSupervisorClient {
         throw new Error(
           `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
         );
+      // AgentSH refuses at once while two once-only approvals of this lane are pending, or
+      // shortly after a denial. Say why; never retry on our own.
+      if (error instanceof RestHTTPError && error.statusCode >= 400 && error.statusCode < 500)
+        throw new Error(`AgentSH refused the ${request.kind} approval request: ${refusal(error)}`);
       throw error;
     }
     return approvalRequestResult(unwrapRestToolResponse<unknown>("request_approval", raw));
@@ -3657,11 +3661,26 @@ function approvalRequestResult(raw: unknown): AgentSHApprovalRequestResult {
   const value = objectField(raw);
   if (!value || typeof value.approved !== "boolean")
     throw new Error("AgentSH request_approval returned no decision");
+  const subject = objectField(value.subject);
   return {
     approved: value.approved,
     ...(typeof value.approval_id === "string" ? { approval_id: value.approval_id } : {}),
     ...(typeof value.reason === "string" ? { reason: value.reason.slice(0, 500) } : {}),
+    // What AgentSH approved, passed on unchanged for the caller to compare.
+    ...(subject ? { subject: { ...subject } } : {}),
   };
+}
+
+/** AgentSH's own words for a refused request_approval, bounded. */
+function refusal(error: RestHTTPError) {
+  try {
+    const body = JSON.parse(error.body);
+    const text = [body?.code, body?.error ?? body?.message].filter(
+      (part) => typeof part === "string" && part,
+    );
+    if (text.length) return safeExecText(text.join(": "), 300);
+  } catch {}
+  return `HTTP ${error.statusCode}`;
 }
 
 const READ_OPERATIONS = new Set(["read", "open", "stat", "access"]);

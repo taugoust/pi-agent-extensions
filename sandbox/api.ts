@@ -259,6 +259,8 @@ export type AgentSHApprovalRequestResult = {
   approved: boolean;
   approval_id?: string;
   reason?: string;
+  /** The subject AgentSH approved; callers adopt only if it equals the one they sent. */
+  subject?: Record<string, unknown>;
 };
 
 /** A watch's first read, which the user allowed, extended to the watch's later polls. */

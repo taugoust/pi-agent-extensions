@@ -43,6 +43,10 @@ const watchers = new Set();
 const approvals = new Map();
 // request_approval calls waiting for their approval to be resolved, by approval id.
 const waitingRequests = new Map();
+// Like AgentSH: at most two pending once-only approvals per lane, and a cooldown after a denial.
+const MAX_PENDING_PER_LANE = 2;
+const DENIAL_COOLDOWN_MS = Number(process.env.PI_AGENTSH_MOCK_APPROVAL_COOLDOWN_MS || "2000");
+const laneCooldowns = new Map();
 let fakeApprovalCreated = false;
 let server;
 
@@ -321,6 +325,27 @@ function handleRequestApproval(peer, id, params = {}) {
   const subject = params.subject && typeof params.subject === "object" ? params.subject : {};
   const actor = params.actor && typeof params.actor === "object" ? params.actor : undefined;
   const summary = typeof params.summary === "string" ? params.summary.slice(0, 500) : "";
+  if (
+    (subject.pane_id !== undefined && !/^%\d+$/.test(subject.pane_id)) ||
+    ["pid", "pane_start"].some((key) => subject[key] !== undefined && !/^\d+$/.test(subject[key]))
+  )
+    return send(peer, { id, ok: false, code: "invalid_request", error: "invalid subject" });
+  const lane = actor?.subagent_id || "parent";
+  if ((laneCooldowns.get(lane) ?? 0) > Date.now())
+    return send(peer, {
+      id,
+      ok: false,
+      code: "approval_cooldown",
+      error: "a pane or process approval was denied moments ago; wait before asking again",
+    });
+  const pending = [...waitingRequests.values()].filter((entry) => entry.lane === lane).length;
+  if (pending >= MAX_PENDING_PER_LANE)
+    return send(peer, {
+      id,
+      ok: false,
+      code: "approval_limit",
+      error: "two pane or process approvals are already pending for this lane",
+    });
   const target = String(params.kind === "pane" ? subject.pane_id : `pid ${subject.pid}`)
     .replace(/\s+/g, " ")
     .slice(0, 160);
@@ -349,7 +374,7 @@ function handleRequestApproval(peer, id, params = {}) {
       : {}),
   };
   approvals.set(approval.id, approval);
-  waitingRequests.set(approval.id, { peer, id });
+  waitingRequests.set(approval.id, { peer, id, lane, subject });
   broadcast({ event: "approval_pending", approval });
 }
 
@@ -370,12 +395,15 @@ function handleResolveApproval(peer, id, params = {}) {
   approvals.delete(approvalId);
   if (waiting) {
     waitingRequests.delete(approvalId);
+    if (params.decision !== "approve")
+      laneCooldowns.set(waiting.lane, Date.now() + DENIAL_COOLDOWN_MS);
     send(waiting.peer, {
       id: waiting.id,
       ok: true,
       result: {
         approved: params.decision === "approve",
         approval_id: approvalId,
+        subject: waiting.subject,
         ...(params.reason ? { reason: params.reason } : {}),
       },
     });
