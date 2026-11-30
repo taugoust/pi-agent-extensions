@@ -41,6 +41,8 @@ const worktree = resolve(argValue("--worktree", process.cwd()));
 
 const watchers = new Set();
 const approvals = new Map();
+// request_approval calls waiting for their approval to be resolved, by approval id.
+const waitingRequests = new Map();
 let fakeApprovalCreated = false;
 let server;
 
@@ -93,6 +95,7 @@ function metadata() {
     protocol_version: 1,
     mock: true,
     read_file: { byte_range: true },
+    approvals: { request_kinds: ["pane", "process"] },
     supported_ops: [
       "hello",
       "exec_bash",
@@ -101,6 +104,7 @@ function metadata() {
       "edit_file",
       "spawn_subagent",
       "watch_approvals",
+      "request_approval",
       "resolve_approval",
       "stop",
     ],
@@ -294,6 +298,27 @@ function handleWatchApprovals(peer, id, params = {}) {
     setTimeout(createFakeApproval, approvalDelayMs).unref?.();
 }
 
+// A pane or process approval that Pi asks for. It is listed like other approvals, with the
+// subject in fields, and the call waits until the approval is resolved once.
+function handleRequestApproval(peer, id, params = {}) {
+  if (params.kind !== "pane" && params.kind !== "process")
+    return send(peer, { id, ok: false, error: `unsupported approval kind: ${params.kind}` });
+  const subject = params.subject && typeof params.subject === "object" ? params.subject : {};
+  const actor = params.actor && typeof params.actor === "object" ? params.actor : undefined;
+  const approval = {
+    id: `approval-${params.kind}-${Date.now()}-${approvals.size}`,
+    session_id: sessionId,
+    kind: params.kind,
+    target: params.kind === "pane" ? subject.pane_id : subject.pid,
+    message: typeof params.summary === "string" ? params.summary.slice(0, 500) : "",
+    fields: { ...subject, ...(actor ? { actor } : {}) },
+    ...(actor ? { origin: { actor, subagent_id: actor.subagent_id } } : {}),
+  };
+  approvals.set(approval.id, approval);
+  waitingRequests.set(approval.id, { peer, id });
+  broadcast({ event: "approval_pending", approval });
+}
+
 function handleResolveApproval(peer, id, params = {}) {
   const approvalId =
     typeof params.approval_id === "string"
@@ -304,7 +329,23 @@ function handleResolveApproval(peer, id, params = {}) {
   if (!approvalId || !approvals.has(approvalId))
     return send(peer, { id, ok: false, error: `approval not found: ${approvalId || "<missing>"}` });
   const approval = approvals.get(approvalId);
+  const waiting = waitingRequests.get(approvalId);
+  // Pane and process approvals are once-only.
+  if (waiting && ((params.scope && params.scope !== "once") || params.scope_kind))
+    return send(peer, { id, ok: false, error: "pane and process approvals are once-only" });
   approvals.delete(approvalId);
+  if (waiting) {
+    waitingRequests.delete(approvalId);
+    send(waiting.peer, {
+      id: waiting.id,
+      ok: true,
+      result: {
+        approved: params.decision === "approve",
+        approval_id: approvalId,
+        ...(params.reason ? { reason: params.reason } : {}),
+      },
+    });
+  }
   send(peer, {
     id,
     ok: true,
@@ -337,6 +378,8 @@ async function handleMessage(peer, message) {
         return await handleSpawnSubagent(peer, id, params);
       case "watch_approvals":
         return handleWatchApprovals(peer, id, params);
+      case "request_approval":
+        return handleRequestApproval(peer, id, params);
       case "resolve_approval":
         return handleResolveApproval(peer, id, params);
       case "stop":

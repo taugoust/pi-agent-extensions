@@ -77,6 +77,8 @@ export type AgentSHSupervisorMetadata = {
     /** Whether exec_bash/{request_id}/signal delivers SIGINT/SIGTERM without cancelling. */
     signal?: unknown;
   };
+  /** Kinds that tools/request_approval accepts, such as "pane" and "process". */
+  approvals?: { request_kinds?: unknown };
   /** Whether read_file accepts byte_offset and returns base64 byte ranges with file identity. */
   read_file?: { byte_range?: unknown };
   [key: string]: unknown;
@@ -227,16 +229,33 @@ export type AgentSHApprovalResolution = {
 };
 
 /**
- * An approval Pi raises itself, for access AgentSH doesn't mediate: adopting a tmux pane
- * ("pane") or following a process and its log ("process"). It goes through the same rules,
- * classifier and prompt as AgentSH approvals, is answered once and is never remembered.
+ * A pane or process approval that AgentSH hosts (POST tools/request_approval). It reaches the
+ * parent's approval relay from the parent and from AgentSH children alike, and is once-only.
  */
-export type AgentSHLocalApprovalRequest = {
+export type AgentSHApprovalRequest = {
   kind: "pane" | "process";
-  target: string;
+  /** At most 500 bytes. */
+  summary: string;
   /** Everything the approval is bound to, including the pane or process start token. */
-  fields: Record<string, string | number>;
+  subject: {
+    tmux_socket?: string;
+    pane_id?: string;
+    pane_start?: string;
+    command?: string;
+    cwd?: string;
+    title?: string;
+    pid?: string;
+    start_token?: string;
+    cmdline?: string;
+    log_path?: string;
+  };
   actor?: AgentSHActor | Record<string, unknown>;
+};
+
+export type AgentSHApprovalRequestResult = {
+  approved: boolean;
+  approval_id?: string;
+  reason?: string;
 };
 
 /** A watch's first read, which the user allowed, extended to the watch's later polls. */
@@ -317,11 +336,11 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   spawnSubagent(params: JsonObject, options?: AgentSHSpawnSubagentOptions): Promise<unknown>;
   subagentAdapter?: AgentSHSubagentAdapter;
   resolveApproval(approvalId: string, resolution: AgentSHApprovalResolution): Promise<unknown>;
-  /** Ask for a Pi-side approval. Throws when nobody can answer it. */
+  /** Ask AgentSH for a pane or process approval and wait for the answer. */
   requestApproval(
-    request: AgentSHLocalApprovalRequest,
+    request: AgentSHApprovalRequest,
     options?: { signal?: AbortSignal },
-  ): Promise<AgentSHApprovalResolution>;
+  ): Promise<AgentSHApprovalRequestResult>;
   /**
    * Let later polls of a watch read the file whose first read the user allowed in the watch's
    * tool call. Polls carry the watch ID as their tool call ID. Returns false without such a read.

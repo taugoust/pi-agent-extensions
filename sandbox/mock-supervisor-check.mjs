@@ -133,6 +133,38 @@ try {
     reason: "mock check",
   });
 
+  // request_approval waits for its once-only approval, which is listed with its subject.
+  const pending = request("request_approval", {
+    kind: "pane",
+    summary: "Let Pi read, signal and cancel tmux pane %3 only",
+    subject: { tmux_socket: "/tmp/tmux/default", pane_id: "%3", command: "node" },
+    actor: { kind: "subagent", subagent_id: "child-1", tool_call_id: "call-1" },
+  });
+  const paneApproval = await waitEvent(
+    (message) => message.id === "watch" && message.approval?.kind === "pane",
+  );
+  if (paneApproval.approval.fields.pane_id !== "%3" || !paneApproval.approval.origin)
+    throw new Error(`pane approval listing ${JSON.stringify(paneApproval.approval)}`);
+  let scoped;
+  try {
+    await request("resolve_approval", {
+      approval_id: paneApproval.approval.id,
+      decision: "approve",
+      scope: "session",
+      scope_kind: "pane",
+    });
+  } catch (error) {
+    scoped = error;
+  }
+  if (!scoped) throw new Error("a scoped pane resolution was accepted");
+  await request("resolve_approval", {
+    approval_id: paneApproval.approval.id,
+    decision: "approve",
+    scope: "once",
+  });
+  const answered = await pending;
+  if (answered.result.approved !== true) throw new Error("request_approval was not approved");
+
   console.log("sandbox mock supervisor checks passed");
 } finally {
   child.kill("SIGTERM");

@@ -21,6 +21,7 @@ import { posix as posixPath } from "node:path";
 import {
   approvalActor,
   isLocalApproval,
+  localApprovalSubject,
   type ApprovalOrigin,
   type ApprovalRequest,
   type ApprovalResolution,
@@ -189,10 +190,10 @@ function commandName(word: string) {
 
 /** Why a pane or process must go to the user, if it must. */
 function localNeverAutoReason(approval: ApprovalRequest): string | undefined {
-  const fields = approval.fields || {};
+  const fields = localApprovalSubject(approval);
   const kind = (approval.kind || "").trim().toLowerCase();
   const subject = kind === "pane" ? "pane" : "process";
-  const lines = [text(fields.command), text(fields.command_line)].filter((value): value is string =>
+  const lines = [text(fields.command), text(fields.cmdline)].filter((value): value is string =>
     Boolean(value),
   );
   if (!lines.length) return `the ${subject}'s command is unknown`;
@@ -614,26 +615,17 @@ function classifierOrigin(approval: ApprovalRequest): ClassifierRequest["origin"
   };
 }
 
-const SUBJECT_FIELDS = [
-  "socket",
-  "pane_id",
-  "command",
-  "command_line",
-  "cwd",
-  "title",
-  "pid",
-  "log_path",
-  "grants",
-];
-
-function localSubject(fields: Record<string, unknown>) {
-  const subject: Record<string, string> = {};
-  for (const name of SUBJECT_FIELDS) {
-    const value = fields[name];
-    if (typeof value === "string" && value.trim()) subject[name] = value.slice(0, 1024);
-    else if (typeof value === "number" && Number.isFinite(value)) subject[name] = String(value);
-  }
-  return subject;
+/**
+ * The pane or process the classifier judges, without start tokens: they bind the approval to one
+ * identity but say nothing about the request.
+ */
+function localSubject(approval: ApprovalRequest) {
+  const {
+    pane_start: _paneStart,
+    start_token: _startToken,
+    ...subject
+  } = localApprovalSubject(approval);
+  return subject as Record<string, string>;
 }
 
 export function classifierRequest(
@@ -655,7 +647,7 @@ export function classifierRequest(
       command: text(fields.command),
       args: args.length ? args.slice(0, ARGS_LIMIT) : undefined,
       policy_message: text(approval.message),
-      subject: isLocalApproval(approval) ? localSubject(fields) : undefined,
+      subject: isLocalApproval(approval) ? localSubject(approval) : undefined,
     },
     origin: classifierOrigin(approval),
     session_workspace: context.workspaceRoots,
@@ -746,7 +738,13 @@ export function requestSignature(approval: ApprovalRequest, requesterCwd?: strin
     text(origin?.command) || "",
     stringList(origin?.args),
     text(origin?.cwd) || "",
-    text(fields.identity) || "",
+    // A pane or process approval names one identity; a new start token is a new request.
+    ...(isLocalApproval(approval)
+      ? [
+          localApprovalSubject(approval).pane_start || "",
+          localApprovalSubject(approval).start_token || "",
+        ]
+      : []),
   ]);
 }
 

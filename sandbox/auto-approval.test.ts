@@ -333,15 +333,14 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     kind: "pane",
     target: "%7 on /tmp/tmux-1000/default",
     fields: {
-      socket: "/tmp/tmux-1000/default",
+      tmux_socket: "/tmp/tmux-1000/default",
       pane_id: "%7",
       command: "node",
-      command_line: "node server.js --port 3000",
+      cmdline: "node server.js --port 3000",
       cwd: repo,
       title: "dev server",
-      start_token: "linux-proc:123",
-      identity: "abc",
-      grants: "read, signal and cancel this pane only",
+      pane_start: "linux-proc:123",
+      summary: "Let Pi read, signal and cancel this pane only",
       ...fields,
     },
   });
@@ -354,22 +353,22 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   const never = spyClassifier({ decision: "approve", reason: "asked" });
   const guarded = approver(never.classify);
   for (const [fields, reason] of [
-    [{ command: "bash", command_line: "-bash" }, /interactive shell bash/],
-    [{ command: "zsh", command_line: "/run/current-system/sw/bin/zsh" }, /shell zsh/],
-    [{ command: "fish", command_line: "fish" }, /shell fish/],
-    [{ command: "nu", command_line: "nu" }, /shell nu/],
-    [{ command: "sh", command_line: "sh -c 'read -s secret'" }, /shell sh/],
-    [{ command: "ssh", command_line: "ssh build-host" }, /ssh, which may prompt/],
-    [{ command: "sudo", command_line: "sudo make install" }, /sudo, which may prompt/],
-    [{ command: "su", command_line: "su -" }, /su, which may prompt/],
-    [{ command: "passwd", command_line: "passwd" }, /passwd/],
-    [{ command: "gpg", command_line: "gpg --decrypt notes.gpg" }, /gpg/],
-    [{ command: "pinentry-curses", command_line: "pinentry-curses" }, /pinentry-curses/],
-    [{ command: "op", command_line: "op signin" }, /op, which may prompt/],
-    [{ command: "pass", command_line: "pass show email" }, /pass, which may prompt/],
-    [{ command: "python3", command_line: "python3 deploy.py", title: "Password:" }, /secret/],
-    [{ command: "node", command_line: "node login.js --passphrase-prompt" }, /secret prompt/],
-    [{ command: "", command_line: "" }, /command is unknown/],
+    [{ command: "bash", cmdline: "-bash" }, /interactive shell bash/],
+    [{ command: "zsh", cmdline: "/run/current-system/sw/bin/zsh" }, /shell zsh/],
+    [{ command: "fish", cmdline: "fish" }, /shell fish/],
+    [{ command: "nu", cmdline: "nu" }, /shell nu/],
+    [{ command: "sh", cmdline: "sh -c 'read -s secret'" }, /shell sh/],
+    [{ command: "ssh", cmdline: "ssh build-host" }, /ssh, which may prompt/],
+    [{ command: "sudo", cmdline: "sudo make install" }, /sudo, which may prompt/],
+    [{ command: "su", cmdline: "su -" }, /su, which may prompt/],
+    [{ command: "passwd", cmdline: "passwd" }, /passwd/],
+    [{ command: "gpg", cmdline: "gpg --decrypt notes.gpg" }, /gpg/],
+    [{ command: "pinentry-curses", cmdline: "pinentry-curses" }, /pinentry-curses/],
+    [{ command: "op", cmdline: "op signin" }, /op, which may prompt/],
+    [{ command: "pass", cmdline: "pass show email" }, /pass, which may prompt/],
+    [{ command: "python3", cmdline: "python3 deploy.py", title: "Password:" }, /secret/],
+    [{ command: "node", cmdline: "node login.js --passphrase-prompt" }, /secret prompt/],
+    [{ command: "", cmdline: "" }, /command is unknown/],
   ] as const) {
     const decision = await guarded.decide(pane(fields), follow);
     assert.equal(decision.action, "ask", JSON.stringify(fields));
@@ -381,7 +380,8 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
       id: "process-1",
       kind: "process",
       target: "pid 42",
-      fields: { pid: 42, command_line: "/usr/bin/bash --login", log_path: "/tmp/x.log" },
+      // AgentSH may nest the subject under fields.subject.
+      fields: { subject: { pid: "42", cmdline: "/usr/bin/bash --login", log_path: "/tmp/x.log" } },
     },
     follow,
   );
@@ -407,9 +407,12 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.equal(never.calls.length, 2);
   assert.equal(never.calls[0].request.kind, "pane");
   assert.equal(never.calls[0].request.subject?.pane_id, "%7");
-  assert.equal(never.calls[0].request.subject?.command_line, "node server.js --port 3000");
-  assert.equal(never.calls[0].request.subject?.grants, "read, signal and cancel this pane only");
-  assert.ok(!("start_token" in (never.calls[0].request.subject ?? {})));
+  assert.equal(never.calls[0].request.subject?.cmdline, "node server.js --port 3000");
+  assert.equal(
+    never.calls[0].request.subject?.summary,
+    "Let Pi read, signal and cancel this pane only",
+  );
+  assert.ok(!("pane_start" in (never.calls[0].request.subject ?? {})));
 
   // An "ask" verdict goes to the user.
   const unclear = spyClassifier({ decision: "ask", reason: "the user asked about something else" });
@@ -419,8 +422,8 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
 
   // A new start token is a different request.
   assert.notEqual(
-    requestSignature(pane({ identity: "one" })),
-    requestSignature(pane({ identity: "two" })),
+    requestSignature(pane({ pane_start: "linux-proc:1" })),
+    requestSignature(pane({ pane_start: "linux-proc:2" })),
   );
 }
 

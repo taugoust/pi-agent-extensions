@@ -72,8 +72,8 @@ function stringField(value: unknown) {
 }
 
 /**
- * Approvals Pi raises itself for one exact pane or process. They are answered once and never
- * offer a session or permanent choice.
+ * Approvals of one exact pane or process, which Pi asks AgentSH for with request_approval. They
+ * are answered once and never offer a session or permanent choice.
  */
 export const LOCAL_APPROVAL_KINDS = new Set(["pane", "process"]);
 
@@ -81,10 +81,64 @@ export function isLocalApproval(a: ApprovalRequest) {
   return LOCAL_APPROVAL_KINDS.has((a.kind || "").trim().toLowerCase());
 }
 
-function fieldText(a: ApprovalRequest, name: string) {
-  const value = a.fields?.[name];
+/** What a pane or process approval is about, in AgentSH's request_approval subject names. */
+export type LocalApprovalSubject = {
+  summary?: string;
+  tmux_socket?: string;
+  pane_id?: string;
+  pane_start?: string;
+  command?: string;
+  cwd?: string;
+  title?: string;
+  pid?: string;
+  start_token?: string;
+  cmdline?: string;
+  log_path?: string;
+};
+
+const SUBJECT_KEYS = [
+  "tmux_socket",
+  "pane_id",
+  "pane_start",
+  "command",
+  "cwd",
+  "title",
+  "pid",
+  "start_token",
+  "cmdline",
+  "log_path",
+] as const;
+
+function subjectText(value: unknown) {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return stringField(value)?.trim();
+}
+
+/**
+ * The subject of a pane or process approval as AgentSH lists it. The listing shape isn't final,
+ * so this is the only place that reads it: subject keys under `fields`, under `fields.subject`
+ * or under a top-level `subject`, and the summary in `fields.summary` or `message`.
+ */
+export function localApprovalSubject(a: ApprovalRequest): LocalApprovalSubject {
+  const record = (value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const fields = record(a.fields);
+  const sources = [record((a as Record<string, unknown>).subject), record(fields.subject), fields];
+  const subject: LocalApprovalSubject = {};
+  for (const key of SUBJECT_KEYS) {
+    for (const source of sources) {
+      const value = subjectText(source[key]);
+      if (value) {
+        subject[key] = value.slice(0, 1024);
+        break;
+      }
+    }
+  }
+  const summary = subjectText(fields.summary) || subjectText(a.message);
+  if (summary) subject.summary = summary.slice(0, 500);
+  return subject;
 }
 
 export function approvalTitle(a: ApprovalRequest) {
@@ -326,15 +380,13 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       break;
     case "pane": {
       title = "Let Pi follow this tmux pane?";
-      const pane = fieldText(a, "pane_id") || "unknown pane";
-      const socket = fieldText(a, "socket");
-      details.push(`Pane ${pane}${socket ? ` on ${socket}` : ""}`);
-      const command = fieldText(a, "command_line") || fieldText(a, "command");
+      const subject = localApprovalSubject(a);
+      const socket = subject.tmux_socket ? ` on ${subject.tmux_socket}` : "";
+      details.push(`Pane ${subject.pane_id || "unknown"}${socket}`);
+      const command = subject.cmdline || subject.command;
       if (command) details.push(`Running: ${command}`);
-      const cwd = fieldText(a, "cwd");
-      if (cwd) details.push(`In: ${cwd}`);
-      const paneTitle = fieldText(a, "title");
-      if (paneTitle) details.push(`Title: ${paneTitle}`);
+      if (subject.cwd) details.push(`In: ${subject.cwd}`);
+      if (subject.title) details.push(`Title: ${subject.title}`);
       details.push(
         "Pi may read, signal and cancel this pane only. A replaced pane needs a new approval.",
       );
@@ -342,13 +394,11 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
     }
     case "process": {
       title = "Let Pi watch this process?";
-      const pid = fieldText(a, "pid") || "unknown";
-      const command = fieldText(a, "command_line");
-      details.push(`PID ${pid}${command ? `: ${command}` : ""}`);
-      const cwd = fieldText(a, "cwd");
-      if (cwd) details.push(`In: ${cwd}`);
-      const log = fieldText(a, "log_path");
-      if (log) details.push(`Log: ${log}`);
+      const subject = localApprovalSubject(a);
+      const command = subject.cmdline || subject.command;
+      details.push(`PID ${subject.pid || "unknown"}${command ? `: ${command}` : ""}`);
+      if (subject.cwd) details.push(`In: ${subject.cwd}`);
+      if (subject.log_path) details.push(`Log: ${subject.log_path}`);
       details.push(
         "Pi may check that this process is alive and read its log through AgentSH. It can't " +
           "signal or cancel it.",

@@ -74,7 +74,6 @@ import {
   approvalPresentation,
   approvalResolutionBody,
   approvalTitle,
-  LOCAL_APPROVAL_KINDS,
   resolveChoice,
   type ApprovalChoice,
   type ApprovalRequest,
@@ -147,7 +146,8 @@ import {
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
 import type {
   AgentSHExecutionTarget,
-  AgentSHLocalApprovalRequest,
+  AgentSHApprovalRequest,
+  AgentSHApprovalRequestResult,
   AgentSHPiAPI,
   AgentSHWatchReadGrant,
   DirenvRefreshOptions,
@@ -403,6 +403,11 @@ const SUPERVISOR_RECONNECT_INITIAL_MS = Number(
 const SUPERVISOR_RECOVERY_TRIGGER_MS = Number(
   sandboxSetting("PI_AGENTSH_RECOVERY_TRIGGER_MS") ||
     String(Math.min(2000, Math.max(0, Math.floor(SUPERVISOR_RECONNECT_TIMEOUT_MS / 3)))),
+);
+// request_approval waits for a person, so it isn't held to the generic tool budget. AgentSH's own
+// approval timeout normally ends the wait first.
+const APPROVAL_WAIT_TIMEOUT_MS = Number(
+  sandboxSetting("PI_AGENTSH_APPROVAL_WAIT_TIMEOUT_MS") || "86400000",
 );
 const APPROVAL_POLL_MS = Number(sandboxSetting("PI_AGENTSH_APPROVAL_POLL_MS") || "1500");
 const TOOL_REQUEST_TIMEOUT_MS = Number(
@@ -789,7 +794,8 @@ export function childExecutionCapabilityHeaders(
   path: string,
   processEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  if (!/\/tools\/exec_bash$/.test(path)) return {};
+  // A child's approval requests carry its capability too, so AgentSH relays them to the parent.
+  if (!/\/tools\/(?:exec_bash|request_approval)$/.test(path)) return {};
   const token = processEnv[AGENTSH_CHILD_CAPABILITY_ENV]?.trim();
   if (!token) return {};
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
@@ -1416,6 +1422,17 @@ class MockSupervisorClient {
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
       { signal: options.signal },
+    );
+  }
+
+  async requestApproval(
+    request: AgentSHApprovalRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AgentSHApprovalRequestResult> {
+    return approvalRequestResult(
+      await this.request("request_approval", approvalRequestBody(request), {
+        signal: options.signal,
+      }),
     );
   }
 
@@ -2864,6 +2881,36 @@ class RestSupervisorClient {
     return unwrapRestToolResponse<JsonObject>("read_file", raw);
   }
 
+  /** Ask AgentSH for a pane or process approval. Blocks until someone answers it. */
+  async requestApproval(
+    request: AgentSHApprovalRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AgentSHApprovalRequestResult> {
+    let raw: unknown;
+    try {
+      raw = await this.request(
+        "POST",
+        this.toolPath("request_approval"),
+        approvalRequestBody(request),
+        {
+          signal: options.signal,
+          timeoutMs: APPROVAL_WAIT_TIMEOUT_MS,
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof RestHTTPError &&
+        (error.domainCode === "unsupported_endpoint" ||
+          (error.statusCode === 404 && !restHTTPErrorIsSessionNotFound(error)))
+      )
+        throw new Error(
+          `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
+        );
+      throw error;
+    }
+    return approvalRequestResult(unwrapRestToolResponse<unknown>("request_approval", raw));
+  }
+
   async writeFile(path: string, content: string, options: WriteFileOptions = {}) {
     const file = restFileRequest(this.#metadata, path, options.cwd);
     const raw = await this.request(
@@ -3256,6 +3303,13 @@ class LegacyApprovalUIClient {
   async readFile(_path: string, _options: ReadFileOptions = {}) {
     return restUnsupported("read_file");
   }
+
+  async requestApproval(
+    _request: AgentSHApprovalRequest,
+    _options: { signal?: AbortSignal } = {},
+  ): Promise<AgentSHApprovalRequestResult> {
+    return restUnsupported("request_approval");
+  }
   async writeFile(_path: string, _content: string, _options: WriteFileOptions = {}) {
     return restUnsupported("write_file");
   }
@@ -3569,99 +3623,33 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
   }
 }
 
-/**
- * Answer an approval Pi raises itself, such as adopting a tmux pane. It takes the same path as
- * AgentSH approvals: automatic answers first, then the prompt. It is answered once and never
- * remembered. Throws when nobody can answer it.
- */
-async function requestLocalApproval(
-  state: SupervisorState,
-  request: AgentSHLocalApprovalRequest,
-  signal?: AbortSignal,
-): Promise<ApprovalResolution> {
-  const kind = typeof request?.kind === "string" ? request.kind : "";
-  if (!LOCAL_APPROVAL_KINDS.has(kind)) throw new Error(`Unsupported Pi approval kind ${kind}`);
-  // The parent answers a child's approvals, but only those AgentSH raises.
-  if (isAgentSHChildProcess())
-    throw new Error(
-      `No approver for this ${kind}: AgentSH subagents can't ask the parent; ask the parent ` +
-        "to adopt it",
-    );
-  if (state.shuttingDown) throw new Error(`No approver for this ${kind}: Pi is shutting down`);
-  const fields: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(request.fields || {}))
-    if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value)))
-      fields[name] = value;
-  const approval: ApprovalRequest = {
-    id: `pi-${kind}-${randomUUID()}`,
-    created_at: new Date().toISOString(),
-    session_id: state.sessionId || undefined,
-    kind,
-    target: typeof request.target === "string" ? request.target : "",
-    actor: request.actor && typeof request.actor === "object" ? request.actor : undefined,
-    fields,
+/** The request_approval body: kind, a summary of at most 500 bytes, string subject fields. */
+function approvalRequestBody(request: AgentSHApprovalRequest) {
+  if (request?.kind !== "pane" && request?.kind !== "process")
+    throw new Error(`Unsupported approval kind ${String(request?.kind)}`);
+  const subject: Record<string, string> = {};
+  for (const [key, value] of Object.entries(request.subject || {}))
+    if (typeof value === "string" && value) subject[key] = value;
+  return {
+    kind: request.kind,
+    summary: Buffer.from(String(request.summary || ""), "utf8")
+      .subarray(0, 500)
+      .toString("utf8")
+      .replace(/\uFFFD$/, ""),
+    subject,
+    ...(request.actor ? { actor: request.actor } : {}),
   };
-  const ctx = state.ctx;
-  const context = autoApprovalContext(state, approval);
-  const approver = state.autoApprover;
-  if (approver) {
-    try {
-      const decision = await approver.decide(approval, context, signal);
-      const record = autoDecisionRecord(approval, decision, context.requester);
-      if (decision.source !== "disabled" && decision.source !== "never-auto")
-        recordAutoDecision(state, approval, record);
-      if (decision.action === "approve") {
-        notify(
-          ctx,
-          `Auto-approved: ${approvalTitle(approval)} (${decision.source}: ${decision.reason})`,
-          "info",
-        );
-        return { ...decision.resolution, scope: "once" };
-      }
-    } catch (error) {
-      notify(ctx, `AgentSH auto-approval failed: ${asError(error).message}`, "warning");
-    }
-  }
-  if (signal?.aborted) throw new Error(`The ${kind} approval was cancelled`);
-  if (!ctx?.hasUI)
-    throw new Error(`No approver for this ${kind}: this Pi session has no UI to ask in`);
-  const choices = approvalChoices(approval);
-  const prompt = state.promptChain
-    .catch(() => undefined)
-    .then(async () => {
-      if (signal?.aborted || state.shuttingDown) return undefined;
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      signal?.addEventListener("abort", abort, { once: true });
-      state.promptAbortControllers.set(approval.id, controller);
-      try {
-        ringApprovalBell();
-        return await showApprovalPrompt(ctx, approval, choices, controller.signal);
-      } finally {
-        signal?.removeEventListener("abort", abort);
-        state.promptAbortControllers.delete(approval.id);
-      }
-    });
-  state.promptChain = prompt.then(
-    () => undefined,
-    () => undefined,
-  );
-  const choice = await prompt;
-  // Every choice is once-only; anything else, including dismissing the prompt, denies.
-  const selected = resolveChoice(choices, choice);
-  const resolution: ApprovalResolution = {
-    decision: selected.decision,
-    scope: "once",
-    reason: selected.reason,
+}
+
+function approvalRequestResult(raw: unknown): AgentSHApprovalRequestResult {
+  const value = objectField(raw);
+  if (!value || typeof value.approved !== "boolean")
+    throw new Error("AgentSH request_approval returned no decision");
+  return {
+    approved: value.approved,
+    ...(typeof value.approval_id === "string" ? { approval_id: value.approval_id } : {}),
+    ...(typeof value.reason === "string" ? { reason: value.reason.slice(0, 500) } : {}),
   };
-  approver?.recordUserResolution(approval, context, resolution);
-  const approved = resolution.decision === "approve";
-  notify(
-    ctx,
-    `${approved ? "Approved" : "Denied"}: ${approvalTitle(approval)}`,
-    approved ? "info" : "warning",
-  );
-  return resolution;
 }
 
 const READ_OPERATIONS = new Set(["read", "open", "stat", "access"]);
@@ -4764,7 +4752,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       return await requireApprovalClient(state).resolveApproval(approvalId, resolution);
     },
     async requestApproval(request, options = {}) {
-      return await requestLocalApproval(state, request, options.signal);
+      return await requireClient(state).requestApproval(request, options);
     },
     grantWatchReads(grant) {
       return grantWatchReads(state, grant);

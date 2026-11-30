@@ -19,6 +19,7 @@ assert.deepEqual(Object.keys(approvalModel).sort(), [
   "approvalResolutionBody",
   "approvalTitle",
   "isLocalApproval",
+  "localApprovalSubject",
   "resolveChoice",
 ]);
 
@@ -508,23 +509,34 @@ for (const testCase of bodyCases) {
 // no session or permanent choice even when scope fields are present.
 {
   const pane: ApprovalRequest = {
-    id: "pi-pane-1",
+    id: "approval-pane-1",
     kind: "pane",
-    target: "%7 on /tmp/tmux-1000/default",
+    target: "%7",
+    message: "Let Pi read, signal and cancel tmux pane %7 only",
     actor: { kind: "subagent", label: "Pi background_job", subagent_id: "child-1" },
     fields: {
-      socket: "/tmp/tmux-1000/default",
+      tmux_socket: "/tmp/tmux-1000/default",
       pane_id: "%7",
+      pane_start: "linux-proc:1",
       command: "node",
-      command_line: "node server.js",
+      cmdline: "node server.js",
       cwd: "/workspace",
       title: "dev",
-      start_token: "linux-proc:1",
       scope_kind: "file",
       scope_key: "file:read:/workspace",
       scope_options: [{ scope_kind: "file-tree", scope_key: "file-tree:read:/", scope_path: "/" }],
     },
   };
+  assert.deepEqual(approvalModel.localApprovalSubject(pane), {
+    tmux_socket: "/tmp/tmux-1000/default",
+    pane_id: "%7",
+    pane_start: "linux-proc:1",
+    command: "node",
+    cmdline: "node server.js",
+    cwd: "/workspace",
+    title: "dev",
+    summary: "Let Pi read, signal and cancel tmux pane %7 only",
+  });
   assert.deepEqual(approvalPresentation(pane), {
     title: "Let Pi follow this tmux pane?",
     details: [
@@ -544,12 +556,25 @@ for (const testCase of bodyCases) {
       ["Allow once", "approve", "once", undefined],
     ],
   );
+  // The subject may also be nested under fields.subject or sit at the top level.
   const process: ApprovalRequest = {
-    id: "pi-process-1",
+    id: "approval-process-1",
     kind: "process",
     target: "pid 42",
-    fields: { pid: 42, command_line: "make watch", cwd: "/workspace", log_path: "/tmp/build.log" },
+    fields: {
+      summary: "Let Pi watch pid 42",
+      subject: { pid: "42", cmdline: "make watch", cwd: "/workspace", log_path: "/tmp/build.log" },
+    },
   };
+  assert.equal(approvalModel.localApprovalSubject(process).summary, "Let Pi watch pid 42");
+  assert.equal(
+    approvalModel.localApprovalSubject({
+      id: "approval-process-2",
+      kind: "process",
+      subject: { pid: 7 },
+    } as ApprovalRequest).pid,
+    "7",
+  );
   assert.deepEqual(approvalPresentation(process), {
     title: "Let Pi watch this process?",
     details: [
