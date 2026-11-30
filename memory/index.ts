@@ -285,6 +285,7 @@ export default function memoryExtension(
   let currentContext: any;
   let settled = false;
   let uiPromptActive = false;
+  let unsubscribePaseoInput: (() => void) | undefined;
 
   const readSettings = dependencies?.readSettings ?? readMemorySettings;
   const openDatabase =
@@ -417,6 +418,20 @@ export default function memoryExtension(
     autoTimer.unref?.();
   }
 
+  function handlePaseoInput(event: unknown): void {
+    const ctx = currentContext;
+    if (closed || settings.enabled === false || !isMainInteractiveContext(ctx)) return;
+    if (!ctx || !getStore(ctx)) return;
+    const text = (event as { text?: unknown } | undefined)?.text;
+    if (typeof text !== "string") return;
+    const input = text.trim();
+    if (!input || input.length > MAX_INPUT_CHARS) return;
+    confirmedInputs.push({ id: ++nextInputId, text: input });
+    if (confirmedInputs.length > MAX_INPUT_COUNT) confirmedInputs.shift();
+    clearAutoTimer();
+    if (settled) scheduleAutoLearning(ctx);
+  }
+
   registerSearchTool(pi, getStore);
 
   pi.on("input", (event: InputEvent, ctx) => {
@@ -429,6 +444,8 @@ export default function memoryExtension(
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    unsubscribePaseoInput?.();
+    unsubscribePaseoInput = pi.events.on("paseo:user-input", handlePaseoInput);
     recordActivity();
     uiPromptActive = false;
     clearPendingHint();
@@ -584,6 +601,8 @@ export default function memoryExtension(
   }
 
   pi.on("session_shutdown", () => {
+    unsubscribePaseoInput?.();
+    unsubscribePaseoInput = undefined;
     recordActivity();
     clearPendingHint();
     currentContext = undefined;

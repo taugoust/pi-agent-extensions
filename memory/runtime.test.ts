@@ -35,6 +35,7 @@ function modelResult() {
 async function runtimeFixture(t: any, options: any = {}) {
   const root = await mkdtemp(join(process.env.XDG_STATE_HOME!, "runtime-"));
   const events = new Map<string, Function>();
+  const busEvents = new Map<string, Set<Function>>();
   const commands = new Map<string, any>();
   const tools = new Map<string, any>();
   const calls: any[] = [];
@@ -53,6 +54,17 @@ async function runtimeFixture(t: any, options: any = {}) {
     on: (event: string, handler: Function) => events.set(event, handler),
     registerCommand: (name: string, command: any) => commands.set(name, command),
     registerTool: (tool: any) => tools.set(tool.name, tool),
+    events: {
+      on: (event: string, handler: Function) => {
+        const listeners = busEvents.get(event) ?? new Set<Function>();
+        listeners.add(handler);
+        busEvents.set(event, listeners);
+        return () => listeners.delete(handler);
+      },
+      emit: (event: string, data: unknown) => {
+        for (const handler of busEvents.get(event) ?? []) handler(data);
+      },
+    },
   };
   const complete = (...args: any[]) => {
     calls.push(args);
@@ -120,6 +132,9 @@ async function runtimeFixture(t: any, options: any = {}) {
     },
   };
   const emit = (event: string, data: any = {}, context = ctx) => events.get(event)?.(data, context);
+  const emitBus = (event: string, data: unknown) => {
+    for (const handler of busEvents.get(event) ?? []) handler(data);
+  };
   const command = (args: string, context = ctx) => commands.get("memory").handler(args, context);
   const search = async (query: string, context = ctx) => {
     const result = await tools
@@ -134,6 +149,7 @@ async function runtimeFixture(t: any, options: any = {}) {
   });
   return {
     emit,
+    emitBus,
     command,
     search,
     calls,
@@ -214,6 +230,97 @@ test("auto learning requires three confirmed turns and thirty seconds settled id
   await reviewChoice(fixture, "helix", "accept");
   assert.match(await fixture.search("helix"), /helix/);
   assertPendingHint(fixture, 1);
+});
+
+test("Paseo receipts count accepted human prompts, including expanded slash routes", async (t) => {
+  const fixture = await runtimeFixture(t);
+  await fixture.emit("session_start");
+  for (const text of [
+    "Paseo preference: use helix.",
+    "/template preference",
+    "/skill:preference keep changes small",
+  ]) {
+    fixture.emitBus("paseo:user-input", { text });
+  }
+  for (const text of ["extension notice one", "extension notice two", "extension notice three"]) {
+    await fixture.emit("input", { source: "extension", text });
+    await fixture.emit("before_agent_start", { messageType: "user", prompt: text });
+  }
+  await fixture.command("learn");
+  await flushTasks();
+  assert.equal(fixture.calls.length, 1);
+  const prompt = JSON.stringify(fixture.calls[0]![1]);
+  assert.match(prompt, /Paseo preference: use helix/);
+  assert.match(prompt, /\/template preference/);
+  assert.match(prompt, /\/skill:preference keep changes small/);
+  assert.doesNotMatch(prompt, /extension notice/);
+});
+
+test("Paseo receipts before agent_settled wait for the full settled idle interval", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t);
+  await fixture.emit("session_start");
+  for (let index = 0; index < 3; index += 1) {
+    fixture.emitBus("paseo:user-input", { text: `Paseo preference ${index}` });
+  }
+  await advance(60_000);
+  assert.equal(fixture.calls.length, 0);
+  await fixture.emit("agent_settled");
+  await advance(29_999);
+  assert.equal(fixture.calls.length, 0);
+  await advance(1);
+  assert.equal(fixture.calls.length, 1);
+});
+
+test("Paseo receipt after agent_settled schedules the full idle interval", async (t) => {
+  const advance = autoClock(t);
+  const fixture = await runtimeFixture(t);
+  await fixture.emit("session_start");
+  await fixture.emit("agent_settled");
+  for (let index = 0; index < 3; index += 1) {
+    fixture.emitBus("paseo:user-input", { text: `Paseo preference ${index}` });
+  }
+  await advance(29_999);
+  assert.equal(fixture.calls.length, 0);
+  await advance(1);
+  assert.equal(fixture.calls.length, 1);
+});
+
+test("Paseo receipts reject malformed, oversized, and post-shutdown input", async (t) => {
+  const fixture = await runtimeFixture(t);
+  await fixture.emit("session_start");
+  fixture.emitBus("paseo:user-input", null);
+  fixture.emitBus("paseo:user-input", { text: "   " });
+  fixture.emitBus("paseo:user-input", { text: "x".repeat(2001) });
+  await fixture.command("learn");
+  assert.equal(fixture.calls.length, 0);
+  await fixture.emit("session_shutdown");
+  for (let index = 0; index < 3; index += 1) {
+    fixture.emitBus("paseo:user-input", { text: `late Paseo input ${index}` });
+  }
+  await fixture.command("learn");
+  assert.equal(fixture.calls.length, 0);
+});
+
+test("Paseo receipts fail closed when disabled or in a worker", async (t) => {
+  const disabled = await runtimeFixture(t, { enabled: false });
+  await disabled.emit("session_start");
+  disabled.emitBus("paseo:user-input", { text: "disabled Paseo input" });
+  await disabled.command("learn");
+  assert.equal(disabled.calls.length, 0);
+
+  const worker = await runtimeFixture(t);
+  const previous = process.env.PI_SUBAGENT_ID;
+  process.env.PI_SUBAGENT_ID = "fake-worker";
+  try {
+    await worker.emit("session_start");
+    worker.emitBus("paseo:user-input", { text: "worker Paseo input" });
+    await worker.command("learn");
+    assert.equal(worker.calls.length, 0);
+  } finally {
+    if (previous === undefined) delete process.env.PI_SUBAGENT_ID;
+    else process.env.PI_SUBAGENT_ID = previous;
+  }
 });
 
 test("auto learning requires three new turns after consuming its previous batch", async (t) => {
