@@ -90,7 +90,10 @@ try {
     throw new Error(`read_file returned ${JSON.stringify(read.result.text)}`);
 
   // Byte mode follows logs: base64 ranges, the file's identity, and empty reads past the end.
-  if (hello.result.metadata.read_file?.byte_range !== true)
+  if (
+    hello.result.metadata.read_file?.byte_range !== true ||
+    hello.result.metadata.read_file?.expect_identity !== true
+  )
     throw new Error("hello does not advertise read_file byte ranges");
   const bytes = await request("read_file", { path: "file.txt", byte_offset: 6, max_bytes: 3 });
   if (

@@ -423,8 +423,9 @@ fallback, when the supervisor is unavailable, isn't the REST supervisor, or does
 
 In that mode, logs of watches and of pid adoption are read through the supervisor's `read_file` in
 byte mode, so its file policy and approvals apply; this needs a supervisor that advertises
-`read_file.byte_range`. The first read happens in the tool call, so any approval prompt belongs to
-it, and the watch service then follows the log over the supervisor socket, with at most one read in
+`read_file.byte_range`, and watches also need `read_file.expect_identity` (otherwise the error says
+to update AgentSH). The first read happens in the tool call, so any approval prompt belongs to it,
+and the watch service then follows the log over the supervisor socket, with at most one read in
 flight per watch and a growing pause after read errors. Each later read names the device and inode
 of the first one (`expect_device`, `expect_inode`), so AgentSH returns no content from another file.
 When AgentSH reports `file_identity_changed`, the watch records a rotation and reads the new file

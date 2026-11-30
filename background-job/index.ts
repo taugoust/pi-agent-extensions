@@ -186,6 +186,13 @@ export function supervisedLogAccess(
   const readFile = metadata?.read_file as Record<string, unknown> | undefined;
   if (readFile?.byte_range !== true)
     throw new Error("The AgentSH supervisor can't read logs by byte range; update AgentSH");
+  // Watch polls name the file's identity, and the watch read grant relies on AgentSH enforcing
+  // it. An older supervisor ignores the expectation, so watches refuse it.
+  if (!options.inProcessOnly && readFile?.expect_identity !== true)
+    throw new Error(
+      "The AgentSH supervisor can't check that a watched log is still the same file; " +
+        "update AgentSH",
+    );
   if (!state.sessionId || !isAbsolute(state.socketPath))
     throw new Error("The AgentSH supervisor session is unknown; refusing to read logs");
   const read = api.readFile.bind(api);

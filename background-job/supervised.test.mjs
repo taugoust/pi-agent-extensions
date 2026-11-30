@@ -224,7 +224,7 @@ let supervisorState = {
 };
 let supervisorMetadata = {
   background_exec: { supported: true, max_concurrency: 4, signal: true },
-  read_file: { byte_range: true },
+  read_file: { byte_range: true, expect_identity: true },
   approvals: { request_kinds: ["pane", "process"] },
 };
 // AgentSH request_approval: each request is recorded and answered by approvalAnswer.
@@ -712,7 +712,26 @@ try {
   );
   supervisorMetadata = {
     background_exec: { supported: true, signal: true },
+    read_file: { byte_range: true, expect_identity: true },
+    approvals: { request_kinds: ["pane", "process"] },
+  };
+  // Nor can one that ignores the expected file identity, and no read or grant happens.
+  const readsBeforeOld = inProcessReads.length;
+  const grantsBeforeOld = watchGrants.length;
+  supervisorMetadata = {
+    background_exec: { supported: true, signal: true },
     read_file: { byte_range: true },
+    approvals: { request_kinds: ["pane", "process"] },
+  };
+  await assert.rejects(
+    call({ action: "watch", log_path: logFile, patterns: [{ name: "x", match: "x" }] }),
+    /can't check that a watched log is still the same file; update AgentSH/,
+  );
+  assert.equal(inProcessReads.length, readsBeforeOld, "a watch read without identity checks");
+  assert.equal(watchGrants.length, grantsBeforeOld, "a watch grant without identity checks");
+  supervisorMetadata = {
+    background_exec: { supported: true, signal: true },
+    read_file: { byte_range: true, expect_identity: true },
     approvals: { request_kinds: ["pane", "process"] },
   };
   assert.equal((await call({ action: "watches" })).details.watches.length, watchesBefore);

@@ -80,7 +80,11 @@ export type AgentSHSupervisorMetadata = {
   /** Kinds that tools/request_approval accepts, such as "pane" and "process". */
   approvals?: { request_kinds?: unknown };
   /** Whether read_file accepts byte_offset and returns base64 byte ranges with file identity. */
-  read_file?: { byte_range?: unknown };
+  read_file?: {
+    byte_range?: unknown;
+    /** Whether byte mode honours expect_device/expect_inode. */
+    expect_identity?: unknown;
+  };
   [key: string]: unknown;
 };
 

@@ -98,7 +98,7 @@ function metadata() {
     owner_pid: process.pid,
     protocol_version: 1,
     mock: true,
-    read_file: { byte_range: true },
+    read_file: { byte_range: true, expect_identity: true },
     approvals: { request_kinds: ["pane", "process"] },
     supported_ops: [
       "hello",
