@@ -507,32 +507,57 @@ test(
       assert.equal(after.reap.phase, "cleaned");
     }),
 );
-test(
-  "marked completion without durable removal evidence cannot authorize missing-path " + "cleanup",
-  async () =>
-    fixture(async (_root, records) => {
-      const row = { ...records[0], released: true };
-      await saveOwnedWorktree(row);
-      const ctx = {
-        cwd: process.cwd(),
-        sessionManager: { getSessionId: () => row.ownerSessionId },
-        isIdle: () => true,
-        hasPendingMessages: () => false,
-      };
-      const completionHost = ownedWorktreeCompletionHost(ctx, async () => ({
-        active: false,
-        retained: false,
-      }));
-      await markWorktreeComplete(completionHost, row.taskId, "fixture completion reviewed");
-      await git(["worktree", "remove", row.path], row.repo);
-      await assert.rejects(reapOwnedWorktrees(req(records)), /missing before reap intent/);
-      const after = (await ownedWorktrees(row.ownerSessionId)).find(
-        (item) => item.taskId === row.taskId,
-      );
-      assert.equal(after.completion.phase, "marked");
-      assert.equal(after.reap, undefined);
-    }),
-);
+test("reap reconciles a marked completion with a missing path and retains its branch", async () =>
+  fixture(async (_root, records) => {
+    const row = { ...records[0], released: true };
+    await saveOwnedWorktree(row);
+    const ctx = {
+      cwd: process.cwd(),
+      sessionManager: { getSessionId: () => row.ownerSessionId },
+      isIdle: () => true,
+      hasPendingMessages: () => false,
+    };
+    const completionHost = ownedWorktreeCompletionHost(ctx, async () => ({
+      active: false,
+      retained: false,
+    }));
+    await markWorktreeComplete(completionHost, row.taskId, "fixture completion reviewed");
+    await git(["worktree", "remove", row.path], row.repo);
+    const report = await reapOwnedWorktrees(req(records));
+    assert.equal(report.removed.length, 3);
+    const after = (await ownedWorktrees(row.ownerSessionId)).find(
+      (item) => item.taskId === row.taskId,
+    );
+    assert.equal(after.completion.phase, "marked");
+    assert.equal(after.reap.phase, "cleaned");
+    assert.equal((await git(["rev-parse", row.branch], row.repo)).trim(), row.unmergedOid);
+  }));
+test("marked completion reconciles an externally removed path and branch", async () =>
+  fixture(async (_root, records) => {
+    const row = { ...records[0], released: true };
+    await saveOwnedWorktree(row);
+    const context = {
+      cwd: process.cwd(),
+      sessionManager: { getSessionId: () => row.ownerSessionId },
+      isIdle: () => true,
+      hasPendingMessages: () => false,
+    };
+    const completionHost = ownedWorktreeCompletionHost(context, async () => ({
+      active: false,
+      retained: false,
+    }));
+    await markWorktreeComplete(completionHost, row.taskId, "fixture completion reviewed");
+    await git(["worktree", "remove", row.path], row.repo);
+    await git(["update-ref", "-d", `refs/heads/${row.branch}`, row.unmergedOid], row.repo);
+    const report = await reapOwnedWorktrees(req(records));
+    assert.equal(report.removed.length, 3);
+    assert.equal(
+      (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId).reap
+        .phase,
+      "cleaned",
+    );
+    assert.equal((await git(["branch", "--list", row.branch], row.repo)).trim(), "");
+  }));
 test("cleaned phase refuses a reused worktree path", async () =>
   fixture(async (_root, records) => {
     const request = req(records);
@@ -629,6 +654,99 @@ test("partial cleanup leaves dirty later child and root for a repaired retry", a
     assert.ok(
       (await ownedWorktrees()).find((row) => row.taskId === records[0].taskId).reap.phase ===
         "cleaned",
+    );
+  }));
+test("ignored-only generated output is removable but untracked work remains protected", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    await fs.appendFile(join(target.commonDir, "info", "exclude"), "\ntarget/\n");
+    await fs.mkdir(join(target.path, "target", "debug"), { recursive: true });
+    await fs.writeFile(join(target.path, "target", "debug", "artifact"), "ignored\n");
+    const status = await git(
+      ["status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"],
+      target.path,
+    );
+    assert.match(status, /!! target\//);
+    assert.ok(await fs.stat(target.path));
+    const protectedTarget = records[2];
+    await fs.writeFile(join(protectedTarget.path, "untracked"), "keep\n");
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    assert.equal(await fs.readFile(join(protectedTarget.path, "untracked"), "utf8"), "keep\n");
+    await fs.rm(join(protectedTarget.path, "untracked"));
+    const report = await reapOwnedWorktrees(req(records));
+    assert.equal(report.removed.length, 3);
+    await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
+    await assert.rejects(fs.stat(protectedTarget.path), { code: "ENOENT" });
+  }));
+test(
+  "reap reconciles a missing unstarted path and retains its branch " + "after Git deregisters it",
+  async () =>
+    fixture(async (_root, records) => {
+      const root = records[0];
+      await git(["worktree", "remove", root.path], root.repo);
+      const worktrees = await git(["worktree", "list", "--porcelain"], root.repo);
+      assert.equal(worktrees.includes(root.path), false);
+      assert.equal((await reapOwnedWorktrees(req(records))).removed.length, 3);
+      assert.equal(
+        (await ownedWorktrees(root.ownerSessionId)).find((row) => row.taskId === root.taskId).reap
+          .phase,
+        "cleaned",
+      );
+      assert.equal((await git(["rev-parse", root.branch], root.repo)).trim(), root.unmergedOid);
+      await git(["cat-file", "-e", `${root.unmergedOid}^{commit}`], root.repo);
+    }),
+);
+test("missing paths still listed by Git remain protected", async () =>
+  fixture(async (_root, records) => {
+    const row = records[0];
+    await fs.rm(row.path, { recursive: true });
+    const listed = await git(["worktree", "list", "--porcelain"], row.repo);
+    assert.equal(listed.includes(row.path), true);
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    assert.equal((await git(["rev-parse", row.branch], row.repo)).trim(), row.unmergedOid);
+    assert.equal(
+      (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId).reap,
+      undefined,
+    );
+  }));
+test("reap reconciles a missing path after Git deregisters it and preserves its branch", async () =>
+  fixture(async (_root, records) => {
+    const request = req(records);
+    const safety = request.context.safety;
+    const context = {
+      cwd: request.context.cwd,
+      isIdle: request.context.isIdle,
+      hasPendingMessages: request.context.hasPendingMessages,
+      sessionManager: { getSessionId: () => actor },
+    };
+    const host = ownedWorktreeReapHost(
+      context,
+      safety,
+      undefined,
+      undefined,
+      request.root,
+      request.descendants,
+      request.ownedSessionIds,
+    );
+    const remove = host.removeForReap;
+    let interrupt = true;
+    host.removeForReap = async (...args) => {
+      await remove(...args);
+      if (interrupt) {
+        interrupt = false;
+        throw new Error("simulated interruption after Git removal");
+      }
+    };
+    await assert.rejects(reapOwnedWorktrees(host, request));
+    const root = records[1];
+    const listed = await git(["worktree", "list", "--porcelain"], root.repo);
+    assert.equal(listed.includes(root.path), false);
+    assert.equal((await reapOwnedWorktrees(request)).removed.length, 3);
+    assert.equal((await git(["rev-parse", root.branch], root.repo)).trim(), root.unmergedOid);
+    assert.equal(
+      (await ownedWorktrees(root.ownerSessionId)).find((row) => row.taskId === root.taskId).reap
+        .phase,
+      "cleaned",
     );
   }));
 test("recovery handles physical removal before the durable phase save", async () =>
