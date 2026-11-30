@@ -18,6 +18,7 @@ import { Text } from "@mariozechner/pi-tui";
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
+  isAgentSHChildProcess,
   type AgentSHRuntimeState,
 } from "../shared/agentsh-mode.ts";
 import {
@@ -132,6 +133,11 @@ export function supervisedLaunch(
   toolCallId: string,
 ): SupervisedLaunch {
   if (!api) throw new Error("The AgentSH supervisor API is unavailable; refusing background start");
+  // A child's requests carry its capability, and AgentSH keeps background lanes for the parent.
+  if (isAgentSHChildProcess())
+    throw new Error(
+      "Background jobs are unavailable in AgentSH subagents; ask the parent to run it",
+    );
   const state = api.getSupervisorState();
   if (state.protocol !== "rest" || !state.active) {
     throw new Error(

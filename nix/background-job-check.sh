@@ -130,7 +130,7 @@ PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/com
 PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
-env -u PI_SUPERVISED -u PI_AUTO -u AGENTSH_SESSION_SUPERVISOR \
+env -u PI_SUPERVISED -u PI_AUTO -u AGENTSH_SESSION_SUPERVISOR -u AGENTSH_CHILD_CAPABILITY \
   PI_CODING_AGENT_DIR="$workdir/supervised-agent" \
   node "$outdir/background-job/supervised.test.mjs"
 cp "$FIXTURES/contract.mjs" "$workdir/contract.mjs"

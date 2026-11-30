@@ -177,6 +177,12 @@ assert.throws(
     ),
   /doesn't support background commands: ptrace is enabled/,
 );
+process.env.AGENTSH_CHILD_CAPABILITY = "child-token";
+assert.throws(
+  () => supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call"),
+  /unavailable in AgentSH subagents/,
+);
+delete process.env.AGENTSH_CHILD_CAPABILITY;
 assert.deepEqual(supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-1"), {
   socketPath: supervisorSocket,
   sessionId,
