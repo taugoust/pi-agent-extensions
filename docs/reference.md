@@ -1697,36 +1697,38 @@ parent records `isError=true` rather than treating failure text as a successful 
 child Pi processes may receive an internal `AGENTSH_CHILD_CAPABILITY`. The extension validates that
 credential and sends it as `X-AgentSH-Child-Capability` only on Unix-socket `exec_bash` requests; it
 is not included in command environment payloads or unrelated supervisor operations. AgentSH binds it
-to the exact child process and uses it for authenticated per-child execution-lane admission.
-Multiple Pi `edit` replacements are applied as sequential single-replacement REST calls. When
-bounded model-facing `bash` output or a completed subagent final overflows, new AgentSH supervisors
-retain a capped artifact in the remote session runtime and return `full_output_path` or
-`full_result_path`. The extension shows that path without reading it automatically; supervised
-`read` can page it on demand. No supervised overflow file is created in the local parent-Pi temp
-directory. Approvals are polled rather than streamed. The default prompt is compact and kind-aware:
-it shows the requested operation and target, adds only a meaningful reason or actor attribution, and
-keeps opaque IDs, timestamps, internal rule keys, and raw `fields` payloads out of the decision UI.
-Network prompts promote useful context such as SSH, HTTPS, or private-address access into the title,
-show the destination once, and never display unrendered policy placeholders. Command prompts promote
-a concise policy reason into the question, shorten immutable Nix-store executables to their
-basename, and suppress a redundant leading argv entry only in the display. If `fields.scope_kind`
-and `fields.scope_key` are present, Pi offers concise once/session choices whose labels make broader
-file and command scope explicit. Every approval kind safe-defaults to `Deny once`, followed by the
-commonly used allow choices. Network prompts retain destination/session denial to suppress retries.
-When AgentSH advertises a command-lifetime scope, Pi also offers
-`Allow all requests for this command invocation`; it covers pending and future approval-required
-operations carrying the same top-level command ID, but is neither a session grant nor an override
-for hard policy denials. Command prompts retain exact-invocation/session denial but omit broader
-executable-wide or command-wide denial; exact grants precede executable-wide grants. File prompts
-retain all scoped allow choices without scoped denials. When a terminal Pi session is attached
-through a compatible Paseo bridge, the legacy and AgentSH-owned `permission-gate` selections and
-full AgentSH approval selections are rendered as Paseo permission cards while remaining actionable
-in the terminal. The first terminal or Paseo response wins and dismisses the other presentation.
-Paseo transports only the selected label; `sandbox` maps it back to the original AgentSH approval ID
-and exact scope metadata before asking AgentSH to resolve it. A bridge disconnect or response
-failure denies the request, while sessions without an attached bridge retain their normal terminal
-UI. In native Pi RPC mode, the extension uses Pi's standard selectable UI rather than the TUI-only
-custom overlay.
+to the exact child process and uses it for authenticated per-child execution-lane admission. Such a
+child does not poll approvals, since the parent shows them for the shared session. If the child
+cannot reach the supervisor, it aborts its run and exits with status 1, so the parent's subagent
+call fails instead of returning the child's account of refused tools. Multiple Pi `edit`
+replacements are applied as sequential single-replacement REST calls. When bounded model-facing
+`bash` output or a completed subagent final overflows, new AgentSH supervisors retain a capped
+artifact in the remote session runtime and return `full_output_path` or `full_result_path`. The
+extension shows that path without reading it automatically; supervised `read` can page it on demand.
+No supervised overflow file is created in the local parent-Pi temp directory. Approvals are polled
+rather than streamed. The default prompt is compact and kind-aware: it shows the requested operation
+and target, adds only a meaningful reason or actor attribution, and keeps opaque IDs, timestamps,
+internal rule keys, and raw `fields` payloads out of the decision UI. Network prompts promote useful
+context such as SSH, HTTPS, or private-address access into the title, show the destination once, and
+never display unrendered policy placeholders. Command prompts promote a concise policy reason into
+the question, shorten immutable Nix-store executables to their basename, and suppress a redundant
+leading argv entry only in the display. If `fields.scope_kind` and `fields.scope_key` are present,
+Pi offers concise once/session choices whose labels make broader file and command scope explicit.
+Every approval kind safe-defaults to `Deny once`, followed by the commonly used allow choices.
+Network prompts retain destination/session denial to suppress retries. When AgentSH advertises a
+command-lifetime scope, Pi also offers `Allow all requests for this command invocation`; it covers
+pending and future approval-required operations carrying the same top-level command ID, but is
+neither a session grant nor an override for hard policy denials. Command prompts retain
+exact-invocation/session denial but omit broader executable-wide or command-wide denial; exact
+grants precede executable-wide grants. File prompts retain all scoped allow choices without scoped
+denials. When a terminal Pi session is attached through a compatible Paseo bridge, the legacy and
+AgentSH-owned `permission-gate` selections and full AgentSH approval selections are rendered as
+Paseo permission cards while remaining actionable in the terminal. The first terminal or Paseo
+response wins and dismisses the other presentation. Paseo transports only the selected label;
+`sandbox` maps it back to the original AgentSH approval ID and exact scope metadata before asking
+AgentSH to resolve it. A bridge disconnect or response failure denies the request, while sessions
+without an attached bridge retain their normal terminal UI. In native Pi RPC mode, the extension
+uses Pi's standard selectable UI rather than the TUI-only custom overlay.
 
 Automatic approvals: before it shows an approval prompt, Pi tries to approve the request once by
 itself. If it can't, you get the prompt as before.

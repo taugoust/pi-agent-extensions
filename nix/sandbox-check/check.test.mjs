@@ -1218,6 +1218,112 @@ async function main() {
     await supervisor.close();
   });
 
+  // Regression for #182. AgentSH answers a subagent child's approval polls with 403 because the
+  // child has no detached control token. The child must stay attached and run tools anyway.
+  await check("REST subagent child stays attached without approval access", async () => {
+    clearAgentSHEnv();
+    process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    process.env.PI_AGENTSH_APPROVAL_POLL_MS = "10";
+    const sessionId = "sess-child-capability";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      }
+      if (request.url.startsWith("/api/v1/approvals")) {
+        if (request.headers["x-agentsh-detached-control-token"])
+          return { statusCode: 500, body: { error: "child sent a control token" } };
+        return { statusCode: 403, body: { error: "approvals endpoints require auth" } };
+      }
+      if (
+        request.method === "POST" &&
+        request.url === "/api/v1/sessions/" + sessionId + "/tools/exec_bash"
+      ) {
+        return { ok: true, result: { exit_code: 0, stdout: "child-ok", stderr: "" } };
+      }
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pi = createPi();
+    sandbox(pi);
+    let aborted = false;
+    const ctx = { ...createContext(), abort: () => (aborted = true) };
+    try {
+      await startSession(pi, ctx);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const state = globalThis.__AGENTSH_PI__.getSupervisorState();
+      assert(
+        state.active === true && state.status === "connected",
+        "subagent child lost its supervisor: " + JSON.stringify(state),
+      );
+      assert(
+        !supervisor.requests.some((request) => request.url.startsWith("/api/v1/approvals")),
+        "subagent child polled parent-owned approvals",
+      );
+      for (const handler of pi.handlers.get("agent_start") ?? [])
+        await handler({ type: "agent_start" }, ctx);
+      for (const handler of pi.handlers.get("tool_call") ?? []) {
+        const result = await handler(
+          { type: "tool_call", toolName: "bash", input: { command: "true" } },
+          ctx,
+        );
+        assert(!result?.block, "attached subagent child blocked bash: " + result?.reason);
+      }
+      assert(!aborted && !process.exitCode, "attached subagent child failed its run");
+      const result = await pi.tools
+        .get("bash")
+        .execute("child-bash", { command: "echo child" }, undefined, undefined, ctx);
+      assert(
+        result.content[0].text.includes("child-ok"),
+        "subagent child bash did not run through the supervisor",
+      );
+      const exec = supervisor.requests.find((request) => request.url.endsWith("/exec_bash"));
+      assert(
+        exec?.headers["x-agentsh-child-capability"] === fixtureCapability,
+        "subagent child bash omitted its capability",
+      );
+    } finally {
+      await shutdownSession(pi);
+      await supervisor.close();
+      delete process.env.PI_AGENTSH_APPROVAL_POLL_MS;
+    }
+  });
+
+  // A subagent child that cannot reach the supervisor must fail its run instead of letting the
+  // model report refused tools as a normal result.
+  await check("REST subagent child without supervisor fails its run", async () => {
+    clearAgentSHEnv();
+    process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    process.env.AGENTSH_SESSION_ID = "sess-child-missing";
+    const missing = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-gone-")), "gone.sock");
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + missing;
+    const pi = createPi();
+    sandbox(pi);
+    let aborts = 0;
+    const ctx = { ...createContext(), abort: () => aborts++ };
+    const previousExitCode = process.exitCode;
+    try {
+      await startSession(pi, ctx);
+      const state = globalThis.__AGENTSH_PI__.getSupervisorState();
+      assert(!state.active, "missing supervisor reported an active child: " + state.status);
+      for (const handler of pi.handlers.get("agent_start") ?? [])
+        await handler({ type: "agent_start" }, ctx);
+      assert(aborts === 1 && process.exitCode === 1, "unreachable child did not fail at start");
+      let blocked;
+      for (const handler of pi.handlers.get("tool_call") ?? []) {
+        blocked ??= await handler(
+          { type: "tool_call", toolName: "read", input: { path: "x" } },
+          ctx,
+        );
+      }
+      assert(blocked?.block === true, "unreachable child did not block read");
+      assert(aborts === 2, "unreachable child did not abort on a tool call");
+    } finally {
+      process.exitCode = previousExitCode;
+      await shutdownSession(pi);
+    }
+  });
+
   // Ordinary buffered REST Bash derives execution/transport budgets from
   // live metadata, never from the deliberately smaller generic tool budget.
   // Explicit values retain their original request body while known policy

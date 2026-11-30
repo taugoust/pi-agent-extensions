@@ -167,6 +167,24 @@ for (const toolName of ["bash", "write", "edit", "read"]) {
   );
   assert(blocked?.block === true, "unavailable full mode did not block native " + toolName);
 }
+assert(!process.exitCode, "a parent without its supervisor failed the process");
+
+// A subagent child that can't reach the supervisor fails its run instead of returning a result.
+process.env.AGENTSH_CHILD_CAPABILITY = "A".repeat(43);
+let childAborts = 0;
+const childCtx = { ...createContext(root, sessionFile), abort: () => childAborts++ };
+const childBlocked = await first(
+  unavailablePi,
+  "tool_call",
+  { toolName: "bash", input: { command: "true" } },
+  childCtx,
+);
+assert(
+  childBlocked?.block === true && childAborts === 1 && process.exitCode === 1,
+  "unreachable subagent child did not fail its run",
+);
+process.exitCode = undefined;
+delete process.env.AGENTSH_CHILD_CAPABILITY;
 
 // Legacy mode owns raw SSH and can switch back to local in-process.
 for (const name of [
