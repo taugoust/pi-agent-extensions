@@ -371,11 +371,140 @@ test(
           await assert.rejects(f.backend.inspect(manifest), /ownership changed/);
           assert.equal(f.kills(), 0);
         });
-      await t.test("rejects changed server epoch on retry", async () => {
-        const f = fixture([live, dead], true);
-        await assert.rejects(f.backend.inspect(manifest), /server identity changed/);
-        assert.equal(f.reads(), 1);
+      await t.test(
+        "does not infer death when replacement server sees the live pane PID",
+        async () => {
+          const liveManifest = {
+            ...manifest,
+            panePid: process.pid,
+            paneProcessToken: await processIdentity(process.pid),
+          };
+          const f = fixture([`owned-nonce|owned-group|0|${process.pid}`], true);
+          (f.backend as any).epoch = async () => "999999:5";
+          await assert.rejects(f.backend.inspect(liveManifest));
+          assert.equal(f.reads(), 0, "replacement server pane must not be queried");
+        },
+      );
+      await t.test(
+        "replacement server proves a reused pane PID belongs to another process",
+        async () => {
+          const reusedPidManifest = {
+            ...manifest,
+            panePid: process.pid,
+            paneProcessToken: `${process.pid}:0`,
+          };
+          const f = fixture([`owned-nonce|owned-group|0|${process.pid}`], true);
+          (f.backend as any).epoch = async () => "999999:5";
+          const result = await f.backend.inspect(reusedPidManifest);
+          assert.equal(result.dead, true);
+          assert.equal(result.gone, true);
+          assert.equal(result.placement, manifest.placement);
+          assert.equal(f.reads(), 0, "replacement server pane must not be queried");
+        },
+      );
+      await t.test("missing socket and live recorded server remain uncertain", async () => {
+        const f = fixture([live]);
+        (f.backend as any).epoch = async () => {
+          throw Object.assign(new Error("missing socket"), { code: "ENOENT" });
+        };
+        (f.backend as any).run = async () => {
+          throw new Error("missing socket must not issue pane commands");
+        };
+        await assert.rejects(f.backend.inspect(manifest));
+        assert.equal(f.reads(), 0);
       });
+      await t.test("missing socket proves death only when both processes are gone", async () => {
+        const f = fixture([live]);
+        (f.backend as any).epoch = async () => {
+          throw Object.assign(new Error("missing socket"), { code: "ENOENT" });
+        };
+        const goneManifest = {
+          ...manifest,
+          placement: { ...manifest.placement, serverEpoch: `${vanishedPid}:456` },
+        };
+        const result = await f.backend.inspect(goneManifest);
+        assert.equal(result.dead, true);
+        assert.equal(result.gone, true);
+        assert.equal(f.reads(), 0);
+      });
+      await t.test("dead server with live pane process remains uncertain", async () => {
+        const f = fixture([live]);
+        (f.backend as any).epoch = async () => {
+          throw Object.assign(new Error("missing socket"), { code: "ENOENT" });
+        };
+        const liveManifest = {
+          ...manifest,
+          panePid: process.pid,
+          paneProcessToken: await processIdentity(process.pid),
+          placement: { ...manifest.placement, serverEpoch: `${vanishedPid}:456` },
+        };
+        await assert.rejects(f.backend.inspect(liveManifest));
+        assert.equal(f.reads(), 0);
+      });
+      await t.test("malformed recorded process identity is not classified as gone", async () => {
+        const malformedManifest = {
+          ...manifest,
+          panePid: process.pid,
+          paneProcessToken: `${process.pid}:fixture`,
+        };
+        const f = fixture([`owned-nonce|owned-group|1|${process.pid}`], true);
+        await assert.rejects(f.backend.inspect(malformedManifest));
+        assert.equal(f.reads(), 1, "only the old server snapshot may be queried");
+      });
+      await t.test("unprovable process state is not classified as gone", async () => {
+        const f = fixture([dead], true);
+        (f.backend as any).proveRestartedWorkerGone = async () => false;
+        await assert.rejects(f.backend.inspect(manifest));
+        assert.equal(f.reads(), 1, "only the old server snapshot may be queried");
+      });
+      await t.test(
+        "no-force reap marks only a proven vanished placement and is idempotent",
+        async () => {
+          const agentDir = join(root, "isolated-agent");
+          await mkdir(agentDir, { recursive: true, mode: 0o700 });
+          const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+          process.env.PI_CODING_AGENT_DIR = agentDir;
+          await writeFile(
+            manifest.sessionFile,
+            `${JSON.stringify({ type: "session", id: "isolated-session" })}\n`,
+            { mode: 0o600 },
+          );
+          const backend = new TuiWorkerTmux();
+          let killCalls = 0;
+          (backend as any).inspect = async () => ({
+            dead: true,
+            gone: true,
+            panePid: manifest.panePid,
+            placement: manifest.placement,
+          });
+          (backend as any).run = async () => {
+            killCalls++;
+            throw new Error("gone placement must not touch any tmux pane");
+          };
+          try {
+            await backend.reap(manifest);
+            await backend.reap(manifest);
+            const tombstone = JSON.parse(await readFile(join(root, "reaped.json"), "utf8"));
+            assert.equal(tombstone.placementGone, true);
+            assert.equal(killCalls, 0);
+          } finally {
+            if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+            else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+          }
+        },
+      );
+      await t.test(
+        "configured verification blocks no-force reap of a vanished placement",
+        async () => {
+          await rm(join(root, "reaped.json"), { force: true });
+          const backend = new TuiWorkerTmux();
+          (backend as any).inspect = async () => ({ dead: true, gone: true });
+          await assert.rejects(
+            backend.reap({ ...manifest, verification: [{ command: "true" }] } as any),
+            /Configured verification cannot be freshly run/,
+          );
+        },
+      );
       await t.test("missing /proc never implies death and retry count is bounded", async () => {
         const f = fixture([live]);
         await assert.rejects(f.backend.inspect(manifest), { code: "ENOENT" });

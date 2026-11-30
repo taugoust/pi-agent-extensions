@@ -57,14 +57,22 @@ const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<voi
 async function runningWorkerJobs(sessionFile: string): Promise<string[]> {
   const header = JSON.parse((await readFile(sessionFile, "utf8")).split("\n", 1)[0]);
   if (header?.type !== "session" || typeof header.id !== "string")
-    throw new Error("Worker session identity unavailable; refusing forced reap");
-  const jobs = join(getAgentDir(), "state", "background-jobs-v1", "jobs");
+    throw new Error("Worker session identity unavailable; refusing reap");
+  const jobStore = join(getAgentDir(), "state", "background-jobs-v1");
+  const jobs = join(jobStore, "jobs");
   let ids: string[];
   try {
     ids = await readdir(jobs);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw new Error("Worker job inventory is unavailable; refusing reap");
+    try {
+      await access(jobStore);
+    } catch (missingStore) {
+      if ((missingStore as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw new Error("Worker job inventory is unavailable; refusing reap");
+    }
+    throw new Error("Worker job inventory is unknown; refusing reap");
   }
   const running: string[] = [];
   for (const id of ids.filter((name) => /^job-[0-9a-f]{24}$/.test(name))) {
@@ -72,13 +80,14 @@ async function runningWorkerJobs(sessionFile: string): Promise<string[]> {
     try {
       metadata = JSON.parse(await readFile(join(jobs, id, "metadata.json"), "utf8"));
     } catch {
-      continue;
+      throw new Error("Worker job inventory is unknown; refusing reap");
     }
     if (metadata.sessionId !== header.id) continue;
     try {
       await access(join(jobs, id, "result.json"));
-    } catch {
-      running.push(id);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") running.push(id);
+      else throw new Error("Worker job inventory is unavailable; refusing reap");
     }
   }
   return running;
@@ -169,6 +178,27 @@ export async function processIsAlive(pid: number, expectedToken: string): Promis
     return fields[0] !== "Z" && fields[0] !== "X" && `${pid}:${fields[19]}` === expectedToken;
   } catch {
     return false;
+  }
+}
+
+type ProcessIdentityStatus = "alive" | "gone" | "unknown";
+
+async function processIdentityStatus(identity: string): Promise<ProcessIdentityStatus> {
+  if (!/^[1-9][0-9]*:[0-9]+$/.test(identity)) return "unknown";
+  const [pidText] = identity.split(":");
+  const pid = Number(pidText);
+  if (!Number.isSafeInteger(pid) || pid < 1) return "unknown";
+  if (process.platform !== "linux") return "unknown";
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (!/^\d+$/.test(fields[19] ?? "")) return "unknown";
+    if (`${pid}:${fields[19]}` !== identity || fields[0] === "Z" || fields[0] === "X")
+      return "gone";
+    return "alive";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "gone";
+    return "unknown";
   }
 }
 
@@ -287,11 +317,22 @@ export class TuiWorkerTmux {
   }
   async inspect(
     m: TuiWorkerManifest,
-  ): Promise<{ dead: boolean; panePid: number; placement: TuiWorkerPlacement }> {
+  ): Promise<{ dead: boolean; gone?: boolean; panePid: number; placement: TuiWorkerPlacement }> {
     const p = requiredPlacement(m);
     for (let attempt = 0; ; attempt++) {
-      if ((await this.epoch(p.socketPath)) !== p.serverEpoch)
-        throw new Error("Tmux server identity changed");
+      let currentEpoch: string;
+      try {
+        currentEpoch = await this.epoch(p.socketPath);
+      } catch (error) {
+        if (await this.proveRestartedWorkerGone(m, false))
+          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
+        throw error;
+      }
+      if (currentEpoch !== p.serverEpoch) {
+        if (await this.proveRestartedWorkerGone(m, true))
+          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
+        throw new Error("Tmux server identity changed while worker process may still be alive");
+      }
       const line = await this.run(p.socketPath, [
         "display-message",
         "-p",
@@ -322,10 +363,35 @@ export class TuiWorkerTmux {
         }
         if (token !== m.paneProcessToken) throw new Error("Worker pane process identity changed");
       }
+      let placementEpoch: string;
+      try {
+        placementEpoch = await this.epoch(p.socketPath);
+      } catch (error) {
+        if (await this.proveRestartedWorkerGone(m, false))
+          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
+        throw error;
+      }
+      if (placementEpoch !== p.serverEpoch) {
+        if (await this.proveRestartedWorkerGone(m, true))
+          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
+        throw new Error("Tmux server identity changed while worker process may still be alive");
+      }
       const placement = await this.locate(p.socketPath, p.paneId, p.ownershipNonce);
       if (placement.serverEpoch !== p.serverEpoch) throw new Error("Tmux server identity changed");
       return { dead: dead === "1", panePid: Number(pid), placement };
     }
+  }
+  private async proveRestartedWorkerGone(
+    m: TuiWorkerManifest,
+    socketReplaced: boolean,
+  ): Promise<boolean> {
+    const placement = requiredPlacement(m);
+    if (!m.paneProcessToken || !m.panePid) return false;
+    if (Number(m.paneProcessToken.split(":", 1)[0]) !== m.panePid) return false;
+    const paneStatus = await processIdentityStatus(m.paneProcessToken);
+    if (paneStatus !== "gone") return false;
+    if (socketReplaced) return true;
+    return (await processIdentityStatus(placement.serverEpoch)) === "gone";
   }
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
     const windowName = input.windowName ?? subagentTmuxName("");
@@ -903,16 +969,8 @@ export class TuiWorkerTmux {
       ).split("\n");
       return !panes.includes(placement.paneId);
     }
-    // A different server, or none. The recorded one must be gone, and since a
-    // pane's process can outlive its server, so must the worker's Pi.
-    if (await this.processAlive(placement.serverEpoch)) return false;
-    if (!manifest.paneProcessToken) return false;
-    return !(await this.processAlive(manifest.paneProcessToken));
-  }
-  private async processAlive(identity: string): Promise<boolean> {
-    const pid = Number(identity.split(":")[0]);
-    if (!Number.isSafeInteger(pid) || pid < 1) return true; // unknown: assume live
-    return await processIsAlive(pid, identity);
+    if (current !== undefined) return await this.proveRestartedWorkerGone(manifest, true);
+    return await this.proveRestartedWorkerGone(manifest, false);
   }
   async reap(
     manifest: TuiWorkerManifest,
@@ -963,8 +1021,16 @@ export class TuiWorkerTmux {
           "Worker lacks verified recursive subagent cleanup; recover its controller before reap",
         );
     };
-    /** A worker that died before sealing has no cleanup receipt. Only an explicit,
-     * audited force may remove it, and only when it has no running jobs left. */
+    const verifyGoneCleanup = async () => {
+      // TuiNativeManager separately gates descendants and worktrees before this boundary.
+      const running = await runningWorkerJobs(manifest.sessionFile);
+      if (running.length)
+        throw new Error(
+          `Worker still owns running jobs (${running.join(", ")}); recover or cancel them ` +
+            "before reap",
+        );
+    };
+    /** A worker that died before sealing requires explicit force unless its placement vanished. */
     const verifyCleanupOrForce = async () => {
       try {
         verifyCleanup();
@@ -1032,6 +1098,19 @@ export class TuiWorkerTmux {
         "Configured verification cannot be freshly run on a dead worker; use force:true with an " +
           "audited reason to bypass verification only",
       );
+    if (info.gone) {
+      if (options.force) await verifyCleanupOrForce();
+      else await verifyGoneCleanup();
+      await options.beforeRemove?.();
+      atomicPrivateJson(store.path("reaped.json"), {
+        workerEpoch: manifest.workerEpoch,
+        paneId: requiredPlacement(manifest).paneId,
+        reapedAt: new Date().toISOString(),
+        placementGone: true,
+        ...(options.force ? { forced: true, reason: options.reason } : {}),
+      });
+      return;
+    }
     if (!info.dead) {
       const status = await callTuiWorker(
         manifest,
