@@ -77,6 +77,8 @@ export type AgentSHSupervisorMetadata = {
     /** Whether exec_bash/{request_id}/signal delivers SIGINT/SIGTERM without cancelling. */
     signal?: unknown;
   };
+  /** Whether read_file accepts byte_offset and returns base64 byte ranges with file identity. */
+  read_file?: { byte_range?: unknown };
   [key: string]: unknown;
 };
 
@@ -156,6 +158,8 @@ export type AgentSHExecOptions = {
 export type AgentSHReadFileOptions = {
   offset?: number;
   limit?: number;
+  /** Selects byte mode: read maxBytes from this byte offset, base64-encoded. */
+  byteOffset?: number;
   maxBytes?: number;
   cwd?: string;
   actor?: AgentSHActor;
@@ -174,6 +178,12 @@ export type AgentSHReadFileResult = {
   max_bytes?: number;
   encoding?: "utf-8" | "base64" | string;
   content?: string;
+  /** Byte mode: the range read, whether it reached the end, and the file's identity. */
+  byte_offset?: number;
+  next_byte_offset?: number;
+  eof?: boolean;
+  device?: number;
+  inode?: number;
   base64?: string;
   text?: string;
   details?: unknown;

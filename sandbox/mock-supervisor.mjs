@@ -92,6 +92,7 @@ function metadata() {
     owner_pid: process.pid,
     protocol_version: 1,
     mock: true,
+    read_file: { byte_range: true },
     supported_ops: [
       "hello",
       "exec_bash",
@@ -155,7 +156,42 @@ function handleExecBash(peer, id, params = {}) {
   });
 }
 
+// Byte mode, as AgentSH serves it to follow logs: base64 content plus the file's identity.
+async function handleReadBytes(peer, id, params) {
+  const file = pathInWorktree(params.path);
+  const offset = params.byte_offset;
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("byte_offset must be >= 0");
+  const maxBytes =
+    Number.isSafeInteger(params.max_bytes) && params.max_bytes > 0 ? params.max_bytes : 65536;
+  const handle = await fs.open(file, "r");
+  try {
+    const info = await handle.stat();
+    const length = offset > info.size ? 0 : Math.min(maxBytes, info.size - offset);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = length ? await handle.read(buffer, 0, length, offset) : { bytesRead: 0 };
+    send(peer, {
+      id,
+      ok: true,
+      result: {
+        path: params.path,
+        real_path: await fs.realpath(file),
+        size: info.size,
+        byte_offset: offset,
+        next_byte_offset: offset + bytesRead,
+        eof: offset + bytesRead >= info.size,
+        device: info.dev,
+        inode: info.ino,
+        encoding: "base64",
+        content: buffer.subarray(0, bytesRead).toString("base64"),
+      },
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
 async function handleReadFile(peer, id, params = {}) {
+  if (params.byte_offset !== undefined) return await handleReadBytes(peer, id, params);
   const file = pathInWorktree(params.path);
   const text = await fs.readFile(file, "utf8");
   const lines = text.split(/\r?\n/);

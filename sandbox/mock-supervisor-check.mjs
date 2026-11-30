@@ -89,6 +89,23 @@ try {
   if (read.result.text !== "beta")
     throw new Error(`read_file returned ${JSON.stringify(read.result.text)}`);
 
+  // Byte mode follows logs: base64 ranges, the file's identity, and empty reads past the end.
+  if (hello.result.metadata.read_file?.byte_range !== true)
+    throw new Error("hello does not advertise read_file byte ranges");
+  const bytes = await request("read_file", { path: "file.txt", byte_offset: 6, max_bytes: 3 });
+  if (
+    Buffer.from(bytes.result.content, "base64").toString() !== "bet" ||
+    bytes.result.encoding !== "base64" ||
+    bytes.result.next_byte_offset !== 9 ||
+    bytes.result.size !== 11 ||
+    bytes.result.eof !== false ||
+    !Number.isSafeInteger(bytes.result.inode)
+  )
+    throw new Error(`read_file byte mode returned ${JSON.stringify(bytes.result)}`);
+  const past = await request("read_file", { path: "file.txt", byte_offset: 50 });
+  if (past.result.content !== "" || past.result.eof !== true || past.result.size !== 11)
+    throw new Error(`read_file past the end returned ${JSON.stringify(past.result)}`);
+
   const edit = await request("edit_file", {
     path: "file.txt",
     edits: [{ oldText: "beta", newText: "gamma" }],

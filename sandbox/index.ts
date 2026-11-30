@@ -303,6 +303,7 @@ type ExecOptions = {
 type ReadFileOptions = {
   offset?: number;
   limit?: number;
+  byteOffset?: number;
   maxBytes?: number;
   cwd?: string;
   actor?: Actor;
@@ -1393,8 +1394,9 @@ class MockSupervisorClient {
       {
         path,
         cwd: options.cwd,
-        offset: options.offset,
-        limit: options.limit,
+        ...(options.byteOffset === undefined
+          ? { offset: options.offset, limit: options.limit }
+          : { byte_offset: options.byteOffset }),
         max_bytes: options.maxBytes,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
@@ -2835,8 +2837,10 @@ class RestSupervisorClient {
       this.toolPath("read_file"),
       {
         ...file,
-        offset: options.offset,
-        limit: options.limit,
+        // A byte offset selects AgentSH's byte mode instead of lines.
+        ...(options.byteOffset === undefined
+          ? { offset: options.offset, limit: options.limit }
+          : { byte_offset: options.byteOffset }),
         max_bytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
