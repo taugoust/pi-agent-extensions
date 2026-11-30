@@ -69,6 +69,8 @@ export type AgentSHSupervisorMetadata = {
   network_enforcement_live?: boolean;
   network_enforcement_error?: string;
   command_timeout?: unknown;
+  /** Whether exec_bash can run background commands on their own lane. */
+  background_exec?: { supported?: unknown; max_concurrency?: unknown; reason?: unknown };
   [key: string]: unknown;
 };
 

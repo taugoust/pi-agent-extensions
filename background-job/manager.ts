@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   MAX_READONLY_SNAPSHOT_BYTES,
   privateEvidenceDirectory as privateDirectory,
@@ -48,6 +48,16 @@ export type StartRequest = {
   infrastructure?: boolean;
   verification?: true;
   placement?: JobPlacement;
+  supervised?: SupervisedLaunch;
+};
+
+/** Where and how AgentSH runs a supervised job's command. */
+export type SupervisedLaunch = {
+  socketPath: string;
+  sessionId: string;
+  /** The working directory as the supervisor sees it. */
+  cwd: string;
+  actor: Record<string, unknown>;
 };
 
 function result(
@@ -87,6 +97,27 @@ function sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
     }
     signal?.addEventListener("abort", abort, { once: true });
   });
+}
+
+function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
+  if (!isAbsolute(launch.socketPath))
+    throw new Error("AgentSH supervisor socket path must be absolute");
+  if (!launch.sessionId || Buffer.byteLength(launch.sessionId, "utf8") > 512)
+    throw new Error("AgentSH supervisor session id is invalid");
+  if (!launch.cwd || Buffer.byteLength(launch.cwd, "utf8") > 4096)
+    throw new Error("AgentSH supervisor cwd is invalid");
+  const requestId = randomUUID();
+  return {
+    metadata: { sessionId: launch.sessionId, requestId, cwd: launch.cwd },
+    request: {
+      socketPath: launch.socketPath,
+      sessionId: launch.sessionId,
+      requestId,
+      cwd: launch.cwd,
+      actor: launch.actor,
+      command: request.command,
+    },
+  };
 }
 
 function sanitizeJobName(name: string): string {
@@ -197,6 +228,7 @@ export class BackgroundJobManager {
       }
 
       const id = `job-${randomBytes(12).toString("hex")}`;
+      const supervised = request.supervised && supervisedRequest(request.supervised, request);
       const metadata: JobMetadata = {
         schemaVersion: JOB_SCHEMA_VERSION,
         id,
@@ -211,9 +243,10 @@ export class BackgroundJobManager {
         ...(request.childId ? { childId: request.childId } : {}),
         ...(request.infrastructure ? { infrastructure: true } : {}),
         ...(request.verification ? { verification: true as const } : {}),
+        ...(supervised ? { supervised: supervised.metadata } : {}),
       };
       await assertOwned();
-      await this.store.create(metadata, request.command, environment);
+      await this.store.create(metadata, request.command, environment, supervised?.request);
       const cancelPath = join(this.store.jobDir(id), "cancel-requested");
       let acceptingAbort = true;
       const onAbort = () => {
@@ -254,6 +287,9 @@ export class BackgroundJobManager {
             import("node:fs/promises")
               .then(({ rm }) => rm(this.store.path(id, "command"), { force: true }))
               .catch(() => undefined),
+            import("node:fs/promises")
+              .then(({ rm }) => rm(this.store.path(id, "supervised-request.json"), { force: true }))
+              .catch(() => undefined),
           ]);
           if (!cancelled) {
             await assertOwned();
@@ -292,6 +328,9 @@ export class BackgroundJobManager {
             .catch(() => undefined),
           import("node:fs/promises")
             .then(({ rm }) => rm(this.store.path(id, "command"), { force: true }))
+            .catch(() => undefined),
+          import("node:fs/promises")
+            .then(({ rm }) => rm(this.store.path(id, "supervised-request.json"), { force: true }))
             .catch(() => undefined),
         ]);
         await this.store.publishResult(
@@ -454,6 +493,7 @@ export class BackgroundJobManager {
           };
         }
         const id = `job-${randomBytes(12).toString("hex")}`;
+        const supervised = request.supervised && supervisedRequest(request.supervised, request);
         await assertOwned();
         const identity = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
         const metadata: JobMetadata = {

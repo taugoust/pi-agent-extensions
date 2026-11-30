@@ -409,13 +409,19 @@ outside model context and never schedule turns. Completion receipts deduplicate 
 terminal tool reads suppress queued or late completion wakes. Historical terminal routine receipts
 are not replayed when upgrading. Waits are status-only unless output lines are explicitly requested.
 Starts pass through the same Permission Gate classification as ordinary Bash. Guard-only AgentSH can
-authorize native starts, while full AgentSH mode fails closed until it has a dedicated
-background-job backend. Arbitrary tmux commands and pane input are not exposed as job-tool
-operations. Reaping revalidates server, process and pane ownership; stale identities fail closed
-rather than risking an unrelated pane. Startup uses a runner/controller identity handshake and a
-bounded, cancellation-aware launch gate. If a caller-window split is explicitly rejected for lack of
-space, the backend may retile that same window and retry once; it never creates a hidden visible-job
-session or closes an unrelated pane.
+authorize native starts. In full AgentSH mode the job's pane runs a small client instead of a shell.
+It sends the command to the supervisor's `exec_bash` as a streamed background request, so policy,
+approvals and the command timeout apply as for Bash, and output reaches the job's logs as it
+arrives. Signals and cancel ask the supervisor to cancel the request, which kills the supervised
+process group. SIGINT and SIGTERM both become that cancellation. Starts fail closed, with no native
+fallback, when the supervisor is unavailable, isn't the REST supervisor, or doesn't advertise
+`background_exec` support for the session. Adopting panes or logs is refused in that mode because it
+would read outside the supervisor. Arbitrary tmux commands and pane input are not exposed as
+job-tool operations. Reaping revalidates server, process and pane ownership; stale identities fail
+closed rather than risking an unrelated pane. Startup uses a runner/controller identity handshake
+and a bounded, cancellation-aware launch gate. If a caller-window split is explicitly rejected for
+lack of space, the backend may retile that same window and retry once; it never creates a hidden
+visible-job session or closes an unrelated pane.
 
 </details>
 <details>

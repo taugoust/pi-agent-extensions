@@ -34,7 +34,7 @@ background_sources=(
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
   startup.test.mjs completion.test.mjs
   readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
-  output-hints.test.mjs lock-races.test.mjs
+  output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -66,7 +66,8 @@ background_tests=(
   test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
   startup.test.mjs completion.test.mjs
-  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs
+  readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
+  supervised.test.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
@@ -129,6 +130,9 @@ PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/com
 PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
+env -u PI_SUPERVISED -u PI_AUTO -u AGENTSH_SESSION_SUPERVISOR -u AGENTSH_CHILD_CAPABILITY \
+  PI_CODING_AGENT_DIR="$workdir/supervised-agent" \
+  node "$outdir/background-job/supervised.test.mjs"
 cp "$FIXTURES/contract.mjs" "$workdir/contract.mjs"
 contractSocket="$workdir/contract.sock"
 caller=$(tmux -S "$contractSocket" -f /dev/null new-session -d -P -F '#{pane_id}' \

@@ -18,6 +18,7 @@ import { Text } from "@mariozechner/pi-tui";
 import {
   agentSHRuntimeDisposition,
   classifyAgentSHStartup,
+  isAgentSHChildProcess,
   type AgentSHRuntimeState,
 } from "../shared/agentsh-mode.ts";
 import {
@@ -25,6 +26,7 @@ import {
   ReapReservation,
   resolveExecutable,
   sanitizeOutput,
+  type SupervisedLaunch,
 } from "./manager.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
 import { JobStore } from "./store.ts";
@@ -95,18 +97,70 @@ function runtimeState(): AgentSHRuntimeState | undefined {
   }
 }
 
-function requireNativeExecution(startup: ReturnType<typeof classifyAgentSHStartup>): void {
+type ExecutionMode = "native" | "supervised" | "unavailable";
+
+function supervisorAPI(): SupervisorAPI | undefined {
+  return (globalThis as Record<string, any>).__AGENTSH_PI__;
+}
+
+/**
+ * Full AgentSH runs job commands through the supervisor. It never falls back
+ * to native execution, including when the supervisor is unavailable.
+ */
+function executionMode(startup: ReturnType<typeof classifyAgentSHStartup>): ExecutionMode {
   const disposition = agentSHRuntimeDisposition(startup, runtimeState());
-  if (disposition.kind === "full") {
+  if (disposition.kind === "unavailable") return "unavailable";
+  return disposition.kind === "full" ? "supervised" : "native";
+}
+
+/** The part of the sandbox's AgentSH API (sandbox/api.ts) that supervised jobs use. */
+export type SupervisorAPI = {
+  getSupervisorState(): {
+    active: boolean;
+    protocol: string;
+    socketPath: string;
+    sessionId: string;
+    metadata?: Record<string, unknown>;
+  };
+  getSupervisorMetadata(): Record<string, unknown> | undefined;
+  toSupervisorPath(path: string, cwd?: string): string;
+};
+
+/** Resolve how the supervisor runs one job, or refuse when it can't. */
+export function supervisedLaunch(
+  api: SupervisorAPI | undefined,
+  cwd: string,
+  toolCallId: string,
+): SupervisedLaunch {
+  if (!api) throw new Error("The AgentSH supervisor API is unavailable; refusing background start");
+  // A child's requests carry its capability, and AgentSH keeps background lanes for the parent.
+  if (isAgentSHChildProcess())
     throw new Error(
-      "background_job is not yet supported by the full AgentSH backend; refusing native execution",
+      "Background jobs are unavailable in AgentSH subagents; ask the parent to run it",
+    );
+  const state = api.getSupervisorState();
+  if (state.protocol !== "rest" || !state.active) {
+    throw new Error(
+      "background_job needs an active AgentSH REST supervisor; refusing native execution",
     );
   }
-  if (disposition.kind === "unavailable") {
-    throw new Error(
-      "Full AgentSH mode is selected but unavailable; refusing native background execution",
-    );
+  const metadata = api.getSupervisorMetadata() ?? state.metadata;
+  const support = metadata?.background_exec as Record<string, unknown> | undefined;
+  if (!support || typeof support !== "object" || support.supported !== true) {
+    const reason =
+      typeof support?.reason === "string" && support.reason
+        ? `: ${support.reason}`
+        : "; update AgentSH";
+    throw new Error(`The AgentSH supervisor doesn't support background commands${reason}`);
   }
+  if (!state.sessionId || !isAbsolute(state.socketPath))
+    throw new Error("The AgentSH supervisor session is unknown; refusing background start");
+  return {
+    socketPath: state.socketPath,
+    sessionId: state.sessionId,
+    cwd: api.toSupervisorPath(cwd),
+    actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
+  };
 }
 
 function requireStartAuthorization(
@@ -191,6 +245,9 @@ function recordText(record: JobRecord): string {
     recordLine(record),
     `cwd: ${sanitizeOutput(record.metadata.cwd)}`,
     `command: ${preview(record.metadata.command, 200)}`,
+    ...(record.metadata.supervised
+      ? [`supervised: AgentSH session ${sanitizeOutput(record.metadata.supervised.sessionId)}`]
+      : []),
     ...(record.result?.reason ? [`reason: ${record.result.reason}`] : []),
     ...(record.observationError ? [`Observation: ${record.observationError}`] : []),
   ].join("\n");
@@ -946,7 +1003,18 @@ export default function backgroundJob(pi: ExtensionAPI) {
       try {
         const params = rawParams as Params;
         validateJobParams(params);
-        requireNativeExecution(startup);
+        const mode = executionMode(startup);
+        if (mode === "unavailable" && params.action === "start") {
+          throw new Error(
+            "Full AgentSH mode is selected but unavailable; refusing native background execution",
+          );
+        }
+        if (mode !== "native" && (params.action === "adopt" || params.log_path)) {
+          throw new Error(
+            "Adopting panes or logs reads outside the AgentSH supervisor; it is unavailable in " +
+              "supervised sessions",
+          );
+        }
         const internal = (rawParams as any)[INTERNAL_JOB_CALL] as
           | {
               childId: string;
@@ -1025,6 +1093,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 sessionId: ownerSessionId,
                 childId: internal?.childId,
                 placement: internal?.placement,
+                ...(mode === "supervised"
+                  ? { supervised: supervisedLaunch(supervisorAPI(), ctx.cwd, toolCallId) }
+                  : {}),
                 ...((rawParams as any)[INTERNAL_VERIFICATION_START] === true
                   ? { verification: true as const }
                   : {}),
@@ -1038,7 +1109,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80),
             );
-            response = toolResult(`${recordText(record)}\nStarted in a new tmux pane.`, {
+            const where = record.metadata.supervised
+              ? "Started through the AgentSH supervisor in a new tmux pane."
+              : "Started in a new tmux pane.";
+            response = toolResult(`${recordText(record)}\n${where}`, {
               action: params.action,
               ...publicDetails(record),
             });
