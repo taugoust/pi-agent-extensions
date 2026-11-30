@@ -215,12 +215,13 @@ let supervisorState = {
 let supervisorMetadata = {
   background_exec: { supported: true, max_concurrency: 4, signal: true },
   read_file: { byte_range: true },
+  approvals: { request_kinds: ["pane", "process"] },
 };
-// Pi-side approvals: each request is recorded and answered by approvalAnswer.
+// AgentSH request_approval: each request is recorded and answered by approvalAnswer.
 const approvals = [];
 const watchGrants = [];
 const endedGrants = [];
-const approve = async () => ({ decision: "approve", scope: "once" });
+const approve = async () => ({ approved: true, approval_id: `approval-${approvals.length}` });
 let approvalAnswer = approve;
 globalThis.__AGENTSH_PI__ = {
   getSupervisorState: () => supervisorState,
@@ -672,6 +673,7 @@ try {
   supervisorMetadata = {
     background_exec: { supported: true, signal: true },
     read_file: { byte_range: true },
+    approvals: { request_kinds: ["pane", "process"] },
   };
   assert.equal((await call({ action: "watches" })).details.watches.length, watchesBefore);
 
@@ -682,7 +684,7 @@ try {
   const adoptee = spawn("sleep", ["300"], { cwd: work, stdio: "ignore", detached: true });
   try {
     const jobsBefore = (await store.listIds()).length;
-    approvalAnswer = async () => ({ decision: "deny", scope: "once", reason: "denied in Pi" });
+    approvalAnswer = async () => ({ approved: false, reason: "denied in Pi" });
     await assert.rejects(
       call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog }),
       /Adopting process pid \d+ was not approved: denied in Pi/,
@@ -690,10 +692,11 @@ try {
     assert.equal((await store.listIds()).length, jobsBefore, "a refused adoption created a job");
     const processApproval = approvals.at(-1);
     assert.equal(processApproval.kind, "process");
-    assert.equal(processApproval.fields.pid, adoptee.pid);
-    assert.match(processApproval.fields.command_line, /sleep 300/);
-    assert.match(processApproval.fields.start_token, /^linux-proc:/);
-    assert.equal(processApproval.fields.log_path, adoptedLog);
+    assert.equal(processApproval.subject.pid, String(adoptee.pid));
+    assert.match(processApproval.subject.cmdline, /sleep 300/);
+    assert.match(processApproval.subject.start_token, /^linux-proc:/);
+    assert.equal(processApproval.subject.log_path, adoptedLog);
+    assert.ok(Buffer.byteLength(processApproval.summary) <= 500);
     assert.equal(processApproval.actor.kind, "tool");
     approvalAnswer = approve;
     const adopted = await call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog });
@@ -764,20 +767,21 @@ try {
     { encoding: "utf8" },
   ).trim();
   const jobsBeforePane = (await store.listIds()).length;
-  approvalAnswer = async () => ({ decision: "deny", scope: "once" });
+  approvalAnswer = async () => ({ approved: false });
   await assert.rejects(
     call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket }),
-    new RegExp(`Adopting pane ${paneId} on .* was not approved`),
+    new RegExp(`Adopting pane ${paneId} was not approved`),
   );
   assert.equal((await store.listIds()).length, jobsBeforePane, "a refused pane was adopted");
   const paneApproval = approvals.at(-1);
   assert.equal(paneApproval.kind, "pane");
-  assert.equal(paneApproval.fields.pane_id, paneId);
-  assert.equal(paneApproval.fields.socket, realpathSync(paneSocket));
-  assert.equal(paneApproval.fields.cwd, realpathSync(work));
-  assert.match(paneApproval.fields.command_line, /trap/);
-  assert.match(paneApproval.fields.start_token, /^linux-proc:/);
-  assert.equal(paneApproval.fields.grants, "read, signal and cancel this pane only");
+  assert.equal(paneApproval.subject.pane_id, paneId);
+  assert.equal(paneApproval.subject.tmux_socket, realpathSync(paneSocket));
+  assert.equal(paneApproval.subject.cwd, realpathSync(work));
+  assert.match(paneApproval.subject.cmdline, /trap/);
+  assert.match(paneApproval.subject.pane_start, /^linux-proc:/);
+  assert.equal(paneApproval.summary, `Let Pi read, signal and cancel tmux pane ${paneId} only`);
+  assert.ok(Object.values(paneApproval.subject).every((value) => typeof value === "string"));
   approvalAnswer = approve;
   const paneJob = await call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket });
   const paneJobId = paneJob.details.job_id;
@@ -806,7 +810,7 @@ try {
   const replaced = newPane("sleep 300");
   approvalAnswer = async () => {
     execFileSync(tmux, ["-S", paneSocket, "respawn-pane", "-k", "-t", replaced, "sleep 301"]);
-    return { decision: "approve", scope: "once" };
+    return { approved: true };
   };
   const approvalsBeforeReplace = approvals.length;
   await assert.rejects(
@@ -816,8 +820,8 @@ try {
   approvalAnswer = approve;
   await call({ action: "adopt", pane_id: replaced, tmux_socket: paneSocket });
   assert.equal(approvals.length, approvalsBeforeReplace + 2, "the replaced pane was not re-asked");
-  assert.match(approvals.at(-1).fields.command_line, /sleep 301/);
-  assert.notEqual(approvals.at(-1).fields.start_token, approvals.at(-2).fields.start_token);
+  assert.match(approvals.at(-1).subject.cmdline, /sleep 301/);
+  assert.notEqual(approvals.at(-1).subject.pane_start, approvals.at(-2).subject.pane_start);
 
   // A subagent's adoption goes to the parent's approver through the job broker, with its log read
   // through the supervisor.
@@ -830,19 +834,54 @@ try {
   );
   assert.equal(approvals.at(-1).actor.kind, "subagent");
   assert.equal(approvals.at(-1).actor.subagent_id, childId);
-  assert.equal(approvals.at(-1).fields.pane_id, childPane);
+  assert.equal(approvals.at(-1).subject.pane_id, childPane);
   const brokeredRecord = await manager.get(brokered.details.job_id);
   assert.equal(brokeredRecord.metadata.childId, childId);
   assert.equal(brokeredRecord.metadata.observed.supervised, true);
 
-  // Without any approver, adoption is refused.
-  const { requestApproval } = globalThis.__AGENTSH_PI__;
-  delete globalThis.__AGENTSH_PI__.requestApproval;
+  // An AgentSH child asks AgentSH the same way, and the parent's relay answers it. Its pid
+  // adoption reads the log in process.
+  process.env.AGENTSH_CHILD_CAPABILITY = "A".repeat(43);
+  const childActorPane = newPane("sleep 300");
+  const childLogged = spawn("sleep", ["300"], { cwd: work, stdio: "ignore", detached: true });
+  try {
+    const fromChild = await call({
+      action: "adopt",
+      pane_id: childActorPane,
+      tmux_socket: paneSocket,
+    });
+    assert.equal(fromChild.details.adopted, true);
+    assert.equal(approvals.at(-1).subject.pane_id, childActorPane);
+    const childProcess = await call({
+      action: "adopt",
+      pid: childLogged.pid,
+      log_path: adoptedLog,
+    });
+    assert.equal(approvals.at(-1).kind, "process");
+    assert.match(
+      (await call({ action: "output", job_id: childProcess.details.job_id })).content[0].text,
+      /adopted-line-1/,
+    );
+    // Watches still poll from outside the child, so children can't watch logs.
+    await assert.rejects(
+      call({ action: "watch", log_path: adoptedLog, patterns: [{ name: "x", match: "x" }] }),
+      /unavailable in AgentSH subagents/,
+    );
+  } finally {
+    delete process.env.AGENTSH_CHILD_CAPABILITY;
+    process.kill(childLogged.pid, "SIGKILL");
+  }
+
+  // A supervisor without request_approval can't approve adoption: update AgentSH.
+  const approvalsBeforeOld = approvals.length;
+  const withApprovals = supervisorMetadata;
+  supervisorMetadata = { ...supervisorMetadata, approvals: undefined };
   await assert.rejects(
     call({ action: "adopt", pane_id: newPane("sleep 300"), tmux_socket: paneSocket }),
-    /no approver is available/,
+    /can't ask for pane approvals; update AgentSH/,
   );
-  globalThis.__AGENTSH_PI__.requestApproval = requestApproval;
+  supervisorMetadata = withApprovals;
+  assert.equal(approvals.length, approvalsBeforeOld);
 
   // Auto-reap removes retrieved supervised jobs like native ones.
   const retrievedAt = await store.readRetrieved(outputJob);

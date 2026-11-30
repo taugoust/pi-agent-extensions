@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   MAX_READONLY_SNAPSHOT_BYTES,
   privateEvidenceDirectory as privateDirectory,
@@ -76,11 +76,15 @@ export type SupervisedLogReader = (
   maxBytes: number,
 ) => Promise<SupervisedByteRead>;
 
-/** What an adoption approval names. The approval is bound to exactly these fields. */
+/**
+ * What an adoption approval names, in AgentSH's request_approval terms. The approval is bound to
+ * exactly this subject, including the start token.
+ */
 export type AdoptionSubject = {
   kind: "pane" | "process";
-  target: string;
-  fields: Record<string, string | number>;
+  /** At most 500 bytes. */
+  summary: string;
+  subject: Record<string, string>;
 };
 
 /**
@@ -173,39 +177,21 @@ function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
   };
 }
 
-function identityKey(parts: Array<string | number | undefined>): string {
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
-}
-
 /** The approval subject for a pane: where it is, what runs in it and its exact identity. */
 async function paneSubject(tmux: string, pane: PaneObservation): Promise<AdoptionSubject> {
   const id = pane.identity;
   const description = await describePane(tmux, pane);
   return {
     kind: "pane",
-    target: `${id.paneId} on ${id.socket}`,
-    fields: {
-      socket: id.socket,
+    summary: `Let Pi read, signal and cancel tmux pane ${id.paneId} only`,
+    subject: {
+      tmux_socket: id.socket,
       pane_id: id.paneId,
+      pane_start: id.paneToken ?? "(ended pane)",
       command: description.command,
-      command_line: description.commandLine,
+      cmdline: description.commandLine,
       cwd: description.cwd,
       title: description.title,
-      pane_pid: id.panePid,
-      start_token: id.paneToken ?? "(ended pane)",
-      server_pid: id.serverPid,
-      created: id.created,
-      identity: identityKey([
-        "pane",
-        id.socket,
-        id.serverPid,
-        id.serverToken,
-        id.paneId,
-        id.panePid,
-        id.paneToken,
-        id.created,
-      ]),
-      grants: "read, signal and cancel this pane only",
     },
   };
 }
@@ -703,15 +689,13 @@ export class BackgroundJobManager {
       const description = await describeProcess(request.pid);
       await gate.approve({
         kind: "process",
-        target: `pid ${request.pid}`,
-        fields: {
-          pid: request.pid,
+        summary: `Let Pi check that pid ${request.pid} is alive and read its log through AgentSH`,
+        subject: {
+          pid: String(request.pid),
           start_token: startToken,
-          command_line: description.commandLine,
+          cmdline: description.commandLine,
           cwd: description.cwd || processCwd,
           log_path: logPath,
-          identity: identityKey(["process", request.pid, startToken, logPath]),
-          grants: "check that this process is alive and read its log through AgentSH",
         },
       });
       if ((await processStartToken(request.pid)) !== startToken)

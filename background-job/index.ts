@@ -136,11 +136,11 @@ export type SupervisorAPI = {
       signal?: AbortSignal;
     },
   ): Promise<unknown>;
-  /** The sandbox's approval path for Pi-side requests such as adopting a pane. */
+  /** AgentSH's request_approval, which reaches the parent's approval relay. */
   requestApproval?(
     request: AdoptionSubject & { actor?: Record<string, unknown> },
     options?: { signal?: AbortSignal },
-  ): Promise<{ decision: "approve" | "deny"; reason?: string }>;
+  ): Promise<{ approved: boolean; approval_id?: string; reason?: string }>;
   grantWatchReads?(grant: {
     watchId: string;
     toolCallId: string;
@@ -162,11 +162,13 @@ export function supervisedLogAccess(
   cwd: string,
   actor: Record<string, unknown>,
   signal?: AbortSignal,
+  options: { inProcessOnly?: boolean } = {},
 ): SupervisedWatchAccess {
   if (!api?.readFile)
     throw new Error("The AgentSH supervisor API is unavailable; refusing to read logs on the host");
-  // A child's own requests carry its capability; the watch runner's would not.
-  if (isAgentSHChildProcess())
+  // A child reads in process like its read tool. A watch also polls from a runner outside the
+  // child, which AgentSH would not attribute to it, so children can't watch logs.
+  if (!options.inProcessOnly && isAgentSHChildProcess())
     throw new Error(
       "Adopted and watched logs are unavailable in AgentSH subagents; ask the parent",
     );
@@ -204,21 +206,34 @@ export function adoptionGate(
 ): AdoptionGate {
   // A pane without a log needs no read_file support, so check that only when a log is read.
   let access: SupervisedWatchAccess | undefined;
-  const logs = () => (access ??= supervisedLogAccess(api, cwd, actor, signal));
+  const logs = () =>
+    (access ??= supervisedLogAccess(api, cwd, actor, signal, { inProcessOnly: true }));
   return {
     logPath: (path) => logs().logPath(path),
     read: (path, byteOffset, maxBytes) => logs().read(path, byteOffset, maxBytes),
-    async approve(subject) {
-      if (typeof api?.requestApproval !== "function")
+    async approve(request) {
+      // AgentSH hosts the approval, so the parent's relay answers it for children too.
+      const what = request.kind === "pane" ? request.subject.pane_id : `pid ${request.subject.pid}`;
+      const state = api?.getSupervisorState();
+      if (!api || state?.protocol !== "rest" || !state.active)
         throw new Error(
-          "Adopting in a supervised session needs an approval, and no approver is available; " +
-            "update the sandbox extension",
+          `Adopting ${request.kind} ${what} needs an active AgentSH supervisor to approve it`,
         );
-      const resolution = await api.requestApproval({ ...subject, actor }, { signal });
-      if (resolution?.decision !== "approve")
+      const metadata = api.getSupervisorMetadata() ?? state.metadata;
+      const kinds = (metadata?.approvals as Record<string, unknown> | undefined)?.request_kinds;
+      if (
+        typeof api.requestApproval !== "function" ||
+        !Array.isArray(kinds) ||
+        !kinds.includes(request.kind)
+      )
         throw new Error(
-          `Adopting ${subject.kind} ${subject.target} was not approved` +
-            `${resolution?.reason ? `: ${resolution.reason}` : ""}`,
+          `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
+        );
+      const answer = await api.requestApproval({ ...request, actor }, { signal });
+      if (answer?.approved !== true)
+        throw new Error(
+          `Adopting ${request.kind} ${what} was not approved` +
+            `${answer?.reason ? `: ${answer.reason}` : ""}`,
         );
     },
   };
@@ -502,11 +517,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
           // Adopted logs are only read through the supervisor in supervised sessions.
           const actor = { kind: "tool", label: "Pi background_job" };
           service.supervisedLogs = (path, byteOffset, maxBytes) =>
-            supervisedLogAccess(supervisorAPI(), process.cwd(), actor).read(
-              path,
-              byteOffset,
-              maxBytes,
-            );
+            supervisedLogAccess(supervisorAPI(), process.cwd(), actor, undefined, {
+              inProcessOnly: true,
+            }).read(path, byteOffset, maxBytes);
         }
         return service;
       })();
