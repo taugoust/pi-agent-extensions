@@ -181,7 +181,12 @@ async function fixture(options = {}) {
           } finally {
             providerPayload = false;
           }
-          delegated.push({ id: model.id, apiKey: options.apiKey, baseUrl: model.baseUrl });
+          delegated.push({
+            id: model.id,
+            apiKey: options.apiKey,
+            baseUrl: model.baseUrl,
+            boundRouting: !!routingModule.getSessionModelRequestProfile(model),
+          });
           if (holdProvider) {
             holdProvider = false;
             providerStarted();
@@ -588,6 +593,66 @@ test(
     } finally {
       pause?.release();
       btw?.dispose();
+      await dispose(f);
+    }
+  },
+);
+
+test(
+  "explicit Codex models outside the session role " + "keep their named request and account",
+  async () => {
+    const f = await fixture();
+    try {
+      assert.equal((await switchRequest(f, "alpha", "explicit-model-alpha")).ok, true);
+      const explicit = f.registry.find(CODEX, CHEAP);
+      assert.ok(explicit);
+      assert.equal((await dispatch(f, explicit)).stopReason, "stop");
+      assert.equal(f.codexDelegated.at(-1).id, CHEAP);
+      assert.equal(f.codexDelegated.at(-1).apiKey, ALPHA);
+      assert.equal(f.codexDelegated.at(-1).boundRouting, false);
+      assert.equal((await dispatch(f, f.role())).stopReason, "stop");
+      assert.equal(f.codexDelegated.at(-1).id, ROLE);
+      assert.equal(f.codexDelegated.at(-1).boundRouting, true);
+    } finally {
+      await dispose(f);
+    }
+  },
+);
+
+test("an explicit Codex model with the session role ID stays on Codex", async () => {
+  const f = await fixture({ openaiSession: true });
+  try {
+    assert.equal(f.ctx.model.provider, "openai");
+    const explicit = f.registry.find(CODEX, f.ctx.model.id);
+    assert.ok(explicit);
+    assert.equal((await dispatch(f, explicit)).stopReason, "stop");
+    assert.equal(f.codexDelegated.at(-1).id, f.ctx.model.id);
+    assert.equal(f.codexDelegated.at(-1).apiKey, PERSONAL);
+    assert.equal(f.codexDelegated.at(-1).boundRouting, false);
+  } finally {
+    await dispose(f);
+  }
+});
+
+test(
+  "a missing physical target for the current role " + "blocks without provider fallback",
+  async () => {
+    const f = await fixture();
+    try {
+      const config = f.registry.getRegisteredProviderConfig(CODEX);
+      f.registry.registerProvider(CODEX, {
+        ...config,
+        models: config.models.filter((model) => model.id !== ROLE),
+      });
+      const result = await dispatch(f, f.role());
+      assert.equal(result.stopReason, "error");
+      assert.match(
+        result.errorMessage,
+        new RegExp(`Unavailable physical role model ${CODEX}/${ROLE}`),
+      );
+      assert.equal(f.codexDelegated.length, 0);
+      assert.equal(f.openaiDelegated.length, 0);
+    } finally {
       await dispose(f);
     }
   },

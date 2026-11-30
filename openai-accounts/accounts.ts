@@ -1409,6 +1409,8 @@ export default function accountsExtension(
 
   const routeNativeRequest = async (owner: SessionSelectionOwner, model: any): Promise<any> => {
     if (getSessionModelRequestProfile(model)) return model;
+    const role = getConfiguredSessionModelReference(owner.context);
+    if (!role || role.provider !== model.provider || role.id !== model.id) return model;
     const profile = await prepareSessionRoutingRequest(owner.context);
     if (!profile) throw new Error("Session routing unavailable; request blocked.");
     const physical = owner.context.modelRegistry.find(profile.providerId, model.id);
