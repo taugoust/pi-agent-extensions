@@ -155,13 +155,29 @@ function latestTaskState(branch: unknown[]): Array<[unknown, unknown, unknown]> 
   return undefined;
 }
 
+function latestExplicitReport(branch: unknown[]): string {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i] as any;
+    const message = entry?.type === "message" ? entry.message : entry;
+    if (message?.role !== "toolResult" || message.toolName !== "notify_parent" || message.isError)
+      continue;
+    const input = notifyInput(branch, i, message);
+    if (input?.requires_guidance !== true && typeof input?.message === "string")
+      return input.message.trim();
+  }
+  return "";
+}
+
 /** Attach automatic Goal notifications to the real extension tool-result hook. */
 export function registerGoalParentNotifications(
   register: ToolResultRegistrar,
   getNotifier: () => ParentNotifier | undefined,
   getBranch: () => unknown[],
+  getCurrentTasks?: () => Array<[unknown, unknown, unknown]> | undefined,
 ): () => void {
-  let previousTasks = latestTaskState(getBranch());
+  const initialBranch = getBranch();
+  let previousTasks = latestTaskState(initialBranch) ?? getCurrentTasks?.();
+  let previousReport = latestExplicitReport(initialBranch);
   const handleResult = (event: ToolResultEvent) => {
     if (event.isError) return;
     const tools = ["goal_pr", "goal_manage", "update_progress", "notify_parent", "goal_wait"];
@@ -170,7 +186,8 @@ export function registerGoalParentNotifications(
     if (!notify) return;
     const branch = getBranch();
     const report = latestCoordinatorReport(branch);
-    const currentTasks = previousTasks ?? latestTaskState(branch);
+    const currentTasks = previousTasks ?? latestTaskState(branch) ?? getCurrentTasks?.();
+    const explicitReport = latestExplicitReport(branch);
     const pr = registeredPr(event);
     if (pr) {
       notify(
@@ -185,6 +202,15 @@ export function registerGoalParentNotifications(
       if (!changed) return;
       const wake = taskChangeNeedsWake(previousTasks, tasks);
       previousTasks = tasks;
+      if (explicitReport && fingerprint(explicitReport) !== fingerprint(previousReport)) {
+        previousReport = explicitReport;
+        reportNotice(
+          notify,
+          "Coordinator report changed.",
+          `${explicitReport}${checklistContext(tasks)}`,
+          [{ key: "coordinator-report", revision: fingerprint(explicitReport) }],
+        );
+      }
       notify(
         reportMessage(taskSummary(tasks), report),
         [{ key: "coordinator-tasks", revision: fingerprint(tasks) }],
@@ -195,13 +221,16 @@ export function registerGoalParentNotifications(
     if (event.toolName === "notify_parent") {
       if (event.input.requires_guidance === true) return;
       const message = String(event.input.message ?? "").trim();
-      if (message)
+      if (message) {
+        if (fingerprint(message) === fingerprint(previousReport)) return;
+        previousReport = message;
         reportNotice(
           notify,
-          `Coordinator report changed.${checklistContext(currentTasks)}`,
+          "Coordinator report changed.",
           `${message}${checklistContext(currentTasks)}`,
           [{ key: "coordinator-report", revision: fingerprint(message) }],
         );
+      }
       return;
     }
     if (event.toolName === "goal_wait") {
@@ -209,7 +238,7 @@ export function registerGoalParentNotifications(
       if (details?.status !== "waiting" || !report) return;
       reportNotice(
         notify,
-        `Coordinator is waiting.${checklistContext(currentTasks)}`,
+        "Coordinator is waiting.",
         `${report}${checklistContext(currentTasks)}`,
         [{ key: "coordinator-wait", revision: fingerprint(report) }],
       );
