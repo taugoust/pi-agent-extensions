@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import {
   mkdtemp,
@@ -102,6 +102,10 @@ for (const foreground of [false, true]) {
       try {
         process.env.PI_SESSION_ROUTING_FILE = "/stale/tmux/profile.json";
         process.env.PI_SESSION_ROUTING_OWNER_SESSION = "stale-owner";
+        process.env.HOME = "/parent home/o'neil";
+        process.env.XDG_CONFIG_HOME = "";
+        delete process.env.XDG_STATE_HOME;
+        process.env.PI_TUI_WORKER_STATE_ROOT = "/parent/workers";
         const manifest = await backend.launch({
           ...base,
           routingEnvironment: {
@@ -114,6 +118,10 @@ for (const foreground of [false, true]) {
         assert.match(command, /'-u' 'PI_SESSION_ROUTING_OWNER_SESSION'/);
         assert.match(command, /PI_SESSION_ROUTING_FILE=\/trusted\/profile\.json/);
         assert.match(command, /PI_SESSION_ROUTING_OWNER_SESSION=trusted-owner/);
+        assert.ok(command.includes("'HOME=/parent home/o'\\''neil'"));
+        assert.match(command, /XDG_CONFIG_HOME=/);
+        assert.match(command, /'-u' 'XDG_STATE_HOME'/);
+        assert.match(command, /PI_TUI_WORKER_STATE_ROOT=\/parent\/workers/);
         assert.doesNotMatch(command, /stale\/tmux|stale-owner/);
         assert.equal(manifest.ownerSessionId, "owner");
         const before = calls.length;
@@ -131,9 +139,17 @@ for (const foreground of [false, true]) {
         );
         assert.equal(calls.length, before, "rejected model routing injection must not reach tmux");
       } finally {
-        for (const key of ["PI_SESSION_ROUTING_FILE", "PI_SESSION_ROUTING_OWNER_SESSION"])
-          delete process.env[key];
-        Object.assign(process.env, originalEnv);
+        for (const key of [
+          "PI_SESSION_ROUTING_FILE",
+          "PI_SESSION_ROUTING_OWNER_SESSION",
+          "HOME",
+          "XDG_CONFIG_HOME",
+          "XDG_STATE_HOME",
+          "PI_TUI_WORKER_STATE_ROOT",
+        ]) {
+          if (originalEnv[key] === undefined) delete process.env[key];
+          else process.env[key] = originalEnv[key];
+        }
         await rm(root, { recursive: true, force: true });
       }
     },
@@ -235,6 +251,170 @@ test("startup timeout retains a safe trust diagnosis rather than terminal secret
     assert.doesNotMatch(text, /private-credential/);
     assert.equal((await stat(join(root, "startup-failure.json"))).mode & 0o777, 0o600);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("worker launch commands override stale roots and retain nested inheritance", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-worker-state-env-"));
+  const originalEnv = { ...process.env };
+  const parent = {
+    HOME: "/private home/o'neil",
+    XDG_CONFIG_HOME: "",
+    XDG_DATA_HOME: "/private/data",
+    XDG_CACHE_HOME: "/private/cache",
+    XDG_RUNTIME_DIR: "/private/runtime",
+    XDG_CONFIG_DIRS: "/private/config-dirs",
+    XDG_DATA_DIRS: "/private/data-dirs",
+    PI_CODING_AGENT_DIR: "/private/agent",
+    PI_CODING_AGENT_SESSION_DIR: "/private/sessions",
+    PI_SUPERVISED_SESSION_DIR: "/private/supervised-sessions",
+    PI_TUI_WORKER_STATE_ROOT: "/private/workers",
+    PI_DELEGATED_GOALS_STATE_ROOT: "/private/goals",
+    USER: "private-user",
+    LOGNAME: "private-user",
+    OPENAI_API_KEY: "parent-secret-must-not-be-forwarded",
+    TERM: "private-terminal",
+    DISPLAY: ":private-display",
+    TMUX: "/private/tmux,1,0",
+    XDG_BIN_HOME: "/private/bin",
+  };
+  const stateNames = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_DIRS",
+    "XDG_DATA_DIRS",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+    "PI_SUPERVISED_SESSION_DIR",
+    "PI_TUI_WORKER_STATE_ROOT",
+    "PI_DELEGATED_GOALS_STATE_ROOT",
+    "PI_BACKGROUND_JOB_STORE_ROOT",
+  ];
+  const quoteShell = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+  const launch = async (
+    callerEnv: NodeJS.ProcessEnv,
+    tmuxEnv: NodeJS.ProcessEnv,
+    childId: string,
+  ): Promise<NodeJS.ProcessEnv> => {
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, callerEnv);
+    const backend = new TuiWorkerTmux();
+    const commands: string[] = [];
+    const launcher = await realpath(process.execPath);
+    (backend as any).epoch = async () => "1:2";
+    (backend as any).locate = async (_socket: string, pane: string, nonce: string) => ({
+      socketPath: "/tmp/fake",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: pane,
+      ownershipNonce: nonce,
+    });
+    (backend as any).run = async (_socket: string, args: string[]) => {
+      if (args[0] === "new-window") {
+        commands.push(args.at(-1)!);
+        return "%42";
+      }
+      if (args[0] === "display-message") return String(process.pid);
+      return "";
+    };
+    await backend.launch({
+      directory: join(root, childId),
+      ownerSessionId: "parent-session",
+      taskId: "task",
+      groupId: `subagent-job-${"1".repeat(24)}`,
+      childId,
+      attempt: 1,
+      cwd: root,
+      caller: {
+        socketPath: "/tmp/fake",
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: "%1",
+        ownershipNonce: "caller",
+      },
+      foreground: false,
+      parentDisposition: "native",
+      launcher: process.execPath,
+      launchMode: "none",
+    });
+    const shell = commands[0];
+    assert.ok(shell, "launch command must reach the tmux transport");
+    const execAt = shell.indexOf("exec ");
+    const launcherAt = shell.lastIndexOf(`${quoteShell(launcher)} '--session'`);
+    assert.ok(execAt >= 0 && launcherAt > execAt, "launch command retains its env prefix");
+    const probe =
+      shell.slice(execAt, launcherAt) +
+      `${quoteShell(process.execPath)} '-e' ` +
+      quoteShell("process.stdout.write(JSON.stringify(process.env))");
+    const result = spawnSync("/bin/sh", ["-c", probe], { env: tmuxEnv, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout) as NodeJS.ProcessEnv;
+  };
+  const stale = {
+    PATH: originalEnv.PATH,
+    HOME: "/tmux/home",
+    XDG_CONFIG_HOME: "/tmux/config",
+    XDG_DATA_HOME: "/tmux/data",
+    XDG_STATE_HOME: "/tmux/state",
+    XDG_CACHE_HOME: "/tmux/cache",
+    XDG_RUNTIME_DIR: "/tmux/runtime",
+    XDG_CONFIG_DIRS: "/tmux/config-dirs",
+    XDG_DATA_DIRS: "/tmux/data-dirs",
+    PI_CODING_AGENT_DIR: "/tmux/agent",
+    PI_CODING_AGENT_SESSION_DIR: "/tmux/sessions",
+    PI_SUPERVISED_SESSION_DIR: "/tmux/supervised-sessions",
+    PI_TUI_WORKER_STATE_ROOT: "/tmux/workers",
+    PI_DELEGATED_GOALS_STATE_ROOT: "/tmux/goals",
+    PI_BACKGROUND_JOB_STORE_ROOT: "/tmux/jobs",
+    PI_SUBAGENT_ID: "stale-parent-identity",
+    USER: "tmux-user",
+    LOGNAME: "tmux-user",
+    OPENAI_API_KEY: "tmux-secret",
+    TERM: "tmux-terminal",
+    DISPLAY: ":tmux-display",
+    TMUX: "/tmux/server,1,0",
+    XDG_BIN_HOME: "/tmux/bin",
+  };
+  try {
+    const worker = await launch(parent, stale, "subagent-child-111111111111111111111111");
+    assert.equal(worker.HOME, parent.HOME);
+    assert.equal(worker.XDG_CONFIG_HOME, "");
+    assert.equal(worker.XDG_DATA_HOME, parent.XDG_DATA_HOME);
+    assert.equal(worker.XDG_STATE_HOME, undefined);
+    assert.equal(worker.XDG_CACHE_HOME, parent.XDG_CACHE_HOME);
+    assert.equal(worker.XDG_RUNTIME_DIR, parent.XDG_RUNTIME_DIR);
+    assert.equal(worker.XDG_CONFIG_DIRS, parent.XDG_CONFIG_DIRS);
+    assert.equal(worker.XDG_DATA_DIRS, parent.XDG_DATA_DIRS);
+    assert.equal(worker.PI_CODING_AGENT_DIR, parent.PI_CODING_AGENT_DIR);
+    assert.equal(worker.PI_CODING_AGENT_SESSION_DIR, parent.PI_CODING_AGENT_SESSION_DIR);
+    assert.equal(worker.PI_SUPERVISED_SESSION_DIR, parent.PI_SUPERVISED_SESSION_DIR);
+    assert.equal(worker.PI_TUI_WORKER_STATE_ROOT, parent.PI_TUI_WORKER_STATE_ROOT);
+    assert.equal(worker.PI_DELEGATED_GOALS_STATE_ROOT, parent.PI_DELEGATED_GOALS_STATE_ROOT);
+    assert.equal(worker.PI_BACKGROUND_JOB_STORE_ROOT, undefined);
+    assert.notEqual(worker.PI_SUBAGENT_ID, stale.PI_SUBAGENT_ID);
+    assert.equal(worker.USER, stale.USER);
+    assert.equal(worker.LOGNAME, stale.LOGNAME);
+    assert.equal(worker.OPENAI_API_KEY, stale.OPENAI_API_KEY);
+    assert.equal(worker.TERM, stale.TERM);
+    assert.equal(worker.DISPLAY, stale.DISPLAY);
+    assert.equal(worker.TMUX, stale.TMUX);
+    assert.equal(worker.XDG_BIN_HOME, stale.XDG_BIN_HOME);
+
+    const nestedTmux = { ...stale, HOME: "/nested-tmux/home", XDG_STATE_HOME: "/nested/state" };
+    const nested = await launch(worker, nestedTmux, "subagent-child-222222222222222222222222");
+    for (const name of stateNames)
+      assert.equal(nested[name], worker[name], `${name} should survive nested launch`);
+    assert.notEqual(nested.PI_SUBAGENT_ID, worker.PI_SUBAGENT_ID);
+  } finally {
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, originalEnv);
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -25,6 +25,36 @@ import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
 const exec = promisify(execFile);
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const WORKER_STATE_ENV = [
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_RUNTIME_DIR",
+  "XDG_CONFIG_DIRS",
+  "XDG_DATA_DIRS",
+  "PI_CODING_AGENT_SESSION_DIR",
+  "PI_SUPERVISED_SESSION_DIR",
+  "PI_TUI_WORKER_STATE_ROOT",
+  "PI_DELEGATED_GOALS_STATE_ROOT",
+  "PI_BACKGROUND_JOB_STORE_ROOT",
+] as const;
+
+function workerStateEnvironment(): { remove: string[]; forward: Record<string, string> } {
+  return {
+    remove: [...WORKER_STATE_ENV, "PI_CODING_AGENT_DIR"],
+    forward: {
+      ...Object.fromEntries(
+        WORKER_STATE_ENV.flatMap((name) =>
+          process.env[name] === undefined ? [] : [[name, process.env[name]!]],
+        ),
+      ),
+      // Use Pi's resolved caller config, including its normal default.
+      PI_CODING_AGENT_DIR: getAgentDir(),
+    },
+  };
+}
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
 const REAP_RESPONSE_MARGIN_MS = 10_000;
 export const verificationBudget = (manifest: Pick<TuiWorkerManifest, "verification">) =>
@@ -505,7 +535,9 @@ export class TuiWorkerTmux {
       );
     // Fresh child-local authority is supplied by immutable launcher. Never reuse
     // parent's relay capability or accidentally inherit full supervisor markers.
+    const stateEnvironment = workerStateEnvironment();
     const remove = [
+      ...stateEnvironment.remove,
       "AGENTSH_PERMISSION_GATE_SOCKET",
       "PI_SUBAGENT_PERMISSION_SOCKET",
       "PI_SUBAGENT_PERMISSION_TOKEN",
@@ -538,8 +570,8 @@ export class TuiWorkerTmux {
         attempt: input.attempt,
         workerEpoch,
       }),
-      // Use the caller's config/defaults, not the tmux server's stale environment.
-      PI_CODING_AGENT_DIR: getAgentDir(),
+      // Use caller state roots, not values retained by the tmux server.
+      ...stateEnvironment.forward,
       ...routing,
       [TUI_WORKER_MANIFEST_ENV]: manifestPath,
       PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,
