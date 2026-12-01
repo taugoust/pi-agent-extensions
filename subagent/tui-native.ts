@@ -4116,9 +4116,10 @@ export class TuiNativeManager {
       throw new Error("Worktree cleanup requires the owning subagent reservation");
     if (justReaped) this.refreshGroupIndex();
     this.loadRetainedGroups(owner);
+    let persistedIdentityMatches = false;
     if (justReaped) {
       for (const [id, indexedOwner] of this.groupIndex) {
-        if (indexedOwner !== justReaped.ownerSessionId || this.groups.has(id)) continue;
+        if (indexedOwner !== justReaped.ownerSessionId) continue;
         const group = this.readGroupFromDisk(id);
         if (
           group.children.some(
@@ -4128,9 +4129,12 @@ export class TuiNativeManager {
               child.attempt === justReaped.attempt,
           )
         ) {
-          this.restoreGroup(group);
-          this.groups.set(id, group);
-          this.savedGroups.set(id, JSON.stringify(group));
+          persistedIdentityMatches = true;
+          if (!this.groups.has(id)) {
+            this.restoreGroup(group);
+            this.groups.set(id, group);
+            this.savedGroups.set(id, JSON.stringify(group));
+          }
         }
       }
     }
@@ -4142,6 +4146,8 @@ export class TuiNativeManager {
     } catch {
       throw new Error("Managed subagent target physical identity is unavailable");
     }
+    if (justReaped && !persistedIdentityMatches)
+      throw new Error("Recently reaped managed worker identity is unavailable");
     if (
       justReaped &&
       ![...this.groups.values()].some(

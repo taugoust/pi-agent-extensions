@@ -461,6 +461,13 @@ test("reaped cleanup retry reloads identity and rejects mismatches", async () =>
         childId: `subagent-child-${"d".repeat(24)}`,
       }),
     );
+    // A cached match cannot exempt an identity replaced in the durable record.
+    const replaced = manager.readGroupFromDisk(group.id);
+    replaced.children[0].attempt = 2;
+    original.save(replaced);
+    await assert.rejects(manager.worktreeReapActivity(owner, checkout, identity));
+    await rm(join(root, "groups", `${group.id}.json`));
+    await assert.rejects(manager.worktreeReapActivity(owner, checkout, identity));
   } finally {
     manager.reapReserved = false;
     await manager.shutdown(false);
