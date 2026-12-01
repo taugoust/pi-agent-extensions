@@ -333,6 +333,10 @@ test(
         async () => {
           await rm(join(root, "reaped.json"), { force: true });
           await rm(join(root, "state.json"), { force: true });
+          await writeFile(
+            manifest.sessionFile,
+            `${JSON.stringify({ type: "session", id: "known-session" })}\n`,
+          );
           const f = fixture([dead]);
           await assert.rejects(
             f.backend.reap(manifest),
@@ -344,6 +348,10 @@ test(
       await t.test(
         "old job-only cleanup proof cannot authorize deletion with unknown descendants",
         async () => {
+          await writeFile(
+            manifest.sessionFile,
+            `${JSON.stringify({ type: "session", id: "known-session" })}\n`,
+          );
           const f = fixture([dead]);
           const store = new TuiWorkerStore(root);
           const state = store.readState();
