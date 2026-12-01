@@ -56,6 +56,36 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
   };
 }
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
+/** Ceiling for one launch, about 10 minutes at the 0.05 s poll interval. */
+const LAUNCH_GATE_MAX_POLLS = 12_000;
+
+export interface LaunchGate {
+  marker: string;
+  ready: string;
+  abort: string;
+  ownerPid: number;
+  command: string;
+  maxPolls?: number;
+}
+
+/**
+ * Shell that holds the worker pane until the parent commits launch metadata.
+ * It waits while the parent is alive, because the tmux bookkeeping before the
+ * commit can take long on a busy server. It exits early when the parent dies
+ * or abandons the launch, and gives up at a fixed ceiling.
+ */
+export function launchGateShell(gate: LaunchGate): string {
+  if (!Number.isSafeInteger(gate.ownerPid) || gate.ownerPid <= 0)
+    throw new Error("Invalid launch owner process");
+  const maxPolls = gate.maxPolls ?? LAUNCH_GATE_MAX_POLLS;
+  return (
+    `PASEO_MANAGED_LAUNCH=${gate.marker}; i=0; while [ ! -f ${quote(gate.ready)} ]; do ` +
+    `[ ! -e ${quote(gate.abort)} ] || exit 125; ` +
+    `kill -0 ${gate.ownerPid} 2>/dev/null || exit 125; ` +
+    `i=$((i+1)); [ "$i" -lt ${maxPolls} ] || exit 125; sleep 0.05; done; ` +
+    `exec ${gate.command}`
+  );
+}
 const REAP_RESPONSE_MARGIN_MS = 10_000;
 export const verificationBudget = (manifest: Pick<TuiWorkerManifest, "verification">) =>
   manifest.verification?.length
@@ -234,6 +264,23 @@ export async function processIsAlive(pid: number, expectedToken: string): Promis
 }
 
 type ProcessIdentityStatus = "alive" | "gone" | "unknown";
+
+/** Launch state carried from preparation into the commit that opens the gate. */
+interface LaunchCommit {
+  caller: TuiWorkerLaunch["caller"];
+  store: TuiWorkerStore;
+  gate: string;
+  shell: string;
+  cwd: string;
+  nonce: string;
+  runtimeId: string;
+  workerEpoch: string;
+  controlSocket: string;
+  sessionFile: string;
+  windowName: string;
+  paneTitle: string;
+  activityCwd: string;
+}
 
 async function processIdentityStatus(identity: string): Promise<ProcessIdentityStatus> {
   if (!/^[1-9][0-9]*:[0-9]+$/.test(identity)) return "unknown";
@@ -602,9 +649,14 @@ export class TuiWorkerTmux {
     // written after new-window. Paseo can classify the gate shell before Pi imports.
     const intentPath = store.path("launch-intent.json");
     const marker = `${Buffer.from(intentPath).toString("base64url")}.${nonce}`;
-    const shell =
-      `PASEO_MANAGED_LAUNCH=${marker}; i=0; while [ ! -f ${quote(gate)} ]; do ` +
-      `i=$((i+1)); [ "$i" -lt 400 ] || exit 125; sleep 0.05; done; exec ${command}`;
+    const abort = store.path("launch-abort");
+    const shell = launchGateShell({
+      marker,
+      ready: gate,
+      abort,
+      ownerPid: process.pid,
+      command,
+    });
     atomicPrivateJson(intentPath, {
       schemaVersion: 1,
       command: shell,
@@ -618,6 +670,31 @@ export class TuiWorkerTmux {
       ownerToken: await processIdentity(process.pid),
       presentation: input.foreground ? "foreground-staged" : "background",
     });
+    try {
+      return await this.commitLaunch(input, {
+        caller,
+        store,
+        gate,
+        shell,
+        cwd,
+        nonce,
+        runtimeId,
+        workerEpoch,
+        controlSocket,
+        sessionFile,
+        windowName,
+        paneTitle,
+        activityCwd,
+      });
+    } catch (error) {
+      // Release the gate shell now instead of leaving it to wait for the ceiling.
+      await writeFile(abort, "abort\n", { mode: 0o600 }).catch(() => undefined);
+      throw error;
+    }
+  }
+  private async commitLaunch(input: TuiWorkerLaunch, launch: LaunchCommit) {
+    const { caller, store, gate, shell, cwd, nonce, runtimeId, workerEpoch } = launch;
+    const { controlSocket, sessionFile, windowName, paneTitle, activityCwd } = launch;
     let paneId: string;
     const format = "#{pane_id}";
     if (input.groupWindowId) {

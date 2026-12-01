@@ -16,7 +16,12 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TuiWorkerTmux, tuiWorkerLaunchContract, processIdentity } from "./tui-worker-tmux.ts";
+import {
+  TuiWorkerTmux,
+  tuiWorkerLaunchContract,
+  processIdentity,
+  launchGateShell,
+} from "./tui-worker-tmux.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
@@ -1058,3 +1063,69 @@ test(
     }
   },
 );
+
+async function runGate(options: {
+  ownerPid?: number;
+  maxPolls?: number;
+  act: (paths: { ready: string; abort: string }) => Promise<void>;
+}) {
+  const dir = await mkdtemp(join(tmpdir(), "launch-gate-"));
+  const ready = join(dir, "launch-ready");
+  const abort = join(dir, "launch-abort");
+  const ran = join(dir, "ran");
+  const shell = launchGateShell({
+    marker: "test",
+    ready,
+    abort,
+    ownerPid: options.ownerPid ?? process.pid,
+    command: `touch '${ran}'`,
+    maxPolls: options.maxPolls,
+  });
+  const child = spawn("/bin/sh", ["-c", shell], { stdio: "ignore" });
+  const exited = new Promise<number | null>((done) => child.on("exit", (code) => done(code)));
+  try {
+    await options.act({ ready, abort });
+    const code = await exited;
+    const commandRan = await stat(ran).then(
+      () => true,
+      () => false,
+    );
+    return { code, commandRan };
+  } finally {
+    child.kill();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("launch gate waits past the old 20 second limit while the parent is alive", async () => {
+  // The old gate gave up after 400 polls of at least 0.05 s each.
+  const result = await runGate({
+    act: async ({ ready }) => {
+      await sleep(22_000);
+      await writeFile(ready, "ready\n");
+    },
+  });
+  assert.deepEqual(result, { code: 0, commandRan: true });
+});
+
+test("launch gate exits without running Pi when the launch is abandoned", async () => {
+  const result = await runGate({
+    act: async ({ abort }) => {
+      await sleep(300);
+      await writeFile(abort, "abort\n");
+    },
+  });
+  assert.deepEqual(result, { code: 125, commandRan: false });
+});
+
+test("launch gate exits without running Pi when the parent is gone", async () => {
+  const gone = spawnSync("/bin/sh", ["-c", "exit 0"]).pid;
+  assert.ok(gone);
+  const result = await runGate({ ownerPid: gone, act: async () => undefined });
+  assert.deepEqual(result, { code: 125, commandRan: false });
+});
+
+test("launch gate still gives up at its ceiling", async () => {
+  const result = await runGate({ maxPolls: 5, act: async () => undefined });
+  assert.deepEqual(result, { code: 125, commandRan: false });
+});
