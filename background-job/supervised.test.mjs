@@ -2,13 +2,13 @@
 // The mock runs each command in its own process group the way AgentSH does,
 // streams NDJSON output, and kills the group on cancel or disconnect.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import backgroundJob, { supervisedLaunch } from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
@@ -64,15 +64,64 @@ const readBytes = (body) => {
   }
   try {
     const info = fstatSync(fd);
-    // AgentSH returns no content for a file that isn't the one the caller expects.
+    // AgentSH returns no content for a file that isn't the one the caller expects, and an
+    // identity change ends the file's leases.
     if (
       body.expect_device !== undefined &&
       (info.dev !== body.expect_device || info.ino !== body.expect_inode)
-    )
+    ) {
+      for (const [token, lease] of leases)
+        if (lease.path === body.path && lease.inode === body.expect_inode) leases.delete(token);
       return {
         status: 409,
         body: { code: "file_identity_changed", error: `${body.path} changed`, path: body.path },
       };
+    }
+    // Read leases (agentsh#81): a valid token skips the approval; a refused one fails, or with
+    // fallback "approval" asks again and, with ttl_ms, leases again.
+    let lease;
+    const approve = () => readApprovals++;
+    const grant = (refused) => {
+      const token = `lease-token-${randomUUID()}`;
+      const ttl = Math.min(body.lease.ttl_ms, 24 * 3600_000);
+      leases.set(token, {
+        id: `lease-${leases.size + 1}`,
+        path: body.path,
+        device: info.dev,
+        inode: info.ino,
+        expiresAt: Date.now() + ttl,
+      });
+      issuedTokens.push(token);
+      return {
+        status: "granted",
+        token,
+        lease_id: leases.get(token).id,
+        ttl_ms: ttl,
+        expires_at: new Date(Date.now() + ttl).toISOString(),
+        ...(refused ? { refused_code: refused } : {}),
+      };
+    };
+    if (body.lease?.token) {
+      const held = leases.get(body.lease.token);
+      const refused = !held
+        ? "read_lease_invalid"
+        : held.expiresAt <= Date.now()
+          ? "read_lease_expired"
+          : held.path !== body.path || held.inode !== info.ino
+            ? "read_lease_mismatch"
+            : undefined;
+      if (!refused) lease = { status: "used", lease_id: held.id, expires_at: "later" };
+      else if (body.lease.fallback !== "approval")
+        return { status: 403, body: { ok: false, code: refused, error: "read lease refused" } };
+      else {
+        approve();
+        lease = body.lease.ttl_ms ? grant(refused) : { status: "refused", code: refused };
+      }
+    } else if (requireReadApproval) {
+      approve();
+      if (body.lease?.ttl_ms) lease = grant();
+    } else if (body.lease?.ttl_ms)
+      lease = { status: "not_granted", reason: "approval_not_required" };
     const length =
       body.byte_offset > info.size ? 0 : Math.min(body.max_bytes, info.size - body.byte_offset);
     const content = Buffer.alloc(length);
@@ -92,6 +141,7 @@ const readBytes = (body) => {
           inode: info.ino,
           encoding: "base64",
           content: content.subarray(0, read).toString("base64"),
+          ...(lease ? { lease } : {}),
         },
       },
     };
@@ -99,6 +149,12 @@ const readBytes = (body) => {
     closeSync(fd);
   }
 };
+const leases = new Map();
+const issuedTokens = [];
+const releasedTokens = [];
+let readApprovals = 0;
+// Reads that need an approval; the mock approves them, as a person allowing once would.
+let requireReadApproval = false;
 
 // Mock supervisor.
 const requests = [];
@@ -144,6 +200,17 @@ const server = createServer((req, res) => {
       if (command) process.kill(-command.pid, "SIGKILL");
       res.writeHead(command ? 200 : 404, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: Boolean(command) }));
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      req.url === `/api/v1/sessions/${sessionId}/tools/release_read_lease`
+    ) {
+      const { token } = JSON.parse(raw);
+      releasedTokens.push(token);
+      const released = leases.delete(token);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ released }));
       return;
     }
     if (req.method === "POST" && req.url === `/api/v1/sessions/${sessionId}/tools/read_file`) {
@@ -252,6 +319,7 @@ globalThis.__AGENTSH_PI__ = {
       actor: options.actor,
       expect_device: options.expectDevice,
       expect_inode: options.expectInode,
+      lease: options.lease,
     });
     if (reply.status !== 200) throw new Error(reply.body.error);
     return reply.body.result;
@@ -747,6 +815,130 @@ try {
     approvals: { request_kinds: ["pane", "process"] },
   };
   assert.equal((await call({ action: "watches" })).details.watches.length, watchesBefore);
+
+  // With AgentSH read leases the watch leases its file on the first read and presents the token
+  // on every poll, without approvals. A refused or ended lease (rotation, expiry) asks once and
+  // leases again; the lease is released when the watch ends; the token is never logged.
+  const metadataWithoutLeases = supervisorMetadata;
+  supervisorMetadata = {
+    ...supervisorMetadata,
+    read_file: { byte_range: true, expect_identity: true, lease: true, lease_max_ttl_ms: 3600000 },
+  };
+  requireReadApproval = true;
+  const watchFile = (id) =>
+    join(
+      store.root,
+      "watches",
+      createHash("sha256").update("supervised-session").digest("hex").slice(0, 32),
+      `${id}.json`,
+    );
+  const toolTexts = [];
+  const leaseCall = async (params) => {
+    const result = await call(params);
+    toolTexts.push(JSON.stringify(result));
+    return result;
+  };
+  const leaseLog = join(work, "lease.log");
+  await writeFile(leaseLog, "first\n");
+  const approvalsAtStart = readApprovals;
+  const grantsAtStart = watchGrants.length;
+  const leased = await leaseCall({
+    action: "watch",
+    log_path: leaseLog,
+    from: "start",
+    patterns: [{ name: "stage", match: "stage-" }],
+    poll_ms: 250,
+  });
+  const leasedId = leased.details.watch_id;
+  assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 3600000 });
+  assert.equal(readApprovals, approvalsAtStart + 1, "the first read was not approved once");
+  assert.equal(watchGrants.length, grantsAtStart, "a Pi grant was kept alongside a lease");
+  const leaseState = () => readWatch(watchFile(leasedId));
+  const firstToken = leaseState().lease.token;
+  assert.equal(firstToken, issuedTokens.at(-1));
+  assert.equal(statSync(watchFile(leasedId)).mode & 0o777, 0o600);
+  const leasedEvents = async () =>
+    (await leaseCall({ action: "events", watch_id: leasedId, after_sequence: 0 })).details.events;
+  const sawText = async (text) => (await leasedEvents()).some((event) => event.text === text);
+  // Polls present the token and need no approvals.
+  await appendFile(leaseLog, "stage-a\n");
+  await waitFor(() => sawText("stage-a"), "the leased watch missed a line");
+  assert.equal(readApprovals, approvalsAtStart + 1, "a leased poll asked for approval");
+  assert.ok(
+    readRequests.some(
+      (body) =>
+        body.path === leaseLog &&
+        body.lease?.token === firstToken &&
+        body.lease.fallback === "fail" &&
+        body.lease.ttl_ms === undefined,
+    ),
+    "polls did not present the lease",
+  );
+  // Rotation ends the lease; one fresh read asks once and leases the new file.
+  await rename(leaseLog, `${leaseLog}.1`);
+  await writeFile(leaseLog, "stage-b\n");
+  await waitFor(() => sawText("stage-b"), "the leased watch missed the rotated log");
+  assert.equal(readApprovals, approvalsAtStart + 2, "a rotation did not ask exactly once");
+  const rotatedToken = leaseState().lease.token;
+  assert.notEqual(rotatedToken, firstToken);
+  assert.ok(
+    readRequests.some(
+      (body) => body.lease?.fallback === "approval" && body.lease.ttl_ms === 3600000,
+    ),
+    "the rotated log was not leased again through one approval",
+  );
+  // An expired lease is refused; the watch asks once and leases the file again.
+  for (const lease of leases.values()) lease.expiresAt = 0;
+  await appendFile(leaseLog, "stage-c\n");
+  await waitFor(() => sawText("stage-c"), "the leased watch missed a line after expiry");
+  assert.equal(readApprovals, approvalsAtStart + 3, "an expired lease did not ask exactly once");
+  const renewedToken = leaseState().lease.token;
+  assert.notEqual(renewedToken, rotatedToken);
+  // Unwatching releases the lease.
+  await leaseCall({ action: "unwatch", watch_id: leasedId });
+  await waitFor(() => releasedTokens.includes(renewedToken), "unwatch did not release the lease");
+  assert.equal(leaseState().lease, undefined, "the stopped watch kept its token");
+  // So does the watch's own expiry, and its lease lasts no longer than the watch.
+  const brief = await leaseCall({
+    action: "watch",
+    log_path: leaseLog,
+    patterns: [{ name: "x", match: "x" }],
+    watch_timeout_ms: 1500,
+    poll_ms: 250,
+  });
+  assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 1500 });
+  const briefToken = readWatch(watchFile(brief.details.watch_id)).lease.token;
+  await waitFor(() => releasedTokens.includes(briefToken), "an expired watch kept its lease");
+  // When no approval is needed AgentSH grants no lease, and the watch polls without one.
+  requireReadApproval = false;
+  const plain = await leaseCall({
+    action: "watch",
+    log_path: leaseLog,
+    patterns: [{ name: "stage", match: "stage-" }],
+    poll_ms: 250,
+  });
+  const plainState = readWatch(watchFile(plain.details.watch_id));
+  assert.equal(plainState.leasing, true);
+  assert.equal(plainState.lease, undefined);
+  const readsBeforePlain = readRequests.length;
+  await appendFile(leaseLog, "stage-d\n");
+  await waitFor(
+    () => readRequests.slice(readsBeforePlain).some((body) => body.path === leaseLog),
+    "the unleased watch did not poll",
+  );
+  assert.ok(
+    readRequests.slice(readsBeforePlain).every((body) => body.lease === undefined),
+    "an unleased watch sent a lease",
+  );
+  await leaseCall({ action: "unwatch", watch_id: plain.details.watch_id });
+  // The token appears in no tool result and in no log of the watch service.
+  const serviceId = (await readFile(join(dirname(watchFile(leasedId)), "service"), "utf8")).trim();
+  const serviceLog = await readFile(store.path(serviceId, "output.log"), "utf8").catch(() => "");
+  for (const token of issuedTokens) {
+    assert.ok(!toolTexts.some((text) => text.includes(token)), "a tool result showed a token");
+    assert.ok(!serviceLog.includes(token), "the watch service logged a token");
+  }
+  supervisorMetadata = metadataWithoutLeases;
 
   // pid + log_path adoption asks for approval of exactly that process, then reads its log
   // through the supervisor. Liveness still comes from the process itself.

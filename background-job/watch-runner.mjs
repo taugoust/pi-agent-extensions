@@ -3,7 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FILE_IDENTITY_CHANGED,
+  READ_LEASE_REFUSED,
   readSupervisedLog,
+  releaseReadLease,
   SUPERVISED_READ_MAX_BYTES,
   SupervisedReadRefused,
 } from "./supervised-read.mjs";
@@ -154,14 +156,45 @@ function due(w, file, emit, now) {
   w.nextPoll = now + w.pollMs;
   return true;
 }
+/** No read lease outlives a day. */
+const LEASE_MAX_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Give a watch's read lease back once it no longer runs (stopped, expired, failed or completed).
+ * The token never leaves the watch's private state file except to AgentSH.
+ */
+async function endLease(w, file, release) {
+  const token = w.lease?.token;
+  if (!token) return;
+  delete w.lease;
+  delete w.relet;
+  saveWatch(file, w);
+  await release(w.supervised, token).catch(() => false);
+}
+
 /**
  * Follow a log through the AgentSH supervisor's read_file byte ranges. Each poll names the file's
  * device and inode, and AgentSH refuses to return another file's content. A changed identity counts
- * as rotation: the next poll reads the new file from its start without an expectation, so any
- * grant for the old file no longer covers it. A size below the offset means truncation. A denial or
- * an ended session stops the watch with an error event, and other errors back off.
+ * as rotation: the next poll reads the new file from its start without an expectation. A size below
+ * the offset means truncation. A denial or an ended session stops the watch with an error event,
+ * and other errors back off.
+ *
+ * With read leases, the first read's approval leases the file for the watch, and polls present the
+ * token without asking again. A refused or ended lease (expiry, rotation) makes the next read ask
+ * once more and lease the file again.
  */
-export async function scanSupervisedWatch(file, now = Date.now(), read = readSupervisedLog) {
+export async function scanSupervisedWatch(
+  file,
+  now = Date.now(),
+  read = readSupervisedLog,
+  release = releaseReadLease,
+) {
+  const w = await scanSupervised(file, now, read);
+  if (w.supervised && w.status !== "running") await endLease(w, file, release);
+  return w;
+}
+
+async function scanSupervised(file, now, read) {
   const w = readWatch(file);
   if (w.version !== 1 || w.status !== "running" || !w.supervised) return w;
   const emit = emitter(w, () => Date.now());
@@ -177,9 +210,30 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
     delete w.inode;
     saveWatch(file, w);
   };
+  // The lease part of the next read: present the token, or after a refused or ended lease, lease
+  // again through one approval.
+  const leaseFor = () => {
+    if (!w.leasing) return undefined;
+    const token = w.lease?.token;
+    if (!w.relet) return token ? { token, fallback: "fail" } : undefined;
+    const ttl = Math.max(
+      1000,
+      Math.min(w.leaseTtlMs ?? LEASE_MAX_MS, LEASE_MAX_MS, (w.deadline ?? Infinity) - Date.now()),
+    );
+    return token ? { token, fallback: "approval", ttl_ms: ttl } : { ttl_ms: ttl };
+  };
+  const applyLease = (asked, lease) => {
+    if (!asked) return;
+    if (lease?.status === "granted" && lease.token)
+      w.lease = { token: lease.token, id: lease.lease_id, expiresAt: lease.expires_at };
+    else if (lease && lease.status !== "used") delete w.lease;
+    if (asked.ttl_ms) delete w.relet;
+    saveWatch(file, w);
+  };
   try {
     for (let budget = SCAN_BUDGET_BYTES; ; ) {
       const known = Number.isSafeInteger(w.device) && Number.isSafeInteger(w.inode);
+      const lease = leaseFor();
       let chunk;
       try {
         chunk = await read(
@@ -187,12 +241,24 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
           w.offset,
           Math.min(SUPERVISED_READ_MAX_BYTES, budget),
           known ? { device: w.device, inode: w.inode } : undefined,
+          lease,
         );
       } catch (error) {
+        if (w.leasing && READ_LEASE_REFUSED.includes(error?.code)) {
+          // An expired, invalid or mismatched lease: lease again on the next read, once.
+          w.relet = true;
+          w.nextPoll = Date.now();
+          if (error.code === "read_lease_mismatch") rotated();
+          else saveWatch(file, w);
+          break;
+        }
         if (error?.code !== FILE_IDENTITY_CHANGED || !known) throw error;
+        // AgentSH ended the lease with the old file; the new one needs a new approval.
+        if (w.leasing) w.relet = true;
         rotated();
         break;
       }
+      applyLease(lease, chunk.lease);
       if (!known) {
         w.device = chunk.device;
         w.inode = chunk.inode;
@@ -317,7 +383,10 @@ export function jobOutputEnd(logPath, positionPath) {
   throw new Error("Job output kept changing while locating its end");
 }
 /** Serve every watch in root until none has run for 15 seconds, or until stop() says so. */
-export async function serveWatches(root, { read = readSupervisedLog, stop = () => false } = {}) {
+export async function serveWatches(
+  root,
+  { read = readSupervisedLog, release = releaseReadLease, stop = () => false } = {},
+) {
   let emptySince;
   // At most one supervised read per watch is in flight, and the loop never waits for it, so
   // native watches keep their pace.
@@ -331,7 +400,7 @@ export async function serveWatches(root, { read = readSupervisedLog, stop = () =
         const record = readWatch(file);
         if (record.supervised) {
           if (record.version !== 1 || record.status !== "running") continue;
-          const scan = scanSupervisedWatch(file, Date.now(), read)
+          const scan = scanSupervisedWatch(file, Date.now(), read, release)
             .catch((e) => {
               console.error("watch record error:", name, String(e.message).slice(0, 256));
             })

@@ -431,14 +431,24 @@ of the first one (`expect_device`, `expect_inode`), so AgentSH returns no conten
 When AgentSH reports `file_identity_changed`, the watch records a rotation and reads the new file
 from its start on the next poll; a smaller size counts as truncation. A later denial, or the end of
 the AgentSH session, ends the watch with a `denied` event. A watch is one operation: the approval
-for its first read says that it also covers the watch's polls of the file, and if the user allows it
-once, Pi approves the watch's later reads of the same path that expect the same file identity. Each
-poll names that identity in its actor as well (`read_identity`), because AgentSH asks for approval
-before it checks the identity; a poll after a rotation names none and goes to the user, and allowing
-it covers the new file from then on. The grant ends when the watch stops, at the watch's
-`watch_timeout_ms`, and after a day at the latest; after that Pi asks again. Polls wait up to ten
-minutes for an answer, a 409 conflict while a log rotates is retried quietly a few times, and events
-carry the time their read finished. Reads of adopted logs name the tool call and any subagent.
+for its first read says that it also covers the watch's polls of the file. When the supervisor
+advertises `read_file.lease`, that first read asks for an AgentSH read lease lasting the watch's
+`watch_timeout_ms`, at most a day (and at most `read_file.lease_max_ttl_ms`), and polls present the
+token (fallback `fail`) without approvals. When AgentSH refuses the token (`read_lease_invalid`,
+`read_lease_expired`, `read_lease_mismatch`) or reports `file_identity_changed`, the lease is over:
+the watch treats it as expiry or rotation and makes one read that leases the file again through the
+approval fallback, so the user is asked once. The watch releases its lease when it is unwatched,
+expires, fails or completes; the lease also ends with the AgentSH session. If no approval is needed
+AgentSH grants no lease and the watch polls without one. The token is kept only in the watch's
+private state file (mode 0600) and is never logged or shown. Without lease support Pi keeps its own
+grant instead: if the user allows the first read once, Pi approves the watch's later reads of the
+same path that expect the same file identity. Each poll names that identity in its actor as well
+(`read_identity`), because AgentSH asks for approval before it checks the identity; a poll after a
+rotation names none and goes to the user, and allowing it covers the new file from then on. That
+grant ends when the watch stops, at the watch's `watch_timeout_ms`, and after a day at the latest;
+after that Pi asks again. Polls wait up to ten minutes for an answer, a 409 conflict while a log
+rotates is retried quietly a few times, and events carry the time their read finished. Reads of
+adopted logs name the tool call and any subagent.
 
 Adopting a pane or a pid needs an approval of that exact pane or process. Pi asks AgentSH for it
 with `request_approval` (the supervisor must list `pane` and `process` in `approvals.request_kinds`,

@@ -135,6 +135,7 @@ export type SupervisorAPI = {
       maxBytes?: number;
       expectDevice?: number;
       expectInode?: number;
+      lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
       actor?: Record<string, unknown>;
       signal?: AbortSignal;
     },
@@ -213,8 +214,15 @@ export function supervisedLogAccess(
           ...(options?.expect
             ? { expectDevice: options.expect.device, expectInode: options.expect.inode }
             : {}),
+          ...(options?.lease ? { lease: options.lease } : {}),
         }),
       ),
+    leases: {
+      supported: readFile.lease === true,
+      ...(Number.isSafeInteger(readFile.lease_max_ttl_ms)
+        ? { maxTtlMs: readFile.lease_max_ttl_ms as number }
+        : {}),
+    },
     grant: (grant) =>
       typeof actor.tool_call_id === "string" && typeof api.grantWatchReads === "function"
         ? api.grantWatchReads({ ...grant, toolCallId: actor.tool_call_id }) === true

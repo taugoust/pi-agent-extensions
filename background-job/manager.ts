@@ -75,6 +75,17 @@ export type SupervisedByteRead = {
   device: number;
   inode: number;
   content: Buffer;
+  /** The read lease result, when the read asked for or presented one. */
+  lease?: {
+    status: string;
+    token?: string;
+    lease_id?: string;
+    expires_at?: string;
+    ttl_ms?: number;
+    reason?: string;
+    code?: string;
+    refused_code?: string;
+  };
 };
 
 /** Reads a log through the supervisor in process, so its approvals belong to the tool call. */
@@ -87,6 +98,8 @@ export type SupervisedLogReader = (
     expect?: { device: number; inode: number };
     /** Who reads: merged into the read's actor. */
     actor?: Record<string, unknown>;
+    /** Request a read lease ({ttl_ms}) or present one ({token, fallback, ttl_ms}). */
+    lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
   },
 ) => Promise<SupervisedByteRead>;
 

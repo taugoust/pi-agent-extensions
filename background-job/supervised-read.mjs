@@ -31,6 +31,23 @@ function count(value, name) {
   return number;
 }
 
+/** AgentSH's codes for a read lease token it won't accept; the read returns no content. */
+export const READ_LEASE_REFUSED = [
+  "read_lease_invalid",
+  "read_lease_expired",
+  "read_lease_mismatch",
+];
+
+/** The lease part of a read result, with only the fields AgentSH defines. */
+export function readLeaseResult(value) {
+  if (!value || typeof value !== "object" || typeof value.status !== "string") return undefined;
+  const lease = { status: value.status };
+  for (const key of ["token", "lease_id", "expires_at", "reason", "code", "refused_code"])
+    if (typeof value[key] === "string" && value[key]) lease[key] = value[key];
+  if (Number.isSafeInteger(value.ttl_ms)) lease.ttl_ms = value.ttl_ms;
+  return lease;
+}
+
 /** Check one read_file byte-range result and decode its content. */
 export function normalizeByteRead(raw) {
   const result =
@@ -46,6 +63,7 @@ export function normalizeByteRead(raw) {
   if (nextByteOffset < byteOffset || nextByteOffset - byteOffset !== content.length)
     throw new Error("the supervisor's read_file returned an inconsistent byte range");
   return {
+    ...(readLeaseResult(result.lease) ? { lease: readLeaseResult(result.lease) } : {}),
     path: typeof result.path === "string" ? result.path : "",
     realPath: typeof result.real_path === "string" ? result.real_path : "",
     size,
@@ -62,6 +80,8 @@ export function normalizeByteRead(raw) {
 export function refusalOf(statusCode, body) {
   const code = typeof body?.code === "string" ? body.code : undefined;
   const message = typeof body?.error === "string" ? body.error.slice(0, 256) : "";
+  // A refused read lease is not a denial: the caller asks for a new one.
+  if (code && READ_LEASE_REFUSED.includes(code)) return undefined;
   if (code && TERMINAL_CODES.has(code))
     return new SupervisedReadRefused(
       `${code === "session_not_found" ? "the AgentSH session ended" : "AgentSH denied the read"}` +
@@ -71,6 +91,44 @@ export function refusalOf(statusCode, body) {
   if (statusCode === 403)
     return new SupervisedReadRefused(`AgentSH denied the read${message ? `: ${message}` : ""}`);
   return undefined;
+}
+
+/** Give a read lease back. Errors are swallowed: an unreleased lease still expires. */
+export function releaseReadLease(source, token) {
+  const data = JSON.stringify({ token });
+  const path = `/api/v1/sessions/${encodeURIComponent(source.sessionId)}/tools/release_read_lease`;
+  return new Promise((resolve) => {
+    const req = request(
+      {
+        socketPath: source.socketPath,
+        host: "unix",
+        path,
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "Content-Length": String(Buffer.byteLength(data)),
+        },
+      },
+      (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (raw += chunk.slice(0, 4096)));
+        res.on("end", () => {
+          try {
+            const body = JSON.parse(raw);
+            resolve((body?.result ?? body)?.released === true);
+          } catch {
+            resolve(false);
+          }
+        });
+        res.on("error", () => resolve(false));
+      },
+    );
+    req.setTimeout(5000, () => req.destroy());
+    req.on("error", () => resolve(false));
+    req.end(data);
+  });
 }
 
 /** AgentSH's code for a read whose file no longer has the expected device and inode. */
@@ -86,8 +144,10 @@ export function readSupervisedLog(
   byteOffset,
   maxBytes = SUPERVISED_READ_MAX_BYTES,
   expect = undefined,
+  lease = undefined,
 ) {
   const data = JSON.stringify({
+    ...(lease ? { lease } : {}),
     path: source.path,
     ...(source.cwd ? { cwd: source.cwd } : {}),
     byte_offset: byteOffset,

@@ -23,6 +23,8 @@ export type SupervisedWatchAccess = {
   source: { socketPath: string; sessionId: string; actor: Record<string, unknown> };
   logPath(path: string): string;
   read: SupervisedLogReader;
+  /** AgentSH read leases: when supported, a watch leases its file instead of a Pi-side grant. */
+  leases?: { supported: boolean; maxTtlMs?: number };
   /**
    * Register the watch with the sandbox, so a read the user allows covers the watch's later polls
    * of the same file. Returns whether its first read is covered already.
@@ -145,6 +147,7 @@ export class WatchManager {
     let grant: Parameters<NonNullable<SupervisedWatchAccess["grant"]>>[0] | undefined;
     let access: SupervisedWatchAccess | undefined;
     let supervised: (SupervisedWatchAccess["source"] & { path: string }) | undefined;
+    let leasing: Record<string, unknown> = {};
     if (jobOutput) {
       file = jobLog!;
       info = { size: p.from === "start" ? 0 : jobOutputEnd(file, jobOutput.position) };
@@ -152,9 +155,32 @@ export class WatchManager {
       // Supervised sessions read logs only through AgentSH, under its file policy.
       access = supervisor();
       file = p.log_path ? access.logPath(p.log_path) : jobLog!;
-      // The approval for this read says it also covers the watch's later polls of the file.
-      const first = await access.read(file, 0, 1, { actor: { label: WATCH_READ_LABEL } });
+      // The approval for this read says it also covers the watch's later polls of the file. With
+      // read leases it also leases the file to the watch, for its timeout and a day at most.
+      const leases = access.leases?.supported === true;
+      const leaseTtlMs = Math.min(access.leases?.maxTtlMs ?? WATCH_GRANT_MS, WATCH_GRANT_MS);
+      const first = await access.read(file, 0, 1, {
+        actor: { label: WATCH_READ_LABEL },
+        ...(leases
+          ? { lease: { ttl_ms: Math.min(p.watch_timeout_ms ?? WATCH_GRANT_MS, leaseTtlMs) } }
+          : {}),
+      });
       info = { dev: first.device, ino: first.inode, size: first.size };
+      if (leases)
+        leasing = {
+          leasing: true,
+          leaseTtlMs,
+          // The token stays in this private (0600) state file and goes only to AgentSH.
+          ...(first.lease?.status === "granted" && first.lease.token
+            ? {
+                lease: {
+                  token: first.lease.token,
+                  id: first.lease.lease_id,
+                  expiresAt: first.lease.expires_at,
+                },
+              }
+            : {}),
+        };
       supervised = {
         ...access.source,
         actor: { ...access.source.actor, label: "Pi background_job watch", tool_call_id: id },
@@ -162,15 +188,17 @@ export class WatchManager {
       };
       // The grant ends with the watch, at its timeout or after a day, or when the file changes.
       const lifetime = Math.min(p.watch_timeout_ms ?? WATCH_GRANT_MS, WATCH_GRANT_MS);
-      grant = {
-        watchId: id,
-        path: file,
-        realPath: first.realPath,
-        expiresAt: Date.now() + lifetime,
-        identity: `${first.device}:${first.inode}`,
-        active: () => this.running(id),
-        current: () => this.identity(id),
-      };
+      // Without read leases, Pi keeps an identity-bound grant for the watch instead.
+      if (!leases)
+        grant = {
+          watchId: id,
+          path: file,
+          realPath: first.realPath,
+          expiresAt: Date.now() + lifetime,
+          identity: `${first.device}:${first.inode}`,
+          active: () => this.running(id),
+          current: () => this.identity(id),
+        };
     } else {
       file = await realpath(p.log_path ?? jobLog ?? "");
       const rel = relative(base, file);
@@ -202,7 +230,7 @@ export class WatchManager {
         pollMs,
         resultPath,
         jobOutput,
-        ...(supervised ? { supervised } : {}),
+        ...(supervised ? { supervised, ...leasing } : {}),
         status: "running",
         createdAt: new Date().toISOString(),
         deadline: p.watch_timeout_ms ? Date.now() + p.watch_timeout_ms : undefined,
