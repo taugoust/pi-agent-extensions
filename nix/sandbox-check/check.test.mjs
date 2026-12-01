@@ -2037,6 +2037,7 @@ async function main() {
   await check("REST subagent child stays attached without approval access", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "parent-owned-control-token";
     process.env.PI_AGENTSH_APPROVAL_POLL_MS = "10";
     const sessionId = "sess-child-capability";
     const supervisor = await withRestSupervisor(async (request) => {
@@ -2052,7 +2053,35 @@ async function main() {
         request.method === "POST" &&
         request.url === "/api/v1/sessions/" + sessionId + "/tools/exec_bash"
       ) {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "child execution request forwarded the parent's detached control token",
+        );
         return { ok: true, result: { exit_code: 0, stdout: "child-ok", stderr: "" } };
+      }
+      if (
+        request.method === "POST" &&
+        request.url === "/api/v1/sessions/" + sessionId + "/tools/spawn_subagent"
+      ) {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "child shared launch forwarded the parent's detached control token",
+        );
+        return {
+          ndjsonChunks: [
+            Buffer.from(
+              JSON.stringify({
+                event: "done",
+                ok: true,
+                result: {
+                  mode: "single",
+                  final: "child shared result",
+                  results: [{ label: "child", task: "child shared", exit_code: 0, final: "ok" }],
+                },
+              }) + "\n",
+            ),
+          ],
+        };
       }
       return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
     });
@@ -2095,6 +2124,22 @@ async function main() {
       assert(
         exec?.headers["x-agentsh-child-capability"] === fixtureCapability,
         "subagent child bash omitted its capability",
+      );
+      await pi.tools
+        .get("subagent")
+        .execute(
+          "child-shared-launch",
+          { task: "child shared", acceptance: ["Shared launch does not use a parent credential"] },
+          undefined,
+          undefined,
+          ctx,
+        );
+      const childLaunch = supervisor.requests.find((request) =>
+        request.url.endsWith("/tools/spawn_subagent"),
+      );
+      assert(
+        childLaunch?.headers["x-agentsh-detached-control-token"] === undefined,
+        "subagent child launch forwarded the parent's detached control token",
       );
     } finally {
       await shutdownSession(pi);
@@ -3849,8 +3894,22 @@ async function main() {
     const emojiOffset = bytes.indexOf(Buffer.from("🌍", "utf8"));
     assert(emojiOffset >= 0, "UTF-8 fixture did not contain the expected emoji");
 
+    const parentControlToken = "fixture-parent-control-token";
     const supervisor = await withRestSupervisor(async (request) => {
+      if (
+        request.method === "POST" &&
+        request.url.includes("/api/v1/sessions/sess-subagent-stream/tools/spawn_subagent")
+      ) {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === parentControlToken,
+          "parent subagent launch or cancellation omitted its detached control token",
+        );
+      }
       if (request.method === "GET" && request.url === "/api/v1/sessions/sess-subagent-stream") {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "unrelated session metadata request carried the detached control token",
+        );
         return {
           id: "sess-subagent-stream",
           session_id: "sess-subagent-stream",
@@ -3863,6 +3922,10 @@ async function main() {
         request.method === "POST" &&
         request.url === "/api/v1/sessions/sess-subagent-stream/tools/exec_bash"
       ) {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "unrelated execution request carried the detached control token",
+        );
         return {
           ok: true,
           result: {
@@ -4391,6 +4454,7 @@ async function main() {
     });
     process.env.AGENTSH_SESSION_ID = "sess-subagent-stream";
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = parentControlToken;
     process.env.PI_AGENTSH_READ_MODE = "supervised";
     process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT = "1";
     const pi = createPi();

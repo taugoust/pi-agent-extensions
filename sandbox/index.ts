@@ -2491,10 +2491,8 @@ class RestSupervisorClient {
     const { signal, cleanup, didTimeout } = abortSignalFrom(options.signal, timeoutMs);
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const capabilityHeaders = childExecutionCapabilityHeaders(path);
-    const operatorHeaders = detachedOperatorHeaders(
-      path,
-      this.#approvalToken ?? detachedControlToken(),
-    );
+    const operatorToken = isNestedWorker() ? "" : (this.#approvalToken ?? detachedControlToken());
+    const operatorHeaders = detachedOperatorHeaders(path, operatorToken);
     try {
       const response = await bufferedHttpRequest({
         request: { socketPath: this.socketPath, host: "unix", path },
@@ -2626,6 +2624,10 @@ class RestSupervisorClient {
             Accept: "application/x-ndjson",
             "Content-Type": "application/json",
             "Content-Length": Buffer.byteLength(payload),
+            ...detachedOperatorHeaders(
+              path,
+              isNestedWorker() ? "" : (this.#approvalToken ?? detachedControlToken()),
+            ),
           },
         },
         (res) => {
