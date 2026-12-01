@@ -400,17 +400,6 @@ function approvalPath(approval: ApprovalRequest) {
   return text(approval.fields?.path) || text(approval.target);
 }
 
-/**
- * The other user whose home or scratch directory holds `path`, if any. Unknown
- * when the session user is unknown.
- */
-function otherUserDirectory(path: string) {
-  const match = /^\/(home|scratch)\/([^/]+)(\/|$)/.exec(path);
-  const user = sessionUser();
-  if (!match || !user || match[2] === user) return undefined;
-  return `/${match[1]}/${match[2]}`;
-}
-
 /** Why a request must go to the user without a model call, if it must. */
 export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
@@ -437,8 +426,6 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
     const normalized = posixPath.normalize(candidate.replace(/\\/g, "/"));
     if (PROTECTED_PATHS.some((pattern) => pattern.test(normalized)))
       return `protected path ${candidate}`;
-    const other = otherUserDirectory(normalized);
-    if (other) return `another user's directory ${other}`;
   }
   for (const word of words) {
     const base = posixPath.basename(word);
