@@ -35,6 +35,9 @@ const fields = {
   PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS: "classifierFallbackModels",
   PI_AGENTSH_CLASSIFIER_TIMEOUT_MS: "classifierTimeoutMs",
   PI_AGENTSH_CLASSIFIER_PROMPT_FILE: "classifierPromptFile",
+  PI_AGENTSH_CLASSIFIER_ENVIRONMENT_FILE: "classifierEnvironmentFile",
+  PI_AGENTSH_CLASSIFIER_BLOCK_CATEGORIES_FILE: "classifierBlockCategoriesFile",
+  PI_AGENTSH_CLASSIFIER_ALLOW_EXCEPTIONS_FILE: "classifierAllowExceptionsFile",
 } as const;
 
 const booleanFields = new Set(["approvalBell", "debugRestErrors", "autoApprovals"]);
@@ -56,7 +59,12 @@ const modelSelector = (value: unknown) => {
 export function validSandboxPreference(field: string, value: unknown): boolean {
   if (booleanFields.has(field)) return typeof value === "boolean";
   if (field === "classifierModel") return value === null || modelSelector(value);
-  if (field === "classifierPromptFile")
+  if (
+    field === "classifierPromptFile" ||
+    field === "classifierEnvironmentFile" ||
+    field === "classifierBlockCategoriesFile" ||
+    field === "classifierAllowExceptionsFile"
+  )
     return value === null || (typeof value === "string" && value.trim() !== "");
   if (field === "classifierFallbackModels")
     return Array.isArray(value) && value.every(modelSelector);

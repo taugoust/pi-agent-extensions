@@ -43,7 +43,13 @@ let
   modelDefaults = {
     inherit (cfg.extensions.subagent) defaultModel defaultThinkingLevel;
   };
-  inherit (cfg.extensions.sandbox) classifierPrompt;
+  inherit (cfg.extensions.sandbox)
+    classifierPrompt
+    classifierEnvironment
+    classifierBlockCategories
+    classifierAllowExceptions
+    ;
+  classifierFile = name: text: "${pkgs.writeText "classifier-${name}.md" text}";
   namedSettings = {
     # The legacy typed model selects only the separate Paseo conversation.
     # Terminal BTW retains its main-model default unless explicitly configured.
@@ -69,6 +75,15 @@ let
     }
     // lib.optionalAttrs (classifierPrompt != null) {
       classifierPromptFile = "${pkgs.writeText "classifier-prompt.md" classifierPrompt}";
+    }
+    // lib.optionalAttrs (classifierEnvironment != null) {
+      classifierEnvironmentFile = classifierFile "environment" classifierEnvironment;
+    }
+    // lib.optionalAttrs (classifierBlockCategories != null) {
+      classifierBlockCategoriesFile = classifierFile "block-categories" classifierBlockCategories;
+    }
+    // lib.optionalAttrs (classifierAllowExceptions != null) {
+      classifierAllowExceptionsFile = classifierFile "allow-exceptions" classifierAllowExceptions;
     };
     subagent = modelDefaults;
     workflows.goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
@@ -518,10 +533,25 @@ in
             type = lib.types.nullOr lib.types.lines;
             default = null;
             description = ''
-              Policy text for the AgentSH approval classifier.
-              It replaces the shipped sandbox/classifier-prompt.md and sets classifierPromptFile.
-              The tool call instruction is appended in code. Null keeps the shipped prompt.
+              Full replacement prompt for the AgentSH approval classifier.
+              Replaces the fixed template and all policy slots; the tool instruction is appended.
+              Null uses the shipped template composed with configured policy slots.
             '';
+          };
+          sandbox.classifierEnvironment = lib.mkOption {
+            type = lib.types.nullOr lib.types.lines;
+            default = null;
+            description = "Replacement environment/trust-boundary slot for the classifier prompt.";
+          };
+          sandbox.classifierBlockCategories = lib.mkOption {
+            type = lib.types.nullOr lib.types.lines;
+            default = null;
+            description = "Replacement block-category slot for the classifier prompt.";
+          };
+          sandbox.classifierAllowExceptions = lib.mkOption {
+            type = lib.types.nullOr lib.types.lines;
+            default = null;
+            description = "Replacement allow-exception slot for the classifier prompt.";
           };
           memory = {
             autoLearn = boolOption true (

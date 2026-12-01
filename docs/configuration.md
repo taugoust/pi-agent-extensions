@@ -162,7 +162,7 @@ default `300000` (five minutes). It sets how long a permission prompt waits.
 
 ### sandbox
 
-`extensions.sandbox.classifierModel`, `.classifierPrompt` or `.settings` write `sandbox.json`
+`extensions.sandbox.classifierModel`, classifier prompt options or `.settings` write `sandbox.json`
 ([validation](../sandbox/settings.ts)).
 
 - `autoApprovals`, default `true`: let a model answer AgentSH approvals.
@@ -170,10 +170,33 @@ default `300000` (five minutes). It sets how long a permission prompt waits.
   or `provider/model`. Unset or `null` uses the session model.
 - `classifierFallbackModels`, default `[]`: models to try when a request fails or times out.
 - `classifierTimeoutMs`, default `20000`: time limit for each classifier attempt.
-- `classifierPromptFile`, default unset: file with the classifier's policy text. Unset uses the
-  shipped [classifier-prompt.md](../sandbox/classifier-prompt.md). A missing, empty or unreadable
-  file falls back to it with a warning. The Nix option `classifierPrompt` takes the text, writes it
-  to the store and sets this path.
+- `classifierPromptFile`, default unset: full prompt replacement. Unset uses the fixed shipped
+  [template](../sandbox/classifier-prompt.md) composed with the three slots below. A missing, empty
+  or unreadable file warns and falls back to the composed default. The Nix option `classifierPrompt`
+  writes its text to the store and sets this path. A replacement bypasses all slots.
+- `classifierEnvironmentFile`, default unset: environment and trust-boundary policy slot; shipped
+  default: [classifier-environment.md](../sandbox/classifier-environment.md).
+- `classifierBlockCategoriesFile`, default unset: categories to block absent explicit authorization;
+  shipped default: [classifier-block-categories.md](../sandbox/classifier-block-categories.md).
+- `classifierAllowExceptionsFile`, default unset: narrow permitted exceptions; shipped default:
+  [classifier-allow-exceptions.md](../sandbox/classifier-allow-exceptions.md).
+
+The Nix options `classifierEnvironment`, `classifierBlockCategories`, and
+`classifierAllowExceptions` replace only their corresponding slots and write their text to the
+store. All three default to `null`. Their matching `PI_AGENTSH_CLASSIFIER_*_FILE` environment
+variables and `sandbox.json` `*File` fields select files instead; environment values take
+precedence. Missing, empty or unreadable slot files warn and fall back to that slot's shipped
+default. If a required shipped policy file is also unavailable, the classifier asks about every
+request. The fixed template interprets policy: it evaluates real effects, applies block categories,
+then exceptions, then user intent, and finally decides. It treats questions as non-directives and
+agent-authored task text as non-authoritative. Authorization applies to effects and scale, not just
+the broad goal; judge safety from the user's request and concrete action rather than command names.
+
+The classifier sees up to eight recent user messages and sixteen recent tool calls, oldest first.
+Each message or tool argument payload is limited to 4 KiB, and the transcript is limited to 24 KiB.
+Truncation is explicit. Assistant prose, reasoning, summaries and tool results are excluded.
+Subagent requests use the human user's root-session messages, with the delegated task separately
+marked as agent-authored context rather than authorization.
 
 The file also takes the timeout, reconnect, approval and debug values listed in the validation
 source. Each one matches a `PI_AGENTSH_*` environment variable, which wins when set.

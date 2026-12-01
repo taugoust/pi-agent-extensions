@@ -15,6 +15,7 @@ import {
   releaseAgentSHRoutingBinding,
   resolveSessionProvider,
 } from "../shared/session-routing.ts";
+import { approvalTranscript } from "./approval-transcript.js";
 import {
   appendAutoDecisionLog,
   approvalRequester,
@@ -390,6 +391,10 @@ type SupervisorState = {
   autoOverride?: boolean;
   /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
   subagentCwds: Map<string, string>;
+  /** Agent-authored task received with each trusted subagent_child_start event. */
+  subagentTasks: Map<string, string>;
+  /** Bounded structured child histories used for child-request classifier context. */
+  subagentHistories: Map<string, SubagentStreamState>;
   autoRecent: AutoDecisionRecord[];
   /** File reads the user allowed, by tool call, so a watch that call starts can keep reading. */
   userReadApprovals: Array<{ toolCallId: string; paths: string[]; at: number }>;
@@ -3612,25 +3617,6 @@ function autoApprovalsEnabled(state: SupervisorState) {
   return !/^(0|false|no|off)$/i.test(env("PI_AGENTSH_AUTO_APPROVALS"));
 }
 
-function latestUserMessage(ctx: ExtensionContext | undefined) {
-  try {
-    const branch = ctx?.sessionManager?.getBranch?.() || [];
-    for (let index = branch.length - 1; index >= 0; index--) {
-      const message = (branch[index] as any)?.message;
-      if ((branch[index] as any)?.type !== "message" || message?.role !== "user") continue;
-      if (typeof message.content === "string") return message.content;
-      if (Array.isArray(message.content))
-        return message.content
-          .filter((block: any) => block?.type === "text" && typeof block.text === "string")
-          .map((block: any) => block.text)
-          .join("\n");
-    }
-  } catch {
-    // Context is optional for the classifier.
-  }
-  return undefined;
-}
-
 function autoApprovalContext(state: SupervisorState, approval: ApprovalRequest) {
   const metadata = state.metadata;
   const roots = [
@@ -3638,12 +3624,43 @@ function autoApprovalContext(state: SupervisorState, approval: ApprovalRequest) 
     ...(metadata?.workspace_roots || []).map((root) => root.real),
     state.ctx?.cwd,
   ].filter((root): root is string => typeof root === "string" && root.startsWith("/"));
+  const requester = approvalRequester(approval, state.subagentCwds, state.ctx?.cwd, (path) =>
+    virtualToAbsolute(metadata, path),
+  );
+  let transcript = { recent_user_messages: [], recent_tool_calls: [] } as ReturnType<
+    typeof approvalTranscript
+  >;
+  try {
+    const branch = state.ctx?.sessionManager?.getBranch?.() || [];
+    // Full AgentSH children share their parent's approval relay and its human session.
+    // Native/guard-only children do not classify here. If a legacy child does, its
+    // role:user task still must not become human authorization.
+    const humanRoot = !isAgentSHChildProcess() && !env("PI_HARNESS_PARENT_SESSION_ID");
+    const childHistory = requester.subagentId
+      ? state.subagentHistories.get(requester.subagentId)
+      : undefined;
+    const toolCallBranch = childHistory
+      ? childHistory.messages.map((message) => ({ type: "message", message }))
+      : requester.kind === "subagent"
+        ? []
+        : undefined;
+    const task = requester.subagentId ? state.subagentTasks.get(requester.subagentId) : undefined;
+    transcript = approvalTranscript(branch, {
+      includeUserMessages: humanRoot,
+      toolCallBranch,
+      subagentTask: task
+        ? { authored_by: "agent", tool: "subagent", arguments: { task }, truncated: false }
+        : undefined,
+    });
+  } catch {
+    // Missing transcript context fails closed for local adoption approvals.
+  }
   return {
     workspaceRoots: Array.from(new Set(roots)),
-    requester: approvalRequester(approval, state.subagentCwds, state.ctx?.cwd, (path) =>
-      virtualToAbsolute(metadata, path),
-    ),
-    latestUserMessage: latestUserMessage(state.ctx),
+    requester,
+    recentUserMessages: transcript.recent_user_messages,
+    recentToolCalls: transcript.recent_tool_calls,
+    subagentTask: transcript.subagent_task,
   } satisfies AutoApprovalContext;
 }
 
@@ -4953,6 +4970,8 @@ export default function sandbox(pi: ExtensionAPI) {
     shuttingDown: false,
     terminalError: false,
     subagentCwds: new Map(),
+    subagentTasks: new Map(),
+    subagentHistories: new Map(),
     autoRecent: [],
     userReadApprovals: [],
     watchReadGrants: new Map(),
@@ -4977,6 +4996,11 @@ export default function sandbox(pi: ExtensionAPI) {
       systemPrompt: classifierPromptLoader(
         () => env("PI_AGENTSH_CLASSIFIER_PROMPT_FILE") || undefined,
         (message) => notify(state.ctx, message, "warning"),
+        () => ({
+          environment: env("PI_AGENTSH_CLASSIFIER_ENVIRONMENT_FILE") || undefined,
+          blockCategories: env("PI_AGENTSH_CLASSIFIER_BLOCK_CATEGORIES_FILE") || undefined,
+          allowExceptions: env("PI_AGENTSH_CLASSIFIER_ALLOW_EXCEPTIONS_FILE") || undefined,
+        }),
       ),
       async prepareModel(model) {
         if (!state.ctx) return model;
@@ -4992,6 +5016,8 @@ export default function sandbox(pi: ExtensionAPI) {
     state.autoApprover?.clear();
     state.autoOverride = undefined;
     state.subagentCwds.clear();
+    state.subagentTasks.clear();
+    state.subagentHistories.clear();
     state.autoRecent = [];
     state.userReadApprovals = [];
     state.watchReadGrants.clear();
@@ -5468,6 +5494,9 @@ export default function sandbox(pi: ExtensionAPI) {
                     ? virtualToAbsolute(state.metadata, (message as any).cwd)
                     : undefined;
                 if (subagentId && realCwd) state.subagentCwds.set(subagentId, realCwd);
+                if (subagentId) state.subagentHistories.set(subagentId, childState);
+                const task = stringifyData((message as any).task || "").trim();
+                if (subagentId && task) state.subagentTasks.set(subagentId, task);
                 if (Array.isArray((message as any).tools))
                   childState.tools = (message as any).tools;
                 const model =
