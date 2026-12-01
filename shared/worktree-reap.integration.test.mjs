@@ -638,10 +638,15 @@ test(
     }),
 );
 
-test("partial cleanup leaves dirty later child and root for a repaired retry", async () =>
+test("partial cleanup reports the blocking path for a repaired retry", async () =>
   fixture(async (_root, records) => {
     await fs.writeFile(join(records[2].path, "dirty"), "keep");
-    await assert.rejects(reapOwnedWorktrees(req(records)), /remaining files/);
+    await assert.rejects(reapOwnedWorktrees(req(records)), (error) => {
+      assert.ok(error instanceof WorktreeReapError);
+      assert.ok(error.report.blocked[0].reason.includes("dirty"));
+      assert.ok(error.message.includes("dirty"));
+      return true;
+    });
     assert.equal(
       (await ownedWorktrees()).find((row) => row.taskId === records[1].taskId).reap.phase,
       "cleaned",
