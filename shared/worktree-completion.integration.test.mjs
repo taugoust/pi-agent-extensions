@@ -412,7 +412,27 @@ test("NFS completion still refuses advance then reset of its branch", () =>
   }));
 test("worktree identity metadata rejects malformed optional fields", () =>
   fixture(async () => {
-    const [row] = await ownedWorktrees(owner);
+    const [row] = await ownedWorktrees(owner),
+      completion = {
+        version: 1,
+        taskId: row.taskId,
+        ownerSessionId: row.ownerSessionId,
+        decidedBySessionId: owner,
+        reason: "fixture review",
+        completedAt: new Date().toISOString(),
+        branchOid: "a".repeat(40),
+        branchName: row.branch,
+        branchFsType: "26985",
+        phase: "marked",
+      },
+      reap = {
+        version: 1,
+        phase: "intent",
+        requestedAt: new Date().toISOString(),
+        branchOid: "a".repeat(40),
+        branchName: row.branch,
+        branchFsType: "26985",
+      };
     await assert.rejects(
       saveOwnedWorktree({
         ...row,
@@ -425,16 +445,31 @@ test("worktree identity metadata rejects malformed optional fields", () =>
         checkoutIdentity: { ...row.checkoutIdentity, fsType: 26985 },
       }),
     );
+    await assert.rejects(
+      saveOwnedWorktree({ ...row, completion: { ...completion, branchName: 26985 } }),
+    );
+    await assert.rejects(saveOwnedWorktree({ ...row, reap: { ...reap, branchFsType: 26985 } }));
     const registry = join(
         process.env.PI_WORKTREE_FIXTURE_AGENT_DIR,
         "state",
         "subagent-worktrees-v1",
       ),
-      [file] = (await fs.readdir(registry)).filter((name) => name.endsWith(".json"));
+      [file] = (await fs.readdir(registry)).filter((name) => name.endsWith(".json")),
+      filePath = join(registry, file);
     await fs.writeFile(
-      join(registry, file),
-      JSON.stringify({ ...row, checkoutIdentity: { ...row.checkoutIdentity, fsType: null } }),
+      filePath,
+      JSON.stringify({
+        ...row,
+        checkoutIdentity: { ...row.checkoutIdentity, fsType: null },
+      }),
     );
+    await assert.rejects(ownedWorktrees(owner));
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({ ...row, completion: { ...completion, branchFsType: 26985 } }),
+    );
+    await assert.rejects(ownedWorktrees(owner));
+    await fs.writeFile(filePath, JSON.stringify({ ...row, reap: { ...reap, branchName: 26985 } }));
     await assert.rejects(ownedWorktrees(owner));
   }));
 test("completion refuses local device changes and replaced physical identities", () =>

@@ -44,8 +44,7 @@ export function sameWorktreeBranchIdentity(
     (expected.branchFsType !== undefined && expected.branchFsType !== observed.branchFsType)
   )
     return false;
-  if (expected.branchIdentity === undefined || expected.branchIdentity === observed.branchIdentity)
-    return true;
+  if (expected.branchIdentity === observed.branchIdentity) return true;
   return expected.branchFsType === undefined && isNfsFileSystemType(observed.branchFsType);
 }
 
