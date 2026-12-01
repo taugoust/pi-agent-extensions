@@ -3,7 +3,7 @@ import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { parsePrRef } from "../workflows/goal/prs.ts";
 
 type StateRevision = { key: string; revision: string };
-type ParentNotifier = (message: string, states: StateRevision[]) => boolean;
+type ParentNotifier = (message: string, states: StateRevision[], wakeParent?: boolean) => boolean;
 type ToolResultRegistrar = (handler: (event: ToolResultEvent) => void) => () => void;
 
 const MAX_NOTIFICATION_BYTES = 1000;
@@ -79,11 +79,11 @@ function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function taskState(event: ToolResultEvent): unknown {
+function taskState(event: ToolResultEvent): Array<[unknown, unknown, unknown]> | undefined {
   const details = event.details as any;
   if (event.toolName === "update_progress" && Array.isArray(details?.steps))
     return canonicalTasks(details.steps);
-  if (event.toolName !== "goal_manage" || event.input.action === "status") return undefined;
+  if (event.toolName !== "goal_manage" || event.input?.action === "status") return undefined;
   const tasks = details?.goal?.tasks;
   return Array.isArray(tasks) ? canonicalTasks(tasks) : undefined;
 }
@@ -120,53 +120,99 @@ function taskSummary(tasks: Array<[unknown, unknown, unknown]>): string {
   return clippedHead(`Coordinator checklist changed: ${summary}`, ACTION_BUDGET_BYTES);
 }
 
+function taskChangeNeedsWake(
+  previous: Array<[unknown, unknown, unknown]> | undefined,
+  current: Array<[unknown, unknown, unknown]>,
+): boolean {
+  if (!previous) return current.length > 0;
+  const oldById = new Map(previous.map(([id, text, status]) => [String(id), [text, status]]));
+  const newById = new Map(current.map(([id, text, status]) => [String(id), [text, status]]));
+  if ([...oldById.keys()].some((id) => !newById.has(id))) return true;
+  for (const [id, [text, status]] of newById) {
+    const old = oldById.get(id);
+    if (!old) return true;
+    if (old[1] !== status && (status === "completed" || status === "blocked")) return true;
+  }
+  return false;
+}
+
+function checklistContext(tasks: Array<[unknown, unknown, unknown]> | undefined): string {
+  return tasks ? `\n${taskSummary(tasks)}` : "";
+}
+
+function latestTaskState(branch: unknown[]): Array<[unknown, unknown, unknown]> | undefined {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i] as any;
+    const message = entry?.type === "message" ? entry.message : entry;
+    if (message?.role !== "toolResult" || message.isError) continue;
+    const tasks = taskState({
+      toolName: message.toolName,
+      input: notifyInput(branch, i, message),
+      details: message.details,
+    } as ToolResultEvent);
+    if (tasks !== undefined) return tasks;
+  }
+  return undefined;
+}
+
 /** Attach automatic Goal notifications to the real extension tool-result hook. */
 export function registerGoalParentNotifications(
   register: ToolResultRegistrar,
   getNotifier: () => ParentNotifier | undefined,
   getBranch: () => unknown[],
 ): () => void {
+  let previousTasks = latestTaskState(getBranch());
   const handleResult = (event: ToolResultEvent) => {
     if (event.isError) return;
     const tools = ["goal_pr", "goal_manage", "update_progress", "notify_parent", "goal_wait"];
     if (!tools.includes(event.toolName)) return;
     const notify = getNotifier();
     if (!notify) return;
-    const report = latestCoordinatorReport(getBranch());
+    const branch = getBranch();
+    const report = latestCoordinatorReport(branch);
+    const currentTasks = previousTasks ?? latestTaskState(branch);
     const pr = registeredPr(event);
     if (pr) {
-      notify(reportMessage(`Coordinator recorded PR ${pr}.`, report), [
-        {
-          key: `coordinator-pr:${fingerprint(pr)}`,
-          revision: fingerprint("recorded"),
-        },
-        { key: "coordinator-report", revision: fingerprint(report) },
-      ]);
+      notify(
+        reportMessage(`Coordinator recorded PR ${pr}.${checklistContext(currentTasks)}`, report),
+        [{ key: `coordinator-pr:${fingerprint(pr)}`, revision: fingerprint("recorded") }],
+      );
       return;
     }
     const tasks = taskState(event);
     if (tasks !== undefined) {
-      reportNotice(notify, taskSummary(tasks), report, [
-        { key: "coordinator-tasks", revision: fingerprint(tasks) },
-        { key: "coordinator-report", revision: fingerprint(report) },
-      ]);
+      const changed = fingerprint(tasks) !== fingerprint(previousTasks);
+      if (!changed) return;
+      const wake = taskChangeNeedsWake(previousTasks, tasks);
+      previousTasks = tasks;
+      notify(
+        reportMessage(taskSummary(tasks), report),
+        [{ key: "coordinator-tasks", revision: fingerprint(tasks) }],
+        wake,
+      );
       return;
     }
     if (event.toolName === "notify_parent") {
       if (event.input.requires_guidance === true) return;
       const message = String(event.input.message ?? "").trim();
       if (message)
-        reportNotice(notify, "Coordinator report changed.", message, [
-          { key: "coordinator-report", revision: fingerprint(message) },
-        ]);
+        reportNotice(
+          notify,
+          `Coordinator report changed.${checklistContext(currentTasks)}`,
+          `${message}${checklistContext(currentTasks)}`,
+          [{ key: "coordinator-report", revision: fingerprint(message) }],
+        );
       return;
     }
     if (event.toolName === "goal_wait") {
       const details = event.details as { status?: unknown } | undefined;
       if (details?.status !== "waiting" || !report) return;
-      reportNotice(notify, "Coordinator report changed.", report, [
-        { key: "coordinator-report", revision: fingerprint(report) },
-      ]);
+      reportNotice(
+        notify,
+        `Coordinator is waiting.${checklistContext(currentTasks)}`,
+        `${report}${checklistContext(currentTasks)}`,
+        [{ key: "coordinator-wait", revision: fingerprint(report) }],
+      );
     }
   };
   return register(handleResult);
