@@ -3716,41 +3716,55 @@ async function main() {
     for (const [index, params] of sharedRequests.entries()) {
       await subagentTool.execute("nested-shared-" + index, params, undefined, undefined, ctx);
     }
-    const childCapability = "A".repeat(43);
-    process.env.AGENTSH_CHILD_CAPABILITY = childCapability;
-    let childDraftRefused = false;
-    try {
-      await subagentTool.execute(
-        "agentsh-child-draft",
-        { tasks: [{ task: "draft", mode: "draft" }] },
-        undefined,
-        undefined,
-        ctx,
-      );
-    } catch {
-      childDraftRefused = true;
-    }
-    assert(childDraftRefused, "AgentSH child accepted a Draft request");
-    delete process.env.AGENTSH_CHILD_CAPABILITY;
-    process.env.AGENTSH_SUBAGENT_ID = "fixture-child";
-    let childIdentityDraftRefused = false;
-    try {
-      await subagentTool.execute(
-        "agentsh-child-identity-draft",
-        { mode: "draft", task: "draft launch" },
-        undefined,
-        undefined,
-        ctx,
-      );
-    } catch {
-      childIdentityDraftRefused = true;
-    }
-    assert(childIdentityDraftRefused, "AgentSH subagent identity accepted a Draft request");
+    delete process.env.PI_AUTO;
+    const sharedDispatchCount = supervisor.requests.filter((request) =>
+      request.url.endsWith("/tools/spawn_subagent"),
+    ).length;
     assert(
-      supervisor.requests.filter((request) => request.url.endsWith("/tools/spawn_subagent"))
-        .length ===
-        requestCountBeforeNested + sharedRequests.length,
+      sharedDispatchCount === requestCountBeforeNested + sharedRequests.length,
       "shared nested requests were not forwarded to the owning session",
+    );
+    const nestedWorkerMarkers = [
+      { name: "AgentSH child capability", key: "AGENTSH_CHILD_CAPABILITY", value: "A".repeat(43) },
+      { name: "AgentSH subagent identity", key: "AGENTSH_SUBAGENT_ID", value: "fixture-child" },
+      { name: "Pi subagent identity", key: "PI_SUBAGENT_ID", value: "fixture-pi-child" },
+      { name: "AgentSH subagent depth", key: "AGENTSH_SUBAGENT_DEPTH", value: "1" },
+    ];
+    for (const [index, marker] of nestedWorkerMarkers.entries()) {
+      delete process.env.AGENTSH_CHILD_CAPABILITY;
+      delete process.env.AGENTSH_SUBAGENT_ID;
+      delete process.env.PI_SUBAGENT_ID;
+      delete process.env.AGENTSH_SUBAGENT_DEPTH;
+      process.env[marker.key] = marker.value;
+      const dispatchCountBeforeMarker = supervisor.requests.filter((request) =>
+        request.url.endsWith("/tools/spawn_subagent"),
+      ).length;
+      let refused = false;
+      try {
+        await subagentTool.execute(
+          "nested-marker-draft-" + index,
+          { mode: "draft", task: "draft launch" },
+          undefined,
+          undefined,
+          ctx,
+        );
+      } catch {
+        refused = true;
+      }
+      assert(refused, marker.name + " accepted a Draft request");
+      assert(
+        supervisor.requests.filter((request) => request.url.endsWith("/tools/spawn_subagent"))
+          .length === dispatchCountBeforeMarker,
+        marker.name + " caused a supervisor dispatch",
+      );
+    }
+    delete process.env.AGENTSH_CHILD_CAPABILITY;
+    delete process.env.AGENTSH_SUBAGENT_ID;
+    delete process.env.PI_SUBAGENT_ID;
+    delete process.env.AGENTSH_SUBAGENT_DEPTH;
+    assert(
+      sharedDispatchCount - requestCountBeforeNested === sharedRequests.length,
+      "shared requests were not forwarded while PI_AUTO was set",
     );
     for (const request of supervisor.requests.filter((candidate) =>
       candidate.url.endsWith("/tools/spawn_subagent"),
