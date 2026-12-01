@@ -7,6 +7,7 @@ import {
   type OwnedWorktree,
 } from "./subagent-worktrees.ts";
 import { formatRemainingPaths } from "./worktree-completion.ts";
+import { sameWorktreeBranchIdentity } from "./worktree-physical-identity.ts";
 import {
   ownedWorktreeReapHost,
   type CompletionContext,
@@ -79,7 +80,8 @@ const sameIdentity = (a: OwnedWorktree, b: OwnedWorktree) =>
   a.repo === b.repo &&
   a.commonDir === b.commonDir &&
   a.branch === b.branch &&
-  JSON.stringify(a.physicalIdentity) === JSON.stringify(b.physicalIdentity);
+  JSON.stringify(a.physicalIdentity) === JSON.stringify(b.physicalIdentity) &&
+  JSON.stringify(a.checkoutIdentity) === JSON.stringify(b.checkoutIdentity);
 
 /**
  * Authenticated, exact-record worktree cleanup. This never marks completion or deletes
@@ -356,6 +358,8 @@ export async function reapOwnedWorktrees(
               requestedAt: new Date().toISOString(),
               branchOid: latest.completion!.branchOid,
               branchIdentity: latest.completion!.branchIdentity,
+              branchName: latest.completion!.branchName,
+              branchFsType: latest.completion!.branchFsType,
             };
             await saveOwnedWorktree({ ...latest, reap });
             report.removed.push(record.path);
@@ -386,6 +390,8 @@ export async function reapOwnedWorktrees(
             requestedAt: new Date().toISOString(),
             branchOid: state.branchOid!,
             branchIdentity: state.branchIdentity,
+            branchName: state.branchName,
+            branchFsType: state.branchFsType,
           };
           await saveOwnedWorktree({ ...latest, reap });
         }
@@ -404,18 +410,12 @@ export async function reapOwnedWorktrees(
         }
         if (reap.phase !== "worktree-removed") {
           const current = await host.inspectForReap(record.taskId, root, record.ownerSessionId);
-          if (
-            current.branchOid !== reap.branchOid ||
-            current.branchIdentity !== reap.branchIdentity
-          )
+          if (!sameWorktreeBranchIdentity(reap, current))
             throw new Error("Branch identity or history changed since reap intent");
           if (current.worktreeExists) {
             const blocked = blockerReason(current, root);
             if (blocked) throw new Error(blocked);
-            if (
-              current.branchOid !== reap.branchOid ||
-              (reap.branchIdentity && current.branchIdentity !== reap.branchIdentity)
-            )
+            if (!sameWorktreeBranchIdentity(reap, current))
               throw new Error("Branch identity or history changed since reap intent");
             await host.removeForReap(
               record.taskId,
@@ -443,7 +443,7 @@ export async function reapOwnedWorktrees(
             blockerReason(after, root) ??
               "Removed worktree path or identity could not be safely verified",
           );
-        if (after.branchOid !== reap.branchOid || after.branchIdentity !== reap.branchIdentity)
+        if (!sameWorktreeBranchIdentity(reap, after))
           throw new Error("Branch identity or history changed while recording worktree removal");
         await saveOwnedWorktree({
           ...(await ownedWorktrees(record.ownerSessionId)).find(
@@ -541,10 +541,7 @@ function completionRemovalVerified(
   )
     return false;
   if (completion.phase === "marked") return !state.worktreeExists && state.branchOid === undefined;
-  if (completion.phase === "worktree-removed")
-    return (
-      state.branchOid === completion.branchOid && state.branchIdentity === completion.branchIdentity
-    );
+  if (completion.phase === "worktree-removed") return sameWorktreeBranchIdentity(completion, state);
   return state.branchOid === undefined;
 }
 function reconcileMissingWorktree(
@@ -571,10 +568,7 @@ function reconcileMissingWorktree(
   }
   if (!/^[a-f0-9]{40,64}$/.test(reap.branchOid)) return false;
   if (state.branchOid === undefined) return true;
-  return (
-    state.branchOid === reap.branchOid &&
-    (!reap.branchIdentity || state.branchIdentity === reap.branchIdentity)
-  );
+  return sameWorktreeBranchIdentity(reap, state);
 }
 function blockerReason(
   state: Awaited<ReturnType<ReapHost["inspectForReap"]>>,

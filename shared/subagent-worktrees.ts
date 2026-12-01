@@ -15,6 +15,12 @@ import {
 } from "../workflows/worktree/git.ts";
 import { canonicalSubagentName, validateSubagentDisplayName } from "../subagent/tui-names.ts";
 import { loadWorktreeSettings } from "../workflows/worktree/settings.ts";
+import {
+  sameWorktreeDirectoryIdentity,
+  sameWorktreePhysicalIdentity,
+  type WorktreeDirectoryIdentity,
+  type WorktreePhysicalIdentity,
+} from "./worktree-physical-identity.ts";
 
 import type { WorkerWorktreeContext, WorktreeIdentity } from "./worker-worktree-context.ts";
 export type WorktreeOption =
@@ -48,6 +54,8 @@ export type WorktreeReap = {
   requestedAt: string;
   branchOid: string;
   branchIdentity?: string;
+  branchName?: string;
+  branchFsType?: string;
 };
 export type WorktreeReapAudit = {
   at: string;
@@ -84,7 +92,8 @@ export type OwnedWorktree = {
   createdAt: string;
   released: boolean;
   state: "preparing" | "ready" | "failed";
-  physicalIdentity?: { dev: string; ino: string; birthtimeMs: string };
+  physicalIdentity?: WorktreePhysicalIdentity;
+  checkoutIdentity?: WorktreeDirectoryIdentity;
   error?: string;
 };
 const registry = () => join(getAgentDir(), "state", "subagent-worktrees-v1");
@@ -138,12 +147,26 @@ function validateReap(
     !["intent", "worktree-removed", "cleaned"].includes(value.phase) ||
     !Number.isFinite(Date.parse(value.requestedAt)) ||
     !/^[a-f0-9]{40,64}$/.test(value.branchOid) ||
-    (value.branchIdentity !== undefined && !/^[a-f0-9]{64}$/.test(value.branchIdentity))
+    (value.branchIdentity !== undefined && !/^[a-f0-9]{64}$/.test(value.branchIdentity)) ||
+    (value.branchName !== undefined &&
+      (typeof value.branchName !== "string" || !value.branchName)) ||
+    (value.branchFsType !== undefined && typeof value.branchFsType !== "string")
   )
     throw new Error("Invalid worktree reap record");
 }
 const recordFile = (owner: string, task: string) =>
   join(registry(), `${createHash("sha256").update(`${owner}\0${task}`).digest("hex")}.json`);
+const validDirectoryIdentity = (identity: unknown) =>
+  !!identity &&
+  typeof identity === "object" &&
+  ["dev", "ino", "birthtimeMs"].every(
+    (key) => typeof (identity as any)[key] === "string" && !!(identity as any)[key],
+  ) &&
+  ((identity as any).fsType === undefined || typeof (identity as any).fsType === "string");
+const validPhysicalIdentity = (identity: unknown) =>
+  validDirectoryIdentity(identity) &&
+  ((identity as any).gitDir === undefined ||
+    (typeof (identity as any).gitDir === "string" && isAbsolute((identity as any).gitDir)));
 export function worktreeOption(value: unknown): WorktreeOption | undefined {
   if (value === undefined) return;
   if (typeof value === "boolean") return value;
@@ -278,6 +301,11 @@ function gitClient(input?: Buffer) {
   };
 }
 export async function saveOwnedWorktree(record: OwnedWorktree) {
+  if (
+    (record.physicalIdentity !== undefined && !validPhysicalIdentity(record.physicalIdentity)) ||
+    (record.checkoutIdentity !== undefined && !validDirectoryIdentity(record.checkoutIdentity))
+  )
+    throw new Error("Invalid worktree physical identity");
   if (record.completion)
     validateWorktreeCompletion(record.completion, record.ownerSessionId, record.taskId);
   validateReap(record.reap, record);
@@ -356,6 +384,8 @@ export async function ownedWorktrees(
       ![record.path, record.repo, record.cwd, record.commonDir].every(
         (p) => typeof p === "string" && isAbsolute(p),
       ) ||
+      (record.physicalIdentity !== undefined && !validPhysicalIdentity(record.physicalIdentity)) ||
+      (record.checkoutIdentity !== undefined && !validDirectoryIdentity(record.checkoutIdentity)) ||
       recordFile(record.ownerSessionId, record.taskId) !== path
     )
       throw new Error("Invalid worktree ownership identity");
@@ -858,12 +888,28 @@ async function validateReusableWorktree(record: OwnedWorktree, cwd: string, sign
   const admin = (
       await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], record.path, signal)
     ).trim(),
-    stat = await fs.stat(admin);
+    realAdmin = await fs.realpath(admin),
+    stat = await fs.stat(realAdmin);
+  const adminFs = await fs.statfs(realAdmin),
+    checkoutStat = await fs.stat(record.path),
+    checkoutFs = await fs.statfs(record.path);
   if (
     common !== record.commonDir ||
-    String(stat.dev) !== record.physicalIdentity.dev ||
-    String(stat.ino) !== record.physicalIdentity.ino ||
-    String(stat.birthtimeMs) !== record.physicalIdentity.birthtimeMs
+    admin !== realAdmin ||
+    !sameWorktreePhysicalIdentity(record.physicalIdentity, {
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      birthtimeMs: String(stat.birthtimeMs),
+      fsType: String(adminFs.type),
+      gitDir: realAdmin,
+    }) ||
+    (record.checkoutIdentity !== undefined &&
+      !sameWorktreeDirectoryIdentity(record.checkoutIdentity, {
+        dev: String(checkoutStat.dev),
+        ino: String(checkoutStat.ino),
+        birthtimeMs: String(checkoutStat.birthtimeMs),
+        fsType: String(checkoutFs.type),
+      }))
   )
     throw new Error("Retained worktree physical identity changed");
   const trees = await listWorktrees(gitClient(), record.commonDir, signal);
@@ -1356,19 +1402,30 @@ async function provisionUnlocked(
           )
         )
           throw new Error("Created worktree identity changed");
-        const adminStat = await fs.stat(
-          (
-            await worktreeGit(
-              ["rev-parse", "--path-format=absolute", "--git-dir"],
-              record.path,
-              signal,
-            )
-          ).trim(),
-        );
+        const admin = (
+          await worktreeGit(
+            ["rev-parse", "--path-format=absolute", "--git-dir"],
+            record.path,
+            signal,
+          )
+        ).trim();
+        const realAdmin = await fs.realpath(admin),
+          adminStat = await fs.stat(realAdmin);
+        const adminFs = await fs.statfs(realAdmin),
+          checkoutStat = await fs.stat(record.path),
+          checkoutFs = await fs.statfs(record.path);
         record.physicalIdentity = {
           dev: String(adminStat.dev),
           ino: String(adminStat.ino),
           birthtimeMs: String(adminStat.birthtimeMs),
+          fsType: String(adminFs.type),
+          gitDir: realAdmin,
+        };
+        record.checkoutIdentity = {
+          dev: String(checkoutStat.dev),
+          ino: String(checkoutStat.ino),
+          birthtimeMs: String(checkoutStat.birthtimeMs),
+          fsType: String(checkoutFs.type),
         };
         await save(record);
         await fs.chmod(record.path, 0o700);

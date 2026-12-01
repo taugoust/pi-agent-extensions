@@ -1,4 +1,5 @@
 import { registerHooks } from "node:module";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { promises as fs, readFileSync } from "node:fs";
@@ -49,6 +50,30 @@ fs.readdir = async (path, ...args) => (path === "/proc" ? [...pids] : realReaddi
 const actor = "reap-fixture-owner",
   childId = (x) => `subagent-child-${x.repeat(24)}`,
   taskId = (x) => `subagent-task-${x.repeat(24)}`;
+async function withBranchRefDev(refPath, dev, action) {
+  const lstat = fs.lstat;
+  fs.lstat = async (path, ...args) => {
+    const stat = await lstat(path, ...args);
+    return String(path) === refPath ? Object.assign(Object.create(stat), { dev }) : stat;
+  };
+  try {
+    return await action();
+  } finally {
+    fs.lstat = lstat;
+  }
+}
+async function withNfsStatfs(root, action) {
+  const statfs = fs.statfs;
+  fs.statfs = async (path, ...args) => {
+    const result = await statfs(path, ...args);
+    return String(path).startsWith(`${root}/`) ? { ...result, type: 0x6969 } : result;
+  };
+  try {
+    return await action();
+  } finally {
+    fs.statfs = statfs;
+  }
+}
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-reap-fixture-"));
   process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = join(root, "agent");
@@ -75,7 +100,11 @@ async function fixture(action) {
         await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)
       ).trim();
       const admin = (await git(["rev-parse", "--path-format=absolute", "--git-dir"], path)).trim(),
-        stat = await fs.stat(admin);
+        realAdmin = await fs.realpath(admin),
+        stat = await fs.stat(realAdmin),
+        adminFs = await fs.statfs(realAdmin),
+        checkoutStat = await fs.stat(path),
+        checkoutFs = await fs.statfs(path);
       const record = {
         version: 1,
         ownerSessionId,
@@ -96,6 +125,14 @@ async function fixture(action) {
           dev: String(stat.dev),
           ino: String(stat.ino),
           birthtimeMs: String(stat.birthtimeMs),
+          fsType: String(adminFs.type),
+          gitDir: realAdmin,
+        },
+        checkoutIdentity: {
+          dev: String(checkoutStat.dev),
+          ino: String(checkoutStat.ino),
+          birthtimeMs: String(checkoutStat.birthtimeMs),
+          fsType: String(checkoutFs.type),
         },
       };
       records.push(record);
@@ -140,6 +177,27 @@ const req = (records, extra = {}) => ({
   },
   ...extra,
 });
+function interruptedReapHost(request, target) {
+  const host = ownedWorktreeReapHost(
+    { ...request.context, sessionManager: { getSessionId: () => actor } },
+    request.context.safety,
+    undefined,
+    undefined,
+    request.root,
+    request.descendants,
+    request.ownedSessionIds,
+  );
+  const remove = host.removeForReap;
+  let interrupt = true;
+  host.removeForReap = async (...args) => {
+    if (args[0] === target.taskId && interrupt) {
+      interrupt = false;
+      throw new Error("fixture interruption after durable intent");
+    }
+    return remove(...args);
+  };
+  return host;
+}
 test("authenticated idle coordinator can reap its own current root checkout", async () =>
   fixture(async (_root, records) => {
     const originalCwd = process.cwd();
@@ -157,6 +215,316 @@ test("authenticated idle coordinator can reap its own current root checkout", as
     } finally {
       process.chdir(originalCwd);
     }
+  }));
+test("reap accepts NFS device changes for current and legacy identities", async () => {
+  await fixture(async (root, records) =>
+    withNfsStatfs(root, async () => {
+      for (const target of records.slice(0, 3))
+        await saveOwnedWorktree({
+          ...target,
+          physicalIdentity: { ...target.physicalIdentity, dev: "999", fsType: "26985" },
+          checkoutIdentity: { ...target.checkoutIdentity, dev: "998", fsType: "26985" },
+        });
+      assert.equal((await reapOwnedWorktrees(req(records))).removed.length, 3);
+    }),
+  );
+  await fixture(async (root, records) =>
+    withNfsStatfs(root, async () => {
+      for (const target of records.slice(0, 3)) {
+        const { fsType: _fsType, gitDir: _gitDir, ...legacyIdentity } = target.physicalIdentity,
+          { checkoutIdentity: _checkoutIdentity, ...legacyRecord } = target;
+        await saveOwnedWorktree({
+          ...legacyRecord,
+          physicalIdentity: { ...legacyIdentity, dev: "999" },
+        });
+      }
+      assert.equal((await reapOwnedWorktrees(req(records))).removed.length, 3);
+    }),
+  );
+});
+test("NFS reap intent survives a ref device change on retry", async () =>
+  fixture(async (root, records) => {
+    for (const target of records.slice(0, 3))
+      await saveOwnedWorktree({
+        ...target,
+        physicalIdentity: { ...target.physicalIdentity, dev: "999", fsType: "26985" },
+        checkoutIdentity: { ...target.checkoutIdentity, dev: "998", fsType: "26985" },
+      });
+    const request = req(records),
+      target = records[1],
+      refPath = join(target.commonDir, "refs", "heads", target.branch),
+      host = ownedWorktreeReapHost(
+        {
+          ...request.context,
+          sessionManager: { getSessionId: () => actor },
+        },
+        request.context.safety,
+        undefined,
+        undefined,
+        request.root,
+        request.descendants,
+        request.ownedSessionIds,
+      ),
+      remove = host.removeForReap;
+    let interrupt = true;
+    host.removeForReap = async (...args) => {
+      if (args[0] === target.taskId && interrupt) {
+        interrupt = false;
+        throw new Error("fixture interruption after durable intent");
+      }
+      return remove(...args);
+    };
+    await assert.rejects(
+      withNfsStatfs(root, () =>
+        withBranchRefDev(refPath, 73, () => reapOwnedWorktrees(host, request)),
+      ),
+    );
+    assert.equal(
+      (await ownedWorktrees(target.ownerSessionId)).find((row) => row.taskId === target.taskId).reap
+        .branchFsType,
+      "26985",
+    );
+    const report = await withNfsStatfs(root, () =>
+      withBranchRefDev(refPath, 65, () => reapOwnedWorktrees(host, request)),
+    );
+    assert.equal(report.removed.length, 3);
+  }));
+test("legacy NFS reap retry accepts cross-host dev changes only", async () => {
+  await fixture(async (root, records) => {
+    const request = req(records),
+      target = records[1],
+      refPath = join(target.commonDir, "refs", "heads", target.branch),
+      host = ownedWorktreeReapHost(
+        { ...request.context, sessionManager: { getSessionId: () => actor } },
+        request.context.safety,
+        undefined,
+        undefined,
+        request.root,
+        request.descendants,
+        request.ownedSessionIds,
+      ),
+      remove = host.removeForReap;
+    let interrupt = true;
+    host.removeForReap = async (...args) => {
+      if (args[0] === target.taskId && interrupt) {
+        interrupt = false;
+        throw new Error("fixture interruption after durable intent");
+      }
+      return remove(...args);
+    };
+    await assert.rejects(withBranchRefDev(refPath, 73, () => reapOwnedWorktrees(host, request)));
+    const [record] = await ownedWorktrees(target.ownerSessionId),
+      stat = await withBranchRefDev(refPath, 73, () => fs.lstat(refPath)),
+      reflog = await fs.readFile(join(target.commonDir, "logs", "refs", "heads", target.branch)),
+      { branchFsType: _fsType, branchName: _branchName, ...legacyReap } = record.reap;
+    const digest = createHash("sha256")
+      .update(`${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.mtimeMs}:${stat.ctimeMs}`)
+      .update(reflog)
+      .digest("hex");
+    await saveOwnedWorktree({
+      ...record,
+      reap: { ...legacyReap, branchIdentity: digest },
+    });
+    for (const original of records.slice(0, 3)) {
+      const current = (await ownedWorktrees()).find((row) => row.taskId === original.taskId);
+      assert.ok(current);
+      const {
+        fsType: _identityFsType,
+        gitDir: _gitDir,
+        ...legacyIdentity
+      } = current.physicalIdentity;
+      await saveOwnedWorktree({
+        ...current,
+        physicalIdentity: legacyIdentity,
+        checkoutIdentity: undefined,
+      });
+    }
+    const report = await withNfsStatfs(root, () =>
+      withBranchRefDev(refPath, 65, () => reapOwnedWorktrees(host, request)),
+    );
+    assert.equal(report.removed.length, 3);
+  });
+  await fixture(async (_root, records) => {
+    const request = req(records),
+      target = records[1],
+      refPath = join(target.commonDir, "refs", "heads", target.branch),
+      host = ownedWorktreeReapHost(
+        { ...request.context, sessionManager: { getSessionId: () => actor } },
+        request.context.safety,
+        undefined,
+        undefined,
+        request.root,
+        request.descendants,
+        request.ownedSessionIds,
+      ),
+      remove = host.removeForReap;
+    let interrupt = true;
+    host.removeForReap = async (...args) => {
+      if (args[0] === target.taskId && interrupt) {
+        interrupt = false;
+        throw new Error("fixture interruption after durable intent");
+      }
+      return remove(...args);
+    };
+    await assert.rejects(withBranchRefDev(refPath, 73, () => reapOwnedWorktrees(host, request)));
+    const [record] = await ownedWorktrees(target.ownerSessionId),
+      { branchFsType: _fsType, branchName: _branchName, ...legacyReap } = record.reap;
+    await saveOwnedWorktree({ ...record, reap: legacyReap });
+    await withBranchRefDev(refPath, 65, async () => {
+      await assert.rejects(reapOwnedWorktrees(host, request));
+      assert.ok(await fs.stat(target.path));
+    });
+  });
+});
+test("local reap refuses a legacy intent without branch history fingerprint", async () =>
+  fixture(async (_root, records) => {
+    const request = req(records),
+      target = records[1],
+      refPath = join(target.commonDir, "refs", "heads", target.branch),
+      host = interruptedReapHost(request, target);
+    await assert.rejects(withBranchRefDev(refPath, 73, () => reapOwnedWorktrees(host, request)));
+    const current = (await ownedWorktrees(target.ownerSessionId)).find(
+      (row) => row.taskId === target.taskId,
+    );
+    assert.ok(current?.reap);
+    const {
+      branchIdentity: _identity,
+      branchName: _name,
+      branchFsType: _fsType,
+      ...legacyReap
+    } = current.reap;
+    await saveOwnedWorktree({ ...current, reap: legacyReap });
+    await withBranchRefDev(refPath, 73, async () => {
+      await assert.rejects(reapOwnedWorktrees(host, request));
+      assert.ok(await fs.stat(target.path));
+    });
+  }));
+test("legacy NFS reap intent without fingerprint accepts only exact OID", async () =>
+  fixture(async (root, records) => {
+    const request = req(records),
+      target = records[1],
+      refPath = join(target.commonDir, "refs", "heads", target.branch),
+      host = interruptedReapHost(request, target);
+    await assert.rejects(withBranchRefDev(refPath, 73, () => reapOwnedWorktrees(host, request)));
+    const current = (await ownedWorktrees(target.ownerSessionId)).find(
+      (row) => row.taskId === target.taskId,
+    );
+    assert.ok(current?.reap);
+    const {
+      branchIdentity: _identity,
+      branchName: _name,
+      branchFsType: _fsType,
+      ...legacyReap
+    } = current.reap;
+    await saveOwnedWorktree({ ...current, reap: legacyReap });
+    for (const original of records.slice(0, 3)) {
+      const row = (await ownedWorktrees()).find((item) => item.taskId === original.taskId);
+      assert.ok(row);
+      const { fsType: _fsType, gitDir: _gitDir, ...legacyIdentity } = row.physicalIdentity;
+      await saveOwnedWorktree({
+        ...row,
+        physicalIdentity: legacyIdentity,
+        checkoutIdentity: undefined,
+      });
+    }
+    const report = await withNfsStatfs(root, () =>
+      withBranchRefDev(refPath, 65, () => reapOwnedWorktrees(host, request)),
+    );
+    assert.equal(report.removed.length, 3);
+  }));
+test("NFS reap intent refuses advance then reset of its branch", async () =>
+  fixture(async (root, records) => {
+    const request = req(records),
+      target = records[1],
+      refPath = join(target.commonDir, "refs", "heads", target.branch),
+      host = interruptedReapHost(request, target);
+    for (const original of records.slice(0, 3))
+      await saveOwnedWorktree({
+        ...original,
+        physicalIdentity: {
+          ...original.physicalIdentity,
+          dev: "999",
+          fsType: "26985",
+        },
+        checkoutIdentity: {
+          ...original.checkoutIdentity,
+          dev: "998",
+          fsType: "26985",
+        },
+      });
+    const initialOid = target.unmergedOid;
+    await assert.rejects(
+      withNfsStatfs(root, () =>
+        withBranchRefDev(refPath, 73, () => reapOwnedWorktrees(host, request)),
+      ),
+    );
+    assert.equal(
+      (await ownedWorktrees(target.ownerSessionId)).find((row) => row.taskId === target.taskId).reap
+        .branchOid,
+      initialOid,
+    );
+    await fs.writeFile(join(target.path, "advance-reset"), "temporary commit\n");
+    await git(["add", "advance-reset"], target.path);
+    await git(["commit", "-m", "advance branch"], target.path);
+    await git(["reset", "--hard", initialOid], target.path);
+    await withNfsStatfs(root, () =>
+      withBranchRefDev(refPath, 65, async () => {
+        await assert.rejects(reapOwnedWorktrees(host, request));
+        assert.ok(await fs.stat(target.path));
+      }),
+    );
+  }));
+test("reap refuses local device changes and replaced physical identities", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    for (const [field, value] of [
+      ["dev", "999"],
+      ["ino", "999"],
+      ["birthtimeMs", "999"],
+      ["gitDir", `${target.path}-different-admin`],
+    ]) {
+      await saveOwnedWorktree({
+        ...target,
+        physicalIdentity: { ...target.physicalIdentity, [field]: value },
+      });
+      await assert.rejects(reapOwnedWorktrees(req(records)));
+      await saveOwnedWorktree(target);
+    }
+    for (const field of ["ino", "birthtimeMs"]) {
+      await saveOwnedWorktree({
+        ...target,
+        checkoutIdentity: { ...target.checkoutIdentity, [field]: "999" },
+      });
+      await assert.rejects(reapOwnedWorktrees(req(records)));
+      await saveOwnedWorktree(target);
+    }
+    const { fsType: _fsType, gitDir: _gitDir, ...legacyIdentity } = target.physicalIdentity,
+      { checkoutIdentity: _checkoutIdentity, ...legacyRecord } = target;
+    await saveOwnedWorktree({
+      ...legacyRecord,
+      physicalIdentity: { ...legacyIdentity, dev: "999" },
+    });
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    for (const field of ["ino", "birthtimeMs"]) {
+      await saveOwnedWorktree({
+        ...legacyRecord,
+        physicalIdentity: { ...legacyIdentity, [field]: "999" },
+      });
+      await assert.rejects(reapOwnedWorktrees(req(records)));
+    }
+  }));
+test("reap refuses a replaced checkout that retains its old Git admin pointer", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1],
+      old = `${target.path}-old`,
+      gitFile = await fs.readFile(join(target.path, ".git"), "utf8"),
+      tracked = await fs.readFile(join(target.path, "tracked"));
+    await fs.rename(target.path, old);
+    await fs.mkdir(target.path);
+    await fs.writeFile(join(target.path, ".git"), gitFile);
+    await fs.writeFile(join(target.path, "tracked"), tracked);
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    assert.ok(await fs.stat(target.path));
   }));
 test("busy coordinator remains an activity blocker for its root checkout", async () =>
   fixture(async (_root, records) => {
@@ -212,7 +580,11 @@ test("nested cleanup reconciles after its source coordinator checkout has been r
       branch = "pi/actual-nested";
     await git(["worktree", "add", "-b", branch, path], parent.path);
     const admin = (await git(["rev-parse", "--path-format=absolute", "--git-dir"], path)).trim(),
-      stat = await fs.stat(admin);
+      realAdmin = await fs.realpath(admin),
+      stat = await fs.stat(realAdmin),
+      adminFs = await fs.statfs(realAdmin),
+      checkoutStat = await fs.stat(path),
+      checkoutFs = await fs.statfs(path);
     const nested = {
       ...parent,
       ownerSessionId: "actual-nested-owner",
@@ -227,6 +599,14 @@ test("nested cleanup reconciles after its source coordinator checkout has been r
         dev: String(stat.dev),
         ino: String(stat.ino),
         birthtimeMs: String(stat.birthtimeMs),
+        fsType: String(adminFs.type),
+        gitDir: realAdmin,
+      },
+      checkoutIdentity: {
+        dev: String(checkoutStat.dev),
+        ino: String(checkoutStat.ino),
+        birthtimeMs: String(checkoutStat.birthtimeMs),
+        fsType: String(checkoutFs.type),
       },
     };
     await saveOwnedWorktree(nested);

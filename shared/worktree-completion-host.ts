@@ -10,6 +10,12 @@ import {
   type OwnedWorktree,
 } from "./subagent-worktrees.ts";
 import { listWorktrees, worktreeInventory } from "../workflows/worktree/git.ts";
+import {
+  isNfsFileSystemType,
+  sameWorktreeBranchIdentity,
+  sameWorktreeDirectoryIdentity,
+  sameWorktreePhysicalIdentity,
+} from "./worktree-physical-identity.ts";
 import { harnessReadOnlyRegistry } from "./harness-readonly.ts";
 import {
   formatRemainingPaths,
@@ -265,14 +271,29 @@ export function ownedWorktreeCompletionHost(
     if (exists) {
       if ((await fs.realpath(r.path)) !== r.path) identityChanged = true;
       const gitDir = (
-        await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
-      ).trim();
-      const stat = await fs.stat(gitDir),
-        expected = r.physicalIdentity;
+          await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
+        ).trim(),
+        realGitDir = await fs.realpath(gitDir),
+        stat = await fs.stat(realGitDir),
+        gitFs = await fs.statfs(realGitDir),
+        checkoutStat = await fs.lstat(r.path),
+        checkoutFs = await fs.statfs(r.path);
       if (
-        String(stat.dev) !== expected.dev ||
-        String(stat.ino) !== expected.ino ||
-        String(stat.birthtimeMs) !== expected.birthtimeMs
+        gitDir !== realGitDir ||
+        !sameWorktreePhysicalIdentity(r.physicalIdentity, {
+          dev: String(stat.dev),
+          ino: String(stat.ino),
+          birthtimeMs: String(stat.birthtimeMs),
+          fsType: String(gitFs.type),
+          gitDir: realGitDir,
+        }) ||
+        (r.checkoutIdentity !== undefined &&
+          !sameWorktreeDirectoryIdentity(r.checkoutIdentity, {
+            dev: String(checkoutStat.dev),
+            ino: String(checkoutStat.ino),
+            birthtimeMs: String(checkoutStat.birthtimeMs),
+            fsType: String(checkoutFs.type),
+          }))
       )
         identityChanged = true;
       if (
@@ -320,7 +341,9 @@ export function ownedWorktreeCompletionHost(
       };
       await inspectDirectory(r.path);
     }
-    let branchOid: string | undefined, branchIdentity: string | undefined;
+    let branchOid: string | undefined,
+      branchIdentity: string | undefined,
+      branchFsType: string | undefined;
     const refs = await worktreeGit(
       ["for-each-ref", "--format=%(refname)%00%(objectname)", `refs/heads/${r.branch}`],
       repository,
@@ -332,18 +355,35 @@ export function ownedWorktreeCompletionHost(
       .find((line) => line.split("\0")[0] === `refs/heads/${r.branch}`);
     if (exact) {
       branchOid = exact.split("\0")[1];
-      // Raw reflog plus ref stat detects advance-and-return and replacement, not just OID changes.
-      const refPath = join(r.commonDir, "refs", "heads", r.branch);
-      const digest = createHash("sha256");
+      // Ref storage may be mounted separately from the worktree and common Git directory.
+      const refPath = join(r.commonDir, "refs", "heads", r.branch),
+        digest = createHash("sha256");
+      let refStat: Awaited<ReturnType<typeof fs.lstat>> | undefined;
       try {
-        const stat = await fs.lstat(refPath);
-        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Unsafe branch ref");
-        digest.update(
-          `${stat.dev}:${stat.ino}:${stat.birthtimeMs}:${stat.mtimeMs}:${stat.ctimeMs}`,
-        );
+        refStat = await fs.lstat(refPath);
       } catch (error: any) {
         if (error.code !== "ENOENT") throw error;
+      }
+      if (refStat) {
+        if (!refStat.isFile() || refStat.isSymbolicLink()) throw new Error("Unsafe branch ref");
+        branchFsType = String((await fs.statfs(refPath)).type);
+        digest.update(
+          `${isNfsFileSystemType(branchFsType) ? "" : `${refStat.dev}:`}${refStat.ino}:` +
+            `${refStat.birthtimeMs}:${refStat.mtimeMs}:${refStat.ctimeMs}`,
+        );
+      } else {
         digest.update("packed");
+        const packedRefs = join(r.commonDir, "packed-refs");
+        try {
+          const packedStat = await fs.lstat(packedRefs);
+          if (!packedStat.isFile() || packedStat.isSymbolicLink())
+            throw new Error("Unsafe packed branch refs");
+          branchFsType = String((await fs.statfs(packedRefs)).type);
+        } catch (error: any) {
+          if (error.code !== "ENOENT") throw error;
+          // If no packed-ref file exists, refs live under the common Git directory.
+          branchFsType = String((await fs.statfs(r.commonDir)).type);
+        }
       }
       try {
         digest.update(await fs.readFile(join(r.commonDir, "logs", "refs", "heads", r.branch)));
@@ -385,6 +425,8 @@ export function ownedWorktreeCompletionHost(
       worktreeExists: exists,
       branchOid,
       branchIdentity,
+      branchName: r.branch,
+      branchFsType,
     };
   }
   async function guarded(task: string, oid: string, removed: boolean) {
@@ -397,7 +439,7 @@ export function ownedWorktreeCompletionHost(
       marker.phase !== (removed ? "worktree-removed" : "removal-pending") ||
       marker.branchOid !== oid ||
       state.branchOid !== oid ||
-      marker.branchIdentity !== state.branchIdentity ||
+      !sameWorktreeBranchIdentity(marker, state) ||
       !state.released ||
       state.active ||
       state.retained ||
@@ -468,7 +510,14 @@ export function ownedWorktreeCompletionHost(
         );
       if (!state.worktreeExists)
         throw new Error("Recorded worktree path is missing before removal");
-      if (state.branchOid !== oid || state.branchIdentity !== expectedBranchIdentity)
+      const expected = r.reap
+        ? {
+            ...r.reap,
+            branchOid: oid,
+            branchIdentity: expectedBranchIdentity ?? r.reap.branchIdentity,
+          }
+        : { branchOid: oid, branchIdentity: expectedBranchIdentity, branchName: r.branch };
+      if (!sameWorktreeBranchIdentity(expected, state))
         throw new Error("Branch identity or history changed since reap intent");
       await removeIgnoredWorktreeFiles(r.path, signal);
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
