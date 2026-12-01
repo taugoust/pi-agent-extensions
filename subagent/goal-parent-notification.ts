@@ -210,7 +210,7 @@ export function registerGoalParentNotifications(
     const tasks = taskState(event);
     if (tasks !== undefined) {
       const priorTasks = capturedTasks ?? previousTasks;
-      const changed = fingerprint(tasks) !== fingerprint(priorTasks);
+      const changed = fingerprint(tasks) !== fingerprint(priorTasks ?? []);
       if (!changed) {
         previousTasks = tasks;
         return;
