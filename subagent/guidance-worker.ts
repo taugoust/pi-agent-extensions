@@ -10,8 +10,17 @@ import {
   type GuidanceUpstream,
 } from "./guidance.ts";
 
-/** One physical worker runtime, shared by its tools and its descendant broker. */
-const runtimeEpoch = randomBytes(16).toString("hex");
+/** Share one identity across separately loaded extension modules in this Pi process. */
+const RUNTIME_EPOCH_KEY = Symbol.for("taugoust.pi-agent-extensions.guidance-runtime-epoch.v1");
+function physicalRuntimeEpoch(): string {
+  const runtime = globalThis as any;
+  const current = runtime[RUNTIME_EPOCH_KEY];
+  if (typeof current === "string" && /^[a-f0-9]{32}$/.test(current)) return current;
+  const epoch = randomBytes(16).toString("hex");
+  Object.defineProperty(runtime, RUNTIME_EPOCH_KEY, { value: epoch });
+  return epoch;
+}
+const runtimeEpoch = physicalRuntimeEpoch();
 const UNAVAILABLE =
   "Owning coordinator guidance unavailable; no child-to-human fallback or answer replay";
 
