@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { installWorkerWorktreeContext } from "../shared/worker-worktree-context.ts";
-import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
+import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
 import { currentSubagentPermissionAuthority } from "../shared/subagent-permission.ts";
@@ -32,6 +32,25 @@ export function isAcceptedGoalCompletion(event: {
     !event.isError &&
     (event.details as { accepted?: unknown } | undefined)?.accepted === true
   );
+}
+
+export async function cancelWorkerOwnedJobs(
+  manifest: Pick<TuiWorkerManifest, "execution" | "tools">,
+  controller: LocalJobController | undefined,
+  sessionId: string,
+): Promise<number> {
+  if (
+    manifest.execution === "rpc-headless" ||
+    (manifest.tools && !manifest.tools.includes("background_job"))
+  )
+    return 0;
+  if (
+    controller?.protocol !== 1 ||
+    controller.sessionId !== sessionId ||
+    !controller.cancelOwnedActiveJobs
+  )
+    throw new Error("Child-local job cancellation controller unavailable for this session");
+  return await controller.cancelOwnedActiveJobs();
 }
 
 /** Explicit -e entry point, loaded inside the one interactive child Pi process. */
@@ -468,6 +487,17 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           return await controller.execute(
             `tui:${worker!.manifest.workerEpoch}:${requestId}`,
             params,
+          );
+        },
+        cancelOwnedJobs: async () => {
+          const controller = (globalThis as any).__paeLocalJobControllerV1 as
+            | LocalJobController
+            | undefined;
+          if (!context) throw new Error("Child-local job cancellation context unavailable");
+          return await cancelWorkerOwnedJobs(
+            manifest,
+            controller,
+            context.sessionManager.getSessionId(),
           );
         },
         recursiveCleanup: true,

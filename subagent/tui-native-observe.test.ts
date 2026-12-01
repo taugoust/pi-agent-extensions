@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson } from "./tui-worker-store.ts";
@@ -8,43 +8,74 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 
-test("cancelling a proven-dead assigned Goal skips both stale control sockets", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-dead-goal-cancel-"));
-  const manager: any = new TuiNativeManager(
-    root,
-    () => "native",
-    () => false,
-    16,
-  );
-  const goalCalls: unknown[] = [];
-  const child: any = {
-    childId: `subagent-child-${"a".repeat(24)}`,
-    taskId: `subagent-task-${"b".repeat(24)}`,
-    attempt: 1,
-    directory: join(root, "worker"),
-    state: "lost",
-    reaped: false,
-    spec: { task: "resume", assignedGoal: { entryId: "goal-entry" } },
-  };
-  const group: any = {
-    id: `subagent-job-${"c".repeat(24)}`,
-    owner: "parent",
-    cancelled: false,
-    children: [child],
-  };
-  manager.tmux.inspect = async () => ({ dead: true, gone: true });
-  manager.goalRequest = async (...args: unknown[]) => goalCalls.push(args);
-  manager.manifest = () => ({ placement: { paneId: "%1" } });
-  try {
-    await manager.cancelGroup(group);
-    assert.equal(group.cancelled, true);
-    assert.equal(child.state, "cancelled");
-    assert.deepEqual(goalCalls, []);
-  } finally {
-    await manager.shutdown(false);
-    await rm(root, { recursive: true, force: true });
-  }
-});
+test(
+  "dead worker cancellation stays incomplete when child-local job " + "authority is unavailable",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-dead-goal-cancel-"));
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    const goalCalls: unknown[] = [];
+    const child: any = {
+      childId: `subagent-child-${"a".repeat(24)}`,
+      taskId: `subagent-task-${"b".repeat(24)}`,
+      attempt: 1,
+      directory: join(root, "worker"),
+      state: "running",
+      reaped: false,
+      spec: { task: "resume", assignedGoal: { entryId: "goal-entry" } },
+    };
+    const sibling: any = {
+      ...child,
+      childId: `subagent-child-${"d".repeat(24)}`,
+      taskId: `subagent-task-${"e".repeat(24)}`,
+      directory: join(root, "sibling"),
+      state: "completed",
+    };
+    const group: any = {
+      id: `subagent-job-${"c".repeat(24)}`,
+      owner: "parent",
+      cancelled: false,
+      children: [child, sibling],
+    };
+    manager.tmux.inspect = async () => ({ dead: true, gone: true });
+    manager.goalRequest = async (...args: unknown[]) => goalCalls.push(args);
+    manager.manifest = () => ({ placement: { paneId: "%1" } });
+    try {
+      const failure = await manager.cancelGroup(group).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      assert.ok(failure instanceof Error);
+      assert.ok(failure.message.includes(child.childId));
+      assert.ok(failure.message.includes(sibling.childId));
+      assert.equal(group.cancelled, true);
+      assert.ok(group.cancelError.includes(child.childId));
+      assert.ok(group.cancelError.includes(sibling.childId));
+      assert.equal(manager.publicGroup(group).status, "failed");
+      assert.equal(child.state, "running");
+      assert.equal(typeof child.error, "string");
+      assert.equal(sibling.state, "completed");
+      assert.equal(typeof sibling.error, "string");
+      assert.deepEqual(goalCalls, []);
+      const persisted = JSON.parse(
+        await readFile(join(root, "groups", `${group.id}.json`), "utf8"),
+      );
+      assert.equal(persisted.children[0].state, "running");
+      assert.equal(typeof persisted.children[0].error, "string");
+      assert.equal(persisted.children[1].state, "completed");
+      assert.equal(typeof persisted.children[1].error, "string");
+      assert.ok(persisted.cancelError.includes(child.childId));
+      assert.ok(persisted.cancelError.includes(sibling.childId));
+    } finally {
+      await manager.shutdown(false);
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test(
   "task lookup after disk reload selects highest attempt, not random group ID " + "order",

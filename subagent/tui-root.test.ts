@@ -140,6 +140,12 @@ test(
       for (const [key, value] of Object.entries(environment))
         await tmux("set-environment", "-g", key, value);
       await waitForReady();
+      await send("/tui-root-cancel-job-192");
+      const cancelledWorkerJob = await waitFile(result, 90_000);
+      assert.equal(cancelledWorkerJob.ok, true, JSON.stringify(cancelledWorkerJob));
+      assert.equal(cancelledWorkerJob.result.ownedJobStopped, true);
+      assert.equal(cancelledWorkerJob.result.guardedReap, true);
+      await rm(result);
       await send("/tui-root-automatic-worktrees");
       const automaticWorktrees = await waitFile(result, 120_000);
       assert.equal(automaticWorktrees.ok, true, JSON.stringify(automaticWorktrees));

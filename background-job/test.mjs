@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { BackgroundJobManager, boundedTail, ReapReservation } from "./manager.js";
+import {
+  BackgroundJobManager,
+  boundedTail,
+  ReapReservation,
+  withReapReservation,
+} from "./manager.js";
 import { JobStore } from "./store.js";
 import { TmuxBackend, resolveLocalPlacement } from "./tmux.js";
 
@@ -113,6 +118,30 @@ async function assertReject(promise, pattern) {
     assert(/reserved/.test(String(error)), String(error));
   }
   releaseNext();
+  gate.enter()();
+}
+
+// Reserved cancellation drains current operations, rejects new starts while active, and releases.
+{
+  const gate = new ReapReservation();
+  let finish;
+  const cancellation = withReapReservation(
+    gate,
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await Promise.resolve();
+  let blockedDuringCancellation = false;
+  try {
+    gate.enter();
+  } catch {
+    blockedDuringCancellation = true;
+  }
+  assert.equal(blockedDuringCancellation, true);
+  finish();
+  await cancellation;
   gate.enter()();
 }
 

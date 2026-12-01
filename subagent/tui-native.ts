@@ -61,6 +61,7 @@ import {
   type VerificationGate,
 } from "./acceptance.ts";
 import { TaskNameStore } from "./task-name-store.ts";
+import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
   subagentTmuxName,
   validateSubagentName,
@@ -226,6 +227,7 @@ type Group = {
   background: boolean;
   guidanceYielded?: boolean;
   cancelled: boolean;
+  cancelError?: string;
   children: Child[];
   caller: TuiWorkerPlacement;
   parentOwnerToken: string;
@@ -2209,11 +2211,13 @@ export class TuiNativeManager {
         ? "running"
         : g.children.some((c) => c.state === "waiting")
           ? "waiting"
-          : g.cancelled || g.children.some((c) => c.state === "cancelled")
-            ? "cancelled"
-            : g.children.some((c) => ["failed", "lost"].includes(c.state))
-              ? "failed"
-              : "completed",
+          : g.cancelError
+            ? "failed"
+            : g.cancelled || g.children.some((c) => c.state === "cancelled")
+              ? "cancelled"
+              : g.children.some((c) => ["failed", "lost"].includes(c.state))
+                ? "failed"
+                : "completed",
       reaping: g.reaping === true,
       children: g.children.map((c, i) => {
         let manifest: TuiWorkerManifest | undefined;
@@ -3360,8 +3364,20 @@ export class TuiNativeManager {
       await this.verifyGoalStopped(owner, child, entryId);
       return;
     }
-    const cancelled = await callTuiWorker(m, { operation: "cancel" });
-    if (!cancelled.ok) throw new Error("Managed Goal cancellation was not confirmed");
+    try {
+      const cancelled = await callTuiWorker(
+        m,
+        { operation: "cancel" },
+        { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
+      );
+      if (!cancelled.ok)
+        throw new Error(cancelled.message || "Managed Goal cancellation was not confirmed");
+    } catch (error) {
+      c.error = error instanceof Error ? error.message : String(error);
+      g.cancelled = true;
+      this.save(g);
+      throw error;
+    }
     await this.verifyGoalStopped(owner, child, entryId);
     const goal = await this.goalRequest(owner, child, entryId, { operation: "observe" });
     c.state = goal.status === "complete" ? "completed" : "cancelled";
@@ -3436,44 +3452,61 @@ export class TuiNativeManager {
   }
   private async cancelGroup(g: Group) {
     g.cancelled = true;
+    delete g.cancelError;
+    this.save(g);
+    const failures: string[] = [];
     for (const c of g.children) {
       if (c.state === "pending") {
         c.state = "cancelled";
+        this.save(g);
         continue;
       }
-      const m = this.manifest(c);
-      if (m && !c.reaped) {
-        try {
-          if ((await this.tmux.inspect(m)).dead) {
-            c.state = "cancelled";
-            continue;
-          }
-          let goal: ChildGoalSnapshot | undefined;
-          const ref = { taskId: c.taskId, childId: c.childId, jobId: g.id, attempt: c.attempt };
-          if (c.spec.assignedGoal) {
-            goal = await this.goalRequest(g.owner, ref, c.spec.assignedGoal.entryId, {
-              operation: "observe",
-            });
-            if (goal.status === "active")
-              await this.goalRequest(g.owner, ref, c.spec.assignedGoal.entryId, {
-                operation: "pause",
-                expectedGoalId: goal.goalId,
-                expectedActivationId: goal.activationId,
-              });
-          }
-          const stopped = await callTuiWorker(m, { operation: "cancel" });
-          if (!stopped.ok) throw new Error("Worker cancellation unconfirmed");
-          if (goal)
-            await this.goalRequest(g.owner, ref, c.spec.assignedGoal!.entryId, {
-              operation: "settle",
+      if (c.reaped) continue;
+      try {
+        const m = this.manifest(c);
+        if (!m)
+          throw new Error("Worker manifest unavailable. Owned-job cancellation is unconfirmed.");
+        if ((await this.tmux.inspect(m)).dead)
+          throw new Error("Worker is unreachable. Owned-job cancellation could not be confirmed.");
+        let goal: ChildGoalSnapshot | undefined;
+        const ref = { taskId: c.taskId, childId: c.childId, jobId: g.id, attempt: c.attempt };
+        if (c.spec.assignedGoal) {
+          goal = await this.goalRequest(g.owner, ref, c.spec.assignedGoal.entryId, {
+            operation: "observe",
+          });
+          if (goal.status === "active")
+            await this.goalRequest(g.owner, ref, c.spec.assignedGoal.entryId, {
+              operation: "pause",
               expectedGoalId: goal.goalId,
               expectedActivationId: goal.activationId,
             });
-          c.state = "cancelled";
-        } catch (error) {
-          if (c.spec.assignedGoal) throw error;
         }
+        const stopped = await callTuiWorker(
+          m,
+          { operation: "cancel" },
+          { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
+        );
+        if (!stopped.ok)
+          throw new Error(stopped.message || "Worker cancellation was not confirmed");
+        if (goal)
+          await this.goalRequest(g.owner, ref, c.spec.assignedGoal!.entryId, {
+            operation: "settle",
+            expectedGoalId: goal.goalId,
+            expectedActivationId: goal.activationId,
+          });
+        c.state = "cancelled";
+        delete c.error;
+        this.save(g);
+      } catch (error) {
+        c.error = error instanceof Error ? error.message : String(error);
+        failures.push(`${c.childId}: ${c.error}`);
+        this.save(g);
       }
+    }
+    if (failures.length) {
+      g.cancelError = failures.join("\n");
+      this.save(g);
+      throw new Error(`Worker cancellation incomplete\n${failures.join("\n")}`);
     }
     this.save(g);
   }
@@ -4556,11 +4589,13 @@ export class TuiNativeManager {
           throw new Error("Running or unfinished descendants cannot be cancelled by their parent");
         const manifest = this.manifest(target);
         if (!manifest) throw new Error("Descendant worker identity is unavailable");
-        const stopped = await callTuiWorker(manifest, {
-          operation: "cancel",
-          idleOnly: true,
-        });
-        if (!stopped.ok) throw new Error(`Idle descendant cancellation failed: ${stopped.code}`);
+        const stopped = await callTuiWorker(
+          manifest,
+          { operation: "cancel", idleOnly: true },
+          { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
+        );
+        if (!stopped.ok)
+          throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
         return response("Idle descendant cancellation accepted.", {
           operation: op,
           job_id: descendant.id,

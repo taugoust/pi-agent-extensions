@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countOwnedActiveJobs } from "../shared/background-job.ts";
+import {
+  countOwnedActiveJobs,
+  isConfirmedWorkerJobStopped,
+  isWorkerOwnedActiveJob,
+} from "../shared/background-job.ts";
 import { parseTuiWorkerJobParams } from "../shared/tui-worker-protocol.ts";
 
 test("owned active-job snapshot excludes unrelated and independently managed records", () => {
@@ -20,6 +24,25 @@ test("owned active-job snapshot excludes unrelated and independently managed rec
     job({}, "starting"),
   ] as any;
   assert.equal(countOwnedActiveJobs(records, "worker"), 2);
+  assert.equal(isWorkerOwnedActiveJob(records[0], "worker"), true);
+  assert.equal(
+    isWorkerOwnedActiveJob(records[3], "worker"),
+    false,
+    "adopted observation is not owned",
+  );
+  assert.equal(isWorkerOwnedActiveJob(records[4], "worker"), false, "adopted pane is not owned");
+  assert.equal(isWorkerOwnedActiveJob(records[5], "worker"), false, "foreign session is not owned");
+});
+
+test("terminal job completion racing worker cancellation is confirmed stopped", () => {
+  for (const status of ["cancelled", "completed", "failed"])
+    assert.equal(isConfirmedWorkerJobStopped({ status, result: { status } }), true);
+  assert.equal(isConfirmedWorkerJobStopped({ status: "running" }), false);
+  assert.equal(isConfirmedWorkerJobStopped({ status: "lost", result: { status: "lost" } }), false);
+  assert.equal(
+    isConfirmedWorkerJobStopped({ status: "completed", result: { status: "failed" } }),
+    false,
+  );
 });
 
 test("child-local job control cannot start shells or override ownership scope", () => {
