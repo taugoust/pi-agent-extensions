@@ -79,9 +79,23 @@ const readBytes = (body) => {
     }
     // Read leases (agentsh#81): a valid token skips the approval; a refused one fails, or with
     // fallback "approval" asks again and, with ttl_ms, leases again.
+    // A stored deny ends the file's leases and refuses the read.
+    if (storedDeny) {
+      storedDeny = false;
+      for (const [token, held] of leases) if (held.path === body.path) leases.delete(token);
+      return {
+        status: 403,
+        body: { ok: false, code: "approval_denied", error: "denied by a stored decision" },
+      };
+    }
     let lease;
     const approve = () => readApprovals++;
     const grant = (refused) => {
+      if (nextLeaseOutcome) {
+        const outcome = nextLeaseOutcome;
+        nextLeaseOutcome = undefined;
+        return outcome;
+      }
       const token = `lease-token-${randomUUID()}`;
       const ttl = Math.min(body.lease.ttl_ms, 24 * 3600_000);
       leases.set(token, {
@@ -102,14 +116,21 @@ const readBytes = (body) => {
       };
     };
     if (body.lease?.token) {
+      if (policyChange) {
+        policyChange = false;
+        leases.delete(body.lease.token);
+        policyChangedTokens.add(body.lease.token);
+      }
       const held = leases.get(body.lease.token);
-      const refused = !held
-        ? "read_lease_invalid"
-        : held.expiresAt <= Date.now()
-          ? "read_lease_expired"
-          : held.path !== body.path || held.inode !== info.ino
-            ? "read_lease_mismatch"
-            : undefined;
+      const refused = policyChangedTokens.has(body.lease.token)
+        ? "read_lease_policy_changed"
+        : !held
+          ? "read_lease_invalid"
+          : held.expiresAt <= Date.now()
+            ? "read_lease_expired"
+            : held.path !== body.path || held.inode !== info.ino
+              ? "read_lease_mismatch"
+              : undefined;
       if (!refused) lease = { status: "used", lease_id: held.id, expires_at: "later" };
       else if (body.lease.fallback !== "approval")
         return { status: 403, body: { ok: false, code: refused, error: "read lease refused" } };
@@ -153,6 +174,12 @@ const leases = new Map();
 const issuedTokens = [];
 const releasedTokens = [];
 let readApprovals = 0;
+// The outcome of the next lease request, the next token use refused as policy-changed, and the
+// next read denied by a stored decision.
+let nextLeaseOutcome;
+let policyChange = false;
+const policyChangedTokens = new Set();
+let storedDeny = false;
 // Reads that need an approval; the mock approves them, as a person allowing once would.
 let requireReadApproval = false;
 
@@ -822,7 +849,7 @@ try {
   const metadataWithoutLeases = supervisorMetadata;
   supervisorMetadata = {
     ...supervisorMetadata,
-    read_file: { byte_range: true, expect_identity: true, lease: true, lease_max_ttl_ms: 3600000 },
+    read_file: { byte_range: true, expect_identity: true, lease: true, lease_max_ttl_ms: 86400000 },
   };
   requireReadApproval = true;
   const watchFile = (id) =>
@@ -841,7 +868,6 @@ try {
   const leaseLog = join(work, "lease.log");
   await writeFile(leaseLog, "first\n");
   const approvalsAtStart = readApprovals;
-  const grantsAtStart = watchGrants.length;
   const leased = await leaseCall({
     action: "watch",
     log_path: leaseLog,
@@ -850,9 +876,10 @@ try {
     poll_ms: 250,
   });
   const leasedId = leased.details.watch_id;
-  assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 3600000 });
+  // Without a watch timeout the lease lasts four hours, not the server's maximum.
+  assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 4 * 3600_000 });
   assert.equal(readApprovals, approvalsAtStart + 1, "the first read was not approved once");
-  assert.equal(watchGrants.length, grantsAtStart, "a Pi grant was kept alongside a lease");
+  assert.equal(watchGrants.at(-1)?.active(), false, "a Pi grant was active alongside a lease");
   const leaseState = () => readWatch(watchFile(leasedId));
   const firstToken = leaseState().lease.token;
   assert.equal(firstToken, issuedTokens.at(-1));
@@ -883,7 +910,7 @@ try {
   assert.notEqual(rotatedToken, firstToken);
   assert.ok(
     readRequests.some(
-      (body) => body.lease?.fallback === "approval" && body.lease.ttl_ms === 3600000,
+      (body) => body.lease?.fallback === "approval" && body.lease.ttl_ms === 4 * 3600_000,
     ),
     "the rotated log was not leased again through one approval",
   );
@@ -909,6 +936,88 @@ try {
   assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 1500 });
   const briefToken = readWatch(watchFile(brief.details.watch_id)).lease.token;
   await waitFor(() => releasedTokens.includes(briefToken), "an expired watch kept its lease");
+  // A watch timeout above the server's maximum is capped at it.
+  supervisorMetadata = {
+    ...supervisorMetadata,
+    read_file: { ...supervisorMetadata.read_file, lease_max_ttl_ms: 2 * 3600_000 },
+  };
+  const capped = await leaseCall({
+    action: "watch",
+    log_path: leaseLog,
+    patterns: [{ name: "x", match: "x" }],
+    watch_timeout_ms: 3 * 3600_000,
+  });
+  assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 2 * 3600_000 });
+  await leaseCall({ action: "unwatch", watch_id: capped.details.watch_id });
+  supervisorMetadata = {
+    ...supervisorMetadata,
+    read_file: { ...supervisorMetadata.read_file, lease_max_ttl_ms: 86400000 },
+  };
+  const leasedWatch = async () => {
+    const result = await leaseCall({
+      action: "watch",
+      log_path: leaseLog,
+      patterns: [{ name: "stage", match: "stage-" }],
+      poll_ms: 250,
+    });
+    return { id: result.details.watch_id, result };
+  };
+  // A policy change since the grant ends the lease; one read asks again and leases again.
+  const policyWatch = await leasedWatch();
+  const policyToken = readWatch(watchFile(policyWatch.id)).lease.token;
+  const approvalsBeforePolicy = readApprovals;
+  policyChange = true;
+  await appendFile(leaseLog, "stage-policy\n");
+  await waitFor(async () => {
+    const token = readWatch(watchFile(policyWatch.id)).lease?.token;
+    return token && token !== policyToken;
+  }, "a policy change did not lease the file again");
+  assert.equal(readApprovals, approvalsBeforePolicy + 1, "a policy change did not ask once");
+  // A stored deny during a leased read ends the watch with a denied event.
+  const deniedToken = readWatch(watchFile(policyWatch.id)).lease.token;
+  storedDeny = true;
+  await appendFile(leaseLog, "stage-denied\n");
+  await waitFor(
+    async () =>
+      (
+        await leaseCall({ action: "events", watch_id: policyWatch.id, after_sequence: 0 })
+      ).details.events.some((event) => event.kind === "denied"),
+    "a stored deny did not end the leased watch",
+  );
+  assert.equal(readWatch(watchFile(policyWatch.id)).status, "failed");
+  await waitFor(() => releasedTokens.includes(deniedToken), "the denied watch kept its lease");
+  // A read covered by a stored approval gets no lease; the watch polls without one.
+  nextLeaseOutcome = { status: "not_granted", reason: "stored_approval" };
+  const stored = await leasedWatch();
+  const storedState = readWatch(watchFile(stored.id));
+  assert.ok(storedState.leasing && !storedState.lease && !storedState.relet, "stored approval");
+  await leaseCall({ action: "unwatch", watch_id: stored.id });
+  // A symlink swapped during the grant is a rotation: the watch leases the new target once more.
+  nextLeaseOutcome = { status: "not_granted", reason: "target_changed" };
+  const approvalsBeforeSwap = readApprovals;
+  const swapped = await leasedWatch();
+  assert.equal(readWatch(watchFile(swapped.id)).relet, true);
+  await waitFor(
+    () => Boolean(readWatch(watchFile(swapped.id)).lease?.token),
+    "a swapped target was not leased again",
+  );
+  assert.equal(readApprovals, approvalsBeforeSwap + 2, "a swapped target did not ask once more");
+  await leaseCall({ action: "unwatch", watch_id: swapped.id });
+  // Past AgentSH's lease limit, the watch says so and Pi's own grant covers it.
+  nextLeaseOutcome = { status: "not_granted", reason: "lease_limit", limit: "lane" };
+  const limited = await leasedWatch();
+  assert.match(limited.result.content[0].text, /read lease limit \(lane\) is reached/);
+  const limitedGrant = watchGrants.find((grant) => grant.watchId === limited.id);
+  assert.equal(limitedGrant?.active(), true, "Pi's grant did not take over past the limit");
+  assert.equal(readWatch(watchFile(limited.id)).leaseLimited, true);
+  await leaseCall({ action: "unwatch", watch_id: limited.id });
+  // While leases work, Pi's own grant stays inactive.
+  assert.equal(
+    watchGrants.find((grant) => grant.watchId === leasedId)?.active(),
+    false,
+    "Pi's grant was active alongside a lease",
+  );
+
   // When no approval is needed AgentSH grants no lease, and the watch polls without one.
   requireReadApproval = false;
   const plain = await leaseCall({

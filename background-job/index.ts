@@ -1158,7 +1158,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
       "jobs are excluded. Adopt existing panes without restarting them; pid + log_path " +
       "provides observation only. Jobs survive Pi exit; re-adopt panes after restarting Pi. " +
       "cancel stops execution; reap removes the owned pane and retained output. Log monitoring " +
-      "uses watch, events, ack, and unwatch. stdout and stderr are captured in full: run " +
+      "uses watch, events, ack, and unwatch. In supervised sessions a log watch leases its file " +
+      "from AgentSH for its watch_timeout_ms, or 4 hours without one, then asks once more. " +
+      "stdout and stderr are captured in full: run " +
       "commands unfiltered (no | tail, | grep or | sort) and read them with action=output, " +
       "using lines, from (start|end) and match to narrow it. Output is bounded to 50 KiB/2000 " +
       "lines.",
@@ -1270,10 +1272,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
               data = await watches.stop(params.watch_id!, internal?.childId);
               supervisorAPI()?.endWatchReads?.(params.watch_id!);
             }
-            response = toolResult(watchResultText(params.action, data), {
-              action: params.action,
-              ...data,
-            });
+            response = toolResult(
+              `${watchResultText(params.action, data)}${data?.notice ? `\n${data.notice}` : ""}`,
+              { action: params.action, ...data },
+            );
             break;
           }
           case "start": {

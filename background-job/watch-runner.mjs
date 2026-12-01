@@ -213,7 +213,7 @@ async function scanSupervised(file, now, read) {
   // The lease part of the next read: present the token, or after a refused or ended lease, lease
   // again through one approval.
   const leaseFor = () => {
-    if (!w.leasing) return undefined;
+    if (!w.leasing || w.leaseLimited) return undefined;
     const token = w.lease?.token;
     if (!w.relet) return token ? { token, fallback: "fail" } : undefined;
     const ttl = Math.max(
@@ -227,6 +227,15 @@ async function scanSupervised(file, now, read) {
     if (lease?.status === "granted" && lease.token)
       w.lease = { token: lease.token, id: lease.lease_id, expiresAt: lease.expires_at };
     else if (lease && lease.status !== "used") delete w.lease;
+    // Past AgentSH's lease limit, Pi's own identity-bound grant covers the watch instead.
+    if (lease?.status === "not_granted" && lease.reason === "lease_limit") {
+      w.leaseLimited = true;
+      emit("lease-limit", {
+        text:
+          `AgentSH's read lease limit${lease.limit ? ` (${lease.limit})` : ""} is reached; ` +
+          "Pi's own grant covers this watch instead",
+      });
+    }
     if (asked.ttl_ms) delete w.relet;
     saveWatch(file, w);
   };
@@ -257,6 +266,14 @@ async function scanSupervised(file, now, read) {
         if (w.leasing) w.relet = true;
         rotated();
         break;
+      }
+      // A symlink swapped while AgentSH granted the lease: a rotation, leased again once.
+      if (lease?.ttl_ms && chunk.lease?.status === "not_granted") {
+        if (chunk.lease.reason === "target_changed") {
+          w.relet = true;
+          rotated();
+          break;
+        }
       }
       applyLease(lease, chunk.lease);
       if (!known) {

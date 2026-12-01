@@ -36,13 +36,15 @@ export const READ_LEASE_REFUSED = [
   "read_lease_invalid",
   "read_lease_expired",
   "read_lease_mismatch",
+  // The policy changed since the lease was granted; the lease has already ended.
+  "read_lease_policy_changed",
 ];
 
 /** The lease part of a read result, with only the fields AgentSH defines. */
 export function readLeaseResult(value) {
   if (!value || typeof value !== "object" || typeof value.status !== "string") return undefined;
   const lease = { status: value.status };
-  for (const key of ["token", "lease_id", "expires_at", "reason", "code", "refused_code"])
+  for (const key of ["token", "lease_id", "expires_at", "reason", "code", "refused_code", "limit"])
     if (typeof value[key] === "string" && value[key]) lease[key] = value[key];
   if (Number.isSafeInteger(value.ttl_ms)) lease.ttl_ms = value.ttl_ms;
   return lease;

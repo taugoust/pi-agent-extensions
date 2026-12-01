@@ -43,6 +43,8 @@ export type SupervisedWatchAccess = {
 };
 /** A watch's first read is approved for its later polls too, for at most a day. */
 const WATCH_GRANT_MS = 24 * 60 * 60 * 1000;
+/** A watch without its own timeout leases its file for four hours, then asks once more. */
+const DEFAULT_LEASE_MS = 4 * 60 * 60 * 1000;
 const WATCH_READ_LABEL =
   "Pi background_job watch (allowing it also covers the watch's polls of this file until unwatch " +
   "or expiry)";
@@ -148,6 +150,7 @@ export class WatchManager {
     let access: SupervisedWatchAccess | undefined;
     let supervised: (SupervisedWatchAccess["source"] & { path: string }) | undefined;
     let leasing: Record<string, unknown> = {};
+    let notice: string | undefined;
     if (jobOutput) {
       file = jobLog!;
       info = { size: p.from === "start" ? 0 : jobOutputEnd(file, jobOutput.position) };
@@ -156,27 +159,43 @@ export class WatchManager {
       access = supervisor();
       file = p.log_path ? access.logPath(p.log_path) : jobLog!;
       // The approval for this read says it also covers the watch's later polls of the file. With
-      // read leases it also leases the file to the watch, for its timeout and a day at most.
+      // read leases it also leases the file to the watch for the watch's own timeout, or four
+      // hours without one, capped at the server's maximum.
       const leases = access.leases?.supported === true;
-      const leaseTtlMs = Math.min(access.leases?.maxTtlMs ?? WATCH_GRANT_MS, WATCH_GRANT_MS);
+      const leaseTtlMs = Math.min(
+        p.watch_timeout_ms ?? DEFAULT_LEASE_MS,
+        access.leases?.maxTtlMs ?? WATCH_GRANT_MS,
+        WATCH_GRANT_MS,
+      );
       const first = await access.read(file, 0, 1, {
         actor: { label: WATCH_READ_LABEL },
-        ...(leases
-          ? { lease: { ttl_ms: Math.min(p.watch_timeout_ms ?? WATCH_GRANT_MS, leaseTtlMs) } }
-          : {}),
+        ...(leases ? { lease: { ttl_ms: leaseTtlMs } } : {}),
       });
       info = { dev: first.device, ino: first.inode, size: first.size };
+      const outcome = first.lease;
+      const notGranted = outcome?.status === "not_granted" ? outcome.reason : undefined;
+      if (leases && notGranted === "target_changed") {
+        // A symlink swapped while AgentSH granted the lease: a rotation. Read the new target from
+        // its start and lease it through one more approval.
+        info = { size: 0 };
+      }
+      if (leases && notGranted === "lease_limit")
+        notice =
+          `AgentSH's read lease limit${outcome?.limit ? ` (${outcome.limit})` : ""} is ` +
+          "reached, so Pi's own grant covers this watch instead.";
       if (leases)
         leasing = {
           leasing: true,
           leaseTtlMs,
+          ...(notGranted === "lease_limit" ? { leaseLimited: true } : {}),
+          ...(notGranted === "target_changed" ? { relet: true } : {}),
           // The token stays in this private (0600) state file and goes only to AgentSH.
-          ...(first.lease?.status === "granted" && first.lease.token
+          ...(outcome?.status === "granted" && outcome.token
             ? {
                 lease: {
-                  token: first.lease.token,
-                  id: first.lease.lease_id,
-                  expiresAt: first.lease.expires_at,
+                  token: outcome.token,
+                  id: outcome.lease_id,
+                  expiresAt: outcome.expires_at,
                 },
               }
             : {}),
@@ -188,17 +207,17 @@ export class WatchManager {
       };
       // The grant ends with the watch, at its timeout or after a day, or when the file changes.
       const lifetime = Math.min(p.watch_timeout_ms ?? WATCH_GRANT_MS, WATCH_GRANT_MS);
-      // Without read leases, Pi keeps an identity-bound grant for the watch instead.
-      if (!leases)
-        grant = {
-          watchId: id,
-          path: file,
-          realPath: first.realPath,
-          expiresAt: Date.now() + lifetime,
-          identity: `${first.device}:${first.inode}`,
-          active: () => this.running(id),
-          current: () => this.identity(id),
-        };
+      // Without read leases, or once AgentSH's lease limit is reached, Pi keeps an identity-bound
+      // grant for the watch instead.
+      grant = {
+        watchId: id,
+        path: file,
+        realPath: first.realPath,
+        expiresAt: Date.now() + lifetime,
+        identity: `${first.device}:${first.inode}`,
+        active: () => this.running(id) && this.granting(id),
+        current: () => this.identity(id),
+      };
     } else {
       file = await realpath(p.log_path ?? jobLog ?? "");
       const rel = relative(base, file);
@@ -254,7 +273,7 @@ export class WatchManager {
         throw error;
       }
       if (grant) access?.grant?.(grant);
-      return this.summary(w);
+      return { ...this.summary(w), ...(notice ? { notice } : {}) };
     });
   }
   /** Whether a watch still runs; a stop request counts as stopped. */
@@ -262,6 +281,15 @@ export class WatchManager {
     try {
       const file = this.file(id);
       return readWatch(file).status === "running" && !existsSync(file + ".stop");
+    } catch {
+      return false;
+    }
+  }
+  /** Whether Pi's own grant covers the watch: without read leases, or past the lease limit. */
+  granting(id: string): boolean {
+    try {
+      const w = readWatch(this.file(id));
+      return !w.leasing || w.leaseLimited === true;
     } catch {
       return false;
     }
