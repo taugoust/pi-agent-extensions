@@ -406,6 +406,75 @@ test(
   },
 );
 
+test("reaped cleanup retry reloads identity and rejects mismatches", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worktree-reap-retry-"));
+  const owner = "parent";
+  const checkout = join(root, "checkout");
+  await mkdir(checkout);
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  manager.owner = owner;
+  manager.reapReserved = true;
+  const original: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  const c = child(root, "a", true);
+  c.directory = join(root, "workers", "a".repeat(24));
+  c.operatorCapability = "b".repeat(64);
+  c.state = "completed";
+  c.reaped = true;
+  c.activityCwd = checkout;
+  const group: any = {
+    version: 1,
+    id: `subagent-job-${"c".repeat(24)}`,
+    owner,
+    children: [c],
+  };
+  original.groups.set(group.id, group);
+  original.owner = owner;
+  original.save(group);
+  await original.shutdown(false);
+
+  const identity = {
+    ownerSessionId: owner,
+    taskId: c.taskId,
+    childId: c.childId,
+    attempt: c.attempt,
+  };
+  try {
+    // Another controller persisted the reap after this manager's inventory loaded.
+    assert.equal(await manager.worktreeReapActivity(owner, checkout, identity), false);
+    assert.equal(manager.groups.get(group.id).children[0].reaped, true);
+    await assert.rejects(
+      manager.worktreeReapActivity(owner, checkout, { ...identity, attempt: 2 }),
+    );
+    await assert.rejects(
+      manager.worktreeReapActivity(owner, checkout, {
+        ...identity,
+        childId: `subagent-child-${"d".repeat(24)}`,
+      }),
+    );
+    // A cached match cannot exempt an identity replaced in the durable record.
+    const replaced = manager.readGroupFromDisk(group.id);
+    replaced.children[0].attempt = 2;
+    original.save(replaced);
+    await assert.rejects(manager.worktreeReapActivity(owner, checkout, identity));
+    await rm(join(root, "groups", `${group.id}.json`));
+    await assert.rejects(manager.worktreeReapActivity(owner, checkout, identity));
+  } finally {
+    manager.reapReserved = false;
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("reserved manager target projection is exact and emits no profile policy fields", async () => {
   const root = await mkdtemp(join(tmpdir(), "worktree-reap-targets-"));
   const manager: any = new TuiNativeManager(

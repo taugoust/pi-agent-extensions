@@ -44,9 +44,11 @@ Repeated completion returns the original decision and cannot move its snapshot t
 The durable phases are `marked` → `removal-pending` → `worktree-removed` → `cleaned`. Registry
 writes fsync the temporary record, atomically rename it, then fsync the directory. Cleanup keeps
 registry metadata after both resources are removed. A blocked attempt preserves its phase and a
-truthful `blockedReason`; retrying is idempotent. Worktree removal is non-force; branch deletion
-compares the exact expected OID, even when that commit has not been merged. No merge inference or
-automatic merge is performed.
+truthful `blockedReason`; retrying is idempotent. Remaining-file and protected-state refusals name
+up to ten sorted, escaped relative paths and report when more paths are omitted. Guarded refusal
+errors use the same bounded diagnostic. Worktree removal is non-force; branch deletion compares the
+exact expected OID, even when that commit has not been merged. No merge inference or automatic merge
+is performed.
 
 Provisioning, resume, release and completion share task serialization and an exclusive filesystem
 lock. Interrupted locks are **not** stolen automatically; an operator must inspect the interrupted

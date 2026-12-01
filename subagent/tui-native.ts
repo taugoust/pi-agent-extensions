@@ -1985,7 +1985,7 @@ export class TuiNativeManager {
       try {
         const artifact = new TuiWorkerStore(c.directory).retainWorktreeReapFailure(error);
         if (error instanceof Error)
-          error.message += ` Full worktree cleanup failure report: ${artifact}`;
+          error.message += `\nFull worktree cleanup failure report: ${artifact}`;
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
@@ -4151,7 +4151,30 @@ export class TuiNativeManager {
   ): Promise<boolean> {
     if ((!justReaped && this.owner !== owner) || (!this.reapReserved && !justReaped))
       throw new Error("Worktree cleanup requires the owning subagent reservation");
+    if (justReaped) this.refreshGroupIndex();
     this.loadRetainedGroups(owner);
+    let persistedIdentityMatches = false;
+    if (justReaped) {
+      for (const [id, indexedOwner] of this.groupIndex) {
+        if (indexedOwner !== justReaped.ownerSessionId) continue;
+        const group = this.readGroupFromDisk(id);
+        if (
+          group.children.some(
+            (child) =>
+              child.taskId === justReaped.taskId &&
+              child.childId === justReaped.childId &&
+              child.attempt === justReaped.attempt,
+          )
+        ) {
+          persistedIdentityMatches = true;
+          if (!this.groups.has(id)) {
+            this.restoreGroup(group);
+            this.groups.set(id, group);
+            this.savedGroups.set(id, JSON.stringify(group));
+          }
+        }
+      }
+    }
     if (!isAbsolute(path) || this.inventoryErrors.length)
       throw new Error("Managed subagent activity inventory is unavailable");
     let targetPath: string;
@@ -4160,6 +4183,8 @@ export class TuiNativeManager {
     } catch {
       throw new Error("Managed subagent target physical identity is unavailable");
     }
+    if (justReaped && !persistedIdentityMatches)
+      throw new Error("Recently reaped managed worker identity is unavailable");
     if (
       justReaped &&
       ![...this.groups.values()].some(

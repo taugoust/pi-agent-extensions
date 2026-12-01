@@ -23,6 +23,8 @@ export interface CompletionInspection {
   activityUnavailable?: string;
   /** Untracked/modified files, index flags and initialized submodules; excludes ignored output. */
   remainingFiles: boolean;
+  /** Deterministically ordered paths for a bounded refusal diagnostic. */
+  remainingPaths?: string[];
   /** Path/administrative identity changed, nested or linked checkout, branch used elsewhere. */
   identityChanged: boolean;
   worktreeExists: boolean;
@@ -43,13 +45,38 @@ export interface CompletionHost {
   /** Compare-and-delete exact ref with expected OID; refuse a checked-out branch. */
   deleteBranch(owner: string, task: string, expectedOid: string): Promise<void>;
 }
+const MAX_DIAGNOSTIC_PATHS = 10;
+const MAX_DIAGNOSTIC_CHARS = 1200;
+
+export function formatRemainingPaths(paths: string[] | undefined): string {
+  if (!paths?.length) return "";
+  const ordered = [...new Set(paths)].sort();
+  const shown: string[] = [];
+  let chars = 0;
+  for (const path of ordered) {
+    if (shown.length >= MAX_DIAGNOSTIC_PATHS) break;
+    const encoded = JSON.stringify(path);
+    if (chars + encoded.length > MAX_DIAGNOSTIC_CHARS) break;
+    shown.push(encoded);
+    chars += encoded.length;
+  }
+  const omitted = ordered.length - shown.length;
+  return (
+    `:\nBlocking paths:\n${shown.map((path) => `  ${path}`).join("\n")}` +
+    (omitted ? `\nAdditional paths omitted: ${omitted}.` : "")
+  );
+}
 function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | undefined {
   if (!s.owned) return "Harness ownership cannot be verified";
   if (s.retained) return "Explicit retention or retained evidence prevents cleanup";
   if (s.activityUnavailable) return s.activityUnavailable;
   if (s.active || !s.released) return "An agent or user may still be using the worktree";
   if (s.identityChanged) return "Worktree or branch identity changed or is linked elsewhere";
-  if (s.remainingFiles) return "Worktree contains remaining files or protected repository state";
+  if (s.remainingFiles)
+    return (
+      "Worktree contains remaining files or protected repository state" +
+      formatRemainingPaths(s.remainingPaths)
+    );
   if (s.branchOid && marker.branchIdentity && s.branchIdentity !== marker.branchIdentity)
     return "Branch reference history changed since completion";
   const externallyRemoved = !s.worktreeExists && !s.branchOid;
