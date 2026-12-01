@@ -6,6 +6,7 @@ import {
   sameWorktreeIdentity,
   type OwnedWorktree,
 } from "./subagent-worktrees.ts";
+import { formatRemainingPaths } from "./worktree-completion.ts";
 import {
   ownedWorktreeReapHost,
   type CompletionContext,
@@ -587,18 +588,19 @@ function blockerReason(
   if (state.identityChanged)
     return "Worktree path, physical identity, repository, or branch identity changed";
   if (state.remainingFiles)
-    return "Worktree contains remaining files or protected repository state";
+    return (
+      "Worktree contains remaining files or protected repository state" +
+      formatRemainingPaths(state.remainingPaths)
+    );
   return;
 }
 function formatBlockers(report: ReapReport) {
   const remaining = [...new Set(report.remaining)];
-  return (
-    `Worktree reap ` +
-    `blocked: ${report.blocked
-      .map(
-        (row) =>
-          `${row.ownerSessionId}/${row.taskId}/${row.childId} ` + `(${row.path}): ${row.reason}`,
-      )
-      .join("; ")}. Remaining paths: ${remaining.join(", ") || "none removed"}`
-  );
+  return `Worktree reap blocked.\n${report.blocked
+    .map(
+      (row) => `${row.ownerSessionId}/${row.taskId}/${row.childId} (${row.path}):\n${row.reason}`,
+    )
+    .join(
+      "\n",
+    )}\nRemaining paths:\n${remaining.map((path) => `  ${path}`).join("\n") || "  none removed"}`;
 }

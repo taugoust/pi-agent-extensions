@@ -183,11 +183,19 @@ test("descriptive registered branch retains completion and cleanup identity chec
     assert.equal((await cleanup(f.host, task)).phase, "cleaned");
     assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
   }, "feat/fixture-work"));
-test("untracked fixture artifact blocks deletion", () =>
+test("untracked fixture artifact names and durably reports its blocking path", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     await fs.writeFile(join(f.path, "untracked"), "valuable");
-    assert.match((await cleanup(f.host, task)).blockedReason, /remaining files/);
+    const result = await cleanup(f.host, task);
+    assert.ok(result.blockedReason.includes("untracked"));
+    const marker = (await ownedWorktrees(owner))[0].completion;
+    await assert.rejects(
+      f.host.removeForReap(task, marker.branchOid, false, owner, marker.branchIdentity),
+      (error) => error.message.includes("untracked"),
+    );
+    assert.equal(marker.blockedReason, result.blockedReason);
+    assert.equal((await ownedWorktrees(owner))[0].completion.blockedReason, result.blockedReason);
     assert.equal(await fs.readFile(join(f.path, "untracked"), "utf8"), "valuable");
   }));
 test("marked completion cleans an externally removed path while preserving its branch", () =>
@@ -208,6 +216,38 @@ test("marked completion reconciles an externally removed path and branch", () =>
     assert.equal((await cleanup(f.host, task)).phase, "cleaned");
     assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
     assert.equal(await fs.readFile(join(f.repo, "tracked"), "utf8"), "fixture\n");
+  }));
+test("protected index state names its tracked blocking path", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    await git(["update-index", "--assume-unchanged", "tracked"], f.path);
+    const result = await cleanup(f.host, task);
+    assert.match(result.blockedReason, /tracked/);
+    assert.equal((await ownedWorktrees(owner))[0].completion.blockedReason, result.blockedReason);
+    assert.ok(await fs.stat(f.path));
+  }));
+test("blocking path diagnostics preserve full paths that fit the budget", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    const path = `${"longsegment".repeat(4)}/actual-blocker`;
+    await fs.mkdir(join(f.path, path.slice(0, path.lastIndexOf("/"))));
+    await fs.writeFile(join(f.path, path), "valuable");
+    const reason = (await cleanup(f.host, task)).blockedReason;
+    assert.ok(reason.includes(JSON.stringify(path)));
+  }));
+test("blocking path diagnostics are bounded and deterministic", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    for (let index = 0; index < 15; index++)
+      await fs.writeFile(join(f.path, `artifact-${String(index).padStart(2, "0")}`), "valuable");
+    const first = (await cleanup(f.host, task)).blockedReason;
+    assert.match(first, /artifact-00/);
+    assert.match(first, /artifact-09/);
+    assert.doesNotMatch(first, /artifact-10/);
+    assert.match(first, /Additional paths omitted/);
+    const second = (await cleanup(f.host, task)).blockedReason;
+    assert.equal(second, first);
+    assert.ok(first.length < 2000);
   }));
 test("ignored fixture artifact is removed without deleting untracked work", () =>
   fixture(async (f) => {
@@ -444,11 +484,11 @@ test("unexpected proc read errors still reject inspection", () =>
       );
     }
   }));
-test("empty untracked directory blocks cleanup and late ignored output is removed", () =>
+test("empty untracked directory names its blocking path and late ignored output is removed", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
     await fs.mkdir(join(f.path, "empty"));
-    assert.match((await cleanup(f.host, task)).blockedReason, /remaining files/);
+    assert.match((await cleanup(f.host, task)).blockedReason, /empty/);
     await fs.rmdir(join(f.path, "empty"));
     const remove = f.host.removeWorktree;
     f.host.removeWorktree = async (...args) => {
