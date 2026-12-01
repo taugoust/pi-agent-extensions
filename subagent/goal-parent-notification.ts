@@ -250,7 +250,7 @@ export function registerGoalParentNotifications(
     }
     if (event.toolName === "goal_wait") {
       const details = event.details as { status?: unknown } | undefined;
-      if (details?.status !== "waiting" || !report) return;
+      if (details?.status !== "waiting") return;
       reportNotice(
         notify,
         "Coordinator is waiting.",

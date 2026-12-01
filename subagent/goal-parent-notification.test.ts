@@ -578,6 +578,28 @@ test("old reports beside quiet checklist changes do not create another wake", as
   }
 });
 
+test("a wait without a report wakes once, not again for rewording", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "goal-parent-empty-wait-"));
+  try {
+    const store = new TuiWorkerStore(directory);
+    store.writeManifest(manifestAt(directory));
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    const onToolResult = notifyThroughToolResult(server, []);
+    for (const reason of ["Waiting for parent review", "Still waiting on parent review"])
+      onToolResult(toolResult("goal_wait", { reason }, { status: "waiting" }));
+    assert.equal(notifications(server).length, 1);
+    assert.equal(notifications(server)[0].wake_parent, true);
+    assert.equal(notifications(server)[0].requires_guidance, false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("rejected waits, PR removal, and tool errors do not notify", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-rejected-"));
   try {
