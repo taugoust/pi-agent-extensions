@@ -1808,7 +1808,8 @@ Paseo transports only the selected label; `sandbox` maps it back to the original
 and exact scope metadata before asking AgentSH to resolve it. A bridge disconnect or response
 failure denies the request, while sessions without an attached bridge retain their normal terminal
 UI. In native Pi RPC mode, the extension uses Pi's standard selectable UI rather than the TUI-only
-custom overlay.
+custom overlay. When a path is a symlink, the file prompt names the file it resolves to as
+`path -> target` (AgentSH's `target_path`).
 
 Automatic approvals: before it shows an approval prompt, Pi tries to approve the request once by
 itself. If it can't, you get the prompt as before.

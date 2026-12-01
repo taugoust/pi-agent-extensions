@@ -349,7 +349,9 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
     case "file": {
       target = target || stringField(fields.path)?.trim() || "unknown path";
       title = `${fileAction(approvalOperation(a))} ${fileApprovalSubject(a.rule || "")}?`;
-      details.push(target);
+      // A symlink: AgentSH names the file it resolves to, which is what is actually opened.
+      const linkTarget = displayText(stringField(fields.target_path) || "");
+      details.push(linkTarget && linkTarget !== target ? `${target} -> ${linkTarget}` : target);
       // A read that asks for a read lease: allowing it also covers the repeated reads.
       const leaseMs = Number(fields.lease_ttl_ms);
       if (Number.isSafeInteger(leaseMs) && leaseMs > 0)

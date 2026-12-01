@@ -653,4 +653,41 @@ for (const testCase of bodyCases) {
   );
 }
 
+// A file prompt for a symlink names the file it resolves to, for reads, writes and edits alike,
+// so a link pointing outside the workspace shows that target on the first prompt.
+{
+  const linked = (operation: string, fields: Record<string, unknown> = {}): ApprovalRequest => ({
+    id: `approval-link-${operation}`,
+    kind: "file",
+    rule: "approve-outside-workspace",
+    target: "/workspace/notes.md",
+    fields: {
+      path: "/workspace/notes.md",
+      operation,
+      target_path: "/home/user/.ssh/config",
+      ...fields,
+    },
+  });
+  for (const operation of ["read", "write", "open"])
+    assert.equal(
+      approvalPresentation(linked(operation)).details[0],
+      "/workspace/notes.md -> /home/user/.ssh/config",
+      operation,
+    );
+  // The approval for the target itself, or a target_path equal to the path, shows it once.
+  assert.equal(
+    approvalPresentation(linked("read", { target_path: "/workspace/notes.md" })).details[0],
+    "/workspace/notes.md",
+  );
+  assert.equal(
+    approvalPresentation(linked("read", { target_path: undefined })).details[0],
+    "/workspace/notes.md",
+  );
+  // Control characters in the target never reach the prompt.
+  assert.equal(
+    approvalPresentation(linked("read", { target_path: "/tmp/a\nb\u202e" })).details[0],
+    "/workspace/notes.md -> /tmp/a b",
+  );
+}
+
 console.log("sandbox approval model checks passed");
