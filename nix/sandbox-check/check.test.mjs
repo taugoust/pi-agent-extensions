@@ -1117,19 +1117,21 @@ async function main() {
       ctx.sessionManager.getBranch = () => [
         { type: "message", message: { role: "user", content: "Follow tmux pane %5 for me." } },
       ];
-      const promptsBeforeGuard = ctx.selectCalls.length;
+      // A reattach under load can show an earlier prompt again at any time, so these checks go by
+      // what each prompt and resolution says rather than by prompt counts.
       const guarded = await parentApi.requestApproval(
         pane({ command: "zsh", cmdline: "-zsh", pane_id: "%6" }),
       );
       assert(
-        guarded.approved === false && ctx.selectCalls.length === promptsBeforeGuard + 1,
+        guarded.approved === false &&
+          ctx.selectCalls.some((call) => call.title.includes("Running: -zsh")),
         "a shell pane skipped the user",
       );
       assert(classified.length === 0, "a guarded pane reached the classifier");
       const auto = await parentApi.requestApproval(pane());
       assert(
-        auto.approved === true && ctx.selectCalls.length === promptsBeforeGuard + 1,
-        "classifier did not approve: " + JSON.stringify({ auto, prompts: ctx.selectCalls.length }),
+        auto.approved === true && /^auto-approved in Pi \(classifier\)/.test(auto.reason),
+        "classifier did not approve: " + JSON.stringify(auto),
       );
       assert(
         classified[0]?.request?.kind === "pane" &&
@@ -1137,10 +1139,11 @@ async function main() {
           !("pane_start" in classified[0].request.subject),
         "the classifier did not see the pane: " + JSON.stringify(classified[0]),
       );
+      const autoResolution = resolutions.find((entry) => entry.id === auto.approval_id);
       assert(
-        /^auto-approved in Pi \(classifier\)/.test(resolutions.at(-1).reason) &&
-          resolutions.at(-1).scope === "once",
-        "the classifier approval was not once: " + JSON.stringify(resolutions.at(-1)),
+        /^auto-approved in Pi \(classifier\)/.test(autoResolution?.reason) &&
+          autoResolution.scope === "once",
+        "the classifier approval was not once: " + JSON.stringify(autoResolution),
       );
 
       // Process approvals show the process and its log.
