@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmod,
   lstat,
   mkdtemp,
   mkdir,
@@ -12,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { openLocalDatabase, prepareDatabasePath, stateDatabasePath } from "./storage.ts";
@@ -61,7 +62,6 @@ async function fileSnapshot(path: string) {
   const metadata = await stat(path, { bigint: true });
   return {
     bytes: await readFile(path),
-    mode: metadata.mode,
     mtimeNs: metadata.mtimeNs,
   };
 }
@@ -134,9 +134,10 @@ test("preflight preserves local-filesystem and symlink guards", async (t) => {
   assert.doesNotThrow(() => preflightSchemaCompatibility(join(fixture.local, "missing.db")));
 });
 
-test("local database opens real SQLite after filesystem validation", async (t) => {
+test("local database opens real SQLite with private database and sidecar files", async (t) => {
   const fixture = await storageFixture(t);
   const path = join(fixture.local, "nested", "memory.db");
+  await mkdir(dirname(path), { mode: 0o755 });
   const store = await openLocalDatabase(
     path,
     (prepared) => {
@@ -148,6 +149,47 @@ test("local database opens real SQLite after filesystem validation", async (t) =
   t.after(() => store.close());
   store.addSemantic("pref.editor", "helix");
   assert.equal(store.getSemantic("pref.editor")?.value, "helix");
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal((await stat(dirname(path))).mode & 0o777, 0o755);
+  for (const suffix of ["-wal", "-shm"]) {
+    assert.equal((await stat(`${path}${suffix}`)).mode & 0o777, 0o600);
+  }
+});
+
+test("owner-only permissions remain under a restrictive umask", async (t) => {
+  const fixture = await storageFixture(t);
+  const path = join(fixture.local, "restricted-umask.db");
+  const previous = process.umask(0o077);
+  let store: MemoryStore | undefined;
+  try {
+    store = new MemoryStore(path);
+  } finally {
+    process.umask(previous);
+  }
+  t.after(() => store?.close());
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+});
+
+test("opening an existing permissive database and sidecars makes them private", async (t) => {
+  const fixture = await storageFixture(t);
+  const path = join(fixture.local, "existing.db");
+  const prior = new MemoryStore(path);
+  prior.addSemantic("pref.editor", "helix");
+  await chmod(path, 0o644);
+  for (const suffix of ["-wal", "-shm"]) {
+    await chmod(`${path}${suffix}`, 0o644);
+  }
+
+  const store = new MemoryStore(path);
+  t.after(() => {
+    store.close();
+    prior.close();
+  });
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.equal((await stat(fixture.local)).mode & 0o777, 0o755);
+  for (const suffix of ["-wal", "-shm"]) {
+    assert.equal((await stat(`${path}${suffix}`)).mode & 0o777, 0o600);
+  }
 });
 
 for (const target of ["directory", "database", "-wal", "-shm", "-journal"]) {

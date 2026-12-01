@@ -1,5 +1,15 @@
 import { lstat, mkdir, realpath, statfs } from "node:fs/promises";
-import { existsSync, lstatSync, realpathSync, statfsSync } from "node:fs";
+import {
+  constants,
+  closeSync,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  existsSync,
+  realpathSync,
+  statfsSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -65,6 +75,56 @@ function assertLocalType(path: string, type: number): void {
   const isDarwinNfs = process.platform === "darwin" && filesystemType === 2;
   if (NETWORK_FILESYSTEMS.has(filesystemType) || isDarwinNfs) {
     throw new Error(`pi-memory refuses network filesystem storage: ${path}`);
+  }
+}
+
+function setFileMode(path: string): void {
+  const descriptor = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    if (!fstatSync(descriptor).isFile())
+      throw new Error(`pi-memory refuses non-file database paths: ${path}`);
+    fchmodSync(descriptor, 0o600);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function secureDatabaseFile(path: string): void {
+  try {
+    setFileMode(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    let descriptor: number;
+    try {
+      descriptor = openSync(
+        path,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o600,
+      );
+    } catch (createError) {
+      if ((createError as NodeJS.ErrnoException).code !== "EEXIST") throw createError;
+      setFileMode(path);
+      return;
+    }
+    try {
+      fchmodSync(descriptor, 0o600);
+    } finally {
+      closeSync(descriptor);
+    }
+  }
+}
+
+export function secureDatabasePermissionsSync(path: string): void {
+  secureDatabaseFile(path);
+  for (const candidate of [`${path}-wal`, `${path}-shm`, `${path}-journal`]) {
+    try {
+      setFileMode(candidate);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
 }
 
