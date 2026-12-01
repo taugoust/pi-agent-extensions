@@ -179,3 +179,36 @@ test(
     }
   },
 );
+test("a failed side request says which model failed and why", async () => {
+  const { ctx, dispose } = setup();
+  try {
+    ctx.modelRegistry.streamSimple = () => {
+      throw new Error("No API key for provider alpha");
+    };
+    const service = createBtwService(ctx, "alpha/role");
+    const id = randomUUID();
+    service.handle({
+      operation: "start",
+      sessionId: service.sessionId,
+      serviceEpoch: service.serviceEpoch,
+      requestId: randomUUID(),
+      threadId: id,
+      question: "why?",
+      model: "alpha/role",
+      context: "none",
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const thread = service.handle({
+      operation: "snapshot",
+      sessionId: service.sessionId,
+      serviceEpoch: service.serviceEpoch,
+      threadId: id,
+    }).threads[0];
+    assert.equal(thread.state, "error");
+    assert.match(thread.error, /alpha\/role/);
+    assert.match(thread.error, /No API key for provider alpha/);
+    service.dispose();
+  } finally {
+    dispose();
+  }
+});
