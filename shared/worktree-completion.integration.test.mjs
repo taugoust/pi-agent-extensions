@@ -143,6 +143,17 @@ async function withFakeProcReads(reads, action) {
     fs.readlink = readlink;
   }
 }
+async function addUninitializedSubmodule(path, directory = "submodule") {
+  await fs.writeFile(
+    join(path, ".gitmodules"),
+    `[submodule "fixture"]\n\tpath = ${directory}\n\turl = ../submodule.git\n`,
+  );
+  await git(["add", ".gitmodules"], path);
+  const oid = (await git(["rev-parse", "HEAD"], path)).trim();
+  await git(["update-index", "--add", "--cacheinfo", `160000,${oid},${directory}`], path);
+  await git(["commit", "-m", "Add uninitialized submodule"], path);
+  await fs.mkdir(join(path, directory));
+}
 async function fixture(action, branch = "pi/fixture") {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-completion-fixture-"));
   process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = join(root, "agent");
@@ -834,6 +845,40 @@ test("unexpected proc read errors still reject inspection", () =>
         (result) => result instanceof Error,
       );
     }
+  }));
+test("empty uninitialized submodule does not block cleanup", () =>
+  fixture(async (f) => {
+    await addUninitializedSubmodule(f.path);
+    await mark(f.host, task, "Reviewed fixture with uninitialized submodule");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+  }));
+test("files inside an uninitialized submodule still block cleanup", () =>
+  fixture(async (f) => {
+    await addUninitializedSubmodule(f.path);
+    await fs.writeFile(join(f.path, "submodule", "leftover"), "preserve");
+    await mark(f.host, task, "Reviewed fixture with submodule output");
+    assert.match((await cleanup(f.host, task)).blockedReason, /submodule/);
+    assert.equal(await fs.readFile(join(f.path, "submodule", "leftover"), "utf8"), "preserve");
+  }));
+test("initialized submodule remains protected during cleanup", () =>
+  fixture(async (f) => {
+    const nested = join(f.root, "nested-repo");
+    await fs.mkdir(nested);
+    await git(["init", "-b", "main"], nested);
+    await git(["config", "user.email", "fixture@example.invalid"], nested);
+    await git(["config", "user.name", "Fixture"], nested);
+    await fs.writeFile(join(nested, "nested-file"), "nested\n");
+    await git(["add", "."], nested);
+    await git(["commit", "-m", "nested fixture"], nested);
+    await git(
+      ["-c", "protocol.file.allow=always", "submodule", "add", nested, "submodule"],
+      f.path,
+    );
+    await git(["commit", "-m", "Add initialized submodule"], f.path);
+    await mark(f.host, task, "Reviewed fixture with initialized submodule");
+    assert.match((await cleanup(f.host, task)).blockedReason, /submodule/);
+    assert.ok(await fs.stat(join(f.path, "submodule", "nested-file")));
   }));
 test("empty untracked directory names its blocking path and late ignored output is removed", () =>
   fixture(async (f) => {
