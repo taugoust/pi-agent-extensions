@@ -1,10 +1,22 @@
 import assert from "node:assert/strict";
-import { lstat, mkdtemp, mkdir, realpath, rm, statfs, symlink, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  statfs,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { openLocalDatabase, prepareDatabasePath, stateDatabasePath } from "./storage.ts";
-import { MemoryStore } from "./store.ts";
+import { CURRENT_SCHEMA_VERSION, MemoryStore, preflightSchemaCompatibility } from "./store.ts";
 
 async function storageFixture(t: any) {
   const root = await mkdtemp(join(process.env.XDG_STATE_HOME!, "storage-"));
@@ -43,6 +55,83 @@ test("unset HOME falls back to the operating-system home rather than cwd", () =>
   const expected = join(homedir(), ".local", "state", "pi-memory", "memory.db");
   assert.equal(stateDatabasePath({}), expected);
   assert.equal(stateDatabasePath({ HOME: "" }), expected);
+});
+
+async function fileSnapshot(path: string) {
+  const metadata = await stat(path, { bigint: true });
+  return {
+    bytes: await readFile(path),
+    mode: metadata.mode,
+    mtimeNs: metadata.mtimeNs,
+  };
+}
+
+test("preflight accepts old/current versions and leaves missing databases absent", async (t) => {
+  const fixture = await storageFixture(t);
+  const legacyPath = join(fixture.local, "legacy.db");
+  const legacy = new DatabaseSync(legacyPath);
+  legacy.close();
+  assert.doesNotThrow(() => preflightSchemaCompatibility(legacyPath));
+
+  const currentPath = join(fixture.local, "current.db");
+  const store = new MemoryStore(currentPath);
+  store.close();
+  assert.equal(CURRENT_SCHEMA_VERSION, 1);
+  assert.doesNotThrow(() => preflightSchemaCompatibility(currentPath));
+
+  const missingPath = join(fixture.local, "missing", "memory.db");
+  assert.doesNotThrow(() => preflightSchemaCompatibility(missingPath));
+  await assert.rejects(lstat(missingPath), { code: "ENOENT" });
+  await assert.rejects(lstat(join(fixture.local, "missing")), { code: "ENOENT" });
+});
+
+test("newer WAL schema is refused without modifying database or WAL", async (t) => {
+  const fixture = await storageFixture(t);
+  const path = join(fixture.local, "future.db");
+  const writer = new DatabaseSync(path);
+  writer.exec("PRAGMA journal_mode = WAL");
+  writer.exec("CREATE TABLE retained (value TEXT)");
+  writer.exec("INSERT INTO retained VALUES ('preserve me')");
+  writer.exec("PRAGMA user_version = 2");
+  const beforeDatabase = await fileSnapshot(path);
+  const beforeWal = await fileSnapshot(`${path}-wal`);
+
+  assert.throws(() => preflightSchemaCompatibility(path), /newer than supported schema/);
+  assert.throws(() => new MemoryStore(path), /newer than supported schema/);
+
+  const afterDatabase = await fileSnapshot(path);
+  const afterWal = await fileSnapshot(`${path}-wal`);
+  assert.deepEqual(afterDatabase, beforeDatabase);
+  assert.deepEqual(afterWal, beforeWal);
+  // SQLite updates coordination state in -shm while reading an active WAL database.
+  assert.equal(writer.prepare("PRAGMA user_version").get()?.user_version, 2);
+  assert.equal(writer.prepare("SELECT value FROM retained").get()?.value, "preserve me");
+  writer.close();
+});
+
+test("failed migrations propagate and leave the version legacy", async (t) => {
+  const fixture = await storageFixture(t);
+  const path = join(fixture.local, "broken.db");
+  const database = new DatabaseSync(path);
+  database.exec("CREATE VIEW semantic AS SELECT 1 AS value");
+  database.close();
+
+  assert.throws(() => new MemoryStore(path), /Cannot add a column to a view/);
+  const verify = new DatabaseSync(path, { readOnly: true });
+  assert.equal(verify.prepare("PRAGMA user_version").get()?.user_version, 0);
+  assert.equal(
+    verify.prepare("SELECT name FROM sqlite_master WHERE name = 'lessons'").get(),
+    undefined,
+  );
+  verify.close();
+});
+
+test("preflight preserves local-filesystem and symlink guards", async (t) => {
+  const fixture = await storageFixture(t);
+  const path = join(fixture.local, "linked.db");
+  await symlink(join(fixture.remote, "target"), path);
+  assert.throws(() => preflightSchemaCompatibility(path), /symlinked database files/);
+  assert.doesNotThrow(() => preflightSchemaCompatibility(join(fixture.local, "missing.db")));
 });
 
 test("local database opens real SQLite after filesystem validation", async (t) => {
