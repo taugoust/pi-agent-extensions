@@ -6192,13 +6192,70 @@ async function main() {
     );
     await shutdownSession(firstPi, "reload");
 
+    const retainedForReload = [...globalThis.__paeAgentSHReloadRetainedClientsV1].find(
+      (client) => client.getOwnedSessionBinding?.()?.sessionId === agentshSessionId,
+    );
+    assert(retainedForReload, "owned reload did not retain the actual REST client");
+    const freshModule = await import(`${moduleUrl}?owned-credential-reload`);
+    const freshSandbox = freshModule.default?.default ?? freshModule.default;
+    const FreshRestClient =
+      freshModule.RestSupervisorClient ?? freshModule.default?.RestSupervisorClient;
+    assert(
+      !(retainedForReload instanceof FreshRestClient),
+      "reload fixture did not create an independent module/class instance",
+    );
     const reloadPi = createPi();
-    sandboxExtension(reloadPi);
+    freshSandbox(reloadPi);
     const reloadContext = createContext({ sessionId: piSessionId });
     const reloadRequestCount = supervisor.requests.length;
     await startSession(reloadPi, reloadContext);
     await assertApprovalToken(supervisor, reloadRequestCount, ownedToken);
-    const reloadState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const reloadedApi = globalThis.__AGENTSH_PI__;
+    const originalAuthentication = retainedForReload.getTransportAuthentication;
+    let credentialCalls = 0;
+    retainedForReload.getTransportAuthentication = function () {
+      credentialCalls++;
+      return originalAuthentication.call(this);
+    };
+    deepStrictEqual(reloadedApi.getSupervisorTransportAuthentication(), {
+      socketPath: supervisor.socketPath,
+      sessionId: agentshSessionId,
+      headers: { "X-AgentSH-Detached-Control-Token": ownedToken },
+    });
+    assert(credentialCalls === 1, "fresh frontend did not use the retained client's method");
+    for (const invalid of [
+      () => {
+        retainedForReload.mode = "mock-ndjson";
+      },
+      () => {
+        retainedForReload.getTransportAuthentication = undefined;
+      },
+      () => {
+        retainedForReload.getTransportAuthentication = () => ({
+          ...originalAuthentication.call(retainedForReload),
+          socketPath: "/wrong/supervisor.sock",
+        });
+      },
+      () => {
+        retainedForReload.getTransportAuthentication = () => ({
+          ...originalAuthentication.call(retainedForReload),
+          sessionId: "wrong-session",
+        });
+      },
+    ]) {
+      let refused = false;
+      try {
+        invalid();
+        reloadedApi.getSupervisorTransportAuthentication();
+      } catch {
+        refused = true;
+      } finally {
+        retainedForReload.mode = "rest";
+        retainedForReload.getTransportAuthentication = originalAuthentication;
+      }
+      assert(refused, "fresh frontend accepted an invalid retained credential provider");
+    }
+    const reloadState = reloadedApi.getSupervisorState();
     assert(
       reloadState.source === "agentsh-started" && reloadState.sessionId === agentshSessionId,
       "reload attached a different AgentSH session",

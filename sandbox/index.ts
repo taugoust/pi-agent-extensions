@@ -4981,11 +4981,24 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     getSupervisorTransportAuthentication() {
       const client = requireClient(state);
       if (
-        !(client instanceof RestSupervisorClient) ||
+        client.mode !== "rest" ||
+        typeof client.getTransportAuthentication !== "function" ||
         !["connected", "pending"].includes(state.status)
       )
         throw new Error("Host helper credentials require the active REST supervisor");
-      return client.getTransportAuthentication();
+      // Retained clients can come from an earlier module instance after /reload.
+      // Validate their current transport identity rather than constructor identity.
+      const authentication = client.getTransportAuthentication();
+      if (
+        authentication?.socketPath !== state.socketPath ||
+        authentication?.sessionId !== state.sessionId ||
+        (state.metadata?.supervisor_generation !== undefined &&
+          authentication.generation !== Number(state.metadata.supervisor_generation)) ||
+        (state.metadata?.supervisor_incarnation_id !== undefined &&
+          authentication.incarnationId !== state.metadata.supervisor_incarnation_id)
+      )
+        throw new Error("Host helper credentials do not match the active REST supervisor");
+      return authentication;
     },
     getSupervisorState() {
       const protocol = state.activeMode || state.mode;
