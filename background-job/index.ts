@@ -157,7 +157,9 @@ export type SupervisorAPI = {
     path: string;
     realPath?: string;
     expiresAt: number;
+    identity: string;
     active: () => boolean;
+    current: () => string | undefined;
   }): boolean;
   endWatchReads?(watchId: string): void;
 };

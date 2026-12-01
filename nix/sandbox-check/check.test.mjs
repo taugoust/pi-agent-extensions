@@ -1395,13 +1395,22 @@ async function main() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-watch-grant-")));
     const log = path.join(root, "build.log");
     fs.writeFileSync(log, "first\n");
-    const read = (id, toolCallId) => ({
+    // A watch poll names the file identity it expects in its actor (read_identity).
+    const read = (id, toolCallId, identity) => ({
       id,
       kind: "file",
       rule: "outside-workspace-read",
       target: log,
-      fields: { path: log, operation: "read" },
-      actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
+      fields: {
+        path: log,
+        operation: "read",
+        actor: {
+          kind: "tool",
+          label: "Pi background_job",
+          tool_call_id: toolCallId,
+          ...(identity ? { read_identity: identity } : {}),
+        },
+      },
     });
     let approvals = [read("appr-first-read", "call-watch")];
     const resolved = [];
@@ -1417,10 +1426,13 @@ async function main() {
     setAgentSHEnv(server.socketPath);
     const pi = createPi();
     sandbox(pi);
-    const ctx = createContext({
-      choices: ["Allow once", ...Array(7).fill("Deny once")],
-      cwd: root,
-    });
+    // The user allows the first read and the read after the rotation, and denies the rest.
+    const answers = ["Allow once", "Deny once", "Deny once", "Allow once"];
+    const ctx = createContext({ cwd: root });
+    ctx.ui.select = async (title, items, options = {}) => {
+      ctx.selectCalls.push({ title, items, options });
+      return answers.shift() ?? "Deny once";
+    };
     const next = async (approval, message) => {
       const count = resolved.length;
       approvals = [approval];
@@ -1434,6 +1446,7 @@ async function main() {
       const api = globalThis.__AGENTSH_PI__;
       const watchId = "watch-" + "b".repeat(24);
       let active = true;
+      let current = "7:100";
       const grant = (fields = {}) =>
         api.grantWatchReads({
           watchId,
@@ -1441,54 +1454,60 @@ async function main() {
           path: log,
           realPath: log,
           expiresAt: Date.now() + 60_000,
+          identity: "7:100",
           active: () => active,
+          current: () => current,
           ...fields,
         });
       assert(
         !grant({ watchId: "watch-" + "c".repeat(24), toolCallId: "call-unrelated" }),
-        "a read the user never allowed was granted to a watch",
+        "a read the user never allowed covered a watch",
       );
-      assert(grant(), "the allowed first read was not granted to its watch");
+      assert(grant(), "the allowed first read did not cover its watch");
+      const prompts = () => ctx.selectCalls.length;
 
-      const poll = await next(read("appr-poll-1", watchId), "the watch poll was not answered");
+      const poll = await next(read("appr-poll-1", watchId, "7:100"), "the poll was not answered");
       assert(
         poll.id === "appr-poll-1" && poll.decision === "approve" && poll.scope === "once",
         "the watch poll was not approved once: " + JSON.stringify(poll),
       );
-      assert(ctx.selectCalls.length === 1, "the watch poll prompted the user again");
+      assert(prompts() === 1, "the watch poll prompted the user again");
 
       // Another caller reading the same file still asks.
-      const other = await next(read("appr-other", "call-other"), "another read was not answered");
-      assert(other.decision === "deny" && ctx.selectCalls.length === 2, "another caller skipped");
+      const other = await next(read("appr-other", "call-other", "7:100"), "other read");
+      assert(other.decision === "deny" && prompts() === 2, "another caller skipped");
 
-      // A watch that saw its file change (AgentSH refused the expected identity) reports itself
-      // inactive: the grant ends and the user is asked again, also afterwards.
-      active = false;
-      const rotated = await next(read("appr-rotated", watchId), "rotated read not answered");
-      assert(rotated.decision === "deny" && ctx.selectCalls.length === 3, "rotation did not ask");
-      active = true;
-      const again = await next(read("appr-rotated-2", watchId), "second rotated read");
-      assert(again.decision === "deny" && ctx.selectCalls.length === 4, "the ended grant revived");
+      // Rotation: the watch now expects nothing (or another file). A poll that still names the
+      // old file, or one that names none, is never covered, before or after the runner noticed.
+      current = undefined;
+      const stale = await next(read("appr-stale", watchId, "7:100"), "stale read not answered");
+      assert(stale.decision === "deny" && prompts() === 3, "the old grant covered a rotation");
+      // Allowing the poll of the new file renews the coverage for the identity it finds.
+      const renewed = await next(read("appr-new-file", watchId), "new file read not answered");
+      assert(renewed.decision === "approve" && prompts() === 4, "the rotation was not asked");
+      current = "7:200";
+      const after = await next(read("appr-after", watchId, "7:200"), "renewed poll not answered");
+      assert(after.decision === "approve" && prompts() === 4, "the renewal did not cover polls");
+      const again = await next(read("appr-again", watchId, "7:200"), "second renewed poll");
+      assert(again.decision === "approve" && prompts() === 4, "the renewal lasted one poll");
+      // The old identity stays uncovered.
+      const old = await next(read("appr-old", watchId, "7:100"), "old identity read");
+      assert(old.decision === "deny" && prompts() === 5, "the old identity was still covered");
 
       // An expired grant asks again, and so does a stopped watch or one Pi ended.
-      assert(grant({ expiresAt: Date.now() - 1 }), "the watch could not be granted again");
-      const expired = await next(read("appr-expired", watchId), "expired read not answered");
-      assert(
-        expired.decision === "deny" && ctx.selectCalls.length === 5,
-        "an expired grant skipped",
-      );
-      assert(grant(), "the watch could not be granted again");
+      current = "7:100";
+      assert(grant({ expiresAt: Date.now() - 1 }), "the watch could not be registered again");
+      const expired = await next(read("appr-expired", watchId, "7:100"), "expired read");
+      assert(expired.decision === "deny" && prompts() === 6, "an expired grant skipped");
+      assert(grant(), "the watch could not be registered again");
       active = false;
-      const stopped = await next(read("appr-stopped", watchId), "stopped read not answered");
-      assert(
-        stopped.decision === "deny" && ctx.selectCalls.length === 6,
-        "a stopped watch skipped",
-      );
+      const stopped = await next(read("appr-stopped", watchId, "7:100"), "stopped read");
+      assert(stopped.decision === "deny" && prompts() === 7, "a stopped watch skipped");
       active = true;
-      assert(grant(), "the watch could not be granted again");
+      assert(grant(), "the watch could not be registered again");
       api.endWatchReads(watchId);
-      const ended = await next(read("appr-ended", watchId), "ended read not answered");
-      assert(ended.decision === "deny" && ctx.selectCalls.length === 7, "an ended grant skipped");
+      const ended = await next(read("appr-ended", watchId, "7:100"), "ended read not answered");
+      assert(ended.decision === "deny" && prompts() === 8, "an ended grant skipped");
       const audit = fs
         .readFileSync(
           path.join(process.env.PI_TEST_AGENT_DIR, "sandbox", "auto-approvals.jsonl"),

@@ -24,15 +24,19 @@ export type SupervisedWatchAccess = {
   logPath(path: string): string;
   read: SupervisedLogReader;
   /**
-   * Extend a first read the user allowed to the watch's later polls of the same file. Returns
-   * whether the sandbox granted it.
+   * Register the watch with the sandbox, so a read the user allows covers the watch's later polls
+   * of the same file. Returns whether its first read is covered already.
    */
   grant?(grant: {
     watchId: string;
     path: string;
     realPath: string;
     expiresAt: number;
+    /** The file identity of the first read, as "device:inode". */
+    identity: string;
     active: () => boolean;
+    /** The identity the watch currently expects, or undefined right after a rotation. */
+    current: () => string | undefined;
   }): boolean;
 };
 /** A watch's first read is approved for its later polls too, for at most a day. */
@@ -163,7 +167,9 @@ export class WatchManager {
         path: file,
         realPath: first.realPath,
         expiresAt: Date.now() + lifetime,
-        active: () => this.running(id, { device: first.device, inode: first.inode }),
+        identity: `${first.device}:${first.inode}`,
+        active: () => this.running(id),
+        current: () => this.identity(id),
       };
     } else {
       file = await realpath(p.log_path ?? jobLog ?? "");
@@ -223,21 +229,24 @@ export class WatchManager {
       return this.summary(w);
     });
   }
-  /**
-   * Whether a watch still runs, still on the file with this identity when one is given. A stop
-   * request counts as stopped, and so does a rotation the runner has seen.
-   */
-  running(id: string, identity?: { device: number; inode: number }): boolean {
+  /** Whether a watch still runs; a stop request counts as stopped. */
+  running(id: string): boolean {
     try {
       const file = this.file(id);
-      const w = readWatch(file);
-      return (
-        w.status === "running" &&
-        !existsSync(file + ".stop") &&
-        (!identity || (w.device === identity.device && w.inode === identity.inode))
-      );
+      return readWatch(file).status === "running" && !existsSync(file + ".stop");
     } catch {
       return false;
+    }
+  }
+  /** The file identity a running watch expects, as "device:inode"; none after a rotation. */
+  identity(id: string): string | undefined {
+    try {
+      const w = readWatch(this.file(id));
+      return this.running(id) && Number.isSafeInteger(w.device) && Number.isSafeInteger(w.inode)
+        ? `${w.device}:${w.inode}`
+        : undefined;
+    } catch {
+      return undefined;
     }
   }
   private summary(w: any) {

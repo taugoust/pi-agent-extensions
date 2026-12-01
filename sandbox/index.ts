@@ -394,6 +394,12 @@ type WatchReadGrant = {
   paths: string[];
   expiresAt: number;
   active: () => boolean;
+  /** The identity ("device:inode") the watch expects now, from its own record. */
+  current: () => string | undefined;
+  /** The identity the user's approval covers, if any. */
+  covered?: string;
+  /** The user allowed a poll of a new file: cover the identity the watch adopts next. */
+  rearm: boolean;
 };
 
 /** No watch grant outlives a day, whatever the watch's own timeout. */
@@ -3737,7 +3743,11 @@ function fileReadApproval(approval: ApprovalRequest) {
     (typeof actor?.tool_call_id === "string" && actor.tool_call_id) ||
     (typeof approval.origin?.tool_call_id === "string" && approval.origin.tool_call_id) ||
     "";
-  return paths.length && toolCallId ? { paths: [...new Set(paths)], toolCallId } : undefined;
+  // A watch poll names the file identity it expects; AgentSH enforces it after approval.
+  const readIdentity = typeof actor?.read_identity === "string" ? actor.read_identity : undefined;
+  return paths.length && toolCallId
+    ? { paths: [...new Set(paths)], toolCallId, readIdentity }
+    : undefined;
 }
 
 function recordUserReadApproval(
@@ -3751,15 +3761,23 @@ function recordUserReadApproval(
   const now = Date.now();
   state.userReadApprovals = [
     ...state.userReadApprovals.filter((entry) => now - entry.at < USER_READ_APPROVAL_MS),
-    { ...read, at: now },
+    { paths: read.paths, toolCallId: read.toolCallId, at: now },
   ].slice(-32);
+  // Allowing a poll of a registered watch (after a rotation, say) renews its coverage for the
+  // file that read finds.
+  const grant = state.watchReadGrants.get(read.toolCallId);
+  if (grant && read.paths.every((path) => grant.paths.includes(path))) {
+    grant.covered = read.readIdentity;
+    grant.rearm = !read.readIdentity;
+  }
 }
 
 /**
- * A watch is one operation. When the user allowed its first read in the tool call that started
- * it, later polls of that watch may read the same path without asking again. AgentSH enforces the
- * file identity on each poll; the watch reports itself inactive once it stopped or saw the file
- * change. The grant ends then, or at the watch's timeout, and after a day at the latest.
+ * A watch is one operation. Registering it lets a read the user allows (its first read in the
+ * tool call that started it, or a later poll) cover the watch's later polls of the same path and
+ * file identity. Each poll names the identity it expects, and AgentSH enforces it after approval,
+ * so a rotated file is never read under the old approval. The grant ends with the watch, at its
+ * timeout, and after a day at the latest. Returns whether the first read is covered.
  */
 function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): boolean {
   if (
@@ -3767,7 +3785,9 @@ function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): 
     typeof grant.toolCallId !== "string" ||
     !grant.toolCallId ||
     typeof grant.path !== "string" ||
-    typeof grant.active !== "function"
+    typeof grant.identity !== "string" ||
+    typeof grant.active !== "function" ||
+    typeof grant.current !== "function"
   )
     return false;
   const paths = [grant.path, grant.realPath].filter(
@@ -3780,29 +3800,50 @@ function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): 
       now - entry.at < USER_READ_APPROVAL_MS &&
       entry.paths.some((path) => paths.includes(path)),
   );
-  if (!allowed) return false;
   const latest = now + WATCH_GRANT_MAX_MS;
   state.watchReadGrants.set(grant.watchId, {
     paths,
     expiresAt: Number.isSafeInteger(grant.expiresAt) ? Math.min(grant.expiresAt, latest) : latest,
     active: grant.active,
+    current: grant.current,
+    covered: allowed ? grant.identity : undefined,
+    rearm: false,
   });
-  return true;
+  return allowed;
 }
 
-/** Whether a watch grant covers this approval. Ends grants that expired or whose watch ended. */
+/**
+ * Whether a watch grant covers this approval: a poll of the same path that expects the identity
+ * the user's approval covers, which is also the one the watch expects now. Ends grants that
+ * expired or whose watch ended.
+ */
 function watchGrantResolution(state: SupervisorState, approval: ApprovalRequest) {
   const read = fileReadApproval(approval);
   const grant = read && state.watchReadGrants.get(read.toolCallId);
   if (!read || !grant || !read.paths.every((path) => grant.paths.includes(path))) return false;
-  let current = false;
+  let current: string | undefined;
   try {
-    current = Date.now() < grant.expiresAt && grant.active() === true;
+    if (Date.now() >= grant.expiresAt || grant.active() !== true) {
+      state.watchReadGrants.delete(read.toolCallId);
+      return false;
+    }
+    current = grant.current();
   } catch {
-    current = false;
+    state.watchReadGrants.delete(read.toolCallId);
+    return false;
   }
-  if (!current) state.watchReadGrants.delete(read.toolCallId);
-  return current;
+  // A poll without an identity reads whatever file the path names now: that needs the user.
+  if (!read.readIdentity || read.readIdentity !== current) {
+    if (grant.covered && grant.covered !== current) grant.covered = undefined;
+    return false;
+  }
+  if (grant.covered === read.readIdentity) return true;
+  if (grant.rearm) {
+    grant.covered = read.readIdentity;
+    grant.rearm = false;
+    return true;
+  }
+  return false;
 }
 
 async function resolveWatchGrant(state: SupervisorState, approval: ApprovalRequest) {

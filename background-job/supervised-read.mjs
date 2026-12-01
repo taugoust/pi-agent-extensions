@@ -5,7 +5,8 @@
 import { request } from "node:http";
 
 export const SUPERVISED_READ_MAX_BYTES = 64 * 1024;
-const READ_TIMEOUT_MS = 15_000;
+// A poll may wait for a person to answer its approval.
+const READ_TIMEOUT_MS = 10 * 60_000;
 // Results that end the read for good: the supervisor refused it or the session is gone.
 const TERMINAL_CODES = new Set([
   "policy_denied",
@@ -92,7 +93,16 @@ export function readSupervisedLog(
     byte_offset: byteOffset,
     max_bytes: maxBytes,
     ...(expect ? { expect_device: expect.device, expect_inode: expect.inode } : {}),
-    ...(source.actor ? { actor: source.actor } : {}),
+    // The identity the read expects, also in the actor, so a watch read grant can cover exactly
+    // that file: AgentSH asks for approval before it checks the identity.
+    ...(source.actor || expect
+      ? {
+          actor: {
+            ...source.actor,
+            ...(expect ? { read_identity: `${expect.device}:${expect.inode}` } : {}),
+          },
+        }
+      : {}),
   });
   const path = `/api/v1/sessions/${encodeURIComponent(source.sessionId)}/tools/read_file`;
   return new Promise((resolve, reject) => {
@@ -133,6 +143,7 @@ export function readSupervisedLog(
             const reason =
               typeof body?.error === "string" ? body.error.slice(0, 256) : raw.trim().slice(0, 256);
             const failure = new Error(`read_file failed with HTTP ${status}: ${reason}`);
+            failure.status = status;
             if (typeof payload?.code === "string") failure.code = payload.code;
             return reject(failure);
           }

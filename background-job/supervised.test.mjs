@@ -619,7 +619,9 @@ try {
         body.actor?.label === "Pi background_job watch" &&
         body.actor?.tool_call_id === logWatchId &&
         body.expect_device === statSync(logFile).dev &&
-        body.expect_inode === statSync(logFile).ino,
+        body.expect_inode === statSync(logFile).ino &&
+        // The actor names the expected identity too, for the sandbox's read grant.
+        body.actor?.read_identity === `${statSync(logFile).dev}:${statSync(logFile).ino}`,
     ),
     "the watch runner did not read through the supervisor socket as the watch, expecting the file",
   );
@@ -631,6 +633,9 @@ try {
   // The grant lasts a day at most; AgentSH enforces the file identity on every poll.
   assert.ok(Math.abs(logGrant.expiresAt - (Date.now() + 24 * 3600_000)) < 60_000);
   assert.equal(logGrant.active(), true);
+  const firstIdentity = `${statSync(logFile).dev}:${statSync(logFile).ino}`;
+  assert.equal(logGrant.identity, firstIdentity);
+  assert.equal(logGrant.current(), firstIdentity);
   assert.ok(
     !(await hasEvent(logWatchId, (event) => event.rule === "old")),
     "a watch from the end matched old lines",
@@ -645,12 +650,18 @@ try {
       (await hasEvent(logWatchId, (event) => event.text === "stage-rotated")),
     "the supervised watch did not follow a rotated log",
   );
-  assert.equal(logGrant.active(), false, "the grant outlived the file the user allowed");
+  // The watch now expects the new file, which no earlier approval covered.
+  assert.equal(logGrant.current(), `${statSync(logFile).dev}:${statSync(logFile).ino}`);
+  assert.notEqual(logGrant.current(), firstIdentity);
   assert.ok(
     readRequests.some(
-      (body) => body.path === logFile && body.byte_offset === 0 && body.expect_inode === undefined,
+      (body) =>
+        body.path === logFile &&
+        body.byte_offset === 0 &&
+        body.expect_inode === undefined &&
+        body.actor?.read_identity === undefined,
     ),
-    "the rotated log was not read afresh",
+    "the rotated log was not read afresh without an identity",
   );
   // So does a truncated one.
   await writeFile(logFile, "stage-cut\n");
@@ -1237,6 +1248,82 @@ try {
   );
   assert.equal(expectations[1], undefined, "the rotated file was read with the old identity");
   assert.equal(runnerWatch.inode, 9);
+  // A rotation is on record before the next read, and a new identity before the read after it,
+  // so a read grant never covers a read of another file. Events carry the time the read ended.
+  const ordered = join(runnerRoot, `watch-${"5".repeat(24)}.json`);
+  saveWatch(
+    ordered,
+    watchRecord({ path: "/o.log", supervised: { path: "/o.log" }, device: 7, inode: 8 }),
+  );
+  const onDisk = [];
+  let calls = 0;
+  const scanStarted = Date.now();
+  runnerWatch = await scanSupervisedWatch(ordered, Date.now(), async (_s, offset, _m, expect) => {
+    calls++;
+    onDisk.push({ expect, inode: readWatch(ordered).inode });
+    await sleep(200);
+    if (calls === 1) {
+      const error = new Error("changed");
+      error.code = "file_identity_changed";
+      throw error;
+    }
+    return {
+      size: 20,
+      byteOffset: offset,
+      nextByteOffset: offset + 10,
+      eof: offset > 0,
+      device: 7,
+      inode: 10,
+      content: Buffer.from("stage-ok\n!"),
+    };
+  });
+  runnerWatch = await scanSupervisedWatch(ordered, runnerWatch.nextPoll, async (...args) => {
+    calls++;
+    onDisk.push({ expect: args[3], inode: readWatch(ordered).inode });
+    const [, offset] = args;
+    await sleep(200);
+    return {
+      size: 20,
+      byteOffset: offset,
+      nextByteOffset: offset + 10,
+      eof: offset > 0,
+      device: 7,
+      inode: 10,
+      content: Buffer.from(offset ? "stage-two\n" : "stage-one\n"),
+    };
+  });
+  assert.deepEqual(onDisk, [
+    { expect: { device: 7, inode: 8 }, inode: 8 },
+    { expect: undefined, inode: undefined },
+    { expect: { device: 7, inode: 10 }, inode: 10 },
+  ]);
+  const matchTimes = runnerWatch.events
+    .filter((event) => event.kind === "match")
+    .map((event) => Date.parse(event.time));
+  assert.ok(
+    matchTimes.length === 2 &&
+      matchTimes[0] >= scanStarted + 380 &&
+      matchTimes[1] >= scanStarted + 580,
+    `events took the poll start: ${JSON.stringify(matchTimes.map((t) => t - scanStarted))}`,
+  );
+  // A 409 conflict while a log rotates passes quietly a few times, then counts as an error.
+  const conflicted = join(runnerRoot, `watch-${"6".repeat(24)}.json`);
+  saveWatch(
+    conflicted,
+    watchRecord({ path: "/c.log", supervised: { path: "/c.log" }, device: 7, inode: 8 }),
+  );
+  const conflict = async () => {
+    const error = new Error("read_file failed with HTTP 409: path changed during policy check");
+    error.status = 409;
+    throw error;
+  };
+  runnerWatch = await scanSupervisedWatch(conflicted, Date.now(), conflict);
+  for (let i = 0; i < 2; i++)
+    runnerWatch = await scanSupervisedWatch(conflicted, runnerWatch.nextPoll, conflict);
+  assert.ok(!runnerWatch.events.some((event) => event.kind === "read-error"));
+  assert.ok(runnerWatch.nextPoll - Date.now() <= 3000, "a conflict backed off too far");
+  runnerWatch = await scanSupervisedWatch(conflicted, runnerWatch.nextPoll, conflict);
+  assert.ok(runnerWatch.events.some((event) => event.kind === "read-error"));
 
   // Auto-reap removes retrieved supervised jobs like native ones.
   const retrievedAt = await store.readRetrieved(outputJob);

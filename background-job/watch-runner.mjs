@@ -8,6 +8,8 @@ import {
   SupervisedReadRefused,
 } from "./supervised-read.mjs";
 const SCAN_BUDGET_BYTES = 1024 * 1024;
+/** 409 conflicts in a row that pass quietly before they count as read errors. */
+const TRANSIENT_CONFLICTS = 3;
 export const MAX_EVENTS = 128;
 export function readWatch(file) {
   const fd = fs.openSync(
@@ -124,9 +126,11 @@ function consume(w, chunk, emit) {
   }
 }
 function emitter(w, now) {
+  // now is a time or a clock; supervised watches stamp events when their read completed.
+  const clock = typeof now === "function" ? now : () => now;
   return (kind, detail = {}) => {
     w.sequence++;
-    w.events.push({ sequence: w.sequence, time: new Date(now).toISOString(), kind, ...detail });
+    w.events.push({ sequence: w.sequence, time: new Date(clock()).toISOString(), kind, ...detail });
     while (w.events.length > MAX_EVENTS) {
       w.droppedThrough = w.events.shift().sequence;
     }
@@ -160,15 +164,18 @@ function due(w, file, emit, now) {
 export async function scanSupervisedWatch(file, now = Date.now(), read = readSupervisedLog) {
   const w = readWatch(file);
   if (w.version !== 1 || w.status !== "running" || !w.supervised) return w;
-  const emit = emitter(w, now);
+  const emit = emitter(w, () => Date.now());
   if (!due(w, file, emit, now)) return w;
   let backlog = false;
+  // Record a rotation, or a new file identity, before any further read: the watch's read grant
+  // covers only the identity on record, so it must not outlive a rotation even for one read.
   const rotated = () => {
     emit("rotated");
     w.offset = 0;
     w.pending = "";
     delete w.device;
     delete w.inode;
+    saveWatch(file, w);
   };
   try {
     for (let budget = SCAN_BUDGET_BYTES; ; ) {
@@ -189,6 +196,7 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
       if (!known) {
         w.device = chunk.device;
         w.inode = chunk.inode;
+        saveWatch(file, w);
       } else if (chunk.device !== w.device || chunk.inode !== w.inode) {
         // A supervisor that ignored the expectation: drop the content and start over.
         rotated();
@@ -211,6 +219,7 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
       }
     }
     delete w.failures;
+    delete w.conflicts;
     if (w.lastError) {
       emit("recovered");
       delete w.lastError;
@@ -223,6 +232,13 @@ export async function scanSupervisedWatch(file, now = Date.now(), read = readSup
       emit("denied", { text: message });
       saveWatch(file, w);
       return w;
+    }
+    // A conflict such as the path changing while AgentSH checked policy passes with a rotation;
+    // retry soon, and report it only if it keeps happening.
+    if (error?.status === 409 && (w.conflicts ?? 0) < TRANSIENT_CONFLICTS) {
+      w.conflicts = (w.conflicts ?? 0) + 1;
+      w.nextPoll = Date.now() + Math.min(w.pollMs, 1000) * w.conflicts;
+      return finish(w, file, emit, backlog);
     }
     // Back off: twice the poll interval per failure in a row, at most a minute.
     w.failures = Math.min(16, (w.failures ?? 0) + 1);

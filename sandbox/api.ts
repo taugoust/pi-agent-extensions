@@ -272,14 +272,18 @@ export type AgentSHApprovalRequestResult = {
 /** A watch's first read, which the user allowed, extended to the watch's later polls. */
 export type AgentSHWatchReadGrant = {
   watchId: string;
-  /** The tool call whose read the user allowed. */
+  /** The tool call whose first read the user may have allowed. */
   toolCallId: string;
   path: string;
   realPath?: string;
   /** When the grant ends at the latest (epoch ms). Pi caps it at a day. */
   expiresAt?: number;
-  /** Whether the watch still runs on the file the user allowed; the grant ends when it doesn't. */
+  /** The first read's file identity, as "device:inode". */
+  identity: string;
+  /** Whether the watch still runs; the grant ends when it doesn't. */
   active: () => boolean;
+  /** The identity the watch expects now; undefined right after a rotation. */
+  current: () => string | undefined;
 };
 
 export type DirenvRefreshState =
