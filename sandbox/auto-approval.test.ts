@@ -133,6 +133,12 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     { id: "package", kind: "package", target: "npm install x" },
     { id: "skill", kind: "skillcheck", target: "skill" },
     { id: "unknown", kind: "mystery", target: "x" },
+    {
+      id: "draft-landing",
+      kind: "approval",
+      rule: "approve-restricted-draft-landing",
+      fields: { paths: [".gitattributes"], result_commit: "deadbeef" },
+    },
   ];
   for (const approval of protectedRequests) assert.ok(neverAutoReason(approval));
   const classifiableRequests: ApprovalRequest[] = [

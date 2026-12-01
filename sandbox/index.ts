@@ -19,6 +19,7 @@ import { approvalTranscript } from "./approval-transcript.js";
 import {
   appendAutoDecisionLog,
   approvalRequester,
+  draftEgressContextFields,
   autoDecisionOriginSummary,
   autoDecisionRecord,
   AutoApprover,
@@ -99,6 +100,21 @@ import {
   textFromResult,
 } from "./tool-result-presentation.js";
 import { detachedOperatorHeaders } from "./operator-auth.js";
+import { EGRESS_CONTROL_FILE_ENV, EgressControlApprovalClient } from "./egress-control.js";
+import {
+  EGRESS_EVENTS_FILE_ENV,
+  EGRESS_SESSION_ID_ENV,
+  escalationMessage,
+  initialUnattendedDenialState,
+  localDenialReason,
+  pollHostEgressAudit,
+  recordLocalDenial,
+  UNATTENDED_ESCALATION_ENTRY,
+  UNATTENDED_STATE_ENTRY,
+  unattendedWorkerEnabled,
+  type NetworkDecisionEvent,
+  type UnattendedDenialState,
+} from "./unattended-denials.js";
 import { selectSupervisorCwd } from "./execution-cwd.js";
 import {
   absoluteToVirtual,
@@ -380,7 +396,9 @@ type SupervisorState = {
   client?: SupervisorClient;
   connectingClient?: SupervisorClient;
   approvalClient?: ApprovalClient;
+  approvalClientsById: Map<string, ApprovalClient>;
   watcher?: ApprovalWatcher;
+  egressWatcher?: RestApprovalWatcher;
   ctx?: ExtensionContext;
   lifecycleTail: Promise<void>;
   lifecycleBusy: boolean;
@@ -610,6 +628,21 @@ class RestHTTPError extends Error {
     }`;
     if (sandboxSetting("PI_AGENTSH_DEBUG_REST_ERRORS") === "1") console.error(this.diagnostic);
   }
+}
+
+function typedRestPolicyDenial(error: unknown) {
+  if (
+    !(error instanceof RestHTTPError) ||
+    (error.domainCode !== "policy_denied" && error.domainCode !== "approval_denied")
+  )
+    return undefined;
+  return {
+    backend: "agentsh" as const,
+    failed: true,
+    failureKind: "policy_or_approval_denial" as const,
+    code: error.domainCode,
+    message: error.message,
+  };
 }
 
 function restHTTPErrorIsSessionNotFound(error: RestHTTPError) {
@@ -3539,6 +3572,10 @@ function requireApprovalClient(state: SupervisorState) {
   return state.approvalClient;
 }
 
+function approvalClientFor(state: SupervisorState, approvalId: string): ApprovalClient {
+  return state.approvalClientsById.get(approvalId) || requireApprovalClient(state);
+}
+
 function restoreConnectedState(state: SupervisorState) {
   if (state.terminalError) return;
   state.lastError = "";
@@ -3565,19 +3602,25 @@ function updatePending(state: SupervisorState, delta: number) {
 }
 
 function removePending(state: SupervisorState, approvalId: string) {
+  state.approvalClientsById.delete(approvalId);
   if (state.pendingIds.delete(approvalId)) updatePending(state, -1);
 }
 
-function syncPendingApprovals(state: SupervisorState, approvals: ApprovalRequest[]) {
+function syncPendingApprovals(
+  state: SupervisorState,
+  approvals: ApprovalRequest[],
+  client?: ApprovalClient,
+) {
   const current = new Set(approvals.map((approval) => approval.id).filter(Boolean));
   for (const id of Array.from(state.pendingIds)) {
-    if (!current.has(id)) {
+    const owner = state.approvalClientsById.get(id);
+    if ((client ? owner === client : owner === undefined) && !current.has(id)) {
       state.promptAbortControllers.get(id)?.abort();
       notify(state.ctx, `AgentSH approval already handled externally: ${id}`, "info");
       removePending(state, id);
     }
   }
-  for (const approval of approvals) enqueueApproval(state, approval);
+  for (const approval of approvals) enqueueApproval(state, approval, client);
 }
 
 async function promptApproval(state: SupervisorState, approval: ApprovalRequest) {
@@ -3592,7 +3635,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
     const choice = await showApprovalPrompt(ctx, approval, choices, controller.signal);
     if (controller.signal.aborted) return;
     const resolution = resolveChoice(choices, choice);
-    const approvalClient = requireApprovalClient(state);
+    const approvalClient = approvalClientFor(state, approval.id);
     await approvalClient.resolveApproval(approval.id, resolution);
     state.autoApprover?.recordUserResolution(
       approval,
@@ -3638,7 +3681,11 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
   }
 }
 
-function enqueueApproval(state: SupervisorState, approval: ApprovalRequest) {
+function enqueueApproval(
+  state: SupervisorState,
+  approval: ApprovalRequest,
+  approvalClient?: ApprovalClient,
+) {
   if (
     state.shuttingDown ||
     state.seenApprovals.has(approval.id) ||
@@ -3646,6 +3693,7 @@ function enqueueApproval(state: SupervisorState, approval: ApprovalRequest) {
   )
     return;
   state.seenApprovals.add(approval.id);
+  if (approvalClient) state.approvalClientsById.set(approval.id, approvalClient);
   state.pendingIds.add(approval.id);
   updatePending(state, 1);
   void autoApproveOrPrompt(state, approval);
@@ -3731,6 +3779,14 @@ function recordAutoDecision(
   appendAutoDecisionLog(posixPath.join(getAgentDir(), "sandbox", "auto-approvals.jsonl"), record);
 }
 
+function isDelegatedDraftEgressApproval(approval: ApprovalRequest) {
+  return Boolean(
+    draftEgressContextFields(approval) &&
+    typeof approval.fields?.subagent_request === "string" &&
+    approval.fields.subagent_request.trim(),
+  );
+}
+
 /**
  * Ask the auto-approval layer first. It approves once or hands the request
  * to the user. Headless processes keep unanswered approvals pending.
@@ -3759,10 +3815,53 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
     const logged = decision.source !== "disabled" && decision.source !== "never-auto";
     const record = autoDecisionRecord(approval, decision, context.requester);
     if (decision.action !== "approve") {
+      const standaloneWorkerEgress =
+        unattendedWorkerEnabled() &&
+        !ctx?.hasUI &&
+        state.approvalClientsById.get(approval.id) instanceof EgressControlApprovalClient &&
+        ["network", "dns"].includes((approval.kind || "").trim().toLowerCase());
+      if (isDelegatedDraftEgressApproval(approval) || standaloneWorkerEgress) {
+        try {
+          const approvalClient = approvalClientFor(state, approval.id);
+          await approvalClient.resolveApproval(approval.id, {
+            decision: "deny",
+            scope: "once",
+            reason: decision.reason,
+          });
+        } catch (error) {
+          if (/approval not found|HTTP 404/i.test(asError(error).message)) {
+            handled = true;
+            removePending(state, approval.id);
+            return;
+          }
+          handled = true;
+          recordAutoDecision(state, approval, record);
+          removePending(state, approval.id);
+          const failure =
+            `Draft egress denial could not be relayed; request remains blocked. ` +
+            `${decision.reason} (${asError(error).message})`;
+          notify(ctx, failure, "error");
+          if (standaloneWorkerEgress && unattendedDenialState) {
+            unattendedDenialState.stopped = true;
+            persistUnattendedDenialState();
+            stopUnattendedWorker(ctx, failure);
+          }
+          return;
+        }
+        handled = true;
+        recordAutoDecision(state, approval, record);
+        removePending(state, approval.id);
+        notify(
+          ctx,
+          `Auto-denied Draft egress approval (${decision.source}): ${decision.reason}`,
+          "warning",
+        );
+        return;
+      }
       if (logged) recordAutoDecision(state, approval, record);
       return;
     }
-    const approvalClient = requireApprovalClient(state);
+    const approvalClient = approvalClientFor(state, approval.id);
     try {
       await approvalClient.resolveApproval(approval.id, decision.resolution);
     } catch (error) {
@@ -3961,7 +4060,7 @@ async function resolveWatchGrant(state: SupervisorState, approval: ApprovalReque
   state.resolving.add(approval.id);
   let handled = false;
   try {
-    await requireApprovalClient(state).resolveApproval(approval.id, {
+    await approvalClientFor(state, approval.id).resolveApproval(approval.id, {
       decision: "approve",
       scope: "once",
       reason,
@@ -4031,6 +4130,9 @@ function clearOwnedSessionBinding(state: SupervisorState) {
 function resetConnection(state: SupervisorState) {
   state.watcher?.stop();
   state.watcher = undefined;
+  state.egressWatcher?.stop();
+  state.egressWatcher = undefined;
+  state.approvalClientsById.clear();
   state.client = undefined;
   state.approvalClient = undefined;
   state.metadata = undefined;
@@ -5039,6 +5141,7 @@ export default function sandbox(pi: ExtensionAPI) {
     sessionId: "",
     pendingCount: 0,
     pendingIds: new Set(),
+    approvalClientsById: new Map(),
     seenApprovals: new Set(),
     resolving: new Set(),
     promptAbortControllers: new Map(),
@@ -5103,14 +5206,202 @@ export default function sandbox(pi: ExtensionAPI) {
 
   const api = createGlobalAPI(state);
   globalThis.__AGENTSH_PI__ = api;
+  const unattended = unattendedWorkerEnabled();
+  let unattendedDenialState: UnattendedDenialState | undefined;
+  let unattendedStopNotified = false;
+  let unattendedAuditTimer: ReturnType<typeof setInterval> | undefined;
+  const pendingAuditDenials: NetworkDecisionEvent[] = [];
+  const stopUnattendedWorker = (
+    ctx: ExtensionContext,
+    reason: string,
+    denialReasons: string[] = [],
+  ) => {
+    if (!unattended || unattendedDenialState?.stopped !== true || unattendedStopNotified) return;
+    unattendedStopNotified = true;
+    const reasons = Array.from(
+      new Set([
+        ...denialReasons,
+        ...pendingAuditDenials.map((denial) => denial.reason).filter(Boolean),
+      ]),
+    );
+    const escalation = reasons.length
+      ? `${reason}\nAgentSH denial reasons: ${reasons.join(" | ")}`
+      : reason;
+    try {
+      pi.appendEntry(UNATTENDED_ESCALATION_ENTRY, {
+        sessionId: unattendedDenialState.sessionId,
+        totalDenials: unattendedDenialState.totalDenials,
+        consecutiveDenials: unattendedDenialState.consecutiveDenials,
+        reason: escalation,
+        timestamp: Date.now(),
+      });
+    } catch {
+      // stderr still reports the exact denial reason if session persistence is unavailable.
+    }
+    if (unattendedAuditTimer) clearInterval(unattendedAuditTimer);
+    unattendedAuditTimer = undefined;
+    process.exitCode = 1;
+    try {
+      process.stderr.write(`${escalation}\n`);
+    } catch {
+      // The nonzero exit code still fails the owning worker.
+    }
+    if (ctx.hasUI) notify(ctx, escalation, "error");
+    try {
+      ctx.abort();
+      ctx.shutdown();
+    } catch {
+      // The owning worker may already be shutting down.
+    }
+  };
+  const persistUnattendedDenialState = () => {
+    if (!unattendedDenialState) return;
+    try {
+      pi.appendEntry(UNATTENDED_STATE_ENTRY, { ...unattendedDenialState });
+    } catch {
+      // The next tool result still sees the in-memory counters; shutdown reports their reason.
+    }
+  };
+  const pollUnattendedAudit = (ctx: ExtensionContext) => {
+    if (!unattendedDenialState || unattendedDenialState.stopped) return;
+    try {
+      const before = JSON.stringify(unattendedDenialState);
+      const polled = pollHostEgressAudit(unattendedDenialState);
+      pendingAuditDenials.push(
+        ...polled.events.filter((candidate) => candidate.decision === "deny"),
+      );
+      if (JSON.stringify(unattendedDenialState) !== before) persistUnattendedDenialState();
+      if (unattendedDenialState.stopped)
+        stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+    } catch (error) {
+      unattendedDenialState.stopped = true;
+      persistUnattendedDenialState();
+      stopUnattendedWorker(ctx, `Unattended AgentSH audit unavailable: ${asError(error).message}`);
+    }
+  };
+  const initializeUnattendedDenials = (ctx: ExtensionContext) => {
+    if (!unattended) return;
+    const auditFile = env(EGRESS_EVENTS_FILE_ENV);
+    const sessionId = env(EGRESS_SESSION_ID_ENV);
+    if (
+      !auditFile.startsWith("/") ||
+      !/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sessionId)
+    ) {
+      unattendedDenialState = {
+        ...initialUnattendedDenialState(sessionId || "unbound", auditFile || "unbound"),
+        stopped: true,
+      };
+      stopUnattendedWorker(ctx, "Unattended AgentSH worker is missing its Draft audit binding");
+      return;
+    }
+    const previous = ctx.sessionManager
+      .getBranch()
+      .filter(
+        (entry: any) => entry.type === "custom" && entry.customType === UNATTENDED_STATE_ENTRY,
+      )
+      .map((entry: any) => entry.data)
+      .at(-1);
+    unattendedDenialState = initialUnattendedDenialState(
+      sessionId,
+      auditFile,
+      previous as Partial<UnattendedDenialState> | undefined,
+    );
+    const oldOffset = unattendedDenialState.offset;
+    const initialPoll = pollHostEgressAudit(unattendedDenialState);
+    pendingAuditDenials.push(
+      ...initialPoll.events.filter((candidate) => candidate.decision === "deny"),
+    );
+    if (unattendedDenialState.offset !== oldOffset) persistUnattendedDenialState();
+    if (unattendedDenialState.stopped)
+      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+  };
+  const connectStandaloneEgressApprovals = async (ctx: ExtensionContext) => {
+    const parentSession = env("AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID");
+    const parentSocket = env("AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR");
+    const parentToken =
+      env("AGENTSH_HOST_EGRESS_APPROVAL_TOKEN") ||
+      env("AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE");
+    const hasParentBinding = Boolean(parentSession || parentSocket || parentToken);
+    if (hasParentBinding) {
+      if (!parentSession || !parentSocket || !parentToken)
+        throw new Error("AgentSH delegated host egress approval binding is incomplete");
+      return;
+    }
+
+    const controlFile = env(EGRESS_CONTROL_FILE_ENV);
+    if (!controlFile) {
+      if (unattended)
+        throw new Error("Unattended standalone Draft has no host egress control binding");
+      return;
+    }
+    const sessionId = env(EGRESS_SESSION_ID_ENV);
+    if (!sessionId)
+      throw new Error("AgentSH standalone host egress approval has no Draft session identity");
+    const client = new EgressControlApprovalClient(controlFile, sessionId);
+    const approvals = await client.listApprovals();
+    syncPendingApprovals(state, approvals, client);
+    state.egressWatcher = new RestApprovalWatcher(
+      client,
+      (current) => syncPendingApprovals(state, current, client),
+      (error) => {
+        if (unattended && unattendedDenialState) {
+          unattendedDenialState.stopped = true;
+          persistUnattendedDenialState();
+          stopUnattendedWorker(ctx, `Unattended Draft approval relay failed: ${error.message}`);
+        } else {
+          notify(ctx, `AgentSH Draft approval relay failed: ${error.message}`, "warning");
+        }
+      },
+      () => undefined,
+    );
+    state.egressWatcher.start();
+  };
 
   pi.on("session_start", async (_event, ctx) => {
     state.shuttingDown = false;
     resetAutoApprovals();
     try {
+      initializeUnattendedDenials(ctx);
+      if (unattendedDenialState?.stopped) return;
+      if (unattended && unattendedDenialState && !unattendedAuditTimer) {
+        unattendedAuditTimer = setInterval(() => pollUnattendedAudit(ctx), 200);
+      }
+    } catch (error) {
+      if (unattended) {
+        unattendedDenialState ??= {
+          ...initialUnattendedDenialState("unbound", "unbound"),
+          stopped: true,
+        };
+        unattendedDenialState.stopped = true;
+        stopUnattendedWorker(
+          ctx,
+          `Unattended AgentSH audit initialization failed: ${asError(error).message}`,
+        );
+      }
+      return;
+    }
+    try {
       await attachOrStart(state, ctx, { notifyOnSuccess: false });
     } catch {
       // Status bar carries the error. Avoid startup notification spam.
+    }
+    try {
+      await connectStandaloneEgressApprovals(ctx);
+    } catch (error) {
+      if (unattended && unattendedDenialState) {
+        unattendedDenialState.stopped = true;
+        persistUnattendedDenialState();
+        stopUnattendedWorker(
+          ctx,
+          `Unattended Draft egress approval binding failed: ${asError(error).message}`,
+        );
+      } else {
+        notify(
+          ctx,
+          `AgentSH Draft egress approval binding failed: ${asError(error).message}`,
+          "error",
+        );
+      }
     }
   });
 
@@ -5127,6 +5418,14 @@ export default function sandbox(pi: ExtensionAPI) {
     if (reason) failAgentSHChildRun(reason, () => ctx.abort());
   });
   pi.on("tool_call", async (event, ctx) => {
+    if (unattendedDenialState?.stopped) {
+      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+      return {
+        block: true,
+        reason: escalationMessage(unattendedDenialState),
+        terminate: true,
+      };
+    }
     if (!["bash", "write", "edit", "read"].includes(event.toolName)) return;
     const reason = childSupervisorUnavailable();
     if (!reason) return;
@@ -5136,7 +5435,10 @@ export default function sandbox(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async (event) => {
     state.shuttingDown = true;
+    if (unattendedAuditTimer) clearInterval(unattendedAuditTimer);
+    unattendedAuditTimer = undefined;
     state.watcher?.stop();
+    state.egressWatcher?.stop();
     for (const controller of state.promptAbortControllers.values()) controller.abort();
     const clients = new Set([state.client, state.connectingClient]);
     await Promise.all(
@@ -5325,14 +5627,24 @@ export default function sandbox(pi: ExtensionAPI) {
           "Ordinary project reads are native unless PI_AGENTSH_READ_MODE=supervised.",
         parameters: ReadParams,
         async execute(toolCallId, params, signal, _onUpdate, ctx) {
-          const result = await requireClient(state).readFile(params.path, {
-            cwd: effectiveSupervisorCwd(ctx, state.executionTarget),
-            offset: params.offset,
-            limit: params.limit,
-            actor: parentActor(toolCallId, "Pi read tool"),
-            signal,
-          });
-          return { content: contentFromReadResult(result), details: (result as any)?.details };
+          try {
+            const result = await requireClient(state).readFile(params.path, {
+              cwd: effectiveSupervisorCwd(ctx, state.executionTarget),
+              offset: params.offset,
+              limit: params.limit,
+              actor: parentActor(toolCallId, "Pi read tool"),
+              signal,
+            });
+            return { content: contentFromReadResult(result), details: (result as any)?.details };
+          } catch (error) {
+            const details = typedRestPolicyDenial(error);
+            if (!details) throw error;
+            return {
+              content: [{ type: "text", text: details.message }],
+              details,
+              isError: true,
+            };
+          }
         },
       });
     }
@@ -5343,15 +5655,25 @@ export default function sandbox(pi: ExtensionAPI) {
       description: "Write content to a file through the AgentSH session supervisor.",
       parameters: WriteParams,
       async execute(toolCallId, params, signal, _onUpdate, ctx) {
-        const result = await requireClient(state).writeFile(params.path, params.content, {
-          cwd: effectiveSupervisorCwd(ctx, state.executionTarget),
-          actor: parentActor(toolCallId, "Pi write tool"),
-          signal,
-        });
-        return {
-          content: [{ type: "text", text: textFromResult(result, `Wrote ${params.path}`) }],
-          details: undefined,
-        };
+        try {
+          const result = await requireClient(state).writeFile(params.path, params.content, {
+            cwd: effectiveSupervisorCwd(ctx, state.executionTarget),
+            actor: parentActor(toolCallId, "Pi write tool"),
+            signal,
+          });
+          return {
+            content: [{ type: "text", text: textFromResult(result, `Wrote ${params.path}`) }],
+            details: undefined,
+          };
+        } catch (error) {
+          const details = typedRestPolicyDenial(error);
+          if (!details) throw error;
+          return {
+            content: [{ type: "text", text: details.message }],
+            details,
+            isError: true,
+          };
+        }
       },
     });
 
@@ -5369,15 +5691,25 @@ export default function sandbox(pi: ExtensionAPI) {
         return renderSandboxEditToolResult(result, options, theme, context);
       },
       async execute(toolCallId, params, signal, _onUpdate, ctx) {
-        const result = await requireClient(state).editFile(params.path, params.edits, {
-          cwd: effectiveSupervisorCwd(ctx, state.executionTarget),
-          actor: parentActor(toolCallId, "Pi edit tool"),
-          signal,
-        });
-        return {
-          content: [{ type: "text", text: textFromResult(result, `Edited ${params.path}`) }],
-          details: (result as any)?.details || { diff: (result as any)?.diff },
-        };
+        try {
+          const result = await requireClient(state).editFile(params.path, params.edits, {
+            cwd: effectiveSupervisorCwd(ctx, state.executionTarget),
+            actor: parentActor(toolCallId, "Pi edit tool"),
+            signal,
+          });
+          return {
+            content: [{ type: "text", text: textFromResult(result, `Edited ${params.path}`) }],
+            details: (result as any)?.details || { diff: (result as any)?.diff },
+          };
+        } catch (error) {
+          const details = typedRestPolicyDenial(error);
+          if (!details) throw error;
+          return {
+            content: [{ type: "text", text: details.message }],
+            details,
+            isError: true,
+          };
+        }
       },
     });
   }
@@ -5820,11 +6152,76 @@ export default function sandbox(pi: ExtensionAPI) {
   };
   if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
 
-  pi.on("tool_result", (event) => {
-    if (event.toolName !== "bash" || event.isError) return;
-    const details = event.details as { backend?: string; failed?: boolean } | undefined;
-    if (details?.backend === "agentsh" && details.failed === true) {
-      return { isError: true };
+  const endedToolCalls = new Set<string>();
+  pi.on("tool_result", (event, ctx) => {
+    let content = event.content;
+    let isError = event.isError;
+    let changed = false;
+    if (unattendedDenialState) {
+      pollUnattendedAudit(ctx);
+      const hostDenials = pendingAuditDenials.splice(0);
+      const localReason = event.isError
+        ? localDenialReason(event.toolName, event.details)
+        : undefined;
+      if (
+        localReason &&
+        !unattendedDenialState.stopped &&
+        hostDenials.length === 0 &&
+        !endedToolCalls.has(event.toolCallId)
+      ) {
+        recordLocalDenial(unattendedDenialState, `local:${event.toolCallId}`);
+        endedToolCalls.add(event.toolCallId);
+        persistUnattendedDenialState();
+      }
+      if (hostDenials.length) {
+        const messages = hostDenials.map((denial) => {
+          const context = [denial.target, denial.rule].filter(Boolean).join(" / ");
+          return (
+            `AgentSH host egress denied${context ? ` (${context})` : ""}: ` +
+            (denial.reason || "network policy denied the connection")
+          );
+        });
+        content = [...content, { type: "text", text: messages.join("\n") }];
+        isError = true;
+        changed = true;
+      }
+      if (unattendedDenialState.stopped) {
+        const escalation = escalationMessage(unattendedDenialState);
+        content = [...content, { type: "text", text: escalation }];
+        isError = true;
+        changed = true;
+        stopUnattendedWorker(
+          ctx,
+          escalation,
+          [
+            ...hostDenials.map((denial) => denial.reason),
+            ...(localReason ? [localReason] : []),
+          ].filter((reason): reason is string => Boolean(reason)),
+        );
+      }
     }
+    if (event.toolName === "bash" && !isError) {
+      const details = event.details as { backend?: string; failed?: boolean } | undefined;
+      if (details?.backend === "agentsh" && details.failed === true) isError = true;
+    }
+    return changed || isError !== event.isError ? { content, isError } : undefined;
+  });
+
+  pi.on("tool_execution_end", (event, ctx) => {
+    if (
+      !unattendedDenialState ||
+      unattendedDenialState.stopped ||
+      event.durationMs !== undefined ||
+      !event.isError ||
+      endedToolCalls.has(event.toolCallId)
+    )
+      return;
+    const reason = localDenialReason(event.toolName, (event.result as any)?.details);
+    if (!reason) return;
+    recordLocalDenial(unattendedDenialState, `local:${event.toolCallId}`);
+    endedToolCalls.add(event.toolCallId);
+    persistUnattendedDenialState();
+    if (unattendedDenialState.stopped)
+      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState), [reason]);
   });
 }

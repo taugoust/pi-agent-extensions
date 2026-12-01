@@ -1128,8 +1128,11 @@ try {
   try {
     const jobsBefore = (await store.listIds()).length;
     approvalAnswer = async () => ({ approved: false, reason: "denied in Pi" });
-    await assert.rejects(
-      call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog }),
+    const deniedAdoption = await call({ action: "adopt", pid: adoptee.pid, log_path: adoptedLog });
+    assert.equal(deniedAdoption.isError, true);
+    assert.equal(deniedAdoption.details.failureKind, "policy_or_approval_denial");
+    assert.match(
+      deniedAdoption.content[0].text,
       /Adopting process pid \d+ was not approved: denied in Pi/,
     );
     assert.equal((await store.listIds()).length, jobsBefore, "a refused adoption created a job");
@@ -1224,10 +1227,10 @@ try {
     execFileSync(tmux, ["-S", paneSocket, "send-keys", "-t", pane, ...input]);
   const jobsBeforePane = (await store.listIds()).length;
   approvalAnswer = async () => ({ approved: false });
-  await assert.rejects(
-    call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket }),
-    new RegExp(`Adopting pane ${paneId} was not approved`),
-  );
+  const refusedPane = await call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket });
+  assert.equal(refusedPane.isError, true);
+  assert.equal(refusedPane.details.failureKind, "policy_or_approval_denial");
+  assert.match(refusedPane.content[0].text, new RegExp(`Adopting pane ${paneId} was not approved`));
   assert.equal((await store.listIds()).length, jobsBeforePane, "a refused pane was adopted");
   const paneApproval = approvals.at(-1);
   assert.equal(paneApproval.kind, "pane");
@@ -1523,28 +1526,28 @@ try {
 
   // Secret-looking arguments never leave Pi, and every process of the foreground job is listed.
   approvalAnswer = async () => ({ approved: false });
-  await assert.rejects(
-    call({
-      action: "adopt",
-      pane_id: newPane("bash -c 'sleep 300; true' job --password=hunter2"),
-      tmux_socket: paneSocket,
-    }),
-    /was not approved/,
-  );
+  const refusedSecretPane = await call({
+    action: "adopt",
+    pane_id: newPane("bash -c 'sleep 300; true' job --password=hunter2"),
+    tmux_socket: paneSocket,
+  });
+  assert.equal(refusedSecretPane.isError, true);
+  assert.equal(refusedSecretPane.details.failureKind, "policy_or_approval_denial");
+  assert.match(refusedSecretPane.content[0].text, /was not approved/);
   approvalAnswer = approve;
   assert.match(approvals.at(-1).subject.cmdline, /--password=\*\*\* \| sleep 300/);
   assert.doesNotMatch(JSON.stringify(approvals.at(-1)), /hunter2/);
   // Control characters (tabs too) and format characters are stripped before sending, the
   // summary is one line and the actor a flat map of strings.
   approvalAnswer = async () => ({ approved: false });
-  await assert.rejects(
-    call({
-      action: "adopt",
-      pane_id: newPane("bash -c 'sleep 300; true' 'a\u2060b\tc'"),
-      tmux_socket: paneSocket,
-    }),
-    /was not approved/,
-  );
+  const refusedCleanPane = await call({
+    action: "adopt",
+    pane_id: newPane("bash -c 'sleep 300; true' 'a\u2060b\tc'"),
+    tmux_socket: paneSocket,
+  });
+  assert.equal(refusedCleanPane.isError, true);
+  assert.equal(refusedCleanPane.details.failureKind, "policy_or_approval_denial");
+  assert.match(refusedCleanPane.content[0].text, /was not approved/);
   approvalAnswer = approve;
   const cleaned = approvals.at(-1);
   assert.match(cleaned.subject.cmdline, /ab c/);

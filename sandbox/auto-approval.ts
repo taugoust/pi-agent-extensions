@@ -39,8 +39,9 @@ import {
 // Requests that go to the user without a model call.
 // ---------------------------------------------------------------------------
 
-/** Approval kinds that change policy or trust, not single accesses. */
+/** Approval kinds and harness rules that always remain human-only. */
 const NEVER_AUTO_KINDS = new Set(["policy_overlay", "skillcheck", "package"]);
+const NEVER_AUTO_RULES = new Set(["approve-restricted-draft-landing"]);
 
 /** Kinds the classifier may judge. Anything else goes to the user. */
 const CLASSIFIABLE_KINDS = new Set([
@@ -63,6 +64,24 @@ function stringList(value: unknown) {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
+export function draftEgressContextFields(approval: ApprovalRequest) {
+  const kind = (approval.kind || "").trim().toLowerCase();
+  const draftSessionId = text(approval.fields?.draft_session_id);
+  const guestKind = text(approval.fields?.guest_kind);
+  if (
+    !draftSessionId ||
+    !/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+      draftSessionId,
+    ) ||
+    !["network", "dns"].includes(kind) ||
+    !guestKind ||
+    !["network", "dns"].includes(guestKind) ||
+    (kind !== guestKind && !(kind === "network" && guestKind === "dns"))
+  )
+    return undefined;
+  return { draft_session_id: draftSessionId, guest_kind: guestKind };
+}
+
 function approvalPath(approval: ApprovalRequest) {
   return text(approval.fields?.path) || text(approval.target);
 }
@@ -82,6 +101,8 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
   const rule = (approval.rule || "").trim();
   if (rule.toLowerCase().startsWith("base-")) return `base policy rule ${rule}`;
+  if (NEVER_AUTO_RULES.has(rule.toLowerCase()))
+    return `harness-level approval rule ${rule} goes to the user`;
   if (NEVER_AUTO_KINDS.has(kind)) return `${kind} approvals go to the user`;
   if (!CLASSIFIABLE_KINDS.has(kind)) return `unsupported approval kind ${kind || "(none)"}`;
 
@@ -487,9 +508,11 @@ export function classifierRequest(
     const source = context.recentToolCalls?.at(-transcript.recent_tool_calls.length + index);
     item.truncated ||= Boolean(source?.truncated);
   });
+  const draftEgress = draftEgressContextFields(approval);
   return {
     request: {
       kind: (approval.kind || "").trim(),
+      ...(draftEgress || {}),
       rule: text(approval.rule),
       target: text(approval.target),
       path: text(fields.path),
