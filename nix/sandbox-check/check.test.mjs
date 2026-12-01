@@ -2037,6 +2037,7 @@ async function main() {
   await check("REST subagent child stays attached without approval access", async () => {
     clearAgentSHEnv();
     process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "parent-owned-control-token";
     process.env.PI_AGENTSH_APPROVAL_POLL_MS = "10";
     const sessionId = "sess-child-capability";
     const supervisor = await withRestSupervisor(async (request) => {
@@ -2052,7 +2053,35 @@ async function main() {
         request.method === "POST" &&
         request.url === "/api/v1/sessions/" + sessionId + "/tools/exec_bash"
       ) {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "child execution request forwarded the parent's detached control token",
+        );
         return { ok: true, result: { exit_code: 0, stdout: "child-ok", stderr: "" } };
+      }
+      if (
+        request.method === "POST" &&
+        request.url === "/api/v1/sessions/" + sessionId + "/tools/spawn_subagent"
+      ) {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "child shared launch forwarded the parent's detached control token",
+        );
+        return {
+          ndjsonChunks: [
+            Buffer.from(
+              JSON.stringify({
+                event: "done",
+                ok: true,
+                result: {
+                  mode: "single",
+                  final: "child shared result",
+                  results: [{ label: "child", task: "child shared", exit_code: 0, final: "ok" }],
+                },
+              }) + "\n",
+            ),
+          ],
+        };
       }
       return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
     });
@@ -2095,6 +2124,22 @@ async function main() {
       assert(
         exec?.headers["x-agentsh-child-capability"] === fixtureCapability,
         "subagent child bash omitted its capability",
+      );
+      await pi.tools
+        .get("subagent")
+        .execute(
+          "child-shared-launch",
+          { task: "child shared", acceptance: ["Shared launch does not use a parent credential"] },
+          undefined,
+          undefined,
+          ctx,
+        );
+      const childLaunch = supervisor.requests.find((request) =>
+        request.url.endsWith("/tools/spawn_subagent"),
+      );
+      assert(
+        childLaunch?.headers["x-agentsh-detached-control-token"] === undefined,
+        "subagent child launch forwarded the parent's detached control token",
       );
     } finally {
       await shutdownSession(pi);
@@ -3675,6 +3720,109 @@ async function main() {
     } finally {
       unbind();
     }
+
+    const nestedRequests = [
+      { task: "draft launch", mode: "draft" },
+      { mode: "draft", action: "review", draft_id: "session-example" },
+      { tasks: [{ task: "nested draft", mode: "draft" }] },
+      { chain: [{ task: "nested disposition", action: "discard", draft_id: "session-example" }] },
+    ];
+    const requestCountBeforeNested = supervisor.requests.filter((request) =>
+      request.url.endsWith("/tools/spawn_subagent"),
+    ).length;
+    process.env.PI_AUTO = "1";
+    for (const [index, params] of nestedRequests.entries()) {
+      let refused = false;
+      try {
+        await subagentTool.execute("nested-draft-" + index, params, undefined, undefined, ctx);
+      } catch {
+        refused = true;
+      }
+      assert(refused, "nested worker accepted a Draft request");
+    }
+    assert(
+      supervisor.requests.filter((request) => request.url.endsWith("/tools/spawn_subagent"))
+        .length === requestCountBeforeNested,
+      "nested Draft refusal reached the supervisor",
+    );
+
+    const sharedRequests = [
+      {
+        task: "shared single",
+        acceptance: ["Single request reaches this session"],
+      },
+      {
+        tasks: [{ task: "shared parallel", acceptance: ["Parallel request reaches this session"] }],
+      },
+      {
+        chain: [{ task: "shared chain", acceptance: ["Chain request reaches this session"] }],
+      },
+    ];
+    for (const [index, params] of sharedRequests.entries()) {
+      await subagentTool.execute("nested-shared-" + index, params, undefined, undefined, ctx);
+    }
+    delete process.env.PI_AUTO;
+    const sharedDispatchCount = supervisor.requests.filter((request) =>
+      request.url.endsWith("/tools/spawn_subagent"),
+    ).length;
+    assert(
+      sharedDispatchCount === requestCountBeforeNested + sharedRequests.length,
+      "shared nested requests were not forwarded to the owning session",
+    );
+    const nestedWorkerMarkers = [
+      { name: "AgentSH child capability", key: "AGENTSH_CHILD_CAPABILITY", value: "A".repeat(43) },
+      { name: "AgentSH subagent identity", key: "AGENTSH_SUBAGENT_ID", value: "fixture-child" },
+      { name: "Pi subagent identity", key: "PI_SUBAGENT_ID", value: "fixture-pi-child" },
+      { name: "AgentSH subagent depth", key: "AGENTSH_SUBAGENT_DEPTH", value: "1" },
+    ];
+    for (const [index, marker] of nestedWorkerMarkers.entries()) {
+      delete process.env.AGENTSH_CHILD_CAPABILITY;
+      delete process.env.AGENTSH_SUBAGENT_ID;
+      delete process.env.PI_SUBAGENT_ID;
+      delete process.env.AGENTSH_SUBAGENT_DEPTH;
+      process.env[marker.key] = marker.value;
+      const dispatchCountBeforeMarker = supervisor.requests.filter((request) =>
+        request.url.endsWith("/tools/spawn_subagent"),
+      ).length;
+      let refused = false;
+      try {
+        await subagentTool.execute(
+          "nested-marker-draft-" + index,
+          { mode: "draft", task: "draft launch" },
+          undefined,
+          undefined,
+          ctx,
+        );
+      } catch {
+        refused = true;
+      }
+      assert(refused, marker.name + " accepted a Draft request");
+      assert(
+        supervisor.requests.filter((request) => request.url.endsWith("/tools/spawn_subagent"))
+          .length === dispatchCountBeforeMarker,
+        marker.name + " caused a supervisor dispatch",
+      );
+    }
+    delete process.env.AGENTSH_CHILD_CAPABILITY;
+    delete process.env.AGENTSH_SUBAGENT_ID;
+    delete process.env.PI_SUBAGENT_ID;
+    delete process.env.AGENTSH_SUBAGENT_DEPTH;
+    assert(
+      sharedDispatchCount - requestCountBeforeNested === sharedRequests.length,
+      "shared requests were not forwarded while PI_AUTO was set",
+    );
+    for (const request of supervisor.requests.filter((candidate) =>
+      candidate.url.endsWith("/tools/spawn_subagent"),
+    )) {
+      assert(
+        request.url === "/api/v1/sessions/sess-subagent-model/tools/spawn_subagent",
+        "nested shared request left its owning session",
+      );
+    }
+    delete process.env.PI_AUTO;
+    delete process.env.AGENTSH_CHILD_CAPABILITY;
+    delete process.env.AGENTSH_SUBAGENT_ID;
+
     await shutdownSession(timeoutOptInPi);
     await shutdownSession(pi);
     await supervisor.close();
@@ -3746,8 +3894,23 @@ async function main() {
     const emojiOffset = bytes.indexOf(Buffer.from("🌍", "utf8"));
     assert(emojiOffset >= 0, "UTF-8 fixture did not contain the expected emoji");
 
+    const parentControlToken = "fixture-parent-control-token";
     const supervisor = await withRestSupervisor(async (request) => {
+      if (
+        request.method === "POST" &&
+        request.url.includes("/api/v1/sessions/sess-subagent-stream/tools/spawn_subagent")
+      ) {
+        assert(
+          process.env.PI_AUTO === "1" &&
+            request.headers["x-agentsh-detached-control-token"] === parentControlToken,
+          "pi-auto parent subagent launch or cancellation omitted its detached control token",
+        );
+      }
       if (request.method === "GET" && request.url === "/api/v1/sessions/sess-subagent-stream") {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "unrelated session metadata request carried the detached control token",
+        );
         return {
           id: "sess-subagent-stream",
           session_id: "sess-subagent-stream",
@@ -3760,6 +3923,10 @@ async function main() {
         request.method === "POST" &&
         request.url === "/api/v1/sessions/sess-subagent-stream/tools/exec_bash"
       ) {
+        assert(
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+          "unrelated execution request carried the detached control token",
+        );
         return {
           ok: true,
           result: {
@@ -4288,6 +4455,8 @@ async function main() {
     });
     process.env.AGENTSH_SESSION_ID = "sess-subagent-stream";
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    process.env.AGENTSH_DETACHED_CONTROL_TOKEN = parentControlToken;
+    process.env.PI_AUTO = "1";
     process.env.PI_AGENTSH_READ_MODE = "supervised";
     process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT = "1";
     const pi = createPi();
