@@ -52,8 +52,13 @@ function createPi() {
   const tools = new Map();
   const commandRegistrations = [];
   const toolRegistrations = [];
+  const entries = [];
   return {
     handlers,
+    entries,
+    appendEntry(customType, data) {
+      entries.push({ type: "custom", customType, data });
+    },
     commands,
     tools,
     commandRegistrations,
@@ -85,6 +90,7 @@ function createContext({
   model = { provider: "fixture-provider", id: "parent-main" },
   cwd = process.cwd(),
   sessionId = createFixtureSessionId(),
+  entries,
 } = {}) {
   const statuses = [];
   const notifications = [];
@@ -163,9 +169,18 @@ function createContext({
     selectCalls,
     customCalls,
     ui,
+    abortCalls: 0,
+    shutdownCalls: 0,
+    abort() {
+      this.abortCalls += 1;
+    },
+    shutdown() {
+      this.shutdownCalls += 1;
+    },
     sessionManager: {
       getSessionId: () => sessionId,
       getSessionFile: () => process.env.TMPDIR + "/agent/sessions/" + sessionId + ".jsonl",
+      getBranch: () => entries ?? [],
     },
     isIdle: () => false,
   };
@@ -187,7 +202,7 @@ async function applyToolResultHandlers(pi, toolName, result, ctx, input = {}) {
     input,
     content: result.content,
     details: result.details,
-    isError: false,
+    isError: result.isError === true,
   };
   const handlers = pi.handlers.get("tool_result") ?? [];
   for (const handler of handlers) {
@@ -1302,6 +1317,7 @@ async function main() {
         return childAnswered ? "Deny once" : "Allow once";
       };
       const classified = [];
+      let classifierAnswer = { decision: "approve", reason: "the user asked to follow it" };
       ctx.modelRegistry.streamSimple = (_model, context) => {
         classified.push(JSON.parse(context.messages[0].content[1].text));
         return {
@@ -1311,7 +1327,7 @@ async function main() {
               {
                 type: "toolCall",
                 name: "approval_decision",
-                arguments: { decision: "approve", reason: "the user asked to follow it" },
+                arguments: classifierAnswer,
               },
             ],
           }),
@@ -1403,6 +1419,112 @@ async function main() {
           autoResolution.scope === "once",
         "the classifier approval was not once: " + JSON.stringify(autoResolution),
       );
+
+      // Authenticated Draft egress refusals are returned to that Draft, never
+      // turned into a prompt for the supervised parent or its other children.
+      const draftDenialReason = "classifier refused this Draft egress target";
+      classifierAnswer = { decision: "ask", reason: draftDenialReason };
+      const promptsBeforeDraft = ctx.selectCalls.length;
+      const draftEgressApproval = (id, target = "publish.example:443") => ({
+        id,
+        session_id: sessionId,
+        command_id: "subagent-request-1/egress/0123456789abcdef",
+        kind: "network",
+        target,
+        rule: "network-approval",
+        message: "A Draft requests external network access",
+        fields: {
+          draft_session_id: "session-00000000-0000-0000-0000-000000000001",
+          guest_kind: "network",
+          subagent_request: "subagent-request-1",
+        },
+        origin: { actor: { kind: "tool", label: "pi-auto" } },
+      });
+      approvals.push(draftEgressApproval("draft-egress-denial"));
+      const promptsAtDraft = ctx.selectCalls.length;
+      await waitFor(
+        () => resolutions.some((resolution) => resolution.id === "draft-egress-denial"),
+        "classifier refusal for a Draft egress approval was not relayed",
+      );
+      const draftResolution = resolutions.find(
+        (resolution) => resolution.id === "draft-egress-denial",
+      );
+      assert(
+        draftResolution.decision === "deny" &&
+          draftResolution.scope === "once" &&
+          draftResolution.reason === draftDenialReason,
+        "Draft classifier refusal did not preserve its DENY reason: " +
+          JSON.stringify({ draftResolution, classified }),
+      );
+      const draftClassifierRequest = classified.find(
+        (request) => request.request?.target === "publish.example:443",
+      );
+      assert(
+        draftClassifierRequest?.request?.draft_session_id ===
+          "session-00000000-0000-0000-0000-000000000001" &&
+          draftClassifierRequest?.request?.guest_kind === "network",
+        "Draft classifier request omitted its trusted structured environment markers",
+      );
+      assert(
+        ctx.selectCalls.length === promptsBeforeDraft && ctx.selectCalls.length === promptsAtDraft,
+        "Draft classifier refusal prompted the supervised parent",
+      );
+      // A repeated signature is an AutoApprover cache refusal, and must still deny rather than
+      // falling through to the supervised parent's prompt.
+      const classifierCallsBeforeCache = classified.length;
+      approvals.push(draftEgressApproval("draft-egress-cached"));
+      await waitFor(
+        () => resolutions.some((resolution) => resolution.id === "draft-egress-cached"),
+        "cached Draft classifier refusal was not relayed",
+      );
+      const cachedResolution = resolutions.find(
+        (resolution) => resolution.id === "draft-egress-cached",
+      );
+      assert(
+        cachedResolution.decision === "deny" && cachedResolution.reason === draftDenialReason,
+        "cached Draft refusal was not denied with its cached reason",
+      );
+      assert(
+        classified.length === classifierCallsBeforeCache,
+        "cached refusal reran the classifier",
+      );
+
+      // Disabled and unavailable classifiers also deny unattended Draft egress without prompting.
+      process.env.PI_AGENTSH_AUTO_APPROVALS = "0";
+      approvals.push(draftEgressApproval("draft-egress-disabled"));
+      await waitFor(
+        () => resolutions.some((resolution) => resolution.id === "draft-egress-disabled"),
+        "disabled Draft auto-approval was not denied",
+      );
+      assert(
+        resolutions.find((resolution) => resolution.id === "draft-egress-disabled").reason ===
+          "automatic approvals are off",
+        "disabled Draft refusal lost its reason",
+      );
+      delete process.env.PI_AGENTSH_AUTO_APPROVALS;
+      const streamSimple = ctx.modelRegistry.streamSimple;
+      ctx.modelRegistry.streamSimple = () => {
+        throw new Error("fixture classifier transport unavailable");
+      };
+      approvals.push(
+        draftEgressApproval("draft-egress-classifier-failed", "unavailable.example:443"),
+      );
+      await waitFor(
+        () => resolutions.some((resolution) => resolution.id === "draft-egress-classifier-failed"),
+        "unavailable Draft classifier was not denied",
+      );
+      const failedClassifierResolution = resolutions.find(
+        (resolution) => resolution.id === "draft-egress-classifier-failed",
+      );
+      assert(
+        failedClassifierResolution.decision === "deny" &&
+          /classifier (failed|timed out|unavailable)/i.test(failedClassifierResolution.reason),
+        "unavailable Draft classifier did not fail closed with its reason: " +
+          JSON.stringify(failedClassifierResolution),
+      );
+      ctx.modelRegistry.streamSimple = streamSimple;
+      assert(ctx.selectCalls.length === promptsBeforeDraft, "Draft refusal prompted the parent");
+      classifierAnswer = { decision: "approve", reason: "the user asked to follow it" };
 
       // AgentSH child requests use root human messages and the child's own tool calls/task.
       await parentApi.subagentAdapter.execute(
@@ -5733,6 +5855,569 @@ async function main() {
     await supervisor.close();
   });
 
+  // The host broker emits authoritative net_connect audit records, sometimes with
+  // no command_id. The raw unattended worker consumes those records per Draft.
+  await check(
+    "unattended host egress denials are tool errors and stop only their worker",
+    async () => {
+      clearAgentSHEnv();
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-unattended-audit-"));
+      const auditFile = path.join(root, "network-egress.jsonl");
+      const sessionId = "session-00000000-0000-0000-0000-000000000001";
+      const previousEnv = Object.fromEntries(
+        [
+          "PI_AGENTSH_UNATTENDED",
+          "PI_AGENTSH_EGRESS_EVENTS_FILE",
+          "PI_AGENTSH_EGRESS_SESSION_ID",
+          "AGENTSH_HOST_EGRESS_APPROVAL_TOKEN",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID",
+          "AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR",
+        ].map((key) => [key, process.env[key]]),
+      );
+      const previousExitCode = process.exitCode;
+      try {
+        process.env.PI_AGENTSH_UNATTENDED = "1";
+        process.env.PI_AGENTSH_EGRESS_SESSION_ID = sessionId;
+        process.env.AGENTSH_HOST_EGRESS_APPROVAL_TOKEN = "fixture-parent-token";
+        process.env.AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID = "session-parent";
+        process.env.AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR = "/tmp/parent-supervisor.sock";
+
+        process.env.PI_AGENTSH_EGRESS_EVENTS_FILE = path.join(root, "missing-audit.jsonl");
+        const missingPi = createPi();
+        const missingCtx = createContext({ hasUI: false, sessionId });
+        sandbox(missingPi);
+        await startSession(missingPi, missingCtx);
+        assert(missingCtx.abortCalls === 1, "missing host audit did not fail closed at startup");
+        await shutdownSession(missingPi);
+
+        fs.writeFileSync(auditFile, "", { mode: 0o600 });
+        process.env.PI_AGENTSH_EGRESS_EVENTS_FILE = auditFile;
+        const pi = createPi();
+        const entries = pi.entries;
+        const ctx = createContext({ hasUI: false, sessionId, entries });
+        ctx.sessionManager.getBranch = () => entries;
+        sandbox(pi);
+        await startSession(pi, ctx);
+        const untrustedLog = await applyToolResultHandlers(
+          pi,
+          "bash",
+          {
+            content: [{ type: "text", text: "test output: policy denied by fixture" }],
+            details: { backend: "agentsh", failureKind: "child_exit" },
+            isError: true,
+          },
+          ctx,
+        );
+        assert(untrustedLog.isError === true);
+        assert(
+          !entries.some((entry) => entry.customType === "agentsh-unattended-denials-v1") &&
+            ctx.abortCalls === 0,
+          "untrusted command output was counted as an authoritative policy denial",
+        );
+        const emit = async (id, decision, reason = "") => {
+          const record = {
+            id,
+            type: "net_egress_outcome",
+            session_id: sessionId,
+            command_id: "",
+            remote: "blocked.example:443",
+            fields: {
+              outcome_class: decision === "deny" ? "policy_denial" : "success",
+              allowed: decision === "allow",
+              success: decision === "allow",
+              stage: decision === "deny" ? "policy" : "request_complete",
+            },
+            policy: {
+              decision,
+              effective_decision: decision,
+              rule: "host-egress-policy",
+              message: reason,
+            },
+          };
+          fs.appendFileSync(auditFile, JSON.stringify(record) + "\n");
+          return await applyToolResultHandlers(
+            pi,
+            "bash",
+            { content: [{ type: "text", text: "curl failed" }], details: {}, isError: false },
+            ctx,
+          );
+        };
+
+        const first = await emit("egress-1", "deny", "Original host policy reason");
+        assert(first.isError === true, "host denial did not become a tool error");
+        assert(
+          first.content.at(-1).text.includes("Original host policy reason"),
+          "host policy reason was not returned to the model",
+        );
+        let saved = entries.at(-1)?.data;
+        assert(saved.totalDenials === 1 && saved.consecutiveDenials === 1);
+
+        await emit("egress-allow", "allow");
+        saved = entries.at(-1)?.data;
+        assert(saved.totalDenials === 1 && saved.consecutiveDenials === 0);
+
+        const resumedPi = createPi();
+        const resumedEntries = resumedPi.entries;
+        resumedEntries.push(...structuredClone(entries));
+        const resumedCtx = createContext({ hasUI: false, sessionId, entries: resumedEntries });
+        resumedCtx.sessionManager.getBranch = () => resumedEntries;
+        sandbox(resumedPi);
+        await startSession(resumedPi, resumedCtx);
+        const emitResumed = async (id) => {
+          fs.appendFileSync(
+            auditFile,
+            JSON.stringify({
+              id,
+              type: "net_egress_outcome",
+              session_id: sessionId,
+              command_id: "",
+              fields: {
+                outcome_class: "policy_denial",
+                allowed: false,
+                success: false,
+                stage: "policy",
+              },
+              policy: {
+                decision: "deny",
+                effective_decision: "deny",
+                rule: "host-egress-policy",
+                message: "second policy denial",
+              },
+            }) + "\n",
+          );
+          return await applyToolResultHandlers(
+            resumedPi,
+            "bash",
+            { content: [{ type: "text", text: "curl failed" }], details: {}, isError: false },
+            resumedCtx,
+          );
+        };
+        await emitResumed("egress-2");
+        await emitResumed("egress-3");
+        delete process.env.PI_AGENTSH_UNATTENDED;
+        const siblingPi = createPi();
+        const siblingCtx = createContext({ hasUI: false, sessionId: "supervised-sibling" });
+        sandbox(siblingPi);
+        await startSession(siblingPi, siblingCtx);
+        process.env.PI_AGENTSH_UNATTENDED = "1";
+        const stopped = await emitResumed("egress-4");
+        assert(stopped.isError === true, "threshold denial was not an error result");
+        assert(/stop and escalate/i.test(stopped.content.at(-1).text));
+        assert(resumedCtx.abortCalls === 1 && resumedCtx.shutdownCalls === 1);
+        assert(
+          siblingCtx.abortCalls === 0 && siblingCtx.shutdownCalls === 0,
+          "unattended threshold stopped a supervised sibling",
+        );
+        assert(process.exitCode === 1, "unattended worker did not fail its owning run");
+        saved = resumedEntries
+          .filter((entry) => entry.customType === "agentsh-unattended-denials-v1")
+          .at(-1)?.data;
+        assert(saved.totalDenials === 4 && saved.consecutiveDenials === 3 && saved.stopped);
+        const escalationEntry = resumedEntries.at(-1);
+        assert(
+          escalationEntry.customType === "agentsh-unattended-escalation-v1" &&
+            escalationEntry.data.reason.includes("second policy denial"),
+          "idle escalation did not persist the actual egress denial reason",
+        );
+
+        const backgroundSession = "session-00000000-0000-0000-0000-000000000002";
+        const backgroundAudit = path.join(root, "background-audit.jsonl");
+        fs.writeFileSync(backgroundAudit, "", { mode: 0o600 });
+        process.env.PI_AGENTSH_EGRESS_EVENTS_FILE = backgroundAudit;
+        process.env.PI_AGENTSH_EGRESS_SESSION_ID = backgroundSession;
+        const backgroundPi = createPi();
+        const backgroundCtx = createContext({
+          hasUI: false,
+          sessionId: backgroundSession,
+          entries: backgroundPi.entries,
+        });
+        backgroundCtx.sessionManager.getBranch = () => backgroundPi.entries;
+        sandbox(backgroundPi);
+        await startSession(backgroundPi, backgroundCtx);
+        const appendBackgroundDenial = (id) =>
+          fs.appendFileSync(
+            backgroundAudit,
+            JSON.stringify({
+              id,
+              type: "net_egress_outcome",
+              session_id: backgroundSession,
+              command_id: "",
+              fields: {
+                outcome_class: "policy_denial",
+                allowed: false,
+                success: false,
+                stage: "policy",
+              },
+              policy: {
+                decision: "deny",
+                effective_decision: "deny",
+                rule: "host-egress-policy",
+                message: "background egress policy reason",
+              },
+            }) + "\n",
+          );
+        appendBackgroundDenial("background-1");
+        await waitFor(
+          () => backgroundPi.entries.at(-1)?.data?.totalDenials === 1,
+          "idle audit watcher did not count a background egress denial",
+        );
+        const deliveredBackgroundReason = await applyToolResultHandlers(
+          backgroundPi,
+          "background_job",
+          { content: [{ type: "text", text: "Job finished" }], details: {}, isError: false },
+          backgroundCtx,
+        );
+        assert(
+          deliveredBackgroundReason.isError === true &&
+            deliveredBackgroundReason.content
+              .at(-1)
+              .text.includes("background egress policy reason"),
+          "audit watcher lost the reason before a tool result could deliver it",
+        );
+        appendBackgroundDenial("background-2");
+        appendBackgroundDenial("background-3");
+        await waitFor(
+          () => backgroundCtx.shutdownCalls === 1,
+          "background denials did not stop the unattended worker while idle",
+        );
+        assert(backgroundCtx.abortCalls === 1, "idle audit threshold did not abort its worker");
+        const idleEscalation = backgroundPi.entries.at(-1);
+        assert(
+          idleEscalation.customType === "agentsh-unattended-escalation-v1" &&
+            idleEscalation.data.reason.includes("background egress policy reason"),
+          "idle background escalation omitted the actual denial reason",
+        );
+        await shutdownSession(backgroundPi);
+
+        const totalSession = "session-00000000-0000-0000-0000-000000000005";
+        const totalAudit = path.join(root, "total-audit.jsonl");
+        fs.writeFileSync(totalAudit, "", { mode: 0o600 });
+        process.env.PI_AGENTSH_EGRESS_EVENTS_FILE = totalAudit;
+        process.env.PI_AGENTSH_EGRESS_SESSION_ID = totalSession;
+        const totalPi = createPi();
+        const totalCtx = createContext({ hasUI: false, sessionId: totalSession });
+        totalCtx.sessionManager.getBranch = () => totalPi.entries;
+        sandbox(totalPi);
+        await startSession(totalPi, totalCtx);
+        const appendDecision = (id, decision) =>
+          fs.appendFileSync(
+            totalAudit,
+            JSON.stringify({
+              id,
+              type: "net_egress_outcome",
+              session_id: totalSession,
+              command_id: "",
+              fields: {
+                outcome_class: decision === "deny" ? "policy_denial" : "success",
+                allowed: decision === "allow",
+                success: decision === "allow",
+                stage: decision === "deny" ? "policy" : "request_complete",
+              },
+              policy: {
+                decision,
+                effective_decision: decision,
+                rule: "host-egress-policy",
+                message: decision === "deny" ? `denial ${id}` : "",
+              },
+            }) + "\n",
+          );
+        const currentTotalState = () =>
+          totalPi.entries
+            .filter((entry) => entry.customType === "agentsh-unattended-denials-v1")
+            .at(-1)?.data;
+        for (let index = 1; index < 20; index++) {
+          appendDecision(`separated-denial-${index}`, "deny");
+          appendDecision(`separated-success-${index}`, "allow");
+          await applyToolResultHandlers(
+            totalPi,
+            "bash",
+            {
+              content: [{ type: "text", text: "network command completed" }],
+              details: {},
+              isError: false,
+            },
+            totalCtx,
+          );
+          const current = currentTotalState();
+          assert(
+            current.totalDenials === index &&
+              current.consecutiveDenials === 0 &&
+              current.stopped === false,
+            `total threshold stopped before denial ${index}`,
+          );
+        }
+        appendDecision("separated-denial-20", "deny");
+        await applyToolResultHandlers(
+          totalPi,
+          "bash",
+          { content: [{ type: "text", text: "network denied" }], details: {}, isError: false },
+          totalCtx,
+        );
+        assert(
+          currentTotalState().totalDenials === 20 &&
+            currentTotalState().consecutiveDenials === 1 &&
+            currentTotalState().stopped === true &&
+            totalCtx.shutdownCalls === 1,
+          "the independent total denial limit did not stop at 20",
+        );
+        assert(
+          totalPi.entries.at(-1).data.reason.includes("denial separated-denial-20"),
+          "20-denial escalation did not report the actual policy reason",
+        );
+        await shutdownSession(totalPi);
+
+        process.env.PI_AGENTSH_EGRESS_EVENTS_FILE = auditFile;
+        process.env.PI_AGENTSH_EGRESS_SESSION_ID = sessionId;
+        const deletedAudit = path.join(root, "deleted-audit.jsonl");
+        const deletedSession = "session-00000000-0000-0000-0000-000000000006";
+        fs.writeFileSync(deletedAudit, "", { mode: 0o600 });
+        process.env.PI_AGENTSH_EGRESS_EVENTS_FILE = deletedAudit;
+        process.env.PI_AGENTSH_EGRESS_SESSION_ID = deletedSession;
+        const deletedPi = createPi();
+        const deletedCtx = createContext({ hasUI: false, sessionId: deletedSession });
+        deletedCtx.sessionManager.getBranch = () => deletedPi.entries;
+        sandbox(deletedPi);
+        await startSession(deletedPi, deletedCtx);
+        fs.rmSync(deletedAudit);
+        await waitFor(
+          () => deletedCtx.shutdownCalls === 1,
+          "deleted host audit did not stop its unattended worker",
+        );
+        assert(deletedCtx.abortCalls === 1, "audit deletion did not abort its owning worker");
+        await shutdownSession(deletedPi);
+
+        const supervisedPi = createPi();
+        const supervisedCtx = createContext({ hasUI: false, sessionId: "supervised-session" });
+        delete process.env.PI_AGENTSH_UNATTENDED;
+        sandbox(supervisedPi);
+        await startSession(supervisedPi, supervisedCtx);
+        assert(supervisedCtx.abortCalls === 0, "supervised session was stopped by worker state");
+        await shutdownSession(resumedPi);
+        await shutdownSession(pi);
+        await shutdownSession(supervisedPi);
+        await shutdownSession(siblingPi);
+      } finally {
+        process.exitCode = previousExitCode;
+        for (const [key, value] of Object.entries(previousEnv)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  await check(
+    "standalone egress approval client uses the existing classifier and prompt slots",
+    async () => {
+      clearAgentSHEnv();
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-egress-control-e2e-"));
+      const socketPath = path.join(root, "control.sock");
+      const metadataPath = path.join(root, "egress-control.json");
+      const auditPath = path.join(root, "network-egress.jsonl");
+      const previousEnv = Object.fromEntries(
+        [
+          "PI_AGENTSH_EGRESS_CONTROL_FILE",
+          "PI_AGENTSH_EGRESS_SESSION_ID",
+          "PI_AGENTSH_EGRESS_EVENTS_FILE",
+          "PI_AGENTSH_UNATTENDED",
+          "PI_AGENTSH_APPROVAL_POLL_MS",
+        ].map((key) => [key, process.env[key]]),
+      );
+      const tokenA = Buffer.alloc(32, 3).toString("base64url");
+      const tokenB = Buffer.alloc(32, 4).toString("base64url");
+      let boundSession = "session-00000000-0000-0000-0000-000000000003";
+      let boundToken = tokenA;
+      let approvals = [];
+      const resolutions = [];
+      const server = http.createServer((request, response) => {
+        const chunks = [];
+        request.on("data", (chunk) => chunks.push(chunk));
+        request.on("end", () => {
+          const body = chunks.length
+            ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
+            : undefined;
+          if (request.headers.authorization !== `Bearer ${boundToken}`) {
+            response.writeHead(401).end();
+            return;
+          }
+          if (request.method === "GET" && request.url.endsWith("/approvals/hello")) {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ session_id: boundSession }));
+            return;
+          }
+          if (request.method === "GET" && request.url.endsWith("/approvals")) {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ approvals }));
+            return;
+          }
+          const resolve = /^\/api\/v1\/sessions\/[^/]+\/approvals\/([^/]+)$/.exec(
+            request.url || "",
+          );
+          if (request.method === "POST" && resolve) {
+            resolutions.push({ id: resolve[1], ...body });
+            approvals = approvals.filter((approval) => approval.id !== resolve[1]);
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ resolved: true }));
+            return;
+          }
+          response.writeHead(404).end();
+        });
+      });
+      const writeBinding = (sessionId, token) => {
+        boundSession = sessionId;
+        boundToken = token;
+        fs.writeFileSync(
+          metadataPath,
+          JSON.stringify({
+            schema_version: 1,
+            session_id: sessionId,
+            socket_path: socketPath,
+            token,
+          }),
+          { mode: 0o600 },
+        );
+        fs.chmodSync(metadataPath, 0o600);
+      };
+      const makeApproval = (id, sessionId) => ({
+        id,
+        session_id: sessionId,
+        kind: "network",
+        target: "standalone.example:443",
+        rule: "network-approval",
+        message: "A Draft requests network access",
+        fields: { draft_session_id: "spoofed", guest_kind: "dns", keep: "original" },
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(socketPath, () => {
+            server.off("error", reject);
+            resolve();
+          });
+        });
+        process.env.PI_AGENTSH_EGRESS_CONTROL_FILE = metadataPath;
+        process.env.PI_AGENTSH_APPROVAL_POLL_MS = "20";
+        delete process.env.PI_AGENTSH_UNATTENDED;
+        delete process.env.AGENTSH_HOST_EGRESS_APPROVAL_TOKEN;
+        delete process.env.AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE;
+        delete process.env.AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID;
+        delete process.env.AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR;
+
+        // Interactive standalone Drafts classify first, then ask their own user.
+        writeBinding(boundSession, tokenA);
+        process.env.PI_AGENTSH_EGRESS_SESSION_ID = boundSession;
+        approvals = [makeApproval("interactive-egress", boundSession)];
+        const interactivePi = createPi();
+        const interactiveCtx = createContext({ hasUI: true, cwd: root });
+        const classifierPayloads = [];
+        interactiveCtx.modelRegistry.streamSimple = (_model, context) => {
+          classifierPayloads.push(JSON.parse(context.messages[0].content[1].text));
+          return {
+            result: async () => ({
+              stopReason: "toolUse",
+              content: [
+                {
+                  type: "toolCall",
+                  name: "approval_decision",
+                  arguments: { decision: "ask", reason: "classifier asked for human review" },
+                },
+              ],
+            }),
+          };
+        };
+        interactiveCtx.ui.select = async (_title, choices) => {
+          interactiveCtx.selectCalls.push({ choices });
+          return choices.includes("Allow once") ? "Allow once" : choices[1];
+        };
+        sandbox(interactivePi);
+        await startSession(interactivePi, interactiveCtx);
+        await waitFor(
+          () => resolutions.some((resolution) => resolution.id === "interactive-egress"),
+          "interactive standalone Draft did not reach its human approval prompt",
+        );
+        const interactiveResolution = resolutions.find(
+          (resolution) => resolution.id === "interactive-egress",
+        );
+        assert(
+          interactiveResolution.approved === true,
+          "interactive user approval was not honored",
+        );
+        assert(
+          interactiveCtx.selectCalls.length === 1,
+          "interactive egress did not prompt its user",
+        );
+        assert(
+          classifierPayloads[0]?.request?.draft_session_id === boundSession &&
+            classifierPayloads[0]?.request?.guest_kind === "network",
+          "standalone classifier omitted descriptor-bound Draft markers",
+        );
+        assert(
+          classifierPayloads[0]?.request?.policy_message === "A Draft requests network access",
+          "standalone classifier lost the broker's approval reason",
+        );
+        await shutdownSession(interactivePi);
+
+        // Explicitly unattended standalone workers deny classifier refusals to the local broker.
+        const unattendedSession = "session-00000000-0000-0000-0000-000000000004";
+        writeBinding(unattendedSession, tokenB);
+        process.env.PI_AGENTSH_EGRESS_SESSION_ID = unattendedSession;
+        process.env.PI_AGENTSH_EGRESS_EVENTS_FILE = auditPath;
+        process.env.PI_AGENTSH_UNATTENDED = "1";
+        fs.writeFileSync(auditPath, "", { mode: 0o600 });
+        fs.chmodSync(auditPath, 0o600);
+        approvals = [makeApproval("unattended-egress", unattendedSession)];
+        const unattendedPi = createPi();
+        const unattendedCtx = createContext({ hasUI: false, cwd: root });
+        const unattendedPayloads = [];
+        unattendedCtx.modelRegistry.streamSimple = (_model, context) => {
+          unattendedPayloads.push(JSON.parse(context.messages[0].content[1].text));
+          return {
+            result: async () => ({
+              stopReason: "toolUse",
+              content: [
+                {
+                  type: "toolCall",
+                  name: "approval_decision",
+                  arguments: { decision: "ask", reason: "unattended classifier refusal" },
+                },
+              ],
+            }),
+          };
+        };
+        sandbox(unattendedPi);
+        await startSession(unattendedPi, unattendedCtx);
+        await waitFor(
+          () => resolutions.some((resolution) => resolution.id === "unattended-egress"),
+          "unattended standalone Draft denial was not returned to its broker",
+        );
+        const unattendedResolution = resolutions.find(
+          (resolution) => resolution.id === "unattended-egress",
+        );
+        assert(
+          unattendedResolution.approved === false &&
+            unattendedResolution.reason === "unattended classifier refusal" &&
+            unattendedResolution.scope === "once",
+          "unattended standalone egress refusal lost its reason or was not denied once",
+        );
+        assert(unattendedCtx.selectCalls.length === 0, "unattended egress prompted a human");
+        assert(
+          unattendedPayloads[0]?.request?.draft_session_id === unattendedSession &&
+            unattendedPayloads[0]?.request?.guest_kind === "network",
+          "unattended classifier omitted descriptor-bound Draft markers",
+        );
+        await shutdownSession(unattendedPi);
+      } finally {
+        await new Promise((resolve) => server.close(() => resolve()));
+        for (const [key, value] of Object.entries(previousEnv)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   // Typed AgentSH REST failures render as domain errors without exposing
   // transport framing, internal paths, or raw response bodies.
   await check("typed AgentSH REST failures", async () => {
@@ -5853,7 +6538,9 @@ async function main() {
     const subagentTool = pi.tools.get("subagent");
     const capture = async (run) => {
       try {
-        await run();
+        const result = await run();
+        if (result?.isError === true)
+          return result.content.map((block) => block.text || "").join("\n");
         throw new Error("expected domain failure");
       } catch (error) {
         return String(error);

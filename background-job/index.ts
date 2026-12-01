@@ -121,6 +121,16 @@ function executionMode(startup: ReturnType<typeof classifyAgentSHStartup>): Exec
 }
 
 /** The part of the sandbox's AgentSH API (sandbox/api.ts) that supervised jobs use. */
+class AgentSHApprovalDeniedError extends Error {
+  readonly backend = "agentsh";
+  readonly failureKind = "policy_or_approval_denial";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "AgentSHApprovalDeniedError";
+  }
+}
+
 export type SupervisorAPI = {
   getSupervisorState(): {
     active: boolean;
@@ -294,7 +304,7 @@ export function adoptionGate(
       const subject: Record<string, string> = body.subject;
       const answer = await api.requestApproval(body, { signal });
       if (answer?.approved !== true)
-        throw new Error(
+        throw new AgentSHApprovalDeniedError(
           `Adopting ${request.kind} ${what} was not approved` +
             `${answer?.reason ? `: ${answer.reason}` : ""}`,
         );
@@ -1579,6 +1589,18 @@ export default function backgroundJob(pi: ExtensionAPI) {
         }
         await updateStatus(ctx);
         return response!;
+      } catch (error) {
+        if (!(error instanceof AgentSHApprovalDeniedError)) throw error;
+        return {
+          content: [{ type: "text", text: error.message }],
+          details: {
+            backend: error.backend,
+            failed: true,
+            failureKind: error.failureKind,
+            message: error.message,
+          },
+          isError: true,
+        };
       } finally {
         releaseOperation();
       }
