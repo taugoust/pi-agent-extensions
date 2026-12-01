@@ -5,6 +5,7 @@ import {
   QUIET_STATE_RECEIPT_CUSTOM_TYPE,
   type QuietUpdate,
 } from "./quiet-state.js";
+import { installWakeAdmission } from "./idle-admission.js";
 let serial = 0;
 function fixture(t: any, retained: any[] = []) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1800000000000 });
@@ -176,6 +177,80 @@ test(
     await f.stop();
   },
 );
+test("cancelled autonomous admission keeps pending guidance retryable", async (t) => {
+  const f = fixture(t),
+    decisions: Array<"continue" | "cancel"> = ["cancel", "continue"],
+    origins: string[] = [];
+  const uninstall = installWakeAdmission(f.id, {
+    async check(_signal, origin) {
+      origins.push(origin);
+      return decisions.shift() ?? "continue";
+    },
+  });
+  t.after(uninstall);
+  const update = f.request(89);
+  f.setLive([update]);
+  await f.emit("session_start");
+  await f.advance(5);
+  assert.deepEqual(origins, ["autonomous"]);
+  assert.equal(f.messages.length, 0);
+  assert.equal(
+    f.entries.some(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+        entry.data.state === "consumed",
+    ),
+    false,
+    "an automatic admission cancellation is not a user dismissal",
+  );
+  await f.advance(1000);
+  assert.deepEqual(origins, ["autonomous", "autonomous"]);
+  assert.equal(f.messages.length, 1, "the pending request is delivered after retry");
+  assert.equal(
+    f.entries.some(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+        entry.data.state === "delivered",
+    ),
+    true,
+  );
+  await f.stop();
+});
+test("explicit notification Cancel consumes only the dismissed guidance revision", async (t) => {
+  const f = fixture(t),
+    origins: string[] = [];
+  const uninstall = installWakeAdmission(f.id, {
+    async check(_signal, origin) {
+      origins.push(origin);
+      return "cancel";
+    },
+  });
+  t.after(uninstall);
+  f.quiet.enqueue(f.ctx, {
+    kind: "notification",
+    id: "explicit-cancel",
+    child_id: "not-a-valid-child-id",
+    requires_guidance: true,
+    message: "Await explicit dismissal",
+  });
+  await f.emit("session_start");
+  await f.advance(5);
+  assert.deepEqual(origins, ["notification"]);
+  assert.equal(f.messages.length, 0);
+  assert.equal(
+    f.entries.some(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+        entry.data.state === "consumed",
+    ),
+    true,
+    "an explicit user Cancel dismisses this exact revision",
+  );
+  await f.stop();
+});
 test(
   "busy, queued input, modal UI and compaction defer rather than discard " + "requests",
   async (t) => {

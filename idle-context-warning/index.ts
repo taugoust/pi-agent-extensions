@@ -268,7 +268,13 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
           entry.type,
         ),
       )?.id;
-  const SAFE_COMPACTION_INTERLEAVINGS = new Set(["custom_message", "usage", "session_info"]);
+  // Custom entries are metadata-only and do not alter prepared conversational history.
+  const SAFE_COMPACTION_INTERLEAVINGS = new Set([
+    "custom",
+    "custom_message",
+    "usage",
+    "session_info",
+  ]);
   function hasSafeCompactionContext(branch: SessionEntry[], capturedLeaf: string | null): boolean {
     const leafIndex = branch.findIndex((entry) => entry.id === capturedLeaf);
     if (leafIndex < 0) return false;
@@ -441,28 +447,27 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
       compactFailed = false,
       compactCancelled = false,
       compactFailure = "No matching safe compaction was produced";
-    const result = await lane.run(
-      info,
-      origin === "autonomous" ? async (): Promise<Choice> => "compact" : decisionPort(ctx, info),
-      currentSignal,
-      async (compactSignal) => {
-        if (compactSignal.aborted) {
-          compactCancelled = true;
-          return false;
-        }
-        if (identity(ctx) !== initial || contextRevision(ctx) !== revision) return false;
-        const outcome = await compactAndWait(ctx, compactSignal);
-        if (outcome.kind === "complete") revision = contextRevision(ctx);
-        else if (outcome.kind === "cancel") compactCancelled = true;
-        else {
-          compactFailed = true;
-          compactFailure = outcome.reason;
-        }
-        return outcome.kind === "complete";
-      },
-    );
+    const decision =
+      origin === "autonomous" ? async (): Promise<Choice> => "compact" : decisionPort(ctx, info);
+    const result = await lane.run(info, decision, currentSignal, async (compactSignal) => {
+      if (compactSignal.aborted) {
+        compactCancelled = true;
+        return false;
+      }
+      if (identity(ctx) !== initial || contextRevision(ctx) !== revision) return false;
+      const outcome = await compactAndWait(ctx, compactSignal);
+      if (outcome.kind === "complete") revision = contextRevision(ctx);
+      else if (outcome.kind === "cancel") compactCancelled = true;
+      else {
+        compactFailed = true;
+        compactFailure = outcome.reason;
+      }
+      return outcome.kind === "complete";
+    });
     if (currentSignal.aborted && origin !== "submission" && !signal?.aborted)
       throw new DOMException("Idle admission invalidated", "AbortError");
+    if (result === "cancel" && origin === "autonomous" && !signal?.aborted && !compactFailed)
+      throw new DOMException("Idle notification admission invalidated", "AbortError");
     if (currentSignal.aborted || compactCancelled) return "cancel";
     if (compactFailed) {
       if (origin === "submission")
