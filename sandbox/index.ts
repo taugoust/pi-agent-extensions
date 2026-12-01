@@ -829,11 +829,9 @@ function subagentTransportTimeoutMs(executionTimeoutMs: number | undefined): num
 }
 
 export function childExecutionCapabilityHeaders(
-  path: string,
   processEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  // A child's approval requests carry its capability too, so AgentSH relays them to the parent.
-  if (!/\/tools\/(?:exec_bash|request_approval)$/.test(path)) return {};
+  // Every full REST request identifies the child; AgentSH still limits its allowed routes.
   const token = processEnv[AGENTSH_CHILD_CAPABILITY_ENV]?.trim();
   if (!token) return {};
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
@@ -2013,7 +2011,7 @@ function approvalCapabilities(value: unknown): SupervisorMetadata["approvals"] {
   return { request_kinds: [...new Set(kinds)] };
 }
 
-class RestSupervisorClient {
+export class RestSupervisorClient {
   readonly mode = "rest" as const;
   #sessionId: string;
   #expectedSessionId: string;
@@ -2484,31 +2482,35 @@ class RestSupervisorClient {
     }
   }
 
+  #authenticationHeaders(): Record<string, string> {
+    // PI_AUTO alone is a top-level parent, not a child identity. A real child
+    // must never fall back to the parent's token, even if its capability is absent.
+    if (isAgentSHChild()) return childExecutionCapabilityHeaders();
+    return detachedOperatorHeaders(this.#approvalToken ?? detachedControlToken());
+  }
+
   async #requestOnce<T = unknown>(
     method: string,
     path: string,
     body?: unknown,
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<T> {
+    const authenticationHeaders = this.#authenticationHeaders();
     const timeoutMs = options.timeoutMs || CONNECT_TIMEOUT_MS;
     const { signal, cleanup, didTimeout } = abortSignalFrom(options.signal, timeoutMs);
     const payload = body === undefined ? undefined : JSON.stringify(body);
-    const capabilityHeaders = childExecutionCapabilityHeaders(path);
-    const operatorToken = isAgentSHChild() ? "" : (this.#approvalToken ?? detachedControlToken());
-    const operatorHeaders = detachedOperatorHeaders(path, operatorToken);
     try {
       const response = await bufferedHttpRequest({
         request: { socketPath: this.socketPath, host: "unix", path },
         method,
         headers:
           payload === undefined
-            ? { Accept: "application/json", ...capabilityHeaders, ...operatorHeaders }
+            ? { Accept: "application/json", ...authenticationHeaders }
             : {
                 Accept: "application/json",
                 "Content-Type": "application/json",
                 "Content-Length": String(Buffer.byteLength(payload)),
-                ...capabilityHeaders,
-                ...operatorHeaders,
+                ...authenticationHeaders,
               },
         body: payload,
         signal,
@@ -2574,6 +2576,7 @@ class RestSupervisorClient {
       onEvent?: (message: SupervisorMessage) => void;
     } = {},
   ): Promise<unknown> {
+    const authenticationHeaders = this.#authenticationHeaders();
     const timeoutMs = options.timeoutMs || CONNECT_TIMEOUT_MS;
     const { signal, cleanup, didTimeout } = abortSignalFrom(options.signal, timeoutMs);
     let socketTimedOut = false;
@@ -2627,10 +2630,7 @@ class RestSupervisorClient {
             Accept: "application/x-ndjson",
             "Content-Type": "application/json",
             "Content-Length": Buffer.byteLength(payload),
-            ...detachedOperatorHeaders(
-              path,
-              isAgentSHChild() ? "" : (this.#approvalToken ?? detachedControlToken()),
-            ),
+            ...authenticationHeaders,
           },
         },
         (res) => {
