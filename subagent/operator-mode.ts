@@ -56,26 +56,55 @@ export function mergeModeDeliveries(deliveries: (ModeDelivery | undefined)[]): M
 export function modeDeliveryNotice(
   delivery: ModeDelivery,
 ): { text: string; level: "info" | "error" } | undefined {
-  const total = delivery.applied.length + delivery.stopped.length + delivery.failed.length;
-  if (!total) return undefined;
-  const stopped = delivery.stopped.length
-    ? `; skipped ${delivery.stopped.length} stopped worker(s)`
-    : "";
-  if (!delivery.failed.length)
-    return {
-      text: `Child permission mode applied to ${delivery.applied.length} worker(s)${stopped}.`,
-      level: "info",
-    };
-  const failures = delivery.failed
-    .slice(0, 3)
-    .map((f) => `${f.childId}: ${f.error}`)
-    .join("; ");
-  return {
-    text:
-      `Child permission mode not applied to ${delivery.failed.length} of ${total} worker(s): ` +
-      `${failures}` +
-      `${delivery.failed.length > 3 ? "; …" : ""}. Applied to ` +
-      `${delivery.applied.length}${stopped}.`,
-    level: "error",
-  };
+  const applied = delivery.applied.length;
+  const stopped = delivery.stopped.length;
+  const failed = delivery.failed.length;
+  if (!applied && !stopped && !failed) return undefined;
+
+  const sentences: string[] = [];
+  if (failed) sentences.push(`Could not update permission mode for ${workerCount(failed)}.`);
+  else if (applied) sentences.push(`Permission mode updated for ${workerCount(applied)}.`);
+  else sentences.push("No running workers to update.");
+
+  if (failed) {
+    for (const failure of delivery.failed.slice(0, 3)) {
+      sentences.push(formatFailure(failure));
+    }
+    const remaining = failed - Math.min(failed, 3);
+    if (remaining)
+      sentences.push(
+        `There ${remaining === 1 ? "is" : "are"} ${remaining} additional failure${
+          remaining === 1 ? "" : "s"
+        } not shown.`,
+      );
+    if (applied) sentences.push(`Permission mode updated for ${workerCount(applied)}.`);
+  }
+  if (stopped)
+    sentences.push(`Skipped ${stopped} stopped ${stopped === 1 ? "worker" : "workers"}.`);
+
+  return { text: sentences.join("\n"), level: failed ? "error" : "info" };
+}
+
+function formatFailure(failure: ModeDelivery["failed"][number]): string {
+  const childId = plainText(failure.childId) || "Unknown worker";
+  const errors = failure.error
+    .split(/\r?\n/)
+    .map((line) => plainText(line).replace(/^Error\s+/i, ""))
+    .filter(Boolean);
+  const details = errors.length ? errors : ["the reason is unavailable"];
+  return [`Worker ${childId} could not be updated.`, ...details.map((error) => `  ${error}`)].join(
+    "\n",
+  );
+}
+
+function plainText(value: string): string {
+  return value
+    .replace(/[:;—]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?]+$/, "");
+}
+
+function workerCount(count: number): string {
+  return `${count} worker${count === 1 ? "" : "s"}`;
 }

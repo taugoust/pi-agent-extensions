@@ -24,6 +24,11 @@ agent extensions.
 1. Follow patterns established in existing extensions (see `direnv.ts`)
 2. Update `README.md` when adding new extensions
 
+## User-Facing Text
+
+Use short, plain sentences without semicolons, colons, or em dashes. Tests should not assert on
+exact message wording.
+
 ## Formatting
 
 - Run `nix fmt` before committing. Lines stay within 100 characters, and the `format` check fails on
