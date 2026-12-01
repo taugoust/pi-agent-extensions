@@ -135,6 +135,110 @@ function fixture(t: any, retained: any[] = []) {
     },
   };
 }
+function routeLine(message: any, id: string): string {
+  const line = message.content
+    .split("\n")
+    .find((item: string) => item.includes(`[update id=${id}]`));
+  assert.ok(line, `missing route for update ${id}`);
+  return line;
+}
+
+test("authenticated broker guidance routes to its exact guidance request", async (t) => {
+  const f = fixture(t),
+    broker = f.request(201);
+  f.setLive([broker]);
+  await f.emit("session_start");
+  await f.advance(5);
+
+  const route = routeLine(f.messages[0].message, broker.id);
+  assert.ok(route.includes(`request_id=${broker.guidance!.requestId}`));
+  assert.ok(route.includes(`child_id=${broker.guidance!.childId}`));
+  assert.match(route, /guidance list.*reply/);
+  assert.doesNotMatch(route, /operation=prompt/);
+  assert.ok(route.includes("does not grant permission"));
+  await f.stop();
+});
+
+test("legacy notify_parent notice routes to prompt without a guidance record", async (t) => {
+  const f = fixture(t),
+    childId = "subagent-child-" + "d".repeat(24),
+    id = "legacy-notify-parent";
+  f.quiet.enqueue(f.ctx, {
+    kind: "notification",
+    id,
+    child_id: childId,
+    requires_guidance: true,
+    message: "A nonblocking legacy notice",
+  });
+  await f.emit("session_start");
+  await f.advance(5);
+
+  const route = routeLine(f.messages[0].message, id);
+  assert.ok(route.includes("no guidance record"));
+  assert.ok(route.includes(`subagent operation=prompt child_id=${childId}`));
+  assert.doesNotMatch(route, /guidance list|reply/);
+  assert.ok(route.includes("does not answer awaited guidance"));
+  assert.ok(route.includes("grant permission"));
+  await f.stop();
+});
+
+test("same-child mixed guidance keeps each response route attached to its update ID", async (t) => {
+  const f = fixture(t),
+    broker = f.request(202, 9),
+    childId = broker.guidance!.childId,
+    legacyId = "legacy-notify-parent-same-child";
+  f.quiet.enqueue(f.ctx, {
+    kind: "notification",
+    id: legacyId,
+    child_id: childId,
+    requires_guidance: true,
+    message: "A nonblocking legacy notice",
+  });
+  f.setLive([broker]);
+  await f.emit("session_start");
+  await f.advance(5);
+
+  const message = f.messages[0].message,
+    brokerRoute = routeLine(message, broker.id),
+    legacyRoute = routeLine(message, legacyId);
+  assert.ok(brokerRoute.includes(`request_id=${broker.guidance!.requestId}`));
+  assert.match(brokerRoute, /guidance list.*reply/);
+  assert.ok(legacyRoute.includes(`child_id=${childId}`));
+  assert.ok(legacyRoute.includes("subagent operation=prompt"));
+  assert.doesNotMatch(legacyRoute, /guidance list|reply/);
+  assert.deepEqual(
+    new Set(message.details.updates.map((update: QuietUpdate) => update.id)),
+    new Set([broker.id, legacyId]),
+  );
+  await f.stop();
+});
+
+test("idle-decision controls use their exact control operation, not guidance routes", async (t) => {
+  const f = fixture(t),
+    childId = "subagent-child-" + "e".repeat(24),
+    requestId = "idle:" + "f".repeat(32),
+    workerEpoch = "a".repeat(32),
+    id = "idle-control-update";
+  f.quiet.enqueue(f.ctx, {
+    kind: "notification",
+    id,
+    child_id: childId,
+    requires_guidance: true,
+    message: "Idle decision required",
+    admission_control: { kind: "idle-decision", request_id: requestId, worker_epoch: workerEpoch },
+  });
+  await f.emit("session_start");
+  await f.advance(5);
+
+  const route = routeLine(f.messages[0].message, id);
+  assert.ok(route.includes(`request_id=${requestId}`));
+  assert.ok(route.includes(`child_id=${childId}`));
+  assert.ok(route.includes(`worker_epoch=${workerEpoch}`));
+  assert.ok(route.includes("subagent operation=idle_decision"));
+  assert.doesNotMatch(route, /guidance list|operation=prompt/);
+  await f.stop();
+});
+
 test(
   "128 distinct authenticated requests drain fairly without a lifetime quota, bounded UTF-8 " +
     "batches and stable ID dedup",

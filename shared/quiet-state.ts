@@ -190,10 +190,35 @@ const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained updat
 /** Opening line of every wake message that contains watch alerts. */
 export const WATCH_ALERT_PREFIX =
   "Watch alert. Read the new events with background_job events, then ack them.\n";
-const GUIDANCE_PREFIX =
-  "Worker guidance is pending. For structured requests use guidance list and reply to the exact " +
-  "authenticated target; subagent operation=prompt with child_id is only for legacy notices, " +
-  "not an awaited guidance answer or permission.\n";
+function guidanceRoutingPrefix(updates: QuietUpdate[]): string {
+  const routes = updates.map((data) => {
+    if (isControlRequest(data))
+      return (
+        `[update id=${data.id}] idle-decision request_id=${data.admission_control!.request_id}: ` +
+        `use subagent operation=idle_decision child_id=${data.child_id} ` +
+        `worker_epoch=${data.admission_control!.worker_epoch}.`
+      );
+    if (data.guidance)
+      return (
+        `[update id=${data.id}] request_id=${data.guidance.requestId} authenticated broker ` +
+        `guidance for child_id=${data.guidance.childId}: use guidance list and reply to this ` +
+        "exact target. This does not grant permission."
+      );
+    if (data.kind === "notification" && data.child_id)
+      return (
+        `[update id=${data.id}] legacy notify_parent notice for child_id=${data.child_id}: ` +
+        "no guidance record exists. Answer with subagent operation=prompt " +
+        `child_id=${data.child_id}. This does not answer awaited guidance or grant permission.`
+      );
+    return (
+      `[update id=${data.id}] inspect the retained update or its job, subagent, or watch output. ` +
+      "no authenticated guidance target is available."
+    );
+  });
+  return (
+    `Worker update routing. None of these routes grants permission.\n` + `${routes.join("\n")}\n`
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Preferences: environment kill switch and declarative defaults
@@ -407,7 +432,10 @@ function completionBatchBytes(updates: QuietUpdate[]): number {
 }
 /** Size of a guidance wake: message content plus details. */
 function guidanceBatchBytes(updates: QuietUpdate[]): number {
-  return bytes(GUIDANCE_PREFIX + JSON.stringify(updates)) + bytes(JSON.stringify({ updates }));
+  return (
+    bytes(guidanceRoutingPrefix(updates) + JSON.stringify(updates)) +
+    bytes(JSON.stringify({ updates }))
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1188,7 +1216,7 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
 /** Mark the batch as dispatching, send it, then wait for the logged message as acknowledgement. */
 function dispatchGuidance(hub: Hub, items: Item[], delayMs: number): void {
   const updates = items.map((i) => i.data),
-    content = GUIDANCE_PREFIX + JSON.stringify(updates);
+    content = guidanceRoutingPrefix(updates) + JSON.stringify(updates);
   if (!markDispatching(hub, items)) {
     schedule(hub, 1000);
     return;
