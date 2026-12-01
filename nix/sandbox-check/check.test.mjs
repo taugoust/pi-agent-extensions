@@ -1289,6 +1289,60 @@ async function main() {
     }
   });
 
+  // AgentSH refuses a subagent child's session PATCH. A child attaching while recovery still asks
+  // for environment must leave the restore to its parent instead of failing its run.
+  await check("REST subagent child leaves environment recovery to the parent", async () => {
+    clearAgentSHEnv();
+    process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+    const sessionId = "sess-child-recovery";
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/detached/status") {
+        return {
+          protocol_version: 2,
+          session_id: sessionId,
+          lifecycle_state: "ready",
+          generation: 2,
+          incarnation_id: "22222222-2222-4222-8222-222222222222",
+          recoverable: true,
+          required_environment: ["RECOVERY_CUSTOM_ENV"],
+          direnv_refresh_required: true,
+          network_enforcement: { requested: "none", readiness: "none", status: "none" },
+        };
+      }
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
+        return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
+      }
+      if (request.method === "GET" && request.url.endsWith("/network-enforcement"))
+        return { requested: "none", readiness: "none", status: "none" };
+      if (request.method === "PATCH" || request.url.endsWith("/tools/refresh_direnv"))
+        return { statusCode: 403, body: { code: "child_parent_only" } };
+      return { statusCode: 404, body: { error: "unexpected supervisor request", request } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    process.env.RECOVERY_CUSTOM_ENV = "parent-owned-value";
+    const pi = createPi();
+    sandbox(pi);
+    try {
+      await startSession(pi, createContext());
+      const state = globalThis.__AGENTSH_PI__.getSupervisorState();
+      assert(
+        state.active === true && state.status === "connected",
+        "subagent child did not attach: " + JSON.stringify(state),
+      );
+      assert(
+        !supervisor.requests.some(
+          (request) => request.method === "PATCH" || request.url.endsWith("/tools/refresh_direnv"),
+        ),
+        "subagent child tried to restore the parent's session environment",
+      );
+    } finally {
+      await shutdownSession(pi);
+      await supervisor.close();
+      delete process.env.RECOVERY_CUSTOM_ENV;
+    }
+  });
+
   // A subagent child that cannot reach the supervisor must fail its run instead of letting the
   // model report refused tools as a normal result.
   await check("REST subagent child without supervisor fails its run", async () => {
