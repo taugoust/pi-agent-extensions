@@ -188,7 +188,7 @@ test("plain report survives a yielded-job wait and the later completion reply", 
 test("parent-owned job control resolves the matching waiting-job latch", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-job-control-latch-"));
   const store = new TuiWorkerStore(directory);
-  const manifest = manifestAt(directory);
+  const manifest = { ...manifestAt(directory), acceptance: ["finish"] };
   store.writeManifest(manifest);
   const jobId = `job-${"b".repeat(24)}`;
   const worker = new TuiWorkerServer(store, {
@@ -202,6 +202,14 @@ test("parent-owned job control resolves the matching waiting-job latch", async (
   try {
     worker.running(true);
     worker.awaitJobIds([jobId]);
+    await worker.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Completed task with pending job",
+      acceptance: [{ criterion: "finish", status: "passed", evidence: "done" }],
+      artifacts: [],
+      remaining: [],
+    });
     worker.settled({
       activeJobs: 1,
       assistant: { stopReason: "stop", content: [{ type: "text", text: "Waiting for job" }] },
@@ -216,6 +224,10 @@ test("parent-owned job control resolves the matching waiting-job latch", async (
     assert.equal(result.ok, true);
     assert.equal(worker.state.waitingJobIds, undefined);
     assert.equal(worker.state.waitingReport, undefined);
+    const status = await worker.handle(
+      workerRequest(manifest, { operation: "status" }, "job-cancel-status"),
+    );
+    assert.equal((status.data as any).accepted_delivery, true);
   } finally {
     await worker.close();
     await rm(directory, { recursive: true, force: true });
@@ -267,6 +279,18 @@ test("notification wakes retain report/outcome across restoration and append rep
     assert.equal(restored.state.reportOutcome, priorOutcome);
     assert.notEqual(restored.state.lastReport, priorReport);
     assert.equal(restored.state.reportWake, undefined);
+
+    restored.running(true, true);
+    restored.settled({
+      assistant: {
+        stopReason: "stop",
+        content: [{ type: "text", text: "🌍".repeat(3000) }],
+      },
+    });
+    const boundedReport = JSON.parse(await readFile(restored.state.lastReport!, "utf8"));
+    const boundedReply = boundedReport.followups.at(-1).content[0].text;
+    assert.ok(Buffer.byteLength(boundedReply) <= 4096);
+    assert.equal(boundedReply.includes("�"), false);
 
     restored.running(true, true);
     restored.settled({

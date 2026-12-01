@@ -4701,7 +4701,12 @@ export class TuiNativeManager {
         } else {
           const snapshot = status.data as any;
           if (snapshot.active) this.notifyActivity(selected, child, snapshot.sequence);
-          if (snapshot.active || !snapshot.lastReport)
+          if (
+            snapshot.active ||
+            snapshot.waitingOnJobs === true ||
+            (Number.isSafeInteger(snapshot.activeJobs) && snapshot.activeJobs > 0) ||
+            !snapshot.lastReport
+          )
             return response("Result not ready. Use wait.", { operation: op, job_id: selected.id });
           const reportPath = snapshot.lastReport;
           const artifactPath = (path: unknown, kind: string): path is string =>
@@ -4723,6 +4728,8 @@ export class TuiNativeManager {
             report: reportPath,
             error: undefined,
             lastOutcome: undefined,
+            reportOutcome: undefined,
+            acceptedDelivery: snapshot.accepted_delivery === true,
             runSequence: snapshot.sequence,
           };
           if (artifactPath(snapshot.lastOutcome, "outcome"))
@@ -4730,20 +4737,32 @@ export class TuiNativeManager {
               readPrivateJson(snapshot.lastOutcome),
               child.spec.acceptance ?? [],
             );
+          if (artifactPath(snapshot.reportOutcome, "outcome"))
+            child.reportOutcome = taskOutcome(
+              readPrivateJson(snapshot.reportOutcome),
+              child.spec.acceptance ?? [],
+            );
           const artifact = readPrivateJson(reportPath) as any;
           child.error =
             typeof artifact.error === "string"
               ? artifact.error.slice(0, 2000)
-              : artifact.assistant?.stopReason === "toolUse" && snapshot.readyForPrompts === false
-                ? "Worker command authority unavailable"
-                : artifact.assistant?.stopReason === "error"
-                  ? "Worker reported an error"
-                  : undefined;
+              : artifact.wakeStopReason === "error" || artifact.wakeStopReason === "aborted"
+                ? `Notification wake ended with ${artifact.wakeStopReason}`
+                : artifact.assistant?.stopReason === "toolUse" && snapshot.readyForPrompts === false
+                  ? "Worker command authority unavailable"
+                  : artifact.assistant?.stopReason === "error"
+                    ? "Worker reported an error"
+                    : undefined;
           child.state = child.error
             ? "failed"
             : artifact.assistant?.stopReason === "aborted"
               ? "cancelled"
-              : artifact.assistant?.stopReason === "toolUse" && !child.lastOutcome
+              : unfinishedAssignment(child) ||
+                  snapshot.waitingOnJobs === true ||
+                  (Number.isSafeInteger(snapshot.activeJobs) && snapshot.activeJobs > 0) ||
+                  (child.spec.verification?.length &&
+                    snapshot.verification?.status === "checking") ||
+                  (artifact.assistant?.stopReason === "toolUse" && !child.lastOutcome)
                 ? "waiting"
                 : "completed";
           this.observeVerification(selected, child, manifest!, snapshot);

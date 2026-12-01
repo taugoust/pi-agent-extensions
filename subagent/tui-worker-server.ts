@@ -5,6 +5,7 @@ import {
 import net from "node:net";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
 import { boundedToolResult } from "../shared/tool-result-text.ts";
+import { truncateUtf8 } from "../shared/harness-readonly.ts";
 import { chmodSync, lstatSync, openSync, closeSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -398,8 +399,12 @@ export class TuiWorkerServer {
     const followups = [...(Array.isArray(prior.followups) ? prior.followups : [])];
     if (reply) followups.push(current.assistant);
     const boundedFollowups = followups.slice(-8).map((message: any) => {
-      if (Buffer.byteLength(text(message)) <= 4096) return message;
-      return { ...message, content: [{ type: "text", text: text(message).slice(-4096) }] };
+      const reply = text(message);
+      if (Buffer.byteLength(reply) <= 4096) return message;
+      return {
+        ...message,
+        content: [{ type: "text", text: truncateUtf8(reply, 4096, true).text }],
+      };
     });
     return {
       ...prior,
@@ -736,7 +741,6 @@ export class TuiWorkerServer {
         !!report &&
         !report.error &&
         !report.wakeStopReason &&
-        !(report.activeJobs > 0) &&
         !this.state.waitingReport &&
         !this.state.waitingJobIds?.length &&
         !["error", "aborted"].includes(report.assistant?.stopReason)
