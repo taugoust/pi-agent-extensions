@@ -329,7 +329,7 @@ export function ownedWorktreeCompletionHost(
           const path = prefix + entry.name;
           if (path === ".git" || ignored(path)) continue;
           if (entry.isDirectory()) {
-            if (!tracked.some((file) => file.startsWith(`${path}/`))) {
+            if (!tracked.includes(path) && !tracked.some((file) => file.startsWith(`${path}/`))) {
               remainingFiles = true;
               remainingPaths.add(path);
             } else await inspectDirectory(join(directory, entry.name), `${path}/`);

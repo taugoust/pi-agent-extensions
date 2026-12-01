@@ -74,6 +74,17 @@ async function withNfsStatfs(root, action) {
     fs.statfs = statfs;
   }
 }
+async function addUninitializedSubmodule(path, directory = "submodule") {
+  await fs.writeFile(
+    join(path, ".gitmodules"),
+    `[submodule "fixture"]\n\tpath = ${directory}\n\turl = ../submodule.git\n`,
+  );
+  await git(["add", ".gitmodules"], path);
+  const oid = (await git(["rev-parse", "HEAD"], path)).trim();
+  await git(["update-index", "--add", "--cacheinfo", `160000,${oid},${directory}`], path);
+  await git(["commit", "-m", "Add uninitialized submodule"], path);
+  await fs.mkdir(join(path, directory));
+}
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-reap-fixture-"));
   process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = join(root, "agent");
@@ -539,6 +550,25 @@ test("busy coordinator remains an activity blocker for its root checkout", async
     } finally {
       process.chdir(originalCwd);
     }
+  }));
+test("empty uninitialized submodule does not block reap", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    await addUninitializedSubmodule(target.path);
+    target.unmergedOid = (await git(["rev-parse", "HEAD"], target.path)).trim();
+    const report = await reapOwnedWorktrees(req(records));
+    assert.equal(report.removed.length, 3);
+    await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
+    assert.equal((await git(["rev-parse", target.branch], target.repo)).trim(), target.unmergedOid);
+  }));
+test("files inside an uninitialized submodule still block reap", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    await addUninitializedSubmodule(target.path);
+    target.unmergedOid = (await git(["rev-parse", "HEAD"], target.path)).trim();
+    await fs.writeFile(join(target.path, "submodule", "leftover"), "preserve");
+    await assert.rejects(reapOwnedWorktrees(req(records)), /submodule/);
+    assert.equal(await fs.readFile(join(target.path, "submodule", "leftover"), "utf8"), "preserve");
   }));
 test("reaps authenticated root and nested owner records without deleting branches", async () =>
   fixture(async (_root, records) => {
