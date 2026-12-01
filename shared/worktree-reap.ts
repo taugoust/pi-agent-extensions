@@ -79,7 +79,8 @@ const sameIdentity = (a: OwnedWorktree, b: OwnedWorktree) =>
   a.repo === b.repo &&
   a.commonDir === b.commonDir &&
   a.branch === b.branch &&
-  JSON.stringify(a.physicalIdentity) === JSON.stringify(b.physicalIdentity);
+  JSON.stringify(a.physicalIdentity) === JSON.stringify(b.physicalIdentity) &&
+  JSON.stringify(a.checkoutIdentity) === JSON.stringify(b.checkoutIdentity);
 
 /**
  * Authenticated, exact-record worktree cleanup. This never marks completion or deletes

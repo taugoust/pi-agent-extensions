@@ -55,6 +55,18 @@ fs.readdir = async (path, ...args) =>
   path === "/proc" ? [...fixturePids] : realReaddir(path, ...args);
 const task = "subagent-task-" + "a".repeat(24),
   owner = "fixture-owner";
+async function withNfsStatfs(root, action) {
+  const statfs = fs.statfs;
+  fs.statfs = async (path, ...args) => {
+    const result = await statfs(path, ...args);
+    return String(path).startsWith(`${root}/`) ? { ...result, type: 0x6969 } : result;
+  };
+  try {
+    return await action();
+  } finally {
+    fs.statfs = statfs;
+  }
+}
 async function withFakeProcReads(reads, action) {
   const processes = reads.processes ?? [{ pid: String(process.pid), ...reads }],
     processAt = (path) =>
@@ -126,7 +138,11 @@ async function fixture(action, branch = "pi/fixture") {
       await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)
     ).trim();
     const admin = (await git(["rev-parse", "--path-format=absolute", "--git-dir"], path)).trim(),
-      stat = await fs.stat(admin);
+      realAdmin = await fs.realpath(admin),
+      stat = await fs.stat(realAdmin),
+      adminFs = await fs.statfs(realAdmin),
+      checkoutStat = await fs.stat(path),
+      checkoutFs = await fs.statfs(path);
     const row = {
       version: 1,
       ownerSessionId: owner,
@@ -147,6 +163,14 @@ async function fixture(action, branch = "pi/fixture") {
         dev: String(stat.dev),
         ino: String(stat.ino),
         birthtimeMs: String(stat.birthtimeMs),
+        fsType: String(adminFs.type),
+        gitDir: realAdmin,
+      },
+      checkoutIdentity: {
+        dev: String(checkoutStat.dev),
+        ino: String(checkoutStat.ino),
+        birthtimeMs: String(checkoutStat.birthtimeMs),
+        fsType: String(checkoutFs.type),
       },
     };
     await saveOwnedWorktree(row);
@@ -183,6 +207,122 @@ test("descriptive registered branch retains completion and cleanup identity chec
     assert.equal((await cleanup(f.host, task)).phase, "cleaned");
     assert.equal((await git(["branch", "--list", f.row.branch], f.repo)).trim(), "");
   }, "feat/fixture-work"));
+test("completion accepts NFS device changes for current and legacy identities", async () => {
+  await fixture(async (f) =>
+    withNfsStatfs(f.root, async () => {
+      const [row] = await ownedWorktrees(owner);
+      await saveOwnedWorktree({
+        ...row,
+        physicalIdentity: { ...row.physicalIdentity, dev: "999", fsType: "26985" },
+        checkoutIdentity: { ...row.checkoutIdentity, dev: "998", fsType: "26985" },
+      });
+      await mark(f.host, task, "Reviewed NFS fixture");
+      assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    }),
+  );
+  await fixture(async (f) =>
+    withNfsStatfs(f.root, async () => {
+      const [row] = await ownedWorktrees(owner),
+        { fsType: _fsType, gitDir: _gitDir, ...legacyIdentity } = row.physicalIdentity,
+        { checkoutIdentity: _checkoutIdentity, ...legacyRow } = row;
+      await saveOwnedWorktree({
+        ...legacyRow,
+        physicalIdentity: { ...legacyIdentity, dev: "999" },
+      });
+      await mark(f.host, task, "Reviewed legacy NFS fixture");
+      assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    }),
+  );
+});
+test("worktree identity metadata rejects malformed optional fields", () =>
+  fixture(async () => {
+    const [row] = await ownedWorktrees(owner);
+    await assert.rejects(
+      saveOwnedWorktree({
+        ...row,
+        physicalIdentity: { ...row.physicalIdentity, gitDir: "relative" },
+      }),
+    );
+    await assert.rejects(
+      saveOwnedWorktree({
+        ...row,
+        checkoutIdentity: { ...row.checkoutIdentity, fsType: 26985 },
+      }),
+    );
+    const registry = join(
+        process.env.PI_WORKTREE_FIXTURE_AGENT_DIR,
+        "state",
+        "subagent-worktrees-v1",
+      ),
+      [file] = (await fs.readdir(registry)).filter((name) => name.endsWith(".json"));
+    await fs.writeFile(
+      join(registry, file),
+      JSON.stringify({ ...row, checkoutIdentity: { ...row.checkoutIdentity, fsType: null } }),
+    );
+    await assert.rejects(ownedWorktrees(owner));
+  }));
+test("completion refuses local device changes and replaced physical identities", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    const [row] = await ownedWorktrees(owner);
+    for (const [field, value] of [
+      ["dev", "999"],
+      ["ino", "999"],
+      ["birthtimeMs", "999"],
+      ["gitDir", `${f.root}/different-admin`],
+    ]) {
+      await saveOwnedWorktree({
+        ...row,
+        physicalIdentity: { ...row.physicalIdentity, [field]: value },
+      });
+      const result = await cleanup(f.host, task);
+      assert.equal(result.phase, "marked");
+      assert.ok(result.blockedReason);
+    }
+    for (const field of ["ino", "birthtimeMs"]) {
+      await saveOwnedWorktree({
+        ...row,
+        checkoutIdentity: { ...row.checkoutIdentity, [field]: "999" },
+      });
+      const result = await cleanup(f.host, task);
+      assert.equal(result.phase, "marked");
+      assert.ok(result.blockedReason);
+    }
+    const { fsType: _fsType, gitDir: _gitDir, ...legacyIdentity } = row.physicalIdentity,
+      { checkoutIdentity: _checkoutIdentity, ...legacyRow } = row;
+    await saveOwnedWorktree({
+      ...legacyRow,
+      physicalIdentity: { ...legacyIdentity, dev: "999" },
+    });
+    let result = await cleanup(f.host, task);
+    assert.equal(result.phase, "marked");
+    assert.ok(result.blockedReason);
+    for (const field of ["ino", "birthtimeMs"]) {
+      await saveOwnedWorktree({
+        ...legacyRow,
+        physicalIdentity: { ...legacyIdentity, [field]: "999" },
+      });
+      result = await cleanup(f.host, task);
+      assert.equal(result.phase, "marked");
+      assert.ok(result.blockedReason);
+    }
+  }));
+test("completion refuses a replaced checkout that retains its old Git admin pointer", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    const old = `${f.path}-old`,
+      gitFile = await fs.readFile(join(f.path, ".git"), "utf8"),
+      tracked = await fs.readFile(join(f.path, "tracked"));
+    await fs.rename(f.path, old);
+    await fs.mkdir(f.path);
+    await fs.writeFile(join(f.path, ".git"), gitFile);
+    await fs.writeFile(join(f.path, "tracked"), tracked);
+    assert.equal((await git(["rev-parse", "--git-common-dir"], f.path)).trim(), f.commonDir);
+    const result = await cleanup(f.host, task);
+    assert.equal(result.phase, "marked");
+    assert.ok(result.blockedReason);
+    assert.ok(await fs.stat(f.path));
+  }));
 test("untracked fixture artifact names and durably reports its blocking path", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");

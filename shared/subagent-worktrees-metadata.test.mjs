@@ -8,6 +8,7 @@ registerHooks({
       context.parentURL?.endsWith("/shared/subagent-worktrees.ts") &&
       specifier !== "../subagent/tui-names.ts" &&
       specifier !== "./worktree-completion.ts" &&
+      specifier !== "./worktree-physical-identity.ts" &&
       !specifier.startsWith("node:")
     ) {
       const code = specifier.includes("settings")

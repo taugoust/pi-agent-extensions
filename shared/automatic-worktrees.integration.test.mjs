@@ -59,6 +59,18 @@ const identity = (row) => ({
   taskId: row.taskId,
   childId: row.childId,
 });
+async function withNfsStatfs(root, action) {
+  const statfs = fs.statfs;
+  fs.statfs = async (path, ...args) => {
+    const result = await statfs(path, ...args);
+    return String(path).startsWith(`${root}/`) ? { ...result, type: 0x6969 } : result;
+  };
+  try {
+    return await action();
+  } finally {
+    fs.statfs = statfs;
+  }
+}
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-auto-worktree-")),
     agent = join(root, "agent"),
@@ -704,6 +716,23 @@ test(
       );
     }),
 );
+
+test("NFS device changes preserve retained worktree reuse", () =>
+  fixture(async ({ root, repo }) => {
+    const creator = makeChild(30, repo);
+    await provision([creator]);
+    const record = (await ownedWorktrees("owner"))[0];
+    await saveOwnedWorktree({
+      ...record,
+      physicalIdentity: { ...record.physicalIdentity, dev: "999", fsType: "26985" },
+      checkoutIdentity: { ...record.checkoutIdentity, dev: "998", fsType: "26985" },
+    });
+    await releaseWorktree("owner", creator.taskId, creator.childId);
+    const borrower = makeChild(31, creator.spec.worktreeInfo.path);
+    await withNfsStatfs(root, () => provision([borrower]));
+    assert.equal(borrower.spec.worktreeInfo.borrowed, true);
+    assert.equal(borrower.spec.cwd, creator.spec.worktreeInfo.path);
+  }));
 
 test("worktree reuse ignores unrelated stale cwd but rejects missing in-target cwd", async () =>
   fixture(async ({ repo, root }) => {

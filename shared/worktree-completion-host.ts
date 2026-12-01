@@ -10,6 +10,10 @@ import {
   type OwnedWorktree,
 } from "./subagent-worktrees.ts";
 import { listWorktrees, worktreeInventory } from "../workflows/worktree/git.ts";
+import {
+  sameWorktreeDirectoryIdentity,
+  sameWorktreePhysicalIdentity,
+} from "./worktree-physical-identity.ts";
 import { harnessReadOnlyRegistry } from "./harness-readonly.ts";
 import {
   formatRemainingPaths,
@@ -265,14 +269,29 @@ export function ownedWorktreeCompletionHost(
     if (exists) {
       if ((await fs.realpath(r.path)) !== r.path) identityChanged = true;
       const gitDir = (
-        await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
-      ).trim();
-      const stat = await fs.stat(gitDir),
-        expected = r.physicalIdentity;
+          await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
+        ).trim(),
+        realGitDir = await fs.realpath(gitDir),
+        stat = await fs.stat(realGitDir),
+        gitFs = await fs.statfs(realGitDir),
+        checkoutStat = await fs.lstat(r.path),
+        checkoutFs = await fs.statfs(r.path);
       if (
-        String(stat.dev) !== expected.dev ||
-        String(stat.ino) !== expected.ino ||
-        String(stat.birthtimeMs) !== expected.birthtimeMs
+        gitDir !== realGitDir ||
+        !sameWorktreePhysicalIdentity(r.physicalIdentity, {
+          dev: String(stat.dev),
+          ino: String(stat.ino),
+          birthtimeMs: String(stat.birthtimeMs),
+          fsType: String(gitFs.type),
+          gitDir: realGitDir,
+        }) ||
+        (r.checkoutIdentity !== undefined &&
+          !sameWorktreeDirectoryIdentity(r.checkoutIdentity, {
+            dev: String(checkoutStat.dev),
+            ino: String(checkoutStat.ino),
+            birthtimeMs: String(checkoutStat.birthtimeMs),
+            fsType: String(checkoutFs.type),
+          }))
       )
         identityChanged = true;
       if (

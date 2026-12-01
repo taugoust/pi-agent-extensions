@@ -49,6 +49,18 @@ fs.readdir = async (path, ...args) => (path === "/proc" ? [...pids] : realReaddi
 const actor = "reap-fixture-owner",
   childId = (x) => `subagent-child-${x.repeat(24)}`,
   taskId = (x) => `subagent-task-${x.repeat(24)}`;
+async function withNfsStatfs(root, action) {
+  const statfs = fs.statfs;
+  fs.statfs = async (path, ...args) => {
+    const result = await statfs(path, ...args);
+    return String(path).startsWith(`${root}/`) ? { ...result, type: 0x6969 } : result;
+  };
+  try {
+    return await action();
+  } finally {
+    fs.statfs = statfs;
+  }
+}
 async function fixture(action) {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-reap-fixture-"));
   process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = join(root, "agent");
@@ -75,7 +87,11 @@ async function fixture(action) {
         await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo)
       ).trim();
       const admin = (await git(["rev-parse", "--path-format=absolute", "--git-dir"], path)).trim(),
-        stat = await fs.stat(admin);
+        realAdmin = await fs.realpath(admin),
+        stat = await fs.stat(realAdmin),
+        adminFs = await fs.statfs(realAdmin),
+        checkoutStat = await fs.stat(path),
+        checkoutFs = await fs.statfs(path);
       const record = {
         version: 1,
         ownerSessionId,
@@ -96,6 +112,14 @@ async function fixture(action) {
           dev: String(stat.dev),
           ino: String(stat.ino),
           birthtimeMs: String(stat.birthtimeMs),
+          fsType: String(adminFs.type),
+          gitDir: realAdmin,
+        },
+        checkoutIdentity: {
+          dev: String(checkoutStat.dev),
+          ino: String(checkoutStat.ino),
+          birthtimeMs: String(checkoutStat.birthtimeMs),
+          fsType: String(checkoutFs.type),
         },
       };
       records.push(record);
@@ -158,6 +182,84 @@ test("authenticated idle coordinator can reap its own current root checkout", as
       process.chdir(originalCwd);
     }
   }));
+test("reap accepts NFS device changes for current and legacy identities", async () => {
+  await fixture(async (root, records) =>
+    withNfsStatfs(root, async () => {
+      for (const target of records.slice(0, 3))
+        await saveOwnedWorktree({
+          ...target,
+          physicalIdentity: { ...target.physicalIdentity, dev: "999", fsType: "26985" },
+          checkoutIdentity: { ...target.checkoutIdentity, dev: "998", fsType: "26985" },
+        });
+      assert.equal((await reapOwnedWorktrees(req(records))).removed.length, 3);
+    }),
+  );
+  await fixture(async (root, records) =>
+    withNfsStatfs(root, async () => {
+      for (const target of records.slice(0, 3)) {
+        const { fsType: _fsType, gitDir: _gitDir, ...legacyIdentity } = target.physicalIdentity,
+          { checkoutIdentity: _checkoutIdentity, ...legacyRecord } = target;
+        await saveOwnedWorktree({
+          ...legacyRecord,
+          physicalIdentity: { ...legacyIdentity, dev: "999" },
+        });
+      }
+      assert.equal((await reapOwnedWorktrees(req(records))).removed.length, 3);
+    }),
+  );
+});
+test("reap refuses local device changes and replaced physical identities", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    for (const [field, value] of [
+      ["dev", "999"],
+      ["ino", "999"],
+      ["birthtimeMs", "999"],
+      ["gitDir", `${target.path}-different-admin`],
+    ]) {
+      await saveOwnedWorktree({
+        ...target,
+        physicalIdentity: { ...target.physicalIdentity, [field]: value },
+      });
+      await assert.rejects(reapOwnedWorktrees(req(records)));
+      await saveOwnedWorktree(target);
+    }
+    for (const field of ["ino", "birthtimeMs"]) {
+      await saveOwnedWorktree({
+        ...target,
+        checkoutIdentity: { ...target.checkoutIdentity, [field]: "999" },
+      });
+      await assert.rejects(reapOwnedWorktrees(req(records)));
+      await saveOwnedWorktree(target);
+    }
+    const { fsType: _fsType, gitDir: _gitDir, ...legacyIdentity } = target.physicalIdentity,
+      { checkoutIdentity: _checkoutIdentity, ...legacyRecord } = target;
+    await saveOwnedWorktree({
+      ...legacyRecord,
+      physicalIdentity: { ...legacyIdentity, dev: "999" },
+    });
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    for (const field of ["ino", "birthtimeMs"]) {
+      await saveOwnedWorktree({
+        ...legacyRecord,
+        physicalIdentity: { ...legacyIdentity, [field]: "999" },
+      });
+      await assert.rejects(reapOwnedWorktrees(req(records)));
+    }
+  }));
+test("reap refuses a replaced checkout that retains its old Git admin pointer", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1],
+      old = `${target.path}-old`,
+      gitFile = await fs.readFile(join(target.path, ".git"), "utf8"),
+      tracked = await fs.readFile(join(target.path, "tracked"));
+    await fs.rename(target.path, old);
+    await fs.mkdir(target.path);
+    await fs.writeFile(join(target.path, ".git"), gitFile);
+    await fs.writeFile(join(target.path, "tracked"), tracked);
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    assert.ok(await fs.stat(target.path));
+  }));
 test("busy coordinator remains an activity blocker for its root checkout", async () =>
   fixture(async (_root, records) => {
     const originalCwd = process.cwd();
@@ -212,7 +314,11 @@ test("nested cleanup reconciles after its source coordinator checkout has been r
       branch = "pi/actual-nested";
     await git(["worktree", "add", "-b", branch, path], parent.path);
     const admin = (await git(["rev-parse", "--path-format=absolute", "--git-dir"], path)).trim(),
-      stat = await fs.stat(admin);
+      realAdmin = await fs.realpath(admin),
+      stat = await fs.stat(realAdmin),
+      adminFs = await fs.statfs(realAdmin),
+      checkoutStat = await fs.stat(path),
+      checkoutFs = await fs.statfs(path);
     const nested = {
       ...parent,
       ownerSessionId: "actual-nested-owner",
@@ -227,6 +333,14 @@ test("nested cleanup reconciles after its source coordinator checkout has been r
         dev: String(stat.dev),
         ino: String(stat.ino),
         birthtimeMs: String(stat.birthtimeMs),
+        fsType: String(adminFs.type),
+        gitDir: realAdmin,
+      },
+      checkoutIdentity: {
+        dev: String(checkoutStat.dev),
+        ino: String(checkoutStat.ino),
+        birthtimeMs: String(checkoutStat.birthtimeMs),
+        fsType: String(checkoutFs.type),
       },
     };
     await saveOwnedWorktree(nested);
