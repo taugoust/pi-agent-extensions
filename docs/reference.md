@@ -1828,9 +1828,8 @@ itself. If it can't, you get the prompt as before.
 
 Requests from `base-*` rules, credential, SSH and env-file rules, policy overlays, skill checks and
 package operations come to you, as do protected paths such as `.git/hooks`, `.envrc`, shell profiles
-and token files of CLIs and agents, other users' home and scratch directories, `sudo`-like commands
-and cloud metadata addresses. The full list is at the top of
-[`sandbox/auto-approval.ts`](../sandbox/auto-approval.ts).
+and token files of CLIs and agents, `sudo`-like commands and cloud metadata addresses. The full list
+is at the top of [`sandbox/auto-approval.ts`](../sandbox/auto-approval.ts).
 
 File access outside the workspace is approved when the path is in a git worktree of the session's
 repository. A session that runs in a worktree can also write commit data to the repository's shared
@@ -1851,10 +1850,10 @@ a tier such as `cheap`, a model ID or `provider/model`, with an optional `:think
 and model IDs use the provider of the conversation whose request is judged. A tier with no model for
 that provider counts as an unreachable model. Without a UI, requests that need you stay pending.
 
-The model follows [classifier-prompt.md](../sandbox/classifier-prompt.md). It approves reads outside
-the workspace that match your last message, and reads of a program's own non-secret config at
-startup such as `~/.inputrc`. It asks about other outside access. `classifierPromptFile` points to
-your own text instead. The instruction to answer with one tool call is added after it in code.
+The model follows [classifier-prompt.md](../sandbox/classifier-prompt.md). It approves what your
+last message asks for, including the steps the agent needs for it, and asks about anything that goes
+beyond it. `classifierPromptFile` points to your own text instead. The instruction to answer with
+one tool call is added after it in code.
 
 Turn it off with `autoApprovals: false` in `sandbox.json`, with `PI_AGENTSH_AUTO_APPROVALS=0`, or
 for the session with `/agentsh-auto off`. Each automatic answer shows a notification, reaches
