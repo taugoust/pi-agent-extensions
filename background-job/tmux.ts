@@ -579,6 +579,17 @@ export class TmuxBackend implements JobProcessBackend {
     return processStartToken(pid);
   }
 
+  private async identityGone(pid: number, expectedToken: string): Promise<boolean> {
+    if (!/^(?:linux-proc:[0-9]+|ps-lstart:.+)$/.test(expectedToken))
+      throw new Error("Saved process identity changed or is invalid. Refusing reap.");
+    try {
+      return (await this.identityToken(pid)) !== expectedToken;
+    } catch (error) {
+      if (procEntryGone(error)) return true;
+      throw error;
+    }
+  }
+
   private async inspect(id: string, launch: JobLaunch, exitRecheck = false): Promise<PaneState> {
     const socket = launch.socketPath ?? this.store.socketPath;
     if (
@@ -724,6 +735,16 @@ export class TmuxBackend implements JobProcessBackend {
   }
 
   async reap(id: string, launch: JobLaunch): Promise<void> {
+    if (!launch.serverPid || !launch.serverStartToken)
+      throw new Error("Saved tmux server identity is unavailable. Refusing reap.");
+    if (await this.identityGone(launch.serverPid, launch.serverStartToken)) {
+      if (!launch.paneStartToken)
+        throw new Error("Saved tmux pane identity is unavailable. Refusing reap.");
+      if (await this.identityGone(launch.panePid, launch.paneStartToken)) return;
+      throw new Error(
+        "Saved tmux server is gone, but the job process is still present.\nRefusing reap.",
+      );
+    }
     let state = await this.inspect(id, launch);
     // result.json is published immediately before runner exit. Allow that short
     // handoff to settle without turning reap into implicit cancellation.
