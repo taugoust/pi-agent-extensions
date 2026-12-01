@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { assertLocalFilesystemSync } from "./storage.ts";
+import { assertLocalFilesystemSync, secureDatabasePermissionsSync } from "./storage.ts";
 
 export const CURRENT_SCHEMA_VERSION = 1;
 
@@ -66,16 +66,20 @@ export class MemoryStore {
   private closed = false;
 
   constructor(path: string) {
-    preflightSchemaCompatibility(path);
+    assertLocalFilesystemSync(path);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     assertLocalFilesystemSync(path);
+    secureDatabasePermissionsSync(path);
+    preflightSchemaCompatibility(path);
     this.db = new DatabaseSync(path);
     try {
       this.db.exec("PRAGMA busy_timeout = 5000");
       this.db.exec("PRAGMA foreign_keys = ON");
       this.migrate();
       this.db.exec("PRAGMA journal_mode = WAL");
+      secureDatabasePermissionsSync(path);
       this.hasFTS5 = this.createSearchIndexes();
+      secureDatabasePermissionsSync(path);
     } catch (error) {
       this.db.close();
       throw error;
