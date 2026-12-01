@@ -40,6 +40,84 @@ export const READ_LEASE_REFUSED = [
   "read_lease_policy_changed",
 ];
 
+/** The code of a refused read: `code` over the socket, `domainCode` from the sandbox's client. */
+export function readErrorCode(error) {
+  const code = error?.code ?? error?.domainCode;
+  return typeof code === "string" ? code : undefined;
+}
+
+/** No read lease outlives a day. */
+export const READ_LEASE_MAX_MS = 24 * 60 * 60 * 1000;
+/** Without a limit of its own a read lease lasts four hours; then one read asks once more. */
+export const READ_LEASE_DEFAULT_MS = 4 * 60 * 60 * 1000;
+
+/** How long to lease a file: as asked, or four hours, capped at the server's maximum and a day. */
+export function readLeaseTtl(requestedMs, serverMaxMs) {
+  return Math.min(
+    requestedMs ?? READ_LEASE_DEFAULT_MS,
+    serverMaxMs ?? READ_LEASE_MAX_MS,
+    READ_LEASE_MAX_MS,
+  );
+}
+
+/*
+ * Read lease state, shared by watches and adopted logs, and kept only in private (0600) state
+ * files. The token goes only to AgentSH. Fields: leasing (the first read asked for a lease),
+ * leaseTtlMs, lease ({token, id, expiresAt}), relet (the next read leases again through one
+ * approval) and leaseLimited (AgentSH's lease limit is reached; no more lease requests).
+ */
+
+/** The lease state after the first read, which asked for a lease of leaseTtlMs. */
+export function initialReadLease(outcome, leaseTtlMs) {
+  const notGranted = outcome?.status === "not_granted" ? outcome.reason : undefined;
+  return {
+    leasing: true,
+    leaseTtlMs,
+    ...(notGranted === "lease_limit" ? { leaseLimited: true } : {}),
+    // A symlink swapped while AgentSH granted the lease: lease the new target once more.
+    ...(notGranted === "target_changed" ? { relet: true } : {}),
+    ...(outcome?.status === "granted" && outcome.token
+      ? { lease: { token: outcome.token, id: outcome.lease_id, expiresAt: outcome.expires_at } }
+      : {}),
+  };
+}
+
+/**
+ * The lease part of the next read: present the token (fallback "fail"), or after a refused or
+ * ended lease, lease again for ttlMs through one approval.
+ */
+export function nextReadLease(state, ttlMs = state?.leaseTtlMs ?? READ_LEASE_DEFAULT_MS) {
+  if (!state?.leasing || state.leaseLimited) return undefined;
+  const token = state.lease?.token;
+  if (!state.relet) return token ? { token, fallback: "fail" } : undefined;
+  return token ? { token, fallback: "approval", ttl_ms: ttlMs } : { ttl_ms: ttlMs };
+}
+
+/**
+ * Record the lease outcome of a read that sent `asked` (from nextReadLease). Returns whether
+ * AgentSH's lease limit was reached just now, after which Pi stops asking for leases.
+ */
+export function recordReadLease(state, asked, outcome) {
+  if (!asked) return false;
+  if (outcome?.status === "granted" && outcome.token)
+    state.lease = { token: outcome.token, id: outcome.lease_id, expiresAt: outcome.expires_at };
+  else if (outcome && outcome.status !== "used") delete state.lease;
+  const limited = outcome?.status === "not_granted" && outcome.reason === "lease_limit";
+  if (limited) state.leaseLimited = true;
+  if (asked.ttl_ms) delete state.relet;
+  return limited;
+}
+
+/** Take the token out of the state to give the lease back; undefined without one. */
+export function takeReadLeaseToken(state) {
+  const token = state?.lease?.token;
+  if (state) {
+    delete state.lease;
+    delete state.relet;
+  }
+  return token;
+}
+
 /** The lease part of a read result, with only the fields AgentSH defines. */
 export function readLeaseResult(value) {
   if (!value || typeof value !== "object" || typeof value.status !== "string") return undefined;

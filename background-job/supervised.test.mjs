@@ -348,7 +348,9 @@ globalThis.__AGENTSH_PI__ = {
       expect_inode: options.expectInode,
       lease: options.lease,
     });
-    if (reply.status !== 200) throw new Error(reply.body.error);
+    // The sandbox's client keeps AgentSH's code as domainCode.
+    if (reply.status !== 200)
+      throw Object.assign(new Error(reply.body.error), { domainCode: reply.body.code });
     return reply.body.result;
   },
   async requestApproval(request) {
@@ -1256,6 +1258,128 @@ try {
   await call({ action: "reap", job_id: nextJob.details.job_id });
   await call({ action: "reap", job_id: shellJobId });
   assert.equal(paneField(shellPane, "#{pane_dead}"), "0", "reap closed the shell's pane");
+
+  // With AgentSH read leases, an adopted log is leased by its first read, for four hours capped
+  // at the server's maximum. Output reads present the token without approvals; a refused token
+  // leases the log again through one approval. The lease is given back when the adopted job
+  // finishes, is cancelled or is reaped, and the token stays in private job state.
+  const metadataBeforeAdoptedLeases = supervisorMetadata;
+  supervisorMetadata = {
+    ...supervisorMetadata,
+    read_file: { byte_range: true, expect_identity: true, lease: true, lease_max_ttl_ms: 86400000 },
+  };
+  requireReadApproval = true;
+  const adoptTexts = [];
+  const adoptCall = async (params) => {
+    const result = await call(params);
+    adoptTexts.push(JSON.stringify(result));
+    return result;
+  };
+  const leaseFile = (id) => store.path(id, "read-lease.json");
+  const leaseToken = async (id) => JSON.parse(await readFile(leaseFile(id), "utf8")).lease?.token;
+  const leasedLog = join(work, "adopted-leased.log");
+  await writeFile(leasedLog, "leased-line-1\n");
+  const leasedAdoptee = spawn("sleep", ["300"], { cwd: work, stdio: "ignore", detached: true });
+  const reapedAdoptee = spawn("sleep", ["301"], { cwd: work, stdio: "ignore", detached: true });
+  try {
+    const approvalsBeforeAdopt = readApprovals;
+    const leasedJob = await adoptCall({
+      action: "adopt",
+      pid: leasedAdoptee.pid,
+      log_path: leasedLog,
+    });
+    const leasedJobId = leasedJob.details.job_id;
+    assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 4 * 3600_000 });
+    assert.equal(readApprovals, approvalsBeforeAdopt + 1, "the adoption's read was not asked once");
+    const adoptedToken = await leaseToken(leasedJobId);
+    assert.equal(adoptedToken, issuedTokens.at(-1));
+    assert.equal(statSync(leaseFile(leasedJobId)).mode & 0o777, 0o600);
+    // Output reads present the token and ask nothing.
+    for (let i = 0; i < 3; i++)
+      assert.match(
+        (await adoptCall({ action: "output", job_id: leasedJobId })).content[0].text,
+        /leased-line-1/,
+      );
+    assert.equal(readApprovals, approvalsBeforeAdopt + 1, "an adopted output read asked again");
+    assert.deepEqual(inProcessReads.at(-1).lease, { token: adoptedToken, fallback: "fail" });
+    // An expired lease is refused; one read leases the log again through one approval.
+    for (const lease of leases.values()) lease.expiresAt = 0;
+    await appendFile(leasedLog, "leased-line-2\n");
+    assert.match(
+      (await adoptCall({ action: "output", job_id: leasedJobId })).content[0].text,
+      /leased-line-2/,
+    );
+    assert.equal(readApprovals, approvalsBeforeAdopt + 2, "an expired lease did not ask once");
+    assert.ok(
+      inProcessReads.some(
+        (read) =>
+          read.lease?.token === adoptedToken &&
+          read.lease.fallback === "approval" &&
+          read.lease.ttl_ms === 4 * 3600_000,
+      ),
+      "the refused lease was not renewed through the approval fallback",
+    );
+    const renewedToken = await leaseToken(leasedJobId);
+    assert.notEqual(renewedToken, adoptedToken);
+    await adoptCall({ action: "output", job_id: leasedJobId });
+    assert.equal(readApprovals, approvalsBeforeAdopt + 2, "the renewed lease was not used");
+    // The job's end gives the lease back.
+    process.kill(leasedAdoptee.pid, "SIGKILL");
+    await waitFor(
+      async () =>
+        (await adoptCall({ action: "status", job_id: leasedJobId })).details.status === "lost",
+      "the leased adoption did not end with its process",
+    );
+    await waitFor(() => releasedTokens.includes(renewedToken), "the ended adoption kept its lease");
+    await assert.rejects(readFile(leaseFile(leasedJobId)), { code: "ENOENT" });
+    // So does reaping an adoption, and the server's maximum caps the lease.
+    supervisorMetadata = {
+      ...supervisorMetadata,
+      read_file: { ...supervisorMetadata.read_file, lease_max_ttl_ms: 2 * 3600_000 },
+    };
+    const reapedJob = await adoptCall({
+      action: "adopt",
+      pid: reapedAdoptee.pid,
+      log_path: leasedLog,
+    });
+    assert.deepEqual(inProcessReads.at(-1).lease, { ttl_ms: 2 * 3600_000 });
+    const reapedToken = await leaseToken(reapedJob.details.job_id);
+    assert.ok(reapedToken, "the second adoption was not leased");
+    process.kill(reapedAdoptee.pid, "SIGKILL");
+    await waitFor(() => !alive(reapedAdoptee.pid), "the adopted process did not exit");
+    await adoptCall({ action: "reap", job_id: reapedJob.details.job_id });
+    assert.ok(releasedTokens.includes(reapedToken), "the reaped adoption kept its lease");
+    // Cancelling a pane adoption with a log gives its lease back too.
+    const leasedPane = newPane("sleep 304");
+    const paneLeased = await adoptCall({
+      action: "adopt",
+      pane_id: leasedPane,
+      tmux_socket: paneSocket,
+      log_path: leasedLog,
+    });
+    const paneToken = await leaseToken(paneLeased.details.job_id);
+    assert.ok(paneToken, "the pane adoption's log was not leased");
+    const approvalsBeforePaneOutput = readApprovals;
+    await adoptCall({ action: "output", job_id: paneLeased.details.job_id });
+    assert.equal(readApprovals, approvalsBeforePaneOutput, "a leased pane log read asked again");
+    assert.equal(
+      (await adoptCall({ action: "cancel", job_id: paneLeased.details.job_id })).details.status,
+      "cancelled",
+    );
+    assert.ok(releasedTokens.includes(paneToken), "the cancelled adoption kept its lease");
+    await adoptCall({ action: "reap", job_id: paneLeased.details.job_id });
+    // The token appears in no tool result and not in the job's metadata.
+    const leasedMetadata = await readFile(store.path(leasedJobId, "metadata.json"), "utf8");
+    for (const token of [adoptedToken, renewedToken, reapedToken, paneToken]) {
+      assert.ok(!adoptTexts.some((text) => text.includes(token)), "a tool result showed a token");
+      assert.ok(!leasedMetadata.includes(token), "the job's metadata kept a token");
+    }
+  } finally {
+    for (const child of [leasedAdoptee, reapedAdoptee])
+      if (alive(child.pid)) process.kill(child.pid, "SIGKILL");
+    supervisorMetadata = metadataBeforeAdoptedLeases;
+    requireReadApproval = false;
+  }
 
   // The approval is bound to the pane's identity: a pane replaced while the approval was open is
   // refused, and adopting it again asks again.

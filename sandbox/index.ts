@@ -516,6 +516,11 @@ const REST_DOMAIN_CODES = new Set([
   "conflict",
   "supervisor_not_ready",
   "internal_error",
+  // A read lease token AgentSH won't accept; the caller leases the file again.
+  "read_lease_invalid",
+  "read_lease_expired",
+  "read_lease_mismatch",
+  "read_lease_policy_changed",
 ]);
 
 function parseRestErrorPayload(body: string): RestErrorPayload | undefined {
@@ -566,6 +571,11 @@ function restDomainErrorMessage(_statusCode: number, payload?: RestErrorPayload)
       return `AgentSH supervisor is not ready${detail}`;
     case "internal_error":
       return `AgentSH internal error${payload.error_id ? ` (reference ${payload.error_id})` : ""}`;
+    case "read_lease_invalid":
+    case "read_lease_expired":
+    case "read_lease_mismatch":
+    case "read_lease_policy_changed":
+      return `AgentSH refused the read lease (${payload.code})${path}`;
     default:
       return "AgentSH request failed";
   }

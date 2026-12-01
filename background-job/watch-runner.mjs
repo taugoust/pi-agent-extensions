@@ -3,11 +3,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FILE_IDENTITY_CHANGED,
+  nextReadLease,
+  READ_LEASE_MAX_MS,
   READ_LEASE_REFUSED,
   readSupervisedLog,
+  recordReadLease,
   releaseReadLease,
   SUPERVISED_READ_MAX_BYTES,
   SupervisedReadRefused,
+  takeReadLeaseToken,
 } from "./supervised-read.mjs";
 const SCAN_BUDGET_BYTES = 1024 * 1024;
 /** 409 conflicts in a row that pass quietly before they count as read errors. */
@@ -156,18 +160,13 @@ function due(w, file, emit, now) {
   w.nextPoll = now + w.pollMs;
   return true;
 }
-/** No read lease outlives a day. */
-const LEASE_MAX_MS = 24 * 60 * 60 * 1000;
-
 /**
  * Give a watch's read lease back once it no longer runs (stopped, expired, failed or completed).
  * The token never leaves the watch's private state file except to AgentSH.
  */
 async function endLease(w, file, release) {
-  const token = w.lease?.token;
-  if (!token) return;
-  delete w.lease;
-  delete w.relet;
+  if (!w.lease?.token) return;
+  const token = takeReadLeaseToken(w);
   saveWatch(file, w);
   await release(w.supervised, token).catch(() => false);
 }
@@ -211,32 +210,29 @@ async function scanSupervised(file, now, read) {
     saveWatch(file, w);
   };
   // The lease part of the next read: present the token, or after a refused or ended lease, lease
-  // again through one approval.
-  const leaseFor = () => {
-    if (!w.leasing || w.leaseLimited) return undefined;
-    const token = w.lease?.token;
-    if (!w.relet) return token ? { token, fallback: "fail" } : undefined;
-    const ttl = Math.max(
-      1000,
-      Math.min(w.leaseTtlMs ?? LEASE_MAX_MS, LEASE_MAX_MS, (w.deadline ?? Infinity) - Date.now()),
+  // again through one approval, for no longer than the watch lasts.
+  const leaseFor = () =>
+    nextReadLease(
+      w,
+      Math.max(
+        1000,
+        Math.min(
+          w.leaseTtlMs ?? READ_LEASE_MAX_MS,
+          READ_LEASE_MAX_MS,
+          (w.deadline ?? Infinity) - Date.now(),
+        ),
+      ),
     );
-    return token ? { token, fallback: "approval", ttl_ms: ttl } : { ttl_ms: ttl };
-  };
   const applyLease = (asked, lease) => {
     if (!asked) return;
-    if (lease?.status === "granted" && lease.token)
-      w.lease = { token: lease.token, id: lease.lease_id, expiresAt: lease.expires_at };
-    else if (lease && lease.status !== "used") delete w.lease;
     // Past AgentSH's lease limit, Pi's own identity-bound grant covers the watch instead.
-    if (lease?.status === "not_granted" && lease.reason === "lease_limit") {
-      w.leaseLimited = true;
+    if (recordReadLease(w, asked, lease)) {
       emit("lease-limit", {
         text:
           `AgentSH's read lease limit${lease.limit ? ` (${lease.limit})` : ""} is reached; ` +
           "Pi's own grant covers this watch instead",
       });
     }
-    if (asked.ttl_ms) delete w.relet;
     saveWatch(file, w);
   };
   try {

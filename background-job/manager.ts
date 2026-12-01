@@ -13,6 +13,15 @@ import { delimiter, isAbsolute, join, relative } from "node:path";
 import { processStartToken, type JobProcessBackend } from "./tmux.ts";
 import { JobStore } from "./store.ts";
 import {
+  initialReadLease,
+  nextReadLease,
+  READ_LEASE_REFUSED,
+  readErrorCode,
+  readLeaseTtl,
+  recordReadLease,
+  takeReadLeaseToken,
+} from "./supervised-read.mjs";
+import {
   inspectPane,
   describePane,
   describeProcess,
@@ -85,6 +94,7 @@ export type SupervisedByteRead = {
     reason?: string;
     code?: string;
     refused_code?: string;
+    limit?: string;
   };
 };
 
@@ -124,7 +134,12 @@ export type AdoptionGate = {
   /** The log path as the supervisor sees it. */
   logPath(path: string): string;
   read: SupervisedLogReader;
+  /** AgentSH read leases: when supported, an adopted log is leased by its first read. */
+  leases?(): { supported: boolean; maxTtlMs?: number } | undefined;
 };
+
+/** Read lease state of an adopted log (supervised-read.mjs); kept only in 0600 job state. */
+type ReadLeaseState = Record<string, unknown>;
 
 const SUPERVISED_TAIL_BYTES = 64 * 1024;
 
@@ -253,22 +268,31 @@ function requireApproved(
       );
 }
 
-/** Read a log once through the supervisor and record its identity for later reads. */
+/**
+ * Read a log once through the supervisor and record its identity for later reads. With read
+ * leases the read also leases the log for four hours (capped at the server's maximum), so later
+ * output reads present the token instead of asking again.
+ */
 async function openSupervisedLog(
   gate: AdoptionGate,
   path: string,
   pid: number,
   startToken: string,
-): Promise<NonNullable<JobMetadata["observed"]>> {
+): Promise<{ observed: NonNullable<JobMetadata["observed"]>; lease?: ReadLeaseState }> {
   const logPath = gate.logPath(path);
-  const first = await gate.read(logPath, 0, 1);
+  const leases = gate.leases?.();
+  const ttl = leases?.supported ? readLeaseTtl(undefined, leases.maxTtlMs) : undefined;
+  const first = await gate.read(logPath, 0, 1, ttl ? { lease: { ttl_ms: ttl } } : undefined);
   return {
-    pid,
-    startToken,
-    logPath,
-    logDevice: first.device,
-    logInode: first.inode,
-    supervised: true,
+    observed: {
+      pid,
+      startToken,
+      logPath,
+      logDevice: first.device,
+      logInode: first.inode,
+      supervised: true,
+    },
+    ...(ttl ? { lease: initialReadLease(first.lease, ttl) } : {}),
   };
 }
 
@@ -342,6 +366,8 @@ export class BackgroundJobManager {
   private readonly supervisedLogSize = new Map<string, number>();
   /** Set in supervised sessions: adopted logs are then only read through AgentSH. */
   supervisedLogs?: SupervisedLogReader;
+  /** Gives an adopted log's AgentSH read lease back; errors are swallowed. */
+  releaseReadLease?: (token: string) => Promise<boolean>;
   constructor(
     readonly store: JobStore,
     readonly backend: JobProcessBackend,
@@ -573,6 +599,8 @@ export class BackgroundJobManager {
         throw new Error("Pane and optional log must be within the delegated cwd");
     };
     let supervisedLog: JobMetadata["observed"] | undefined;
+    // The log's read lease, kept with a new adoption and given back otherwise.
+    let lease: ReadLeaseState | undefined;
     // Supervised adoption covers the job in the pane's foreground, not the shell around it.
     let job: { pid: number; token: string } | undefined;
     // Fail on a supervisor that can't read the log before asking for approval.
@@ -601,16 +629,17 @@ export class BackgroundJobManager {
       });
       await requireAvailablePane(pane);
       if (request.logPath)
-        supervisedLog = await openSupervisedLog(
+        ({ observed: supervisedLog, lease } = await openSupervisedLog(
           request.gate,
           request.logPath,
           pane.identity.panePid,
           pane.identity.paneToken ?? "(ended pane)",
-        );
+        ));
     }
     // Keep ownership transfer from racing global expiry of a native pane that
     // already has a retained record. Lock order matches start/prune.
-    return await this.store.withLock((assertOwned) =>
+    // A lease not kept with a new adoption (one reused, or a failure) is given back.
+    const adoption: Promise<JobRecord> = this.store.withLock((assertOwned) =>
       this.store.withRetentionLock(async () => {
         // An ended supervised adoption doesn't stand in for the job approved now.
         const records = (await this.list(1000)).filter((r) => !(request.gate && r.result));
@@ -710,9 +739,12 @@ export class BackgroundJobManager {
         };
         await assertOwned();
         await this.store.create(metadata, "", Buffer.alloc(0));
+        if (lease) await this.store.writeReadLease(id, lease);
+        lease = undefined;
         return await this.get(id);
       }),
     );
+    return await adoption.finally(() => this.giveBackReadLease(lease));
   }
 
   private async cachePane(metadata: JobMetadata, tmux: string): Promise<void> {
@@ -752,6 +784,7 @@ export class BackgroundJobManager {
       throw new Error("Adoption requires same-user process and regular log");
     const startToken = await processStartToken(request.pid);
     let supervisedLog: JobMetadata["observed"] | undefined;
+    let lease: ReadLeaseState | undefined;
     if (gate) {
       // Only this Pi process's own live adoption is reused without a new approval.
       const existing = (await this.list(1000)).find(
@@ -784,9 +817,15 @@ export class BackgroundJobManager {
         start_token: startTicks(await processStartToken(request.pid)),
         log_path: logPath,
       });
-      supervisedLog = await openSupervisedLog(gate, logPath, request.pid, startToken);
+      ({ observed: supervisedLog, lease } = await openSupervisedLog(
+        gate,
+        logPath,
+        request.pid,
+        startToken,
+      ));
     }
-    return await this.store.withLock(async (assertOwned) => {
+    // A lease not kept with a new adoption (one reused, or a failure) is given back.
+    const adoption: Promise<JobRecord> = this.store.withLock(async (assertOwned) => {
       const records = await this.list(1000);
       const existing = records.find(
         (r) =>
@@ -822,13 +861,45 @@ export class BackgroundJobManager {
         throw new Error("Process identity changed during adoption");
       await assertOwned();
       await this.store.create(metadata, "", Buffer.alloc(0));
+      if (lease) await this.store.writeReadLease(metadata.id, lease);
+      lease = undefined;
       return { metadata, status: "running" };
     });
+    return await adoption.finally(() => this.giveBackReadLease(lease));
   }
 
   async get(
     id: string,
     reconcile = true,
+    authorize?: (metadata: JobMetadata) => void,
+  ): Promise<JobRecord> {
+    const record = await this.inspect(id, reconcile, authorize);
+    // An adopted log's read lease ends with its job: finished, lost or cancelled.
+    if (reconcile && record.result && record.metadata.observed) await this.endReadLease(id);
+    return record;
+  }
+
+  /** Give an adopted log's read lease back and forget it. */
+  private async endReadLease(id: string): Promise<void> {
+    let state: ReadLeaseState | undefined;
+    try {
+      state = await this.store.readReadLease(id);
+      if (state) await this.store.removeReadLease(id);
+    } catch {
+      return;
+    }
+    await this.giveBackReadLease(state);
+  }
+
+  /** Release the lease in this state, if it holds one. An unreleased lease still expires. */
+  private async giveBackReadLease(state: ReadLeaseState | undefined): Promise<void> {
+    const token = takeReadLeaseToken(state);
+    if (token) await this.releaseReadLease?.(token).catch(() => false);
+  }
+
+  private async inspect(
+    id: string,
+    reconcile: boolean,
     authorize?: (metadata: JobMetadata) => void,
   ): Promise<JobRecord> {
     let metadata: JobMetadata;
@@ -1165,12 +1236,18 @@ export class BackgroundJobManager {
   ): Promise<OutputSnapshot> {
     const record = await this.get(id, notify, authorize);
     if (record.metadata.observed && (this.supervisedLogs || record.metadata.observed.supervised))
-      return await this.readSupervisedLog(id, record.metadata.observed, {
-        ...(record.metadata.childId
-          ? { kind: "subagent", subagent_id: record.metadata.childId }
-          : {}),
-        ...actor,
-      });
+      return await this.readSupervisedLog(
+        id,
+        record.metadata.observed,
+        {
+          ...(record.metadata.childId
+            ? { kind: "subagent", subagent_id: record.metadata.childId }
+            : {}),
+          ...actor,
+        },
+        // Only a running job's reads under the retention lock use and renew its lease.
+        notify && !record.result,
+      );
     if (record.metadata.observed) {
       const observed = record.metadata.observed;
       const fd = await open(
@@ -1250,22 +1327,51 @@ export class BackgroundJobManager {
     return { ...bounded, source };
   }
 
-  /** The tail of an adopted log, read through the supervisor. */
+  /**
+   * The tail of an adopted log, read through the supervisor. A log leased at adoption presents its
+   * token (fallback "fail"), so reads need no approvals. When AgentSH refuses the token (expired,
+   * ended or a changed policy), one read leases the log again through the approval fallback.
+   */
   private async readSupervisedLog(
     id: string,
     observed: NonNullable<JobMetadata["observed"]>,
     actor: Record<string, unknown>,
+    leasing = false,
   ): Promise<OutputSnapshot> {
     const read = this.supervisedLogs;
     if (!read)
       throw new Error(
         "This adopted log is read through the AgentSH supervisor, which is unavailable",
       );
+    const state = leasing ? await this.store.readReadLease(id) : undefined;
+    const leasedRead = async (offset: number) => {
+      const once = (lease: ReturnType<typeof nextReadLease>) =>
+        read(observed.logPath, offset, SUPERVISED_TAIL_BYTES, {
+          expect: { device: observed.logDevice, inode: observed.logInode },
+          actor,
+          ...(lease ? { lease } : {}),
+        });
+      let asked = nextReadLease(state);
+      let chunk: SupervisedByteRead;
+      try {
+        chunk = await once(asked);
+      } catch (error) {
+        if (!state || !asked || !READ_LEASE_REFUSED.includes(readErrorCode(error))) throw error;
+        state.relet = true;
+        asked = nextReadLease(state);
+        chunk = await once(asked);
+      }
+      if (state && asked) {
+        const before = JSON.stringify(state);
+        recordReadLease(state, asked, chunk.lease);
+        // A symlink swapped while AgentSH granted the lease: lease the new target next time.
+        if (asked.ttl_ms && chunk.lease?.reason === "target_changed") state.relet = true;
+        if (JSON.stringify(state) !== before) await this.store.writeReadLease(id, state);
+      }
+      return chunk;
+    };
     const tail = async (offset: number) => {
-      const chunk = await read(observed.logPath, offset, SUPERVISED_TAIL_BYTES, {
-        expect: { device: observed.logDevice, inode: observed.logInode },
-        actor,
-      });
+      const chunk = await leasedRead(offset);
       if (chunk.device !== observed.logDevice || chunk.inode !== observed.logInode)
         throw new Error("Adopted log identity changed; re-adopt explicitly");
       return chunk;
@@ -1651,6 +1757,8 @@ export class BackgroundJobManager {
       if (!this.backend.reap) throw new Error("Backend does not support explicit pane reap");
       await this.backend.reap(id, record.launch);
     }
+    // An adopted log's read lease goes before its job's state.
+    if (record.metadata.observed) await this.endReadLease(id);
     await this.store.remove(id, {
       metadata: record.metadata,
       launch: record.launch,

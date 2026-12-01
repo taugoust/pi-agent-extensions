@@ -1278,6 +1278,11 @@ async function main() {
           // The sandbox sends workspace files as AgentSH's virtual /workspace paths.
           const host = request.body.path.replace(/^\/workspace(?=\/|$)/, root);
           const info = fs.statSync(host);
+          if (request.body.lease?.token === "expired-token")
+            return {
+              statusCode: 403,
+              body: { ok: false, code: "read_lease_expired", error: "read lease expired" },
+            };
           return {
             ok: true,
             result: {
@@ -1379,7 +1384,19 @@ async function main() {
           );
           const sent = supervisor.requests.filter((r) => r.url.endsWith("/tools/read_file")).at(-1);
           assert(sent.body.lease?.ttl_ms === 60000, "the lease request was not sent");
+          // A refused token keeps AgentSH's code, so background_job leases the file again.
+          let refused;
+          try {
+            await access.read(log, 0, 1, { lease: { token: "expired-token", fallback: "fail" } });
+          } catch (error) {
+            refused = error;
+          }
+          assert(
+            refused?.domainCode === "read_lease_expired",
+            "a refused read lease lost its code: " + refused,
+          );
           const gate = backgroundJob.adoptionGate(api, root, actor);
+          assert(gate.leases()?.supported === true, "adoption did not see read leases");
           const approved = await gate.approve(pane);
           assert(approved.pane_id === "%1", "the adoption approval did not reach AgentSH");
           assert(

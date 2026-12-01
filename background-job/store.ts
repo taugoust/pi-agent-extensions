@@ -375,7 +375,8 @@ export class JobStore {
       | "stdout.log"
       | "stderr.log"
       | "notified"
-      | "retrieved-at",
+      | "retrieved-at"
+      | "read-lease.json",
   ): string {
     return join(this.jobDir(id), name);
   }
@@ -482,6 +483,30 @@ export class JobStore {
     } finally {
       await rm(temporary, { force: true });
     }
+  }
+
+  /**
+   * The AgentSH read lease state of a supervised adopted log (see supervised-read.mjs). It holds
+   * the lease token, so it stays in this private (0600) file and is never shown or logged.
+   */
+  async readReadLease(id: string): Promise<Record<string, unknown> | undefined> {
+    try {
+      const value = await readJson(this.path(id, "read-lease.json"));
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error("Invalid read lease state");
+      return value as Record<string, unknown>;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  async writeReadLease(id: string, state: Record<string, unknown>): Promise<void> {
+    await writeAtomic(this.path(id, "read-lease.json"), state);
+  }
+
+  async removeReadLease(id: string): Promise<void> {
+    await rm(this.path(id, "read-lease.json"), { force: true });
   }
 
   async readRetrieved(id: string): Promise<number | undefined> {

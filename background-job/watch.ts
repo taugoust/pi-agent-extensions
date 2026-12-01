@@ -6,6 +6,7 @@ import { pinRuntimePath } from "./runtime-path.ts";
 import { JobStore } from "./store.ts";
 import { BackgroundJobManager, resolveExecutable, type SupervisedLogReader } from "./manager.ts";
 import { jobOutputEnd, readWatch, saveWatch } from "./watch-runner.mjs";
+import { initialReadLease, READ_LEASE_MAX_MS, readLeaseTtl } from "./supervised-read.mjs";
 
 export type WatchRequest = {
   log_path?: string;
@@ -42,9 +43,7 @@ export type SupervisedWatchAccess = {
   }): boolean;
 };
 /** A watch's first read is approved for its later polls too, for at most a day. */
-const WATCH_GRANT_MS = 24 * 60 * 60 * 1000;
-/** A watch without its own timeout leases its file for four hours, then asks once more. */
-const DEFAULT_LEASE_MS = 4 * 60 * 60 * 1000;
+const WATCH_GRANT_MS = READ_LEASE_MAX_MS;
 const WATCH_READ_LABEL =
   "Pi background_job watch (allowing it also covers the watch's polls of this file until unwatch " +
   "or expiry)";
@@ -162,11 +161,7 @@ export class WatchManager {
       // read leases it also leases the file to the watch for the watch's own timeout, or four
       // hours without one, capped at the server's maximum.
       const leases = access.leases?.supported === true;
-      const leaseTtlMs = Math.min(
-        p.watch_timeout_ms ?? DEFAULT_LEASE_MS,
-        access.leases?.maxTtlMs ?? WATCH_GRANT_MS,
-        WATCH_GRANT_MS,
-      );
+      const leaseTtlMs = readLeaseTtl(p.watch_timeout_ms, access.leases?.maxTtlMs);
       const first = await access.read(file, 0, 1, {
         actor: { label: WATCH_READ_LABEL },
         ...(leases ? { lease: { ttl_ms: leaseTtlMs } } : {}),
@@ -183,23 +178,8 @@ export class WatchManager {
         notice =
           `AgentSH's read lease limit${outcome?.limit ? ` (${outcome.limit})` : ""} is ` +
           "reached, so Pi's own grant covers this watch instead.";
-      if (leases)
-        leasing = {
-          leasing: true,
-          leaseTtlMs,
-          ...(notGranted === "lease_limit" ? { leaseLimited: true } : {}),
-          ...(notGranted === "target_changed" ? { relet: true } : {}),
-          // The token stays in this private (0600) state file and goes only to AgentSH.
-          ...(outcome?.status === "granted" && outcome.token
-            ? {
-                lease: {
-                  token: outcome.token,
-                  id: outcome.lease_id,
-                  expiresAt: outcome.expires_at,
-                },
-              }
-            : {}),
-        };
+      // The token stays in this private (0600) state file and goes only to AgentSH.
+      if (leases) leasing = initialReadLease(outcome, leaseTtlMs);
       supervised = {
         ...access.source,
         actor: { ...access.source.actor, label: "Pi background_job watch", tool_call_id: id },

@@ -30,7 +30,7 @@ import {
   type AdoptionSubject,
   type SupervisedLaunch,
 } from "./manager.ts";
-import { normalizeByteRead } from "./supervised-read.mjs";
+import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
 import { JobStore } from "./store.ts";
@@ -247,6 +247,7 @@ export function adoptionGate(
   return {
     logPath: (path) => logs().logPath(path),
     read: (path, byteOffset, maxBytes, options) => logs().read(path, byteOffset, maxBytes, options),
+    leases: () => logs().leases,
     async approve(request) {
       // AgentSH hosts the approval, so the parent's relay answers it for children too.
       const what = request.kind === "pane" ? request.subject.pane_id : `pid ${request.subject.pid}`;
@@ -574,10 +575,20 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
           const actor = { kind: "tool", label: "Pi background_job" };
-          service.supervisedLogs = (path, byteOffset, maxBytes, options) =>
+          const logs = () =>
             supervisedLogAccess(supervisorAPI(), process.cwd(), actor, undefined, {
               inProcessOnly: true,
-            }).read(path, byteOffset, maxBytes, options);
+            });
+          service.supervisedLogs = (path, byteOffset, maxBytes, options) =>
+            logs().read(path, byteOffset, maxBytes, options);
+          // An adopted log's lease is given back when its job ends or is reaped.
+          service.releaseReadLease = async (token) => {
+            try {
+              return await releaseReadLease(logs().source, token);
+            } catch {
+              return false;
+            }
+          };
         }
         return service;
       })();
@@ -1160,7 +1171,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
       "provides observation only. Jobs survive Pi exit; re-adopt panes after restarting Pi. " +
       "cancel stops execution; reap removes the owned pane and retained output. Log monitoring " +
       "uses watch, events, ack, and unwatch. In supervised sessions a log watch leases its file " +
-      "from AgentSH for its watch_timeout_ms, or 4 hours without one, then asks once more. " +
+      "from AgentSH for its watch_timeout_ms, or 4 hours without one, then asks once more; " +
+      "an adopted log is leased for 4 hours the same way. " +
       "stdout and stderr are captured in full: run " +
       "commands unfiltered (no | tail, | grep or | sort) and read them with action=output, " +
       "using lines, from (start|end) and match to narrow it. Output is bounded to 50 KiB/2000 " +

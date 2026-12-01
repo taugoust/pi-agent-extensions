@@ -455,6 +455,15 @@ after that Pi asks again. Polls wait up to ten minutes for an answer, a 409 conf
 rotates is retried quietly a few times, and events carry the time their read finished. Reads of
 adopted logs name the tool call and any subagent.
 
+An adopted log (`log_path` with a pid or a pane) uses the same read lease. With `read_file.lease`,
+the read at adoption asks for a lease of four hours, capped at `read_file.lease_max_ttl_ms`, and
+`output` reads present the token (fallback `fail`) without approvals. When AgentSH refuses the
+token, one read leases the log again through the approval fallback. The lease is released when the
+adopted job finishes, is cancelled or is reaped, and the token stays in the job's private state
+(mode 0600), never in results or logs. Past AgentSH's lease limit, or on a supervisor without
+`read_file.lease`, adopted log reads have no Pi grant to fall back on and ask on every read, so
+avoiding repeated prompts needs lease support.
+
 Adopting a pane or a pid needs an approval of that exact pane or process. Pi asks AgentSH for it
 with `request_approval` (the supervisor must list `pane` and `process` in `approvals.request_kinds`,
 otherwise the error says to update AgentSH), so it appears with the other AgentSH approvals and gets
