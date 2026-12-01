@@ -41,6 +41,8 @@ export interface JobProcessBackend {
   capture(id: string, launch: JobLaunch): Promise<string>;
   signal(id: string, launch: JobLaunch, signal: NodeJS.Signals): Promise<void>;
   kill(id: string, launch: JobLaunch): Promise<void>;
+  /** Ask the runner to kill its command, leaving escalation to the caller. */
+  requestKill?(id: string, launch: JobLaunch): Promise<void>;
   reap?(id: string, launch: JobLaunch): Promise<void>;
   attachCommand(launch?: JobLaunch): string;
 }
@@ -675,6 +677,15 @@ export class TmuxBackend implements JobProcessBackend {
     const state = await this.paneState(id, launch);
     if (!state.exists || state.dead) throw new Error(`Background job ${id} is not running`);
     process.kill(launch.panePid, signal);
+  }
+
+  /** Ask the runner to kill its command (SIGUSR2) without escalating against the runner. */
+  async requestKill(id: string, launch: JobLaunch): Promise<void> {
+    const state = await this.inspect(id, launch);
+    if (!state.exists || state.dead || state.panePid !== launch.panePid) return;
+    try {
+      process.kill(launch.panePid, "SIGUSR2");
+    } catch {}
   }
 
   async kill(id: string, launch: JobLaunch): Promise<void> {

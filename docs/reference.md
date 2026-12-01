@@ -412,11 +412,93 @@ Starts pass through the same Permission Gate classification as ordinary Bash. Gu
 authorize native starts. In full AgentSH mode the job's pane runs a small client instead of a shell.
 It sends the command to the supervisor's `exec_bash` as a streamed background request, so policy,
 approvals and the command timeout apply as for Bash, and output reaches the job's logs as it
-arrives. Signals and cancel ask the supervisor to cancel the request, which kills the supervised
-process group. SIGINT and SIGTERM both become that cancellation. Starts fail closed, with no native
+arrives. `signal` asks the supervisor to send SIGINT or SIGTERM to the supervised process group
+without cancelling the request, so the command decides what to do and the job ends with its own exit
+status. `cancel` sends SIGTERM the same way, and if the command is still running two seconds later
+it asks the supervisor to cancel the request, which kills the group. A job started on a supervisor
+that doesn't advertise `background_exec.signal` refuses `signal` with an "update AgentSH" error,
+since that supervisor could only cancel; `cancel` still works. Starts fail closed, with no native
 fallback, when the supervisor is unavailable, isn't the REST supervisor, or doesn't advertise
-`background_exec` support for the session. Adopting panes or logs is refused in that mode because it
-would read outside the supervisor. Arbitrary tmux commands and pane input are not exposed as
+`background_exec` support for the session.
+
+In that mode, logs of watches and of pid adoption are read through the supervisor's `read_file` in
+byte mode, so its file policy and approvals apply; this needs a supervisor that advertises
+`read_file.byte_range`, and watches also need `read_file.expect_identity` (otherwise the error says
+to update AgentSH). The first read happens in the tool call, so any approval prompt belongs to it,
+and the watch service then follows the log over the supervisor socket, with at most one read in
+flight per watch and a growing pause after read errors. Each later read names the device and inode
+of the first one (`expect_device`, `expect_inode`), so AgentSH returns no content from another file.
+When AgentSH reports `file_identity_changed`, the watch records a rotation and reads the new file
+from its start on the next poll; a smaller size counts as truncation. A later denial, or the end of
+the AgentSH session, ends the watch with a `denied` event. A watch is one operation: the approval
+for its first read says that it also covers the watch's polls of the file. When the supervisor
+advertises `read_file.lease`, that first read asks for an AgentSH read lease lasting the watch's own
+`watch_timeout_ms`, or four hours for a watch without one (never the server maximum by default),
+capped at `read_file.lease_max_ttl_ms`. The approval prompt says how long allowing the read also
+covers repeated reads. Polls present the token (fallback `fail`) without approvals. When AgentSH
+refuses the token (`read_lease_invalid`, `read_lease_expired`, `read_lease_mismatch`,
+`read_lease_policy_changed`) or reports `file_identity_changed`, the lease is over: the watch treats
+it as expiry or rotation and makes one read that leases the file again through the approval
+fallback, so the user is asked once, for example every four hours for a watch without a timeout. The
+watch releases its lease when it is unwatched, expires, fails or completes; the lease also ends with
+the AgentSH session. If no approval is needed, or a stored approval covers the read, AgentSH grants
+no lease and the watch polls without one. A symlink swapped during the grant (`target_changed`)
+counts as rotation. Past AgentSH's lease limit the watch says so and Pi's own grant covers it, and a
+stored deny ends the watch with a `denied` event. The token is kept only in the watch's private
+state file (mode 0600) and is never logged or shown. Without lease support Pi keeps its own grant
+instead: if the user allows the first read once, Pi approves the watch's later reads of the same
+path that expect the same file identity. Each poll names that identity in its actor as well
+(`read_identity`), because AgentSH asks for approval before it checks the identity; a poll after a
+rotation names none and goes to the user, and allowing it covers the new file from then on. That
+grant ends when the watch stops, at the watch's `watch_timeout_ms`, and after a day at the latest;
+after that Pi asks again. Polls wait up to ten minutes for an answer, a 409 conflict while a log
+rotates is retried quietly a few times, and events carry the time their read finished. Reads of
+adopted logs name the tool call and any subagent.
+
+An adopted log (`log_path` with a pid or a pane) uses the same read lease. With `read_file.lease`,
+the read at adoption asks for a lease of four hours, capped at `read_file.lease_max_ttl_ms`, and
+`output` reads present the token (fallback `fail`) without approvals. When AgentSH refuses the
+token, one read leases the log again through the approval fallback. The lease is released when the
+adopted job finishes, is cancelled or is reaped, and the token stays in the job's private state
+(mode 0600), never in results or logs. Past AgentSH's lease limit, or on a supervisor without
+`read_file.lease`, adopted log reads have no Pi grant to fall back on and ask on every read, so
+avoiding repeated prompts needs lease support.
+
+Adopting a pane or a pid needs an approval of that exact pane or process. Pi asks AgentSH for it
+with `request_approval` (the supervisor must list `pane` and `process` in `approvals.request_kinds`,
+otherwise the error says to update AgentSH), so it appears with the other AgentSH approvals and gets
+the same automatic answers and prompt, with only Allow once and Deny once. AgentSH answers with the
+subject it approved, and Pi adopts only if that equals the subject it sent and what it finds when it
+checks the pane or process again. Pane IDs go as `%N`, pids and start times as decimals. Pi strips
+control characters (newlines and tabs too) and Unicode format characters from the summary, subject
+and actor, keeps the summary to one line, sends the actor as at most 16 flat strings in 2 KiB and
+the subject within 8 KiB, and requires the pane ID (or pid). AgentSH's answer must name the same
+kind. When AgentSH refuses a request at once (`approval_request_limited`, with two once-only
+approvals already pending for the lane or shortly after a denial) or no longer knows the session
+(`session_not_found`), the error says so and Pi doesn't retry. A pane adoption covers the job in the
+pane's foreground when it is approved (its process group leader and start token), not the shell
+around it. The prompt shows the tmux socket, pane ID, directory, title and the command line of every
+process of that job; for a pid it shows the command line and the log. Secret-looking arguments
+(credentials in URLs, `-p<value>`, `--password=`, tokens) are hidden before the request leaves Pi,
+and control characters never reach the prompt. While the job runs, Pi reads the pane, and `signal`
+and `cancel` reach only the job's process group; cancelling leaves the pane and its shell running,
+and reaping only releases the pane. When the job ends or another job takes the foreground, the
+adoption ends: the job is reported as ended (exit status unavailable), the pane is no longer
+captured, and signal and cancel are refused. Following the next job needs a new approval, and so
+does a replaced pane or process, an adoption made by another Pi process, and a pane the parent wants
+to take over from one of its children. Automatic approval may come only from the classifier, which
+sees the subject as untrusted data without the socket, title and start tokens, and only when the
+latest user message clearly asks to follow that pane or its command. A denial, and a classifier
+answer to ask, hold for retries of the same pane or process. The request always goes to the user
+when any process of the foreground job is an interactive shell (also after `docker exec -it`,
+`kubectl exec`, `ssh host` or in `nix shell`/`nix develop` without a command, `script`, `screen`,
+`tmux` or `zellij`), a REPL (`python`, `node`, `irb`, `ghci` and similar without a script), or
+something that may prompt for a secret (such as `ssh`, `sudo`, `gpg`, `pinentry`, `pass`,
+`mysql -p`, `psql`, `git credential`, `docker`/`npm`/`gh` login, `ssh-add`, `kinit`, or a title
+asking for a password). A delegated native child's adoption runs in the parent through the job
+broker. An AgentSH subagent asks AgentSH with its child capability, so the parent's relay shows the
+request as the child's. AgentSH subagents can adopt, but can't watch logs, since the watch service
+would poll from outside the child. Arbitrary tmux commands and pane input are not exposed as
 job-tool operations. Reaping revalidates server, process and pane ownership; stale identities fail
 closed rather than risking an unrelated pane. Startup uses a runner/controller identity handshake
 and a bounded, cancellation-aware launch gate. If a caller-window split is explicitly rejected for
@@ -1291,7 +1373,10 @@ Only `pane_id` is required when using the current/default tmux server. Registrat
 the process or sends terminal input. The returned `job_id` supports normal status, output, yield,
 signal, and cancel operations. Output is captured for later inspection. `cancel` closes the selected
 adopted pane; SIGINT sends Ctrl-C to its foreground terminal work, and SIGTERM targets its original
-root process. Independently detached work is outside that pane's cancellation scope.
+root process. Independently detached work is outside that pane's cancellation scope. In a full
+AgentSH session an adoption tracks only the pane's foreground job (its process group leader and
+start token), not the pane's root process: signals and cancel reach only that job, cancelling it
+leaves the pane and its shell running, and the adoption ends when the job ends (see above).
 
 For a handoff, save the **pane ID, tmux socket, meaningful name, and optional log path** in the
 project notes. After fully restarting Pi, the new agent calls the same `adopt` action. No descriptor
@@ -1303,8 +1388,8 @@ can be adopted; unrelated panes are not modified.
 
 A live interactive shell does not imply that a build inside it is still running. For reliable stage
 alerts, provide the build's append-only `log_path` at adoption or create a watch on that log
-explicitly; pane snapshots are not an append-only stream. The pane's own termination is tracked
-automatically.
+explicitly; pane snapshots are not an append-only stream. The pane's own termination (in a full
+AgentSH session, the end of its foreground job) is tracked automatically.
 
 `background_job {action:"adopt", pid:123, log_path:"/workspace/build.log"}` registers an existing
 same-user Linux process and log within the caller's cwd. Adoption is read-only: it verifies process
@@ -1701,40 +1786,42 @@ execution/transport timeouts. Completed subagents remain successful Pi tool resu
 cancelled, and timed-out terminal states are promoted through Pi's `tool_result` event path so the
 parent records `isError=true` rather than treating failure text as a successful tool. AgentSH-owned
 child Pi processes may receive an internal `AGENTSH_CHILD_CAPABILITY`. The extension validates that
-credential and sends it as `X-AgentSH-Child-Capability` only on Unix-socket `exec_bash` requests; it
-is not included in command environment payloads or unrelated supervisor operations. AgentSH binds it
-to the exact child process and uses it for authenticated per-child execution-lane admission. Such a
-child does not poll approvals, since the parent shows them for the shared session. If the child
-cannot reach the supervisor, it aborts its run and exits with status 1, so the parent's subagent
-call fails instead of returning the child's account of refused tools. Multiple Pi `edit`
-replacements are applied as sequential single-replacement REST calls. When bounded model-facing
-`bash` output or a completed subagent final overflows, new AgentSH supervisors retain a capped
-artifact in the remote session runtime and return `full_output_path` or `full_result_path`. The
-extension shows that path without reading it automatically; supervised `read` can page it on demand.
-No supervised overflow file is created in the local parent-Pi temp directory. Approvals are polled
-rather than streamed. The default prompt is compact and kind-aware: it shows the requested operation
-and target, adds only a meaningful reason or actor attribution, and keeps opaque IDs, timestamps,
-internal rule keys, and raw `fields` payloads out of the decision UI. Network prompts promote useful
-context such as SSH, HTTPS, or private-address access into the title, show the destination once, and
-never display unrendered policy placeholders. Command prompts promote a concise policy reason into
-the question, shorten immutable Nix-store executables to their basename, and suppress a redundant
-leading argv entry only in the display. If `fields.scope_kind` and `fields.scope_key` are present,
-Pi offers concise once/session choices whose labels make broader file and command scope explicit.
-Every approval kind safe-defaults to `Deny once`, followed by the commonly used allow choices.
-Network prompts retain destination/session denial to suppress retries. When AgentSH advertises a
-command-lifetime scope, Pi also offers `Allow all requests for this command invocation`; it covers
-pending and future approval-required operations carrying the same top-level command ID, but is
-neither a session grant nor an override for hard policy denials. Command prompts retain
-exact-invocation/session denial but omit broader executable-wide or command-wide denial; exact
-grants precede executable-wide grants. File prompts retain all scoped allow choices without scoped
-denials. When a terminal Pi session is attached through a compatible Paseo bridge, the legacy and
-AgentSH-owned `permission-gate` selections and full AgentSH approval selections are rendered as
-Paseo permission cards while remaining actionable in the terminal. The first terminal or Paseo
-response wins and dismisses the other presentation. Paseo transports only the selected label;
-`sandbox` maps it back to the original AgentSH approval ID and exact scope metadata before asking
-AgentSH to resolve it. A bridge disconnect or response failure denies the request, while sessions
-without an attached bridge retain their normal terminal UI. In native Pi RPC mode, the extension
-uses Pi's standard selectable UI rather than the TUI-only custom overlay.
+credential and sends it as `X-AgentSH-Child-Capability` only on Unix-socket `exec_bash` and
+`request_approval` requests; it is not included in command environment payloads or unrelated
+supervisor operations. AgentSH binds it to the exact child process and uses it for authenticated
+per-child execution-lane admission. Such a child does not poll approvals, since the parent shows
+them for the shared session. If the child cannot reach the supervisor, it aborts its run and exits
+with status 1, so the parent's subagent call fails instead of returning the child's account of
+refused tools. Multiple Pi `edit` replacements are applied as sequential single-replacement REST
+calls. When bounded model-facing `bash` output or a completed subagent final overflows, new AgentSH
+supervisors retain a capped artifact in the remote session runtime and return `full_output_path` or
+`full_result_path`. The extension shows that path without reading it automatically; supervised
+`read` can page it on demand. No supervised overflow file is created in the local parent-Pi temp
+directory. Approvals are polled rather than streamed. The default prompt is compact and kind-aware:
+it shows the requested operation and target, adds only a meaningful reason or actor attribution, and
+keeps opaque IDs, timestamps, internal rule keys, and raw `fields` payloads out of the decision UI.
+Network prompts promote useful context such as SSH, HTTPS, or private-address access into the title,
+show the destination once, and never display unrendered policy placeholders. Command prompts promote
+a concise policy reason into the question, shorten immutable Nix-store executables to their
+basename, and suppress a redundant leading argv entry only in the display. If `fields.scope_kind`
+and `fields.scope_key` are present, Pi offers concise once/session choices whose labels make broader
+file and command scope explicit. Every approval kind safe-defaults to `Deny once`, followed by the
+commonly used allow choices. Network prompts retain destination/session denial to suppress retries.
+When AgentSH advertises a command-lifetime scope, Pi also offers
+`Allow all requests for this command invocation`; it covers pending and future approval-required
+operations carrying the same top-level command ID, but is neither a session grant nor an override
+for hard policy denials. Command prompts retain exact-invocation/session denial but omit broader
+executable-wide or command-wide denial; exact grants precede executable-wide grants. File prompts
+retain all scoped allow choices without scoped denials. When a terminal Pi session is attached
+through a compatible Paseo bridge, the legacy and AgentSH-owned `permission-gate` selections and
+full AgentSH approval selections are rendered as Paseo permission cards while remaining actionable
+in the terminal. The first terminal or Paseo response wins and dismisses the other presentation.
+Paseo transports only the selected label; `sandbox` maps it back to the original AgentSH approval ID
+and exact scope metadata before asking AgentSH to resolve it. A bridge disconnect or response
+failure denies the request, while sessions without an attached bridge retain their normal terminal
+UI. In native Pi RPC mode, the extension uses Pi's standard selectable UI rather than the TUI-only
+custom overlay. When a path is a symlink, the file prompt names the file it resolves to as
+`path -> target` (AgentSH's `target_path`).
 
 Automatic approvals: before it shows an approval prompt, Pi tries to approve the request once by
 itself. If it can't, you get the prompt as before.

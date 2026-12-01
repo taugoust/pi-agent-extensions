@@ -30,6 +30,7 @@ import {
   type ClassifierModel,
 } from "./auto-approval-classifier.js";
 import { subagentRequestRoutingEnvironment } from "../shared/subagent-routing.ts";
+import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -69,6 +70,7 @@ import {
   type Component,
 } from "@mariozechner/pi-tui";
 import {
+  approvalActor,
   approvalChoices,
   approvalPresentation,
   approvalResolutionBody,
@@ -145,7 +147,10 @@ import {
 import { normalizeSubagentTerminal } from "./subagent-terminal.js";
 import type {
   AgentSHExecutionTarget,
+  AgentSHApprovalRequest,
+  AgentSHApprovalRequestResult,
   AgentSHPiAPI,
+  AgentSHWatchReadGrant,
   DirenvRefreshOptions,
   DirenvRefreshResult,
   DirenvRefreshState,
@@ -257,6 +262,15 @@ type SupervisorMetadata = {
   supervisor_generation?: number;
   supervisor_incarnation_id?: string;
   detached_runtime?: DetachedRuntimeStatus;
+  /** Live read_file capabilities: byte ranges, expected file identity and read leases. */
+  read_file?: {
+    byte_range?: boolean;
+    expect_identity?: boolean;
+    lease?: boolean;
+    lease_max_ttl_ms?: number;
+  };
+  /** Live request_approval kinds, such as "pane" and "process". */
+  approvals?: { request_kinds: string[] };
   [key: string]: unknown;
 };
 
@@ -303,6 +317,12 @@ type ExecOptions = {
 type ReadFileOptions = {
   offset?: number;
   limit?: number;
+  byteOffset?: number;
+  /** Byte mode: AgentSH refuses to return content unless the file has this identity. */
+  expectDevice?: number;
+  expectInode?: number;
+  /** Byte mode: request a read lease ({ttl_ms}) or present one ({token, fallback, ttl_ms}). */
+  lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
   maxBytes?: number;
   cwd?: string;
   actor?: Actor;
@@ -371,7 +391,26 @@ type SupervisorState = {
   /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
   subagentCwds: Map<string, string>;
   autoRecent: AutoDecisionRecord[];
+  /** File reads the user allowed, by tool call, so a watch that call starts can keep reading. */
+  userReadApprovals: Array<{ toolCallId: string; paths: string[]; at: number }>;
+  /** Pi-side grants: polls of one watch may read one exact file without asking again. */
+  watchReadGrants: Map<string, WatchReadGrant>;
 };
+
+type WatchReadGrant = {
+  paths: string[];
+  expiresAt: number;
+  active: () => boolean;
+  /** The identity ("device:inode") the watch expects now, from its own record. */
+  current: () => string | undefined;
+  /** The identity the user's approval covers, if any. */
+  covered?: string;
+  /** The user allowed a poll of a new file: cover the identity the watch adopts next. */
+  rearm: boolean;
+};
+
+/** No watch grant outlives a day, whatever the watch's own timeout. */
+const WATCH_GRANT_MAX_MS = 24 * 60 * 60 * 1000;
 
 const PROTOCOL_VERSION = 1;
 const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
@@ -387,6 +426,11 @@ const SUPERVISOR_RECONNECT_INITIAL_MS = Number(
 const SUPERVISOR_RECOVERY_TRIGGER_MS = Number(
   sandboxSetting("PI_AGENTSH_RECOVERY_TRIGGER_MS") ||
     String(Math.min(2000, Math.max(0, Math.floor(SUPERVISOR_RECONNECT_TIMEOUT_MS / 3)))),
+);
+// request_approval waits for a person, so it isn't held to the generic tool budget. AgentSH's own
+// approval timeout normally ends the wait first.
+const APPROVAL_WAIT_TIMEOUT_MS = Number(
+  sandboxSetting("PI_AGENTSH_APPROVAL_WAIT_TIMEOUT_MS") || "86400000",
 );
 const APPROVAL_POLL_MS = Number(sandboxSetting("PI_AGENTSH_APPROVAL_POLL_MS") || "1500");
 const TOOL_REQUEST_TIMEOUT_MS = Number(
@@ -472,6 +516,11 @@ const REST_DOMAIN_CODES = new Set([
   "conflict",
   "supervisor_not_ready",
   "internal_error",
+  // A read lease token AgentSH won't accept; the caller leases the file again.
+  "read_lease_invalid",
+  "read_lease_expired",
+  "read_lease_mismatch",
+  "read_lease_policy_changed",
 ]);
 
 function parseRestErrorPayload(body: string): RestErrorPayload | undefined {
@@ -522,6 +571,11 @@ function restDomainErrorMessage(_statusCode: number, payload?: RestErrorPayload)
       return `AgentSH supervisor is not ready${detail}`;
     case "internal_error":
       return `AgentSH internal error${payload.error_id ? ` (reference ${payload.error_id})` : ""}`;
+    case "read_lease_invalid":
+    case "read_lease_expired":
+    case "read_lease_mismatch":
+    case "read_lease_policy_changed":
+      return `AgentSH refused the read lease (${payload.code})${path}`;
     default:
       return "AgentSH request failed";
   }
@@ -773,7 +827,8 @@ export function childExecutionCapabilityHeaders(
   path: string,
   processEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  if (!/\/tools\/exec_bash$/.test(path)) return {};
+  // A child's approval requests carry its capability too, so AgentSH relays them to the parent.
+  if (!/\/tools\/(?:exec_bash|request_approval)$/.test(path)) return {};
   const token = processEnv[AGENTSH_CHILD_CAPABILITY_ENV]?.trim();
   if (!token) return {};
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
@@ -1393,12 +1448,28 @@ class MockSupervisorClient {
       {
         path,
         cwd: options.cwd,
-        offset: options.offset,
-        limit: options.limit,
+        ...(options.byteOffset === undefined
+          ? { offset: options.offset, limit: options.limit }
+          : {
+              byte_offset: options.byteOffset,
+              ...expectedIdentity(options),
+              ...readLease(options),
+            }),
         max_bytes: options.maxBytes,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
       { signal: options.signal },
+    );
+  }
+
+  async requestApproval(
+    request: AgentSHApprovalRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AgentSHApprovalRequestResult> {
+    return approvalRequestResult(
+      await this.request("request_approval", approvalRequestBody(request), {
+        signal: options.signal,
+      }),
     );
   }
 
@@ -1868,7 +1939,42 @@ function sessionMetadataFromRest(
   if (backgroundExec && typeof backgroundExec === "object")
     metadata.background_exec = backgroundExec as SupervisorMetadata["background_exec"];
   else delete metadata.background_exec;
+  // So do the read_file and approval capabilities that log watches and adoption rely on. Only
+  // well-formed values are kept; anything else reads as unsupported, which fails closed.
+  const live = (name: string) =>
+    [obj, session, responseMetadata, sessionMetadata]
+      .map((source) => source[name])
+      .find((value) => value !== undefined);
+  const readFile = readFileCapabilities(live("read_file"));
+  if (readFile) metadata.read_file = readFile;
+  else delete metadata.read_file;
+  const approvals = approvalCapabilities(live("approvals"));
+  if (approvals) metadata.approvals = approvals;
+  else delete metadata.approvals;
   return metadata;
+}
+
+/** read_file capabilities from live metadata: booleans only. */
+function readFileCapabilities(value: unknown): SupervisorMetadata["read_file"] {
+  const source = objectField(value);
+  if (!source) return undefined;
+  const result: Record<string, boolean | number> = {};
+  for (const key of ["byte_range", "expect_identity", "lease"])
+    if (typeof source[key] === "boolean") result[key] = source[key] as boolean;
+  const maxTtl = source.lease_max_ttl_ms;
+  if (Number.isSafeInteger(maxTtl) && (maxTtl as number) > 0)
+    result.lease_max_ttl_ms = maxTtl as number;
+  return Object.keys(result).length ? result : undefined;
+}
+
+/** Approval capabilities from live metadata: the request_approval kinds, as short strings. */
+function approvalCapabilities(value: unknown): SupervisorMetadata["approvals"] {
+  const source = objectField(value);
+  if (!source || !Array.isArray(source.request_kinds)) return undefined;
+  const kinds = source.request_kinds
+    .filter((kind): kind is string => typeof kind === "string" && /^[a-z_]{1,32}$/.test(kind))
+    .slice(0, 16);
+  return { request_kinds: [...new Set(kinds)] };
 }
 
 class RestSupervisorClient {
@@ -2838,14 +2944,64 @@ class RestSupervisorClient {
       this.toolPath("read_file"),
       {
         ...file,
-        offset: options.offset,
-        limit: options.limit,
+        // A byte offset selects AgentSH's byte mode instead of lines.
+        ...(options.byteOffset === undefined
+          ? { offset: options.offset, limit: options.limit }
+          : {
+              byte_offset: options.byteOffset,
+              ...expectedIdentity(options),
+              ...readLease(options),
+            }),
         max_bytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
       { signal: options.signal, timeoutMs: TOOL_REQUEST_TIMEOUT_MS },
     );
     return unwrapRestToolResponse<JsonObject>("read_file", raw);
+  }
+
+  /** Ask AgentSH for a pane or process approval. Blocks until someone answers it. */
+  async requestApproval(
+    request: AgentSHApprovalRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AgentSHApprovalRequestResult> {
+    let raw: unknown;
+    try {
+      raw = await this.request(
+        "POST",
+        this.toolPath("request_approval"),
+        approvalRequestBody(request),
+        {
+          signal: options.signal,
+          timeoutMs: APPROVAL_WAIT_TIMEOUT_MS,
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof RestHTTPError &&
+        (error.domainCode === "unsupported_endpoint" ||
+          (error.statusCode === 404 && !restHTTPErrorIsSessionNotFound(error)))
+      )
+        throw new Error(
+          `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
+        );
+      if (error instanceof SupervisorSessionLostError)
+        throw new Error(
+          `The AgentSH session is gone, so the ${request.kind} approval can't be asked: ` +
+            error.message,
+        );
+      // AgentSH refuses at once while two once-only approvals of this lane are pending, or
+      // shortly after a denial (429 approval_request_limited). Say why; never retry on our own.
+      if (error instanceof RestHTTPError && error.statusCode === 429)
+        throw new Error(
+          `AgentSH is limiting ${request.kind} approval requests (${refusal(error)}); ` +
+            "Pi won't retry on its own",
+        );
+      if (error instanceof RestHTTPError && error.statusCode >= 400 && error.statusCode < 500)
+        throw new Error(`AgentSH refused the ${request.kind} approval request: ${refusal(error)}`);
+      throw error;
+    }
+    return approvalRequestResult(unwrapRestToolResponse<unknown>("request_approval", raw));
   }
 
   async writeFile(path: string, content: string, options: WriteFileOptions = {}) {
@@ -3240,6 +3396,13 @@ class LegacyApprovalUIClient {
   async readFile(_path: string, _options: ReadFileOptions = {}) {
     return restUnsupported("read_file");
   }
+
+  async requestApproval(
+    _request: AgentSHApprovalRequest,
+    _options: { signal?: AbortSignal } = {},
+  ): Promise<AgentSHApprovalRequestResult> {
+    return restUnsupported("request_approval");
+  }
   async writeFile(_path: string, _content: string, _options: WriteFileOptions = {}) {
     return restUnsupported("write_file");
   }
@@ -3383,6 +3546,7 @@ async function promptApproval(state: SupervisorState, approval: ApprovalRequest)
       autoApprovalContext(state, approval),
       resolution,
     );
+    recordUserReadApproval(state, approval, resolution);
     if (controller.signal.aborted || state.shuttingDown) return;
     if (resolution.scope === "session") {
       removePending(state, approval.id);
@@ -3499,6 +3663,8 @@ function recordAutoDecision(
  * to the user. Headless processes keep unanswered approvals pending.
  */
 async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalRequest) {
+  if (!state.resolving.has(approval.id) && watchGrantResolution(state, approval))
+    return await resolveWatchGrant(state, approval);
   const approver = state.autoApprover;
   if (!approver || state.resolving.has(approval.id)) return queuePrompt(state, approval);
   const controller = new AbortController();
@@ -3547,6 +3713,202 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
     notify(ctx, `AgentSH auto-approval failed: ${asError(error).message}`, "warning");
   } finally {
     if (release() && !handled) queuePrompt(state, approval);
+  }
+}
+
+/** A read lease request or token, passed on as given; see AgentSH read_file leases. */
+function readLease(options: ReadFileOptions) {
+  return options.lease && typeof options.lease === "object" ? { lease: { ...options.lease } } : {};
+}
+
+/** Both expected identity fields, or neither. */
+function expectedIdentity(options: ReadFileOptions) {
+  return Number.isSafeInteger(options.expectDevice) && Number.isSafeInteger(options.expectInode)
+    ? { expect_device: options.expectDevice, expect_inode: options.expectInode }
+    : {};
+}
+
+/** The request_approval body as AgentSH accepts it; see shared/approval-request.ts. */
+function approvalRequestBody(request: AgentSHApprovalRequest) {
+  return normalizeApprovalRequest(request);
+}
+
+function approvalRequestResult(raw: unknown): AgentSHApprovalRequestResult {
+  const value = objectField(raw);
+  if (!value || typeof value.approved !== "boolean")
+    throw new Error("AgentSH request_approval returned no decision");
+  const subject = objectField(value.subject);
+  return {
+    approved: value.approved,
+    ...(typeof value.kind === "string" ? { kind: value.kind } : {}),
+    ...(typeof value.approval_id === "string" ? { approval_id: value.approval_id } : {}),
+    ...(typeof value.reason === "string" ? { reason: value.reason.slice(0, 500) } : {}),
+    // What AgentSH approved, passed on unchanged for the caller to compare.
+    ...(subject ? { subject: { ...subject } } : {}),
+  };
+}
+
+/** AgentSH's own words for a refused request_approval, bounded. */
+function refusal(error: RestHTTPError) {
+  try {
+    const body = JSON.parse(error.body);
+    const text = [body?.code, body?.error ?? body?.message].filter(
+      (part) => typeof part === "string" && part,
+    );
+    if (text.length) return safeExecText(text.join(": "), 300);
+  } catch {}
+  return `HTTP ${error.statusCode}`;
+}
+
+const READ_OPERATIONS = new Set(["read", "open", "stat", "access"]);
+const USER_READ_APPROVAL_MS = 10 * 60_000;
+
+/** The paths and requesting tool call of an AgentSH file read approval. */
+function fileReadApproval(approval: ApprovalRequest) {
+  if ((approval.kind || "").trim().toLowerCase() !== "file") return undefined;
+  const fields = approval.fields || {};
+  const operation = String(fields.operation || fields.scope_operation || "")
+    .trim()
+    .toLowerCase();
+  if (!READ_OPERATIONS.has(operation)) return undefined;
+  const paths = [fields.path, approval.target].filter(
+    (value): value is string => typeof value === "string" && value.startsWith("/"),
+  );
+  const actor = approvalActor(approval) as Record<string, unknown> | undefined;
+  const toolCallId =
+    (typeof actor?.tool_call_id === "string" && actor.tool_call_id) ||
+    (typeof approval.origin?.tool_call_id === "string" && approval.origin.tool_call_id) ||
+    "";
+  // A watch poll names the file identity it expects; AgentSH enforces it after approval.
+  const readIdentity = typeof actor?.read_identity === "string" ? actor.read_identity : undefined;
+  return paths.length && toolCallId
+    ? { paths: [...new Set(paths)], toolCallId, readIdentity }
+    : undefined;
+}
+
+function recordUserReadApproval(
+  state: SupervisorState,
+  approval: ApprovalRequest,
+  resolution: ApprovalResolution,
+) {
+  if (resolution.decision !== "approve") return;
+  const read = fileReadApproval(approval);
+  if (!read) return;
+  const now = Date.now();
+  state.userReadApprovals = [
+    ...state.userReadApprovals.filter((entry) => now - entry.at < USER_READ_APPROVAL_MS),
+    { paths: read.paths, toolCallId: read.toolCallId, at: now },
+  ].slice(-32);
+  // Allowing a poll of a registered watch (after a rotation, say) renews its coverage for the
+  // file that read finds.
+  const grant = state.watchReadGrants.get(read.toolCallId);
+  if (grant && read.paths.every((path) => grant.paths.includes(path))) {
+    grant.covered = read.readIdentity;
+    grant.rearm = !read.readIdentity;
+  }
+}
+
+/**
+ * A watch is one operation. Registering it lets a read the user allows (its first read in the
+ * tool call that started it, or a later poll) cover the watch's later polls of the same path and
+ * file identity. Each poll names the identity it expects, and AgentSH enforces it after approval,
+ * so a rotated file is never read under the old approval. The grant ends with the watch, at its
+ * timeout, and after a day at the latest. Returns whether the first read is covered.
+ */
+function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): boolean {
+  if (
+    !/^watch-[0-9a-f]{24}$/.test(grant?.watchId || "") ||
+    typeof grant.toolCallId !== "string" ||
+    !grant.toolCallId ||
+    typeof grant.path !== "string" ||
+    typeof grant.identity !== "string" ||
+    typeof grant.active !== "function" ||
+    typeof grant.current !== "function"
+  )
+    return false;
+  const paths = [grant.path, grant.realPath].filter(
+    (value): value is string => typeof value === "string" && value.startsWith("/"),
+  );
+  const now = Date.now();
+  const allowed = state.userReadApprovals.some(
+    (entry) =>
+      entry.toolCallId === grant.toolCallId &&
+      now - entry.at < USER_READ_APPROVAL_MS &&
+      entry.paths.some((path) => paths.includes(path)),
+  );
+  const latest = now + WATCH_GRANT_MAX_MS;
+  state.watchReadGrants.set(grant.watchId, {
+    paths,
+    expiresAt: Number.isSafeInteger(grant.expiresAt) ? Math.min(grant.expiresAt, latest) : latest,
+    active: grant.active,
+    current: grant.current,
+    covered: allowed ? grant.identity : undefined,
+    rearm: false,
+  });
+  return allowed;
+}
+
+/**
+ * Whether a watch grant covers this approval: a poll of the same path that expects the identity
+ * the user's approval covers, which is also the one the watch expects now. Ends grants that
+ * expired or whose watch ended.
+ */
+function watchGrantResolution(state: SupervisorState, approval: ApprovalRequest) {
+  const read = fileReadApproval(approval);
+  const grant = read && state.watchReadGrants.get(read.toolCallId);
+  if (!read || !grant || !read.paths.every((path) => grant.paths.includes(path))) return false;
+  let current: string | undefined;
+  try {
+    if (Date.now() >= grant.expiresAt || grant.active() !== true) {
+      state.watchReadGrants.delete(read.toolCallId);
+      return false;
+    }
+    current = grant.current();
+  } catch {
+    state.watchReadGrants.delete(read.toolCallId);
+    return false;
+  }
+  // A poll without an identity reads whatever file the path names now: that needs the user.
+  if (!read.readIdentity || read.readIdentity !== current) {
+    if (grant.covered && grant.covered !== current) grant.covered = undefined;
+    return false;
+  }
+  if (grant.covered === read.readIdentity) return true;
+  if (grant.rearm) {
+    grant.covered = read.readIdentity;
+    grant.rearm = false;
+    return true;
+  }
+  return false;
+}
+
+async function resolveWatchGrant(state: SupervisorState, approval: ApprovalRequest) {
+  const read = fileReadApproval(approval)!;
+  const reason = `approved in Pi: watch ${read.toolCallId} reads the file the user allowed`;
+  state.resolving.add(approval.id);
+  let handled = false;
+  try {
+    await requireApprovalClient(state).resolveApproval(approval.id, {
+      decision: "approve",
+      scope: "once",
+      reason,
+    });
+    handled = true;
+    recordAutoDecision(state, approval, {
+      ...autoDecisionRecord(
+        approval,
+        { action: "ask", source: "never-auto", reason },
+        autoApprovalContext(state, approval).requester,
+      ),
+      source: "watch",
+      decision: "approve",
+    });
+  } catch (error) {
+    if (/approval not found|HTTP 404/i.test(asError(error).message)) handled = true;
+  } finally {
+    state.resolving.delete(approval.id);
+    if (handled) removePending(state, approval.id);
+    else queuePrompt(state, approval);
   }
 }
 
@@ -3620,8 +3982,10 @@ function mergeLiveSupervisorMetadata(
   socketPath: string,
 ) {
   const metadata: SupervisorMetadata = { ...previous, ...live, supervisor_sock: socketPath };
-  if (!Object.prototype.hasOwnProperty.call(live, "command_timeout"))
-    delete metadata.command_timeout;
+  // Live-only fields: a supervisor that stops reporting one (after a reconnect to an older
+  // AgentSH, say) no longer has the capability.
+  for (const key of ["command_timeout", "background_exec", "read_file", "approvals"])
+    if (!Object.prototype.hasOwnProperty.call(live, key)) delete metadata[key];
   return metadata;
 }
 
@@ -4526,6 +4890,15 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     async resolveApproval(approvalId, resolution) {
       return await requireApprovalClient(state).resolveApproval(approvalId, resolution);
     },
+    async requestApproval(request, options = {}) {
+      return await requireClient(state).requestApproval(request, options);
+    },
+    grantWatchReads(grant) {
+      return grantWatchReads(state, grant);
+    },
+    endWatchReads(watchId) {
+      state.watchReadGrants.delete(watchId);
+    },
     toSupervisorPath(path, cwd = effectiveSupervisorCwd(state.ctx, state.executionTarget)) {
       return supervisorAbsolutePath(state.metadata, path, cwd);
     },
@@ -4581,6 +4954,8 @@ export default function sandbox(pi: ExtensionAPI) {
     terminalError: false,
     subagentCwds: new Map(),
     autoRecent: [],
+    userReadApprovals: [],
+    watchReadGrants: new Map(),
   };
   const classifierTimeoutMs = Number(env("PI_AGENTSH_CLASSIFIER_TIMEOUT_MS") || "20000");
   const classifierFallbacks = env("PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS")
@@ -4618,6 +4993,8 @@ export default function sandbox(pi: ExtensionAPI) {
     state.autoOverride = undefined;
     state.subagentCwds.clear();
     state.autoRecent = [];
+    state.userReadApprovals = [];
+    state.watchReadGrants.clear();
   };
 
   const api = createGlobalAPI(state);

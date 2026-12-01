@@ -280,6 +280,9 @@ function publishResult(result) {
 let child;
 let childClosed;
 let requestedSignal;
+// The supervised client exits by itself 10 seconds after an unconfirmed cancel.
+const SUPERVISED_KILL_GRACE_MS = 12_000;
+let supervisedKillTimer;
 try {
   const runnerIdentity = {
     schemaVersion: 1,
@@ -349,6 +352,20 @@ try {
   }
   process.on("SIGUSR2", () => {
     requestedSignal = "SIGKILL";
+    if (supervised && !supervisedKillTimer) {
+      // The supervised client cancels the request, and AgentSH kills the command's group.
+      // Killing the client only drops its connection, so it gets time to confirm first.
+      try {
+        process.kill(-child.pid, "SIGUSR2");
+      } catch {}
+      supervisedKillTimer = setTimeout(() => {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {}
+      }, SUPERVISED_KILL_GRACE_MS);
+      supervisedKillTimer.unref();
+      return;
+    }
     try {
       process.kill(-child.pid, "SIGKILL");
     } catch {}

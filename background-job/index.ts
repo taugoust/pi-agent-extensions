@@ -26,11 +26,15 @@ import {
   ReapReservation,
   resolveExecutable,
   sanitizeOutput,
+  type AdoptionGate,
+  type AdoptionSubject,
   type SupervisedLaunch,
 } from "./manager.ts";
+import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
+import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
 import { JobStore } from "./store.ts";
-import { WatchManager } from "./watch.ts";
+import { WatchManager, type SupervisedWatchAccess } from "./watch.ts";
 import {
   jobStatusLabel,
   watchResultText,
@@ -124,7 +128,175 @@ export type SupervisorAPI = {
   };
   getSupervisorMetadata(): Record<string, unknown> | undefined;
   toSupervisorPath(path: string, cwd?: string): string;
+  readFile?(
+    path: string,
+    options?: {
+      byteOffset?: number;
+      maxBytes?: number;
+      expectDevice?: number;
+      expectInode?: number;
+      lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
+      actor?: Record<string, unknown>;
+      signal?: AbortSignal;
+    },
+  ): Promise<unknown>;
+  /** AgentSH's request_approval, which reaches the parent's approval relay. */
+  requestApproval?(
+    request: AdoptionSubject & { actor?: Record<string, unknown> },
+    options?: { signal?: AbortSignal },
+  ): Promise<{
+    approved: boolean;
+    kind?: string;
+    approval_id?: string;
+    reason?: string;
+    /** The subject AgentSH approved, which must match the one Pi sent. */
+    subject?: Record<string, unknown>;
+  }>;
+  grantWatchReads?(grant: {
+    watchId: string;
+    toolCallId: string;
+    path: string;
+    realPath?: string;
+    expiresAt: number;
+    identity: string;
+    active: () => boolean;
+    current: () => string | undefined;
+  }): boolean;
+  endWatchReads?(watchId: string): void;
 };
+
+/**
+ * Log reads in a supervised session go through AgentSH read_file byte ranges, so its file
+ * policy and approvals apply. Refuses when the supervisor can't read byte ranges.
+ */
+export function supervisedLogAccess(
+  api: SupervisorAPI | undefined,
+  cwd: string,
+  actor: Record<string, unknown>,
+  signal?: AbortSignal,
+  options: { inProcessOnly?: boolean } = {},
+): SupervisedWatchAccess {
+  if (!api?.readFile)
+    throw new Error("The AgentSH supervisor API is unavailable; refusing to read logs on the host");
+  // A child reads in process like its read tool. A watch also polls from a runner outside the
+  // child, which AgentSH would not attribute to it, so children can't watch logs.
+  if (!options.inProcessOnly && isAgentSHChildProcess())
+    throw new Error(
+      "Adopted and watched logs are unavailable in AgentSH subagents; ask the parent",
+    );
+  const state = api.getSupervisorState();
+  if (state.protocol !== "rest" || !state.active)
+    throw new Error("Reading logs needs an active AgentSH REST supervisor; refusing host reads");
+  const metadata = api.getSupervisorMetadata() ?? state.metadata;
+  const readFile = metadata?.read_file as Record<string, unknown> | undefined;
+  if (readFile?.byte_range !== true)
+    throw new Error("The AgentSH supervisor can't read logs by byte range; update AgentSH");
+  // Watch polls name the file's identity, and the watch read grant relies on AgentSH enforcing
+  // it. An older supervisor ignores the expectation, so watches refuse it.
+  if (!options.inProcessOnly && readFile?.expect_identity !== true)
+    throw new Error(
+      "The AgentSH supervisor can't check that a watched log is still the same file; " +
+        "update AgentSH",
+    );
+  if (!state.sessionId || !isAbsolute(state.socketPath))
+    throw new Error("The AgentSH supervisor session is unknown; refusing to read logs");
+  const read = api.readFile.bind(api);
+  return {
+    source: { socketPath: state.socketPath, sessionId: state.sessionId, actor },
+    logPath: (path) => api.toSupervisorPath(path, cwd),
+    read: async (path, byteOffset, maxBytes, options) =>
+      normalizeByteRead(
+        await read(path, {
+          byteOffset,
+          maxBytes,
+          actor: { ...actor, ...options?.actor },
+          signal,
+          ...(options?.expect
+            ? { expectDevice: options.expect.device, expectInode: options.expect.inode }
+            : {}),
+          ...(options?.lease ? { lease: options.lease } : {}),
+        }),
+      ),
+    leases: {
+      supported: readFile.lease === true,
+      ...(Number.isSafeInteger(readFile.lease_max_ttl_ms)
+        ? { maxTtlMs: readFile.lease_max_ttl_ms as number }
+        : {}),
+    },
+    grant: (grant) =>
+      typeof actor.tool_call_id === "string" && typeof api.grantWatchReads === "function"
+        ? api.grantWatchReads({ ...grant, toolCallId: actor.tool_call_id }) === true
+        : false,
+  };
+}
+
+/**
+ * Adopting a pane or process in a supervised session needs an explicit approval of exactly that
+ * pane or process, through the same approval path as AgentSH requests.
+ */
+export function adoptionGate(
+  api: SupervisorAPI | undefined,
+  cwd: string,
+  actor: Record<string, unknown>,
+  signal?: AbortSignal,
+): AdoptionGate {
+  // A pane without a log needs no read_file support, so check that only when a log is read.
+  let access: SupervisedWatchAccess | undefined;
+  const logs = () =>
+    (access ??= supervisedLogAccess(api, cwd, actor, signal, { inProcessOnly: true }));
+  return {
+    logPath: (path) => logs().logPath(path),
+    read: (path, byteOffset, maxBytes, options) => logs().read(path, byteOffset, maxBytes, options),
+    leases: () => logs().leases,
+    async approve(request) {
+      // AgentSH hosts the approval, so the parent's relay answers it for children too.
+      const what = request.kind === "pane" ? request.subject.pane_id : `pid ${request.subject.pid}`;
+      const state = api?.getSupervisorState();
+      if (!api || state?.protocol !== "rest" || !state.active)
+        throw new Error(
+          `Adopting ${request.kind} ${what} needs an active AgentSH supervisor to approve it`,
+        );
+      const metadata = api.getSupervisorMetadata() ?? state.metadata;
+      const kinds = (metadata?.approvals as Record<string, unknown> | undefined)?.request_kinds;
+      if (
+        typeof api.requestApproval !== "function" ||
+        !Array.isArray(kinds) ||
+        !kinds.includes(request.kind)
+      )
+        throw new Error(
+          `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
+        );
+      // Send exactly what AgentSH accepts (one-line text, bounded sizes), and compare against it.
+      const body = normalizeApprovalRequest({ ...request, actor });
+      const subject: Record<string, string> = body.subject;
+      const answer = await api.requestApproval(body, { signal });
+      if (answer?.approved !== true)
+        throw new Error(
+          `Adopting ${request.kind} ${what} was not approved` +
+            `${answer?.reason ? `: ${answer.reason}` : ""}`,
+        );
+      // Adopt only exactly what was approved.
+      if (answer.kind !== request.kind)
+        throw new Error(
+          `AgentSH approved ${answer.kind ? `a ${answer.kind}` : "something"} instead of the ` +
+            `${request.kind} Pi asked for; not adopting`,
+        );
+      const approved = answer.subject;
+      if (!approved || typeof approved !== "object")
+        throw new Error(
+          `AgentSH approved ${request.kind} ${what} without naming what it approved; ` +
+            "update AgentSH",
+        );
+      const keys = new Set([...Object.keys(subject), ...Object.keys(approved)]);
+      for (const key of keys)
+        if (approved[key] !== subject[key])
+          throw new Error(
+            `AgentSH approved a different ${request.kind} than Pi asked for (${key}); not adopting`,
+          );
+      return approved;
+    },
+  };
+}
 
 /** Resolve how the supervisor runs one job, or refuse when it can't. */
 export function supervisedLaunch(
@@ -160,6 +332,8 @@ export function supervisedLaunch(
     sessionId: state.sessionId,
     cwd: api.toSupervisorPath(cwd),
     actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
+    // Older supervisors only cancel, so the job can't be signalled without being killed.
+    ...(support.signal === true ? { signal: true } : {}),
   };
 }
 
@@ -397,7 +571,26 @@ export default function backgroundJob(pi: ExtensionAPI) {
           resolveExecutable("node"),
         ]);
         const runner = runnerPath();
-        return new BackgroundJobManager(store, new TmuxBackend(store, tmux, node, runner));
+        const service = new BackgroundJobManager(store, new TmuxBackend(store, tmux, node, runner));
+        if (startup.kind === "full") {
+          // Adopted logs are only read through the supervisor in supervised sessions.
+          const actor = { kind: "tool", label: "Pi background_job" };
+          const logs = () =>
+            supervisedLogAccess(supervisorAPI(), process.cwd(), actor, undefined, {
+              inProcessOnly: true,
+            });
+          service.supervisedLogs = (path, byteOffset, maxBytes, options) =>
+            logs().read(path, byteOffset, maxBytes, options);
+          // An adopted log's lease is given back when its job ends or is reaped.
+          service.releaseReadLease = async (token) => {
+            try {
+              return await releaseReadLease(logs().source, token);
+            } catch {
+              return false;
+            }
+          };
+        }
+        return service;
       })();
     return managerPromise;
   };
@@ -973,10 +1166,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
       "cancel, or reap. yield returns an immediate status snapshot and never retrieves output. " +
       "Status, list, and notifications do not count as retrieving output. For terminal native " +
       "jobs, output starts/resets a five-minute auto-reap timer; unread, active, and adopted " +
-      "jobs are excluded. Adopt existing panes without restarting them; pid + log_path " +
+      "jobs are excluded. Adopt existing panes without restarting them (in supervised " +
+      "sessions only the pane's foreground job, until it ends); pid + log_path " +
       "provides observation only. Jobs survive Pi exit; re-adopt panes after restarting Pi. " +
       "cancel stops execution; reap removes the owned pane and retained output. Log monitoring " +
-      "uses watch, events, ack, and unwatch. stdout and stderr are captured in full: run " +
+      "uses watch, events, ack, and unwatch. In supervised sessions a log watch leases its file " +
+      "from AgentSH for its watch_timeout_ms, or 4 hours without one, then asks once more; " +
+      "an adopted log is leased for 4 hours the same way. " +
+      "stdout and stderr are captured in full: run " +
       "commands unfiltered (no | tail, | grep or | sort) and read them with action=output, " +
       "using lines, from (start|end) and match to narrow it. Output is bounded to 50 KiB/2000 " +
       "lines.",
@@ -1007,12 +1204,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (mode === "unavailable" && params.action === "start") {
           throw new Error(
             "Full AgentSH mode is selected but unavailable; refusing native background execution",
-          );
-        }
-        if (mode !== "native" && (params.action === "adopt" || params.log_path)) {
-          throw new Error(
-            "Adopting panes or logs reads outside the AgentSH supervisor; it is unavailable in " +
-              "supervised sessions",
           );
         }
         const internal = (rawParams as any)[INTERNAL_JOB_CALL] as
@@ -1046,6 +1237,19 @@ export default function backgroundJob(pi: ExtensionAPI) {
         if (params.action === "start" && signal?.aborted)
           throw new Error("Background job start cancelled before launch");
         const owned = (record: JobRecord) => assertOwned(record, ownerSessionId, internal?.childId);
+        // Supervised sessions read adopted and watched logs through AgentSH and approve adoption.
+        const actor = internal?.childId
+          ? {
+              kind: "subagent",
+              label: "Pi background_job",
+              subagent_id: internal.childId,
+              tool_call_id: toolCallId,
+            }
+          : { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId };
+        const supervisedLogs =
+          mode === "native"
+            ? undefined
+            : () => supervisedLogAccess(supervisorAPI(), ctx.cwd, actor, signal);
         let response;
         let renderedJobName: string | undefined;
         switch (params.action) {
@@ -1057,7 +1261,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
             const watches = new WatchManager(service, ownerSessionId);
             let data: any;
             if (params.action === "watch")
-              data = await watches.create(ctx.cwd, params as any, internal?.childId);
+              data = await watches.create(
+                ctx.cwd,
+                params as any,
+                internal?.childId,
+                supervisedLogs,
+              );
             else if (params.action === "watches")
               data = { watches: await watches.list(internal?.childId) };
             else if (params.action === "events")
@@ -1072,11 +1281,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 params.through_sequence!,
                 internal?.childId,
               );
-            else data = await watches.stop(params.watch_id!, internal?.childId);
-            response = toolResult(watchResultText(params.action, data), {
-              action: params.action,
-              ...data,
-            });
+            else {
+              data = await watches.stop(params.watch_id!, internal?.childId);
+              supervisorAPI()?.endWatchReads?.(params.watch_id!);
+            }
+            response = toolResult(
+              `${watchResultText(params.action, data)}${data?.notice ? `\n${data.notice}` : ""}`,
+              { action: params.action, ...data },
+            );
             break;
           }
           case "start": {
@@ -1119,6 +1331,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
             break;
           }
           case "adopt": {
+            const gate =
+              mode === "native" ? undefined : adoptionGate(supervisorAPI(), ctx.cwd, actor, signal);
             const record = params.pane_id
               ? await service.adoptPane({
                   paneId: params.pane_id,
@@ -1128,6 +1342,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                   sessionId: ownerSessionId,
                   childId: internal?.childId,
                   name: params.name,
+                  gate,
                 })
               : await service.adopt({
                   pid: params.pid!,
@@ -1136,6 +1351,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                   sessionId: ownerSessionId,
                   childId: internal?.childId,
                   name: params.name,
+                  gate,
                 });
             reapedJobNames.set(
               record.metadata.id,
@@ -1143,9 +1359,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80),
             );
+            // A supervised adoption covers only the pane's foreground job, not its root process.
+            const tracked = record.metadata.pane?.job
+              ? "Tracks only the pane’s foreground job (its process group), not the shell " +
+                "around it; the adoption ends when that job ends, and following the next job " +
+                "needs a new adoption."
+              : "Tracks the pane’s root process, not individual commands inside an interactive " +
+                "shell.";
             const guidance = record.metadata.pane
-              ? `Adopted the existing pane without restarting it. Tracks the pane’s root ` +
-                `process, not individual commands inside an interactive shell.\nTo re-adopt ` +
+              ? `Adopted the existing pane without restarting it. ${tracked}\nTo re-adopt ` +
                 `after Pi restarts: pane_id=${record.metadata.pane.paneId}, ` +
                 `tmux_socket=${record.metadata.pane.socket}.`
               : "Observation only: no process control or exit-status guarantee.";
@@ -1207,7 +1429,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
               ? preview(record.metadata.name, 80)
               : preview(record.metadata.command, 80);
             reapedJobNames.set(id, renderedJobName);
-            const snapshot = await service.output(id);
+            const snapshot = await service.output(id, { actor });
             const finalRecord = await service.get(id);
             if (finalRecord.result) await service.store.markNotified(id);
             const streams = await service.streamOutput(finalRecord.metadata.id);

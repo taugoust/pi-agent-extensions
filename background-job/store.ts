@@ -192,23 +192,29 @@ export function parseMetadata(value: unknown): JobMetadata {
 
 function parseSupervised(value: unknown): NonNullable<JobMetadata["supervised"]> {
   const data = object(value, "supervised job");
-  exactKeys(data, ["sessionId", "requestId", "cwd"]);
+  exactKeys(data, ["sessionId", "requestId", "cwd"], ["signal"]);
+  if (data.signal !== undefined && data.signal !== true)
+    throw new Error("invalid supervisor signal support");
   return {
     sessionId: string(data.sessionId, "supervisor session id", 512),
     requestId: string(data.requestId, "supervisor request id", 64),
     cwd: string(data.cwd, "supervisor cwd", 4096),
+    ...(data.signal === true ? { signal: true as const } : {}),
   };
 }
 
 function parseObserved(value: unknown): NonNullable<JobMetadata["observed"]> {
   const data = object(value, "observed job");
-  exactKeys(data, ["pid", "startToken", "logPath", "logDevice", "logInode"]);
+  exactKeys(data, ["pid", "startToken", "logPath", "logDevice", "logInode"], ["supervised"]);
+  if (data.supervised !== undefined && data.supervised !== true)
+    throw new Error("invalid observed log source");
   return {
     pid: integer(data.pid, "pid", 1),
     startToken: string(data.startToken, "start token", 256),
     logPath: string(data.logPath, "log path", 4096),
     logDevice: integer(data.logDevice, "log device"),
     logInode: integer(data.logInode, "log inode"),
+    ...(data.supervised === true ? { supervised: true as const } : {}),
   };
 }
 
@@ -369,7 +375,8 @@ export class JobStore {
       | "stdout.log"
       | "stderr.log"
       | "notified"
-      | "retrieved-at",
+      | "retrieved-at"
+      | "read-lease.json",
   ): string {
     return join(this.jobDir(id), name);
   }
@@ -476,6 +483,30 @@ export class JobStore {
     } finally {
       await rm(temporary, { force: true });
     }
+  }
+
+  /**
+   * The AgentSH read lease state of a supervised adopted log (see supervised-read.mjs). It holds
+   * the lease token, so it stays in this private (0600) file and is never shown or logged.
+   */
+  async readReadLease(id: string): Promise<Record<string, unknown> | undefined> {
+    try {
+      const value = await readJson(this.path(id, "read-lease.json"));
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new Error("Invalid read lease state");
+      return value as Record<string, unknown>;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  async writeReadLease(id: string, state: Record<string, unknown>): Promise<void> {
+    await writeAtomic(this.path(id, "read-lease.json"), state);
+  }
+
+  async removeReadLease(id: string): Promise<void> {
+    await rm(this.path(id, "read-lease.json"), { force: true });
   }
 
   async readRetrieved(id: string): Promise<number | undefined> {

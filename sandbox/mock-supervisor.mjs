@@ -40,7 +40,15 @@ const sessionId = argValue(
 const worktree = resolve(argValue("--worktree", process.cwd()));
 
 const watchers = new Set();
+const readLeases = new Map();
+const readApprovals = hasFlag("--read-approvals");
 const approvals = new Map();
+// request_approval calls waiting for their approval to be resolved, by approval id.
+const waitingRequests = new Map();
+// Like AgentSH: at most two pending once-only approvals per lane, and a cooldown after a denial.
+const MAX_PENDING_PER_LANE = 2;
+const DENIAL_COOLDOWN_MS = Number(process.env.PI_AGENTSH_MOCK_APPROVAL_COOLDOWN_MS || "2000");
+const laneCooldowns = new Map();
 let fakeApprovalCreated = false;
 let server;
 
@@ -92,6 +100,8 @@ function metadata() {
     owner_pid: process.pid,
     protocol_version: 1,
     mock: true,
+    read_file: { byte_range: true, expect_identity: true, lease: true, lease_max_ttl_ms: 86400000 },
+    approvals: { request_kinds: ["pane", "process"] },
     supported_ops: [
       "hello",
       "exec_bash",
@@ -100,6 +110,8 @@ function metadata() {
       "edit_file",
       "spawn_subagent",
       "watch_approvals",
+      "request_approval",
+      "release_read_lease",
       "resolve_approval",
       "stop",
     ],
@@ -155,7 +167,92 @@ function handleExecBash(peer, id, params = {}) {
   });
 }
 
+// Byte mode, as AgentSH serves it to follow logs: base64 content plus the file's identity.
+async function handleReadBytes(peer, id, params) {
+  const file = pathInWorktree(params.path);
+  const offset = params.byte_offset;
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("byte_offset must be >= 0");
+  const maxBytes =
+    Number.isSafeInteger(params.max_bytes) && params.max_bytes > 0 ? params.max_bytes : 65536;
+  const expect = [params.expect_device, params.expect_inode];
+  if (expect.some((value) => value !== undefined) && !expect.every(Number.isSafeInteger))
+    throw new Error("expect_device and expect_inode go together");
+  const handle = await fs.open(file, "r");
+  try {
+    const info = await handle.stat();
+    // A file that isn't the one the caller expects returns no content and ends its leases.
+    if (
+      expect[0] !== undefined &&
+      (info.dev !== params.expect_device || info.ino !== params.expect_inode)
+    ) {
+      for (const [token, held] of readLeases)
+        if (held.path === file && held.inode === params.expect_inode) readLeases.delete(token);
+      return send(peer, {
+        id,
+        ok: false,
+        code: "file_identity_changed",
+        error: `${params.path} is no longer the expected file`,
+      });
+    }
+    // Read leases, as AgentSH grants them (agentsh#81). The mock treats a read as approved only
+    // with --read-approvals; otherwise no approval is needed and no lease is granted.
+    let lease;
+    const grant = (refused) => {
+      const ttl = Math.min(Number(params.lease.ttl_ms) || 0, 86400000);
+      const token = `mock-lease-${Date.now()}-${readLeases.size}`;
+      const held = { id: `lease-${readLeases.size + 1}`, path: file, inode: info.ino };
+      readLeases.set(token, { ...held, expiresAt: Date.now() + ttl });
+      return {
+        status: "granted",
+        token,
+        lease_id: held.id,
+        ttl_ms: ttl,
+        expires_at: new Date(Date.now() + ttl).toISOString(),
+        ...(refused ? { refused_code: refused } : {}),
+      };
+    };
+    if (params.lease?.token) {
+      const held = readLeases.get(params.lease.token);
+      const refused = !held
+        ? "read_lease_invalid"
+        : held.expiresAt <= Date.now()
+          ? "read_lease_expired"
+          : held.path !== file || held.inode !== info.ino
+            ? "read_lease_mismatch"
+            : undefined;
+      if (!refused) lease = { status: "used", lease_id: held.id };
+      else if (params.lease.fallback !== "approval")
+        return send(peer, { id, ok: false, code: refused, error: "read lease refused" });
+      else lease = params.lease.ttl_ms ? grant(refused) : { status: "refused", code: refused };
+    } else if (params.lease?.ttl_ms)
+      lease = readApprovals ? grant() : { status: "not_granted", reason: "approval_not_required" };
+    const length = offset > info.size ? 0 : Math.min(maxBytes, info.size - offset);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = length ? await handle.read(buffer, 0, length, offset) : { bytesRead: 0 };
+    send(peer, {
+      id,
+      ok: true,
+      result: {
+        path: params.path,
+        real_path: await fs.realpath(file),
+        size: info.size,
+        byte_offset: offset,
+        next_byte_offset: offset + bytesRead,
+        eof: offset + bytesRead >= info.size,
+        device: info.dev,
+        inode: info.ino,
+        encoding: "base64",
+        content: buffer.subarray(0, bytesRead).toString("base64"),
+        ...(lease ? { lease } : {}),
+      },
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
 async function handleReadFile(peer, id, params = {}) {
+  if (params.byte_offset !== undefined) return await handleReadBytes(peer, id, params);
   const file = pathInWorktree(params.path);
   const text = await fs.readFile(file, "utf8");
   const lines = text.split(/\r?\n/);
@@ -258,6 +355,84 @@ function handleWatchApprovals(peer, id, params = {}) {
     setTimeout(createFakeApproval, approvalDelayMs).unref?.();
 }
 
+// A pane or process approval that Pi asks for, listed the way AgentSH lists it: a one-line
+// target, the full summary as message and fields.summary, the subject nested in fields.subject,
+// and the caller's actor in fields and origin. The call waits until it is resolved once.
+function handleRequestApproval(peer, id, params = {}) {
+  if (params.kind !== "pane" && params.kind !== "process")
+    return send(peer, { id, ok: false, error: `unsupported approval kind: ${params.kind}` });
+  const subject = params.subject && typeof params.subject === "object" ? params.subject : {};
+  const actor = params.actor && typeof params.actor === "object" ? params.actor : undefined;
+  const summary = typeof params.summary === "string" ? params.summary : "";
+  const invalid = (error) => send(peer, { id, ok: false, code: "invalid_request", error });
+  // The same checks as AgentSH (agentsh#62): one-line text, flat bounded actor, bounded sizes.
+  const unsafe = (text) => typeof text !== "string" || /[\p{Cc}\p{Cf}]/u.test(text);
+  const flat = (value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.entries(value).every(([key, item]) => !unsafe(key) && !unsafe(item))
+      : false;
+  if (unsafe(summary) || Buffer.byteLength(summary) > 500) return invalid("invalid summary");
+  if (!flat(subject) || Buffer.byteLength(JSON.stringify(subject)) > 8 * 1024)
+    return invalid("invalid subject");
+  if (
+    actor &&
+    (!flat(actor) ||
+      Object.keys(actor).length > 16 ||
+      Buffer.byteLength(JSON.stringify(actor)) > 2 * 1024)
+  )
+    return invalid("invalid actor");
+  if (Buffer.byteLength(JSON.stringify(params)) > 64 * 1024) return invalid("request too large");
+  if (params.kind === "pane" ? !subject.pane_id : !subject.pid)
+    return invalid(`a ${params.kind} request needs ${params.kind === "pane" ? "pane_id" : "pid"}`);
+  if (
+    (subject.pane_id !== undefined && !/^%\d+$/.test(subject.pane_id)) ||
+    ["pid", "pane_start"].some((key) => subject[key] !== undefined && !/^\d+$/.test(subject[key]))
+  )
+    return invalid("invalid subject");
+  const lane = actor?.subagent_id || "parent";
+  const limited = (seconds) =>
+    send(peer, {
+      id,
+      ok: false,
+      code: "approval_request_limited",
+      error: `too many pane or process approval requests; retry in ${seconds}s`,
+    });
+  const cooldown = (laneCooldowns.get(lane) ?? 0) - Date.now();
+  if (cooldown > 0) return limited(Math.ceil(cooldown / 1000));
+  const pending = [...waitingRequests.values()].filter((entry) => entry.lane === lane).length;
+  if (pending >= MAX_PENDING_PER_LANE) return limited(5);
+  const target = String(params.kind === "pane" ? subject.pane_id : `pid ${subject.pid}`)
+    .replace(/\s+/g, " ")
+    .slice(0, 160);
+  const approval = {
+    id: `approval-${params.kind}-${Date.now()}-${approvals.size}`,
+    session_id: sessionId,
+    kind: params.kind,
+    target,
+    message: summary,
+    fields: {
+      summary,
+      subject,
+      once_only: true,
+      ...(actor ? { actor } : {}),
+      ...(subject.cwd ? { cwd: subject.cwd } : {}),
+    },
+    ...(actor
+      ? {
+          origin: {
+            actor,
+            ...(actor.tool_call_id ? { tool_call_id: actor.tool_call_id } : {}),
+            ...(actor.subagent_id ? { subagent_id: actor.subagent_id } : {}),
+            ...(subject.cwd ? { cwd: subject.cwd } : {}),
+          },
+        }
+      : {}),
+  };
+  approvals.set(approval.id, approval);
+  waitingRequests.set(approval.id, { peer, id, lane, subject, kind: params.kind });
+  broadcast({ event: "approval_pending", approval });
+}
+
 function handleResolveApproval(peer, id, params = {}) {
   const approvalId =
     typeof params.approval_id === "string"
@@ -268,7 +443,27 @@ function handleResolveApproval(peer, id, params = {}) {
   if (!approvalId || !approvals.has(approvalId))
     return send(peer, { id, ok: false, error: `approval not found: ${approvalId || "<missing>"}` });
   const approval = approvals.get(approvalId);
+  const waiting = waitingRequests.get(approvalId);
+  // Pane and process approvals are once-only.
+  if (waiting && ((params.scope && params.scope !== "once") || params.scope_kind))
+    return send(peer, { id, ok: false, error: "pane and process approvals are once-only" });
   approvals.delete(approvalId);
+  if (waiting) {
+    waitingRequests.delete(approvalId);
+    if (params.decision !== "approve")
+      laneCooldowns.set(waiting.lane, Date.now() + DENIAL_COOLDOWN_MS);
+    send(waiting.peer, {
+      id: waiting.id,
+      ok: true,
+      result: {
+        approved: params.decision === "approve",
+        approval_id: approvalId,
+        kind: waiting.kind,
+        subject: waiting.subject,
+        ...(params.reason ? { reason: params.reason } : {}),
+      },
+    });
+  }
   send(peer, {
     id,
     ok: true,
@@ -301,6 +496,14 @@ async function handleMessage(peer, message) {
         return await handleSpawnSubagent(peer, id, params);
       case "watch_approvals":
         return handleWatchApprovals(peer, id, params);
+      case "release_read_lease":
+        return send(peer, {
+          id,
+          ok: true,
+          result: { released: readLeases.delete(String(params.token || "")) },
+        });
+      case "request_approval":
+        return handleRequestApproval(peer, id, params);
       case "resolve_approval":
         return handleResolveApproval(peer, id, params);
       case "stop":

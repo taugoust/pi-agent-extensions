@@ -906,6 +906,680 @@ async function main() {
     }
   });
 
+  // Pane and process approvals are hosted by AgentSH (tools/request_approval), so a request from
+  // an AgentSH child reaches the parent's relay like any child approval. The relay offers only
+  // Deny once / Allow once, keeps the never-auto guard for shells and secret prompts, and lets the
+  // classifier approve only on a clear latest user request.
+  await check("pane and process approvals go through AgentSH request_approval", async () => {
+    clearAgentSHEnv();
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-pane-")));
+    const previousAgentDir = process.env.PI_TEST_AGENT_DIR;
+    process.env.PI_TEST_AGENT_DIR = path.join(root, "agent");
+    const sessionId = "sess-pane";
+    let approvals = [];
+    let unsupported = false;
+    let cooling = false;
+    let sessionGone = false;
+    const subjects = new Map();
+    const kinds = new Map();
+    let count = 0;
+    const waiting = new Map();
+    const resolutions = [];
+    const supervisor = await withRestSupervisor(async (request) => {
+      if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+        return {
+          id: sessionId,
+          session_id: sessionId,
+          workspace: root,
+          worktree: root,
+          approvals: { request_kinds: ["pane", "process"] },
+        };
+      if (request.method === "GET" && request.url === "/api/v1/approvals") return approvals;
+      if (
+        request.method === "POST" &&
+        request.url === "/api/v1/sessions/" + sessionId + "/tools/request_approval"
+      ) {
+        if (unsupported)
+          return {
+            statusCode: 404,
+            body: { code: "unsupported_endpoint", error: "unsupported endpoint" },
+          };
+        if (cooling)
+          return {
+            statusCode: 429,
+            body: { code: "approval_request_limited", error: "retry in 3s" },
+          };
+        if (sessionGone)
+          return { statusCode: 404, body: { code: "session_not_found", error: "no session" } };
+        // AgentSH's checks (agentsh#62): one-line text, flat bounded actor, bounded sizes.
+        const unsafe = (text) => typeof text !== "string" || /[\p{Cc}\p{Cf}]/u.test(text);
+        const flat = (value) =>
+          value &&
+          typeof value === "object" &&
+          Object.entries(value).every(([key, item]) => !unsafe(key) && !unsafe(item));
+        const body = request.body;
+        if (
+          unsafe(body.summary) ||
+          !flat(body.subject) ||
+          JSON.stringify(body.subject).length > 8192 ||
+          (body.actor &&
+            (!flat(body.actor) ||
+              Object.keys(body.actor).length > 16 ||
+              JSON.stringify(body.actor).length > 2048)) ||
+          (body.kind === "pane" ? !body.subject.pane_id : !body.subject.pid)
+        )
+          return { statusCode: 400, body: { code: "invalid_request", error: "invalid request" } };
+        const { kind, summary, subject, actor } = request.body;
+        // AgentSH resolves a child-lane request's origin to that child.
+        const child = request.headers["x-agentsh-child-capability"] === fixtureCapability;
+        const id = "approval-" + ++count;
+        // The listing shape AgentSH uses for request_approval (agentsh#62).
+        approvals.push({
+          id,
+          session_id: sessionId,
+          kind,
+          target: String(subject.pane_id ?? subject.pid).slice(0, 160),
+          message: summary,
+          fields: { summary, subject, once_only: true, actor, cwd: subject.cwd },
+          origin: {
+            actor,
+            tool_call_id: actor?.tool_call_id,
+            cwd: subject.cwd,
+            pid: 4242,
+            ...(child ? { subagent_id: "agentsh-child-1" } : {}),
+          },
+        });
+        subjects.set(id, subject);
+        kinds.set(id, kind);
+        return await new Promise((resolve) => waiting.set(id, resolve));
+      }
+      const resolve = /^\/api\/v1\/approvals\/([^/]+)$/.exec(request.url);
+      if (request.method === "POST" && resolve) {
+        resolutions.push({ id: resolve[1], ...request.body });
+        approvals = approvals.filter((approval) => approval.id !== resolve[1]);
+        if (request.body.scope !== "once" || request.body.scope_kind)
+          return { statusCode: 400, body: { error: "pane approvals are once-only" } };
+        waiting.get(resolve[1])?.({
+          approved: request.body.decision === "approve",
+          approval_id: resolve[1],
+          kind: kinds.get(resolve[1]),
+          subject: subjects.get(resolve[1]),
+          reason: request.body.reason,
+        });
+        return {};
+      }
+      return { statusCode: 404, body: { error: "unexpected supervisor request" } };
+    });
+    process.env.AGENTSH_SESSION_ID = sessionId;
+    process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+    const pane = (subject = {}) => ({
+      kind: "pane",
+      summary: "Let Pi read, signal and cancel tmux pane %5 only",
+      subject: {
+        tmux_socket: "/tmp/tmux-test/default",
+        pane_id: "%5",
+        pane_start: "42",
+        command: "node",
+        cmdline: "node server.js",
+        cwd: root,
+        title: "dev server",
+        ...subject,
+      },
+      actor: { kind: "tool", label: "Pi background_job", tool_call_id: "call-adopt" },
+    });
+    const childPi = createPi();
+    const parentPi = createPi();
+    // The check's 100 ms connect budget can lapse on a loaded machine; start the session again
+    // until it is attached, as a restarted Pi would.
+    const startAttached = async (pi, ctx) => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await startSession(pi, ctx);
+        if (globalThis.__AGENTSH_PI__.getSupervisorState().active) return;
+      }
+      throw new Error("the sandbox did not attach to the supervisor");
+    };
+    try {
+      // An AgentSH child asks with its capability and waits; it has no approver of its own.
+      process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+      sandbox(childPi);
+      await startAttached(childPi, createContext({ hasUI: false, cwd: root }));
+      const childApi = globalThis.__AGENTSH_PI__;
+      const fromChild = childApi.requestApproval(pane());
+      await waitFor(
+        () => approvals.length === 1,
+        "the child's pane request did not reach the supervisor",
+      );
+      const sent = supervisor.requests.find((request) => request.url.endsWith("/request_approval"));
+      assert(
+        sent.headers["x-agentsh-child-capability"] === fixtureCapability &&
+          sent.body.kind === "pane" &&
+          sent.body.subject.pane_id === "%5" &&
+          Buffer.byteLength(sent.body.summary) <= 500,
+        "the child's request was malformed: " + JSON.stringify(sent),
+      );
+      delete process.env.AGENTSH_CHILD_CAPABILITY;
+
+      // The parent's relay shows it with the child as the requester and answers once.
+      sandbox(parentPi);
+      const ctx = createContext({ cwd: root });
+      // Allow the child's request, deny every later prompt. A reattach under load may show the
+      // child's prompt twice, so later checks count prompts relative to their own start.
+      let childAnswered = false;
+      ctx.ui.select = async (title, items, options = {}) => {
+        ctx.selectCalls.push({ title, items, options });
+        return childAnswered ? "Deny once" : "Allow once";
+      };
+      const classified = [];
+      ctx.modelRegistry.streamSimple = (_model, context) => {
+        classified.push(JSON.parse(context.messages[0].content[1].text));
+        return {
+          result: async () => ({
+            stopReason: "toolUse",
+            content: [
+              {
+                type: "toolCall",
+                name: "approval_decision",
+                arguments: { decision: "approve", reason: "the user asked to follow it" },
+              },
+            ],
+          }),
+        };
+      };
+      await startAttached(parentPi, ctx);
+      const answer = await fromChild;
+      childAnswered = true;
+      assert(
+        answer.approved === true && answer.kind === "pane" && answer.subject?.pane_id === "%5",
+        "the child's pane approval was not granted with its subject: " + JSON.stringify(answer),
+      );
+      const prompt = ctx.selectCalls[0];
+      assert(
+        JSON.stringify(prompt.items) === JSON.stringify(["Deny once", "Allow once"]),
+        "a pane approval offered more than once choices: " + JSON.stringify(prompt.items),
+      );
+      for (const text of [
+        "Let Pi follow this tmux pane?",
+        "Pane %5 on /tmp/tmux-test/default",
+        "Running: node server.js",
+        "Requested by Pi background_job (subagent)",
+      ])
+        assert(prompt.title.includes(text), "pane prompt lacks " + text + ": " + prompt.title);
+      assert(
+        resolutions[0].decision === "approve" &&
+          resolutions[0].scope === "once" &&
+          !resolutions[0].scope_kind,
+        "the pane approval was not resolved once: " + JSON.stringify(resolutions[0]),
+      );
+      assert(classified.length === 0, "the classifier ran without a user request");
+
+      // With a clear user request the classifier may approve, but never a shell or secret prompt.
+      const parentApi = globalThis.__AGENTSH_PI__;
+      ctx.sessionManager.getBranch = () => [
+        { type: "message", message: { role: "user", content: "Follow tmux pane %5 for me." } },
+      ];
+      // A reattach under load can show an earlier prompt again at any time, so these checks go by
+      // what each prompt and resolution says rather than by prompt counts.
+      const guarded = await parentApi.requestApproval(
+        pane({ command: "zsh", cmdline: "-zsh", pane_id: "%6" }),
+      );
+      assert(
+        guarded.approved === false &&
+          ctx.selectCalls.some((call) => call.title.includes("Running: -zsh")),
+        "a shell pane skipped the user",
+      );
+      assert(classified.length === 0, "a guarded pane reached the classifier");
+      const auto = await parentApi.requestApproval(pane());
+      assert(
+        auto.approved === true && /^auto-approved in Pi \(classifier\)/.test(auto.reason),
+        "classifier did not approve: " + JSON.stringify(auto),
+      );
+      assert(
+        classified[0]?.request?.kind === "pane" &&
+          classified[0].request.subject?.pane_id === "%5" &&
+          !("pane_start" in classified[0].request.subject),
+        "the classifier did not see the pane: " + JSON.stringify(classified[0]),
+      );
+      const autoResolution = resolutions.find((entry) => entry.id === auto.approval_id);
+      assert(
+        /^auto-approved in Pi \(classifier\)/.test(autoResolution?.reason) &&
+          autoResolution.scope === "once",
+        "the classifier approval was not once: " + JSON.stringify(autoResolution),
+      );
+
+      // Process approvals show the process and its log.
+      ctx.sessionManager.getBranch = () => [];
+      const watched = await parentApi.requestApproval({
+        kind: "process",
+        summary: "Let Pi check that pid 42 is alive and read its log through AgentSH",
+        subject: { pid: "42", start_token: "7", cmdline: "make watch", cwd: root },
+        actor: { kind: "tool", label: "Pi background_job" },
+      });
+      assert(watched.approved === false, "the process denial was not returned");
+      assert(
+        ctx.selectCalls.at(-1).title.includes("Let Pi watch this process?") &&
+          ctx.selectCalls.at(-1).title.includes("PID 42: make watch"),
+        "process prompt lacks its details: " + ctx.selectCalls.at(-1).title,
+      );
+
+      // A refusal AgentSH gives at once (two pending, or a recent denial) is reported, not retried.
+      cooling = true;
+      const before = supervisor.requests.filter((r) => r.url.endsWith("/request_approval")).length;
+      let cooled;
+      try {
+        await parentApi.requestApproval(pane());
+      } catch (error) {
+        cooled = error;
+      }
+      assert(
+        /limiting pane approval requests \(approval_request_limited: retry in 3s\)/.test(
+          cooled?.message,
+        ) && /Pi won't retry/.test(cooled?.message),
+        "the cooldown refusal was unclear: " + cooled,
+      );
+      assert(
+        supervisor.requests.filter((r) => r.url.endsWith("/request_approval")).length ===
+          before + 1,
+        "a refused approval request was retried",
+      );
+      cooling = false;
+
+      // Control characters, newlines, tabs and format characters are stripped rather than sent,
+      // and the actor becomes a flat map of at most 16 strings.
+      const posts = () => supervisor.requests.filter((r) => r.url.endsWith("/request_approval"));
+      const dirty = parentApi.requestApproval({
+        ...pane({ title: "dev\tserver\u200b", cmdline: "node\nserver.js\u202e" }),
+        summary: "Let Pi read\npane %5",
+        actor: {
+          kind: "tool",
+          label: "Pi\u0007 background_job",
+          subagent_depth: 2,
+          nested: { ignored: true },
+          ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`extra${i}`, "x"])),
+        },
+      });
+      await waitFor(
+        () => posts().length && posts().at(-1).body.summary === "Let Pi read pane %5",
+        "the dirty request did not arrive cleaned",
+      );
+      const clean = posts().at(-1).body;
+      assert(
+        clean.summary === "Let Pi read pane %5" &&
+          clean.subject.title === "dev server" &&
+          clean.subject.cmdline === "node server.js" &&
+          clean.actor.label === "Pi background_job" &&
+          clean.actor.subagent_depth === "2" &&
+          !("nested" in clean.actor) &&
+          Object.keys(clean.actor).length === 16,
+        "the request was not cleaned: " + JSON.stringify(clean),
+      );
+      // The relay answers it with the default Deny once.
+      assert((await dirty).approved === false, "the cleaned request was not answered");
+
+      // A supervisor without request_approval asks to update AgentSH.
+      unsupported = true;
+      let old;
+      try {
+        await parentApi.requestApproval(pane());
+      } catch (error) {
+        old = error;
+      }
+      assert(/update AgentSH/.test(old?.message), "unsupported request_approval: " + old);
+      unsupported = false;
+
+      // A session AgentSH no longer knows is reported once, not retried.
+      sessionGone = true;
+      const beforeGone = posts().length;
+      let gone;
+      try {
+        await parentApi.requestApproval(pane());
+      } catch (error) {
+        gone = error;
+      }
+      assert(
+        /AgentSH session is gone/.test(gone?.message),
+        "session_not_found was unclear: " + gone,
+      );
+      assert(posts().length === beforeGone + 1, "a session_not_found request was retried");
+    } finally {
+      delete process.env.AGENTSH_CHILD_CAPABILITY;
+      await shutdownSession(parentPi);
+      await shutdownSession(childPi);
+      await supervisor.close();
+      if (previousAgentDir === undefined) delete process.env.PI_TEST_AGENT_DIR;
+      else process.env.PI_TEST_AGENT_DIR = previousAgentDir;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // The capabilities log watches and adoption check come from the live REST session metadata
+  // (GET /sessions/{id}), through the real sandbox API, not from hand-built metadata.
+  await check("REST session metadata carries read_file and approval capabilities", async () => {
+    const backgroundJob = await import(
+      pathToFileURL(path.join(compiledRoot, "background-job/index.js")).href
+    );
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-caps-")));
+    const log = path.join(root, "build.log");
+    fs.writeFileSync(log, "line\n");
+    const run = async (capabilities, exercise) => {
+      clearAgentSHEnv();
+      const sessionId = "sess-caps";
+      const supervisor = await withRestSupervisor(async (request) => {
+        if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+          return {
+            id: sessionId,
+            session_id: sessionId,
+            workspace: root,
+            worktree: root,
+            background_exec: { supported: true, signal: true },
+            ...capabilities,
+          };
+        if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+        if (request.url === "/api/v1/sessions/" + sessionId + "/tools/read_file") {
+          // The sandbox sends workspace files as AgentSH's virtual /workspace paths.
+          const host = request.body.path.replace(/^\/workspace(?=\/|$)/, root);
+          const info = fs.statSync(host);
+          if (request.body.lease?.token === "expired-token")
+            return {
+              statusCode: 403,
+              body: { ok: false, code: "read_lease_expired", error: "read lease expired" },
+            };
+          return {
+            ok: true,
+            result: {
+              path: request.body.path,
+              real_path: request.body.path,
+              size: info.size,
+              byte_offset: request.body.byte_offset,
+              next_byte_offset: request.body.byte_offset + 1,
+              eof: false,
+              device: info.dev,
+              inode: info.ino,
+              encoding: "base64",
+              content: Buffer.from("l").toString("base64"),
+              ...(request.body.lease
+                ? {
+                    lease: {
+                      status: "granted",
+                      token: "fixture-token",
+                      lease_id: "lease-1",
+                      ttl_ms: request.body.lease.ttl_ms,
+                      expires_at: "2026-12-02T00:00:00Z",
+                    },
+                  }
+                : {}),
+            },
+          };
+        }
+        if (request.url === "/api/v1/sessions/" + sessionId + "/tools/request_approval")
+          return {
+            approved: true,
+            approval_id: "approval-caps",
+            kind: request.body.kind,
+            subject: request.body.subject,
+          };
+        return { statusCode: 404, body: { error: "unexpected supervisor request" } };
+      });
+      process.env.AGENTSH_SESSION_ID = sessionId;
+      process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+      const pi = createPi();
+      sandbox(pi);
+      try {
+        // The check's 100 ms connect budget can lapse on a loaded machine; start again.
+        const ctx = createContext({ cwd: root });
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await startSession(pi, ctx);
+          if (globalThis.__AGENTSH_PI__.getSupervisorState().active) break;
+        }
+        const api = globalThis.__AGENTSH_PI__;
+        assert(api.getSupervisorState().active, "the sandbox did not attach");
+        await exercise(api, supervisor);
+      } finally {
+        await shutdownSession(pi);
+        await supervisor.close();
+      }
+    };
+    const actor = { kind: "tool", label: "Pi background_job", tool_call_id: "call-caps" };
+    const pane = {
+      kind: "pane",
+      summary: "Let Pi read tmux pane %1 while its foreground job runs",
+      subject: { tmux_socket: "/tmp/tmux/default", pane_id: "%1", pane_start: "1", pid: "2" },
+    };
+    try {
+      await run(
+        {
+          read_file: {
+            byte_range: true,
+            expect_identity: true,
+            lease: true,
+            lease_max_ttl_ms: 3600000,
+            unknown: "dropped",
+          },
+          approvals: { request_kinds: ["pane", "process", 7, "Bad Kind"] },
+        },
+        async (api, supervisor) => {
+          const metadata = api.getSupervisorMetadata();
+          assert(
+            JSON.stringify(metadata.read_file) ===
+              JSON.stringify({
+                byte_range: true,
+                expect_identity: true,
+                lease: true,
+                lease_max_ttl_ms: 3600000,
+              }) &&
+              JSON.stringify(metadata.approvals) ===
+                JSON.stringify({ request_kinds: ["pane", "process"] }),
+            "live capabilities were not kept: " + JSON.stringify(metadata),
+          );
+          // background_job's own checks pass and reach the supervisor.
+          const access = backgroundJob.supervisedLogAccess(api, root, actor);
+          assert(
+            access.leases?.supported === true && access.leases.maxTtlMs === 3600000,
+            "background_job did not see read leases: " + JSON.stringify(access.leases),
+          );
+          const first = await access.read(log, 0, 1, { lease: { ttl_ms: 60000 } });
+          assert(first.inode === fs.statSync(log).ino, "the watch read did not reach AgentSH");
+          assert(
+            first.lease?.status === "granted" && first.lease.token === "fixture-token",
+            "the lease result was lost: " + JSON.stringify(first.lease),
+          );
+          const sent = supervisor.requests.filter((r) => r.url.endsWith("/tools/read_file")).at(-1);
+          assert(sent.body.lease?.ttl_ms === 60000, "the lease request was not sent");
+          // A refused token keeps AgentSH's code, so background_job leases the file again.
+          let refused;
+          try {
+            await access.read(log, 0, 1, { lease: { token: "expired-token", fallback: "fail" } });
+          } catch (error) {
+            refused = error;
+          }
+          assert(
+            refused?.domainCode === "read_lease_expired",
+            "a refused read lease lost its code: " + refused,
+          );
+          const gate = backgroundJob.adoptionGate(api, root, actor);
+          assert(gate.leases()?.supported === true, "adoption did not see read leases");
+          const approved = await gate.approve(pane);
+          assert(approved.pane_id === "%1", "the adoption approval did not reach AgentSH");
+          assert(
+            supervisor.requests.some((r) => r.url.endsWith("/tools/request_approval")),
+            "no request_approval was sent",
+          );
+        },
+      );
+      // Malformed or missing capabilities read as unsupported: update AgentSH.
+      for (const capabilities of [
+        {},
+        { read_file: { byte_range: "yes" }, approvals: { request_kinds: "pane" } },
+        { read_file: { byte_range: true }, approvals: {} },
+      ]) {
+        await run(capabilities, async (api) => {
+          let watchError;
+          try {
+            backgroundJob.supervisedLogAccess(api, root, actor);
+          } catch (error) {
+            watchError = error;
+          }
+          assert(
+            /update AgentSH/.test(watchError?.message),
+            "a watch passed without live capabilities: " + JSON.stringify(capabilities),
+          );
+          let adoptError;
+          try {
+            await backgroundJob.adoptionGate(api, root, actor).approve(pane);
+          } catch (error) {
+            adoptError = error;
+          }
+          assert(
+            /can't ask for pane approvals; update AgentSH/.test(adoptError?.message),
+            "an adoption passed without live capabilities: " + JSON.stringify(capabilities),
+          );
+        });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // A watch is one operation: once the user allowed its first read, the watch's later polls of
+  // the same file are approved in Pi. Other callers, a replaced file and a stopped watch ask again.
+  await check("a watch's polls reuse the read the user allowed", async () => {
+    clearAgentSHEnv();
+    process.env.PI_AGENTSH_AUTO_APPROVALS = "0";
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-watch-grant-")));
+    const log = path.join(root, "build.log");
+    fs.writeFileSync(log, "first\n");
+    // A watch poll names the file identity it expects in its actor (read_identity).
+    const read = (id, toolCallId, identity) => ({
+      id,
+      kind: "file",
+      rule: "outside-workspace-read",
+      target: log,
+      fields: {
+        path: log,
+        operation: "read",
+        actor: {
+          kind: "tool",
+          label: "Pi background_job",
+          tool_call_id: toolCallId,
+          ...(identity ? { read_identity: identity } : {}),
+        },
+      },
+    });
+    let approvals = [read("appr-first-read", "call-watch")];
+    const resolved = [];
+    const server = await withApprovalServer(async (request) => {
+      if (request.op === "list") return { ok: true, approvals };
+      if (request.op === "resolve") {
+        resolved.push(request);
+        approvals = approvals.filter((candidate) => candidate.id !== request.id);
+        return { ok: true };
+      }
+      return { ok: false, error: "unknown op" };
+    });
+    setAgentSHEnv(server.socketPath);
+    const pi = createPi();
+    sandbox(pi);
+    // The user allows the first read and the read after the rotation, and denies the rest.
+    const answers = ["Allow once", "Deny once", "Deny once", "Allow once"];
+    const ctx = createContext({ cwd: root });
+    ctx.ui.select = async (title, items, options = {}) => {
+      ctx.selectCalls.push({ title, items, options });
+      return answers.shift() ?? "Deny once";
+    };
+    const next = async (approval, message) => {
+      const count = resolved.length;
+      approvals = [approval];
+      await waitFor(() => resolved.length === count + 1, message);
+      return resolved.at(-1);
+    };
+    try {
+      await startSession(pi, ctx);
+      await waitFor(() => resolved.length === 1, "the first read was not answered");
+      assert(resolved[0].decision === "approve" && ctx.selectCalls.length === 1, "no user allow");
+      const api = globalThis.__AGENTSH_PI__;
+      const watchId = "watch-" + "b".repeat(24);
+      let active = true;
+      let current = "7:100";
+      const grant = (fields = {}) =>
+        api.grantWatchReads({
+          watchId,
+          toolCallId: "call-watch",
+          path: log,
+          realPath: log,
+          expiresAt: Date.now() + 60_000,
+          identity: "7:100",
+          active: () => active,
+          current: () => current,
+          ...fields,
+        });
+      assert(
+        !grant({ watchId: "watch-" + "c".repeat(24), toolCallId: "call-unrelated" }),
+        "a read the user never allowed covered a watch",
+      );
+      assert(grant(), "the allowed first read did not cover its watch");
+      const prompts = () => ctx.selectCalls.length;
+
+      const poll = await next(read("appr-poll-1", watchId, "7:100"), "the poll was not answered");
+      assert(
+        poll.id === "appr-poll-1" && poll.decision === "approve" && poll.scope === "once",
+        "the watch poll was not approved once: " + JSON.stringify(poll),
+      );
+      assert(prompts() === 1, "the watch poll prompted the user again");
+
+      // Another caller reading the same file still asks.
+      const other = await next(read("appr-other", "call-other", "7:100"), "other read");
+      assert(other.decision === "deny" && prompts() === 2, "another caller skipped");
+
+      // Rotation: the watch now expects nothing (or another file). A poll that still names the
+      // old file, or one that names none, is never covered, before or after the runner noticed.
+      current = undefined;
+      const stale = await next(read("appr-stale", watchId, "7:100"), "stale read not answered");
+      assert(stale.decision === "deny" && prompts() === 3, "the old grant covered a rotation");
+      // Allowing the poll of the new file renews the coverage for the identity it finds.
+      const renewed = await next(read("appr-new-file", watchId), "new file read not answered");
+      assert(renewed.decision === "approve" && prompts() === 4, "the rotation was not asked");
+      current = "7:200";
+      const after = await next(read("appr-after", watchId, "7:200"), "renewed poll not answered");
+      assert(after.decision === "approve" && prompts() === 4, "the renewal did not cover polls");
+      const again = await next(read("appr-again", watchId, "7:200"), "second renewed poll");
+      assert(again.decision === "approve" && prompts() === 4, "the renewal lasted one poll");
+      // The old identity stays uncovered.
+      const old = await next(read("appr-old", watchId, "7:100"), "old identity read");
+      assert(old.decision === "deny" && prompts() === 5, "the old identity was still covered");
+
+      // An expired grant asks again, and so does a stopped watch or one Pi ended.
+      current = "7:100";
+      assert(grant({ expiresAt: Date.now() - 1 }), "the watch could not be registered again");
+      const expired = await next(read("appr-expired", watchId, "7:100"), "expired read");
+      assert(expired.decision === "deny" && prompts() === 6, "an expired grant skipped");
+      assert(grant(), "the watch could not be registered again");
+      active = false;
+      const stopped = await next(read("appr-stopped", watchId, "7:100"), "stopped read");
+      assert(stopped.decision === "deny" && prompts() === 7, "a stopped watch skipped");
+      active = true;
+      assert(grant(), "the watch could not be registered again");
+      api.endWatchReads(watchId);
+      const ended = await next(read("appr-ended", watchId, "7:100"), "ended read not answered");
+      assert(ended.decision === "deny" && prompts() === 8, "an ended grant skipped");
+      const audit = fs
+        .readFileSync(
+          path.join(process.env.PI_TEST_AGENT_DIR, "sandbox", "auto-approvals.jsonl"),
+          "utf8",
+        )
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert(
+        audit.some((record) => record.approval_id === "appr-poll-1" && record.source === "watch"),
+        "the watch grant was not audited: " + JSON.stringify(audit),
+      );
+    } finally {
+      delete process.env.PI_AGENTSH_AUTO_APPROVALS;
+      await shutdownSession(pi);
+      await server.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Paseo transports the choice only; the sandbox maps the selected
   // label back to the AgentSH-owned approval ID and exact scope.
   await check("Paseo approval choice mapping", async () => {

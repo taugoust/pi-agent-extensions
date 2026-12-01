@@ -72,36 +72,71 @@ function post(path, payload, timeoutMs) {
         },
       },
       (res) => {
-        res.resume();
-        res.on("end", () => resolve(res.statusCode));
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          if (raw.length < 4096) raw += chunk;
+        });
+        res.on("end", () => {
+          let body;
+          try {
+            body = JSON.parse(raw);
+          } catch {}
+          resolve({ status: res.statusCode, body });
+        });
         res.on("error", reject);
       },
     );
-    req.setTimeout(timeoutMs, () => req.destroy(new Error("cancel request timed out")));
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`${path} timed out`)));
     req.on("error", reject);
     req.end(data);
   });
 }
 
+const requestUrl = (action) => `${toolPath}/${encodeURIComponent(spec.requestId)}/${action}`;
+
+// SIGUSR2 is the runner's kill request: cancel the request, which kills the group.
 function requestCancel(signal) {
   if (cancelRequested || finished) return;
   cancelRequested = true;
   process.stderr.write(`background-job: ${signal} received, cancelling the supervised command\n`);
-  void post(
-    `${toolPath}/${encodeURIComponent(spec.requestId)}/cancel`,
-    { cause: "client_cancelled" },
-    CANCEL_TIMEOUT_MS,
-  ).catch(() => undefined);
+  void post(requestUrl("cancel"), { cause: "client_cancelled" }, CANCEL_TIMEOUT_MS).catch(
+    () => undefined,
+  );
   // AgentSH kills the group on cancel. If its final line never arrives, the
   // dropped connection below cancels the request as well.
   setTimeout(() => {
     if (finished) return;
     writeOutcome({ reason: `cancelled by ${signal}; the supervisor did not confirm in time` });
-    process.exit(signal === "SIGINT" ? 130 : 143);
+    process.exit(signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 137);
   }, CANCEL_GRACE_MS).unref();
 }
-process.on("SIGINT", () => requestCancel("SIGINT"));
-process.on("SIGTERM", () => requestCancel("SIGTERM"));
+
+// SIGINT and SIGTERM reach the supervised process group and the command decides what to do.
+// The stream continues and ends with the command's own exit status.
+function forwardSignal(signal) {
+  if (finished) return;
+  if (!spec.signal) return requestCancel(signal);
+  void post(requestUrl("signal"), { signal }, CANCEL_TIMEOUT_MS).then(
+    ({ status, body }) => {
+      if (status >= 200 && status < 300 && body?.signalled === true) return;
+      const reason = typeof body?.reason === "string" ? body.reason : `HTTP ${status}`;
+      if (!finished)
+        process.stderr.write(
+          `background-job: the supervisor did not deliver ${signal}: ${reason}\n`,
+        );
+    },
+    (error) => {
+      if (!finished)
+        process.stderr.write(
+          `background-job: the supervisor did not deliver ${signal}: ${error.message}\n`,
+        );
+    },
+  );
+}
+process.on("SIGINT", () => forwardSignal("SIGINT"));
+process.on("SIGTERM", () => forwardSignal("SIGTERM"));
+process.on("SIGUSR2", () => requestCancel("SIGUSR2"));
 
 function text(value) {
   if (typeof value === "string") return value;

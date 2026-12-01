@@ -67,8 +67,88 @@ type ApprovalPresentation = {
   details: string[];
 };
 
+/** A lease duration for prompts: hours, minutes or seconds. */
+function leaseDuration(ms: number) {
+  const round = (value: number) => String(Math.round(value * 10) / 10);
+  if (ms >= 3_600_000) return `${round(ms / 3_600_000)}h`;
+  if (ms >= 60_000) return `${round(ms / 60_000)}m`;
+  return `${Math.max(1, Math.round(ms / 1000))}s`;
+}
+
 function stringField(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+/**
+ * Approvals of one exact pane or process, which Pi asks AgentSH for with request_approval. They
+ * are answered once and never offer a session or permanent choice.
+ */
+export const LOCAL_APPROVAL_KINDS = new Set(["pane", "process"]);
+
+export function isLocalApproval(a: ApprovalRequest) {
+  return LOCAL_APPROVAL_KINDS.has((a.kind || "").trim().toLowerCase());
+}
+
+/** What a pane or process approval is about, in AgentSH's request_approval subject names. */
+export type LocalApprovalSubject = {
+  summary?: string;
+  tmux_socket?: string;
+  pane_id?: string;
+  pane_start?: string;
+  command?: string;
+  cwd?: string;
+  title?: string;
+  pid?: string;
+  start_token?: string;
+  cmdline?: string;
+  log_path?: string;
+};
+
+const SUBJECT_KEYS = [
+  "tmux_socket",
+  "pane_id",
+  "pane_start",
+  "command",
+  "cwd",
+  "title",
+  "pid",
+  "start_token",
+  "cmdline",
+  "log_path",
+] as const;
+
+// Control and bidirectional formatting characters could disguise what a prompt shows.
+const DISPLAY_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Text safe to show in an approval prompt: no control characters, one line. */
+export function displayText(value: string) {
+  return value.replace(DISPLAY_CONTROLS, " ").replace(/\s+/g, " ").trim();
+}
+
+function subjectText(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  const text = typeof value === "string" ? displayText(value) : "";
+  return text || undefined;
+}
+
+/**
+ * The subject of a pane or process approval as AgentSH lists it: a nested `fields.subject`, with
+ * the full summary in `fields.summary` (or `message`). This is the only place that reads it.
+ */
+export function localApprovalSubject(a: ApprovalRequest): LocalApprovalSubject {
+  const subjectField = a.fields?.subject;
+  const source =
+    subjectField && typeof subjectField === "object" && !Array.isArray(subjectField)
+      ? (subjectField as Record<string, unknown>)
+      : {};
+  const subject: LocalApprovalSubject = {};
+  for (const key of SUBJECT_KEYS) {
+    const value = subjectText(source[key]);
+    if (value) subject[key] = value.slice(0, 1024);
+  }
+  const summary = subjectText(a.fields?.summary) || subjectText(a.message);
+  if (summary) subject.summary = summary.slice(0, 500);
+  return subject;
 }
 
 export function approvalTitle(a: ApprovalRequest) {
@@ -266,11 +346,18 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
   let target = a.target || "";
 
   switch (kind) {
-    case "file":
+    case "file": {
       target = target || stringField(fields.path)?.trim() || "unknown path";
       title = `${fileAction(approvalOperation(a))} ${fileApprovalSubject(a.rule || "")}?`;
-      details.push(target);
+      // A symlink: AgentSH names the file it resolves to, which is what is actually opened.
+      const linkTarget = displayText(stringField(fields.target_path) || "");
+      details.push(linkTarget && linkTarget !== target ? `${target} -> ${linkTarget}` : target);
+      // A read that asks for a read lease: allowing it also covers the repeated reads.
+      const leaseMs = Number(fields.lease_ttl_ms);
+      if (Number.isSafeInteger(leaseMs) && leaseMs > 0)
+        details.push(`Also covers repeated reads of this file for up to ${leaseDuration(leaseMs)}`);
       break;
+    }
     case "command":
       title = commandApprovalQuestion(a) || "Run this command?";
       target = commandInvocation(a);
@@ -308,6 +395,34 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       if (Number.isSafeInteger(Number(fields.findings)) && Number(fields.findings) > 0)
         details.push(`Findings: ${Number(fields.findings)}`);
       break;
+    case "pane": {
+      title = "Let Pi follow this tmux pane?";
+      const subject = localApprovalSubject(a);
+      const socket = subject.tmux_socket ? ` on ${subject.tmux_socket}` : "";
+      details.push(`Pane ${subject.pane_id || "unknown"}${socket}`);
+      const command = subject.cmdline || subject.command;
+      if (command) details.push(`Running: ${command}`);
+      if (subject.cwd) details.push(`In: ${subject.cwd}`);
+      if (subject.title) details.push(`Title: ${subject.title}`);
+      details.push(
+        "Pi may read this pane while its foreground job runs, and signal or cancel that job " +
+          "only. When the job ends, so does the adoption.",
+      );
+      break;
+    }
+    case "process": {
+      title = "Let Pi watch this process?";
+      const subject = localApprovalSubject(a);
+      const command = subject.cmdline || subject.command;
+      details.push(`PID ${subject.pid || "unknown"}${command ? `: ${command}` : ""}`);
+      if (subject.cwd) details.push(`In: ${subject.cwd}`);
+      if (subject.log_path) details.push(`Log: ${subject.log_path}`);
+      details.push(
+        "Pi may check that this process is alive and read its log through AgentSH. It can't " +
+          "signal or cancel it.",
+      );
+      break;
+    }
     case "skillcheck": {
       title = "Allow this flagged skill?";
       details.push(target || stringField(fields.skill_name)?.trim() || "unknown skill");
@@ -327,9 +442,19 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       break;
   }
 
-  const message = meaningfulApprovalMessage(a, target);
+  let message = isLocalApproval(a) ? undefined : meaningfulApprovalMessage(a, target);
+  // AgentSH appends the lease note to the message; the lease line above already says it.
+  const leaseNote = stringField(fields.lease_note)?.trim();
+  if (message && leaseNote) message = message.replace(leaseNote, "").trim() || undefined;
   if (message && !details.includes(message)) details.push(message);
-  const actor = formatActor(approvalActor(a));
+  // AgentSH names a child requester in origin.subagent_id even when the actor doesn't.
+  const requester = approvalActor(a);
+  const childId = stringField(a.origin?.subagent_id);
+  const actor = formatActor(
+    childId && requester && !stringField(requester.subagent_id)
+      ? { ...requester, subagent_id: childId }
+      : requester,
+  );
   if (actor) details.push(`Requested by ${actor}`);
   return { title, details };
 }
@@ -454,6 +579,8 @@ export function approvalChoices(approval: ApprovalRequest): ApprovalChoice[] {
     scope: "once",
     reason: "denied in parent Pi",
   };
+  // A pane or process approval covers one exact identity, once.
+  if (isLocalApproval(approval)) return [denyOnce, approveOnce];
   const options = sessionScopeOptions(approval);
   const commandRun = options.find(commandRunScope);
   const sessionOptions = options.filter((option) => option.scope === "session");
