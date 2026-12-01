@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareReapBudget, TuiWorkerTmux, verificationBudget } from "./tui-worker-tmux.ts";
@@ -351,6 +351,149 @@ test(
     }
   },
 );
+
+test("dead owned pane reaps empty or missing sessions without force and with force", async () => {
+  for (const [name, removeSession] of [
+    ["empty", false],
+    ["missing", true],
+  ] as const) {
+    for (const force of [false, true]) {
+      const f = await crashedWorker();
+      try {
+        const { rm: remove, writeFile } = await import("node:fs/promises");
+        if (removeSession) await remove(f.manifest.sessionFile);
+        else await writeFile(f.manifest.sessionFile, "");
+        await f.tmux.reap(
+          f.manifest,
+          undefined,
+          force ? { force: true, reason: "startup failure" } : undefined,
+        );
+        assert.ok(f.calls.includes("kill-pane"), `${name} session force=${force}`);
+      } finally {
+        delete process.env.PI_CODING_AGENT_DIR;
+        await rm(f.root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test("vanished server reaps empty or missing sessions without force and with force", async () => {
+  for (const [name, removeSession] of [
+    ["empty", false],
+    ["missing", true],
+  ] as const) {
+    for (const force of [false, true]) {
+      const f = await afterTmuxRestart([]);
+      try {
+        const { rm: remove, writeFile } = await import("node:fs/promises");
+        if (removeSession) await remove(f.manifest.sessionFile);
+        else await writeFile(f.manifest.sessionFile, "");
+        await f.tmux.reap(
+          f.manifest,
+          undefined,
+          force ? { force: true, reason: "startup failure" } : undefined,
+        );
+        const { readFile } = await import("node:fs/promises");
+        const tombstone = JSON.parse(await readFile(f.store.path("reaped.json"), "utf8"));
+        assert.equal(tombstone.placementGone, true, `${name} session force=${force}`);
+        assert.equal(tombstone.forced, force || undefined);
+        assert.equal(f.calls.includes("kill-pane"), false);
+      } finally {
+        delete process.env.PI_CODING_AGENT_DIR;
+        await rm(f.root, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test("malformed readable session refuses reap", async () => {
+  const f = await crashedWorker();
+  try {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(f.manifest.sessionFile, "{ malformed\n");
+    await assert.rejects(f.tmux.reap(f.manifest), (error) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error instanceof SyntaxError, false);
+      return true;
+    });
+    assert.equal(f.calls.includes("kill-pane"), false);
+    await writeFile(
+      f.manifest.sessionFile,
+      `\n${JSON.stringify({ type: "session", id: "hidden-session" })}\n`,
+    );
+    await assert.rejects(f.tmux.reap(f.manifest));
+    assert.equal(f.calls.includes("kill-pane"), false);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("unreadable session refuses dead worker reap", async () => {
+  const f = await crashedWorker();
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    await rm(f.manifest.sessionFile);
+    await mkdir(f.manifest.sessionFile);
+    await assert.rejects(f.tmux.reap(f.manifest), (error) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error instanceof SyntaxError, false);
+      return true;
+    });
+    assert.equal(f.calls.includes("kill-pane"), false);
+    await assert.rejects(readFile(f.store.path("reaped.json")));
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("empty session cannot override a live or uncertain worker", async () => {
+  const f = await crashedWorker();
+  try {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(f.manifest.sessionFile, "");
+    (f.tmux as any).inspect = async () => {
+      throw new Error("Worker identity is uncertain");
+    };
+    await assert.rejects(f.tmux.reap(f.manifest));
+    (f.tmux as any).inspect = async () => ({
+      dead: false,
+      placement: f.manifest.placement,
+      panePid: 123,
+      processToken: "123:fixture",
+    });
+    await assert.rejects(f.tmux.reap(f.manifest));
+    assert.equal(f.calls.includes("kill-pane"), false);
+    await assert.rejects(readFile(f.store.path("reaped.json")));
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("empty dead session still honors the before-remove callback", async () => {
+  const f = await crashedWorker();
+  try {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(f.manifest.sessionFile, "");
+    let callbacks = 0;
+    await assert.rejects(
+      f.tmux.reap(f.manifest, undefined, {
+        beforeRemove: async () => {
+          callbacks++;
+          throw new Error("cleanup blocked");
+        },
+      }),
+    );
+    assert.equal(callbacks, 1);
+    assert.equal(f.calls.includes("kill-pane"), false);
+    await assert.rejects(readFile(f.store.path("reaped.json")));
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 
 test(
   "a crashed worker whose pane was closed by hand reports the real error, and force finishes " +
