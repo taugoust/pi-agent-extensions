@@ -1,3 +1,5 @@
+import { sameWorktreeBranchIdentity } from "./worktree-physical-identity.ts";
+
 /** Explicit model-judged completion, not evidence of merge or permission to delete.
  * Host bindings must authenticate the owning session before invoking this API.
  * No paths or profile names are accepted from the caller.
@@ -11,6 +13,8 @@ export type WorktreeCompletion = {
   completedAt: string;
   branchOid: string;
   branchIdentity?: string;
+  branchName?: string;
+  branchFsType?: string;
   phase: "marked" | "removal-pending" | "worktree-removed" | "cleaned";
   blockedReason?: string;
 };
@@ -30,6 +34,8 @@ export interface CompletionInspection {
   worktreeExists: boolean;
   branchOid?: string;
   branchIdentity?: string;
+  branchName?: string;
+  branchFsType?: string;
 }
 export interface CompletionHost {
   /** Serialize with provisioning/resume/release and other cleanup operations. */
@@ -77,7 +83,7 @@ function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | 
       "Worktree contains remaining files or protected repository state" +
       formatRemainingPaths(s.remainingPaths)
     );
-  if (s.branchOid && marker.branchIdentity && s.branchIdentity !== marker.branchIdentity)
+  if (s.branchOid && !sameWorktreeBranchIdentity(marker, s))
     return "Branch reference history changed since completion";
   const externallyRemoved = !s.worktreeExists && !s.branchOid;
   if (
@@ -108,6 +114,9 @@ export function validateWorktreeCompletion(
     !Number.isFinite(Date.parse(value.completedAt)) ||
     !/^[a-f0-9]{40,64}$/.test(value.branchOid) ||
     (value.branchIdentity !== undefined && !/^[a-f0-9]{64}$/.test(value.branchIdentity)) ||
+    (value.branchName !== undefined &&
+      (typeof value.branchName !== "string" || !value.branchName)) ||
+    (value.branchFsType !== undefined && typeof value.branchFsType !== "string") ||
     !["marked", "removal-pending", "worktree-removed", "cleaned"].includes(value.phase) ||
     (value.blockedReason !== undefined &&
       (typeof value.blockedReason !== "string" || value.blockedReason.length > 2000))
@@ -140,6 +149,8 @@ export async function markWorktreeComplete(
       completedAt: new Date().toISOString(),
       branchOid: state.branchOid,
       branchIdentity: state.branchIdentity,
+      branchName: state.branchName,
+      branchFsType: state.branchFsType,
       phase: "marked",
     };
     validateWorktreeCompletion(marker, identity.ownerSessionId, task);

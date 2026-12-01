@@ -48,7 +48,10 @@ test("explicit completion is required and completion alone never deletes", async
   f.state.branchOid = "b".repeat(40);
   assert.deepEqual(await markWorktreeComplete(f.host, "task", "again"), first);
   assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
-  assert.match((await cleanupCompletedWorktree(f.host, "task")).blockedReason!, /Branch advanced/);
+  const blocked = await cleanupCompletedWorktree(f.host, "task");
+  assert.equal(blocked.phase, "marked");
+  assert.ok(blocked.blockedReason);
+  assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
 });
 test("cleanup is ordered, durable and idempotent", async () => {
   const f = fixture();

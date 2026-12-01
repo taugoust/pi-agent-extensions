@@ -55,6 +55,30 @@ fs.readdir = async (path, ...args) =>
   path === "/proc" ? [...fixturePids] : realReaddir(path, ...args);
 const task = "subagent-task-" + "a".repeat(24),
   owner = "fixture-owner";
+async function withRefFsType(refPath, type, action) {
+  const statfs = fs.statfs;
+  fs.statfs = async (path, ...args) => {
+    const result = await statfs(path, ...args);
+    return String(path) === refPath ? { ...result, type } : result;
+  };
+  try {
+    return await action();
+  } finally {
+    fs.statfs = statfs;
+  }
+}
+async function withBranchRefDev(refPath, dev, action) {
+  const lstat = fs.lstat;
+  fs.lstat = async (path, ...args) => {
+    const stat = await lstat(path, ...args);
+    return String(path) === refPath ? Object.assign(Object.create(stat), { dev }) : stat;
+  };
+  try {
+    return await action();
+  } finally {
+    fs.lstat = lstat;
+  }
+}
 async function withNfsStatfs(root, action) {
   const statfs = fs.statfs;
   fs.statfs = async (path, ...args) => {
@@ -234,6 +258,158 @@ test("completion accepts NFS device changes for current and legacy identities", 
     }),
   );
 });
+test("new NFS completion markers survive ref device changes between hosts", () =>
+  fixture(async (f) => {
+    const refPath = join(f.commonDir, "refs", "heads", f.row.branch),
+      [row] = await ownedWorktrees(owner);
+    await saveOwnedWorktree({
+      ...row,
+      physicalIdentity: { ...row.physicalIdentity, dev: "999", fsType: "26985" },
+      checkoutIdentity: { ...row.checkoutIdentity, dev: "998", fsType: "26985" },
+    });
+    let marker;
+    await withNfsStatfs(f.root, () =>
+      withBranchRefDev(refPath, 73, async () => {
+        marker = await mark(f.host, task, "Reviewed on host A");
+      }),
+    );
+    assert.equal(marker.branchFsType, "26985");
+    assert.equal(marker.branchName, f.row.branch);
+    await withNfsStatfs(f.root, () =>
+      withBranchRefDev(refPath, 65, async () => {
+        assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+      }),
+    );
+  }));
+test("branch fingerprint uses loose ref filesystem type, not common-dir type", () =>
+  fixture(async (f) => {
+    const refPath = join(f.commonDir, "refs", "heads", f.row.branch),
+      refFsType = (await fs.statfs(refPath)).type,
+      [row] = await ownedWorktrees(owner);
+    await saveOwnedWorktree({
+      ...row,
+      physicalIdentity: { ...row.physicalIdentity, dev: "999", fsType: "26985" },
+      checkoutIdentity: { ...row.checkoutIdentity, dev: "998", fsType: "26985" },
+    });
+    let marker;
+    await withNfsStatfs(f.root, () =>
+      withRefFsType(refPath, refFsType, () =>
+        withBranchRefDev(refPath, 73, async () => {
+          marker = await mark(f.host, task, "Ref mounted separately");
+        }),
+      ),
+    );
+    assert.equal(marker.branchFsType, String(refFsType));
+    assert.notEqual(marker.branchFsType, "26985");
+    const result = await withNfsStatfs(f.root, () =>
+      withRefFsType(refPath, refFsType, () =>
+        withBranchRefDev(refPath, 65, () => cleanup(f.host, task)),
+      ),
+    );
+    assert.equal(result.phase, "marked");
+    assert.ok(result.blockedReason);
+  }));
+test("legacy NFS completion requires exact OID; local dev changes refuse", async () => {
+  await fixture(async (f) => {
+    const refPath = join(f.commonDir, "refs", "heads", f.row.branch),
+      [row] = await ownedWorktrees(owner),
+      refStat = await fs.lstat(refPath);
+    const marker = await mark(f.host, task, "Legacy completion");
+    const { branchFsType: _fsType, branchName: _branchName, ...legacyMarker } = marker,
+      { fsType: _identityFsType, gitDir: _gitDir, ...legacyIdentity } = row.physicalIdentity,
+      { checkoutIdentity: _checkoutIdentity, ...legacyRow } = row;
+    await saveOwnedWorktree({
+      ...legacyRow,
+      completion: legacyMarker,
+      physicalIdentity: { ...legacyIdentity },
+    });
+    await withNfsStatfs(f.root, () =>
+      withBranchRefDev(refPath, refStat.dev + 1, async () => {
+        assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+      }),
+    );
+  });
+  await fixture(async (f) => {
+    const refPath = join(f.commonDir, "refs", "heads", f.row.branch),
+      marker = await mark(f.host, task, "Legacy local completion"),
+      { branchFsType: _fsType, branchName: _branchName, ...legacyMarker } = marker;
+    const result = await withBranchRefDev(refPath, (await fs.lstat(refPath)).dev + 1, () =>
+      cleanup(f.host, task),
+    );
+    assert.equal(result.phase, "marked");
+    assert.ok(result.blockedReason);
+    assert.equal(legacyMarker.branchFsType, undefined);
+  });
+});
+test("legacy NFS completion refuses a changed OID or registered branch", async () => {
+  await fixture(async (f) => {
+    const [row] = await ownedWorktrees(owner),
+      marker = await mark(f.host, task, "Legacy completion OID check"),
+      { branchFsType: _fsType, branchName: _branchName, ...legacyMarker } = marker,
+      { fsType: _identityFsType, gitDir: _gitDir, ...legacyIdentity } = row.physicalIdentity,
+      { checkoutIdentity: _checkoutIdentity, ...legacyRow } = row;
+    await saveOwnedWorktree({
+      ...legacyRow,
+      completion: legacyMarker,
+      physicalIdentity: legacyIdentity,
+    });
+    await fs.writeFile(join(f.path, "tracked"), "advanced\n");
+    await git(["add", "."], f.path);
+    await git(["commit", "-m", "advanced"], f.path);
+    const result = await withNfsStatfs(f.root, () =>
+      withBranchRefDev(join(f.commonDir, "refs", "heads", f.row.branch), 65, () =>
+        cleanup(f.host, task),
+      ),
+    );
+    assert.equal(result.phase, "marked");
+    assert.ok(result.blockedReason);
+  });
+  await fixture(async (f) => {
+    const [row] = await ownedWorktrees(owner),
+      marker = await mark(f.host, task, "Legacy completion branch check"),
+      { branchFsType: _fsType, branchName: _branchName, ...legacyMarker } = marker,
+      { fsType: _identityFsType, gitDir: _gitDir, ...legacyIdentity } = row.physicalIdentity,
+      { checkoutIdentity: _checkoutIdentity, ...legacyRow } = row;
+    await saveOwnedWorktree({
+      ...legacyRow,
+      branch: "other-branch",
+      completion: legacyMarker,
+      physicalIdentity: legacyIdentity,
+    });
+    const result = await withNfsStatfs(f.root, () =>
+      withBranchRefDev(join(f.commonDir, "refs", "heads", f.row.branch), 65, () =>
+        cleanup(f.host, task),
+      ),
+    );
+    assert.equal(result.phase, "marked");
+    assert.ok(result.blockedReason);
+  });
+});
+test("NFS completion still refuses advance then reset of its branch", () =>
+  fixture(async (f) => {
+    const refPath = join(f.commonDir, "refs", "heads", f.row.branch),
+      [row] = await ownedWorktrees(owner);
+    await saveOwnedWorktree({
+      ...row,
+      physicalIdentity: { ...row.physicalIdentity, dev: "999", fsType: "26985" },
+      checkoutIdentity: { ...row.checkoutIdentity, dev: "998", fsType: "26985" },
+    });
+    let marker;
+    await withNfsStatfs(f.root, () =>
+      withBranchRefDev(refPath, 73, async () => {
+        marker = await mark(f.host, task, "Reviewed NFS history");
+      }),
+    );
+    await fs.writeFile(join(f.path, "tracked"), "advanced\n");
+    await git(["add", "."], f.path);
+    await git(["commit", "-m", "advanced"], f.path);
+    await git(["reset", "--hard", marker.branchOid], f.path);
+    const result = await withNfsStatfs(f.root, () =>
+      withBranchRefDev(refPath, 65, () => cleanup(f.host, task)),
+    );
+    assert.equal(result.phase, "marked");
+    assert.ok(result.blockedReason);
+  }));
 test("worktree identity metadata rejects malformed optional fields", () =>
   fixture(async () => {
     const [row] = await ownedWorktrees(owner);

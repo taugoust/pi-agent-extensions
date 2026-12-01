@@ -54,6 +54,8 @@ export type WorktreeReap = {
   requestedAt: string;
   branchOid: string;
   branchIdentity?: string;
+  branchName?: string;
+  branchFsType?: string;
 };
 export type WorktreeReapAudit = {
   at: string;
@@ -145,7 +147,10 @@ function validateReap(
     !["intent", "worktree-removed", "cleaned"].includes(value.phase) ||
     !Number.isFinite(Date.parse(value.requestedAt)) ||
     !/^[a-f0-9]{40,64}$/.test(value.branchOid) ||
-    (value.branchIdentity !== undefined && !/^[a-f0-9]{64}$/.test(value.branchIdentity))
+    (value.branchIdentity !== undefined && !/^[a-f0-9]{64}$/.test(value.branchIdentity)) ||
+    (value.branchName !== undefined &&
+      (typeof value.branchName !== "string" || !value.branchName)) ||
+    (value.branchFsType !== undefined && typeof value.branchFsType !== "string")
   )
     throw new Error("Invalid worktree reap record");
 }
