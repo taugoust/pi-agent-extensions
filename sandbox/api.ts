@@ -84,6 +84,9 @@ export type AgentSHSupervisorMetadata = {
     byte_range?: unknown;
     /** Whether byte mode honours expect_device/expect_inode. */
     expect_identity?: unknown;
+    /** Whether byte mode grants and accepts read leases. */
+    lease?: unknown;
+    lease_max_ttl_ms?: unknown;
   };
   [key: string]: unknown;
 };
@@ -169,6 +172,8 @@ export type AgentSHReadFileOptions = {
   /** Byte mode: AgentSH returns file_identity_changed instead of content for another file. */
   expectDevice?: number;
   expectInode?: number;
+  /** Byte mode: request a read lease ({ttl_ms}) or present one ({token, fallback, ttl_ms}). */
+  lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
   maxBytes?: number;
   cwd?: string;
   actor?: AgentSHActor;

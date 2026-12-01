@@ -262,8 +262,13 @@ type SupervisorMetadata = {
   supervisor_generation?: number;
   supervisor_incarnation_id?: string;
   detached_runtime?: DetachedRuntimeStatus;
-  /** Live read_file capabilities: byte ranges and expected file identity. */
-  read_file?: { byte_range?: boolean; expect_identity?: boolean };
+  /** Live read_file capabilities: byte ranges, expected file identity and read leases. */
+  read_file?: {
+    byte_range?: boolean;
+    expect_identity?: boolean;
+    lease?: boolean;
+    lease_max_ttl_ms?: number;
+  };
   /** Live request_approval kinds, such as "pane" and "process". */
   approvals?: { request_kinds: string[] };
   [key: string]: unknown;
@@ -316,6 +321,8 @@ type ReadFileOptions = {
   /** Byte mode: AgentSH refuses to return content unless the file has this identity. */
   expectDevice?: number;
   expectInode?: number;
+  /** Byte mode: request a read lease ({ttl_ms}) or present one ({token, fallback, ttl_ms}). */
+  lease?: { ttl_ms?: number; token?: string; fallback?: "fail" | "approval" };
   maxBytes?: number;
   cwd?: string;
   actor?: Actor;
@@ -1433,7 +1440,11 @@ class MockSupervisorClient {
         cwd: options.cwd,
         ...(options.byteOffset === undefined
           ? { offset: options.offset, limit: options.limit }
-          : { byte_offset: options.byteOffset, ...expectedIdentity(options) }),
+          : {
+              byte_offset: options.byteOffset,
+              ...expectedIdentity(options),
+              ...readLease(options),
+            }),
         max_bytes: options.maxBytes,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
@@ -1937,9 +1948,12 @@ function sessionMetadataFromRest(
 function readFileCapabilities(value: unknown): SupervisorMetadata["read_file"] {
   const source = objectField(value);
   if (!source) return undefined;
-  const result: Record<string, boolean> = {};
-  for (const key of ["byte_range", "expect_identity"])
+  const result: Record<string, boolean | number> = {};
+  for (const key of ["byte_range", "expect_identity", "lease"])
     if (typeof source[key] === "boolean") result[key] = source[key] as boolean;
+  const maxTtl = source.lease_max_ttl_ms;
+  if (Number.isSafeInteger(maxTtl) && (maxTtl as number) > 0)
+    result.lease_max_ttl_ms = maxTtl as number;
   return Object.keys(result).length ? result : undefined;
 }
 
@@ -2920,7 +2934,11 @@ class RestSupervisorClient {
         // A byte offset selects AgentSH's byte mode instead of lines.
         ...(options.byteOffset === undefined
           ? { offset: options.offset, limit: options.limit }
-          : { byte_offset: options.byteOffset, ...expectedIdentity(options) }),
+          : {
+              byte_offset: options.byteOffset,
+              ...expectedIdentity(options),
+              ...readLease(options),
+            }),
         max_bytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
         actor: options.actor || parentActor(undefined, "Pi read tool"),
       },
@@ -3683,6 +3701,11 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
   } finally {
     if (release() && !handled) queuePrompt(state, approval);
   }
+}
+
+/** A read lease request or token, passed on as given; see AgentSH read_file leases. */
+function readLease(options: ReadFileOptions) {
+  return options.lease && typeof options.lease === "object" ? { lease: { ...options.lease } } : {};
 }
 
 /** Both expected identity fields, or neither. */

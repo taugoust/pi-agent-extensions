@@ -40,6 +40,8 @@ const sessionId = argValue(
 const worktree = resolve(argValue("--worktree", process.cwd()));
 
 const watchers = new Set();
+const readLeases = new Map();
+const readApprovals = hasFlag("--read-approvals");
 const approvals = new Map();
 // request_approval calls waiting for their approval to be resolved, by approval id.
 const waitingRequests = new Map();
@@ -98,7 +100,7 @@ function metadata() {
     owner_pid: process.pid,
     protocol_version: 1,
     mock: true,
-    read_file: { byte_range: true, expect_identity: true },
+    read_file: { byte_range: true, expect_identity: true, lease: true, lease_max_ttl_ms: 86400000 },
     approvals: { request_kinds: ["pane", "process"] },
     supported_ops: [
       "hello",
@@ -109,6 +111,7 @@ function metadata() {
       "spawn_subagent",
       "watch_approvals",
       "request_approval",
+      "release_read_lease",
       "resolve_approval",
       "stop",
     ],
@@ -177,17 +180,52 @@ async function handleReadBytes(peer, id, params) {
   const handle = await fs.open(file, "r");
   try {
     const info = await handle.stat();
-    // A file that isn't the one the caller expects returns no content.
+    // A file that isn't the one the caller expects returns no content and ends its leases.
     if (
       expect[0] !== undefined &&
       (info.dev !== params.expect_device || info.ino !== params.expect_inode)
-    )
+    ) {
+      for (const [token, held] of readLeases)
+        if (held.path === file && held.inode === params.expect_inode) readLeases.delete(token);
       return send(peer, {
         id,
         ok: false,
         code: "file_identity_changed",
         error: `${params.path} is no longer the expected file`,
       });
+    }
+    // Read leases, as AgentSH grants them (agentsh#81). The mock treats a read as approved only
+    // with --read-approvals; otherwise no approval is needed and no lease is granted.
+    let lease;
+    const grant = (refused) => {
+      const ttl = Math.min(Number(params.lease.ttl_ms) || 0, 86400000);
+      const token = `mock-lease-${Date.now()}-${readLeases.size}`;
+      const held = { id: `lease-${readLeases.size + 1}`, path: file, inode: info.ino };
+      readLeases.set(token, { ...held, expiresAt: Date.now() + ttl });
+      return {
+        status: "granted",
+        token,
+        lease_id: held.id,
+        ttl_ms: ttl,
+        expires_at: new Date(Date.now() + ttl).toISOString(),
+        ...(refused ? { refused_code: refused } : {}),
+      };
+    };
+    if (params.lease?.token) {
+      const held = readLeases.get(params.lease.token);
+      const refused = !held
+        ? "read_lease_invalid"
+        : held.expiresAt <= Date.now()
+          ? "read_lease_expired"
+          : held.path !== file || held.inode !== info.ino
+            ? "read_lease_mismatch"
+            : undefined;
+      if (!refused) lease = { status: "used", lease_id: held.id };
+      else if (params.lease.fallback !== "approval")
+        return send(peer, { id, ok: false, code: refused, error: "read lease refused" });
+      else lease = params.lease.ttl_ms ? grant(refused) : { status: "refused", code: refused };
+    } else if (params.lease?.ttl_ms)
+      lease = readApprovals ? grant() : { status: "not_granted", reason: "approval_not_required" };
     const length = offset > info.size ? 0 : Math.min(maxBytes, info.size - offset);
     const buffer = Buffer.alloc(length);
     const { bytesRead } = length ? await handle.read(buffer, 0, length, offset) : { bytesRead: 0 };
@@ -205,6 +243,7 @@ async function handleReadBytes(peer, id, params) {
         inode: info.ino,
         encoding: "base64",
         content: buffer.subarray(0, bytesRead).toString("base64"),
+        ...(lease ? { lease } : {}),
       },
     });
   } finally {
@@ -457,6 +496,12 @@ async function handleMessage(peer, message) {
         return await handleSpawnSubagent(peer, id, params);
       case "watch_approvals":
         return handleWatchApprovals(peer, id, params);
+      case "release_read_lease":
+        return send(peer, {
+          id,
+          ok: true,
+          result: { released: readLeases.delete(String(params.token || "")) },
+        });
       case "request_approval":
         return handleRequestApproval(peer, id, params);
       case "resolve_approval":

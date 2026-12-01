@@ -1288,6 +1288,17 @@ async function main() {
               inode: info.ino,
               encoding: "base64",
               content: Buffer.from("l").toString("base64"),
+              ...(request.body.lease
+                ? {
+                    lease: {
+                      status: "granted",
+                      token: "fixture-token",
+                      lease_id: "lease-1",
+                      ttl_ms: request.body.lease.ttl_ms,
+                      expires_at: "2026-12-02T00:00:00Z",
+                    },
+                  }
+                : {}),
             },
           };
         }
@@ -1328,22 +1339,43 @@ async function main() {
     try {
       await run(
         {
-          read_file: { byte_range: true, expect_identity: true, unknown: "dropped" },
+          read_file: {
+            byte_range: true,
+            expect_identity: true,
+            lease: true,
+            lease_max_ttl_ms: 3600000,
+            unknown: "dropped",
+          },
           approvals: { request_kinds: ["pane", "process", 7, "Bad Kind"] },
         },
         async (api, supervisor) => {
           const metadata = api.getSupervisorMetadata();
           assert(
             JSON.stringify(metadata.read_file) ===
-              JSON.stringify({ byte_range: true, expect_identity: true }) &&
+              JSON.stringify({
+                byte_range: true,
+                expect_identity: true,
+                lease: true,
+                lease_max_ttl_ms: 3600000,
+              }) &&
               JSON.stringify(metadata.approvals) ===
                 JSON.stringify({ request_kinds: ["pane", "process"] }),
             "live capabilities were not kept: " + JSON.stringify(metadata),
           );
           // background_job's own checks pass and reach the supervisor.
           const access = backgroundJob.supervisedLogAccess(api, root, actor);
-          const first = await access.read(log, 0, 1);
+          assert(
+            access.leases?.supported === true && access.leases.maxTtlMs === 3600000,
+            "background_job did not see read leases: " + JSON.stringify(access.leases),
+          );
+          const first = await access.read(log, 0, 1, { lease: { ttl_ms: 60000 } });
           assert(first.inode === fs.statSync(log).ino, "the watch read did not reach AgentSH");
+          assert(
+            first.lease?.status === "granted" && first.lease.token === "fixture-token",
+            "the lease result was lost: " + JSON.stringify(first.lease),
+          );
+          const sent = supervisor.requests.filter((r) => r.url.endsWith("/tools/read_file")).at(-1);
+          assert(sent.body.lease?.ttl_ms === 60000, "the lease request was not sent");
           const gate = backgroundJob.adoptionGate(api, root, actor);
           const approved = await gate.approve(pane);
           assert(approved.pane_id === "%1", "the adoption approval did not reach AgentSH");

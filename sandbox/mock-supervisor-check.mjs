@@ -20,6 +20,7 @@ const child = spawn(
     "--fake-approval",
     "--approval-delay-ms",
     "1",
+    "--read-approvals",
   ],
   {
     stdio: ["pipe", "pipe", "inherit"],
@@ -127,6 +128,41 @@ try {
     expect_inode: bytes.result.inode,
   });
   if (expected.result.size !== 11) throw new Error("read_file refused the expected file");
+  // Read leases: granted by an approved read, used without approval, refused once expired or
+  // released, and re-leased through the approval fallback.
+  const leased = await request("read_file", {
+    path: "file.txt",
+    byte_offset: 0,
+    lease: { ttl_ms: 60000 },
+  });
+  const token = leased.result.lease?.token;
+  if (leased.result.lease?.status !== "granted" || !token) throw new Error("no lease granted");
+  const used = await request("read_file", {
+    path: "file.txt",
+    byte_offset: 0,
+    lease: { token, fallback: "fail" },
+  });
+  if (used.result.lease?.status !== "used") throw new Error("the lease was not used");
+  const released = await request("release_read_lease", { token });
+  if (released.result.released !== true) throw new Error("the lease was not released");
+  let refusedLease;
+  try {
+    await request("read_file", { path: "file.txt", byte_offset: 0, lease: { token } });
+  } catch (error) {
+    refusedLease = error;
+  }
+  if (!/read lease refused/.test(refusedLease?.message || ""))
+    throw new Error("a released lease was accepted");
+  const released2 = await request("read_file", {
+    path: "file.txt",
+    byte_offset: 0,
+    lease: { token, fallback: "approval", ttl_ms: 1000 },
+  });
+  if (
+    released2.result.lease?.status !== "granted" ||
+    released2.result.lease.refused_code !== "read_lease_invalid"
+  )
+    throw new Error("the approval fallback did not lease again");
   const past = await request("read_file", { path: "file.txt", byte_offset: 50 });
   if (past.result.content !== "" || past.result.eof !== true || past.result.size !== 11)
     throw new Error(`read_file past the end returned ${JSON.stringify(past.result)}`);
