@@ -262,6 +262,10 @@ type SupervisorMetadata = {
   supervisor_generation?: number;
   supervisor_incarnation_id?: string;
   detached_runtime?: DetachedRuntimeStatus;
+  /** Live read_file capabilities: byte ranges and expected file identity. */
+  read_file?: { byte_range?: boolean; expect_identity?: boolean };
+  /** Live request_approval kinds, such as "pane" and "process". */
+  approvals?: { request_kinds: string[] };
   [key: string]: unknown;
 };
 
@@ -1908,7 +1912,39 @@ function sessionMetadataFromRest(
   if (backgroundExec && typeof backgroundExec === "object")
     metadata.background_exec = backgroundExec as SupervisorMetadata["background_exec"];
   else delete metadata.background_exec;
+  // So do the read_file and approval capabilities that log watches and adoption rely on. Only
+  // well-formed values are kept; anything else reads as unsupported, which fails closed.
+  const live = (name: string) =>
+    [obj, session, responseMetadata, sessionMetadata]
+      .map((source) => source[name])
+      .find((value) => value !== undefined);
+  const readFile = readFileCapabilities(live("read_file"));
+  if (readFile) metadata.read_file = readFile;
+  else delete metadata.read_file;
+  const approvals = approvalCapabilities(live("approvals"));
+  if (approvals) metadata.approvals = approvals;
+  else delete metadata.approvals;
   return metadata;
+}
+
+/** read_file capabilities from live metadata: booleans only. */
+function readFileCapabilities(value: unknown): SupervisorMetadata["read_file"] {
+  const source = objectField(value);
+  if (!source) return undefined;
+  const result: Record<string, boolean> = {};
+  for (const key of ["byte_range", "expect_identity"])
+    if (typeof source[key] === "boolean") result[key] = source[key] as boolean;
+  return Object.keys(result).length ? result : undefined;
+}
+
+/** Approval capabilities from live metadata: the request_approval kinds, as short strings. */
+function approvalCapabilities(value: unknown): SupervisorMetadata["approvals"] {
+  const source = objectField(value);
+  if (!source || !Array.isArray(source.request_kinds)) return undefined;
+  const kinds = source.request_kinds
+    .filter((kind): kind is string => typeof kind === "string" && /^[a-z_]{1,32}$/.test(kind))
+    .slice(0, 16);
+  return { request_kinds: [...new Set(kinds)] };
 }
 
 class RestSupervisorClient {
@@ -3869,8 +3905,10 @@ function mergeLiveSupervisorMetadata(
   socketPath: string,
 ) {
   const metadata: SupervisorMetadata = { ...previous, ...live, supervisor_sock: socketPath };
-  if (!Object.prototype.hasOwnProperty.call(live, "command_timeout"))
-    delete metadata.command_timeout;
+  // Live-only fields: a supervisor that stops reporting one (after a reconnect to an older
+  // AgentSH, say) no longer has the capability.
+  for (const key of ["command_timeout", "background_exec", "read_file", "approvals"])
+    if (!Object.prototype.hasOwnProperty.call(live, key)) delete metadata[key];
   return metadata;
 }
 

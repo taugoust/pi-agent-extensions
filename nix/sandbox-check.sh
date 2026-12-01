@@ -81,6 +81,7 @@ sources=(
   "$srcdir/sandbox/subagent-stream.test.ts"
   "$srcdir/sandbox/subagent-terminal.test.ts"
   "$srcdir/sandbox/workspace-paths.test.ts"
+  "$srcdir/background-job/index.ts"
 )
 tsc \
   --noCheck \
@@ -99,6 +100,8 @@ tsc \
 cp -r "$srcdir/subagent" "$outdir/"
 cp -r "$srcdir/shared" "$outdir/"
 cp "$srcdir/sandbox/classifier-prompt.md" "$outdir/sandbox/"
+# background_job's supervised capability checks run against the real sandbox API.
+cp "$srcdir"/background-job/*.mjs "$outdir/background-job/"
 
 node "$outdir/sandbox/approval-model.test.js"
 node "$outdir/sandbox/auto-approval.test.js"

@@ -1233,6 +1233,145 @@ async function main() {
     }
   });
 
+  // The capabilities log watches and adoption check come from the live REST session metadata
+  // (GET /sessions/{id}), through the real sandbox API, not from hand-built metadata.
+  await check("REST session metadata carries read_file and approval capabilities", async () => {
+    const backgroundJob = await import(
+      pathToFileURL(path.join(compiledRoot, "background-job/index.js")).href
+    );
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-caps-")));
+    const log = path.join(root, "build.log");
+    fs.writeFileSync(log, "line\n");
+    const run = async (capabilities, exercise) => {
+      clearAgentSHEnv();
+      const sessionId = "sess-caps";
+      const supervisor = await withRestSupervisor(async (request) => {
+        if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
+          return {
+            id: sessionId,
+            session_id: sessionId,
+            workspace: root,
+            worktree: root,
+            background_exec: { supported: true, signal: true },
+            ...capabilities,
+          };
+        if (request.method === "GET" && request.url === "/api/v1/approvals") return [];
+        if (request.url === "/api/v1/sessions/" + sessionId + "/tools/read_file") {
+          // The sandbox sends workspace files as AgentSH's virtual /workspace paths.
+          const host = request.body.path.replace(/^\/workspace(?=\/|$)/, root);
+          const info = fs.statSync(host);
+          return {
+            ok: true,
+            result: {
+              path: request.body.path,
+              real_path: request.body.path,
+              size: info.size,
+              byte_offset: request.body.byte_offset,
+              next_byte_offset: request.body.byte_offset + 1,
+              eof: false,
+              device: info.dev,
+              inode: info.ino,
+              encoding: "base64",
+              content: Buffer.from("l").toString("base64"),
+            },
+          };
+        }
+        if (request.url === "/api/v1/sessions/" + sessionId + "/tools/request_approval")
+          return {
+            approved: true,
+            approval_id: "approval-caps",
+            kind: request.body.kind,
+            subject: request.body.subject,
+          };
+        return { statusCode: 404, body: { error: "unexpected supervisor request" } };
+      });
+      process.env.AGENTSH_SESSION_ID = sessionId;
+      process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
+      const pi = createPi();
+      sandbox(pi);
+      try {
+        // The check's 100 ms connect budget can lapse on a loaded machine; start again.
+        const ctx = createContext({ cwd: root });
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await startSession(pi, ctx);
+          if (globalThis.__AGENTSH_PI__.getSupervisorState().active) break;
+        }
+        const api = globalThis.__AGENTSH_PI__;
+        assert(api.getSupervisorState().active, "the sandbox did not attach");
+        await exercise(api, supervisor);
+      } finally {
+        await shutdownSession(pi);
+        await supervisor.close();
+      }
+    };
+    const actor = { kind: "tool", label: "Pi background_job", tool_call_id: "call-caps" };
+    const pane = {
+      kind: "pane",
+      summary: "Let Pi read tmux pane %1 while its foreground job runs",
+      subject: { tmux_socket: "/tmp/tmux/default", pane_id: "%1", pane_start: "1", pid: "2" },
+    };
+    try {
+      await run(
+        {
+          read_file: { byte_range: true, expect_identity: true, unknown: "dropped" },
+          approvals: { request_kinds: ["pane", "process", 7, "Bad Kind"] },
+        },
+        async (api, supervisor) => {
+          const metadata = api.getSupervisorMetadata();
+          assert(
+            JSON.stringify(metadata.read_file) ===
+              JSON.stringify({ byte_range: true, expect_identity: true }) &&
+              JSON.stringify(metadata.approvals) ===
+                JSON.stringify({ request_kinds: ["pane", "process"] }),
+            "live capabilities were not kept: " + JSON.stringify(metadata),
+          );
+          // background_job's own checks pass and reach the supervisor.
+          const access = backgroundJob.supervisedLogAccess(api, root, actor);
+          const first = await access.read(log, 0, 1);
+          assert(first.inode === fs.statSync(log).ino, "the watch read did not reach AgentSH");
+          const gate = backgroundJob.adoptionGate(api, root, actor);
+          const approved = await gate.approve(pane);
+          assert(approved.pane_id === "%1", "the adoption approval did not reach AgentSH");
+          assert(
+            supervisor.requests.some((r) => r.url.endsWith("/tools/request_approval")),
+            "no request_approval was sent",
+          );
+        },
+      );
+      // Malformed or missing capabilities read as unsupported: update AgentSH.
+      for (const capabilities of [
+        {},
+        { read_file: { byte_range: "yes" }, approvals: { request_kinds: "pane" } },
+        { read_file: { byte_range: true }, approvals: {} },
+      ]) {
+        await run(capabilities, async (api) => {
+          let watchError;
+          try {
+            backgroundJob.supervisedLogAccess(api, root, actor);
+          } catch (error) {
+            watchError = error;
+          }
+          assert(
+            /update AgentSH/.test(watchError?.message),
+            "a watch passed without live capabilities: " + JSON.stringify(capabilities),
+          );
+          let adoptError;
+          try {
+            await backgroundJob.adoptionGate(api, root, actor).approve(pane);
+          } catch (error) {
+            adoptError = error;
+          }
+          assert(
+            /can't ask for pane approvals; update AgentSH/.test(adoptError?.message),
+            "an adoption passed without live capabilities: " + JSON.stringify(capabilities),
+          );
+        });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // A watch is one operation: once the user allowed its first read, the watch's later polls of
   // the same file are approved in Pi. Other callers, a replaced file and a stopped watch ask again.
   await check("a watch's polls reuse the read the user allowed", async () => {
