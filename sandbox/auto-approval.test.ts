@@ -246,6 +246,9 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     "logs/refs/heads/main",
     "packed-refs",
     "packed-refs.lock",
+    `refs/replace/${"d".repeat(40)}`,
+    "refs/tags/new-tag",
+    "refs/remotes/origin/new-branch",
   ]) {
     assert.equal(ruleApproval(file(join(repo, ".git", rel)), ctx), undefined, rel);
   }
@@ -263,12 +266,15 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     "logs/refs/heads/main",
     "packed-refs",
     "packed-refs.lock",
+    `refs/replace/${"d".repeat(40)}`,
+    "refs/tags/new-tag",
+    "refs/remotes/origin/new-branch",
   ]) {
     const request = file(join(repo, ".git", rel));
     const result = await auto.decide(request, ctx);
     assert.equal(result.source, "classifier", rel);
   }
-  assert.equal(calls.length, 10);
+  assert.equal(calls.length, 13);
 
   // Ownership follows the requesting checkout, even when its branch ref is packed.
   for (const rel of ["refs/heads/main", "logs/refs/heads/main"]) {

@@ -235,7 +235,7 @@ function refExists(fs: AutoApprovalFs, commonDir: string, ref: string) {
   }
 }
 
-/** Approve only the requesting worktree's Git data and its current/new refs. */
+/** Approve only the requesting worktree's Git data and its current/new branch refs. */
 function commonDirWriteAllowed(
   fs: AutoApprovalFs,
   commonDir: string,
@@ -251,7 +251,7 @@ function commonDirWriteAllowed(
   if (!requester.linkedName && /^(index(?:\.lock)?|HEAD|logs\/HEAD)$/.test(rel)) return true;
 
   const ref = rel.startsWith("logs/") ? rel.slice("logs/".length) : rel;
-  if (!ref.startsWith("refs/")) return false;
+  if (!ref.startsWith("refs/heads/")) return false;
   const candidate = ref.endsWith(".lock") ? ref.slice(0, -".lock".length) : ref;
   const currentBranch = checkoutBranch(fs, requester);
   return candidate === currentBranch || !refExists(fs, commonDir, candidate);

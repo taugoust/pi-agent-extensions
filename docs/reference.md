@@ -1830,12 +1830,12 @@ commands and cloud metadata addresses are judged by the classifier, not hard-cod
 File access outside the workspace is approved when the path is in a git worktree of the session's
 repository. A session that runs in a worktree can also write commit data to the repository's shared
 `.git` directory, but not its hooks or config. This covers objects, the requesting worktree's index
-and admin data, its checked-out branch ref, new refs and their logs. Rewriting other existing refs
-or `packed-refs` requires classifier review. AgentSH reports where a request came from: the command,
-its working directory and the subagent that ran it. A subagent's file request is then approved only
-inside the subagent's own worktree. Its worktree is the one the subagent started in, or the
-command's working directory when Pi doesn't know where it started. With an AgentSH that doesn't
-report this, worktree paths are matched by path as before.
+and admin data, its checked-out branch ref, new branch refs and their logs. Rewriting other existing
+refs or `packed-refs` requires classifier review. AgentSH reports where a request came from: the
+command, its working directory and the subagent that ran it. A subagent's file request is then
+approved only inside the subagent's own worktree. Its worktree is the one the subagent started in,
+or the command's working directory when Pi doesn't know where it started. With an AgentSH that
+doesn't report this, worktree paths are matched by path as before.
 
 For anything else, Pi reuses the model's earlier answer only when the request and its filtered
 context are unchanged, or asks you again if you denied it before. An answer for a program in a Nix
