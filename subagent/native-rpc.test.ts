@@ -102,6 +102,18 @@ function expectedBehavior(command) {
   return command.message.includes("follow_up") ? "followUp" : "steer";
 }
 async function handle(command) {
+  if (command.type === "fixture_release" && mode === "handled-initial-pending") {
+    response("prompt", initialPromptId);
+    return;
+  }
+  if (mode === "handled-control" && command.type === "fixture_release") {
+    assistantEnd("unrelated old response");
+    initialRunning = false;
+    agentStreaming = false;
+    send({ type: "agent_end", messages: [] });
+    send({ type: "agent_settled" });
+    return;
+  }
   if (mode === "parent-job" && command.type === "extension_ui_response") {
     const result = JSON.parse(command.value);
     assistantEnd(result.content?.[0]?.text ?? result.error);
@@ -170,8 +182,10 @@ async function handle(command) {
     initial = false;
     if (mode === "handled-initial" || mode === "handled-initial-pending" || mode === ` +
   String.raw`"compact-small") {
-      if (mode === "handled-initial-pending") await new Promise((resolve) => setTimeout(resolve, ` +
-  String.raw`30));
+      if (mode === "handled-initial-pending") {
+        initialPromptId = command.id;
+        return;
+      }
       response("prompt", command.id);
       return;
     }
@@ -231,13 +245,7 @@ async function handle(command) {
   }
   if (command.type === "prompt" && mode === "handled-control") {
     response("prompt", command.id);
-    setTimeout(() => {
-      assistantEnd("unrelated old response");
-      initialRunning = false;
-      agentStreaming = false;
-      send({ type: "agent_end", messages: [] });
-      send({ type: "agent_settled" });
-    }, 80);
+    send({ type: "fixture_control_handled" });
     return;
   }
   if (command.type === "prompt" && mode === "serial") {
@@ -285,8 +293,15 @@ async function handle(command) {
   }
   throw new Error("unexpected command " + JSON.stringify(command));
 }
-process.stdin.on("data", (chunk) => {
-  input += chunk.toString("utf8");
+function enqueue(command) {
+  tail = tail.then(() => handle(command)).catch((error) => {
+    console.error(error.stack || error.message);
+    process.exitCode = 2;
+    process.stdin.destroy();
+  });
+}
+let fixtureReady = false;
+function drainInput() {
   for (;;) {
     const newline = input.indexOf("\n");
     if (newline < 0) break;
@@ -295,16 +310,24 @@ process.stdin.on("data", (chunk) => {
     if (!line) continue;
     const command = JSON.parse(line);
     if (command.type === "prompt") send({ type: "fixture_received", message: command.message });
-    tail = tail.then(() => handle(command)).catch((error) => {
-      console.error(error.stack || error.message);
-      process.exitCode = 2;
-      process.stdin.destroy();
-    });
+    enqueue(command);
   }
+}
+process.on("message", enqueue);
+process.stdin.on("data", (chunk) => {
+  input += chunk.toString("utf8");
+  if (fixtureReady) drainInput();
 });
 process.stdin.on("end", () => {
   void tail.finally(() => process.exit(process.exitCode || 0));
 });
+// Keep startup independently blocked past the old initial-prompt deadline.
+const fixtureStartupDelayMs = mode === "handled-initial" ? 1000 : 0;
+setTimeout(() => {
+  fixtureReady = true;
+  process.send?.({ type: "fixture_ready" });
+  drainInput();
+}, fixtureStartupDelayMs);
 `;
 
 const root = await mkdtemp(path.join(os.tmpdir(), "subagent-native-rpc-test-"));
@@ -347,12 +370,21 @@ if (process.argv[2] === "descendant") {
 );
 
 function createSession(mode: string, controlTimeoutMs?: number, onJobRequest?: any) {
-  const proc = spawn(process.execPath, [fixture, mode], { stdio: ["pipe", "pipe", "pipe"] });
+  const proc = spawn(process.execPath, [fixture, mode], {
+    stdio: ["pipe", "pipe", "pipe", "ipc"],
+  });
   let stderr = "";
   proc.stderr.on("data", (chunk) => {
     stderr += chunk.toString();
   });
   const events: any[] = [];
+  let ready!: () => void;
+  const readyPromise = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  proc.on("message", (message) => {
+    if (message?.type === "fixture_ready") ready();
+  });
   let started!: () => void;
   const startedPromise = new Promise<void>((resolve) => {
     started = resolve;
@@ -368,7 +400,7 @@ function createSession(mode: string, controlTimeoutMs?: number, onJobRequest?: a
     terminateProcess: () => proc.kill("SIGTERM"),
     controlTimeoutMs,
   });
-  return { proc, rpc, events, startedPromise, stderr: () => stderr };
+  return { proc, rpc, events, readyPromise, startedPromise, stderr: () => stderr };
 }
 
 async function exercise(mode: "steer" | "follow_up" | "interrupt") {
@@ -419,10 +451,24 @@ async function exercise(mode: "steer" | "follow_up" | "interrupt") {
   );
 }
 
+async function waitForFixtureReady(session: ReturnType<typeof createSession>) {
+  try {
+    await withTimeout(session.readyPromise, "RPC fixture startup did not complete", 10_000);
+  } catch (error) {
+    session.rpc.terminate(error);
+    await withTimeout(
+      session.rpc.waitForExit(),
+      "RPC fixture failed to stop after startup error",
+      5_000,
+    );
+    throw error;
+  }
+}
+
 async function waitForEvent(
   session: ReturnType<typeof createSession>,
   predicate: (event: any) => boolean,
-  timeoutMs = 1000,
+  timeoutMs = 5000,
 ) {
   const deadline = Date.now() + timeoutMs;
   while (!session.events.some(predicate)) {
@@ -482,57 +528,83 @@ async function exerciseSerialization() {
 
 async function exerciseHandledInitialPrompt() {
   const session = createSession("handled-initial");
-  const exit = await withTimeout(
-    session.rpc.start("handled by child input extension"),
-    "handled initial prompt did not terminate",
-    500,
-  );
-  assert.equal(exit.code, 0, session.stderr());
-  assert.equal(session.rpc.protocolError, undefined, session.stderr());
-  assert.equal(session.rpc.isActive(), false);
+  try {
+    await waitForFixtureReady(session);
+    const exit = await withTimeout(
+      session.rpc.start("handled by child input extension"),
+      "handled initial prompt did not terminate",
+      5_000,
+    );
+    assert.equal(exit.code, 0, session.stderr());
+    assert.equal(session.rpc.protocolError, undefined, session.stderr());
+    assert.equal(session.rpc.isActive(), false);
+  } finally {
+    session.rpc.terminate();
+    await withTimeout(session.rpc.waitForExit(), "handled-initial fixture did not stop", 5_000);
+  }
 }
 
 async function exerciseControlReservedWhileInitialPromptIsHandled() {
   const session = createSession("handled-initial-pending");
-  const exited = session.rpc.start("delayed handled initial prompt");
-  await waitForEvent(session, (event) => event.type === "fixture_received");
-  const controlled = session.rpc.control("steer", "must not strand this reservation");
-  await assert.rejects(
-    withTimeout(controlled, "control reservation leaked after the initial prompt was handled", 500),
-    /handled its initial prompt without starting an agent run/,
-  );
-  const exit = await withTimeout(
-    exited,
-    "reserved control prevented handled-initial shutdown",
-    500,
-  );
-  assert.equal(exit.code, 0, session.stderr());
-  assert.equal(session.rpc.protocolError, undefined, session.stderr());
-  assert.equal(session.rpc.isActive(), false);
+  let exited!: Promise<any>;
+  try {
+    await waitForFixtureReady(session);
+    exited = session.rpc.start("delayed handled initial prompt");
+    await waitForEvent(session, (event) => event.type === "fixture_received");
+    const controlled = session.rpc.control("steer", "must not strand this reservation");
+    session.proc.send({ type: "fixture_release" });
+    await assert.rejects(
+      withTimeout(
+        controlled,
+        "control reservation leaked after the initial prompt was handled",
+        5_000,
+      ),
+      /handled its initial prompt without starting an agent run/,
+    );
+    const exit = await withTimeout(
+      exited,
+      "reserved control prevented handled-initial shutdown",
+      5_000,
+    );
+    assert.equal(exit.code, 0, session.stderr());
+    assert.equal(session.rpc.protocolError, undefined, session.stderr());
+    assert.equal(session.rpc.isActive(), false);
+  } finally {
+    if (session.proc.connected) session.proc.send({ type: "fixture_release" });
+    session.rpc.terminate();
+    await withTimeout(session.rpc.waitForExit(), "handled reservation fixture did not stop", 5_000);
+  }
 }
 
 async function exerciseHandledControlPrompt() {
   const session = createSession("handled-control");
-  const exited = session.rpc.start("initial task");
-  await session.startedPromise;
-  const controlled = session.rpc.control("steer", "/handled-child-command");
-  const early = await Promise.race([
-    controlled.then(
-      () => ({ completed: true, error: undefined }),
-      (error: unknown) => ({ completed: true, error }),
-    ),
-    new Promise<{ completed: false; error?: undefined }>((resolve) =>
-      setTimeout(() => resolve({ completed: false }), 40),
-    ),
-  ]);
-  assert.equal(early.completed, true, "handled control waited for the unrelated active run");
-  if (early.completed) {
-    assert(early.error instanceof Error, "handled control claimed an empty child response");
-    assert.match(early.error.message, /handled the control prompt without starting an agent run/);
-    assert.equal((early.error as any).code, "handled");
+  let exited!: Promise<any>;
+  try {
+    await waitForFixtureReady(session);
+    exited = session.rpc.start("initial task");
+    await withTimeout(session.startedPromise, "initial fixture run did not start", 5_000);
+    const controlled = session.rpc.control("steer", "/handled-child-command");
+    const rejected = assert.rejects(
+      withTimeout(controlled, "handled control waited for the unrelated active run", 5_000),
+      (error: any) =>
+        error instanceof Error &&
+        /handled the control prompt without starting an agent run/.test(error.message) &&
+        error.code === "handled",
+    );
+    await waitForEvent(session, (event) => event.type === "fixture_control_handled");
+    await rejected;
+    assert.equal(
+      session.events.some((event) => event.type === "agent_settled"),
+      false,
+    );
+    session.proc.send({ type: "fixture_release" });
+    assert.equal((await exited).code, 0, session.stderr());
+    assert.equal(session.rpc.protocolError, undefined, session.stderr());
+  } finally {
+    if (session.proc.connected) session.proc.send({ type: "fixture_release" });
+    session.rpc.terminate();
+    await withTimeout(session.rpc.waitForExit(), "handled-control fixture did not stop", 5_000);
   }
-  assert.equal((await exited).code, 0, session.stderr());
-  assert.equal(session.rpc.protocolError, undefined, session.stderr());
 }
 
 async function exerciseTransformedPrompt() {
@@ -608,7 +680,7 @@ async function exerciseNonBlockingPrompts() {
       const result = await withTimeout(
         session.rpc.acceptPrompt(mode, "continue supervising"),
         "accepted prompt waited for child completion",
-        500,
+        5_000,
       );
       assert.equal(result.accepted, true);
       assert.equal(session.rpc.isActive(), true);

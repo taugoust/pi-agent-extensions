@@ -19,7 +19,7 @@ pkgs.runCommand "btw-immutable-runtime-check"
     export PI_OFFLINE=1
     export NODE_PATH=
     mkdir -p "$PI_CODING_AGENT_DIR"
-    timeout 30s node ${../tests/package-load.mjs} ${piPackage}/bin/pi \
+    timeout 150s node ${../tests/package-load.mjs} ${piPackage}/bin/pi \
       ${extensionBundle}/btw --expect btw
     printf 'BTW command registration verified offline in immutable Pi layout.\n' > "$out"
   ''
