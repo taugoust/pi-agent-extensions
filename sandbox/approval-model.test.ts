@@ -606,4 +606,51 @@ for (const testCase of bodyCases) {
   );
 }
 
+// A read that asks for a read lease says how long allowing it also covers repeated reads, and
+// AgentSH's lease note, appended to the message, isn't repeated.
+{
+  const note = "Allowing this read also leases the file for repeated reads.";
+  const leased: ApprovalRequest = {
+    id: "approval-lease-1",
+    kind: "file",
+    rule: "approve-log-reads",
+    target: "/var/log/build.log",
+    message: `Logs need approval. ${note}`,
+    fields: {
+      path: "/var/log/build.log",
+      operation: "read",
+      lease_ttl_ms: 4 * 3_600_000,
+      lease_note: note,
+    },
+  };
+  const presentation = approvalPresentation(leased);
+  assert.ok(
+    presentation.details.includes("Also covers repeated reads of this file for up to 4h"),
+    JSON.stringify(presentation),
+  );
+  assert.ok(
+    !presentation.details.some((line) => line.includes(note)),
+    JSON.stringify(presentation),
+  );
+  assert.ok(presentation.details.includes("Logs need approval."), JSON.stringify(presentation));
+  assert.ok(
+    approvalPresentation({
+      ...leased,
+      fields: { ...leased.fields, lease_ttl_ms: 90 * 60_000 },
+    }).details.includes("Also covers repeated reads of this file for up to 1.5h"),
+  );
+  assert.ok(
+    approvalPresentation({
+      ...leased,
+      fields: { ...leased.fields, lease_ttl_ms: 1500 },
+    }).details.includes("Also covers repeated reads of this file for up to 2s"),
+  );
+  assert.ok(
+    !approvalPresentation({
+      ...leased,
+      fields: { path: "/var/log/build.log", operation: "read" },
+    }).details.some((line) => line.startsWith("Also covers")),
+  );
+}
+
 console.log("sandbox approval model checks passed");

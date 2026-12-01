@@ -67,6 +67,14 @@ type ApprovalPresentation = {
   details: string[];
 };
 
+/** A lease duration for prompts: hours, minutes or seconds. */
+function leaseDuration(ms: number) {
+  const round = (value: number) => String(Math.round(value * 10) / 10);
+  if (ms >= 3_600_000) return `${round(ms / 3_600_000)}h`;
+  if (ms >= 60_000) return `${round(ms / 60_000)}m`;
+  return `${Math.max(1, Math.round(ms / 1000))}s`;
+}
+
 function stringField(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
@@ -338,11 +346,16 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
   let target = a.target || "";
 
   switch (kind) {
-    case "file":
+    case "file": {
       target = target || stringField(fields.path)?.trim() || "unknown path";
       title = `${fileAction(approvalOperation(a))} ${fileApprovalSubject(a.rule || "")}?`;
       details.push(target);
+      // A read that asks for a read lease: allowing it also covers the repeated reads.
+      const leaseMs = Number(fields.lease_ttl_ms);
+      if (Number.isSafeInteger(leaseMs) && leaseMs > 0)
+        details.push(`Also covers repeated reads of this file for up to ${leaseDuration(leaseMs)}`);
       break;
+    }
     case "command":
       title = commandApprovalQuestion(a) || "Run this command?";
       target = commandInvocation(a);
@@ -427,7 +440,10 @@ export function approvalPresentation(a: ApprovalRequest): ApprovalPresentation {
       break;
   }
 
-  const message = isLocalApproval(a) ? undefined : meaningfulApprovalMessage(a, target);
+  let message = isLocalApproval(a) ? undefined : meaningfulApprovalMessage(a, target);
+  // AgentSH appends the lease note to the message; the lease line above already says it.
+  const leaseNote = stringField(fields.lease_note)?.trim();
+  if (message && leaseNote) message = message.replace(leaseNote, "").trim() || undefined;
   if (message && !details.includes(message)) details.push(message);
   // AgentSH names a child requester in origin.subagent_id even when the actor doesn't.
   const requester = approvalActor(a);
