@@ -196,7 +196,10 @@ The classifier sees up to eight recent user messages and sixteen recent tool cal
 Each message or tool argument payload is limited to 4 KiB, and the transcript is limited to 24 KiB.
 Truncation is explicit. Assistant prose, reasoning, summaries and tool results are excluded.
 Subagent requests use the human user's root-session messages, with the delegated task separately
-marked as agent-authored context rather than authorization.
+marked as agent-authored context rather than authorization. When a nested child's task or tool
+history is unavailable at the root relay, `subagent_context` explicitly marks it unavailable and the
+classifier judges the action against human intent alone. Forwarding that context is tracked in
+[#227](https://github.com/taugoust/pi-agent-extensions/issues/227).
 
 The file also takes the timeout, reconnect, approval and debug values listed in the validation
 source. Each one matches a `PI_AGENTSH_*` environment variable, which wins when set.

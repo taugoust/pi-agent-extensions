@@ -137,4 +137,19 @@ const branch = [
   assert.ok(Buffer.byteLength(JSON.stringify(result), "utf8") <= 24 * 1024);
 }
 
+{
+  const unavailable = {
+    delegated_task: "unavailable" as const,
+    tool_history: "unavailable" as const,
+  };
+  const result = approvalTranscript(branch, {
+    toolCallBranch: [],
+    subagentContext: unavailable,
+  });
+  assert.deepEqual(result.subagent_context, unavailable);
+  assert.deepEqual(result.recent_tool_calls, []);
+  assert.equal(result.subagent_task, undefined);
+  assert.equal(result.recent_user_messages.at(-1)?.text, "newest request");
+}
+
 console.log("approval transcript filtering and bounds checks passed");

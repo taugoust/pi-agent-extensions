@@ -487,23 +487,20 @@ adoption ends: the job is reported as ended (exit status unavailable), the pane 
 captured, and signal and cancel are refused. Following the next job needs a new approval, and so
 does a replaced pane or process, an adoption made by another Pi process, and a pane the parent wants
 to take over from one of its children. Automatic approval may come only from the classifier, which
-sees the subject as untrusted data without the socket, title and start tokens, and only when the
-latest user message clearly asks to follow that pane or its command. A denial, and a classifier
-answer to ask, hold for retries of the same pane or process. The request always goes to the user
-when any process of the foreground job is an interactive shell (also after `docker exec -it`,
-`kubectl exec`, `ssh host` or in `nix shell`/`nix develop` without a command, `script`, `screen`,
-`tmux` or `zellij`), a REPL (`python`, `node`, `irb`, `ghci` and similar without a script), or
-something that may prompt for a secret (such as `ssh`, `sudo`, `gpg`, `pinentry`, `pass`,
-`mysql -p`, `psql`, `git credential`, `docker`/`npm`/`gh` login, `ssh-add`, `kinit`, or a title
-asking for a password). A delegated native child's adoption runs in the parent through the job
-broker. An AgentSH subagent asks AgentSH with its child capability, so the parent's relay shows the
-request as the child's. AgentSH subagents can adopt, but can't watch logs, since the watch service
-would poll from outside the child. Arbitrary tmux commands and pane input are not exposed as
-job-tool operations. Reaping revalidates server, process and pane ownership; stale identities fail
-closed rather than risking an unrelated pane. Startup uses a runner/controller identity handshake
-and a bounded, cancellation-aware launch gate. If a caller-window split is explicitly rejected for
-lack of space, the backend may retile that same window and retry once; it never creates a hidden
-visible-job session or closes an unrelated pane.
+sees the subject as untrusted data without the socket, title and start tokens. It compares recent
+human messages with the requesting agent's recent tool calls, without assistant prose or tool
+results. Shells, REPLs, privilege commands and possible secret prompts reach that same model
+judgment rather than a hard-coded category gate. Approvals are never cached for pane or process
+adoption. An explicit user denial holds for retries of the same identity, while a classifier answer
+to ask is reused only while its filtered context is unchanged. A delegated native child's adoption
+runs in the parent through the job broker. An AgentSH subagent asks AgentSH with its child
+capability, so the parent's relay shows the request as the child's. AgentSH subagents can adopt, but
+can't watch logs, since the watch service would poll from outside the child. Arbitrary tmux commands
+and pane input are not exposed as job-tool operations. Reaping revalidates server, process and pane
+ownership; stale identities fail closed rather than risking an unrelated pane. Startup uses a
+runner/controller identity handshake and a bounded, cancellation-aware launch gate. If a
+caller-window split is explicitly rejected for lack of space, the backend may retile that same
+window and retry once; it never creates a hidden visible-job session or closes an unrelated pane.
 
 </details>
 <details>
@@ -1826,34 +1823,45 @@ custom overlay. When a path is a symlink, the file prompt names the file it reso
 Automatic approvals: before it shows an approval prompt, Pi tries to approve the request once by
 itself. If it can't, you get the prompt as before.
 
-Requests from `base-*` rules, credential, SSH and env-file rules, policy overlays, skill checks and
-package operations come to you, as do protected paths such as `.git/hooks`, `.envrc`, shell profiles
-and token files of CLIs and agents, `sudo`-like commands and cloud metadata addresses. The full list
-is at the top of [`sandbox/auto-approval.ts`](../sandbox/auto-approval.ts).
+Only harness-level gates skip the model: `base-*` rules, policy overlays, skill checks, package
+operations and unsupported approval kinds. Credential paths, sensitive rule names, privilege
+commands and cloud metadata addresses are judged by the classifier, not hard-coded category lists.
 
 File access outside the workspace is approved when the path is in a git worktree of the session's
 repository. A session that runs in a worktree can also write commit data to the repository's shared
-`.git` directory, but not its hooks or config. AgentSH reports where a request came from: the
-command, its working directory and the subagent that ran it. A subagent's file request is then
-approved only inside the subagent's own worktree. Its worktree is the one the subagent started in,
-or the command's working directory when Pi doesn't know where it started. With an AgentSH that
-doesn't report this, worktree paths are matched by path as before.
+`.git` directory, but not its hooks or config. This covers objects, the requesting worktree's index
+and admin data, its checked-out branch ref, new refs and their logs. Rewriting other existing refs
+or `packed-refs` requires classifier review. AgentSH reports where a request came from: the command,
+its working directory and the subagent that ran it. A subagent's file request is then approved only
+inside the subagent's own worktree. Its worktree is the one the subagent started in, or the
+command's working directory when Pi doesn't know where it started. With an AgentSH that doesn't
+report this, worktree paths are matched by path as before.
 
-For anything else, Pi first reuses the model's earlier answer to the same request in this session,
-or asks you again if you denied it before. An answer for a program in a Nix store path also covers
-the other programs in that store path when the rest of the request is the same. Otherwise a model
-decides whether to approve or ask you. It sees the request, the command and processes that triggered
-it, the workspace, the requester's working directory, your login name and your last message.
-`classifierModel` picks the model and defaults to the session model. The Nix module sets it to
-`cheap`. `classifierFallbackModels` are tried in order when a model can't be reached. Each entry is
-a tier such as `cheap`, a model ID or `provider/model`, with an optional `:thinking` suffix. Tiers
-and model IDs use the provider of the conversation whose request is judged. A tier with no model for
+For anything else, Pi reuses the model's earlier answer only when the request and its filtered
+context are unchanged, or asks you again if you denied it before. An answer for a program in a Nix
+store path also covers the other programs in that store path when the rest of the request and
+context are the same. Otherwise a model decides whether to approve or ask you. It sees the request,
+the triggering command and processes, workspace, requesting directory and login name, plus up to
+eight recent human messages and sixteen tool calls. Each message or argument payload is limited to 4
+KiB, and the transcript to 24 KiB, with explicit truncation. No assistant prose or tool results are
+sent. AgentSH child requests use the human messages in the root relay, never the child's
+agent-authored task as authorization. The task is marked as agent-authored context when available.
+If a nested child's task or tool history is unavailable, the sent structure says so and the model
+judges against human intent alone. Relaying that missing context is tracked in
+[#227](https://github.com/taugoust/pi-agent-extensions/issues/227). `classifierModel` picks the
+model and defaults to the session model. The Nix module sets it to `cheap`.
+`classifierFallbackModels` are tried in order when a model can't be reached. Each entry is a tier
+such as `cheap`, a model ID or `provider/model`, with an optional `:thinking` suffix. Tiers and
+model IDs use the provider of the conversation whose request is judged. A tier with no model for
 that provider counts as an unreachable model. Without a UI, requests that need you stay pending.
 
-The model follows [classifier-prompt.md](../sandbox/classifier-prompt.md). It approves what your
-last message asks for, including the steps the agent needs for it, and asks about anything that goes
-beyond it. `classifierPromptFile` points to your own text instead. The instruction to answer with
-one tool call is added after it in code.
+The model follows the fixed [classifier template](../sandbox/classifier-prompt.md), composed with
+shipped environment, block-category and allow-exception slots. It judges real effects and the scale
+of your authorization, not merely whether an action advances your goal. Questions are not
+directives, and the agent's own task or explanation grants no authority. The model checks block
+categories, then narrow exceptions, then your intent before deciding. Each policy slot has its own
+[Nix option and file setting](configuration.md#sandbox); `classifierPromptFile` still replaces the
+entire prompt. The instruction to answer with one tool call is appended in code.
 
 Turn it off with `autoApprovals: false` in `sandbox.json`, with `PI_AGENTSH_AUTO_APPROVALS=0`, or
 for the session with `/agentsh-auto off`. Each automatic answer shows a notification, reaches

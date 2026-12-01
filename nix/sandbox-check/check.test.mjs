@@ -1241,11 +1241,32 @@ async function main() {
       deepStrictEqual(childRequest.recent_tool_calls, [
         { name: "bash", arguments: childToolArguments, truncated: false },
       ]);
+      deepStrictEqual(childRequest.subagent_context, {
+        delegated_task: "available",
+        tool_history: "available",
+      });
       assert(childRequest.subagent_task?.authored_by === "agent");
       assert(JSON.stringify(childRequest.subagent_task).includes(delegatedTask));
       assert(!JSON.stringify(childRequest.recent_user_messages).includes(delegatedTask));
       assert(!JSON.stringify(childRequest).includes("CHILD_PROSE_NOT_FOR_CLASSIFIER"));
       assert(!JSON.stringify(childRequest).includes("CHILD_RESULT_NOT_FOR_CLASSIFIER"));
+
+      // Nested IDs without a root-owned stream still reach the model with human intent.
+      const nestedPane = pane({ pane_id: "%9" });
+      nestedPane.actor.subagent_id = "agentsh-nested-child";
+      const nestedAnswer = await childApi.requestApproval(nestedPane);
+      assert(nestedAnswer.approved === true, "missing child context forced manual review");
+      const nestedRequest = classified.at(-1);
+      deepStrictEqual(
+        nestedRequest.recent_user_messages,
+        userMessages.map((text) => ({ text, truncated: false })),
+      );
+      deepStrictEqual(nestedRequest.recent_tool_calls, []);
+      assert(nestedRequest.subagent_task === undefined);
+      deepStrictEqual(nestedRequest.subagent_context, {
+        delegated_task: "unavailable",
+        tool_history: "unavailable",
+      });
 
       // A native child marker cannot turn a delegated role:user task into human consent.
       const previousParent = process.env.PI_HARNESS_PARENT_SESSION_ID;

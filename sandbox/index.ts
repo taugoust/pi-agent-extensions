@@ -3651,6 +3651,13 @@ function autoApprovalContext(state: SupervisorState, approval: ApprovalRequest) 
       subagentTask: task
         ? { authored_by: "agent", tool: "subagent", arguments: { task }, truncated: false }
         : undefined,
+      subagentContext:
+        requester.kind === "subagent"
+          ? {
+              delegated_task: task ? "available" : "unavailable",
+              tool_history: childHistory ? "available" : "unavailable",
+            }
+          : undefined,
     });
   } catch {
     // Missing transcript context fails closed for local adoption approvals.
@@ -3661,6 +3668,7 @@ function autoApprovalContext(state: SupervisorState, approval: ApprovalRequest) 
     recentUserMessages: transcript.recent_user_messages,
     recentToolCalls: transcript.recent_tool_calls,
     subagentTask: transcript.subagent_task,
+    subagentContext: transcript.subagent_context,
   } satisfies AutoApprovalContext;
 }
 

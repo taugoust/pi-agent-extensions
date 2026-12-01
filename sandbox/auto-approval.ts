@@ -21,6 +21,7 @@ import { posix as posixPath } from "node:path";
 import { redactCommandLine } from "../shared/redact-command.ts";
 import {
   approvalTranscript,
+  type ApprovalSubagentContext,
   type ApprovalSubagentTask,
   type ApprovalToolCall,
   type ApprovalUserMessage,
@@ -209,13 +210,51 @@ export function linkedWorktrees(fs: AutoApprovalFs, commonDir: string) {
   return result;
 }
 
-/** Version-control data needed for commit/branch operations, not Git's execution config. */
-function commonDirWriteAllowed(rel: string, worktreeNames: Set<string>) {
-  if (/^(objects|refs|logs)(\/|$)/.test(rel)) return true;
-  if (["packed-refs", "packed-refs.lock", "FETCH_HEAD", "ORIG_HEAD"].includes(rel)) return true;
-  const match = /^worktrees\/([^/]+)\/(.+)$/.exec(rel);
-  if (!match || !worktreeNames.has(match[1])) return false;
-  return /^(index(?:\.lock)?|HEAD|logs\/HEAD|locked|gitdir|commondir)$/.test(match[2]);
+/** The branch checked out in a worktree, read from its own HEAD file. */
+function checkoutBranch(fs: AutoApprovalFs, checkout: GitCheckout): string | undefined {
+  const head = checkout.linkedName
+    ? `${checkout.commonDir}/worktrees/${checkout.linkedName}/HEAD`
+    : `${checkout.commonDir}/HEAD`;
+  try {
+    return /^ref:\s+(refs\/heads\/\S+)\s*$/m.exec(fs.readFile(head))?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/** A ref may be loose or present only in packed-refs. */
+function refExists(fs: AutoApprovalFs, commonDir: string, ref: string) {
+  if (fs.kind(`${commonDir}/${ref}`) !== undefined) return true;
+  try {
+    return fs
+      .readFile(`${commonDir}/packed-refs`)
+      .split(/\r?\n/)
+      .some((line) => !line.startsWith("#") && !line.startsWith("^") && line.endsWith(` ${ref}`));
+  } catch {
+    return false;
+  }
+}
+
+/** Approve only the requesting worktree's Git data and its current/new refs. */
+function commonDirWriteAllowed(
+  fs: AutoApprovalFs,
+  commonDir: string,
+  requester: GitCheckout,
+  rel: string,
+) {
+  if (/^objects\//.test(rel)) return true;
+
+  const admin = /^worktrees\/([^/]+)\/(.+)$/.exec(rel);
+  if (admin && requester.linkedName === admin[1]) {
+    return /^(index(?:\.lock)?|HEAD|logs\/HEAD|locked|gitdir|commondir)$/.test(admin[2]);
+  }
+  if (!requester.linkedName && /^(index(?:\.lock)?|HEAD|logs\/HEAD)$/.test(rel)) return true;
+
+  const ref = rel.startsWith("logs/") ? rel.slice("logs/".length) : rel;
+  if (!ref.startsWith("refs/")) return false;
+  const candidate = ref.endsWith(".lock") ? ref.slice(0, -".lock".length) : ref;
+  const currentBranch = checkoutBranch(fs, requester);
+  return candidate === currentBranch || !refExists(fs, commonDir, candidate);
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +284,7 @@ export type AutoApprovalContext = {
   recentToolCalls?: ApprovalToolCall[];
   /** Explicit agent-authored delegation task for a subagent request. */
   subagentTask?: ApprovalSubagentTask;
+  subagentContext?: ApprovalSubagentContext;
 };
 
 type RuleApproval = { reason: string; resolution: ApprovalResolution };
@@ -277,25 +317,22 @@ export function ruleApproval(
     reason,
     resolution: { decision: "approve", scope: "once", reason },
   });
-  const ownOnly = Boolean(context.requester.ownWorktreeOnly);
   const requester = context.requester.cwd ? findGitCheckout(fs, context.requester.cwd) : undefined;
-
-  for (const checkout of sessionCheckouts(fs, context.workspaceRoots)) {
+  const sessionRepos = sessionCheckouts(fs, context.workspaceRoots);
+  for (const checkout of sessionRepos) {
     for (const worktree of linkedWorktrees(fs, checkout.commonDir)) {
       if (!isUnder(path, worktree.root)) continue;
       if (hasGitSegment(path.slice(worktree.root.length))) continue;
-      if (ownOnly && requester?.root !== worktree.root) continue;
+      if (context.requester.ownWorktreeOnly && requester?.root !== worktree.root) continue;
       return once(`path is inside linked worktree ${worktree.root} of the session repository`);
     }
-    if (checkout.linkedName && isUnder(path, checkout.commonDir)) {
-      const sameRepo = requester?.commonDir === checkout.commonDir;
-      if (ownOnly && !sameRepo) continue;
-      const names = new Set(ownOnly ? [] : [checkout.linkedName]);
-      if (requester?.linkedName && sameRepo) names.add(requester.linkedName);
-      const rel = path.slice(checkout.commonDir.length + 1);
-      if (commonDirWriteAllowed(rel, names))
-        return once(`git metadata ${rel} of the session's worktree repository`);
-    }
+  }
+  if (!requester || !sessionRepos.some((checkout) => checkout.commonDir === requester.commonDir))
+    return undefined;
+  if (!isUnder(path, requester.commonDir)) return undefined;
+  const rel = path.slice(requester.commonDir.length + 1);
+  if (commonDirWriteAllowed(fs, requester.commonDir, requester, rel)) {
+    return once(`git metadata ${rel} of the requesting worktree repository`);
   }
   return undefined;
 }
@@ -340,6 +377,7 @@ export type ClassifierRequest = {
   recent_user_messages: ApprovalUserMessage[];
   recent_tool_calls: ApprovalToolCall[];
   subagent_task?: ApprovalSubagentTask;
+  subagent_context?: ApprovalSubagentContext;
 };
 
 export type ClassifierVerdict = {
@@ -438,6 +476,7 @@ export function classifierRequest(
         },
       })),
       subagentTask: context.subagentTask,
+      subagentContext: context.requester.kind === "subagent" ? context.subagentContext : undefined,
     },
   );
   transcript.recent_user_messages.forEach((item, index) => {
@@ -478,6 +517,7 @@ export function classifierRequest(
     recent_user_messages: transcript.recent_user_messages,
     recent_tool_calls: transcript.recent_tool_calls,
     subagent_task: transcript.subagent_task,
+    ...(transcript.subagent_context ? { subagent_context: transcript.subagent_context } : {}),
   };
 }
 
@@ -513,6 +553,7 @@ function classifierContextSignature(context: AutoApprovalContext) {
     context.recentUserMessages || [],
     context.recentToolCalls || [],
     context.subagentTask,
+    context.requester.kind === "subagent" ? context.subagentContext : undefined,
   ]);
 }
 

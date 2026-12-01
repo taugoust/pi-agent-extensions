@@ -10,10 +10,15 @@ export type ApprovalSubagentTask = {
   arguments: unknown;
   truncated: boolean;
 };
+export type ApprovalSubagentContext = {
+  delegated_task: "available" | "unavailable";
+  tool_history: "available" | "unavailable";
+};
 export type ApprovalTranscript = {
   recent_user_messages: ApprovalUserMessage[];
   recent_tool_calls: ApprovalToolCall[];
   subagent_task?: ApprovalSubagentTask;
+  subagent_context?: ApprovalSubagentContext;
 };
 
 type TranscriptOptions = {
@@ -22,6 +27,7 @@ type TranscriptOptions = {
   maxItemBytes?: number;
   maxTotalBytes?: number;
   subagentTask?: ApprovalSubagentTask;
+  subagentContext?: ApprovalSubagentContext;
   includeUserMessages?: boolean;
   /** Optional distinct source for the agent tool-call history. */
   toolCallBranch?: readonly any[];
@@ -113,7 +119,11 @@ export function approvalTranscript(
   options: TranscriptOptions = {},
 ): ApprovalTranscript {
   const limits = { ...DEFAULTS, ...options };
-  const emptyTranscript = { recent_user_messages: [], recent_tool_calls: [] };
+  const emptyTranscript = {
+    recent_user_messages: [],
+    recent_tool_calls: [],
+    ...(options.subagentContext ? { subagent_context: options.subagentContext } : {}),
+  };
   if (
     !Number.isSafeInteger(limits.maxTotalBytes) ||
     limits.maxTotalBytes < encodedSize(emptyTranscript)
@@ -150,6 +160,7 @@ export function approvalTranscript(
   });
   const selectedCalls = calls.slice(-limits.maxToolCalls);
   const transcript: ApprovalTranscript = {
+    ...emptyTranscript,
     recent_user_messages: selectedUsers,
     recent_tool_calls: selectedCalls,
     ...(task ? { subagent_task: boundTask(task, limits.maxItemBytes) } : {}),
