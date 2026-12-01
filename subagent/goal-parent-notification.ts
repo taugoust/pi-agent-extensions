@@ -3,8 +3,11 @@ import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { parsePrRef } from "../workflows/goal/prs.ts";
 
 type StateRevision = { key: string; revision: string };
-type ParentNotifier = (message: string, states: StateRevision[]) => boolean;
+type ParentNotifier = (message: string, states: StateRevision[], wakeParent?: boolean) => boolean;
 type ToolResultRegistrar = (handler: (event: ToolResultEvent) => void) => () => void;
+type ToolCallRegistrar = (
+  handler: (event: { toolCallId: string; toolName: string }) => void,
+) => () => void;
 
 const MAX_NOTIFICATION_BYTES = 1000;
 const ACTION_BUDGET_BYTES = 400;
@@ -79,11 +82,11 @@ function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function taskState(event: ToolResultEvent): unknown {
+function taskState(event: ToolResultEvent): Array<[unknown, unknown, unknown]> | undefined {
   const details = event.details as any;
   if (event.toolName === "update_progress" && Array.isArray(details?.steps))
     return canonicalTasks(details.steps);
-  if (event.toolName !== "goal_manage" || event.input.action === "status") return undefined;
+  if (event.toolName !== "goal_manage" || event.input?.action === "status") return undefined;
   const tasks = details?.goal?.tasks;
   return Array.isArray(tasks) ? canonicalTasks(tasks) : undefined;
 }
@@ -120,54 +123,142 @@ function taskSummary(tasks: Array<[unknown, unknown, unknown]>): string {
   return clippedHead(`Coordinator checklist changed: ${summary}`, ACTION_BUDGET_BYTES);
 }
 
+function taskChangeNeedsWake(
+  previous: Array<[unknown, unknown, unknown]> | undefined,
+  current: Array<[unknown, unknown, unknown]>,
+): boolean {
+  if (!previous) return current.length > 0;
+  const oldById = new Map(previous.map(([id, text, status]) => [String(id), [text, status]]));
+  const newById = new Map(current.map(([id, text, status]) => [String(id), [text, status]]));
+  if ([...oldById.keys()].some((id) => !newById.has(id))) return true;
+  for (const [id, [text, status]] of newById) {
+    const old = oldById.get(id);
+    if (!old) return true;
+    if (old[1] !== status && (status === "completed" || status === "blocked")) return true;
+  }
+  return false;
+}
+
+function checklistContext(tasks: Array<[unknown, unknown, unknown]> | undefined): string {
+  return tasks ? `\n${taskSummary(tasks)}` : "";
+}
+
+function latestTaskState(branch: unknown[]): Array<[unknown, unknown, unknown]> | undefined {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i] as any;
+    const message = entry?.type === "message" ? entry.message : entry;
+    if (message?.role !== "toolResult" || message.isError) continue;
+    const tasks = taskState({
+      toolName: message.toolName,
+      input: notifyInput(branch, i, message),
+      details: message.details,
+    } as ToolResultEvent);
+    if (tasks !== undefined) return tasks;
+  }
+  return undefined;
+}
+
+function latestExplicitReport(branch: unknown[]): string {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i] as any;
+    const message = entry?.type === "message" ? entry.message : entry;
+    if (message?.role !== "toolResult" || message.toolName !== "notify_parent" || message.isError)
+      continue;
+    const input = notifyInput(branch, i, message);
+    if (input?.requires_guidance !== true && typeof input?.message === "string")
+      return input.message.trim();
+  }
+  return "";
+}
+
 /** Attach automatic Goal notifications to the real extension tool-result hook. */
 export function registerGoalParentNotifications(
   register: ToolResultRegistrar,
   getNotifier: () => ParentNotifier | undefined,
   getBranch: () => unknown[],
+  getCurrentTasks?: () => Array<[unknown, unknown, unknown]> | undefined,
+  registerToolCall?: ToolCallRegistrar,
 ): () => void {
+  const initialBranch = getBranch();
+  let previousTasks = latestTaskState(initialBranch) ?? getCurrentTasks?.();
+  const tasksBeforeCalls = new Map<string, Array<[unknown, unknown, unknown]> | undefined>();
+  const removeToolCall = registerToolCall?.((event) => {
+    if (!["goal_manage", "update_progress"].includes(event.toolName)) return;
+    tasksBeforeCalls.set(event.toolCallId, getCurrentTasks?.() ?? previousTasks);
+  });
+  let previousReport = latestExplicitReport(initialBranch);
   const handleResult = (event: ToolResultEvent) => {
+    const capturedTasks = tasksBeforeCalls.get(event.toolCallId);
+    tasksBeforeCalls.delete(event.toolCallId);
     if (event.isError) return;
     const tools = ["goal_pr", "goal_manage", "update_progress", "notify_parent", "goal_wait"];
     if (!tools.includes(event.toolName)) return;
     const notify = getNotifier();
     if (!notify) return;
-    const report = latestCoordinatorReport(getBranch());
+    const branch = getBranch();
+    const report = latestCoordinatorReport(branch);
+    const currentTasks = previousTasks ?? latestTaskState(branch) ?? getCurrentTasks?.();
+    const explicitReport = latestExplicitReport(branch);
     const pr = registeredPr(event);
     if (pr) {
-      notify(reportMessage(`Coordinator recorded PR ${pr}.`, report), [
-        {
-          key: `coordinator-pr:${fingerprint(pr)}`,
-          revision: fingerprint("recorded"),
-        },
-        { key: "coordinator-report", revision: fingerprint(report) },
-      ]);
+      notify(
+        reportMessage(`Coordinator recorded PR ${pr}.${checklistContext(currentTasks)}`, report),
+        [{ key: `coordinator-pr:${fingerprint(pr)}`, revision: fingerprint("recorded") }],
+      );
       return;
     }
     const tasks = taskState(event);
     if (tasks !== undefined) {
-      reportNotice(notify, taskSummary(tasks), report, [
-        { key: "coordinator-tasks", revision: fingerprint(tasks) },
-        { key: "coordinator-report", revision: fingerprint(report) },
-      ]);
+      const priorTasks = capturedTasks ?? previousTasks;
+      const changed = fingerprint(tasks) !== fingerprint(priorTasks ?? []);
+      if (!changed) {
+        previousTasks = tasks;
+        return;
+      }
+      const wake = taskChangeNeedsWake(priorTasks, tasks);
+      previousTasks = tasks;
+      if (explicitReport && fingerprint(explicitReport) !== fingerprint(previousReport)) {
+        previousReport = explicitReport;
+        reportNotice(
+          notify,
+          `Coordinator report changed.${checklistContext(tasks)}`,
+          explicitReport,
+          [{ key: "coordinator-report", revision: fingerprint(explicitReport) }],
+        );
+      }
+      notify(
+        reportMessage(taskSummary(tasks), report),
+        [{ key: "coordinator-tasks", revision: fingerprint(tasks) }],
+        wake,
+      );
       return;
     }
     if (event.toolName === "notify_parent") {
       if (event.input.requires_guidance === true) return;
       const message = String(event.input.message ?? "").trim();
-      if (message)
-        reportNotice(notify, "Coordinator report changed.", message, [
-          { key: "coordinator-report", revision: fingerprint(message) },
-        ]);
+      if (message) {
+        if (fingerprint(message) === fingerprint(previousReport)) return;
+        previousReport = message;
+        reportNotice(
+          notify,
+          `Coordinator report changed.${checklistContext(currentTasks)}`,
+          message,
+          [{ key: "coordinator-report", revision: fingerprint(message) }],
+        );
+      }
       return;
     }
     if (event.toolName === "goal_wait") {
       const details = event.details as { status?: unknown } | undefined;
-      if (details?.status !== "waiting" || !report) return;
-      reportNotice(notify, "Coordinator report changed.", report, [
-        { key: "coordinator-report", revision: fingerprint(report) },
+      if (details?.status !== "waiting") return;
+      reportNotice(notify, `Coordinator is waiting.${checklistContext(currentTasks)}`, report, [
+        { key: "coordinator-wait", revision: fingerprint(report) },
       ]);
     }
   };
-  return register(handleResult);
+  const removeToolResult = register(handleResult);
+  return () => {
+    removeToolCall?.();
+    removeToolResult();
+  };
 }

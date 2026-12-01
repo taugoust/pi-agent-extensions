@@ -343,6 +343,13 @@ export default async function goalWorker(pi: ExtensionAPI) {
       (handler) => pi.on("tool_result", handler),
       () => globals.__paeGoalParentNotifyV1,
       () => ctx.sessionManager.getBranch() as unknown[],
+      () => {
+        const tasks = childGoalService()?.snapshot().goal?.tasks;
+        return Array.isArray(tasks)
+          ? tasks.map((task) => [task.id ?? null, task.text ?? "", task.status ?? ""])
+          : undefined;
+      },
+      (handler) => pi.on("tool_call", handler as any),
     );
     current = true;
     server = await serveGoalWorker({

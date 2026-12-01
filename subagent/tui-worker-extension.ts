@@ -681,9 +681,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         (globalThis as any).__paeGoalParentNotifyV1 = (
           message: string,
           states: { key: string; revision: string }[],
+          wakeParent = true,
         ) => {
           if (!worker || worker.sealed || !allowed()) return false;
-          worker.notification({ message, requires_guidance: false, wake_parent: true }, states);
+          worker.notification(
+            { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
+            states,
+          );
           return true;
         };
       }

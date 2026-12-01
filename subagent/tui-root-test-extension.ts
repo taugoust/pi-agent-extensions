@@ -1927,11 +1927,7 @@ export default function rootTest(pi: ExtensionAPI) {
       );
     }
     function isManagedGoalWait(update: any): boolean {
-      return (
-        isManagedGoalProgress(update) &&
-        update.message.startsWith("Coordinator report changed.") &&
-        update.message.includes("MANAGED_GOAL_WAIT_REPORT")
-      );
+      return isManagedGoalProgress(update) && update.message.includes("MANAGED_GOAL_WAIT_REPORT");
     }
     assert.ok(
       notifications.every(
