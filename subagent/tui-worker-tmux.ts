@@ -53,8 +53,31 @@ const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<voi
 /** Best-effort presentation: coalesce edits, retry unchanged desired aliases, stop on reload. */
 /** Running background jobs a worker session started. Workers share the parent's
  * agent directory, so its job store holds them. Used to verify child jobs before reap. */
-async function runningWorkerJobs(sessionFile: string): Promise<string[]> {
-  const header = JSON.parse((await readFile(sessionFile, "utf8")).split("\n", 1)[0]);
+async function runningWorkerJobs(
+  sessionFile: string,
+  workerDead: boolean,
+): Promise<string[] | undefined> {
+  let content: string;
+  try {
+    content = await readFile(sessionFile, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (workerDead) return undefined;
+      throw new Error("Worker session identity unavailable. Refusing reap.");
+    }
+    throw new Error("Worker session is unavailable. Refusing reap.");
+  }
+  if (!content.trim()) {
+    if (workerDead) return undefined;
+    throw new Error("Worker session identity unavailable. Refusing reap.");
+  }
+  const firstLine = content.split("\n", 1)[0];
+  let header: { type?: string; id?: string };
+  try {
+    header = JSON.parse(firstLine);
+  } catch {
+    throw new Error("Worker session identity is malformed. Refusing reap.");
+  }
   if (header?.type !== "session" || typeof header.id !== "string")
     throw new Error("Worker session identity unavailable. Refusing reap.");
   const jobStore = join(getAgentDir(), "state", "background-jobs-v1");
@@ -1021,9 +1044,10 @@ export class TuiWorkerTmux {
         );
     };
     const verifyGoneCleanup = async () => {
+      // This call is reached only after inspect proves the worker placement is gone.
       // TuiNativeManager separately gates descendants and worktrees before this boundary.
-      const running = await runningWorkerJobs(manifest.sessionFile);
-      if (running.length)
+      const running = await runningWorkerJobs(manifest.sessionFile, true);
+      if (running?.length)
         throw new Error(
           `Worker still owns running jobs (${running.join(", ")}). ` +
             "Recover or cancel them before reap.",
@@ -1034,13 +1058,18 @@ export class TuiWorkerTmux {
       try {
         verifyCleanup();
       } catch (error) {
-        if (!options.force) throw error;
-        const running = await runningWorkerJobs(manifest.sessionFile);
-        if (running.length)
+        let noCleanupRecord = false;
+        if (!options.force) {
+          const state = store.readState();
+          noCleanupRecord =
+            !state.sealed && state.reapReservation === undefined && state.jobCleanup === undefined;
+        }
+        const running = await runningWorkerJobs(manifest.sessionFile, true);
+        if (running?.length)
           throw new Error(
-            `Worker still owns running jobs (${running.join(", ")}); cancel them before a forced ` +
-              `reap`,
+            `Worker still owns running jobs (${running.join(", ")}). Resolve them before reap.`,
           );
+        if (!options.force && !(noCleanupRecord && running === undefined)) throw error;
       }
     };
     let info;
