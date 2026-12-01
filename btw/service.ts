@@ -42,6 +42,19 @@ const MAX_THREADS = 8,
   MAX_TURNS = 16,
   MAX_TEXT = 16_000;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const MAX_ERROR_DETAIL = 1000;
+
+/** Keep the generic line, and say which model failed and why on the lines below it. */
+export function sideModelFailure(model: string, cause: unknown): string {
+  const raw = cause instanceof Error ? cause.message : String(cause ?? "");
+  const detail = raw
+    .trim()
+    .replace(/^Error:\s*/, "")
+    .slice(0, MAX_ERROR_DETAIL);
+  const lines = ["Side-model request failed.", `Model: ${model}`];
+  if (detail) lines.push(detail);
+  return lines.join("\n");
+}
 
 /** In-memory, parent-session-owned side conversations. No main prompt/editor mutations. */
 export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") {
@@ -154,10 +167,7 @@ export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") 
       if (closed || threads.get(t.id) !== t) return;
       t.state =
         result.kind === "answered" ? "idle" : result.kind === "aborted" ? "cancelled" : "error";
-      t.error =
-        result.kind === "error"
-          ? "Side-model request failed. Check the selected model and Pi login."
-          : null;
+      t.error = result.kind === "error" ? sideModelFailure(t.model, result.message) : null;
       // Bound frontend data without exposing provider response objects or reasoning.
       const last = t.thread.turns.at(-1);
       if (last?.kind === "answered") {
@@ -170,13 +180,11 @@ export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") 
         last.answer = last.answer.slice(0, MAX_TEXT - notice.length) + notice;
       }
       t.partial = "";
-    } catch {
+    } catch (error) {
       if (!closed) {
         t.state = controller.signal.aborted ? "cancelled" : "error";
         t.partial = "";
-        t.error = controller.signal.aborted
-          ? null
-          : "Side-model request failed. Check the selected model and Pi login.";
+        t.error = controller.signal.aborted ? null : sideModelFailure(t.model, error);
       }
     } finally {
       clearTimeout(timer);
