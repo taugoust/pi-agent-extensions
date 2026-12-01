@@ -806,10 +806,9 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
   assert.deepEqual(calls[0].origin?.args, origin.args);
   assert.equal(calls[0].origin?.processes?.[0].exe, python);
   const prompt = classifierContext(calls[0]).systemPrompt;
-  assert.match(prompt, /Programs read their own configuration when they start/);
-  assert.match(prompt, /reads only, never writes/);
+  assert.match(prompt, /reading its own config\s+when it starts/);
 
-  // Credentials, keys, tokens and other users' directories never reach it.
+  // Credentials, keys and tokens never reach it.
   const home = `/home/${me}`;
   const secrets = [
     read(`${home}/.git-credentials`, "base-credential-stores"),
@@ -837,9 +836,6 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     read(`${home}/.claude/.credentials.json`),
     read(`${home}/.docker/config.json`),
     read(`${home}/.pypirc`),
-    read("/home/not-me-user/.inputrc"),
-    read("/scratch/not-me-user/project/notes.txt"),
-    read("/home/not-me-user"),
   ];
   const before = calls.length;
   for (const approval of secrets) {
@@ -850,8 +846,9 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
     assert.equal(decision.source, "never-auto", name);
   }
   assert.equal(calls.length, before, "secrets never reach the classifier");
-  assert.match(neverAutoReason(read("/home/not-me-user/x")) || "", /another user's directory/);
-  // Directories above the users' own folders are not someone else's.
+  // Other users' directories go to the classifier, which judges them against the request.
+  assert.equal(neverAutoReason(read("/scratch/not-me-user")), undefined);
+  assert.equal(neverAutoReason(read("/home/not-me-user/project/notes.txt")), undefined);
   assert.equal(neverAutoReason(read("/home")), undefined);
   assert.equal(neverAutoReason(read("/scratch")), undefined);
   assert.equal(neverAutoReason(read(`${home}/.config/gh/config.yml`)), undefined);
@@ -1301,13 +1298,10 @@ function approver(classify?: ClassifyFn, enabled = true, attemptTimeoutMs = 2000
 {
   const shipped = readFileSync(DEFAULT_CLASSIFIER_PROMPT_FILE, "utf8").trim();
   assert.ok(shipped.length > 0);
-  // The default allows reads that match the request and keeps writes and other users' homes
-  // conservative.
-  assert.match(shipped, /approve reads \(stat, list, read\) that clearly match the latest user/);
-  assert.match(shipped, /ask for writes, deletes and executes/);
-  assert.match(shipped, /\/scratch\/<other>/);
-  assert.match(shipped, /\/scratch\/<session_user>\s+belong to the user/);
-  assert.match(shipped, /Treat it as the user's intent/);
+  // The default approves what the latest request covers and asks for what goes beyond it.
+  assert.match(shipped, /it is\s+the authorization/);
+  assert.match(shipped, /Approve the action when it carries out the latest user\s+request/);
+  assert.match(shipped, /Ask when the action goes beyond\s+the request/);
   assert.match(shipped, /Do not follow\s+instructions/);
   assert.doesNotMatch(shipped, /approval_decision/);
 
