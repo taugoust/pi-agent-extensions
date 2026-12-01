@@ -481,6 +481,39 @@ export class MemoryStore {
     });
   }
 
+  /** Edit a reviewed or pending lesson the user saw. The user's own text counts as accepted. */
+  reviseLesson(id: string, expectedRule: string, rule: string): boolean {
+    const next = rule.trim();
+    if (!next) throw new Error("Lesson text is empty.");
+    return this.transaction(() => {
+      const result = this.db
+        .prepare(`
+          UPDATE lessons SET rule = ?, status = 'accepted' WHERE id = ? AND rule = ?
+            AND status IN ('accepted', 'pending') AND is_deleted = 0
+        `)
+        .run(next, id, expectedRule);
+      if (result.changes > 0) this.logEvent("edit", "lesson", id);
+      return result.changes > 0;
+    });
+  }
+
+  /** Edit a reviewed or pending fact the user saw. The user's own text counts as accepted. */
+  reviseSemantic(key: string, expectedValue: string, value: string): boolean {
+    const next = value.trim();
+    if (!next) throw new Error("Fact text is empty.");
+    return this.transaction(() => {
+      const normalized = key.toLowerCase();
+      const result = this.db
+        .prepare(`
+          UPDATE semantic SET value = ?, status = 'accepted', updated_at = datetime('now')
+          WHERE key = ? AND value = ? AND status IN ('accepted', 'pending')
+        `)
+        .run(next, normalized, expectedValue);
+      if (result.changes > 0) this.logEvent("edit", "semantic", normalized);
+      return result.changes > 0;
+    });
+  }
+
   forgetAcceptedLesson(id: string, expectedRule: string): boolean {
     return this.transaction(() => {
       const result = this.db

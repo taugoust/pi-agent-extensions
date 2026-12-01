@@ -129,6 +129,38 @@ test("accepted forget races and pending review transitions are compare-and-set",
   assert.ok(store.listLessons("rejected").some((lesson) => lesson.id === reviewLessonId));
 });
 
+test("revising a memory only applies to the text that was shown", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  const other = new MemoryStore(path);
+  t.after(() => other.close());
+
+  acceptFact(store, "pref.editor", "helix");
+  const lessonId = acceptLesson(store, "Use focused checks");
+  assert.equal(other.reviseSemantic("pref.editor", "helix", "  neovim  "), true);
+  assert.equal(other.reviseLesson(lessonId, "Use focused checks", "Use targeted checks"), true);
+  assert.equal(store.getSemantic("pref.editor")?.value, "neovim");
+  assert.equal(store.getSemantic("pref.editor")?.status, "accepted");
+  assert.ok(store.listLessons("accepted").some((lesson) => lesson.rule === "Use targeted checks"));
+
+  assert.equal(store.reviseSemantic("pref.editor", "helix", "emacs"), false);
+  assert.equal(store.reviseLesson(lessonId, "Use focused checks", "Stale edit"), false);
+  assert.equal(store.getSemantic("pref.editor")?.value, "neovim");
+
+  store.addSemantic("pref.pending", "pending fact");
+  const pendingLessonId = store.addLesson("Pending lesson").id!;
+  assert.equal(store.reviseSemantic("pref.pending", "pending fact", "edited fact"), true);
+  assert.equal(store.reviseLesson(pendingLessonId, "Pending lesson", "Edited lesson"), true);
+  assert.equal(store.getSemantic("pref.pending")?.status, "accepted");
+  assert.ok(store.listLessons("accepted").some((lesson) => lesson.id === pendingLessonId));
+
+  acceptFact(store, "pref.rejected", "rejected fact");
+  store.setSemanticStatus("pref.rejected", "rejected");
+  assert.equal(store.reviseSemantic("pref.rejected", "rejected fact", "revived"), false);
+  assert.equal(store.reviseSemantic("pref.missing", "missing", "value"), false);
+  assert.throws(() => store.reviseSemantic("pref.editor", "neovim", "   "));
+  assert.throws(() => store.reviseLesson(lessonId, "Use targeted checks", ""));
+});
+
 test("recall scopes project facts and lessons and remembers changed fact versions", async (t) => {
   const { store } = await databaseFixture(t);
   acceptFact(store, "pref.editor", "helix");
