@@ -1,7 +1,31 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { assertLocalFilesystemSync } from "./storage.ts";
+
+export const CURRENT_SCHEMA_VERSION = 1;
+
+function assertSupportedSchema(db: DatabaseSync): void {
+  const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  if (row.user_version > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `Database schema ${row.user_version} is newer than supported schema ` +
+        `${CURRENT_SCHEMA_VERSION}. Use matching or newer Pi code.`,
+    );
+  }
+}
+
+export function preflightSchemaCompatibility(path: string): void {
+  assertLocalFilesystemSync(path);
+  if (!existsSync(path)) return;
+
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    assertSupportedSchema(db);
+  } finally {
+    db.close();
+  }
+}
 
 export type ReviewStatus = "pending" | "accepted" | "rejected";
 
@@ -42,19 +66,27 @@ export class MemoryStore {
   private closed = false;
 
   constructor(path: string) {
-    assertLocalFilesystemSync(path);
+    preflightSchemaCompatibility(path);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     assertLocalFilesystemSync(path);
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode = WAL");
-    this.db.exec("PRAGMA busy_timeout = 5000");
-    this.db.exec("PRAGMA foreign_keys = ON");
-    this.migrate();
-    this.hasFTS5 = this.createSearchIndexes();
+    try {
+      this.db.exec("PRAGMA busy_timeout = 5000");
+      this.db.exec("PRAGMA foreign_keys = ON");
+      this.migrate();
+      this.db.exec("PRAGMA journal_mode = WAL");
+      this.hasFTS5 = this.createSearchIndexes();
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   private migrate(): void {
-    this.db.exec(`
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      assertSupportedSchema(this.db);
+      this.db.exec(`
       CREATE TABLE IF NOT EXISTS semantic (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -84,22 +116,26 @@ export class MemoryStore {
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
     `);
-    this.addColumn("semantic", "confidence", "REAL NOT NULL DEFAULT 0.8");
-    this.addColumn("semantic", "source", "TEXT NOT NULL DEFAULT 'consolidation'");
-    this.addColumn("semantic", "status", "TEXT NOT NULL DEFAULT 'pending'");
-    this.addColumn("semantic", "updated_at", "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'");
-    this.addColumn("lessons", "source", "TEXT NOT NULL DEFAULT 'consolidation'");
-    this.addColumn("lessons", "status", "TEXT NOT NULL DEFAULT 'pending'");
-    this.addColumn("lessons", "is_deleted", "INTEGER NOT NULL DEFAULT 0");
-    this.addColumn("lessons", "project", "TEXT");
+      this.addColumn("semantic", "confidence", "REAL NOT NULL DEFAULT 0.8");
+      this.addColumn("semantic", "source", "TEXT NOT NULL DEFAULT 'consolidation'");
+      this.addColumn("semantic", "status", "TEXT NOT NULL DEFAULT 'pending'");
+      this.addColumn("semantic", "updated_at", "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'");
+      this.addColumn("lessons", "source", "TEXT NOT NULL DEFAULT 'consolidation'");
+      this.addColumn("lessons", "status", "TEXT NOT NULL DEFAULT 'pending'");
+      this.addColumn("lessons", "is_deleted", "INTEGER NOT NULL DEFAULT 0");
+      this.addColumn("lessons", "project", "TEXT");
+      this.db.exec(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   private addColumn(table: string, column: string, definition: string): void {
-    try {
-      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    } catch {
-      // The schema already contains this column.
-    }
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (columns.some((entry) => entry.name === column)) return;
+    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 
   private createSearchIndexes(): boolean {
@@ -441,6 +477,32 @@ export class MemoryStore {
         .prepare("UPDATE lessons SET rule = ?, status = 'pending' WHERE id = ?")
         .run(rule.trim(), id);
       if (result.changes > 0) this.logEvent("edit", "lesson", id);
+      return result.changes > 0;
+    });
+  }
+
+  forgetAcceptedLesson(id: string, expectedRule: string): boolean {
+    return this.transaction(() => {
+      const result = this.db
+        .prepare(`
+          UPDATE lessons SET is_deleted = 1 WHERE id = ? AND rule = ?
+            AND status = 'accepted' AND is_deleted = 0
+        `)
+        .run(id, expectedRule);
+      if (result.changes > 0) this.logEvent("delete", "lesson", id);
+      return result.changes > 0;
+    });
+  }
+
+  forgetAcceptedSemantic(key: string, expectedValue: string): boolean {
+    return this.transaction(() => {
+      const normalized = key.toLowerCase();
+      const result = this.db
+        .prepare(`
+          DELETE FROM semantic WHERE key = ? AND value = ? AND status = 'accepted'
+        `)
+        .run(normalized, expectedValue);
+      if (result.changes > 0) this.logEvent("delete", "semantic", normalized);
       return result.changes > 0;
     });
   }

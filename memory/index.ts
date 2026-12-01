@@ -245,7 +245,7 @@ async function reviewPending(
       notify(ctx, "Memory changed during review; review it again before accepting.", "warning");
       return;
     }
-    if (action === "reject") store.setLessonStatus(id, "rejected");
+    if (action === "reject") store.setLessonStatus(id, "rejected", item.expected);
     if (action === "forget") store.deleteLesson(id);
     if (action === "edit") {
       const replacement = await ctx.ui.input("Edit lesson", item.detail);
@@ -257,7 +257,7 @@ async function reviewPending(
       notify(ctx, "Memory changed during review; review it again before accepting.", "warning");
       return;
     }
-    if (action === "reject") store.setSemanticStatus(key, "rejected");
+    if (action === "reject") store.setSemanticStatus(key, "rejected", item.expected);
     if (action === "forget") store.deleteSemantic(key);
     if (action === "edit") {
       const value = store.getSemantic(key)?.value ?? "";
@@ -637,15 +637,30 @@ async function forgetMemory(
   const acceptedLessons = query
     ? store.searchAccepted(query, 50)
     : store.listLessons("accepted", undefined, undefined, 100);
-  const choices = [
-    ...acceptedFacts.map((fact) => `fact:${fact.key} — ${fact.value}`),
-    ...acceptedLessons.map((lesson) => `lesson:${lesson.id} — ${lesson.rule}`),
+  const options = [
+    ...acceptedFacts.map((fact) => ({
+      choice: `fact:${fact.key} — ${fact.value}`,
+      key: fact.key,
+      expected: fact.value,
+      kind: "fact" as const,
+    })),
+    ...acceptedLessons.map((lesson) => ({
+      choice: `lesson:${lesson.id} — ${lesson.rule}`,
+      key: lesson.id,
+      expected: lesson.rule,
+      kind: "lesson" as const,
+    })),
   ];
-  const selected = await ctx.ui.select("Forget accepted memory", choices);
+  const selected = await ctx.ui.select(
+    "Forget accepted memory",
+    options.map((option) => option.choice),
+  );
   if (!selected || !isCurrent()) return;
-  if (selected.startsWith("fact:")) {
-    store.deleteSemantic(selected.slice("fact:".length).split(" — ")[0] ?? "");
-  } else if (selected.startsWith("lesson:")) {
-    store.deleteLesson(selected.slice("lesson:".length).split(" — ")[0] ?? "");
+  const option = options.find((item) => item.choice === selected);
+  if (!option) return;
+  if (option.kind === "fact") {
+    store.forgetAcceptedSemantic(option.key, option.expected);
+  } else {
+    store.forgetAcceptedLesson(option.key, option.expected);
   }
 }
