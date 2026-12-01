@@ -986,14 +986,17 @@ function containsDraftRequest(params: JsonObject): boolean {
   );
 }
 
-function isNestedWorker(processEnv: NodeJS.ProcessEnv = process.env): boolean {
+function isAgentSHChild(processEnv: NodeJS.ProcessEnv = process.env): boolean {
   return (
-    processEnv.PI_AUTO === "1" ||
     isAgentSHChildProcess(processEnv) ||
     Boolean(processEnv.AGENTSH_SUBAGENT_ID?.trim()) ||
     Boolean(processEnv.PI_SUBAGENT_ID?.trim()) ||
     Number(processEnv.AGENTSH_SUBAGENT_DEPTH) > 0
   );
+}
+
+function isDraftRestrictedWorker(processEnv: NodeJS.ProcessEnv = process.env): boolean {
+  return processEnv.PI_AUTO === "1" || isAgentSHChild(processEnv);
 }
 
 function metadataSessionId(metadata?: SupervisorMetadata) {
@@ -2491,7 +2494,7 @@ class RestSupervisorClient {
     const { signal, cleanup, didTimeout } = abortSignalFrom(options.signal, timeoutMs);
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const capabilityHeaders = childExecutionCapabilityHeaders(path);
-    const operatorToken = isNestedWorker() ? "" : (this.#approvalToken ?? detachedControlToken());
+    const operatorToken = isAgentSHChild() ? "" : (this.#approvalToken ?? detachedControlToken());
     const operatorHeaders = detachedOperatorHeaders(path, operatorToken);
     try {
       const response = await bufferedHttpRequest({
@@ -2626,7 +2629,7 @@ class RestSupervisorClient {
             "Content-Length": Buffer.byteLength(payload),
             ...detachedOperatorHeaders(
               path,
-              isNestedWorker() ? "" : (this.#approvalToken ?? detachedControlToken()),
+              isAgentSHChild() ? "" : (this.#approvalToken ?? detachedControlToken()),
             ),
           },
         },
@@ -5362,7 +5365,7 @@ export default function sandbox(pi: ExtensionAPI) {
       const parentCwd = normalizedCwds.parentCwd;
       const effectiveParams = normalizedCwds.params;
       if (!exposeSubagentTimeout) delete effectiveParams.timeout_ms;
-      if (isNestedWorker() && containsDraftRequest(effectiveParams)) {
+      if (isDraftRestrictedWorker() && containsDraftRequest(effectiveParams)) {
         throw new Error("Draft requests are not available from nested workers.");
       }
       const hasSingle =

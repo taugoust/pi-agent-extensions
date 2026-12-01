@@ -3901,8 +3901,9 @@ async function main() {
         request.url.includes("/api/v1/sessions/sess-subagent-stream/tools/spawn_subagent")
       ) {
         assert(
-          request.headers["x-agentsh-detached-control-token"] === parentControlToken,
-          "parent subagent launch or cancellation omitted its detached control token",
+          process.env.PI_AUTO === "1" &&
+            request.headers["x-agentsh-detached-control-token"] === parentControlToken,
+          "pi-auto parent subagent launch or cancellation omitted its detached control token",
         );
       }
       if (request.method === "GET" && request.url === "/api/v1/sessions/sess-subagent-stream") {
@@ -4455,6 +4456,7 @@ async function main() {
     process.env.AGENTSH_SESSION_ID = "sess-subagent-stream";
     process.env.AGENTSH_SESSION_SUPERVISOR = "unix://" + supervisor.socketPath;
     process.env.AGENTSH_DETACHED_CONTROL_TOKEN = parentControlToken;
+    process.env.PI_AUTO = "1";
     process.env.PI_AGENTSH_READ_MODE = "supervised";
     process.env.PI_AGENTSH_EXPOSE_SUBAGENT_TIMEOUT = "1";
     const pi = createPi();
