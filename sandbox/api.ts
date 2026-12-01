@@ -91,6 +91,15 @@ export type AgentSHSupervisorMetadata = {
   [key: string]: unknown;
 };
 
+/** Trusted host-helper transport credentials. Never include in tool results or guest requests. */
+export type AgentSHTransportAuthentication = {
+  socketPath: string;
+  sessionId: string;
+  generation?: number;
+  incarnationId?: string;
+  headers: Record<string, string>;
+};
+
 export type AgentSHExecutionTarget = {
   kind: "local" | "ssh";
   cwd: string;
@@ -373,6 +382,8 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
    */
   toSupervisorPath(path: string, cwd?: string): string;
   getSupervisorMetadata(): AgentSHSupervisorMetadata | undefined;
+  /** Internal trusted host helpers only; never expose this value to a model or guest command. */
+  getSupervisorTransportAuthentication(): AgentSHTransportAuthentication;
   getSupervisorState(): {
     configured: boolean;
     active: boolean;

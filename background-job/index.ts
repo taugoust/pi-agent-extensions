@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import { homedir } from "node:os";
 import {
   ancestryStateRoot as nativeTuiStateRoot,
@@ -128,6 +130,7 @@ export type SupervisorAPI = {
     metadata?: Record<string, unknown>;
   };
   getSupervisorMetadata(): Record<string, unknown> | undefined;
+  getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
   toSupervisorPath(path: string, cwd?: string): string;
   readFile?(
     path: string,
@@ -165,6 +168,24 @@ export type SupervisorAPI = {
   }): boolean;
   endWatchReads?(watchId: string): void;
 };
+
+function helperAuthentication(api: SupervisorAPI): AgentSHTransportAuthentication {
+  const state = api.getSupervisorState();
+  const authentication = api.getSupervisorTransportAuthentication?.();
+  const metadata = api.getSupervisorMetadata() ?? state.metadata;
+  if (
+    !authentication ||
+    authentication.socketPath !== state.socketPath ||
+    authentication.sessionId !== state.sessionId ||
+    (metadata?.supervisor_generation !== undefined &&
+      authentication.generation !== Number(metadata.supervisor_generation)) ||
+    (metadata?.supervisor_incarnation_id !== undefined &&
+      authentication.incarnationId !== metadata.supervisor_incarnation_id)
+  )
+    throw new Error("Supervisor helper authentication does not match the active transport");
+  supervisorAuthenticationHeaders({ ...authenticationBinding(authentication), authentication });
+  return authentication;
+}
 
 /**
  * Log reads in a supervised session go through AgentSH read_file byte ranges, so its file
@@ -204,6 +225,7 @@ export function supervisedLogAccess(
   const read = api.readFile.bind(api);
   return {
     source: { socketPath: state.socketPath, sessionId: state.sessionId, actor },
+    authentication: helperAuthentication(api),
     logPath: (path) => api.toSupervisorPath(path, cwd),
     read: async (path, byteOffset, maxBytes, options) =>
       normalizeByteRead(
@@ -331,6 +353,7 @@ export function supervisedLaunch(
   return {
     socketPath: state.socketPath,
     sessionId: state.sessionId,
+    authentication: helperAuthentication(api),
     cwd: api.toSupervisorPath(cwd),
     actor: { kind: "tool", label: "Pi background_job", tool_call_id: toolCallId },
     // Older supervisors only cancel, so the job can't be signalled without being killed.
@@ -585,7 +608,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
           // An adopted log's lease is given back when its job ends or is reaped.
           service.releaseReadLease = async (token) => {
             try {
-              return await releaseReadLease(logs().source, token);
+              const access = logs();
+              return await releaseReadLease(
+                {
+                  ...access.source,
+                  ...authenticationBinding(access.authentication),
+                  authentication: access.authentication,
+                },
+                token,
+              );
             } catch {
               return false;
             }

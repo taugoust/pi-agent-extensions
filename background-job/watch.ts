@@ -1,5 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import { authenticationBinding, saveSupervisorAuthentication } from "./supervisor-auth.mjs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, realpath, stat, readdir, writeFile, readFile } from "node:fs/promises";
 import { join, relative, isAbsolute, basename, dirname } from "node:path";
 import { pinRuntimePath } from "./runtime-path.ts";
@@ -22,6 +24,7 @@ export type WatchRequest = {
  */
 export type SupervisedWatchAccess = {
   source: { socketPath: string; sessionId: string; actor: Record<string, unknown> };
+  authentication: AgentSHTransportAuthentication;
   logPath(path: string): string;
   read: SupervisedLogReader;
   /** AgentSH read leases: when supported, a watch leases its file instead of a Pi-side grant. */
@@ -147,7 +150,14 @@ export class WatchManager {
     let info: { dev?: number; ino?: number; size: number };
     let grant: Parameters<NonNullable<SupervisedWatchAccess["grant"]>>[0] | undefined;
     let access: SupervisedWatchAccess | undefined;
-    let supervised: (SupervisedWatchAccess["source"] & { path: string }) | undefined;
+    let supervised:
+      | (SupervisedWatchAccess["source"] & {
+          path: string;
+          authenticationPath: string;
+          generation?: number;
+          incarnationId?: string;
+        })
+      | undefined;
     let leasing: Record<string, unknown> = {};
     let notice: string | undefined;
     if (jobOutput) {
@@ -182,6 +192,8 @@ export class WatchManager {
       if (leases) leasing = initialReadLease(outcome, leaseTtlMs);
       supervised = {
         ...access.source,
+        ...authenticationBinding(access.authentication),
+        authenticationPath: this.file(id) + ".auth",
         actor: { ...access.source.actor, label: "Pi background_job watch", tool_call_id: id },
         path: file,
       };
@@ -242,11 +254,14 @@ export class WatchManager {
         events: [],
       };
       await assertOwned();
-      saveWatch(this.file(id), w);
       try {
+        if (supervised)
+          saveSupervisorAuthentication(supervised.authenticationPath, access!.authentication);
+        saveWatch(this.file(id), w);
         await assertOwned();
         await this.ensureRunner(assertOwned);
       } catch (error) {
+        rmSync(this.file(id) + ".auth", { force: true });
         await assertOwned();
         w.status = "failed";
         saveWatch(this.file(id), w);

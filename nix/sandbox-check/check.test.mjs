@@ -1585,6 +1585,7 @@ async function main() {
     fs.writeFileSync(log, "line\n");
     const run = async (capabilities, exercise) => {
       clearAgentSHEnv();
+      process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "fixture-helper-control-token";
       const sessionId = "sess-caps";
       const supervisor = await withRestSupervisor(async (request) => {
         if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
@@ -2308,6 +2309,9 @@ async function main() {
         result.content[0].text.includes("child-ok"),
         "subagent child bash did not run through the supervisor",
       );
+      deepStrictEqual(globalThis.__AGENTSH_PI__.getSupervisorTransportAuthentication().headers, {
+        "X-AgentSH-Child-Capability": fixtureCapability,
+      });
       const exec = supervisor.requests.find((request) => request.url.endsWith("/exec_bash"));
       assert(
         exec?.headers["x-agentsh-child-capability"] === fixtureCapability,
@@ -6057,6 +6061,15 @@ async function main() {
       globalThis.__AGENTSH_PI__.getSupervisorState().source === "agentsh-started" &&
         globalThis.__AGENTSH_PI__.getSupervisorState().sessionId === sessionId,
       "local extension-owned startup did not attach its created session",
+    );
+    const helperAuthentication = globalThis.__AGENTSH_PI__.getSupervisorTransportAuthentication();
+    deepStrictEqual(helperAuthentication.headers, {
+      "X-AgentSH-Detached-Control-Token": expectedControlToken,
+    });
+    assert(
+      helperAuthentication.socketPath === supervisor.socketPath &&
+        helperAuthentication.sessionId === sessionId,
+      "owned helper credential did not bind the exact active supervisor",
     );
     await waitFor(
       () =>

@@ -189,7 +189,13 @@ export async function scanSupervisedWatch(
   release = releaseReadLease,
 ) {
   const w = await scanSupervised(file, now, read);
-  if (w.supervised && w.status !== "running") await endLease(w, file, release);
+  if (w.supervised && w.status !== "running") {
+    try {
+      await endLease(w, file, release);
+    } finally {
+      fs.rmSync(file + ".auth", { force: true });
+    }
+  }
   return w;
 }
 

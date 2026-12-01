@@ -152,6 +152,7 @@ import type {
   AgentSHApprovalRequestResult,
   AgentSHPiAPI,
   AgentSHWatchReadGrant,
+  AgentSHTransportAuthentication,
   DirenvRefreshOptions,
   DirenvRefreshResult,
   DirenvRefreshState,
@@ -2480,6 +2481,20 @@ export class RestSupervisorClient {
         // request only after the exact original session has been verified.
       }
     }
+  }
+
+  getTransportAuthentication(): AgentSHTransportAuthentication {
+    return {
+      socketPath: this.socketPath,
+      sessionId: this.#sessionId,
+      ...(this.#metadata?.supervisor_generation
+        ? { generation: Number(this.#metadata.supervisor_generation) }
+        : {}),
+      ...(this.#metadata?.supervisor_incarnation_id
+        ? { incarnationId: String(this.#metadata.supervisor_incarnation_id) }
+        : {}),
+      headers: this.#authenticationHeaders(),
+    };
   }
 
   #authenticationHeaders(): Record<string, string> {
@@ -4962,6 +4977,15 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
     },
     getSupervisorMetadata() {
       return state.metadata;
+    },
+    getSupervisorTransportAuthentication() {
+      const client = requireClient(state);
+      if (
+        !(client instanceof RestSupervisorClient) ||
+        !["connected", "pending"].includes(state.status)
+      )
+        throw new Error("Host helper credentials require the active REST supervisor");
+      return client.getTransportAuthentication();
     },
     getSupervisorState() {
       const protocol = state.activeMode || state.mode;

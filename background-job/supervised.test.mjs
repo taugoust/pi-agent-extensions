@@ -27,6 +27,14 @@ process.env.PI_SUPERVISED = "1";
 delete process.env.XDG_RUNTIME_DIR;
 const sessionId = "session-supervised-test";
 const supervisorSocket = join(work, "supervisor.sock");
+const parentControlToken = "private-supervised-fixture-parent-token";
+const transportAuthentication = {
+  socketPath: supervisorSocket,
+  sessionId,
+  headers: { "X-AgentSH-Detached-Control-Token": parentControlToken },
+};
+const authenticatedRequests = [];
+let expectedParentControlToken = parentControlToken;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const alive = (pid) => {
   try {
@@ -200,6 +208,15 @@ const server = createServer((req, res) => {
   req.setEncoding("utf8");
   req.on("data", (chunk) => (raw += chunk));
   req.on("end", () => {
+    authenticatedRequests.push({ path: req.url, headers: { ...req.headers } });
+    if (
+      req.headers["x-agentsh-detached-control-token"] !== expectedParentControlToken ||
+      req.headers["x-agentsh-child-capability"] !== undefined
+    ) {
+      res.writeHead(401).end("{}");
+      return;
+    }
+    assert.equal(raw.includes(parentControlToken), false);
     const signalled = req.url.match(/^(.*)\/([^/]+)\/signal$/);
     if (req.method === "POST" && signalled && signalled[1] === toolPath) {
       // AgentSH signals the command's group and keeps the request running.
@@ -336,6 +353,13 @@ let approvalAnswer = approve;
 globalThis.__AGENTSH_PI__ = {
   getSupervisorState: () => supervisorState,
   getSupervisorMetadata: () => supervisorMetadata,
+  getSupervisorTransportAuthentication: () =>
+    process.env.AGENTSH_CHILD_CAPABILITY
+      ? {
+          ...transportAuthentication,
+          headers: { "X-AgentSH-Child-Capability": process.env.AGENTSH_CHILD_CAPABILITY },
+        }
+      : transportAuthentication,
   toSupervisorPath: (path) => path,
   async readFile(path, options) {
     inProcessReads.push({ path, ...options });
@@ -421,6 +445,7 @@ delete process.env.AGENTSH_CHILD_CAPABILITY;
 assert.deepEqual(supervisedLaunch(globalThis.__AGENTSH_PI__, work, "call-1"), {
   socketPath: supervisorSocket,
   sessionId,
+  authentication: transportAuthentication,
   cwd: work,
   actor: { kind: "tool", label: "Pi background_job", tool_call_id: "call-1" },
   signal: true,
@@ -541,6 +566,8 @@ try {
   );
   assert.equal((await readFile(store.path(outputJob, "stderr.log"), "utf8")).trim(), "err-line");
   await assert.rejects(readFile(store.path(outputJob, "supervised-request.json")), /ENOENT/);
+  assert.equal(JSON.stringify(record.metadata).includes(parentControlToken), false);
+  assert.equal(JSON.stringify(started).includes(parentControlToken), false);
 
   // Output the supervisor dropped for a slow reader is noted in the job's log.
   const dropped = await call({ action: "start", command: "echo drop-notice" });
@@ -677,6 +704,13 @@ try {
 
   // Log watches read through the supervisor's read_file byte ranges. The first read happens in the
   // tool call, so an approval prompt belongs to it; the watch runner then polls the socket.
+  const watchFile = (id) =>
+    join(
+      store.root,
+      "watches",
+      createHash("sha256").update("supervised-session").digest("hex").slice(0, 32),
+      `${id}.json`,
+    );
   const logFile = join(work, "build.log");
   await writeFile(logFile, "old-line\n");
   const readsBefore = inProcessReads.length;
@@ -691,6 +725,12 @@ try {
     poll_ms: 250,
   });
   const logWatchId = logWatch.details.watch_id;
+  const authFile = watchFile(logWatchId) + ".auth";
+  assert.equal(statSync(authFile).mode & 0o777, 0o600);
+  assert.equal(statSync(dirname(authFile)).mode & 0o777, 0o700);
+  assert.equal((await readFile(authFile, "utf8")).includes(parentControlToken), true);
+  assert.equal((await readFile(watchFile(logWatchId), "utf8")).includes(parentControlToken), false);
+  assert.equal(JSON.stringify(logWatch).includes(parentControlToken), false);
   const logWatchCall = `supervised-call-${callNumber}`;
   assert.equal(inProcessReads.length, readsBefore + 1, "the first read was not in the tool call");
   assert.equal(inProcessReads.at(-1).path, logFile);
@@ -777,6 +817,14 @@ try {
   denyReads = false;
   assert.equal((await allEvents(logWatchId)).status, "failed");
   assert.equal(logGrant.active(), false, "a failed watch kept a read grant");
+  await waitFor(
+    async () =>
+      readFile(authFile).then(
+        () => false,
+        (e) => e.code === "ENOENT",
+      ),
+    "terminal watch retained transport credentials",
+  );
   assert.match(
     (await allEvents(logWatchId)).events.find((event) => event.kind === "denied").text,
     /denied by policy/,
@@ -802,6 +850,33 @@ try {
   await call({ action: "unwatch", watch_id: stopped.details.watch_id });
   assert.equal(stoppedGrant.active(), false, "a stopped watch kept its read grant");
   assert.ok(endedGrants.includes(stopped.details.watch_id), "unwatch did not end the grant");
+
+  // A rotated server credential is terminal: no environment fallback, rebind or retained secret.
+  const rotatedAuthWatch = await call({
+    action: "watch",
+    log_path: logFile,
+    patterns: [{ name: "rotation", match: "stage-" }],
+    poll_ms: 250,
+  });
+  const rotatedId = rotatedAuthWatch.details.watch_id;
+  expectedParentControlToken = "rotated-server-control-token";
+  try {
+    await waitFor(
+      async () => (await allEvents(rotatedId)).status === "failed",
+      "server credential rotation did not end the watch",
+    );
+    await waitFor(
+      async () =>
+        readFile(watchFile(rotatedId) + ".auth").then(
+          () => false,
+          (e) => e.code === "ENOENT",
+        ),
+      "refused watch retained authentication",
+    );
+    assert.equal(JSON.stringify(await allEvents(rotatedId)).includes(parentControlToken), false);
+  } finally {
+    expectedParentControlToken = parentControlToken;
+  }
 
   // The host file is never read for a supervised watch, and a denied first read creates none.
   const watchesBefore = (await call({ action: "watches" })).details.watches.length;
@@ -854,13 +929,7 @@ try {
     read_file: { byte_range: true, expect_identity: true, lease: true, lease_max_ttl_ms: 86400000 },
   };
   requireReadApproval = true;
-  const watchFile = (id) =>
-    join(
-      store.root,
-      "watches",
-      createHash("sha256").update("supervised-session").digest("hex").slice(0, 32),
-      `${id}.json`,
-    );
+
   const toolTexts = [];
   const leaseCall = async (params) => {
     const result = await call(params);

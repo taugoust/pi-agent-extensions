@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
+import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import {
   MAX_READONLY_SNAPSHOT_BYTES,
   privateEvidenceDirectory as privateDirectory,
@@ -147,6 +149,7 @@ const SUPERVISED_TAIL_BYTES = 64 * 1024;
 export type SupervisedLaunch = {
   socketPath: string;
   sessionId: string;
+  authentication: AgentSHTransportAuthentication;
   /** The working directory as the supervisor sees it. */
   cwd: string;
   actor: Record<string, unknown>;
@@ -200,6 +203,10 @@ function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
     throw new Error("AgentSH supervisor session id is invalid");
   if (!launch.cwd || Buffer.byteLength(launch.cwd, "utf8") > 4096)
     throw new Error("AgentSH supervisor cwd is invalid");
+  const binding = authenticationBinding(launch.authentication);
+  supervisorAuthenticationHeaders({ ...launch, ...binding, authentication: launch.authentication });
+  if (binding.socketPath !== launch.socketPath || binding.sessionId !== launch.sessionId)
+    throw new Error("Supervisor launch authentication binding changed");
   const requestId = randomUUID();
   return {
     metadata: {
@@ -209,8 +216,8 @@ function supervisedRequest(launch: SupervisedLaunch, request: StartRequest) {
       ...(launch.signal ? { signal: true as const } : {}),
     },
     request: {
-      socketPath: launch.socketPath,
-      sessionId: launch.sessionId,
+      ...binding,
+      authentication: launch.authentication,
       requestId,
       cwd: launch.cwd,
       actor: launch.actor,
@@ -331,7 +338,14 @@ export function boundedTail(text: string): { text: string; truncated: boolean } 
 export function snapshotEnvironment(environment: NodeJS.ProcessEnv = process.env): Buffer {
   const entries: Buffer[] = [];
   for (const [name, value] of Object.entries(environment).sort(([a], [b]) => a.localeCompare(b))) {
-    if (value === undefined || name === "TMUX" || name === "TMUX_PANE") continue;
+    // Host helpers receive scoped credentials in a private spec, never a guest shell's env.
+    if (
+      value === undefined ||
+      name === "TMUX" ||
+      name === "TMUX_PANE" ||
+      name === "AGENTSH_DETACHED_CONTROL_TOKEN"
+    )
+      continue;
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || value.includes("\0")) continue;
     entries.push(Buffer.from(`${name}=${value}\0`, "utf8"));
   }

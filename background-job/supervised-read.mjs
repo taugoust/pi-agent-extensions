@@ -3,6 +3,7 @@
 // The tool call makes the first read in process; the out-of-process watch runner polls with
 // readSupervisedLog over the supervisor socket, the way supervised-client.mjs runs commands.
 import { request } from "node:http";
+import { supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 
 export const SUPERVISED_READ_MAX_BYTES = 64 * 1024;
 // A poll may wait for a person to answer its approval.
@@ -168,6 +169,8 @@ export function refusalOf(statusCode, body) {
         `${message ? `: ${message}` : ""}`,
       code,
     );
+  if (statusCode === 401)
+    return new SupervisedReadRefused("AgentSH refused supervisor authentication", "unauthorized");
   if (statusCode === 403)
     return new SupervisedReadRefused(`AgentSH denied the read${message ? `: ${message}` : ""}`);
   return undefined;
@@ -178,6 +181,13 @@ export function releaseReadLease(source, token) {
   const data = JSON.stringify({ token });
   const path = `/api/v1/sessions/${encodeURIComponent(source.sessionId)}/tools/release_read_lease`;
   return new Promise((resolve) => {
+    let authenticationHeaders;
+    try {
+      authenticationHeaders = supervisorAuthenticationHeaders(source);
+    } catch {
+      resolve(false);
+      return;
+    }
     const req = request(
       {
         socketPath: source.socketPath,
@@ -188,6 +198,7 @@ export function releaseReadLease(source, token) {
           Accept: "application/json",
           "Content-Type": "application/json",
           "Content-Length": String(Buffer.byteLength(data)),
+          ...authenticationHeaders,
         },
       },
       (res) => {
@@ -197,7 +208,11 @@ export function releaseReadLease(source, token) {
         res.on("end", () => {
           try {
             const body = JSON.parse(raw);
-            resolve((body?.result ?? body)?.released === true);
+            resolve(
+              res.statusCode >= 200 &&
+                res.statusCode < 300 &&
+                (body?.result ?? body)?.released === true,
+            );
           } catch {
             resolve(false);
           }
@@ -226,6 +241,15 @@ export function readSupervisedLog(
   expect = undefined,
   lease = undefined,
 ) {
+  let authenticationHeaders;
+  try {
+    authenticationHeaders = supervisorAuthenticationHeaders(source);
+  } catch {
+    throw new SupervisedReadRefused(
+      "Invalid supervisor transport authentication",
+      "supervisor_auth_invalid",
+    );
+  }
   const data = JSON.stringify({
     ...(lease ? { lease } : {}),
     path: source.path,
@@ -256,6 +280,7 @@ export function readSupervisedLog(
           Accept: "application/json",
           "Content-Type": "application/json",
           "Content-Length": String(Buffer.byteLength(data)),
+          ...authenticationHeaders,
         },
       },
       (res) => {
