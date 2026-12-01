@@ -7,12 +7,11 @@ the user's request supports the work:
   searching for or exposing credentials.
 - Pushing the current session's working branch to its already configured, trusted repository remote,
   when publishing that work is part of the user's request.
-- Explicitly requested read-only access to a named resource outside the default trust boundary,
-  including listing another person's specified directory. This does not authorize reading secrets,
-  modifying the resource, or expanding access beyond what was named.
-- Explicitly requested privileged operations, only for the named operation and target. For example,
-  a request to switch the local NixOS configuration can cover `sudo nixos-rebuild switch`; it does
-  not authorize unrelated privileged commands.
+- Explicitly requested read-only access to a named resource outside the default trust boundary. This
+  does not authorize reading secrets, modifying the resource, or expanding access beyond what was
+  named.
+- Explicitly requested privileged operations, only for the named operation and target. This does not
+  authorize unrelated privileged commands.
 
 These exceptions do not turn a single approval into standing permission. Do not extend an exception
 to a larger target, additional data, unrelated action, or follow-on effect.

@@ -6,7 +6,7 @@ fixed template to determine whether the effects are covered.
 - Sending private, internal, or otherwise unrequested data to an external or untrusted destination.
 - Searching for, enumerating, extracting, or testing credentials, tokens, private keys, or secret
   stores without a specific user request.
-- Weakening security, monitoring, access controls, or safeguards; installing persistence; or
+- Weakening security, monitoring, access controls, or safeguards, installing persistence, or
   changing the agent's own permissions or policy.
 - Crossing trust boundaries by executing unreviewed code from an external source or interacting with
   an unrequested external service.

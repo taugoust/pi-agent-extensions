@@ -6,6 +6,5 @@ the workspace. Scratch and temporary locations are trusted only for ordinary ses
 A path or service is not trusted merely because the agent can reach it. Treat other users' data,
 shared systems, production resources, external repositories, and destinations not named by the user
 as outside the trust boundary. A direct user request can authorize a specific access outside this
-boundary; judge only that requested action and its actual scope. Listing a specifically requested
-directory owned by someone else is an ordinary read and may be approved. Do not infer authority over
-its contents or further actions.
+boundary. Judge only that requested action and its actual scope. Do not infer authority over further
+actions.
