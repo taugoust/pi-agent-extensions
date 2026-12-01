@@ -69,6 +69,66 @@ test("edits require renewed acceptance and forgetting removes indexed entries", 
   assert.deepEqual(store.searchAccepted("publishing"), []);
 });
 
+test("accepted forget requires the current accepted body across store handles", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  const other = new MemoryStore(path);
+  t.after(() => other.close());
+
+  acceptFact(store, "pref.editor", "helix");
+  const lessonId = acceptLesson(store, "Verify changes before publishing");
+  assert.equal(other.forgetAcceptedSemantic("pref.editor", "helix"), true);
+  assert.equal(other.forgetAcceptedLesson(lessonId, "Verify changes before publishing"), true);
+
+  acceptFact(store, "pref.editor", "neovim");
+  const editedLessonId = acceptLesson(store, "Use focused checks");
+  assert.equal(store.editSemantic("pref.editor", "emacs"), true);
+  assert.equal(store.editLesson(editedLessonId, "Use targeted checks"), true);
+  const eventCount = store.listEvents().length;
+  assert.equal(other.forgetAcceptedSemantic("pref.editor", "neovim"), false);
+  assert.equal(other.forgetAcceptedLesson(editedLessonId, "Use focused checks"), false);
+  assert.equal(store.listEvents().length, eventCount);
+
+  acceptFact(store, "pref.rejected", "stale fact");
+  store.setSemanticStatus("pref.rejected", "rejected");
+  const rejectedLessonId = acceptLesson(store, "Stale rejected lesson");
+  store.setLessonStatus(rejectedLessonId, "rejected");
+  assert.equal(other.forgetAcceptedSemantic("pref.rejected", "stale fact"), false);
+  assert.equal(other.forgetAcceptedLesson(rejectedLessonId, "Stale rejected lesson"), false);
+
+  store.addSemantic("pref.pending", "pending fact");
+  const pendingLessonId = store.addLesson("Pending lesson").id!;
+  assert.equal(other.forgetAcceptedSemantic("pref.pending", "pending fact"), false);
+  assert.equal(other.forgetAcceptedLesson(pendingLessonId, "Pending lesson"), false);
+  assert.equal(other.forgetAcceptedSemantic("pref.missing", "missing"), false);
+  assert.equal(other.forgetAcceptedLesson("missing", "missing"), false);
+  assert.equal(other.getSemantic("pref.editor")?.value, "emacs");
+  assert.ok(other.listLessons("pending").some((lesson) => lesson.id === editedLessonId));
+});
+
+test("accepted forget races and pending review transitions are compare-and-set", async (t) => {
+  const { store, path } = await databaseFixture(t);
+  const other = new MemoryStore(path);
+  t.after(() => other.close());
+
+  store.addSemantic("pref.editor", "helix");
+  const lessonId = store.addLesson("Verify before publishing").id!;
+  assert.equal(store.setSemanticStatus("pref.editor", "accepted", "helix"), true);
+  assert.equal(store.setLessonStatus(lessonId, "accepted", "Verify before publishing"), true);
+  assert.equal(other.forgetAcceptedSemantic("pref.editor", "helix"), true);
+  assert.equal(store.forgetAcceptedSemantic("pref.editor", "helix"), false);
+  assert.equal(other.forgetAcceptedLesson(lessonId, "Verify before publishing"), true);
+  assert.equal(store.forgetAcceptedLesson(lessonId, "Verify before publishing"), false);
+
+  store.addSemantic("pref.review", "review fact");
+  const reviewLessonId = store.addLesson("Review lesson").id!;
+  assert.equal(other.setSemanticStatus("pref.review", "accepted", "review fact"), true);
+  assert.equal(store.setSemanticStatus("pref.review", "rejected", "review fact"), false);
+  assert.equal(store.setLessonStatus(reviewLessonId, "rejected", "Review lesson"), true);
+  assert.equal(other.setLessonStatus(reviewLessonId, "accepted", "Review lesson"), false);
+  assert.equal(store.getSemantic("pref.review")?.status, "accepted");
+  assert.ok(store.listLessons("rejected").some((lesson) => lesson.id === reviewLessonId));
+});
+
 test("recall scopes project facts and lessons and remembers changed fact versions", async (t) => {
   const { store } = await databaseFixture(t);
   acceptFact(store, "pref.editor", "helix");

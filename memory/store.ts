@@ -481,6 +481,32 @@ export class MemoryStore {
     });
   }
 
+  forgetAcceptedLesson(id: string, expectedRule: string): boolean {
+    return this.transaction(() => {
+      const result = this.db
+        .prepare(`
+          UPDATE lessons SET is_deleted = 1 WHERE id = ? AND rule = ?
+            AND status = 'accepted' AND is_deleted = 0
+        `)
+        .run(id, expectedRule);
+      if (result.changes > 0) this.logEvent("delete", "lesson", id);
+      return result.changes > 0;
+    });
+  }
+
+  forgetAcceptedSemantic(key: string, expectedValue: string): boolean {
+    return this.transaction(() => {
+      const normalized = key.toLowerCase();
+      const result = this.db
+        .prepare(`
+          DELETE FROM semantic WHERE key = ? AND value = ? AND status = 'accepted'
+        `)
+        .run(normalized, expectedValue);
+      if (result.changes > 0) this.logEvent("delete", "semantic", normalized);
+      return result.changes > 0;
+    });
+  }
+
   deleteLesson(id: string): boolean {
     return this.transaction(() => {
       const result = this.db.prepare("UPDATE lessons SET is_deleted = 1 WHERE id = ?").run(id);
