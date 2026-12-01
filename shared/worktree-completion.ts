@@ -47,23 +47,24 @@ export interface CompletionHost {
 }
 const MAX_DIAGNOSTIC_PATHS = 10;
 const MAX_DIAGNOSTIC_CHARS = 1200;
-const MAX_DIAGNOSTIC_PATH_LENGTH = 40;
 
 export function formatRemainingPaths(paths: string[] | undefined): string {
   if (!paths?.length) return "";
   const ordered = [...new Set(paths)].sort();
   const shown: string[] = [];
-  for (const path of ordered.slice(0, MAX_DIAGNOSTIC_PATHS)) {
-    const shortened =
-      path.length > MAX_DIAGNOSTIC_PATH_LENGTH
-        ? `${path.slice(0, MAX_DIAGNOSTIC_PATH_LENGTH)}…`
-        : path;
-    const encoded = JSON.stringify(shortened);
-    if (shown.join(", ").length + encoded.length > MAX_DIAGNOSTIC_CHARS) break;
+  let chars = 0;
+  for (const path of ordered) {
+    if (shown.length >= MAX_DIAGNOSTIC_PATHS) break;
+    const encoded = JSON.stringify(path);
+    if (chars + encoded.length > MAX_DIAGNOSTIC_CHARS) break;
     shown.push(encoded);
+    chars += encoded.length;
   }
   const omitted = ordered.length - shown.length;
-  return `: ${shown.join(", ")}${omitted ? `, and ${omitted} more` : ""}`;
+  return (
+    `:\nBlocking paths:\n${shown.map((path) => `  ${path}`).join("\n")}` +
+    (omitted ? `\nAdditional paths omitted: ${omitted}.` : "")
+  );
 }
 function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | undefined {
   if (!s.owned) return "Harness ownership cannot be verified";

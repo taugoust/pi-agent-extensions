@@ -226,6 +226,15 @@ test("protected index state names its tracked blocking path", () =>
     assert.equal((await ownedWorktrees(owner))[0].completion.blockedReason, result.blockedReason);
     assert.ok(await fs.stat(f.path));
   }));
+test("blocking path diagnostics preserve full paths that fit the budget", () =>
+  fixture(async (f) => {
+    await mark(f.host, task, "Reviewed");
+    const path = `${"longsegment".repeat(4)}/actual-blocker`;
+    await fs.mkdir(join(f.path, path.slice(0, path.lastIndexOf("/"))));
+    await fs.writeFile(join(f.path, path), "valuable");
+    const reason = (await cleanup(f.host, task)).blockedReason;
+    assert.ok(reason.includes(JSON.stringify(path)));
+  }));
 test("blocking path diagnostics are bounded and deterministic", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
@@ -235,7 +244,7 @@ test("blocking path diagnostics are bounded and deterministic", () =>
     assert.match(first, /artifact-00/);
     assert.match(first, /artifact-09/);
     assert.doesNotMatch(first, /artifact-10/);
-    assert.match(first, /more/);
+    assert.match(first, /Additional paths omitted/);
     const second = (await cleanup(f.host, task)).blockedReason;
     assert.equal(second, first);
     assert.ok(first.length < 2000);

@@ -596,13 +596,11 @@ function blockerReason(
 }
 function formatBlockers(report: ReapReport) {
   const remaining = [...new Set(report.remaining)];
-  return (
-    `Worktree reap ` +
-    `blocked: ${report.blocked
-      .map(
-        (row) =>
-          `${row.ownerSessionId}/${row.taskId}/${row.childId} ` + `(${row.path}): ${row.reason}`,
-      )
-      .join("; ")}. Remaining paths: ${remaining.join(", ") || "none removed"}`
-  );
+  return `Worktree reap blocked.\n${report.blocked
+    .map(
+      (row) => `${row.ownerSessionId}/${row.taskId}/${row.childId} (${row.path}):\n${row.reason}`,
+    )
+    .join(
+      "\n",
+    )}\nRemaining paths:\n${remaining.map((path) => `  ${path}`).join("\n") || "  none removed"}`;
 }
