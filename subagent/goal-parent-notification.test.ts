@@ -578,6 +578,51 @@ test("old reports beside quiet checklist changes do not create another wake", as
   }
 });
 
+test("long reports cannot crowd the current checklist out of a wake", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "goal-parent-checklist-budget-"));
+  try {
+    const store = new TuiWorkerStore(directory);
+    store.writeManifest(manifestAt(directory));
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    const report = "Useful report ".repeat(200);
+    const onToolResult = notifyThroughToolResult(server, [textMessage("assistant", report)], true, [
+      ["task-1", "Review", "pending"],
+    ]);
+    onToolResult(
+      toolResult(
+        "update_progress",
+        {},
+        {
+          steps: [{ id: "task-1", text: "Review current code", status: "in_progress" }],
+        },
+      ),
+    );
+    onToolResult(toolResult("notify_parent", { message: report }, {}));
+    onToolResult(
+      toolResult(
+        "goal_wait",
+        { reason: "Waiting for parent" },
+        {
+          status: "waiting",
+        },
+      ),
+    );
+    const wakes = notifications(server).filter((item) => item.wake_parent === true);
+    assert.equal(wakes.length, 2);
+    for (const wake of wakes) {
+      assert.ok(Buffer.byteLength(wake.message) <= 1000);
+      assert.ok(wake.message.includes("Review current code (in_progress)"));
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a wait without a report wakes once, not again for rewording", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-empty-wait-"));
   try {

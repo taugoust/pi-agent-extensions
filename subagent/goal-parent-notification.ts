@@ -221,8 +221,8 @@ export function registerGoalParentNotifications(
         previousReport = explicitReport;
         reportNotice(
           notify,
-          "Coordinator report changed.",
-          `${explicitReport}${checklistContext(tasks)}`,
+          `Coordinator report changed.${checklistContext(tasks)}`,
+          explicitReport,
           [{ key: "coordinator-report", revision: fingerprint(explicitReport) }],
         );
       }
@@ -241,8 +241,8 @@ export function registerGoalParentNotifications(
         previousReport = message;
         reportNotice(
           notify,
-          "Coordinator report changed.",
-          `${message}${checklistContext(currentTasks)}`,
+          `Coordinator report changed.${checklistContext(currentTasks)}`,
+          message,
           [{ key: "coordinator-report", revision: fingerprint(message) }],
         );
       }
@@ -251,12 +251,9 @@ export function registerGoalParentNotifications(
     if (event.toolName === "goal_wait") {
       const details = event.details as { status?: unknown } | undefined;
       if (details?.status !== "waiting") return;
-      reportNotice(
-        notify,
-        "Coordinator is waiting.",
-        `${report}${checklistContext(currentTasks)}`,
-        [{ key: "coordinator-wait", revision: fingerprint(report) }],
-      );
+      reportNotice(notify, `Coordinator is waiting.${checklistContext(currentTasks)}`, report, [
+        { key: "coordinator-wait", revision: fingerprint(report) },
+      ]);
     }
   };
   const removeToolResult = register(handleResult);
