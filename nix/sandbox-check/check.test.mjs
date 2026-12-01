@@ -3675,6 +3675,95 @@ async function main() {
     } finally {
       unbind();
     }
+
+    const nestedRequests = [
+      { task: "draft launch", mode: "draft" },
+      { mode: "draft", action: "review", draft_id: "session-example" },
+      { tasks: [{ task: "nested draft", mode: "draft" }] },
+      { chain: [{ task: "nested disposition", action: "discard", draft_id: "session-example" }] },
+    ];
+    const requestCountBeforeNested = supervisor.requests.filter((request) =>
+      request.url.endsWith("/tools/spawn_subagent"),
+    ).length;
+    process.env.PI_AUTO = "1";
+    for (const [index, params] of nestedRequests.entries()) {
+      let refused = false;
+      try {
+        await subagentTool.execute("nested-draft-" + index, params, undefined, undefined, ctx);
+      } catch {
+        refused = true;
+      }
+      assert(refused, "nested worker accepted a Draft request");
+    }
+    assert(
+      supervisor.requests.filter((request) => request.url.endsWith("/tools/spawn_subagent"))
+        .length === requestCountBeforeNested,
+      "nested Draft refusal reached the supervisor",
+    );
+
+    const sharedRequests = [
+      {
+        task: "shared single",
+        acceptance: ["Single request reaches this session"],
+      },
+      {
+        tasks: [{ task: "shared parallel", acceptance: ["Parallel request reaches this session"] }],
+      },
+      {
+        chain: [{ task: "shared chain", acceptance: ["Chain request reaches this session"] }],
+      },
+    ];
+    for (const [index, params] of sharedRequests.entries()) {
+      await subagentTool.execute("nested-shared-" + index, params, undefined, undefined, ctx);
+    }
+    const childCapability = "A".repeat(43);
+    process.env.AGENTSH_CHILD_CAPABILITY = childCapability;
+    let childDraftRefused = false;
+    try {
+      await subagentTool.execute(
+        "agentsh-child-draft",
+        { tasks: [{ task: "draft", mode: "draft" }] },
+        undefined,
+        undefined,
+        ctx,
+      );
+    } catch {
+      childDraftRefused = true;
+    }
+    assert(childDraftRefused, "AgentSH child accepted a Draft request");
+    delete process.env.AGENTSH_CHILD_CAPABILITY;
+    process.env.AGENTSH_SUBAGENT_ID = "fixture-child";
+    let childIdentityDraftRefused = false;
+    try {
+      await subagentTool.execute(
+        "agentsh-child-identity-draft",
+        { mode: "draft", task: "draft launch" },
+        undefined,
+        undefined,
+        ctx,
+      );
+    } catch {
+      childIdentityDraftRefused = true;
+    }
+    assert(childIdentityDraftRefused, "AgentSH subagent identity accepted a Draft request");
+    assert(
+      supervisor.requests.filter((request) => request.url.endsWith("/tools/spawn_subagent"))
+        .length ===
+        requestCountBeforeNested + sharedRequests.length,
+      "shared nested requests were not forwarded to the owning session",
+    );
+    for (const request of supervisor.requests.filter((candidate) =>
+      candidate.url.endsWith("/tools/spawn_subagent"),
+    )) {
+      assert(
+        request.url === "/api/v1/sessions/sess-subagent-model/tools/spawn_subagent",
+        "nested shared request left its owning session",
+      );
+    }
+    delete process.env.PI_AUTO;
+    delete process.env.AGENTSH_CHILD_CAPABILITY;
+    delete process.env.AGENTSH_SUBAGENT_ID;
+
     await shutdownSession(timeoutOptInPi);
     await shutdownSession(pi);
     await supervisor.close();

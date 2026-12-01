@@ -968,6 +968,34 @@ function parentActor(toolCallId?: string, label?: string): Actor {
   };
 }
 
+function containsDraftRequest(params: JsonObject): boolean {
+  const isDraft = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const request = value as JsonObject;
+    return (
+      request.mode === "draft" ||
+      Object.prototype.hasOwnProperty.call(request, "action") ||
+      Object.prototype.hasOwnProperty.call(request, "draft_id")
+    );
+  };
+  return (
+    isDraft(params) ||
+    ["tasks", "chain"].some(
+      (key) => Array.isArray(params[key]) && (params[key] as unknown[]).some(isDraft),
+    )
+  );
+}
+
+function isNestedWorker(processEnv: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    processEnv.PI_AUTO === "1" ||
+    isAgentSHChildProcess(processEnv) ||
+    Boolean(processEnv.AGENTSH_SUBAGENT_ID?.trim()) ||
+    Boolean(processEnv.PI_SUBAGENT_ID?.trim()) ||
+    Number(processEnv.AGENTSH_SUBAGENT_DEPTH) > 0
+  );
+}
+
 function metadataSessionId(metadata?: SupervisorMetadata) {
   return String(
     metadata?.session_id ||
@@ -5332,6 +5360,9 @@ export default function sandbox(pi: ExtensionAPI) {
       const parentCwd = normalizedCwds.parentCwd;
       const effectiveParams = normalizedCwds.params;
       if (!exposeSubagentTimeout) delete effectiveParams.timeout_ms;
+      if (isNestedWorker() && containsDraftRequest(effectiveParams)) {
+        throw new Error("Draft requests are not available from nested workers.");
+      }
       const hasSingle =
         typeof effectiveParams.task === "string" && effectiveParams.task.trim().length > 0;
       const hasTasks = Array.isArray(effectiveParams.tasks) && effectiveParams.tasks.length > 0;
