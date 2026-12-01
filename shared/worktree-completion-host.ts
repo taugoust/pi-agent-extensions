@@ -12,6 +12,7 @@ import {
 import { listWorktrees, worktreeInventory } from "../workflows/worktree/git.ts";
 import { harnessReadOnlyRegistry } from "./harness-readonly.ts";
 import {
+  formatRemainingPaths,
   type CompletionHost,
   type CompletionInspection,
   type WorktreeCompletion,
@@ -260,6 +261,7 @@ export function ownedWorktreeCompletionHost(
     )
       identityChanged = true;
     let remainingFiles = false;
+    const remainingPaths = new Set<string>();
     if (exists) {
       if ((await fs.realpath(r.path)) !== r.path) identityChanged = true;
       const gitDir = (
@@ -287,7 +289,14 @@ export function ownedWorktreeCompletionHost(
       const ignoredPaths = inventory
         .filter((entry) => entry.startsWith("!! "))
         .map((entry) => entry.slice(3).replace(/\/$/, ""));
-      if (inventory.some((entry) => !entry.startsWith("!! "))) remainingFiles = true;
+      for (const entry of inventory) {
+        if (entry.startsWith("!! ")) continue;
+        remainingFiles = true;
+        const protectedEntry = entry.match(/^(?:initialized submodule|index flag [^:]+): (.*)$/);
+        const statusPath = entry.length >= 4 ? entry.slice(3) : entry;
+        const candidates = protectedEntry ? [protectedEntry[1]] : statusPath.split(" -> ");
+        for (const candidate of candidates) if (candidate) remainingPaths.add(candidate);
+      }
       // Git status omits empty untracked directories: preserve those artifacts too.
       const tracked = (await worktreeGit(["ls-files", "-z"], r.path, signal))
         .split("\0")
@@ -299,9 +308,14 @@ export function ownedWorktreeCompletionHost(
           const path = prefix + entry.name;
           if (path === ".git" || ignored(path)) continue;
           if (entry.isDirectory()) {
-            if (!tracked.some((file) => file.startsWith(`${path}/`))) remainingFiles = true;
-            else await inspectDirectory(join(directory, entry.name), `${path}/`);
-          } else if (!tracked.includes(path)) remainingFiles = true;
+            if (!tracked.some((file) => file.startsWith(`${path}/`))) {
+              remainingFiles = true;
+              remainingPaths.add(path);
+            } else await inspectDirectory(join(directory, entry.name), `${path}/`);
+          } else if (!tracked.includes(path)) {
+            remainingFiles = true;
+            remainingPaths.add(path);
+          }
         }
       };
       await inspectDirectory(r.path);
@@ -366,6 +380,7 @@ export function ownedWorktreeCompletionHost(
         (!idleReservedRoot && within(r.path, ctx.cwd)) ||
         processActive,
       remainingFiles,
+      remainingPaths: [...remainingPaths].sort(),
       identityChanged,
       worktreeExists: exists,
       branchOid,
@@ -390,7 +405,11 @@ export function ownedWorktreeCompletionHost(
       state.remainingFiles ||
       state.worktreeExists === removed
     )
-      throw new Error("Worktree cleanup preconditions changed");
+      throw new Error(
+        state.remainingFiles
+          ? `Worktree cleanup preconditions changed${formatRemainingPaths(state.remainingPaths)}`
+          : "Worktree cleanup preconditions changed",
+      );
     return r;
   }
   const host: Omit<WorktreeReapHost, "removeForReap"> = {
@@ -443,7 +462,10 @@ export function ownedWorktreeCompletionHost(
       if (state.identityChanged)
         throw new Error("Worktree path, physical identity, repository, or branch identity changed");
       if (state.remainingFiles)
-        throw new Error("Worktree contains remaining files or protected repository state");
+        throw new Error(
+          "Worktree contains remaining files or protected repository state" +
+            formatRemainingPaths(state.remainingPaths),
+        );
       if (!state.worktreeExists)
         throw new Error("Recorded worktree path is missing before removal");
       if (state.branchOid !== oid || state.branchIdentity !== expectedBranchIdentity)
