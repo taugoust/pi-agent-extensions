@@ -212,6 +212,7 @@ type Child = {
   terminalNotificationRetry?: TerminalNotificationFailure;
   terminalNotificationFailure?: TerminalNotificationFailure;
   lastOutcome?: unknown;
+  reportOutcome?: unknown;
   requiresCompaction?: boolean;
 };
 type Group = {
@@ -340,13 +341,26 @@ const taskOutcome = (value: unknown, criteria: string[]) => {
     return undefined;
   }
 };
-const reportText = (child: Child, report: any) =>
-  messageText(report.assistant).trim() ||
-  (child.lastOutcome as any)?.summary ||
-  (child.state === "waiting"
-    ? "Worker turn is idle; task completion has not been reported. " +
-      "Await descendants or send an explicit followup."
-    : "");
+const reportText = (child: Child, report: any) => {
+  const assistant = messageText(report.assistant).trim();
+  const primary =
+    assistant || (child.reportOutcome as any)?.summary || (child.lastOutcome as any)?.summary || "";
+  const sections = [
+    primary,
+    ...(Array.isArray(report.followups) ? report.followups.map(messageText) : []),
+  ];
+  const result = sections
+    .map((text) => (typeof text === "string" ? text.trim() : ""))
+    .filter(Boolean)
+    .join("\n\n");
+  return (
+    result ||
+    (child.state === "waiting"
+      ? "Worker turn is idle; task completion has not been reported. " +
+        "Await descendants or send an explicit followup."
+      : "")
+  );
+};
 const messageText = (message: any) =>
   typeof message?.content === "string"
     ? message.content
@@ -2372,10 +2386,21 @@ export class TuiNativeManager {
           if (state.lastReport) {
             const report = this.retainedArtifact(c, state.lastReport, "report");
             c.report = state.lastReport;
-            c.error = typeof report.error === "string" ? report.error.slice(0, 2000) : undefined;
+            c.error =
+              typeof report.error === "string"
+                ? report.error.slice(0, 2000)
+                : report.wakeStopReason
+                  ? `Notification wake ended with ${report.wakeStopReason}`
+                  : undefined;
             c.lastOutcome = state.lastOutcome
               ? this.retainedArtifact(c, state.lastOutcome, "outcome")
               : undefined;
+            c.reportOutcome = state.reportOutcome
+              ? taskOutcome(
+                  this.retainedArtifact(c, state.reportOutcome, "outcome"),
+                  c.spec.acceptance ?? [],
+                )
+              : c.lastOutcome;
             if (c.spec.verification?.length) {
               c.verification = this.retainedVerification(g, c);
               if (verificationFailedForDelivery(c))
@@ -2388,7 +2413,9 @@ export class TuiNativeManager {
                 ? "failed"
                 : report.assistant?.stopReason === "aborted" || g.cancelled
                   ? "cancelled"
-                  : unfinishedAssignment(c) ||
+                  : state.waitingReport ||
+                      state.waitingJobIds?.length ||
+                      unfinishedAssignment(c) ||
                       (c.spec.verification?.length &&
                         (c.verification as any)?.status === "checking")
                     ? "waiting"
@@ -2424,6 +2451,12 @@ export class TuiNativeManager {
             c.spec.acceptance ?? [],
           )
         : undefined;
+      c.reportOutcome = state.reportOutcome
+        ? taskOutcome(
+            this.retainedArtifact(c, state.reportOutcome, "outcome"),
+            c.spec.acceptance ?? [],
+          )
+        : c.lastOutcome;
       // Use this authenticated snapshot's current verdict before deciding
       // whether a delivered claim failed; a prior cached status may be stale.
       this.observeVerification(g, c, m, state, observationTurn);
@@ -2475,9 +2508,11 @@ export class TuiNativeManager {
         c.error =
           typeof report.error === "string"
             ? report.error.slice(0, 2000)
-            : report.assistant?.stopReason === "toolUse" && state.readyForPrompts === false
-              ? "Worker command authority unavailable"
-              : undefined;
+            : report.wakeStopReason === "error" || report.wakeStopReason === "aborted"
+              ? `Notification wake ended with ${report.wakeStopReason}`
+              : report.assistant?.stopReason === "toolUse" && state.readyForPrompts === false
+                ? "Worker command authority unavailable"
+                : undefined;
         if (verificationFailedForDelivery(c))
           c.error =
             `Runtime verification ${state.verification?.status ?? "unavailable"}; ` +
@@ -2488,6 +2523,8 @@ export class TuiNativeManager {
             : report.assistant?.stopReason === "aborted" || g.cancelled
               ? "cancelled"
               : unfinishedAssignment(c) ||
+                  state.waitingOnJobs === true ||
+                  (Number.isSafeInteger(state.activeJobs) && state.activeJobs > 0) ||
                   (c.spec.verification?.length && state.verification?.status === "checking") ||
                   (report.assistant?.stopReason === "toolUse" && !c.lastOutcome)
                 ? "waiting"

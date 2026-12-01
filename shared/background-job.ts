@@ -4,10 +4,39 @@ import type { TuiWorkerJobParams } from "./tui-worker-protocol.ts";
 /** Trusted in-process controller, permanently bound to the actual local Pi
  * session. Never accepts a model-selected session or delegated owner override. */
 export const LOCAL_JOB_CONTROLLER_KEY = "__paeLocalJobControllerV1";
+/** Count live jobs launched by this exact session, excluding infrastructure, verification,
+ * and adopted/observed processes that remain independently managed. */
+export function countOwnedActiveJobs(
+  records: Array<{
+    metadata: {
+      sessionId?: string;
+      infrastructure?: boolean;
+      verification?: boolean;
+      observed?: unknown;
+      pane?: unknown;
+    };
+    result?: unknown;
+    status: string;
+  }>,
+  sessionId: string,
+): number {
+  return records.filter(
+    (record) =>
+      record.metadata.sessionId === sessionId &&
+      !record.metadata.infrastructure &&
+      !record.metadata.verification &&
+      !record.metadata.observed &&
+      !record.metadata.pane &&
+      !record.result &&
+      (record.status === "running" || record.status === "starting"),
+  ).length;
+}
+
 export type LocalJobController = {
   protocol: 1;
   sessionId: string;
   execute(callId: string, params: TuiWorkerJobParams, signal?: AbortSignal): Promise<any>;
+  activeJobs?(): Promise<number>;
   /** Trusted runtime-only entry: live tools + Permission Gate, always actual session cwd. */
   startVerification?(callId: string, command: string, signal?: AbortSignal): Promise<any>;
   resolveVerification?(

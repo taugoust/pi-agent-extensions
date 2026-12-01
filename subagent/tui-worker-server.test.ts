@@ -4,7 +4,7 @@ import {
 } from "../shared/tool-presentation.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -40,6 +40,252 @@ export function manifestAt(directory: string): TuiWorkerManifest {
     launchMode: "none",
   };
 }
+
+test("mixed yield and terminal read leave a tool-only delivered outcome complete", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-yield-read-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = { ...manifestAt(directory), acceptance: ["finish"] };
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => 0,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  const jobId = `job-${"a".repeat(24)}`;
+  try {
+    worker.running(true);
+    worker.awaitJobIds([jobId]);
+    await worker.observeJobResult("status", { job_id: jobId, status: "completed" });
+    await worker.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Completed after checking the job",
+      acceptance: [{ criterion: "finish", status: "passed", evidence: "done" }],
+      artifacts: [],
+      remaining: [],
+    });
+    worker.settled({
+      activeJobs: 0,
+      assistant: { stopReason: "toolUse", content: [] },
+    });
+    const status = await worker.handle(
+      workerRequest(manifest, { operation: "status" }, "status-after-yield-read"),
+    );
+    assert.equal((status.data as any).waitingOnJobs, false);
+    assert.equal((status.data as any).accepted_delivery, true);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a delivered Goal outcome after tool-use settlement is not latched waiting", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-goal-settlement-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = { ...manifestAt(directory), acceptance: ["finish"] };
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => 0,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    worker.running(true);
+    worker.settled({ assistant: { stopReason: "toolUse", content: [] } });
+    assert.equal(worker.state.waitingReport, undefined);
+    await worker.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Goal completed",
+      acceptance: [{ criterion: "finish", status: "passed", evidence: "goal receipt" }],
+      artifacts: [],
+      remaining: [],
+    });
+    const status = await worker.handle(
+      workerRequest(manifest, { operation: "status" }, "goal-settlement-status"),
+    );
+    assert.equal((status.data as any).waitingOnJobs, false);
+    assert.equal((status.data as any).accepted_delivery, true);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("worker status includes the authenticated owned active-job snapshot", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-active-jobs-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => 2,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    await worker.start();
+    const status = await callTuiWorker(manifest, { operation: "status" });
+    assert.equal(status.ok, true);
+    assert.equal((status.data as any).activeJobs, 2);
+    assert.equal((status.data as any).active, false);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("plain report survives a yielded-job wait and the later completion reply", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-yielded-job-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let activeJobs = 1;
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => activeJobs,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  const jobId = `job-${"f".repeat(24)}`;
+  const secondJobId = `job-${"e".repeat(24)}`;
+  try {
+    await worker.start();
+    worker.running(true);
+    worker.awaitJobIds([jobId, secondJobId]);
+    worker.settled({
+      activeJobs,
+      assistant: { stopReason: "stop", content: [{ type: "text", text: "Job is running" }] },
+    });
+    activeJobs = 0;
+    const status = await callTuiWorker(manifest, { operation: "status" });
+    assert.equal((status.data as any).activeJobs, 0);
+    assert.equal((status.data as any).waitingOnJobs, true);
+
+    worker.consumeJobWake([{ kind: "job", id: jobId }]);
+    assert.deepEqual(worker.state.waitingJobIds, [secondJobId]);
+    worker.consumeJobWake([{ kind: "job", id: secondJobId }]);
+    worker.running(true, true);
+    worker.settled({
+      assistant: { stopReason: "stop", content: [{ type: "text", text: "Final report" }] },
+    });
+    const report = JSON.parse(await readFile(worker.state.lastReport!, "utf8"));
+    assert.equal(report.assistant.content[0].text, "Job is running");
+    assert.equal(report.followups[0].content[0].text, "Final report");
+    assert.equal(worker.state.waitingReport, undefined);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("parent-owned job control resolves the matching waiting-job latch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-job-control-latch-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  const jobId = `job-${"b".repeat(24)}`;
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => 0,
+    jobs: async () => ({ details: { job_id: jobId, status: "cancelled" } }),
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    worker.running(true);
+    worker.awaitJobIds([jobId]);
+    worker.settled({
+      activeJobs: 1,
+      assistant: { stopReason: "stop", content: [{ type: "text", text: "Waiting for job" }] },
+    });
+    const result = await worker.handle(
+      workerRequest(
+        manifest,
+        { operation: "jobs", params: { action: "cancel", job_id: jobId } },
+        "a".repeat(32),
+      ),
+    );
+    assert.equal(result.ok, true);
+    assert.equal(worker.state.waitingJobIds, undefined);
+    assert.equal(worker.state.waitingReport, undefined);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("notification wakes retain report/outcome across restoration and append replies", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-report-wake-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = { ...manifestAt(directory), acceptance: ["finish"] };
+  store.writeManifest(manifest);
+  const adapter = { isIdle: () => true, send() {}, abort() {}, shutdown() {} };
+  const original = new TuiWorkerServer(store, adapter);
+  try {
+    original.running(true);
+    await original.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Primary task report",
+      acceptance: [{ criterion: "finish", status: "passed", evidence: "done" }],
+      artifacts: [],
+      remaining: [],
+    });
+    original.settled({
+      assistant: { stopReason: "stop", content: [{ type: "text", text: "Initial reply" }] },
+    });
+    const priorReport = original.state.lastReport;
+    const priorOutcome = original.state.lastOutcome;
+    original.state.reportOutcome = undefined;
+    original.store.writeState(original.state);
+
+    original.running(true, true);
+    const restored = new TuiWorkerServer(store, adapter);
+    await restored.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Later notification acknowledgement",
+      acceptance: [{ criterion: "finish", status: "passed", evidence: "done again" }],
+      artifacts: [],
+      remaining: [],
+    });
+    restored.settled({
+      assistant: { stopReason: "stop", content: [{ type: "text", text: "Late reply" }] },
+    });
+    const report = JSON.parse(await readFile(restored.state.lastReport!, "utf8"));
+    assert.equal(report.assistant.content[0].text, "Initial reply");
+    assert.equal(report.followups[0].content[0].text, "Late reply");
+    assert.notEqual(restored.state.lastOutcome, priorOutcome);
+    assert.equal(restored.state.reportOutcome, priorOutcome);
+    assert.notEqual(restored.state.lastReport, priorReport);
+    assert.equal(restored.state.reportWake, undefined);
+
+    restored.running(true, true);
+    restored.settled({
+      error: "notification handling failed",
+      assistant: { stopReason: "error", content: [{ type: "text", text: "Wake failed" }] },
+    });
+    const failedWake = await restored.handle(
+      workerRequest(manifestAt(directory), { operation: "status" }, "failed-wake-status"),
+    );
+    assert.equal((failedWake.data as any).accepted_delivery, false);
+
+    restored.running(true);
+    assert.equal(restored.state.lastReport, undefined);
+    assert.equal(restored.state.lastOutcome, undefined);
+  } finally {
+    await original.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test(
   "trusted cleanup policy survives manifest persistence and old manifests default " + "false",

@@ -60,6 +60,10 @@ export function validateLiveStatus(
     !safeSequence(data.sequence) ||
     data.sequence !== response.sequence ||
     typeof data.active !== "boolean" ||
+    (Object.hasOwn(data, "activeJobs") &&
+      data.activeJobs !== null &&
+      (!Number.isSafeInteger(data.activeJobs) || data.activeJobs < 0)) ||
+    (Object.hasOwn(data, "waitingOnJobs") && typeof data.waitingOnJobs !== "boolean") ||
     !["ready", "running", "settled", "closing"].includes(data.phase) ||
     typeof data.sessionFile !== "string" ||
     data.sessionFile !== manifest.sessionFile ||

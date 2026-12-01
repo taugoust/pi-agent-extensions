@@ -52,6 +52,7 @@ import {
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
   JobParameters,
+  countOwnedActiveJobs,
   validateJobParams,
   type JobParams,
   type JobPlacement,
@@ -1051,6 +1052,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
           );
           assertSession();
         });
+      },
+      async activeJobs() {
+        if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
+          throw new Error("Local job controller session is unavailable");
+        const service = await manager();
+        const records = await service.listReadOnlyOwners([{ sessionId: owner }]);
+        return countOwnedActiveJobs(records, owner);
       },
       async execute(callId, params, signal) {
         if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
