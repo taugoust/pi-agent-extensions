@@ -1,6 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { countOwnedActiveJobs } from "../shared/background-job.ts";
 import { parseTuiWorkerJobParams } from "../shared/tui-worker-protocol.ts";
+
+test("owned active-job snapshot excludes unrelated and independently managed records", () => {
+  const job = (metadata: Record<string, unknown>, status = "running", result?: unknown) => ({
+    metadata: { sessionId: "worker", ...metadata },
+    status,
+    result,
+  });
+  const records = [
+    job({}),
+    job({ infrastructure: true }),
+    job({ verification: true }),
+    job({ observed: { pid: 1 } }),
+    job({ pane: { paneId: "%1" } }),
+    job({ sessionId: "other" }),
+    job({}, "completed", { status: "completed" }),
+    job({}, "starting"),
+  ] as any;
+  assert.equal(countOwnedActiveJobs(records, "worker"), 2);
+});
 
 test("child-local job control cannot start shells or override ownership scope", () => {
   const job_id = `job-${"a".repeat(24)}`,

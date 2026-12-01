@@ -287,8 +287,10 @@ test(
     };
     store.writeManifest(manifest);
     let jobCalls = 0;
+    let activeJobs = 0;
     const server = new TuiWorkerServer(store, {
       isIdle: () => true,
+      activeJobs: async () => activeJobs,
       send() {},
       abort() {},
       shutdown() {},
@@ -379,8 +381,13 @@ test(
         "outcome woke parent before settlement",
       );
       server.settled({ assistant: { stopReason: "stop" } });
+      activeJobs = 1;
       await manager.observe(group, child);
       assert.equal((child as any).lastOutcome.state, "delivered");
+      assert.equal(child.state, "waiting", "owned live job keeps settled worker waiting");
+      activeJobs = 0;
+      await manager.observe(group, child);
+      assert.equal(child.state, "completed", "worker completes after its owned job settles");
       server.running(true);
       await manager.observe(group, child);
       assert.equal((child as any).lastOutcome, undefined);
@@ -641,8 +648,10 @@ test(
     manager.owner = "parent";
     manager.groups.set(group.id, group);
     // Worker protocol server provides real bounded status RPCs.
+    let activeJobs = 0;
     const worker = new TuiWorkerServer(store, {
       isIdle: () => true,
+      activeJobs: async () => activeJobs,
       send() {},
       abort() {},
       shutdown() {},
@@ -685,7 +694,7 @@ test(
       result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
       assert.match(result.content[0].text, /new answer/);
       const snapshot = (worker as any).snapshot.bind(worker);
-      (worker as any).snapshot = () => ({ ...snapshot(), lastReport: undefined });
+      (worker as any).snapshot = async () => ({ ...(await snapshot()), lastReport: undefined });
       result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
       assert.match(
         result.content[0].text,
@@ -693,6 +702,41 @@ test(
         "empty current report substituted an old result",
       );
       (worker as any).snapshot = snapshot;
+
+      const pendingJobId = `job-${"f".repeat(24)}`;
+      activeJobs = 1;
+      worker.running(true);
+      worker.awaitJobIds([pendingJobId]);
+      await worker.outcome({
+        version: 1,
+        state: "checkpointed",
+        summary: "Primary preserved summary",
+        acceptance: [],
+        artifacts: [],
+        remaining: ["finish after job"],
+        next_action: "Read the terminal job output",
+      });
+      worker.settled({
+        activeJobs,
+        assistant: { stopReason: "toolUse", content: [] },
+      });
+      result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
+      assert.match(result.content[0].text, /not ready/i);
+
+      activeJobs = 0;
+      worker.consumeJobWake([{ kind: "job", id: pendingJobId }]);
+      worker.running(true, true);
+      worker.settled({
+        assistant: {
+          stopReason: "stop",
+          content: [{ type: "text", text: "Late acknowledgement" }],
+        },
+      });
+      result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
+      const summaryIndex = result.content[0].text.indexOf("Primary preserved summary");
+      const replyIndex = result.content[0].text.indexOf("Late acknowledgement");
+      assert.ok(summaryIndex >= 0, "direct result lost the preserved report outcome");
+      assert.ok(replyIndex > summaryIndex, "direct result did not append the later reply");
 
       // Abort in-flight observation propagates to the worker RPC.
       manager.tmux.inspect = async () => ({ dead: false });
@@ -1010,7 +1054,7 @@ test("authority loss is a failed native result, including old tool-only reports"
     assert.match(idleResult.content[0].text, /task completion has not been reported/);
     assert.equal(idleResult.details.terminal_id, undefined);
     const snapshot = (server as any).snapshot.bind(server);
-    (server as any).snapshot = () => ({ ...snapshot(), workerEpoch: "f".repeat(32) });
+    (server as any).snapshot = async () => ({ ...(await snapshot()), workerEpoch: "f".repeat(32) });
     await manager.observe(group, child);
     assert.match(child.observationError, /identity mismatch/);
     assert.equal(notifications.filter((u) => u.completion).length, 0);

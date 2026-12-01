@@ -5,6 +5,7 @@ import {
 import net from "node:net";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
 import { boundedToolResult } from "../shared/tool-result-text.ts";
+import { truncateUtf8 } from "../shared/harness-readonly.ts";
 import { chmodSync, lstatSync, openSync, closeSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -62,6 +63,7 @@ export type TuiWorkerAdapter = {
     params: import("../shared/tui-worker-protocol.ts").TuiWorkerJobParams,
     requestId: string,
   ): Promise<unknown>;
+  activeJobs?(): Promise<number>;
   applyOperatorMode?(enabled: boolean): unknown | Promise<unknown>;
 };
 const MUTATIONS = new Set([
@@ -226,7 +228,7 @@ export class TuiWorkerServer {
     this.persist();
   }
   /** Call synchronously from input/before_agent_start, before awaiting anything. */
-  running(newTurn = false): boolean {
+  running(newTurn = false, reportWake = false): boolean {
     if (this.preparingReap) {
       this.reapInterrupted = true;
       void this.adapter.abort();
@@ -247,8 +249,23 @@ export class TuiWorkerServer {
     this.runningGeneration++;
     for (const check of this.idleWaiters) check();
     if (newTurn || this.state.phase !== "running") {
-      this.state.lastOutcome = undefined;
-      this.state.lastReport = undefined;
+      if (newTurn && reportWake) {
+        this.state.reportOutcome ??= this.state.lastOutcome;
+        if (this.hasSubstantiveReport() && (this.state.lastReport || this.state.lastOutcome))
+          this.state.reportWake = true;
+        else {
+          this.state.lastReport = undefined;
+          this.state.reportWake = this.state.reportOutcome ? true : undefined;
+        }
+        this.state.waitingReport = undefined;
+      } else {
+        this.state.lastOutcome = undefined;
+        this.state.reportOutcome = undefined;
+        this.state.lastReport = undefined;
+        this.state.reportWake = undefined;
+        this.state.waitingReport = undefined;
+        this.state.waitingJobIds = undefined;
+      }
       this.state.verificationReport = undefined;
     }
     this.state.active = true;
@@ -283,11 +300,121 @@ export class TuiWorkerServer {
             runtimeVerification: this.state.verification,
           }
         : report;
-    this.state.lastReport = this.store.report(this.state.sequence + 1, reportData);
+    const settledData = reportData as any;
+    if (settledData?.activeJobs > 0 || this.state.waitingJobIds?.length)
+      this.state.waitingReport = true;
+    const nextReport = this.mergeReportWake(reportData);
+    this.state.lastReport = this.store.report(this.state.sequence + 1, nextReport);
+    this.state.reportWake = undefined;
     this.state.active = false;
     this.state.phase = "settled";
     this.event("settled", { report: this.state.lastReport });
     for (const check of this.idleWaiters) check();
+  }
+  private hasSubstantiveReport(): boolean {
+    if (!this.state.lastReport) return false;
+    try {
+      const prior = readPrivateJson(this.state.lastReport) as any;
+      if (this.state.reportOutcome) return true;
+      if (["toolUse", "error", "aborted"].includes(prior.assistant?.stopReason)) return false;
+      const content = prior.assistant?.content;
+      const text =
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+                .filter((part: any) => part?.type === "text")
+                .map((part: any) => String(part.text ?? ""))
+                .join("\n")
+            : "";
+      return text.trim().length > 0;
+    } catch {
+      return false;
+    }
+  }
+  awaitJobIds(ids: unknown): void {
+    if (!Array.isArray(ids)) return;
+    const valid = ids.filter(
+      (id): id is string => typeof id === "string" && /^job-[a-f0-9]{24}$/.test(id),
+    );
+    if (!valid.length) return;
+    this.state.waitingJobIds = [...new Set([...(this.state.waitingJobIds ?? []), ...valid])].slice(
+      -1000,
+    );
+    this.persist();
+  }
+  consumeJobWake(ids: unknown): void {
+    if (!Array.isArray(ids)) return;
+    this.resolveWaitingJobs(
+      ids.filter((update: any) => update?.kind === "job").map((update: any) => update.id),
+    );
+  }
+  async observeJobResult(action: unknown, details: any): Promise<void> {
+    if (action === "yield") {
+      this.awaitJobIds(
+        (details?.jobs ?? [])
+          .filter((job: any) => ["running", "starting"].includes(job.status))
+          .map((job: any) => job.job_id),
+      );
+    } else {
+      const results = Array.isArray(details?.jobs) ? details.jobs : [details];
+      const completed = results
+        .filter(
+          (job: any) =>
+            typeof job?.job_id === "string" && !["running", "starting"].includes(job.status),
+        )
+        .map((job: any) => job.job_id);
+      this.resolveWaitingJobs(completed);
+    }
+    if (!this.state.waitingJobIds?.length && (await this.adapter.activeJobs?.()) === 0) {
+      this.state.waitingReport = undefined;
+      this.persist();
+    }
+  }
+  private resolveWaitingJobs(ids: unknown[]): void {
+    if (!this.state.waitingJobIds?.length) return;
+    const completed = new Set(
+      ids.filter((id): id is string => typeof id === "string" && /^job-[a-f0-9]{24}$/.test(id)),
+    );
+    const remaining = this.state.waitingJobIds.filter((id) => !completed.has(id));
+    if (remaining.length === this.state.waitingJobIds.length) return;
+    this.state.waitingJobIds = remaining.length ? remaining : undefined;
+    this.persist();
+  }
+  private mergeReportWake(report: unknown): unknown {
+    if (!this.state.reportWake || !this.state.lastReport) return report;
+    const prior = readPrivateJson(this.state.lastReport) as any;
+    const current = report && typeof report === "object" ? (report as any) : { report };
+    const text = (message: any) =>
+      typeof message?.content === "string"
+        ? message.content.trim()
+        : Array.isArray(message?.content)
+          ? message.content
+              .filter((part: any) => part?.type === "text")
+              .map((part: any) => String(part.text ?? ""))
+              .join("\n")
+              .trim()
+          : "";
+    const reply = text(current.assistant);
+    const followups = [...(Array.isArray(prior.followups) ? prior.followups : [])];
+    if (reply) followups.push(current.assistant);
+    const boundedFollowups = followups.slice(-8).map((message: any) => {
+      const reply = text(message);
+      if (Buffer.byteLength(reply) <= 4096) return message;
+      return {
+        ...message,
+        content: [{ type: "text", text: truncateUtf8(reply, 4096, true).text }],
+      };
+    });
+    return {
+      ...prior,
+      ...current,
+      assistant: prior.assistant ?? current.assistant,
+      followups: boundedFollowups,
+      ...(current.assistant?.stopReason === "error" || current.assistant?.stopReason === "aborted"
+        ? { wakeStopReason: current.assistant.stopReason }
+        : {}),
+    };
   }
   private interruptBlocker(generation: number): string | undefined {
     if (this.sealed) return "Worker closed during interrupt";
@@ -438,6 +565,7 @@ export class TuiWorkerServer {
       throw new Error("Outcome tool cancelled before recording; worker state is unchanged");
     const artifact = this.store.artifact("outcome", this.state.sequence + 1, data);
     this.state.lastOutcome = artifact;
+    if (!this.state.reportWake || !this.state.reportOutcome) this.state.reportOutcome = artifact;
     const outcome = validateTaskOutcome(data, this.manifest.acceptance ?? []);
     if (outcome.state === "delivered" && this.manifest.verification?.length) {
       this.persist();
@@ -593,6 +721,7 @@ export class TuiWorkerServer {
     if (outcome?.state !== "partial" || outcome.continuation !== "routine") return;
     this.state.autoContinuation = { used: true, inhibited: false };
     this.state.lastOutcome = undefined;
+    this.state.reportOutcome = undefined;
     this.state.lastReport = undefined;
     this.persist();
     return (
@@ -609,7 +738,12 @@ export class TuiWorkerServer {
       if (!this.state.lastReport) return false;
       const report = readPrivateJson(this.state.lastReport) as any;
       return (
-        !!report && !report.error && !["error", "aborted"].includes(report.assistant?.stopReason)
+        !!report &&
+        !report.error &&
+        !report.wakeStopReason &&
+        !this.state.waitingReport &&
+        !this.state.waitingJobIds?.length &&
+        !["error", "aborted"].includes(report.assistant?.stopReason)
       );
     } catch {
       return false;
@@ -626,7 +760,8 @@ export class TuiWorkerServer {
       return false;
     }
   }
-  private snapshot() {
+  private async snapshot() {
+    const activeJobs = await this.adapter.activeJobs?.();
     const verification = this.verificationSnapshot();
     return {
       ownerSessionId: this.manifest.ownerSessionId,
@@ -643,8 +778,11 @@ export class TuiWorkerServer {
         !!this.verificationFlight,
       sealed: this.sealed,
       phase: this.state.phase,
+      activeJobs: activeJobs ?? null,
+      waitingOnJobs: !!this.state.waitingReport || !!this.state.waitingJobIds?.length,
       lastReport: this.state.lastReport,
       lastOutcome: this.state.lastOutcome,
+      reportOutcome: this.state.reportOutcome,
       sequence: this.state.sequence,
       pid: process.pid,
       sessionFile: this.manifest.sessionFile,
@@ -685,6 +823,9 @@ export class TuiWorkerServer {
         this.state.phase === "settled" &&
         !this.state.active &&
         (!this.manifest.verification?.length || verification?.status === "passed") &&
+        (activeJobs ?? 0) <= 0 &&
+        !this.state.waitingReport &&
+        !this.state.waitingJobIds?.length &&
         this.successfulSettlement() &&
         this.deliveredClaim(),
       review: "not-configured",
@@ -767,13 +908,15 @@ export class TuiWorkerServer {
         fail("ambiguous", "Prior dispatch has no confirmed receipt; do not replay automatically")
       );
     }
-    if (r.operation === "status")
+    if (r.operation === "status") {
+      const data = await this.snapshot();
       return this.response(r, {
         ok: true,
         receipt: "applied",
-        sequence: this.state.sequence,
-        data: this.snapshot(),
+        sequence: data.sequence,
+        data,
       });
+    }
     if (r.operation === "rebind_guidance") {
       try {
         rebindGuidance(r.binding);
@@ -942,6 +1085,7 @@ export class TuiWorkerServer {
     switch (r.operation) {
       case "jobs":
         data = await this.adapter.jobs!(r.params, r.requestId);
+        await this.observeJobResult(r.params.action, (data as any)?.details);
         break;
       case "user_prompt":
       case "prompt":
@@ -1056,7 +1200,7 @@ export class TuiWorkerServer {
           this.inhibitAutoContinuation();
           this.state.parentCancelledIdle = true;
           this.event("cancelled");
-          data = { ...this.snapshot(), idleOnly: true };
+          data = { ...(await this.snapshot()), idleOnly: true };
           break;
         }
         this.inhibitAutoContinuation();
@@ -1069,7 +1213,7 @@ export class TuiWorkerServer {
         await this.adapter.abort();
         this.state.active = !this.adapter.isIdle();
         this.event("cancelled");
-        data = { ...this.snapshot(), verificationCancellationPending };
+        data = { ...(await this.snapshot()), verificationCancellationPending };
         break;
       case "promote":
         if (!this.manifest.placement)
