@@ -85,7 +85,7 @@ function setFileMode(path: string): void {
   );
   try {
     if (!fstatSync(descriptor).isFile())
-      throw new Error(`pi-memory refuses non-file database paths: ${path}`);
+      throw new Error(`pi-memory refuses non-file database path.\n${path}`);
     fchmodSync(descriptor, 0o600);
   } finally {
     closeSync(descriptor);

@@ -154,20 +154,17 @@ test("local database opens real SQLite with private database and sidecar files",
   for (const suffix of ["-wal", "-shm"]) {
     assert.equal((await stat(`${path}${suffix}`)).mode & 0o777, 0o600);
   }
-});
 
-test("owner-only permissions remain under a restrictive umask", async (t) => {
-  const fixture = await storageFixture(t);
-  const path = join(fixture.local, "restricted-umask.db");
-  const previous = process.umask(0o077);
-  let store: MemoryStore | undefined;
+  const restrictedPath = join(dirname(path), "restricted-umask.db");
+  const previousUmask = process.umask(0o077);
+  let restrictedStore: MemoryStore | undefined;
   try {
-    store = new MemoryStore(path);
+    restrictedStore = new MemoryStore(restrictedPath);
   } finally {
-    process.umask(previous);
+    process.umask(previousUmask);
   }
-  t.after(() => store?.close());
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  t.after(() => restrictedStore?.close());
+  assert.equal((await stat(restrictedPath)).mode & 0o777, 0o600);
 });
 
 test("opening an existing permissive database and sidecars makes them private", async (t) => {
