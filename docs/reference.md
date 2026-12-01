@@ -1364,7 +1364,10 @@ Only `pane_id` is required when using the current/default tmux server. Registrat
 the process or sends terminal input. The returned `job_id` supports normal status, output, yield,
 signal, and cancel operations. Output is captured for later inspection. `cancel` closes the selected
 adopted pane; SIGINT sends Ctrl-C to its foreground terminal work, and SIGTERM targets its original
-root process. Independently detached work is outside that pane's cancellation scope.
+root process. Independently detached work is outside that pane's cancellation scope. In a full
+AgentSH session an adoption tracks only the pane's foreground job (its process group leader and
+start token), not the pane's root process: signals and cancel reach only that job, cancelling it
+leaves the pane and its shell running, and the adoption ends when the job ends (see above).
 
 For a handoff, save the **pane ID, tmux socket, meaningful name, and optional log path** in the
 project notes. After fully restarting Pi, the new agent calls the same `adopt` action. No descriptor
@@ -1376,8 +1379,8 @@ can be adopted; unrelated panes are not modified.
 
 A live interactive shell does not imply that a build inside it is still running. For reliable stage
 alerts, provide the build's append-only `log_path` at adoption or create a watch on that log
-explicitly; pane snapshots are not an append-only stream. The pane's own termination is tracked
-automatically.
+explicitly; pane snapshots are not an append-only stream. The pane's own termination (in a full
+AgentSH session, the end of its foreground job) is tracked automatically.
 
 `background_job {action:"adopt", pid:123, log_path:"/workspace/build.log"}` registers an existing
 same-user Linux process and log within the caller's cwd. Adoption is read-only: it verifies process

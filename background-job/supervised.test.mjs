@@ -1179,6 +1179,9 @@ try {
   const paneJob = await call({ action: "adopt", pane_id: paneId, tmux_socket: paneSocket });
   const paneJobId = paneJob.details.job_id;
   assert.equal(paneJob.details.adopted, true);
+  // The result says what the adoption covers: the foreground job, not the pane's root process.
+  assert.match(paneJob.content[0].text, /Tracks only the pane’s foreground job/);
+  assert.doesNotMatch(paneJob.content[0].text, /root process/);
   await waitFor(
     async () =>
       /pane-output/.test((await call({ action: "output", job_id: paneJobId })).content[0].text),

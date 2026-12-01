@@ -871,6 +871,8 @@ export class BackgroundJobManager {
           }
         }
         if (!pane.dead) return { metadata, status: "running", observationError };
+        // Only a native adoption, which tracks the pane's root process, gets here: a supervised
+        // one ended with its foreground job above (jobEnded).
         const ended = result(
           pane.exitCode === undefined ? "lost" : pane.exitCode === 0 ? "completed" : "failed",
           pane.exitCode ?? null,

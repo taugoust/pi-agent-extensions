@@ -1155,7 +1155,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
       "cancel, or reap. yield returns an immediate status snapshot and never retrieves output. " +
       "Status, list, and notifications do not count as retrieving output. For terminal native " +
       "jobs, output starts/resets a five-minute auto-reap timer; unread, active, and adopted " +
-      "jobs are excluded. Adopt existing panes without restarting them; pid + log_path " +
+      "jobs are excluded. Adopt existing panes without restarting them (in supervised " +
+      "sessions only the pane's foreground job, until it ends); pid + log_path " +
       "provides observation only. Jobs survive Pi exit; re-adopt panes after restarting Pi. " +
       "cancel stops execution; reap removes the owned pane and retained output. Log monitoring " +
       "uses watch, events, ack, and unwatch. In supervised sessions a log watch leases its file " +
@@ -1346,9 +1347,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80),
             );
+            // A supervised adoption covers only the pane's foreground job, not its root process.
+            const tracked = record.metadata.pane?.job
+              ? "Tracks only the pane’s foreground job (its process group), not the shell " +
+                "around it; the adoption ends when that job ends, and following the next job " +
+                "needs a new adoption."
+              : "Tracks the pane’s root process, not individual commands inside an interactive " +
+                "shell.";
             const guidance = record.metadata.pane
-              ? `Adopted the existing pane without restarting it. Tracks the pane’s root ` +
-                `process, not individual commands inside an interactive shell.\nTo re-adopt ` +
+              ? `Adopted the existing pane without restarting it. ${tracked}\nTo re-adopt ` +
                 `after Pi restarts: pane_id=${record.metadata.pane.paneId}, ` +
                 `tmux_socket=${record.metadata.pane.socket}.`
               : "Observation only: no process control or exit-status guarantee.";
