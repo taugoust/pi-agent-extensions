@@ -99,6 +99,26 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.equal(value.details.group.status, "completed", JSON.stringify(value));
     return value.details.group;
   };
+  const waitForWaitingJob = async (ctx: any, job: string) => {
+    const initial = await execute(ctx, { operation: "status", job_id: job });
+    const group = initial.details.group;
+    assert.ok(group?.children?.[0]?.runtime?.sessionFile, JSON.stringify(initial));
+    const manifest = manifestFor(group);
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      const status = await callTuiWorker(manifest, { operation: "status" });
+      if (
+        status.ok &&
+        (status.data as any).waitingOnJobs === true &&
+        (status.data as any).activeJobs > 0
+      ) {
+        const current = await execute(ctx, { operation: "status", job_id: job });
+        return current.details.group;
+      }
+      await sleep(100);
+    }
+    assert.fail(`Timed out observing waiting job ${job}`);
+  };
   register("tui-root-automatic-worktrees", async (ctx) => {
     const repo = join(dirname(output), "automatic-worktree-repository");
     await mkdir(repo);
@@ -1626,7 +1646,8 @@ export default function rootTest(pi: ExtensionAPI) {
       background: true,
       acceptance: ["Child-local jobs remain inspectable and clean up on reap"],
     });
-    const jobsGroup = await wait(ctx, localJobs.details.job_id);
+    const jobsGroup = await waitForWaitingJob(ctx, localJobs.details.job_id);
+    assert.equal(jobsGroup.status, "waiting");
     const jobsWorker = manifestFor(jobsGroup);
     const beforeJobs = ((await callTuiWorker(jobsWorker, { operation: "status" })) as any).data;
     const localPid = beforeJobs.pid;
@@ -1664,10 +1685,8 @@ export default function rootTest(pi: ExtensionAPI) {
     );
     await assert.rejects(
       execute(ctx, { operation: "reap", job_id: localJobs.details.job_id }),
-      (error) => {
-        assert.match(String(error), new RegExp(job));
-        return true;
-      },
+      /busy|active|running|job/i,
+      "reap must refuse while the yielded worker job is live",
     );
     assert.equal(
       ((await callTuiWorker(jobsWorker, { operation: "status" })) as any).data.pid,

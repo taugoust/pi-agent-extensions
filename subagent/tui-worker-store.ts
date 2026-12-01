@@ -38,6 +38,10 @@ export type WorkerState = {
   notificationStates?: Record<string, string>;
   lastReport?: string;
   lastOutcome?: string;
+  reportOutcome?: string;
+  reportWake?: true;
+  waitingReport?: true;
+  waitingJobIds?: string[];
   parentCancelledIdle?: true;
   reapReservation?: string;
   verification?: VerificationRecord;
@@ -339,6 +343,16 @@ export class TuiWorkerStore {
       throw new Error("Invalid worker state");
     if (s.parentCancelledIdle !== undefined && s.parentCancelledIdle !== true)
       throw new Error("Invalid idle cancellation marker");
+    if (
+      (s.reportWake !== undefined && s.reportWake !== true) ||
+      (s.waitingReport !== undefined && s.waitingReport !== true) ||
+      (s.reportOutcome !== undefined && typeof s.reportOutcome !== "string") ||
+      (s.waitingJobIds !== undefined &&
+        (!Array.isArray(s.waitingJobIds) ||
+          s.waitingJobIds.length > 1000 ||
+          s.waitingJobIds.some((id) => !/^job-[a-f0-9]{24}$/.test(id))))
+    )
+      throw new Error("Invalid worker report state");
     if (
       s.autoContinuation !== undefined &&
       (!s.autoContinuation ||

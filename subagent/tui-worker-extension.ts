@@ -441,6 +441,21 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
                 : Promise.resolve(false),
           };
         },
+        activeJobs: async () => {
+          const session = context;
+          const controller = (globalThis as any).__paeLocalJobControllerV1 as
+            | LocalJobController
+            | undefined;
+          if (
+            !session ||
+            manifest.execution === "rpc-headless" ||
+            controller?.protocol !== 1 ||
+            controller.sessionId !== session.sessionManager.getSessionId() ||
+            !controller.activeJobs
+          )
+            return 0;
+          return await controller.activeJobs();
+        },
         jobs: async (params, requestId) => {
           const controller = (globalThis as any).__paeLocalJobControllerV1;
           if (
@@ -781,6 +796,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
   });
   pi.on("before_agent_start", (event, ctx) => {
     lastAssistant = undefined;
+    if (event.messageType === "custom" && event.message?.customType === "harness-state")
+      worker?.consumeJobWake(event.message.details?.updates);
     liveAssistantText = "";
     worker?.liveText("");
     if (!allowed()) {
@@ -788,7 +805,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       return;
     }
     try {
-      worker!.running(true);
+      worker!.running(
+        true,
+        event.messageType === "custom" && event.message?.customType === "harness-state",
+      );
     } catch (error) {
       fail(ctx, error);
     }
@@ -923,7 +943,9 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       /* Conversation observation must not interrupt tool execution. */
     }
   });
-  pi.on("tool_result", (event, ctx) => {
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.toolName === "background_job")
+      await worker?.observeJobResult((event.details as any)?.action, event.details);
     if (event.isError) {
       try {
         worker?.inhibitAutoContinuation();
@@ -975,7 +997,18 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     modelInactivity.end();
     if (!worker || failed || worker.sealed) return;
     try {
+      const controller = (globalThis as any).__paeLocalJobControllerV1 as
+        | LocalJobController
+        | undefined;
+      const activeJobs =
+        context &&
+        controller?.protocol === 1 &&
+        controller.sessionId === ctx.sessionManager.getSessionId() &&
+        controller.activeJobs
+          ? await controller.activeJobs()
+          : 0;
       worker.settled({
+        activeJobs,
         sessionFile: ctx.sessionManager.getSessionFile(),
         leafId: ctx.sessionManager.getLeafId(),
         assistant: lastAssistant ?? null,
