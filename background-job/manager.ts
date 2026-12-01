@@ -403,132 +403,176 @@ export class BackgroundJobManager {
     const shell = await resolveExecutable("bash");
     const environment = snapshotEnvironment();
 
-    return await this.store.withLock(async (assertOwned) => {
-      const records = await this.list(1000, false);
-      await assertOwned();
-      await this.prune(records, assertOwned);
-      const active = records.filter(
-        (record) =>
-          !record.metadata.observed &&
-          !record.metadata.pane &&
-          !record.metadata.infrastructure &&
-          (record.status === "starting" || record.status === "running"),
-      );
-      if (!request.infrastructure && active.length >= MAX_RUNNING)
-        throw new Error(`Background job limit reached (${MAX_RUNNING} running)`);
-      if (
-        !request.infrastructure &&
-        active.filter((record) => record.metadata.cwd === cwd).length >= MAX_RUNNING_PER_CWD
-      ) {
-        throw new Error(`Background job limit reached for ${cwd} (${MAX_RUNNING_PER_CWD} running)`);
-      }
-
-      const id = `job-${randomBytes(12).toString("hex")}`;
-      const supervised = request.supervised && supervisedRequest(request.supervised, request);
-      const metadata: JobMetadata = {
-        schemaVersion: JOB_SCHEMA_VERSION,
-        id,
-        ...(name === undefined ? {} : { name }),
-        command: request.command,
-        cwd,
-        shell,
-        createdAt: new Date().toISOString(),
-        ownerPid: process.pid,
-        ownerToken: await processStartToken(process.pid),
-        ...(request.sessionId ? { sessionId: request.sessionId } : {}),
-        ...(request.childId ? { childId: request.childId } : {}),
-        ...(request.infrastructure ? { infrastructure: true } : {}),
-        ...(request.verification ? { verification: true as const } : {}),
-        ...(supervised ? { supervised: supervised.metadata } : {}),
-      };
-      await assertOwned();
-      await this.store.create(metadata, request.command, environment, supervised?.request);
-      const cancelPath = join(this.store.jobDir(id), "cancel-requested");
-      let acceptingAbort = true;
-      const onAbort = () => {
-        if (!acceptingAbort) return;
-        try {
-          writeFileSync(cancelPath, "start aborted\n", { mode: 0o600, flag: "wx" });
-        } catch {}
-      };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      try {
-        if (signal?.aborted) {
-          onAbort();
-          const cancelled = result("cancelled", null, "start was aborted before launch", "SIGTERM");
-          await assertOwned();
-          await this.store.publishResult(id, cancelled);
-          throw abortError();
-        }
-        await assertOwned();
-        const launch = await this.backend.launch(id, cwd, this.store.jobDir(id), shell, {
-          placement: request.placement,
-          infrastructure: request.infrastructure,
-          name: metadata.name,
-        });
-        await assertOwned();
-        await this.store.writeLaunch(id, launch);
-        const cancelled = await this.store.readResult(id);
-        if (
-          cancelled ||
-          signal?.aborted ||
-          (await this.store.exists(join(this.store.jobDir(id), "cancel-requested")))
-        ) {
-          await this.backend.kill(id, launch).catch(() => undefined);
-          await assertOwned();
-          await Promise.all([
-            import("node:fs/promises")
-              .then(({ rm }) => rm(this.store.path(id, "environment"), { force: true }))
-              .catch(() => undefined),
-            import("node:fs/promises")
-              .then(({ rm }) => rm(this.store.path(id, "command"), { force: true }))
-              .catch(() => undefined),
-            import("node:fs/promises")
-              .then(({ rm }) => rm(this.store.path(id, "supervised-request.json"), { force: true }))
-              .catch(() => undefined),
-          ]);
-          if (!cancelled) {
+    const records = await this.list(1000, false);
+    await this.prune(records, async () => {});
+    const bootstrapReservations = await this.bootstrapStartReservations(records);
+    const metadata = await this.store.withSessionLock(request.sessionId ?? "", () =>
+      this.store.withLock(async (assertOwned) => {
+        const indexed = (await this.store.readStartReservations()) ?? bootstrapReservations;
+        const active: JobMetadata[] = [];
+        const reservations: string[] = [];
+        for (const id of indexed) {
+          let existing: JobMetadata;
+          try {
+            existing = await this.store.readMetadata(id);
+          } catch {
+            continue;
+          }
+          if (
+            existing.observed ||
+            existing.pane ||
+            existing.infrastructure ||
+            (await this.store.readResult(id))
+          )
+            continue;
+          if (
+            !(await this.store.readLaunch(id)) &&
+            Date.now() - Date.parse(existing.createdAt) > STARTING_GRACE_MS &&
+            !(await this.ownerIsAlive(existing))
+          ) {
             await assertOwned();
             await this.store.publishResult(
               id,
-              result("cancelled", null, "start was cancelled during launch", "SIGTERM"),
+              result("lost", null, "launch metadata was never published"),
             );
+            continue;
           }
-          if (signal?.aborted) throw abortError();
-          return await this.get(id);
+          active.push(existing);
+          reservations.push(id);
         }
         await assertOwned();
-        await writeFile(join(this.store.jobDir(id), "launch-ready"), "ready\n", {
-          mode: 0o600,
-          flag: "wx",
-        });
+        await this.store.writeStartReservations(reservations);
+        if (!request.infrastructure && active.length >= MAX_RUNNING)
+          throw new Error(`Background job limit reached (${MAX_RUNNING} running)`);
         if (
-          signal?.aborted ||
-          (await this.store.exists(join(this.store.jobDir(id), "cancel-requested")))
+          !request.infrastructure &&
+          active.filter((record) => record.cwd === cwd).length >= MAX_RUNNING_PER_CWD
         ) {
-          await this.backend.kill(id, launch).catch(() => undefined);
+          throw new Error(
+            `Background job limit reached for ${cwd} (${MAX_RUNNING_PER_CWD} running)`,
+          );
+        }
+
+        const id = `job-${randomBytes(12).toString("hex")}`;
+        const supervised = request.supervised && supervisedRequest(request.supervised, request);
+        const reserved: JobMetadata = {
+          schemaVersion: JOB_SCHEMA_VERSION,
+          id,
+          ...(name === undefined ? {} : { name }),
+          command: request.command,
+          cwd,
+          shell,
+          createdAt: new Date().toISOString(),
+          ownerPid: process.pid,
+          ownerToken: await processStartToken(process.pid),
+          ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+          ...(request.childId ? { childId: request.childId } : {}),
+          ...(request.infrastructure ? { infrastructure: true } : {}),
+          ...(request.verification ? { verification: true as const } : {}),
+          ...(supervised ? { supervised: supervised.metadata } : {}),
+        };
+        if (!request.infrastructure) {
+          reservations.push(id);
           await assertOwned();
+          await this.store.writeStartReservations(reservations);
+        }
+        try {
+          await assertOwned();
+          await this.store.create(reserved, request.command, environment, supervised?.request);
+          await assertOwned();
+        } catch (error) {
+          try {
+            await assertOwned();
+          } catch {
+            if (await this.store.exists(this.store.jobDir(id)))
+              await this.store
+                .publishResult(id, result("failed", 125, "Start reservation lost its state lock"))
+                .catch(() => false);
+            throw error;
+          }
+          if (!request.infrastructure) {
+            reservations.pop();
+            await this.store.writeStartReservations(reservations);
+          }
+          throw error;
+        }
+        return reserved;
+      }),
+    );
+    const id = metadata.id;
+    const cancelPath = join(this.store.jobDir(id), "cancel-requested");
+    let acceptingAbort = true;
+    const onAbort = () => {
+      if (!acceptingAbort) return;
+      try {
+        writeFileSync(cancelPath, "start aborted\n", { mode: 0o600, flag: "wx" });
+      } catch {}
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const removeStartArtifacts = async () =>
+      await Promise.all([
+        import("node:fs/promises")
+          .then(({ rm }) => rm(this.store.path(id, "environment"), { force: true }))
+          .catch(() => undefined),
+        import("node:fs/promises")
+          .then(({ rm }) => rm(this.store.path(id, "command"), { force: true }))
+          .catch(() => undefined),
+        import("node:fs/promises")
+          .then(({ rm }) => rm(this.store.path(id, "supervised-request.json"), { force: true }))
+          .catch(() => undefined),
+      ]);
+    try {
+      if (signal?.aborted) {
+        onAbort();
+        await this.store.publishResult(
+          id,
+          result("cancelled", null, "start was aborted before launch", "SIGTERM"),
+        );
+        await removeStartArtifacts();
+        throw abortError();
+      }
+      const launch = await this.backend.launch(id, cwd, this.store.jobDir(id), shell, {
+        placement: request.placement,
+        infrastructure: request.infrastructure,
+        name: metadata.name,
+      });
+      await this.store.writeLaunch(id, launch);
+      const cancelled = await this.store.readResult(id);
+      if (
+        cancelled ||
+        signal?.aborted ||
+        (await this.store.exists(join(this.store.jobDir(id), "cancel-requested")))
+      ) {
+        await this.backend.kill(id, launch).catch(() => undefined);
+        await removeStartArtifacts();
+        if (!cancelled)
           await this.store.publishResult(
             id,
-            result("cancelled", null, "start was cancelled as its launch gate opened", "SIGTERM"),
+            result("cancelled", null, "start was cancelled during launch", "SIGTERM"),
           );
-          if (signal?.aborted) throw abortError();
-          return await this.get(id);
-        }
-        return { metadata, launch, status: "running" };
-      } catch (error) {
-        await assertOwned();
-        await Promise.all([
-          import("node:fs/promises")
-            .then(({ rm }) => rm(this.store.path(id, "environment"), { force: true }))
-            .catch(() => undefined),
-          import("node:fs/promises")
-            .then(({ rm }) => rm(this.store.path(id, "command"), { force: true }))
-            .catch(() => undefined),
-          import("node:fs/promises")
-            .then(({ rm }) => rm(this.store.path(id, "supervised-request.json"), { force: true }))
-            .catch(() => undefined),
-        ]);
+        if (signal?.aborted) throw abortError();
+        return await this.get(id);
+      }
+      await writeFile(join(this.store.jobDir(id), "launch-ready"), "ready\n", {
+        mode: 0o600,
+        flag: "wx",
+      });
+      if (
+        signal?.aborted ||
+        (await this.store.exists(join(this.store.jobDir(id), "cancel-requested")))
+      ) {
+        await this.backend.kill(id, launch).catch(() => undefined);
+        await this.store.publishResult(
+          id,
+          result("cancelled", null, "start was cancelled as its launch gate opened", "SIGTERM"),
+        );
+        if (signal?.aborted) throw abortError();
+        return await this.get(id);
+      }
+      return { metadata, launch, status: "running" };
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) {
+        await removeStartArtifacts();
         await this.store.publishResult(
           id,
           result(
@@ -540,11 +584,57 @@ export class BackgroundJobManager {
             ),
           ),
         );
-        throw error;
-      } finally {
-        acceptingAbort = false;
-        signal?.removeEventListener("abort", onAbort);
       }
+      await this.releaseStartReservation(id);
+      throw error;
+    } finally {
+      acceptingAbort = false;
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private async bootstrapStartReservations(records: JobRecord[]): Promise<string[]> {
+    const indexed = await this.store.readStartReservations();
+    const listed = new Map(records.map((record) => [record.metadata.id, record]));
+    const candidates = indexed ?? (await this.store.listIds());
+    const active: string[] = [];
+    for (const id of candidates) {
+      const record = listed.get(id);
+      let metadata = record?.metadata;
+      if (!metadata) {
+        try {
+          metadata = await this.store.readMetadata(id);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          active.push(id);
+          continue;
+        }
+      }
+      if (metadata.observed || metadata.pane || metadata.infrastructure || record?.result) continue;
+      if (!record || record.status === "lost") {
+        try {
+          if ((await this.get(id)).result) continue;
+        } catch {
+          // Keep uncertain jobs counted until a later reconciliation succeeds.
+        }
+      }
+      try {
+        if (await this.store.readResult(id)) continue;
+      } catch {
+        active.push(id);
+        continue;
+      }
+      active.push(id);
+    }
+    return active;
+  }
+
+  private async releaseStartReservation(id: string): Promise<void> {
+    await this.store.withLock(async (assertOwned) => {
+      const reservations = (await this.store.readStartReservations()) ?? [];
+      if (!reservations.includes(id)) return;
+      await assertOwned();
+      await this.store.writeStartReservations(reservations.filter((reserved) => reserved !== id));
     });
   }
 
@@ -650,11 +740,27 @@ export class BackgroundJobManager {
           pane.identity.paneToken ?? "(ended pane)",
         ));
     }
-    // Keep ownership transfer from racing global expiry of a native pane that
-    // already has a retained record. Lock order matches start/prune.
+    // Lock both the requested and prior owners so session preservation cannot race transfer.
+    const sessionIds = new Set([request.sessionId]);
+    for (const id of await this.store.listIds()) {
+      try {
+        const metadata = await this.store.readMetadata(id);
+        const launch = await this.store.readLaunch(id);
+        if (
+          (metadata.pane?.socket === pane.identity.socket &&
+            metadata.pane.paneId === pane.identity.paneId) ||
+          ((launch?.socketPath ?? this.store.socketPath) === pane.identity.socket &&
+            launch?.paneId === pane.identity.paneId)
+        )
+          sessionIds.add(metadata.sessionId ?? "");
+      } catch {
+        // Ignore records that cannot identify this pane.
+      }
+    }
     // A lease not kept with a new adoption (one reused, or a failure) is given back.
-    const adoption: Promise<JobRecord> = this.store.withLock((assertOwned) =>
-      this.store.withRetentionLock(async () => {
+    const paneLockKey = `${pane.identity.socket}\0${pane.identity.paneId}`;
+    const adoption: Promise<JobRecord> = this.withSessionLocks([...sessionIds], () =>
+      this.store.withPaneLock(paneLockKey, async (assertOwned) => {
         // An ended supervised adoption doesn't stand in for the job approved now.
         const records = (await this.list(1000)).filter((r) => !(request.gate && r.result));
         const existing =
@@ -669,6 +775,8 @@ export class BackgroundJobManager {
               r.launch?.paneId === pane.identity.paneId &&
               r.launch.panePid === pane.identity.panePid,
           );
+        if (existing && !sessionIds.has(existing.metadata.sessionId ?? ""))
+          throw new Error("Pane owner changed during adoption. Retry the adoption.");
         if (existing?.metadata.pane) requireSamePane(existing.metadata.pane, pane);
         else if (
           existing?.launch &&
@@ -706,15 +814,22 @@ export class BackgroundJobManager {
             ownerPid: process.pid,
             ownerToken: await processStartToken(process.pid),
           };
-          if (metadata.pane) {
+          return await this.store.withJobLock(metadata.id, async (assertJobOwned) => {
+            const current = await this.store.readMetadata(metadata.id);
+            if (JSON.stringify(current) !== JSON.stringify(existing.metadata))
+              throw new Error("Pane owner changed during adoption. Retry the adoption.");
+            if (metadata.pane) {
+              await assertOwned();
+              await assertJobOwned();
+              const claimed = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
+              const boundJob = job ?? existing.metadata.pane?.job;
+              metadata.pane = boundJob ? { ...claimed, job: boundJob } : claimed;
+            }
             await assertOwned();
-            const claimed = await claimPane(tmux, pane, randomBytes(16).toString("hex"));
-            const boundJob = job ?? existing.metadata.pane?.job;
-            metadata.pane = boundJob ? { ...claimed, job: boundJob } : claimed;
-          }
-          await assertOwned();
-          await this.store.replaceMetadata(metadata);
-          return await this.get(metadata.id);
+            await assertJobOwned();
+            await this.store.replaceMetadata(metadata);
+            return await this.get(metadata.id);
+          });
         }
         let observed: JobMetadata["observed"] = supervisedLog;
         if (request.logPath && !request.gate) {
@@ -753,7 +868,10 @@ export class BackgroundJobManager {
         };
         await assertOwned();
         await this.store.create(metadata, "", Buffer.alloc(0));
-        if (lease) await this.store.writeReadLease(id, lease);
+        if (lease) {
+          await assertOwned();
+          await this.store.writeReadLease(id, lease);
+        }
         lease = undefined;
         return await this.get(id);
       }),
@@ -839,46 +957,52 @@ export class BackgroundJobManager {
       ));
     }
     // A lease not kept with a new adoption (one reused, or a failure) is given back.
-    const adoption: Promise<JobRecord> = this.store.withLock(async (assertOwned) => {
-      const records = await this.list(1000);
-      const existing = records.find(
-        (r) =>
-          r.metadata.sessionId === request.sessionId &&
-          r.metadata.childId === request.childId &&
-          r.metadata.observed?.pid === request.pid &&
-          r.metadata.observed?.startToken === startToken &&
-          r.metadata.observed?.logPath === logPath,
-      );
-      if (existing) return existing;
-      const metadata: JobMetadata = {
-        schemaVersion: 1,
-        id: `job-${randomBytes(12).toString("hex")}`,
-        name: request.name,
-        command: "(adopted process; observation only)",
-        shell: "",
-        cwd,
-        createdAt: new Date().toISOString(),
-        ownerPid: process.pid,
-        sessionId: request.sessionId,
-        childId: request.childId,
-        observed: supervisedLog ?? {
-          pid: request.pid,
-          startToken,
-          logPath,
-          logDevice: log!.dev,
-          logInode: log!.ino,
-        },
-      };
-      // shell remains nonempty for compatibility with the existing metadata schema.
-      metadata.shell = "(external)";
-      if ((await processStartToken(request.pid)) !== startToken)
-        throw new Error("Process identity changed during adoption");
-      await assertOwned();
-      await this.store.create(metadata, "", Buffer.alloc(0));
-      if (lease) await this.store.writeReadLease(metadata.id, lease);
-      lease = undefined;
-      return { metadata, status: "running" };
-    });
+    const adoption: Promise<JobRecord> = this.store.withSessionLock(
+      request.sessionId,
+      async (assertOwned) => {
+        const records = await this.list(1000);
+        const existing = records.find(
+          (r) =>
+            r.metadata.sessionId === request.sessionId &&
+            r.metadata.childId === request.childId &&
+            r.metadata.observed?.pid === request.pid &&
+            r.metadata.observed?.startToken === startToken &&
+            r.metadata.observed?.logPath === logPath,
+        );
+        if (existing) return existing;
+        const metadata: JobMetadata = {
+          schemaVersion: 1,
+          id: `job-${randomBytes(12).toString("hex")}`,
+          name: request.name,
+          command: "(adopted process; observation only)",
+          shell: "",
+          cwd,
+          createdAt: new Date().toISOString(),
+          ownerPid: process.pid,
+          sessionId: request.sessionId,
+          childId: request.childId,
+          observed: supervisedLog ?? {
+            pid: request.pid,
+            startToken,
+            logPath,
+            logDevice: log!.dev,
+            logInode: log!.ino,
+          },
+        };
+        // shell remains nonempty for compatibility with the existing metadata schema.
+        metadata.shell = "(external)";
+        if ((await processStartToken(request.pid)) !== startToken)
+          throw new Error("Process identity changed during adoption");
+        await assertOwned();
+        await this.store.create(metadata, "", Buffer.alloc(0));
+        if (lease) {
+          await assertOwned();
+          await this.store.writeReadLease(metadata.id, lease);
+        }
+        lease = undefined;
+        return { metadata, status: "running" };
+      },
+    );
     return await adoption.finally(() => this.giveBackReadLease(lease));
   }
 
@@ -1226,7 +1350,7 @@ export class BackgroundJobManager {
     id: string,
     options: { actor?: Record<string, unknown> } = {},
   ): Promise<OutputSnapshot> {
-    return await this.store.withRetentionLock(() =>
+    return await this.store.withJobLock(id, () =>
       this.readOutput(id, true, undefined, options.actor),
     );
   }
@@ -1259,7 +1383,7 @@ export class BackgroundJobManager {
             : {}),
           ...actor,
         },
-        // Only a running job's reads under the retention lock use and renew its lease.
+        // Only a running job's output reads use and renew its lease.
         notify && !record.result,
       );
     if (record.metadata.observed) {
@@ -1622,9 +1746,7 @@ export class BackgroundJobManager {
     preserve: (records: unknown) => Promise<void>,
     assertAvailable: () => void = () => {},
   ): Promise<void> {
-    // Global expiry in another Pi session must not delete records between our
-    // inventory and durable preservation. Use the same cross-process lock.
-    return await this.store.withRetentionLock(() =>
+    return await this.store.withSessionLock(sessionId, () =>
       this.reapSessionLocked(sessionId, preserve, assertAvailable),
     );
   }
@@ -1661,8 +1783,19 @@ export class BackgroundJobManager {
     const jobs = [];
     for (const record of records) {
       assertAvailable();
-      const snapshot = await this.readOutput(record.metadata.id, false);
-      const bytes = Buffer.from(snapshot.text);
+      const snapshot = await this.store.withJobLock(record.metadata.id, async () => {
+        if (!(await this.store.exists(this.store.jobDir(record.metadata.id)))) return undefined;
+        const current = await this.get(record.metadata.id);
+        if (current.metadata.sessionId !== sessionId)
+          throw new Error(`Background job ${record.metadata.id} changed owner during cleanup`);
+        return {
+          record: current,
+          output: await this.readOutput(record.metadata.id, false),
+          retrievedAt: await this.store.readRetrieved(record.metadata.id),
+        };
+      });
+      if (!snapshot) continue;
+      const bytes = Buffer.from(snapshot.output.text);
       const budget = Math.min(16 * 1024, remaining);
       let start = Math.max(0, bytes.length - budget);
       // Keep the final errors, without splitting a UTF-8 code point.
@@ -1670,32 +1803,53 @@ export class BackgroundJobManager {
       const output = bytes.subarray(start).toString("utf8");
       remaining -= bytes.length - start;
       jobs.push({
-        metadata: record.metadata,
-        status: record.status,
-        result: record.result,
+        metadata: snapshot.record.metadata,
+        status: snapshot.record.status,
+        result: snapshot.record.result,
         output,
-        outputTruncated: snapshot.truncated || bytes.length > budget,
+        outputTruncated: snapshot.output.truncated || bytes.length > budget,
+        retrievedAt: snapshot.retrievedAt,
       });
     }
     assertAvailable();
     await preserve({ jobs });
     for (const record of records) {
       assertAvailable();
-      const current = await this.get(record.metadata.id);
-      assertAvailable();
-      if (
-        current.metadata.sessionId !== sessionId ||
-        current.metadata.pane ||
-        current.metadata.observed
-      )
-        throw new Error(`Background job ${record.metadata.id} changed owner during cleanup`);
-      await this.reapLocked(record.metadata.id);
+      await this.store.withJobLock(record.metadata.id, async () => {
+        if (!(await this.store.exists(this.store.jobDir(record.metadata.id)))) return;
+        const current = await this.get(record.metadata.id);
+        assertAvailable();
+        if (
+          current.metadata.sessionId !== sessionId ||
+          current.metadata.pane ||
+          current.metadata.observed
+        )
+          throw new Error(`Background job ${record.metadata.id} changed owner during cleanup`);
+        await this.reapLocked(record.metadata.id);
+      });
     }
     assertAvailable();
     const remainingJobs = await this.sessionInventory(sessionId, assertAvailable);
+    const remainingIds: string[] = [];
+    for (const record of remainingJobs) {
+      await this.store.withJobLock(record.metadata.id, async () => {
+        if (await this.store.exists(this.store.jobDir(record.metadata.id)))
+          remainingIds.push(record.metadata.id);
+      });
+    }
     assertAvailable();
-    if (remainingJobs.length)
-      throw new Error(`Background jobs remain after cleanup: ${ids(remainingJobs)}`);
+    if (remainingIds.length)
+      throw new Error(`Background jobs remain after cleanup: ${remainingIds.join(", ")}`);
+  }
+
+  /** Lock order is session before state, pane, or job; output acquires only its job lock. */
+  private async withSessionLocks<T>(ids: string[], operation: () => Promise<T>): Promise<T> {
+    const ordered = [...new Set(ids)].sort();
+    const acquire = async (index: number): Promise<T> => {
+      if (index >= ordered.length) return await operation();
+      return await this.store.withSessionLock(ordered[index], () => acquire(index + 1));
+    };
+    return await acquire(0);
   }
 
   async reapExpired(id: string, now: number, retentionMs: number): Promise<void> {
@@ -1703,26 +1857,38 @@ export class BackgroundJobManager {
     // this is only a hint, and the authoritative timestamp is checked below.
     const candidate = await this.store.readRetrieved(id);
     if (candidate === undefined || now - candidate < retentionMs) return;
-    await this.store.withRetentionLock(async () => {
-      const record = await this.get(id);
-      if (
-        !record.result ||
-        !record.launch ||
-        record.metadata.infrastructure ||
-        record.metadata.verification ||
-        record.metadata.observed ||
-        record.metadata.pane
-      )
-        return;
-      const retrieved = await this.store.readRetrieved(id);
-      if (retrieved === undefined || now - retrieved < retentionMs) return;
-      await this.reapLocked(id);
-    });
+    const metadata = await this.store.readMetadata(id);
+    await this.store.withSessionLock(metadata.sessionId ?? "", () =>
+      this.store.withJobLock(id, async () => {
+        const record = await this.get(id);
+        if (record.metadata.sessionId !== metadata.sessionId)
+          throw new Error(`Background job ${id} changed owner during expiry`);
+        if (
+          !record.result ||
+          !record.launch ||
+          record.metadata.infrastructure ||
+          record.metadata.verification ||
+          record.metadata.observed ||
+          record.metadata.pane
+        )
+          return;
+        const retrieved = await this.store.readRetrieved(id);
+        if (retrieved === undefined || now - retrieved < retentionMs) return;
+        await this.reapLocked(id);
+      }),
+    );
   }
 
-  async reap(id: string): Promise<void> {
+  async reap(id: string, expectedSessionId?: string): Promise<void> {
     await this.awaitCancellation(id);
-    await this.store.withRetentionLock(() => this.reapLocked(id));
+    await this.store.withJobLock(id, async () => {
+      if (expectedSessionId !== undefined) {
+        const current = await this.get(id);
+        if (current.metadata.sessionId !== expectedSessionId)
+          throw new Error(`Background job ${id} changed owner during reap`);
+      }
+      await this.reapLocked(id);
+    });
   }
 
   /** A reap issued alongside cancel waits for that cancel to finish instead of failing. */

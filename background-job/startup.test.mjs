@@ -283,10 +283,13 @@ try {
       const launchBlocked = new Promise((resolve) => {
         releaseLaunch = resolve;
       });
+      let launchCalls = 0;
       backend.launch = async (...args) => {
         const pane = await launch(...args);
-        launchReady();
-        await launchBlocked;
+        if (++launchCalls === 1) {
+          launchReady();
+          await launchBlocked;
+        }
         return pane;
       };
       const idsBeforeDelay = new Set(await store.listIds());
@@ -305,6 +308,16 @@ try {
       });
       const observer = new BackgroundJobManager(store, backend);
       try {
+        const independent = await observer.start({
+          command: ":",
+          cwd: root,
+          sessionId: "independent-start-session",
+        });
+        assert.equal(independent.status, "running");
+        await new Promise((resolve) => setTimeout(resolve, 5200));
+        const independentResult = await observer.wait(independent.metadata.id, 5000);
+        assert.equal(independentResult.record.result?.status, "completed");
+        await observer.reap(independent.metadata.id);
         const observed = await observer.get(delayedId);
         assert.equal(observed.status, "starting");
         assert.equal(observed.result, undefined, "live owner startup was marked lost");

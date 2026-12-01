@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { processStartToken } from "./tmux.ts";
 import { validatePaneIdentity } from "./external-pane.ts";
 import {
@@ -28,10 +28,13 @@ import {
 } from "./types.ts";
 
 const MAX_JSON_BYTES = 128 * 1024;
+const MAX_START_RESERVATIONS = 128;
 const LOCK_WAIT_MS = 5_000;
 const LOCK_EMPTY_STALE_MS = 30_000;
+const RETIRED_LOCK_SWEEP_INTERVAL_MS = 60_000;
 const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
-const LOCK_RETIRED_PATTERN = /^\.(?:lock|retention-lock)-retired-[a-f0-9]{32}$/;
+const LOCK_RETIRED_PATTERN =
+  /^\.(?:lock|retention-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
 
 function isLockContention(error: unknown): boolean {
   const failure = error as NodeJS.ErrnoException;
@@ -79,6 +82,7 @@ type ReaderGate = {
 };
 
 const activeReaders = new Map<string, ReaderGate>();
+const retiredLockSweeps = new Map<string, number>();
 
 type RemovalVerification = {
   metadata: JobMetadata;
@@ -509,6 +513,33 @@ export class JobStore {
     await rm(this.path(id, "read-lease.json"), { force: true });
   }
 
+  async readStartReservations(): Promise<string[] | undefined> {
+    try {
+      const value = await readJson(join(this.root, ".start-reservations.json"));
+      if (
+        !Array.isArray(value) ||
+        value.length > MAX_START_RESERVATIONS ||
+        value.some((id) => typeof id !== "string" || !JOB_ID_PATTERN.test(id))
+      )
+        throw new Error("Invalid background-job start reservations");
+      return [...new Set(value)];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+
+  async writeStartReservations(ids: string[]): Promise<void> {
+    const unique = [...new Set(ids)];
+    if (
+      unique.length > MAX_START_RESERVATIONS ||
+      unique.some((id) => !JOB_ID_PATTERN.test(id)) ||
+      Buffer.byteLength(JSON.stringify(unique), "utf8") > MAX_JSON_BYTES
+    )
+      throw new Error("Background-job start reservations exceed their capacity");
+    await writeAtomic(join(this.root, ".start-reservations.json"), unique);
+  }
+
   async readRetrieved(id: string): Promise<number | undefined> {
     try {
       const raw = await readFile(this.path(id, "retrieved-at"), "utf8");
@@ -521,12 +552,12 @@ export class JobStore {
     }
   }
 
-  /** Caller must hold withRetentionLock from snapshot through this write. */
+  /** Caller must hold the job lock from snapshot through this write. */
   async markRetrieved(id: string, at = Date.now()): Promise<void> {
     await writeAtomic(this.path(id, "retrieved-at"), at);
   }
 
-  /** Cross-process exclusion for snapshots, expiry and session preservation.
+  /** Legacy cross-process exclusion for retention-wide maintenance.
    * Publish a nonempty lock directory atomically. Never steal a live owner's
    * lock based on age (a paused process may still be inside its critical section).
    */
@@ -534,6 +565,36 @@ export class JobStore {
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     return await this.withOwnedLock(".retention-lock", "retention", operation);
+  }
+
+  /** Serialize session creation, ownership transfer and cleanup across Pi processes. */
+  async withSessionLock<T>(
+    sessionId: string,
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    const key = createHash("sha256").update(sessionId).digest("hex");
+    return await this.withOwnedLockAt(
+      join(this.jobsRoot, `.session-lock-${key}`),
+      "session",
+      operation,
+    );
+  }
+
+  /** Serialize reads and destructive retention for one job across Pi processes. */
+  async withJobLock<T>(
+    id: string,
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    this.jobDir(id);
+    return await this.withOwnedLockAt(join(this.jobsRoot, `.job-lock-${id}`), "job", operation);
+  }
+
+  async withPaneLock<T>(
+    key: string,
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    const hash = createHash("sha256").update(key).digest("hex");
+    return await this.withOwnedLockAt(join(this.jobsRoot, `.pane-lock-${hash}`), "pane", operation);
   }
 
   async isNotified(id: string): Promise<boolean> {
@@ -844,13 +905,29 @@ export class JobStore {
     label: "state" | "retention",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
-    const lock = join(this.root, lockName);
-    const retiredPrefix = `${lockName}-retired-`;
-    await this.sweepRetiredLockOwners(retiredPrefix);
+    return await this.withOwnedLockAt(join(this.root, lockName), label, operation);
+  }
+
+  private async withOwnedLockAt<T>(
+    lock: string,
+    label: "state" | "retention" | "session" | "job" | "pane",
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    const parent = dirname(lock);
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    const lockName = lock.slice(parent.length + 1);
+    const retiredPrefix = lockName.startsWith(".session-lock-")
+      ? ".session-lock-retired-"
+      : lockName.startsWith(".job-lock-")
+        ? ".job-lock-retired-"
+        : lockName.startsWith(".pane-lock-")
+          ? ".pane-lock-retired-"
+          : `${lockName}-retired-`;
+    await this.sweepRetiredLockOwners(retiredPrefix, parent);
     const owner = await this.createLockOwner();
     const ownerName = `owner-${owner.token}`;
     const ownerPath = join(lock, ownerName);
-    const candidate = join(this.root, `${lockName}-candidate-${owner.token}`);
+    const candidate = join(parent, `${lockName}-candidate-${owner.token}`);
     const deadline = Date.now() + LOCK_WAIT_MS;
     let acquired = false;
     try {
@@ -872,8 +949,11 @@ export class JobStore {
           const details =
             label === "state"
               ? (await this.lockTimeoutError(lock)).message
-              : `Timed out acquiring the background-job retention lock at ${lock}; ` +
-                `blocking owner ${await this.retentionOwnerDetails(lock)}`;
+              : label === "retention"
+                ? `Timed out acquiring the background-job retention lock at ${lock}; ` +
+                  `blocking owner ${await this.retentionOwnerDetails(lock)}`
+                : `Timed out acquiring the background-job ${label} lock at ${lock}; ` +
+                  `blocking owner ${await this.retentionOwnerDetails(lock)}`;
           throw new Error(details);
         }
         await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1034,7 +1114,7 @@ export class JobStore {
     ownerName: string,
     retiredPrefix = ".lock-retired-",
   ): Promise<boolean> {
-    const retired = join(this.root, `${retiredPrefix}${ownerName.slice("owner-".length)}`);
+    const retired = join(dirname(lock), `${retiredPrefix}${ownerName.slice("owner-".length)}`);
     try {
       // Move open readers out of .lock before NFS can leave a .nfs entry there.
       // Only this generation's unique filename moves, never a successor's directory.
@@ -1062,15 +1142,26 @@ export class JobStore {
     }
   }
 
-  private async sweepRetiredLockOwners(prefix = ".lock-retired-"): Promise<void> {
-    const deadline = Date.now() + 1_000;
-    const names = await readdir(this.root).catch(() => []);
+  private async sweepRetiredLockOwners(
+    prefix = ".lock-retired-",
+    directory = this.root,
+  ): Promise<void> {
+    const scoped =
+      prefix === ".job-lock-retired-" ||
+      prefix === ".session-lock-retired-" ||
+      prefix === ".pane-lock-retired-";
+    const key = `${directory}\0${prefix}`;
+    const now = Date.now();
+    if (scoped && now - (retiredLockSweeps.get(key) ?? 0) < RETIRED_LOCK_SWEEP_INTERVAL_MS) return;
+    if (scoped) retiredLockSweeps.set(key, now);
+    const deadline = now + 1_000;
+    const names = await readdir(directory).catch(() => []);
     const retired = names
       .filter((name) => name.startsWith(prefix) && LOCK_RETIRED_PATTERN.test(name))
       .slice(0, 32);
     for (const name of retired) {
       if (Date.now() >= deadline) return;
-      await this.removeRetiredLockOwner(join(this.root, name), deadline);
+      await this.removeRetiredLockOwner(join(directory, name), deadline);
     }
   }
 
