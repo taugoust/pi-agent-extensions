@@ -1061,7 +1061,14 @@ async function main() {
 
       // The parent's relay shows it with the child as the requester and answers once.
       sandbox(parentPi);
-      const ctx = createContext({ choices: ["Allow once", "Deny once", "Deny once"], cwd: root });
+      const ctx = createContext({ cwd: root });
+      // Allow the child's request, deny every later prompt. A reattach under load may show the
+      // child's prompt twice, so later checks count prompts relative to their own start.
+      let childAnswered = false;
+      ctx.ui.select = async (title, items, options = {}) => {
+        ctx.selectCalls.push({ title, items, options });
+        return childAnswered ? "Deny once" : "Allow once";
+      };
       const classified = [];
       ctx.modelRegistry.streamSimple = (_model, context) => {
         classified.push(JSON.parse(context.messages[0].content[1].text));
@@ -1080,6 +1087,7 @@ async function main() {
       };
       await startAttached(parentPi, ctx);
       const answer = await fromChild;
+      childAnswered = true;
       assert(
         answer.approved === true && answer.kind === "pane" && answer.subject?.pane_id === "%5",
         "the child's pane approval was not granted with its subject: " + JSON.stringify(answer),
@@ -1109,13 +1117,20 @@ async function main() {
       ctx.sessionManager.getBranch = () => [
         { type: "message", message: { role: "user", content: "Follow tmux pane %5 for me." } },
       ];
+      const promptsBeforeGuard = ctx.selectCalls.length;
       const guarded = await parentApi.requestApproval(
         pane({ command: "zsh", cmdline: "-zsh", pane_id: "%6" }),
       );
-      assert(guarded.approved === false && ctx.selectCalls.length === 2, "a shell pane skipped");
+      assert(
+        guarded.approved === false && ctx.selectCalls.length === promptsBeforeGuard + 1,
+        "a shell pane skipped the user",
+      );
       assert(classified.length === 0, "a guarded pane reached the classifier");
       const auto = await parentApi.requestApproval(pane());
-      assert(auto.approved === true && ctx.selectCalls.length === 2, "classifier did not approve");
+      assert(
+        auto.approved === true && ctx.selectCalls.length === promptsBeforeGuard + 1,
+        "classifier did not approve: " + JSON.stringify({ auto, prompts: ctx.selectCalls.length }),
+      );
       assert(
         classified[0]?.request?.kind === "pane" &&
           classified[0].request.subject?.pane_id === "%5" &&
@@ -1138,9 +1153,9 @@ async function main() {
       });
       assert(watched.approved === false, "the process denial was not returned");
       assert(
-        ctx.selectCalls[2].title.includes("Let Pi watch this process?") &&
-          ctx.selectCalls[2].title.includes("PID 42: make watch"),
-        "process prompt lacks its details: " + ctx.selectCalls[2].title,
+        ctx.selectCalls.at(-1).title.includes("Let Pi watch this process?") &&
+          ctx.selectCalls.at(-1).title.includes("PID 42: make watch"),
+        "process prompt lacks its details: " + ctx.selectCalls.at(-1).title,
       );
 
       // A refusal AgentSH gives at once (two pending, or a recent denial) is reported, not retried.
