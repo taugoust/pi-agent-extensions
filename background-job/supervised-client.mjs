@@ -5,6 +5,7 @@
 import { readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
+import { supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 
 const [, , jobDir] = process.argv;
 if (!jobDir) {
@@ -42,6 +43,12 @@ for (const field of ["socketPath", "sessionId", "requestId", "command"]) {
   if (typeof spec?.[field] !== "string" || !spec[field]) fail(`supervised request lacks ${field}`);
 }
 
+let authenticationHeaders;
+try {
+  authenticationHeaders = supervisorAuthenticationHeaders(spec);
+} catch {
+  fail("invalid supervisor transport authentication");
+}
 const toolPath = `/api/v1/sessions/${encodeURIComponent(spec.sessionId)}/tools/exec_bash`;
 const body = JSON.stringify({
   request_id: spec.requestId,
@@ -69,6 +76,7 @@ function post(path, payload, timeoutMs) {
           Accept: "application/json",
           "Content-Type": "application/json",
           "Content-Length": String(Buffer.byteLength(data)),
+          ...authenticationHeaders,
         },
       },
       (res) => {
@@ -187,6 +195,7 @@ const req = request(
       Accept: "application/x-ndjson, application/json",
       "Content-Type": "application/json",
       "Content-Length": String(Buffer.byteLength(body)),
+      ...authenticationHeaders,
     },
   },
   (res) => {

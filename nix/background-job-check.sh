@@ -35,7 +35,7 @@ background_sources=(
   startup.test.mjs completion.test.mjs reap-server.test.mjs
   readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
   output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
-  supervised.test.mjs
+  supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -68,11 +68,12 @@ background_tests=(
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
   startup.test.mjs completion.test.mjs reap-server.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
-  supervised-read.mjs supervised.test.mjs
+  supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
+node "$outdir/background-job/supervisor-auth.test.mjs"
 node "$outdir/background-job/lock-races.test.mjs"
 cp "$srcdir/background-job/identity-race.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/identity-race.test.mjs"

@@ -280,7 +280,13 @@ async function withRestartableRestSupervisor(handler) {
         const raw = Buffer.concat(chunks).toString("utf8");
         let body;
         if (raw.trim()) body = JSON.parse(raw);
-        const request = { method: req.method, url: req.url, body, generation: currentGeneration };
+        const request = {
+          method: req.method,
+          url: req.url,
+          body,
+          headers: { ...req.headers },
+          generation: currentGeneration,
+        };
         requests.push(request);
         try {
           const response = await handler(request, requests);
@@ -345,7 +351,12 @@ async function withHttpServer(handler) {
       const raw = Buffer.concat(chunks).toString("utf8");
       let body;
       if (raw.trim()) body = JSON.parse(raw);
-      const request = { method: req.method, url: req.url, body };
+      const request = { method: req.method, url: req.url, body, headers: { ...req.headers } };
+      assert(
+        !request.headers["x-agentsh-detached-control-token"] &&
+          !request.headers["x-agentsh-child-capability"],
+        "supervisor credentials leaked to unrelated HTTP",
+      );
       requests.push(request);
       const response = await handler(request, requests);
       res.statusCode = response?.statusCode ?? 200;
@@ -531,24 +542,15 @@ async function main() {
   );
   const fixtureCapability = "A".repeat(43);
   assert(
-    childCapabilityHeaders("/api/v1/sessions/s/tools/exec_bash", {
-      AGENTSH_CHILD_CAPABILITY: fixtureCapability,
-    })["X-AgentSH-Child-Capability"] === fixtureCapability,
+    childCapabilityHeaders({ AGENTSH_CHILD_CAPABILITY: fixtureCapability })[
+      "X-AgentSH-Child-Capability"
+    ] === fixtureCapability,
     "pure child capability derivation omitted exec_bash credential",
   );
-  assert(
-    Object.keys(
-      childCapabilityHeaders("/api/v1/sessions/s/tools/read_file", {
-        AGENTSH_CHILD_CAPABILITY: fixtureCapability,
-      }),
-    ).length === 0,
-    "pure child capability derivation leaked credential to read_file",
-  );
+  deepStrictEqual(childCapabilityHeaders({}), {});
   let malformedCapabilityError;
   try {
-    childCapabilityHeaders("/api/v1/sessions/s/tools/exec_bash", {
-      AGENTSH_CHILD_CAPABILITY: "malformed",
-    });
+    childCapabilityHeaders({ AGENTSH_CHILD_CAPABILITY: "malformed" });
   } catch (error) {
     malformedCapabilityError = error;
   }
@@ -556,6 +558,187 @@ async function main() {
     String(malformedCapabilityError).includes("AGENTSH_CHILD_CAPABILITY is malformed"),
     "malformed child capability was accepted",
   );
+
+  const RestSupervisorClient =
+    importedModule.RestSupervisorClient ?? importedModule.default?.RestSupervisorClient;
+  assert(typeof RestSupervisorClient === "function", "REST client export is missing");
+
+  await check("full REST boundary authenticates every buffered and streaming route", async () => {
+    const parentToken = "boundary-parent-token";
+    const routes = [
+      ["GET", "/health"],
+      ["GET", "/api/v1/sessions"],
+      ["GET", "/api/v1/sessions/sess-boundary"],
+      ["GET", "/api/v1/sessions/sess-boundary/network-enforcement"],
+      ["GET", "/api/v1/detached/status"],
+      ["PATCH", "/api/v1/sessions/sess-boundary", { env: { FIXTURE: "value" } }],
+      ["GET", "/api/v1/approvals"],
+      ["POST", "/api/v1/approvals/approval-id", { decision: "allow" }],
+      ["GET", "/api/v1/sessions/sess-boundary/events"],
+      ...[
+        "read_file",
+        "write_file",
+        "edit_file",
+        "exec_bash",
+        "request_approval",
+        "refresh_direnv",
+        "fetch",
+        "custom_tool",
+      ].map((op) => [
+        "POST",
+        "/api/v1/sessions/sess-boundary/tools/" + op,
+        { path: "/workspace/file" },
+      ]),
+      ["POST", "/api/v1/sessions/sess-boundary/tools/exec_bash/request/cancel", {}],
+      ["POST", "/api/v1/sessions/sess-boundary/tools/spawn_subagent/request/cancel", {}],
+      ["DELETE", "/api/v1/sessions/sess-boundary"],
+    ];
+    for (const child of [false, true]) {
+      clearAgentSHEnv();
+      process.env.PI_AUTO = "1";
+      process.env.AGENTSH_DETACHED_CONTROL_TOKEN = parentToken;
+      if (child) process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+      const supervisor = await withRestSupervisor(async (request) => {
+        if (
+          request.headers["x-agentsh-detached-control-token"] !== parentToken &&
+          request.headers["x-agentsh-child-capability"] !== fixtureCapability
+        )
+          return { statusCode: 401 };
+        if (child && request.url === "/api/v1/parent-only")
+          return { statusCode: 403, body: { code: "child_parent_only" } };
+        if (request.url.endsWith("/stream"))
+          return { ndjsonChunks: [Buffer.from('{"event":"done","ok":true,"result":{}}\n')] };
+        return { ok: true };
+      });
+      // Constructor-owned parent credentials must be suppressed for a child too.
+      const client = new RestSupervisorClient(supervisor.socketPath, undefined, {}, parentToken);
+      try {
+        for (const [method, route, body] of routes) await client.request(method, route, body);
+        await client.requestNDJSON("POST", "/api/v1/sessions/sess-boundary/tools/stream", {});
+        let parentOnlyError;
+        try {
+          await client.request("POST", "/api/v1/parent-only", {});
+        } catch (error) {
+          parentOnlyError = error;
+        }
+        assert(
+          child ? parentOnlyError?.statusCode === 403 : !parentOnlyError,
+          "child capability changed the server's parent-only refusal",
+        );
+        assert(
+          supervisor.requests.length === routes.length + 2,
+          "boundary omitted requests or retried a forbidden child request",
+        );
+        for (const request of supervisor.requests) {
+          assert(
+            request.headers["x-agentsh-detached-control-token"] ===
+              (child ? undefined : parentToken) &&
+              request.headers["x-agentsh-child-capability"] ===
+                (child ? fixtureCapability : undefined),
+            "wrong supervisor authentication for " + request.method + " " + request.url,
+          );
+        }
+      } finally {
+        await client.dispose();
+        await supervisor.close();
+      }
+    }
+
+    // Child markers without a capability cannot borrow the parent credential.
+    for (const marker of ["AGENTSH_SUBAGENT_ID", "PI_SUBAGENT_ID", "AGENTSH_SUBAGENT_DEPTH"]) {
+      clearAgentSHEnv();
+      process.env.AGENTSH_DETACHED_CONTROL_TOKEN = parentToken;
+      process.env[marker] = "1";
+      const supervisor = await withRestSupervisor(async () => ({ statusCode: 401 }));
+      const client = new RestSupervisorClient(supervisor.socketPath, undefined, {}, parentToken);
+      try {
+        let refused = false;
+        try {
+          await client.request("GET", "/health");
+        } catch {
+          refused = true;
+        }
+        assert(refused, "capless child was not refused");
+        const headers = supervisor.requests[0]?.headers;
+        assert(
+          headers &&
+            !headers["x-agentsh-detached-control-token"] &&
+            !headers["x-agentsh-child-capability"],
+          "capless child borrowed a credential",
+        );
+      } finally {
+        delete process.env[marker];
+        await client.dispose();
+        await supervisor.close();
+      }
+    }
+    clearAgentSHEnv();
+  });
+
+  // The separate Bun run below targets its abort regression, not Node's connect-error contract.
+  if (process.env.PI_AGENTSH_BUN_ABORT_REGRESSION !== "1")
+    await check("REST reconnect and recovery retain exact transport authentication", async () => {
+      for (const child of [false, true]) {
+        clearAgentSHEnv();
+        process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "recovery-parent-token";
+        if (child) process.env.AGENTSH_CHILD_CAPABILITY = fixtureCapability;
+        const sessionId = "sess-auth-recovery";
+        const sessionPath = "/api/v1/sessions/" + sessionId;
+        let needsRestore = true;
+        const supervisor = await withRestartableRestSupervisor(async (request) => {
+          if (request.url === "/api/v1/detached/status")
+            return {
+              protocol_version: 2,
+              session_id: sessionId,
+              lifecycle_state: "ready",
+              generation: request.generation,
+              incarnation_id: "incarnation-" + request.generation,
+              recoverable: true,
+              required_environment: needsRestore ? ["RECOVERY_CUSTOM_ENV"] : [],
+              direnv_refresh_required: needsRestore,
+            };
+          if (request.method === "PATCH") {
+            needsRestore = false;
+            return { ok: true };
+          }
+          if (request.url.endsWith("/tools/refresh_direnv")) return { ok: true, result: {} };
+          if (request.url === sessionPath) return { id: sessionId, workspace: "/workspace" };
+          return { ok: true };
+        });
+        const client = new RestSupervisorClient(supervisor.socketPath, { session_id: sessionId });
+        try {
+          await client.hello();
+          assert(
+            supervisor.requests.some((r) => r.method === "PATCH") === !child,
+            "environment restore changed parent/child ownership",
+          );
+          await supervisor.stop();
+          // Force a new connect failure, not a write on a stale keep-alive socket.
+          http.globalAgent.destroy();
+          const pending = client.request("GET", "/health");
+          pending.catch(() => undefined);
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          await supervisor.start();
+          await pending;
+          assert(
+            supervisor.requests.some((r) => r.generation === 2 && r.url === sessionPath),
+            "reconnect did not verify the exact session",
+          );
+          for (const request of supervisor.requests)
+            assert(
+              request.headers["x-agentsh-detached-control-token"] ===
+                (child ? undefined : "recovery-parent-token") &&
+                request.headers["x-agentsh-child-capability"] ===
+                  (child ? fixtureCapability : undefined),
+              "reconnect/recovery omitted authentication for " + request.url,
+            );
+        } finally {
+          await client.dispose();
+          await supervisor.close();
+        }
+      }
+      clearAgentSHEnv();
+    });
 
   // Pi is compiled with Bun. Its node:http compatibility layer can close
   // an aborted Unix-socket request without emitting a terminal event.
@@ -1402,6 +1585,7 @@ async function main() {
     fs.writeFileSync(log, "line\n");
     const run = async (capabilities, exercise) => {
       clearAgentSHEnv();
+      process.env.AGENTSH_DETACHED_CONTROL_TOKEN = "fixture-helper-control-token";
       const sessionId = "sess-caps";
       const supervisor = await withRestSupervisor(async (request) => {
         if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
@@ -2041,6 +2225,11 @@ async function main() {
     process.env.PI_AGENTSH_APPROVAL_POLL_MS = "10";
     const sessionId = "sess-child-capability";
     const supervisor = await withRestSupervisor(async (request) => {
+      assert(
+        request.headers["x-agentsh-child-capability"] === fixtureCapability &&
+          request.headers["x-agentsh-detached-control-token"] === undefined,
+        "child REST request did not carry only its capability: " + request.url,
+      );
       if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId) {
         return { id: sessionId, session_id: sessionId, workspace: "/workspace" };
       }
@@ -2120,6 +2309,9 @@ async function main() {
         result.content[0].text.includes("child-ok"),
         "subagent child bash did not run through the supervisor",
       );
+      deepStrictEqual(globalThis.__AGENTSH_PI__.getSupervisorTransportAuthentication().headers, {
+        "X-AgentSH-Child-Capability": fixtureCapability,
+      });
       const exec = supervisor.requests.find((request) => request.url.endsWith("/exec_bash"));
       assert(
         exec?.headers["x-agentsh-child-capability"] === fixtureCapability,
@@ -2398,8 +2590,8 @@ async function main() {
       (request) => request.method === "GET" && request.url.endsWith("/" + sessionId),
     );
     assert(
-      metadataRequest && metadataRequest.headers["x-agentsh-child-capability"] === undefined,
-      "child execution capability leaked to session metadata request",
+      metadataRequest?.headers["x-agentsh-child-capability"] === fixtureCapability,
+      "child capability was not attached to session metadata request",
     );
 
     await bashTool.execute(
@@ -3908,8 +4100,8 @@ async function main() {
       }
       if (request.method === "GET" && request.url === "/api/v1/sessions/sess-subagent-stream") {
         assert(
-          request.headers["x-agentsh-detached-control-token"] === undefined,
-          "unrelated session metadata request carried the detached control token",
+          request.headers["x-agentsh-detached-control-token"] === parentControlToken,
+          "pi-auto parent metadata request omitted its detached control token",
         );
         return {
           id: "sess-subagent-stream",
@@ -3924,8 +4116,8 @@ async function main() {
         request.url === "/api/v1/sessions/sess-subagent-stream/tools/exec_bash"
       ) {
         assert(
-          request.headers["x-agentsh-detached-control-token"] === undefined,
-          "unrelated execution request carried the detached control token",
+          request.headers["x-agentsh-detached-control-token"] === parentControlToken,
+          "pi-auto parent execution request omitted its detached control token",
         );
         return {
           ok: true,
@@ -5870,6 +6062,15 @@ async function main() {
         globalThis.__AGENTSH_PI__.getSupervisorState().sessionId === sessionId,
       "local extension-owned startup did not attach its created session",
     );
+    const helperAuthentication = globalThis.__AGENTSH_PI__.getSupervisorTransportAuthentication();
+    deepStrictEqual(helperAuthentication.headers, {
+      "X-AgentSH-Detached-Control-Token": expectedControlToken,
+    });
+    assert(
+      helperAuthentication.socketPath === supervisor.socketPath &&
+        helperAuthentication.sessionId === sessionId,
+      "owned helper credential did not bind the exact active supervisor",
+    );
     await waitFor(
       () =>
         supervisor.requests
@@ -5991,13 +6192,70 @@ async function main() {
     );
     await shutdownSession(firstPi, "reload");
 
+    const retainedForReload = [...globalThis.__paeAgentSHReloadRetainedClientsV1].find(
+      (client) => client.getOwnedSessionBinding?.()?.sessionId === agentshSessionId,
+    );
+    assert(retainedForReload, "owned reload did not retain the actual REST client");
+    const freshModule = await import(`${moduleUrl}?owned-credential-reload`);
+    const freshSandbox = freshModule.default?.default ?? freshModule.default;
+    const FreshRestClient =
+      freshModule.RestSupervisorClient ?? freshModule.default?.RestSupervisorClient;
+    assert(
+      !(retainedForReload instanceof FreshRestClient),
+      "reload fixture did not create an independent module/class instance",
+    );
     const reloadPi = createPi();
-    sandboxExtension(reloadPi);
+    freshSandbox(reloadPi);
     const reloadContext = createContext({ sessionId: piSessionId });
     const reloadRequestCount = supervisor.requests.length;
     await startSession(reloadPi, reloadContext);
     await assertApprovalToken(supervisor, reloadRequestCount, ownedToken);
-    const reloadState = globalThis.__AGENTSH_PI__.getSupervisorState();
+    const reloadedApi = globalThis.__AGENTSH_PI__;
+    const originalAuthentication = retainedForReload.getTransportAuthentication;
+    let credentialCalls = 0;
+    retainedForReload.getTransportAuthentication = function () {
+      credentialCalls++;
+      return originalAuthentication.call(this);
+    };
+    deepStrictEqual(reloadedApi.getSupervisorTransportAuthentication(), {
+      socketPath: supervisor.socketPath,
+      sessionId: agentshSessionId,
+      headers: { "X-AgentSH-Detached-Control-Token": ownedToken },
+    });
+    assert(credentialCalls === 1, "fresh frontend did not use the retained client's method");
+    for (const invalid of [
+      () => {
+        retainedForReload.mode = "mock-ndjson";
+      },
+      () => {
+        retainedForReload.getTransportAuthentication = undefined;
+      },
+      () => {
+        retainedForReload.getTransportAuthentication = () => ({
+          ...originalAuthentication.call(retainedForReload),
+          socketPath: "/wrong/supervisor.sock",
+        });
+      },
+      () => {
+        retainedForReload.getTransportAuthentication = () => ({
+          ...originalAuthentication.call(retainedForReload),
+          sessionId: "wrong-session",
+        });
+      },
+    ]) {
+      let refused = false;
+      try {
+        invalid();
+        reloadedApi.getSupervisorTransportAuthentication();
+      } catch {
+        refused = true;
+      } finally {
+        retainedForReload.mode = "rest";
+        retainedForReload.getTransportAuthentication = originalAuthentication;
+      }
+      assert(refused, "fresh frontend accepted an invalid retained credential provider");
+    }
+    const reloadState = reloadedApi.getSupervisorState();
     assert(
       reloadState.source === "agentsh-started" && reloadState.sessionId === agentshSessionId,
       "reload attached a different AgentSH session",
