@@ -2048,6 +2048,9 @@ class RestSupervisorClient {
     timeoutMs: number,
     signal?: AbortSignal,
   ) {
+    // The parent owns the session environment, and AgentSH refuses a child's
+    // restore requests. A subagent child leaves recovery to the parent.
+    if (isAgentSHChildProcess()) return status;
     const required = status.required_environment;
     if (required !== undefined && !Array.isArray(required)) {
       throw this.#sessionLost(
