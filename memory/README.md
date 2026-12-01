@@ -33,7 +33,11 @@ user runs when relevant, with a short verification caveat.
 The SQLite database is `$XDG_STATE_HOME/pi-memory/memory.db` (or `$HOME/.local/state` when
 `XDG_STATE_HOME` is unset). The runtime resolves symlinked directories before checking the
 filesystem and refuses NFS before opening SQLite. Symlinks for the database, WAL, shared-memory, and
-rollback-journal files are rejected, including dangling links.
+rollback-journal files are rejected, including dangling links. Schema version 0 is treated as the
+legacy schema and current schema version is 1. Future schema migrations must increment the shared
+version constant; newer databases require matching or newer Pi code. The readonly compatibility
+preflight uses SQLite WAL semantics, which may update the `-shm` coordination file without changing
+the database or WAL contents.
 
 ## Managed settings
 
