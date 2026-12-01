@@ -45,7 +45,8 @@ registerHooks({
 });
 const { AssistantMessageEventStream } = await import(aiUrl);
 const { default: idle, REMOTE_PREFLIGHT_KEY } = await import("./index.ts");
-const { installQuietState } = await import("../shared/quiet-state.ts");
+const { installQuietState, QUIET_STATE_RECEIPT_CUSTOM_TYPE } =
+  await import("../shared/quiet-state.ts");
 const { admitHarnessWake } = await import("../shared/idle-admission.ts");
 const test = (name, fn) => nodeTest(name, { timeout: 10000 }, fn);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -549,6 +550,49 @@ test(
     }
   },
 );
+test("custom metadata after compaction preserves pending guidance", async () => {
+  const f = await fixture({
+    register: (pi) => {
+      pi.on("session_compact", () => {
+        f.manager.appendCustomEntry("harness-state-receipt", { state: "queued" });
+        f.manager.appendCustomEntry("goal-state", { goal: { id: "metadata-only" } });
+      });
+    },
+  });
+  try {
+    f.quiet.enqueue(f.ctx, {
+      kind: "notification",
+      id: "metadata-guidance",
+      child_id: "subagent-child-" + "9".repeat(24),
+      requires_guidance: true,
+      message: "Deliver after metadata compaction",
+    });
+    await until(() =>
+      f.manager
+        .getBranch()
+        .some(
+          (entry) =>
+            (entry.type === "custom" &&
+              entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE &&
+              entry.data?.key === "notification:metadata-guidance" &&
+              entry.data.state === "consumed") ||
+            (entry.type === "custom_message" &&
+              entry.customType === "harness-state" &&
+              entry.details?.updates?.some((update) => update.id === "metadata-guidance")),
+        ),
+    );
+    await f.session.waitForIdle();
+    const branch = f.manager.getBranch();
+    const messages = branch.filter(
+      (entry) => entry.type === "custom_message" && entry.customType === "harness-state",
+    );
+    assert.equal(f.stats.summary, 1);
+    assert.equal(messages.length, 1, "pending guidance must be delivered, not consumed");
+    assert.equal(messages[0].details.updates[0].id, "metadata-guidance");
+  } finally {
+    await f.close();
+  }
+});
 test("validated subagent guidance auto-compacts without a questionnaire", async () => {
   const f = await fixture();
   try {

@@ -913,10 +913,11 @@ async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
       session(hub.ctx) !== session(ctx);
     if (stale) return false;
     if (decision === "continue") return true;
-    // Explicit Cancel suppresses this exact wake revision, not retained history.
-    for (const item of items)
-      if (isStillPending(hub, item) && appendReceipt(hub, item, "consumed"))
-        hub.pending.delete(item.key);
+    // Autonomous admission has no user Cancel action. Keep its pending revisions retryable.
+    if (!items.every((item) => trustedAutonomousUpdate(item.data)))
+      for (const item of items)
+        if (isStillPending(hub, item) && appendReceipt(hub, item, "consumed"))
+          hub.pending.delete(item.key);
     return false;
   } catch {
     return false;
