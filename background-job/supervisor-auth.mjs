@@ -91,6 +91,8 @@ export function supervisorAuthenticationHeaders(source) {
   }
 }
 
+// Capture the handoff identity, not a new server protocol. The server validates/rotates
+// credentials; transport-only recovery may continue while this credential remains valid.
 export function authenticationBinding(authentication) {
   return {
     socketPath: authentication.socketPath,

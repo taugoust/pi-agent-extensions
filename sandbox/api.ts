@@ -383,7 +383,7 @@ export type AgentSHPiAPI = AgentSHDirenvAPI & {
   toSupervisorPath(path: string, cwd?: string): string;
   getSupervisorMetadata(): AgentSHSupervisorMetadata | undefined;
   /** Internal trusted host helpers only; never expose this value to a model or guest command. */
-  getSupervisorTransportAuthentication(): AgentSHTransportAuthentication;
+  getSupervisorTransportAuthentication?(): AgentSHTransportAuthentication;
   getSupervisorState(): {
     configured: boolean;
     active: boolean;
