@@ -31,7 +31,7 @@ const MAX_JSON_BYTES = 128 * 1024;
 const LOCK_WAIT_MS = 5_000;
 const LOCK_EMPTY_STALE_MS = 30_000;
 const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
-const LOCK_RETIRED_PATTERN = /^\.(?:lock|retention-lock)-retired-[a-f0-9]{32}$/;
+const LOCK_RETIRED_PATTERN = /^\.(?:lock|retention-lock|runtime-lock)-retired-[a-f0-9]{32}$/;
 
 function isLockContention(error: unknown): boolean {
   const failure = error as NodeJS.ErrnoException;
@@ -383,20 +383,23 @@ export class JobStore {
 
   async initialize(): Promise<void> {
     await mkdir(this.jobsRoot, { recursive: true, mode: 0o700 });
+    await Promise.all([
+      this.assertPrivateDirectory(this.root),
+      this.assertPrivateDirectory(this.jobsRoot),
+    ]);
+    await this.cleanupPendingRemovals();
+    await this.cleanupLegacyRemovals();
+  }
+
+  async initializeRuntime(): Promise<void> {
     await mkdir(this.runtimeRoot, { recursive: true, mode: 0o700 });
+    await this.assertPrivateDirectory(this.runtimeRoot);
     await writeFile(
       this.tmuxConfigPath,
       "set-option -g @pi_background_server v1\nset-option -g remain-on-exit on\nset-option -g " +
         "remain-on-exit-format ''\nset-option -g history-limit 2000\nset-option -g status off\n",
       { mode: 0o600 },
     );
-    await Promise.all([
-      this.assertPrivateDirectory(this.root),
-      this.assertPrivateDirectory(this.jobsRoot),
-      this.assertPrivateDirectory(this.runtimeRoot),
-    ]);
-    await this.cleanupPendingRemovals();
-    await this.cleanupLegacyRemovals();
   }
 
   private async assertPrivateDirectory(path: string): Promise<void> {
@@ -839,9 +842,16 @@ export class JobStore {
     return await this.withOwnedLock(".lock", "state", operation);
   }
 
+  async withRuntimeLock<T>(
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    await this.initialize();
+    return await this.withOwnedLock(".runtime-lock", "runtime", operation);
+  }
+
   private async withOwnedLock<T>(
     lockName: string,
-    label: "state" | "retention",
+    label: "state" | "retention" | "runtime",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     const lock = join(this.root, lockName);
@@ -872,8 +882,8 @@ export class JobStore {
           const details =
             label === "state"
               ? (await this.lockTimeoutError(lock)).message
-              : `Timed out acquiring the background-job retention lock at ${lock}; ` +
-                `blocking owner ${await this.retentionOwnerDetails(lock)}`;
+              : `Timed out acquiring the background-job ${label} lock at ${lock}.\n` +
+                `Blocking owner ${await this.retentionOwnerDetails(lock)}`;
           throw new Error(details);
         }
         await new Promise((resolve) => setTimeout(resolve, 25));

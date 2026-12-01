@@ -5,14 +5,14 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import backgroundJob, { supervisedLaunch } from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
-import { TmuxBackend } from "./tmux.js";
+import { processStartToken, TmuxBackend } from "./tmux.js";
 import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
@@ -196,6 +196,7 @@ const requests = [];
 const cancels = [];
 const signals = [];
 const running = new Map();
+let concurrentController;
 // Ending the session kills its running commands and refuses later requests.
 let sessionEnded = false;
 const endSession = () => {
@@ -1875,6 +1876,200 @@ try {
   );
   assert.equal((await store.listIds()).length, countBeforeLost, "a refused start created a job");
   supervisorState = { ...supervisorState, active: true, status: "connected" };
+  supervisorMetadata = {
+    background_exec: { supported: true, max_concurrency: 4, signal: true },
+    read_file: { byte_range: true, expect_identity: true },
+    approvals: { request_kinds: ["pane", "process"] },
+  };
+
+  // Session shutdown stops owned watch services while retaining watch state, ordinary jobs,
+  // unrecognized panes and a same-session runner owned by a live controller.
+  const shutdownLog = join(work, "shutdown.log");
+  await writeFile(shutdownLog, "initial\n");
+  const shutdownWatch = await call({
+    action: "watch",
+    log_path: shutdownLog,
+    patterns: [{ name: "stage", match: "stage" }],
+    poll_ms: 250,
+  });
+  const shutdownWatchFile = watchFile(shutdownWatch.details.watch_id);
+  const shutdownServiceId = (
+    await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")
+  ).trim();
+  const shutdownService = await manager.get(shutdownServiceId);
+  assert.equal(shutdownService.status, "running");
+  const staleController = { ownerPid: Number.MAX_SAFE_INTEGER, ownerToken: "linux-proc:1" };
+  await store.replaceMetadata({
+    ...(await store.readMetadata(shutdownServiceId)),
+    ...staleController,
+  });
+  const terminalWatcher = await manager.start({
+    command: "true",
+    cwd: work,
+    sessionId,
+    name: "Persistent log watch service",
+    infrastructure: true,
+  });
+  assert.equal((await manager.wait(terminalWatcher.metadata.id, 15000)).record.status, "completed");
+  await store.replaceMetadata({
+    ...(await store.readMetadata(terminalWatcher.metadata.id)),
+    ...staleController,
+  });
+  const ownedWatchServices = [];
+  for (const id of await store.listIdsReadOnly()) {
+    const metadata = await store.readMetadata(id);
+    if (
+      metadata.sessionId === sessionId &&
+      metadata.ownerPid === process.pid &&
+      metadata.infrastructure &&
+      metadata.name === "Persistent log watch service"
+    )
+      ownedWatchServices.push(id);
+  }
+  const foreignPane = execFileSync(
+    tmux,
+    [
+      "-S",
+      join(runtimeRoot, "tmux.sock"),
+      "new-window",
+      "-d",
+      "-P",
+      "-F",
+      "#{pane_id}",
+      "sleep 60",
+    ],
+    { encoding: "utf8" },
+  ).trim();
+  concurrentController = spawn("sleep", ["120"], { cwd: work, stdio: "ignore" });
+  await new Promise((resolve, reject) => {
+    concurrentController.once("spawn", resolve);
+    concurrentController.once("error", reject);
+  });
+  const concurrentControllerToken = await processStartToken(concurrentController.pid);
+  const otherInfrastructure = await manager.start({
+    command: "sleep 60",
+    cwd: work,
+    sessionId,
+    name: "Persistent log watch service",
+    infrastructure: true,
+  });
+  await store.replaceMetadata({
+    ...(await store.readMetadata(otherInfrastructure.metadata.id)),
+    ownerPid: concurrentController.pid,
+    ownerToken: concurrentControllerToken,
+  });
+  const ordinary = await manager.start({ command: "sleep 60", cwd: work });
+  const ordinaryLaunch = ordinary.launch;
+  for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  for (const id of ownedWatchServices)
+    await assert.rejects(readFile(store.path(id, "metadata.json")), /ENOENT/);
+  await assert.rejects(readFile(store.path(shutdownServiceId, "metadata.json")), /ENOENT/);
+  await assert.rejects(
+    readFile(store.path(terminalWatcher.metadata.id, "metadata.json")),
+    /ENOENT/,
+  );
+  assert.equal(readWatch(shutdownWatchFile).status, "running", "shutdown discarded watch state");
+  assert.equal((await manager.get(otherInfrastructure.metadata.id)).status, "running");
+  assert.equal((await manager.get(ordinary.metadata.id)).status, "running");
+  for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+  let recoveredServiceId = shutdownServiceId;
+  await waitFor(async () => {
+    recoveredServiceId = (
+      await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")
+    ).trim();
+    return recoveredServiceId !== shutdownServiceId;
+  }, "reload did not recover the retained watch");
+  assert.equal((await manager.get(recoveredServiceId)).status, "running");
+  for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  await assert.rejects(readFile(store.path(recoveredServiceId, "metadata.json")), /ENOENT/);
+  assert.equal(readWatch(shutdownWatchFile).status, "running");
+  assert.equal(
+    (await manager.backend.paneState(ordinary.metadata.id, ordinaryLaunch)).exists,
+    true,
+    "session shutdown closed an ordinary job in the caller's tmux server",
+  );
+  assert.equal(
+    (await manager.backend.paneState(otherInfrastructure.metadata.id, otherInfrastructure.launch))
+      .exists,
+    true,
+    "session shutdown closed same-session infrastructure owned by a live controller",
+  );
+  assert.equal((await manager.get(otherInfrastructure.metadata.id)).status, "running");
+  await manager.cancel(otherInfrastructure.metadata.id);
+  await manager.reap(otherInfrastructure.metadata.id);
+  concurrentController.kill("SIGKILL");
+  await new Promise((resolve) => concurrentController.once("exit", resolve));
+  concurrentController = undefined;
+  await manager.cancel(ordinary.metadata.id);
+  await manager.reap(ordinary.metadata.id);
+  assert.equal(await manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch), false);
+  assert.match(
+    execFileSync(
+      tmux,
+      ["-S", join(runtimeRoot, "tmux.sock"), "list-panes", "-a", "-F", "#{pane_id}"],
+      {
+        encoding: "utf8",
+      },
+    ),
+    new RegExp(`^${foreignPane}$`, "m"),
+    "cleanup killed an unrecognized pane",
+  );
+  execFileSync(tmux, ["-S", join(runtimeRoot, "tmux.sock"), "kill-pane", "-t", foreignPane]);
+  assert.equal(await manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch), true);
+  await assert.rejects(readFile(join(runtimeRoot, "tmux.sock")), /ENOENT/);
+
+  let runtimeLaunchEntered;
+  let releaseRuntimeLaunch;
+  const runtimeLaunchReady = new Promise((resolve) => {
+    runtimeLaunchEntered = resolve;
+  });
+  const runtimeLaunchGate = new Promise((resolve) => {
+    releaseRuntimeLaunch = resolve;
+  });
+  const initializeRuntime = store.initializeRuntime.bind(store);
+  store.initializeRuntime = async () => {
+    runtimeLaunchEntered();
+    await runtimeLaunchGate;
+    await initializeRuntime();
+  };
+  const racingLaunch = manager.start({
+    command: "sleep 60",
+    cwd: work,
+    sessionId,
+    name: "launch cleanup race",
+    infrastructure: true,
+  });
+  await runtimeLaunchReady;
+  const racingCleanup = store.withRuntimeLock(() =>
+    manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch),
+  );
+  await waitFor(
+    async () =>
+      (await readdir(store.root)).some((name) => name.startsWith(".runtime-lock-candidate-")),
+    "cleanup did not queue behind the private launch lock",
+  );
+  releaseRuntimeLaunch();
+  const launchedDuringCleanup = await racingLaunch;
+  store.initializeRuntime = initializeRuntime;
+  assert.equal(await racingCleanup, false, "stale cleanup removed a newly launched runtime");
+  assert.equal(
+    (
+      await manager.backend.paneState(
+        launchedDuringCleanup.metadata.id,
+        launchedDuringCleanup.launch,
+      )
+    ).exists,
+    true,
+    "cleanup killed a private launch that won the runtime lock",
+  );
+  await manager.cancel(launchedDuringCleanup.metadata.id);
+  await manager.reap(launchedDuringCleanup.metadata.id);
+  assert.equal(
+    await store.withRuntimeLock(() =>
+      manager.backend.cleanupPrivateRuntime(launchedDuringCleanup.launch),
+    ),
+    true,
+  );
 
   // A supervisor that goes away fails the job instead of running it natively.
   await new Promise((resolve) => server.close(resolve));
@@ -1884,6 +2079,8 @@ try {
   assert.match(record.result.reason, /supervisor request failed/);
   await assert.rejects(readFile(join(work, "should-not-exist")), /ENOENT/);
 } finally {
+  if (concurrentController && alive(concurrentController.pid))
+    process.kill(concurrentController.pid, "SIGKILL");
   for (const child of running.values()) {
     try {
       process.kill(-child.pid, "SIGKILL");

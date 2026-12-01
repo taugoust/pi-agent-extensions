@@ -48,7 +48,7 @@ import {
 import { watchMenu } from "../shared/watch-menu.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
-import { TmuxBackend } from "./tmux.ts";
+import { processStartToken, TmuxBackend } from "./tmux.ts";
 import type { JobRecord } from "./types.ts";
 import {
   JOB_BROKER_KEY,
@@ -403,6 +403,17 @@ function sessionId(ctx: ExtensionContext): string {
   return value;
 }
 
+async function controllerIsGone(record: JobRecord): Promise<boolean> {
+  const { ownerPid, ownerToken } = record.metadata;
+  if (!ownerToken) return false;
+  try {
+    return (await processStartToken(ownerPid)) !== ownerToken;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH");
+  }
+}
+
 function runtimeRoot(stateRoot: string): string {
   const configured = process.env.XDG_RUNTIME_DIR;
   const preferred = configured && isAbsolute(configured) ? configured : "/tmp";
@@ -582,6 +593,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let sessionContext: ExtensionContext | undefined;
   let pollRunning = false;
+  let pollCompletion: Promise<void> | undefined;
+  let resolvePollCompletion: (() => void) | undefined;
   let sessionGeneration = 0;
   let runningReminderArmed = false;
   const idlePending = new Set<string>();
@@ -697,6 +710,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
     if (!ctx) return;
     const generation = sessionGeneration;
     pollRunning = true;
+    pollCompletion = new Promise((resolve) => {
+      resolvePollCompletion = resolve;
+    });
     let releasePoll: (() => void) | undefined;
     try {
       releasePoll = reapReservation.enter();
@@ -741,6 +757,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
     } finally {
       releasePoll?.();
       pollRunning = false;
+      resolvePollCompletion?.();
+      resolvePollCompletion = undefined;
+      pollCompletion = undefined;
     }
   };
 
@@ -1159,7 +1178,70 @@ export default function backgroundJob(pi: ExtensionAPI) {
     idlePending.clear();
   });
 
-  pi.on("session_shutdown", (_event, ctx) => {
+  const cleanupWatchRuntime = async (owner: string) => {
+    if (!managerPromise) return;
+    try {
+      const service = await manager();
+      const watches = new WatchManager(service, owner);
+      const currentControllerToken = await processStartToken(process.pid);
+      const runtimeLaunches = await new JobStore(join(watches.root, "lock-state")).withLock(
+        async () => {
+          const ids = await service.store.listIdsReadOnly();
+          const owned = [];
+          for (const id of ids) {
+            let record;
+            try {
+              record = await service.get(id, false);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+              throw error;
+            }
+            const sameController =
+              record.metadata.ownerPid === process.pid &&
+              record.metadata.ownerToken === currentControllerToken;
+            const staleController = !sameController && (await controllerIsGone(record));
+            if (
+              record.metadata.sessionId === owner &&
+              record.metadata.infrastructure &&
+              record.metadata.name === "Persistent log watch service" &&
+              record.launch &&
+              (sameController || staleController)
+            )
+              owned.push(record);
+          }
+          for (const record of owned) {
+            if (!record.result) await service.cancel(record.metadata.id);
+            await service.reap(record.metadata.id);
+          }
+          return owned.map((record) => record.launch!);
+        },
+      );
+      if (runtimeLaunches.length === 0) return;
+      const ids = await service.store.listIdsReadOnly();
+      for (const id of ids) {
+        let metadata;
+        try {
+          metadata = await service.store.readMetadata(id);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        if (metadata.infrastructure) return;
+      }
+      await service.store.withRuntimeLock(async (assertOwned) => {
+        for (const launch of runtimeLaunches)
+          if (await (service.backend as TmuxBackend).cleanupPrivateRuntime(launch, assertOwned))
+            return;
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error("Background job shutdown cleanup failed.");
+      console.error(detail);
+    }
+  };
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const owner = sessionId(ctx);
     if ((globalThis as any)[JOB_BROKER_KEY] === broker) delete (globalThis as any)[JOB_BROKER_KEY];
     if ((globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] === localController)
       delete (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY];
@@ -1182,6 +1264,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
     deliveryClaims.clear();
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;
+    await pollCompletion;
+    await cleanupWatchRuntime(owner);
   });
 
   pi.on("agent_end", async (_event, ctx) => {
