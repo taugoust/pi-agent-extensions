@@ -78,8 +78,23 @@ const DECISION_TOOL = {
 export const DEFAULT_CLASSIFIER_PROMPT_FILE = fileURLToPath(
   new URL("./classifier-prompt.md", import.meta.url),
 );
+export const DEFAULT_CLASSIFIER_ENVIRONMENT_FILE = fileURLToPath(
+  new URL("./classifier-environment.md", import.meta.url),
+);
+export const DEFAULT_CLASSIFIER_BLOCK_CATEGORIES_FILE = fileURLToPath(
+  new URL("./classifier-block-categories.md", import.meta.url),
+);
+export const DEFAULT_CLASSIFIER_ALLOW_EXCEPTIONS_FILE = fileURLToPath(
+  new URL("./classifier-allow-exceptions.md", import.meta.url),
+);
 
-// Used only when the shipped prompt file can't be read either.
+export type ClassifierPromptSlotPaths = {
+  environment?: string;
+  blockCategories?: string;
+  allowExceptions?: string;
+};
+
+// Used only when a shipped template or policy file can't be read.
 const LAST_RESORT_POLICY =
   "You review sandbox approval requests for a coding agent. Ask the user about every request.";
 
@@ -126,13 +141,98 @@ export function loadClassifierPolicy(
   }
 }
 
-/** Loads the system prompt on first use and keeps it, so a bad file warns once. */
+/** Loads the system prompt once; a full prompt file replaces the template and all slots. */
 export function classifierPromptLoader(
   path: () => string | undefined,
-  warn?: (message: string) => void,
+  warn: (message: string) => void = () => {},
+  slotPaths: () => ClassifierPromptSlotPaths = () => ({}),
 ) {
   let prompt: string | undefined;
-  return () => (prompt ??= classifierSystemPrompt(loadClassifierPolicy(path(), warn)));
+  return () => {
+    if (prompt) return prompt;
+    const replacement = path();
+    if (replacement) {
+      try {
+        prompt = classifierSystemPrompt(readPolicy(replacement));
+        return prompt;
+      } catch (error) {
+        warn(
+          `AgentSH classifier prompt ${replacement} is unusable (${problem(error)}), ` +
+            "using the default",
+        );
+      }
+    }
+
+    const slotDefaults = {
+      environment: DEFAULT_CLASSIFIER_ENVIRONMENT_FILE,
+      blockCategories: DEFAULT_CLASSIFIER_BLOCK_CATEGORIES_FILE,
+      allowExceptions: DEFAULT_CLASSIFIER_ALLOW_EXCEPTIONS_FILE,
+    };
+    const configured = slotPaths();
+    const slots = Object.fromEntries(
+      Object.entries(slotDefaults).map(([name, defaultPath]) => {
+        const customPath = configured[name as keyof ClassifierPromptSlotPaths];
+        const custom = customPath
+          ? loadOptionalSlot(customPath, defaultPath, name, warn)
+          : undefined;
+        return [name, custom ?? loadDefaultSlot(defaultPath, name, warn)];
+      }),
+    );
+    if (Object.values(slots).some((slot) => typeof slot !== "string")) {
+      prompt = classifierSystemPrompt(LAST_RESORT_POLICY);
+      return prompt;
+    }
+
+    let template: string;
+    try {
+      template = readPolicy(DEFAULT_CLASSIFIER_PROMPT_FILE);
+    } catch (error) {
+      warn(
+        `AgentSH default classifier prompt is unusable (${problem(error)}), asking for everything`,
+      );
+      prompt = classifierSystemPrompt(LAST_RESORT_POLICY);
+      return prompt;
+    }
+    prompt = classifierSystemPrompt(
+      template.replace(
+        /\{\{(ENVIRONMENT|BLOCK_CATEGORIES|ALLOW_EXCEPTIONS)\}\}/g,
+        (_match, slot: string) => {
+          const key = {
+            ENVIRONMENT: "environment",
+            BLOCK_CATEGORIES: "blockCategories",
+            ALLOW_EXCEPTIONS: "allowExceptions",
+          }[slot] as keyof typeof slots;
+          return slots[key];
+        },
+      ),
+    );
+    return prompt;
+  };
+}
+
+function loadDefaultSlot(path: string, name: string, warn: (message: string) => void) {
+  try {
+    return readPolicy(path);
+  } catch (error) {
+    warn(
+      `AgentSH default classifier ${name} is unusable (${problem(error)}), asking for everything`,
+    );
+    return undefined;
+  }
+}
+
+function loadOptionalSlot(
+  path: string,
+  defaultPath: string,
+  name: string,
+  warn: (message: string) => void,
+) {
+  try {
+    return readPolicy(path);
+  } catch (error) {
+    warn(`AgentSH classifier ${name} ${path} is unusable (${problem(error)}), using the default`);
+    return loadDefaultSlot(defaultPath, name, warn);
+  }
 }
 
 const defaultPrompt = classifierPromptLoader(() => undefined);

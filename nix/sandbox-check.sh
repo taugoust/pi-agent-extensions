@@ -67,6 +67,8 @@ sources=(
   "$srcdir/subagent/outcome-proxy.ts"
   "$srcdir/sandbox/approval-model.test.ts"
   "$srcdir/sandbox/auto-approval.test.ts"
+  "$srcdir/sandbox/classifier-prompt.test.ts"
+  "$srcdir/sandbox/approval-transcript.test.ts"
   "$srcdir/sandbox/command-output.test.ts"
   "$srcdir/sandbox/exec-result.test.ts"
   "$srcdir/sandbox/tool-result-presentation.test.ts"
@@ -99,12 +101,14 @@ tsc \
 # source tree for that local TypeScript dependency in this JS harness.
 cp -r "$srcdir/subagent" "$outdir/"
 cp -r "$srcdir/shared" "$outdir/"
-cp "$srcdir/sandbox/classifier-prompt.md" "$outdir/sandbox/"
+cp "$srcdir"/sandbox/classifier*.md "$outdir/sandbox/"
 # background_job's supervised capability checks run against the real sandbox API.
 cp "$srcdir"/background-job/*.mjs "$outdir/background-job/"
 
 node "$outdir/sandbox/approval-model.test.js"
 node "$outdir/sandbox/auto-approval.test.js"
+node "$outdir/sandbox/classifier-prompt.test.js"
+node "$outdir/sandbox/approval-transcript.test.js"
 node "$outdir/sandbox/command-output.test.js"
 node "$outdir/sandbox/exec-result.test.js"
 node "$outdir/sandbox/tool-result-presentation.test.js"

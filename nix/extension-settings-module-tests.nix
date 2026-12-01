@@ -68,6 +68,30 @@ let
   # The settings refer to the written prompt, so drop the store context before parsing.
   sandboxPromptSettings = builtins.fromJSON (builtins.unsafeDiscardStringContext sandboxPromptJSON);
   sandboxPromptFile = sandboxPromptSettings.classifierPromptFile;
+  policySlots = {
+    classifierEnvironment = "fixture environment";
+    classifierBlockCategories = "fixture categories";
+    classifierAllowExceptions = "fixture exceptions";
+  };
+  sandboxPolicy = evaluate {
+    extensions.sandbox = policySlots // {
+      enable = true;
+    };
+  };
+  sandboxPolicyJSON = sandboxPolicy.home.file.".pi/agent/defaults/sandbox.json".text;
+  sandboxPolicySettings = builtins.fromJSON (builtins.unsafeDiscardStringContext sandboxPolicyJSON);
+  sandboxPolicyOverride = evaluate {
+    extensions.sandbox = policySlots // {
+      enable = true;
+      classifierPrompt = "fixture replacement";
+      settings.classifierEnvironmentFile = "/fixture/custom-environment.md";
+    };
+  };
+  sandboxPolicyOverrideSettings = builtins.fromJSON (
+    builtins.unsafeDiscardStringContext (
+      sandboxPolicyOverride.home.file.".pi/agent/defaults/sandbox.json".text
+    )
+  );
   tiers = evaluate { modelTiers.claude-bridge.cheap = "claude-sonnet-5-5"; };
   withPackages = evaluate {
     settings.packages = [ "npm:fixture" ];
@@ -269,6 +293,28 @@ assert
   };
 assert sandboxSettings.classifierModel == "cheap";
 assert !(sandboxSettings ? classifierPromptFile);
+assert !(sandboxSettings ? classifierEnvironmentFile);
+assert !(sandboxSettings ? classifierBlockCategoriesFile);
+assert !(sandboxSettings ? classifierAllowExceptionsFile);
+assert valid sandboxPolicy && valid sandboxPolicyOverride;
+assert !(sandboxPolicySettings ? classifierPromptFile);
+assert
+  sandboxPolicySettings.classifierEnvironmentFile == builtins.unsafeDiscardStringContext (
+    toString (pkgs.writeText "classifier-environment.md" policySlots.classifierEnvironment)
+  );
+assert
+  sandboxPolicySettings.classifierBlockCategoriesFile == builtins.unsafeDiscardStringContext (
+    toString (pkgs.writeText "classifier-block-categories.md" policySlots.classifierBlockCategories)
+  );
+assert
+  sandboxPolicySettings.classifierAllowExceptionsFile == builtins.unsafeDiscardStringContext (
+    toString (pkgs.writeText "classifier-allow-exceptions.md" policySlots.classifierAllowExceptions)
+  );
+assert sandboxPolicyOverrideSettings.classifierEnvironmentFile == "/fixture/custom-environment.md";
+assert
+  sandboxPolicyOverrideSettings.classifierPromptFile == builtins.unsafeDiscardStringContext (
+    toString (pkgs.writeText "classifier-prompt.md" "fixture replacement")
+  );
 assert lib.hasPrefix builtins.storeDir sandboxPromptFile;
 assert lib.hasSuffix "-classifier-prompt.md" sandboxPromptFile;
 assert !(precedence.home.file ? ".pi/agent/defaults/model-tiers.json");

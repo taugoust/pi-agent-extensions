@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
@@ -908,8 +909,8 @@ async function main() {
 
   // Pane and process approvals are hosted by AgentSH (tools/request_approval), so a request from
   // an AgentSH child reaches the parent's relay like any child approval. The relay offers only
-  // Deny once / Allow once, keeps the never-auto guard for shells and secret prompts, and lets the
-  // classifier approve only on a clear latest user request.
+  // Deny once / Allow once and lets the classifier judge all process categories against the
+  // user's recent requests without assistant prose or tool results.
   await check("pane and process approvals go through AgentSH request_approval", async () => {
     clearAgentSHEnv();
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agentsh-pane-")));
@@ -925,6 +926,8 @@ async function main() {
     let count = 0;
     const waiting = new Map();
     const resolutions = [];
+    const delegatedTask = "AGENT_TASK_NOT_HUMAN_AUTHORIZATION";
+    const childToolArguments = { command: "node child-server.js" };
     const supervisor = await withRestSupervisor(async (request) => {
       if (request.method === "GET" && request.url === "/api/v1/sessions/" + sessionId)
         return {
@@ -971,7 +974,9 @@ async function main() {
           return { statusCode: 400, body: { code: "invalid_request", error: "invalid request" } };
         const { kind, summary, subject, actor } = request.body;
         // AgentSH resolves a child-lane request's origin to that child.
-        const child = request.headers["x-agentsh-child-capability"] === fixtureCapability;
+        const child =
+          request.headers["x-agentsh-child-capability"] === fixtureCapability ||
+          actor?.subagent_id === "agentsh-child-1";
         const id = "approval-" + ++count;
         // The listing shape AgentSH uses for request_approval (agentsh#62).
         approvals.push({
@@ -992,6 +997,50 @@ async function main() {
         subjects.set(id, subject);
         kinds.set(id, kind);
         return await new Promise((resolve) => waiting.set(id, resolve));
+      }
+      if (
+        request.method === "POST" &&
+        request.url === "/api/v1/sessions/" + sessionId + "/tools/spawn_subagent"
+      ) {
+        const events = [
+          {
+            event: "subagent_child_start",
+            label: "child",
+            subagent_id: "agentsh-child-1",
+            task: delegatedTask,
+            cwd: root,
+          },
+          {
+            event: "stdout",
+            label: "child",
+            subagent_id: "agentsh-child-1",
+            data:
+              [
+                {
+                  type: "message_end",
+                  message: {
+                    role: "assistant",
+                    content: [
+                      { type: "text", text: "CHILD_PROSE_NOT_FOR_CLASSIFIER" },
+                      { type: "toolCall", name: "bash", arguments: childToolArguments },
+                    ],
+                  },
+                },
+                {
+                  type: "message_end",
+                  message: {
+                    role: "toolResult",
+                    content: [{ type: "text", text: "CHILD_RESULT_NOT_FOR_CLASSIFIER" }],
+                  },
+                },
+                { type: "agent_settled" },
+              ]
+                .map((event) => JSON.stringify(event))
+                .join("\n") + "\n",
+          },
+          { event: "done", ok: true, result: { mode: "single", results: [] } },
+        ];
+        return { ndjsonChunks: [Buffer.from(events.map(JSON.stringify).join("\n") + "\n")] };
       }
       const resolve = /^\/api\/v1\/approvals\/([^/]+)$/.exec(request.url);
       if (request.method === "POST" && resolve) {
@@ -1112,32 +1161,58 @@ async function main() {
       );
       assert(classified.length === 0, "the classifier ran without a user request");
 
-      // With a clear user request the classifier may approve, but never a shell or secret prompt.
+      // Shells and secret-looking subjects reach the model rather than a category gate.
       const parentApi = globalThis.__AGENTSH_PI__;
+      const userMessages = ["Inspect the development server.", "Follow tmux panes %5 and %6."];
+      const toolArguments = { command: "node server.js" };
       ctx.sessionManager.getBranch = () => [
-        { type: "message", message: { role: "user", content: "Follow tmux pane %5 for me." } },
+        { type: "message", message: { role: "user", content: userMessages[0] } },
+        {
+          type: "message",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: "ASSISTANT_PROSE_NOT_FOR_CLASSIFIER" },
+              { type: "toolCall", name: "bash", arguments: toolArguments, id: "fixture-call" },
+            ],
+          },
+        },
+        {
+          type: "message",
+          message: { role: "toolResult", content: "TOOL_RESULT_NOT_FOR_CLASSIFIER" },
+        },
+        { type: "message", message: { role: "user", content: userMessages[1] } },
       ];
       // A reattach under load can show an earlier prompt again at any time, so these checks go by
       // what each prompt and resolution says rather than by prompt counts.
       const guarded = await parentApi.requestApproval(
         pane({ command: "zsh", cmdline: "-zsh", pane_id: "%6" }),
       );
+      assert(guarded.approved === true, "the classifier's shell decision was ignored");
       assert(
-        guarded.approved === false &&
-          ctx.selectCalls.some((call) => call.title.includes("Running: -zsh")),
-        "a shell pane skipped the user",
+        classified.length === 1 && classified[0].request.subject?.cmdline === "-zsh",
+        "the shell pane did not reach the classifier",
       );
-      assert(classified.length === 0, "a guarded pane reached the classifier");
+      deepStrictEqual(
+        classified[0].recent_user_messages,
+        userMessages.map((text) => ({ text, truncated: false })),
+      );
+      deepStrictEqual(classified[0].recent_tool_calls, [
+        { name: "bash", arguments: toolArguments, truncated: false },
+      ]);
+      const serialized = JSON.stringify(classified[0]);
+      assert(!serialized.includes("ASSISTANT_PROSE_NOT_FOR_CLASSIFIER"));
+      assert(!serialized.includes("TOOL_RESULT_NOT_FOR_CLASSIFIER"));
       const auto = await parentApi.requestApproval(pane());
       assert(
         auto.approved === true && /^auto-approved in Pi \(classifier\)/.test(auto.reason),
         "classifier did not approve: " + JSON.stringify(auto),
       );
       assert(
-        classified[0]?.request?.kind === "pane" &&
-          classified[0].request.subject?.pane_id === "%5" &&
-          !("pane_start" in classified[0].request.subject),
-        "the classifier did not see the pane: " + JSON.stringify(classified[0]),
+        classified[1]?.request?.kind === "pane" &&
+          classified[1].request.subject?.pane_id === "%5" &&
+          !("pane_start" in classified[1].request.subject),
+        "the classifier did not see the pane: " + JSON.stringify(classified[1]),
       );
       const autoResolution = resolutions.find((entry) => entry.id === auto.approval_id);
       assert(
@@ -1145,6 +1220,71 @@ async function main() {
           autoResolution.scope === "once",
         "the classifier approval was not once: " + JSON.stringify(autoResolution),
       );
+
+      // AgentSH child requests use root human messages and the child's own tool calls/task.
+      await parentApi.subagentAdapter.execute(
+        "fixture-delegation",
+        { task: delegatedTask },
+        undefined,
+        () => {},
+        ctx,
+      );
+      const childPane = pane({ pane_id: "%7" });
+      childPane.actor.subagent_id = "agentsh-child-1";
+      const childAnswer = await childApi.requestApproval(childPane);
+      assert(childAnswer.approved === true, "the child's classifier decision was ignored");
+      const childRequest = classified.at(-1);
+      deepStrictEqual(
+        childRequest.recent_user_messages,
+        userMessages.map((text) => ({ text, truncated: false })),
+      );
+      deepStrictEqual(childRequest.recent_tool_calls, [
+        { name: "bash", arguments: childToolArguments, truncated: false },
+      ]);
+      deepStrictEqual(childRequest.subagent_context, {
+        delegated_task: "available",
+        tool_history: "available",
+      });
+      assert(childRequest.subagent_task?.authored_by === "agent");
+      assert(JSON.stringify(childRequest.subagent_task).includes(delegatedTask));
+      assert(!JSON.stringify(childRequest.recent_user_messages).includes(delegatedTask));
+      assert(!JSON.stringify(childRequest).includes("CHILD_PROSE_NOT_FOR_CLASSIFIER"));
+      assert(!JSON.stringify(childRequest).includes("CHILD_RESULT_NOT_FOR_CLASSIFIER"));
+
+      // Nested IDs without a root-owned stream still reach the model with human intent.
+      const nestedPane = pane({ pane_id: "%9" });
+      nestedPane.actor.subagent_id = "agentsh-nested-child";
+      const nestedAnswer = await childApi.requestApproval(nestedPane);
+      assert(nestedAnswer.approved === true, "missing child context forced manual review");
+      const nestedRequest = classified.at(-1);
+      deepStrictEqual(
+        nestedRequest.recent_user_messages,
+        userMessages.map((text) => ({ text, truncated: false })),
+      );
+      deepStrictEqual(nestedRequest.recent_tool_calls, []);
+      assert(nestedRequest.subagent_task === undefined);
+      deepStrictEqual(nestedRequest.subagent_context, {
+        delegated_task: "unavailable",
+        tool_history: "unavailable",
+      });
+
+      // A native child marker cannot turn a delegated role:user task into human consent.
+      const previousParent = process.env.PI_HARNESS_PARENT_SESSION_ID;
+      const rootBranch = ctx.sessionManager.getBranch;
+      const beforeNative = classified.length;
+      try {
+        process.env.PI_HARNESS_PARENT_SESSION_ID = "fixture-native-parent";
+        ctx.sessionManager.getBranch = () => [
+          { type: "message", message: { role: "user", content: delegatedTask } },
+        ];
+        const native = await parentApi.requestApproval(pane({ pane_id: "%8" }));
+        assert(native.approved === false, "a delegated task became human authorization");
+        assert(classified.length === beforeNative, "a child task reached the local classifier");
+      } finally {
+        ctx.sessionManager.getBranch = rootBranch;
+        if (previousParent === undefined) delete process.env.PI_HARNESS_PARENT_SESSION_ID;
+        else process.env.PI_HARNESS_PARENT_SESSION_ID = previousParent;
+      }
 
       // Process approvals show the process and its log.
       ctx.sessionManager.getBranch = () => [];

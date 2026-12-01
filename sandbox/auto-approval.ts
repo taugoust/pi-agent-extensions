@@ -20,6 +20,13 @@ import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
 import { redactCommandLine } from "../shared/redact-command.ts";
 import {
+  approvalTranscript,
+  type ApprovalSubagentContext,
+  type ApprovalSubagentTask,
+  type ApprovalToolCall,
+  type ApprovalUserMessage,
+} from "./approval-transcript.js";
+import {
   approvalActor,
   isLocalApproval,
   localApprovalSubject,
@@ -46,336 +53,6 @@ const CLASSIFIABLE_KINDS = new Set([
   "process",
 ]);
 
-/** Policy rules about credentials, secrets and private material. */
-const SENSITIVE_RULE = /credential|secret|ssh|private|env-file|proc-sensitive/i;
-
-/**
- * Paths that hold credentials or run code later (persistence). Config roots
- * match `.config` and host variants such as `.config-<host>`.
- */
-const PROTECTED_PATHS: RegExp[] = [
-  /(^|\/)\.git\/hooks(\/|$)/,
-  /(^|\/)\.git\/(.*\/)?config(\.worktree)?$/,
-  /(^|\/)\.envrc$/,
-  /(^|\/)\.env(\.[^/]*)?$/,
-  /(^|\/)\.netrc$/,
-  /(^|\/)\.git-credentials$/,
-  /(^|\/)\.ssh(\/|$)/,
-  /(^|\/)\.aws(\/|$)/,
-  /(^|\/)\.config[^/]*\/gcloud(\/|$)/,
-  /(^|\/)\.kube(\/|$)/,
-  /(^|\/)\.gnupg(\/|$)/,
-  /(^|\/)\.config[^/]*\/fish(\/|$)/,
-  // Token and key stores of CLIs, package managers and agents.
-  /(^|\/)gh\/hosts\.yml$/,
-  /(^|\/)glab-cli(\/|$)/,
-  /(^|\/)\.config[^/]*\/(hub|rclone|sops)(\/|$)/,
-  /(^|\/)\.(npmrc|yarnrc\.yml|pypirc|pgpass|vault-token)$/,
-  /(^|\/)\.cargo\/credentials(\.toml)?$/,
-  /(^|\/)\.docker\/config\.json$/,
-  /(^|\/)\.password-store(\/|$)/,
-  /(^|\/)\.local\/share\/keyrings(\/|$)/,
-  /(^|\/)(auth|oauth|\.credentials)\.json$/,
-  /(^|\/)(pi-|pi-codex-|codex-)?accounts\.json$/,
-  new RegExp(
-    String.raw`(^|\/)\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|` +
-      String.raw`zshenv|zlogin|zlogout|login|cshrc|tcshrc)$`,
-  ),
-];
-
-/** Commands that change privileges. Matched by basename. */
-const PRIVILEGE_COMMANDS = new Set([
-  "sudo",
-  "sudoedit",
-  "su",
-  "doas",
-  "pkexec",
-  "run0",
-  "setpriv",
-  "capsh",
-  "chsh",
-  "chfn",
-  "passwd",
-  "newgrp",
-  "gpasswd",
-]);
-
-/**
- * Interactive shells. A pane running one may be at a prompt for anything, including a secret
- * read with `read -s`, so adopting it always goes to the user.
- */
-const SHELL_COMMANDS = new Set([
-  "sh",
-  "bash",
-  "zsh",
-  "fish",
-  "dash",
-  "ash",
-  "ksh",
-  "mksh",
-  "oksh",
-  "pdksh",
-  "yash",
-  "csh",
-  "tcsh",
-  "nu",
-  "nushell",
-  "elvish",
-  "xonsh",
-  "pwsh",
-  "powershell",
-  "ion",
-  "osh",
-  "oil",
-  "ysh",
-  "rc",
-  "es",
-  "murex",
-  "busybox",
-]);
-
-/** Programs that host interactive shells wherever they appear. */
-const TERMINAL_HOSTS = new Set(["login", "tmux", "screen", "zellij", "byobu", "dtach", "abduco"]);
-
-/** REPLs that read input whatever their arguments. */
-const ALWAYS_REPLS = new Set([
-  "ipython",
-  "ipython3",
-  "bpython",
-  "ptpython",
-  "irb",
-  "pry",
-  "ghci",
-  "utop",
-  "iex",
-  "sqlite3",
-  "mysql",
-  "mariadb",
-  "redis-cli",
-  "mongo",
-  "mongosh",
-  "psql",
-  "rlwrap",
-]);
-
-/** Interpreters that are REPLs when started without a script or code to run. */
-const SCRIPT_REPLS = new RegExp(
-  "^(?:" +
-    [
-      "python[0-9.]*",
-      "pypy[0-9.]*",
-      "node",
-      "nodejs",
-      "deno",
-      "bun",
-      "ruby",
-      "perl",
-      "lua[0-9.]*",
-      "luajit",
-      "r",
-      "julia",
-      "erl",
-      "scala",
-      "guile",
-      "racket",
-      "sbcl",
-      "clojure",
-      "clj",
-      "ocaml",
-      "php",
-      "gjs",
-      "tclsh",
-      "wish",
-      "octave",
-      "swipl",
-      "gforth",
-      "ghc",
-    ].join("|") +
-    ")$",
-);
-const CODE_FLAGS = new Set(["-c", "-e", "-m", "-p", "--eval", "--print", "--command"]);
-const INTERACTIVE_FLAGS = new Set(["-i", "--interactive", "-a"]);
-
-/** Tools whose login or credential subcommands prompt for secrets. */
-const LOGIN_TOOLS = new Set([
-  "docker",
-  "podman",
-  "npm",
-  "pnpm",
-  "yarn",
-  "gh",
-  "glab",
-  "az",
-  "gcloud",
-  "aws",
-  "heroku",
-  "vercel",
-  "netlify",
-  "firebase",
-  "fly",
-  "flyctl",
-  "doctl",
-  "wrangler",
-  "huggingface-cli",
-  "cargo",
-]);
-const LOGIN_WORDS = new Set(["login", "adduser", "auth", "configure", "credential"]);
-
-/** Programs that prompt for passwords, passphrases or other secrets. */
-const SECRET_PROMPT_COMMANDS = new Set([
-  ...PRIVILEGE_COMMANDS,
-  "ssh",
-  "scp",
-  "sftp",
-  "mosh",
-  "ssh-add",
-  "ssh-keygen",
-  "ssh-copy-id",
-  "gpg",
-  "gpg2",
-  "gpg-agent",
-  "op",
-  "pass",
-  "gopass",
-  "passage",
-  "age",
-  "rage",
-  "kinit",
-  "vault",
-  "bw",
-  "rbw",
-  "keepassxc-cli",
-  "kpcli",
-  "secret-tool",
-  "systemd-ask-password",
-  "cryptsetup",
-  "read",
-]);
-
-/** Prompt words in a pane title or command line. */
-const SECRET_PROMPT_TEXT = new RegExp(
-  [
-    String.raw`pass(?:word|phrase|code|wd)`,
-    String.raw`\bpin\b`,
-    "secret",
-    String.raw`\btoken\b`,
-    String.raw`\botp\b`,
-    String.raw`\b2fa\b`,
-    "one[- ]time",
-    "verification code",
-    // `read -s` and its option clusters such as `read -rs`.
-    String.raw`\bread\s+(?:-\w*\s+)*-\w*s`,
-  ].join("|"),
-  "i",
-);
-
-function commandName(word: string) {
-  return posixPath.basename(word.replace(/^["'-]+|["']+$/g, "")).toLowerCase();
-}
-
-function argvOf(line: string) {
-  return line
-    .split(/\s+/)
-    .map((word) => word.replace(/^["']+|["']+$/g, ""))
-    .filter(Boolean);
-}
-
-/** Why one command of a pane's foreground job is interactive, if it is. */
-function interactiveReason(argv: string[]): string | undefined {
-  const program = commandName(argv[0] || "");
-  const args = argv.slice(1);
-  const flag = (...names: string[]) => args.some((arg) => names.includes(arg));
-  for (let index = 0; index < argv.length; index++) {
-    const name = commandName(argv[index]!);
-    if (TERMINAL_HOSTS.has(name) && (index === 0 || name !== "login"))
-      return `runs ${name}, which hosts interactive shells`;
-    if (!SHELL_COMMANDS.has(name)) continue;
-    // A shell given a command string or a script runs it and exits; anything else is interactive,
-    // wherever it appears, as in `docker exec -it box bash` or `ssh host zsh`.
-    const rest = argv.slice(index + 1);
-    const runs = rest.some((arg) => /^-[a-z]*c[a-z]*$/i.test(arg) || !arg.startsWith("-"));
-    if (!runs) return `runs the interactive shell ${name}`;
-  }
-  if (program === "script") return "runs script, which records an interactive shell";
-  if (
-    ["docker", "podman", "nerdctl", "kubectl", "oc", "lxc", "incus"].includes(program) &&
-    args.some((arg) => ["exec", "attach", "run", "shell", "console"].includes(arg)) &&
-    args.some((arg) => /^-[a-z]*[it][a-z]*$/i.test(arg) || ["--interactive", "--tty"].includes(arg))
-  )
-    return `runs an interactive ${program} session`;
-  if (
-    (program === "nix" && ["shell", "develop"].includes(args[0] || "")) ||
-    program === "nix-shell"
-  ) {
-    if (!flag("--command", "-c", "--run"))
-      return `runs ${program} ${args[0] || ""} without a command`;
-  }
-  if (ALWAYS_REPLS.has(program)) return `runs the REPL ${program}`;
-  if (SCRIPT_REPLS.test(program)) {
-    const repl =
-      flag(...INTERACTIVE_FLAGS) ||
-      args[0] === "repl" ||
-      (!args.some((arg) => CODE_FLAGS.has(arg)) && !args.some((arg) => !arg.startsWith("-")));
-    if (repl) return `runs the REPL ${program}`;
-  }
-  return undefined;
-}
-
-/** Why one command of a pane's foreground job may prompt for a secret, if it may. */
-function secretPromptReason(argv: string[]): string | undefined {
-  const program = commandName(argv[0] || "");
-  const args = argv.slice(1);
-  for (const word of argv) {
-    const name = commandName(word);
-    if (SECRET_PROMPT_COMMANDS.has(name) || name.startsWith("pinentry") || name.includes("askpass"))
-      return `runs ${name}, which may prompt for a secret`;
-  }
-  if (
-    (program === "mysql" || program === "mariadb") &&
-    args.some((arg) => arg.startsWith("-p") || arg.startsWith("--password"))
-  )
-    return `runs ${program} with a password prompt`;
-  if (program === "psql") return "runs psql, which may prompt for a password";
-  if (program === "git" && args.some((arg) => arg.startsWith("credential")))
-    return "runs git credential, which may prompt for a secret";
-  const login = LOGIN_TOOLS.has(program) && args.find((arg) => LOGIN_WORDS.has(arg));
-  if (login) return `runs ${program} ${login}, which may prompt for a secret`;
-  return undefined;
-}
-
-/**
- * Why a pane or process must go to the user, if it must. The command line of a pane lists every
- * process of its foreground job, separated by " | ", and any of them can make it interactive.
- */
-function localNeverAutoReason(approval: ApprovalRequest): string | undefined {
-  const fields = localApprovalSubject(approval);
-  const kind = (approval.kind || "").trim().toLowerCase();
-  const subject = kind === "pane" ? "pane" : "process";
-  // The command lines, or the bare command name when AgentSH lists none.
-  const lines = (text(fields.cmdline)?.split(" | ") ?? [text(fields.command)]).filter(
-    (value): value is string => Boolean(value?.trim()),
-  );
-  if (!lines.length) return `the ${subject}'s command is unknown`;
-  for (const line of lines) {
-    const argv = argvOf(line);
-    const reason = secretPromptReason(argv) || interactiveReason(argv);
-    if (reason) return `the ${subject} ${reason}`;
-  }
-  for (const value of [...lines, text(fields.title)]) {
-    if (value && SECRET_PROMPT_TEXT.test(value)) return `the ${subject} looks like a secret prompt`;
-  }
-  return undefined;
-}
-
-/** Cloud instance metadata services. */
-const METADATA_DESTINATIONS = [
-  "169.254.169.254",
-  "169.254.170.2",
-  "fd00:ec2::254",
-  "metadata.google.internal",
-  "metadata.azure.com",
-];
-
 type JsonObject = Record<string, unknown>;
 
 function text(value: unknown) {
@@ -384,6 +61,10 @@ function text(value: unknown) {
 
 function stringList(value: unknown) {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+function approvalPath(approval: ApprovalRequest) {
+  return text(approval.fields?.path) || text(approval.target);
 }
 
 function argsOf(approval: ApprovalRequest) {
@@ -396,10 +77,6 @@ function originOf(approval: ApprovalRequest): ApprovalOrigin | undefined {
   return origin && typeof origin === "object" && !Array.isArray(origin) ? origin : undefined;
 }
 
-function approvalPath(approval: ApprovalRequest) {
-  return text(approval.fields?.path) || text(approval.target);
-}
-
 /** Why a request must go to the user without a model call, if it must. */
 export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   const kind = (approval.kind || "").trim().toLowerCase();
@@ -407,44 +84,7 @@ export function neverAutoReason(approval: ApprovalRequest): string | undefined {
   if (rule.toLowerCase().startsWith("base-")) return `base policy rule ${rule}`;
   if (NEVER_AUTO_KINDS.has(kind)) return `${kind} approvals go to the user`;
   if (!CLASSIFIABLE_KINDS.has(kind)) return `unsupported approval kind ${kind || "(none)"}`;
-  if (isLocalApproval(approval)) return localNeverAutoReason(approval);
-  if (SENSITIVE_RULE.test(rule)) return `sensitive rule ${rule}`;
 
-  // Command words: the executable, its arguments and the displayed command line.
-  const words =
-    kind === "command"
-      ? [approval.target, text(approval.fields?.command), ...argsOf(approval)]
-          .filter((v): v is string => typeof v === "string")
-          .flatMap((v) => v.split(/\s+/))
-          .map((v) => v.replace(/^["']|["']$/g, ""))
-          .filter(Boolean)
-      : [];
-  const paths =
-    kind === "file" ? [approvalPath(approval), text(approval.fields?.scope_path)] : words;
-  for (const candidate of paths) {
-    if (!candidate) continue;
-    const normalized = posixPath.normalize(candidate.replace(/\\/g, "/"));
-    if (PROTECTED_PATHS.some((pattern) => pattern.test(normalized)))
-      return `protected path ${candidate}`;
-  }
-  for (const word of words) {
-    const base = posixPath.basename(word);
-    if (PRIVILEGE_COMMANDS.has(base)) return `privilege escalation command ${base}`;
-  }
-  const destinations = [
-    approval.target,
-    approval.fields?.host,
-    approval.fields?.domain,
-    approval.fields?.url,
-    approval.fields?.address,
-    ...(kind === "command" ? argsOf(approval) : []),
-  ]
-    .filter((v): v is string => typeof v === "string")
-    .map((v) => v.toLowerCase());
-  for (const destination of METADATA_DESTINATIONS) {
-    if (destinations.some((value) => value.includes(destination)))
-      return `cloud metadata endpoint ${destination}`;
-  }
   return undefined;
 }
 
@@ -570,12 +210,51 @@ export function linkedWorktrees(fs: AutoApprovalFs, commonDir: string) {
   return result;
 }
 
-/** Files git writes into the shared git dir when a linked worktree commits. */
-function commonDirWriteAllowed(rel: string, worktreeNames: Set<string>) {
-  if (/^(objects|refs|logs)(\/|$)/.test(rel)) return true;
-  if (["packed-refs", "packed-refs.lock", "FETCH_HEAD", "ORIG_HEAD"].includes(rel)) return true;
-  const match = /^worktrees\/([^/]+)(\/|$)/.exec(rel);
-  return Boolean(match && worktreeNames.has(match[1]));
+/** The branch checked out in a worktree, read from its own HEAD file. */
+function checkoutBranch(fs: AutoApprovalFs, checkout: GitCheckout): string | undefined {
+  const head = checkout.linkedName
+    ? `${checkout.commonDir}/worktrees/${checkout.linkedName}/HEAD`
+    : `${checkout.commonDir}/HEAD`;
+  try {
+    return /^ref:\s+(refs\/heads\/\S+)\s*$/m.exec(fs.readFile(head))?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/** A ref may be loose or present only in packed-refs. */
+function refExists(fs: AutoApprovalFs, commonDir: string, ref: string) {
+  if (fs.kind(`${commonDir}/${ref}`) !== undefined) return true;
+  try {
+    return fs
+      .readFile(`${commonDir}/packed-refs`)
+      .split(/\r?\n/)
+      .some((line) => !line.startsWith("#") && !line.startsWith("^") && line.endsWith(` ${ref}`));
+  } catch {
+    return false;
+  }
+}
+
+/** Approve only the requesting worktree's Git data and its current/new branch refs. */
+function commonDirWriteAllowed(
+  fs: AutoApprovalFs,
+  commonDir: string,
+  requester: GitCheckout,
+  rel: string,
+) {
+  if (/^objects\//.test(rel)) return true;
+
+  const admin = /^worktrees\/([^/]+)\/(.+)$/.exec(rel);
+  if (admin && requester.linkedName === admin[1]) {
+    return /^(index(?:\.lock)?|HEAD|logs\/HEAD|locked|gitdir|commondir)$/.test(admin[2]);
+  }
+  if (!requester.linkedName && /^(index(?:\.lock)?|HEAD|logs\/HEAD)$/.test(rel)) return true;
+
+  const ref = rel.startsWith("logs/") ? rel.slice("logs/".length) : rel;
+  if (!ref.startsWith("refs/heads/")) return false;
+  const candidate = ref.endsWith(".lock") ? ref.slice(0, -".lock".length) : ref;
+  const currentBranch = checkoutBranch(fs, requester);
+  return candidate === currentBranch || !refExists(fs, commonDir, candidate);
 }
 
 // ---------------------------------------------------------------------------
@@ -599,8 +278,13 @@ export type AutoApprovalContext = {
   /** Real paths of the session workspace roots. */
   workspaceRoots: string[];
   requester: RequesterContext;
-  /** Latest user message text in the session (untrusted). */
-  latestUserMessage?: string;
+  /** Root-session user messages, oldest first and newest last. */
+  recentUserMessages?: ApprovalUserMessage[];
+  /** Agent tool calls without assistant prose or tool results. */
+  recentToolCalls?: ApprovalToolCall[];
+  /** Explicit agent-authored delegation task for a subagent request. */
+  subagentTask?: ApprovalSubagentTask;
+  subagentContext?: ApprovalSubagentContext;
 };
 
 type RuleApproval = { reason: string; resolution: ApprovalResolution };
@@ -633,25 +317,22 @@ export function ruleApproval(
     reason,
     resolution: { decision: "approve", scope: "once", reason },
   });
-  const ownOnly = Boolean(context.requester.ownWorktreeOnly);
   const requester = context.requester.cwd ? findGitCheckout(fs, context.requester.cwd) : undefined;
-
-  for (const checkout of sessionCheckouts(fs, context.workspaceRoots)) {
+  const sessionRepos = sessionCheckouts(fs, context.workspaceRoots);
+  for (const checkout of sessionRepos) {
     for (const worktree of linkedWorktrees(fs, checkout.commonDir)) {
       if (!isUnder(path, worktree.root)) continue;
       if (hasGitSegment(path.slice(worktree.root.length))) continue;
-      if (ownOnly && requester?.root !== worktree.root) continue;
+      if (context.requester.ownWorktreeOnly && requester?.root !== worktree.root) continue;
       return once(`path is inside linked worktree ${worktree.root} of the session repository`);
     }
-    if (checkout.linkedName && isUnder(path, checkout.commonDir)) {
-      const sameRepo = requester?.commonDir === checkout.commonDir;
-      if (ownOnly && !sameRepo) continue;
-      const names = new Set(ownOnly ? [] : [checkout.linkedName]);
-      if (requester?.linkedName && sameRepo) names.add(requester.linkedName);
-      const rel = path.slice(checkout.commonDir.length + 1);
-      if (commonDirWriteAllowed(rel, names))
-        return once(`git metadata ${rel} of the session's worktree repository`);
-    }
+  }
+  if (!requester || !sessionRepos.some((checkout) => checkout.commonDir === requester.commonDir))
+    return undefined;
+  if (!isUnder(path, requester.commonDir)) return undefined;
+  const rel = path.slice(requester.commonDir.length + 1);
+  if (commonDirWriteAllowed(fs, requester.commonDir, requester, rel)) {
+    return once(`git metadata ${rel} of the requesting worktree repository`);
   }
   return undefined;
 }
@@ -693,7 +374,10 @@ export type ClassifierRequest = {
   };
   /** Login name of the user running Pi, from the Pi process. */
   session_user?: string;
-  latest_user_message?: string;
+  recent_user_messages: ApprovalUserMessage[];
+  recent_tool_calls: ApprovalToolCall[];
+  subagent_task?: ApprovalSubagentTask;
+  subagent_context?: ApprovalSubagentContext;
 };
 
 export type ClassifierVerdict = {
@@ -708,8 +392,6 @@ export type ClassifyFn = (
   request: ClassifierRequest,
   options: { signal: AbortSignal; deadline: number },
 ) => Promise<ClassifierVerdict>;
-
-const USER_MESSAGE_LIMIT = 2000;
 
 let processUser: string | undefined | null = null;
 /** Login name of the user running Pi. The agent can't change it. */
@@ -780,7 +462,31 @@ export function classifierRequest(
   const fields = approval.fields || {};
   const args = argsOf(approval);
   const worktree = context.requester.cwd ? findGitCheckout(fs, context.requester.cwd) : undefined;
-  const user = context.latestUserMessage?.trim();
+  const transcript = approvalTranscript(
+    (context.recentUserMessages || []).map((item) => ({
+      type: "message",
+      message: { role: "user", content: item.text },
+    })),
+    {
+      toolCallBranch: (context.recentToolCalls || []).map((item) => ({
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", name: item.name, arguments: item.arguments }],
+        },
+      })),
+      subagentTask: context.subagentTask,
+      subagentContext: context.requester.kind === "subagent" ? context.subagentContext : undefined,
+    },
+  );
+  transcript.recent_user_messages.forEach((item, index) => {
+    const source = context.recentUserMessages?.at(-transcript.recent_user_messages.length + index);
+    item.truncated ||= Boolean(source?.truncated);
+  });
+  transcript.recent_tool_calls.forEach((item, index) => {
+    const source = context.recentToolCalls?.at(-transcript.recent_tool_calls.length + index);
+    item.truncated ||= Boolean(source?.truncated);
+  });
   return {
     request: {
       kind: (approval.kind || "").trim(),
@@ -808,11 +514,10 @@ export function classifierRequest(
       subagent_id: context.requester.subagentId,
     },
     session_user: sessionUser(),
-    latest_user_message: user
-      ? user.length > USER_MESSAGE_LIMIT
-        ? `${user.slice(0, USER_MESSAGE_LIMIT)}…`
-        : user
-      : undefined,
+    recent_user_messages: transcript.recent_user_messages,
+    recent_tool_calls: transcript.recent_tool_calls,
+    subagent_task: transcript.subagent_task,
+    ...(transcript.subagent_context ? { subagent_context: transcript.subagent_context } : {}),
   };
 }
 
@@ -837,7 +542,20 @@ export type AutoDecision =
       model?: string;
     };
 
-type CacheEntry = { decision: "approve" | "ask"; reason: string };
+type CacheEntry = {
+  decision: "approve" | "ask";
+  reason: string;
+  userDenied?: boolean;
+};
+
+function classifierContextSignature(context: AutoApprovalContext) {
+  return JSON.stringify([
+    context.recentUserMessages || [],
+    context.recentToolCalls || [],
+    context.subagentTask,
+    context.requester.kind === "subagent" ? context.subagentContext : undefined,
+  ]);
+}
 
 export type AutoApproverOptions = {
   enabled: () => boolean;
@@ -935,6 +653,7 @@ export class AutoApprover {
     this.#cache.set(requestSignature(approval, context.requester.cwd), {
       decision: "ask",
       reason: "the user denied this request earlier",
+      userDenied: true,
     });
   }
 
@@ -958,7 +677,11 @@ export class AutoApprover {
     if (rule) return withReason({ action: "approve", source: "rule", ...rule });
 
     const signature = requestSignature(approval, context.requester.cwd);
-    const cached = this.#cache.get(signature);
+    if (this.#cache.get(signature)?.userDenied) {
+      return { action: "ask", source: "cache", reason: "the user denied this request earlier" };
+    }
+    const cacheKey = `${signature}\0${classifierContextSignature(context)}`;
+    const cached = this.#cache.get(cacheKey);
     if (cached?.decision === "approve")
       return withReason({
         action: "approve",
@@ -969,7 +692,7 @@ export class AutoApprover {
     if (cached) return { action: "ask", source: "cache", reason: cached.reason };
 
     const verdict = await this.#classify(approval, context, signal);
-    if (!verdict.failure) this.#cache.set(signature, verdict);
+    if (!verdict.failure) this.#cache.set(cacheKey, verdict);
     if (verdict.decision === "approve" && !verdict.failure)
       return withReason({
         action: "approve",
@@ -990,16 +713,20 @@ export class AutoApprover {
     context: AutoApprovalContext,
     signal?: AbortSignal,
   ): Promise<AutoDecision> {
-    if (!context.latestUserMessage?.trim())
+    if (!context.recentUserMessages?.some((message) => message.text.trim()))
       return { action: "ask", source: "never-auto", reason: "no user request to compare with" };
     // A denial or an earlier "ask" holds for retries and parallel requests of the same pane or
     // process. Approvals are never remembered.
     const signature = requestSignature(approval, context.requester.cwd);
-    const cached = this.#cache.get(signature);
+    if (this.#cache.get(signature)?.userDenied) {
+      return { action: "ask", source: "cache", reason: "the user denied this request earlier" };
+    }
+    const cacheKey = `${signature}\0${classifierContextSignature(context)}`;
+    const cached = this.#cache.get(cacheKey);
     if (cached?.decision === "ask")
       return { action: "ask", source: "cache", reason: cached.reason };
     const verdict = await this.#classify(approval, context, signal);
-    if (verdict.decision === "ask" && !verdict.failure) this.#cache.set(signature, verdict);
+    if (verdict.decision === "ask" && !verdict.failure) this.#cache.set(cacheKey, verdict);
     if (verdict.decision === "approve" && !verdict.failure)
       return withReason({
         action: "approve",
