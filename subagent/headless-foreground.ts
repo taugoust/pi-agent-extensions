@@ -1,4 +1,5 @@
 import { resultPage } from "./result-page.ts";
+import type { SubagentControlMode } from "./control.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
 import { guidanceLaunchEnvironment, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
@@ -1558,6 +1559,30 @@ export class HeadlessForegroundManager {
     } catch {
       return "";
     }
+  }
+  private acceptedPromptReceipt(group: Group, child: Child, controlMode: SubagentControlMode) {
+    return {
+      content: [
+        {
+          type: "text",
+          text:
+            "Prompt accepted by the headless worker. Acceptance does not mean the message " +
+            "has been processed or the work is complete. Continue supervising with " +
+            "status, output, result, or bounded waits.",
+        },
+      ],
+      details: {
+        tui_subagent: true,
+        backend: "native",
+        operation: "prompt",
+        job_id: group.id,
+        child_id: child.childId,
+        control_mode: controlMode,
+        accepted: true,
+        status: child.status,
+        failed: false,
+      },
+    };
   }
   private result(
     group: Group,
@@ -3365,6 +3390,8 @@ export class HeadlessForegroundManager {
             await this.observe(group, child);
             await pause(100);
           }
+        else if (op === "prompt")
+          return this.acceptedPromptReceipt(group, child, params.control_mode ?? "follow_up");
         return this.result(group, child);
       } finally {
         if (acquireResume) this.resuming.delete(child.taskId);

@@ -1206,6 +1206,169 @@ test(
   },
 );
 
+test("headless nonwaiting prompt reports acceptance instead of a missing result", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-prompt-receipt-"));
+  const owner = "prompt-receipt-owner";
+  const store = new TuiWorkerStore(root, true);
+  const manifest: any = {
+    ...identity,
+    ownerSessionId: owner,
+    controlSocket: store.path("control.sock"),
+    controlToken: identity.token,
+    sessionFile: store.path("session.jsonl"),
+    execution: "rpc-headless",
+    presentation: "headless-foreground",
+    processPid: process.pid,
+    processToken: `${process.pid}:fixture`,
+    fifoPath: store.path("stdin.fifo"),
+    foregroundOwner: { pid: process.pid + 1, token: `${process.pid + 1}:fixture` },
+    launchMode: "none",
+  };
+  await writeFile(manifest.sessionFile, "", { mode: 0o600 });
+  await writeFile(manifest.fifoPath, "", { mode: 0o600 });
+  store.writeManifest(manifest);
+  let workerIdle = false;
+  let rejectNextInterrupt = false;
+  const sentPrompts: Array<{ message: string; mode: string; origin: string }> = [];
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => workerIdle,
+    send(message, mode, origin) {
+      sentPrompts.push({ message, mode, origin });
+    },
+    abort() {
+      if (rejectNextInterrupt) {
+        rejectNextInterrupt = false;
+        return Promise.reject(new Error("fixture abort rejected"));
+      }
+      workerIdle = true;
+    },
+    shutdown() {},
+  });
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  manager.activate(owner);
+  manifest.foregroundOwner.token = manager.ownerToken;
+  const child: any = {
+    directory: root,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    attempt: 1,
+    spec: { task: "fixture task", cwd: root },
+    status: "running",
+    started: true,
+    workerAlive: true,
+  };
+  const group: any = {
+    id: identity.groupId,
+    owner,
+    mode: "single",
+    children: [child],
+  };
+  manager.groups.set(group.id, group);
+  manager.manifest = () => manifest;
+  manager.ensureRuntimeIdentity = async () => manifest;
+  manager.runtimeState = async () => "alive";
+  manager.persist = () => {};
+  manager.observe = async () => {
+    child.status = "completed";
+  };
+  manager.result = () => ({
+    content: [{ type: "text", text: "eventual worker result" }],
+    details: { operation: "result", child_id: child.childId, status: child.status },
+  });
+  try {
+    await worker.start();
+    const prompt = async (input: Record<string, unknown>) =>
+      await manager.operation(
+        { operation: "prompt", child_id: child.childId, message: "continue", ...input },
+        owner,
+      );
+    for (const [control_mode, mode] of [
+      ["steer", "steer"],
+      [undefined, "follow_up"],
+      ["interrupt", "steer"],
+    ]) {
+      child.status = "running";
+      const accepted = await prompt({
+        ...(control_mode ? { control_mode } : {}),
+        ...(control_mode === "steer" ? { wait_for_response: false } : {}),
+      });
+      assert.equal(accepted.details.accepted, true);
+      assert.equal(accepted.details.child_id, child.childId);
+      assert.equal(accepted.details.job_id, group.id);
+      assert.equal(accepted.details.control_mode, control_mode ?? "follow_up");
+      assert.equal(accepted.details.status, "running");
+      assert.equal(accepted.details.failed, false);
+      assert.match(accepted.content[0].text, /does not mean.*complete/i);
+      assert.equal(child.status, "running", "acceptance must not claim worker completion");
+      assert.deepEqual(sentPrompts.at(-1), {
+        message: "continue",
+        mode,
+        origin: "parent",
+      });
+    }
+
+    assert.equal(sentPrompts.length, 3);
+    assert.equal(Object.keys(store.readState().receipts).length, 3);
+
+    child.status = "running";
+    const waited = await prompt({ wait_for_response: true });
+    assert.equal(waited.content[0].text, "eventual worker result");
+    assert.equal(waited.details.status, "completed");
+    assert.equal(waited.details.accepted, undefined);
+    assert.deepEqual(sentPrompts.at(-1), {
+      message: "continue",
+      mode: "follow_up",
+      origin: "parent",
+    });
+
+    child.status = "completed";
+    const resumed = await manager.operation(
+      {
+        operation: "resume",
+        task_id: child.taskId,
+        message: "resume work",
+        wait_for_response: false,
+      },
+      owner,
+    );
+    assert.equal(resumed.content[0].text, "eventual worker result");
+    assert.equal(resumed.details.accepted, undefined, "resume receipt behavior must not change");
+
+    const sendsBeforeRejection = sentPrompts.length;
+    rejectNextInterrupt = true;
+    child.status = "running";
+    await assert.rejects(
+      manager.operation(
+        {
+          operation: "prompt",
+          child_id: child.childId,
+          message: "rejected prompt",
+          control_mode: "interrupt",
+          wait_for_response: false,
+        },
+        owner,
+      ),
+      /Headless worker prompt rejected: interrupt_incomplete/,
+    );
+    assert.equal(sentPrompts.length, sendsBeforeRejection);
+    assert.equal(
+      Object.values(store.readState().receipts).filter(
+        (receipt: any) => receipt.response?.code === "interrupt_incomplete",
+      ).length,
+      1,
+      "worker rejection must not be transformed into an accepted prompt receipt",
+    );
+  } finally {
+    await worker.close();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test(
   "headless launch contract cannot authorize a tmux placement or implicit " + "promotion",
   async () => {
