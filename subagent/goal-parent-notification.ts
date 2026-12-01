@@ -5,6 +5,9 @@ import { parsePrRef } from "../workflows/goal/prs.ts";
 type StateRevision = { key: string; revision: string };
 type ParentNotifier = (message: string, states: StateRevision[], wakeParent?: boolean) => boolean;
 type ToolResultRegistrar = (handler: (event: ToolResultEvent) => void) => () => void;
+type ToolCallRegistrar = (
+  handler: (event: { toolCallId: string; toolName: string }) => void,
+) => () => void;
 
 const MAX_NOTIFICATION_BYTES = 1000;
 const ACTION_BUDGET_BYTES = 400;
@@ -174,11 +177,19 @@ export function registerGoalParentNotifications(
   getNotifier: () => ParentNotifier | undefined,
   getBranch: () => unknown[],
   getCurrentTasks?: () => Array<[unknown, unknown, unknown]> | undefined,
+  registerToolCall?: ToolCallRegistrar,
 ): () => void {
   const initialBranch = getBranch();
   let previousTasks = latestTaskState(initialBranch) ?? getCurrentTasks?.();
+  const tasksBeforeCalls = new Map<string, Array<[unknown, unknown, unknown]> | undefined>();
+  const removeToolCall = registerToolCall?.((event) => {
+    if (!["goal_manage", "update_progress"].includes(event.toolName)) return;
+    tasksBeforeCalls.set(event.toolCallId, getCurrentTasks?.() ?? previousTasks);
+  });
   let previousReport = latestExplicitReport(initialBranch);
   const handleResult = (event: ToolResultEvent) => {
+    const capturedTasks = tasksBeforeCalls.get(event.toolCallId);
+    tasksBeforeCalls.delete(event.toolCallId);
     if (event.isError) return;
     const tools = ["goal_pr", "goal_manage", "update_progress", "notify_parent", "goal_wait"];
     if (!tools.includes(event.toolName)) return;
@@ -198,9 +209,13 @@ export function registerGoalParentNotifications(
     }
     const tasks = taskState(event);
     if (tasks !== undefined) {
-      const changed = fingerprint(tasks) !== fingerprint(previousTasks);
-      if (!changed) return;
-      const wake = taskChangeNeedsWake(previousTasks, tasks);
+      const priorTasks = capturedTasks ?? previousTasks;
+      const changed = fingerprint(tasks) !== fingerprint(priorTasks);
+      if (!changed) {
+        previousTasks = tasks;
+        return;
+      }
+      const wake = taskChangeNeedsWake(priorTasks, tasks);
       previousTasks = tasks;
       if (explicitReport && fingerprint(explicitReport) !== fingerprint(previousReport)) {
         previousReport = explicitReport;
@@ -244,5 +259,9 @@ export function registerGoalParentNotifications(
       );
     }
   };
-  return register(handleResult);
+  const removeToolResult = register(handleResult);
+  return () => {
+    removeToolCall?.();
+    removeToolResult();
+  };
 }

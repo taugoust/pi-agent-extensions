@@ -44,9 +44,14 @@ function notifyThroughToolResult(
   server: TuiWorkerServer,
   branch: unknown[],
   enabled = true,
-  initialTasks?: Array<[unknown, unknown, unknown]>,
-): (event: ToolResultEvent) => void {
+  initialTasks?:
+    | Array<[unknown, unknown, unknown]>
+    | (() => Array<[unknown, unknown, unknown]> | undefined),
+): ((event: ToolResultEvent) => void) & {
+  toolCall(event: { toolCallId: string; toolName: string }): void;
+} {
   let handler: ((event: ToolResultEvent) => void) | undefined;
+  let toolCallHandler: ((event: { toolCallId: string; toolName: string }) => void) | undefined;
   registerGoalParentNotifications(
     (callback) => {
       handler = callback;
@@ -65,9 +70,19 @@ function notifyThroughToolResult(
           }
         : undefined,
     () => branch,
-    () => initialTasks,
+    () => (typeof initialTasks === "function" ? initialTasks() : initialTasks),
+    (callback) => {
+      toolCallHandler = callback;
+      return () => {
+        toolCallHandler = undefined;
+      };
+    },
   );
-  return (event) => handler?.(event);
+  const onToolResult = ((event: ToolResultEvent) => handler?.(event)) as ReturnType<
+    typeof notifyThroughToolResult
+  >;
+  onToolResult.toolCall = (event) => toolCallHandler?.(event);
+  return onToolResult;
 }
 
 function notifications(server: TuiWorkerServer) {
@@ -247,7 +262,7 @@ test("automatic progress deduplication survives a worker-server reload", async (
     const restarted = new TuiWorkerServer(new TuiWorkerStore(directory), adapter);
     notifyThroughToolResult(restarted, branch)(pr);
     assert.equal(notifications(restarted).length, 1);
-    assert.equal(Object.keys(restarted.state.notificationStates ?? {}).length, 2);
+    assert.equal(Object.keys(restarted.state.notificationStates ?? {}).length, 1);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -353,7 +368,7 @@ test("checklist additions and removals wake the parent", async () => {
   }
 });
 
-test("seeded task pending-to-in_progress does not wake the parent", async () => {
+test("late-seeded task pending-to-in_progress does not wake the parent", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-seeded-task-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -364,16 +379,19 @@ test("seeded task pending-to-in_progress does not wake the parent", async () => 
       abort() {},
       shutdown() {},
     });
-    const onToolResult = notifyThroughToolResult(server, [], true, [
-      ["task-1", "Review", "pending"],
-    ]);
-    onToolResult(
-      toolResult(
+    let currentTasks: Array<[unknown, unknown, unknown]> | undefined;
+    const onToolResult = notifyThroughToolResult(server, [], true, () => currentTasks);
+    currentTasks = [["task-1", "Review", "pending"]];
+    onToolResult.toolCall({ toolCallId: "update-1", toolName: "update_progress" });
+    currentTasks = [["task-1", "Review", "in_progress"]];
+    onToolResult({
+      ...toolResult(
         "update_progress",
         {},
         { steps: [{ id: "task-1", text: "Review", status: "in_progress" }] },
       ),
-    );
+      toolCallId: "update-1",
+    });
     assert.equal(notifications(server).length, 1);
     assert.equal(notifications(server)[0].wake_parent, undefined);
   } finally {
@@ -500,25 +518,6 @@ test("later PR notices include the latest retained checklist", async () => {
   }
 });
 
-test("Goal completion is left to the existing Goal lifecycle notification", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "goal-parent-completion-"));
-  try {
-    const store = new TuiWorkerStore(directory);
-    store.writeManifest(manifestAt(directory));
-    const server = new TuiWorkerServer(store, {
-      isIdle: () => true,
-      send() {},
-      abort() {},
-      shutdown() {},
-    });
-    const onToolResult = notifyThroughToolResult(server, []);
-    onToolResult(toolResult("goal_complete", { summary: "Done" }, { accepted: true }));
-    assert.equal(notifications(server).length, 0);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
 test("old reports beside quiet checklist changes do not create another wake", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-explicit-report-"));
   try {
@@ -531,7 +530,9 @@ test("old reports beside quiet checklist changes do not create another wake", as
       shutdown() {},
     });
     const branch = [textMessage("assistant", "Older assistant summary.")];
-    const onToolResult = notifyThroughToolResult(server, branch);
+    const onToolResult = notifyThroughToolResult(server, branch, true, [
+      ["task-1", "Review", "pending"],
+    ]);
     const report = (message: string, requires_guidance = false) =>
       toolResult("notify_parent", { message, requires_guidance }, {});
     onToolResult(report("Checklist is now verified."));

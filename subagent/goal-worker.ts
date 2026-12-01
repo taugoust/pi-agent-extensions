@@ -349,6 +349,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
           ? tasks.map((task) => [task.id ?? null, task.text ?? "", task.status ?? ""])
           : undefined;
       },
+      (handler) => pi.on("tool_call", handler as any),
     );
     current = true;
     server = await serveGoalWorker({
