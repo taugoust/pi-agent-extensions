@@ -92,6 +92,7 @@ const originalWrite = process.stdout.write;
 const listenerCounts = new Map(
   ["exit", "SIGINT", "SIGTERM"].map((event) => [event, process.listenerCount(event)]),
 );
+const stdinDataListeners = process.stdin.listenerCount("data");
 
 process.stdout.write = function (chunk) {
   writes.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk));
@@ -110,11 +111,30 @@ try {
     },
   );
   await new Promise((resolve) => setTimeout(resolve, 200));
+
+  await sessionHandlers[0](
+    { type: "session_start", reason: "startup" },
+    {
+      hasUI: true,
+      mode: "rpc",
+      ui: {
+        setEditorComponent() {
+          editorCalls += 1;
+        },
+      },
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
 } finally {
   process.stdout.write = originalWrite;
 }
 
-assert.equal(editorCalls, 0, "non-interactive session configured an editor component");
+assert.equal(editorCalls, 0, "non-TUI session configured an editor component");
+assert.equal(
+  process.stdin.listenerCount("data"),
+  stdinDataListeners,
+  "non-TUI session registered a terminal input listener",
+);
 assert.deepEqual(writes, [], "non-interactive session wrote terminal control bytes to stdout");
 for (const [event, count] of listenerCounts) {
   assert.equal(
@@ -148,6 +168,7 @@ try {
     {},
     {
       hasUI: true,
+      mode: "tui",
       ui: {
         setEditorComponent(factory) {
           editor = factory(tui, {}, {});
