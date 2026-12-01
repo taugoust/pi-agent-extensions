@@ -71,12 +71,7 @@ export function modeDeliveryNotice(
       sentences.push(formatFailure(failure));
     }
     const remaining = failed - Math.min(failed, 3);
-    if (remaining)
-      sentences.push(
-        `There ${remaining === 1 ? "is" : "are"} ${remaining} additional failure${
-          remaining === 1 ? "" : "s"
-        } not shown.`,
-      );
+    if (remaining) sentences.push(additionalFailures(remaining));
     if (applied) sentences.push(`Permission mode updated for ${workerCount(applied)}.`);
   }
   if (stopped)
@@ -86,23 +81,12 @@ export function modeDeliveryNotice(
 }
 
 function formatFailure(failure: ModeDelivery["failed"][number]): string {
-  const childId = plainText(failure.childId) || "Unknown worker";
-  const errors = failure.error
-    .split(/\r?\n/)
-    .map((line) => plainText(line).replace(/^Error\s+/i, ""))
-    .filter(Boolean);
-  const details = errors.length ? errors : ["the reason is unavailable"];
-  return [`Worker ${childId} could not be updated.`, ...details.map((error) => `  ${error}`)].join(
-    "\n",
-  );
+  const errors = failure.error.split(/\r?\n/).map((line) => line.replace(/^Error: /, ""));
+  return [`Worker ${failure.childId} could not be updated.`, ...errors].join("\n");
 }
 
-function plainText(value: string): string {
-  return value
-    .replace(/[:;—]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[.!?]+$/, "");
+function additionalFailures(count: number): string {
+  return `And ${count} more.`;
 }
 
 function workerCount(count: number): string {

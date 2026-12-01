@@ -54,6 +54,25 @@ test("mixed live, stopped and failing workers are reported per child", async () 
   assert.equal(modeDeliveryNotice({ applied: [], stopped: [], failed: [] }), undefined);
 });
 
+test("failure diagnostics preserve paths and punctuation", () => {
+  const childId = "worker:/tmp/worker";
+  const notice = modeDeliveryNotice({
+    applied: [],
+    stopped: [],
+    failed: [
+      {
+        childId,
+        error: "Error: connect: /tmp/worker; retry—later\nCaused by: timeout",
+      },
+    ],
+  })!;
+
+  assert.equal(notice.level, "error");
+  assert.ok(notice.text.includes(childId));
+  assert.ok(notice.text.includes("connect: /tmp/worker; retry—later\nCaused by: timeout"));
+  assert.ok(!notice.text.includes("Error: connect:"));
+});
+
 test(
   "native fan-out skips a stale lost worker by process identity and still updates the live " +
     "one",
