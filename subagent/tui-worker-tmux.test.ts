@@ -650,7 +650,7 @@ test(
         }
       });
       await t.test(
-        "dead worker without cleanup proof refuses reap rather than orphaning unknown jobs",
+        "hard-killed worker without cleanup proof reaps only once it owns no running jobs",
         async () => {
           await rm(join(root, "reaped.json"), { force: true });
           await rm(join(root, "state.json"), { force: true });
@@ -658,12 +658,36 @@ test(
             manifest.sessionFile,
             `${JSON.stringify({ type: "session", id: "known-session" })}\n`,
           );
-          const f = fixture([dead]);
-          await assert.rejects(
-            f.backend.reap(manifest),
-            /inventory is unknown.*explicitly inspect\/adopt/,
+          const agentDir = await mkdtemp(join(tmpdir(), "hard-killed-agent-"));
+          const job = join(
+            agentDir,
+            "state",
+            "background-jobs-v1",
+            "jobs",
+            `job-${"a".repeat(24)}`,
           );
-          assert.equal(f.kills(), 0);
+          await mkdir(job, { recursive: true });
+          await writeFile(
+            join(job, "metadata.json"),
+            JSON.stringify({ sessionId: "known-session" }),
+          );
+          const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+          process.env.PI_CODING_AGENT_DIR = agentDir;
+          try {
+            const running = fixture([dead]);
+            await assert.rejects(running.backend.reap(manifest), /running jobs/);
+            assert.equal(running.kills(), 0);
+            await writeFile(join(job, "result.json"), "{}");
+            const finished = fixture([dead]);
+            await finished.backend.reap(manifest);
+            assert.equal(finished.kills(), 1);
+          } finally {
+            if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+            else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+            await rm(agentDir, { recursive: true, force: true });
+            await rm(join(root, "reaped.json"), { force: true });
+            await rm(join(root, "state.json"), { force: true });
+          }
         },
       );
       await t.test(

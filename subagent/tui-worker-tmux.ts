@@ -1334,7 +1334,10 @@ export class TuiWorkerTmux {
           throw new Error(
             `Worker still owns running jobs (${running.join(", ")}). Resolve them before reap.`,
           );
-        if (!options.force && !(noCleanupRecord && running === undefined)) throw error;
+        // A hard-killed worker never writes a cleanup record. Its pane proves it
+        // exited, so with no jobs left running a normal reap may finish it.
+        // Descendants and worktrees are checked before this boundary.
+        if (!options.force && !(noCleanupRecord && !running?.length)) throw error;
       }
     };
     let info;
