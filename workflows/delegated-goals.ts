@@ -711,8 +711,8 @@ export class DelegatedGoalRegistry {
     if (!intent) return null;
     const { action, entryId: affectedGoalId } = intent;
     return (
-      `Dedicated child delivery requires reconciliation (${action}, goal ${affectedGoalId}); ` +
-      "mutations and execution for this goal are blocked to prevent duplicate execution"
+      `Dedicated child delivery requires reconciliation (${action}, goal ${affectedGoalId}).\n` +
+      "This Goal is blocked to prevent duplicate execution."
     );
   }
 
