@@ -3294,10 +3294,12 @@ export default function (pi: ExtensionAPI) {
                   expectedActivationId,
                   expectedPolicyRevision: before.policyRevision,
                 });
-              return resumeRestoredGoal(
+              const resumed = await resumeRestoredGoal(
                 () => request("observe"),
                 () => request("resume", { entry, expectedGoalId, expectedActivationId }),
               );
+              manager.goalResumed(sessionId, child, entry.id);
+              return resumed;
             },
             pause: async (expectedGoalId, expectedActivationId) => {
               await request("pause", { expectedGoalId, expectedActivationId });

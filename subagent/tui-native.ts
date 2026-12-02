@@ -3481,6 +3481,14 @@ export class TuiNativeManager {
     )
       throw new ManagedGoalStopPendingError();
   }
+  /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
+  goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { g, c } = this.goalManifest(owner, child, entryId, true);
+    if (!g.cancelled && c.state !== "cancelled") return;
+    g.cancelled = false;
+    if (c.state === "cancelled") c.state = "waiting";
+    this.save(g);
+  }
   async stopGoal(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { g, c, m } = this.goalManifest(owner, child, entryId, true);
     if (c.reaped || (await this.tmux.inspect(m)).dead) {
