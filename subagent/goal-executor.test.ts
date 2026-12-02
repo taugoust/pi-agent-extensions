@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDelegatedGoalExecutor, type GoalChildHandle } from "./goal-executor.ts";
+import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 import { createGoalQuestions } from "../workflows/goal-questions.ts";
 const entry = (id: string): DelegatedGoalEntry => ({
@@ -221,6 +222,130 @@ test("resume pauses a stale active goal left by a stopped coordinator", async ()
   assert.equal(resumed.childId, "child");
   assert.equal(paused, 1);
   assert.equal(status, "active");
+});
+
+test("resume stops a fresh worker that is busy with an already paused goal", async () => {
+  let activation = 1,
+    status: "active" | "paused" = "paused",
+    busy = true,
+    paused = 0;
+  const snapshot = () => ({
+    goalId: "logical-goal",
+    activationId: `activation-${activation}`,
+    status,
+    executionStopped: status !== "active" && !busy,
+    waiting: null,
+  });
+  const handle: GoalChildHandle = {
+    managed: true,
+    model: "owning-provider/model",
+    identity: {
+      sessionId: "owner",
+      runtimeId: "worker-runtime",
+      taskId: "task",
+      childId: "child",
+      jobId: "normal-group",
+      attempt: 1,
+      workerEpoch: "worker-epoch",
+    },
+    async start() {
+      return snapshot();
+    },
+    async resume() {
+      assert.equal(busy, false, "resume starts from a stopped worker");
+      status = "active";
+      activation++;
+      return snapshot();
+    },
+    async pause() {
+      // The managed pause also stops the worker's current run.
+      paused++;
+      status = "paused";
+      busy = false;
+      return snapshot();
+    },
+    async observe() {
+      return snapshot();
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "parent",
+    async launch() {
+      return handle;
+    },
+    async recover() {
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  const e = entry("busy-paused-goal");
+  e.child = { taskId: "task", childId: "child", jobId: "normal-group", attempt: 1, model: "m" };
+  const resumed = await executor.resume(e);
+  assert.equal(resumed.childId, "child");
+  assert.equal(paused, 1);
+  assert.equal(status, "active");
+});
+
+test("a resume that fails before the goal runs reports no effect after a verified stop", async () => {
+  let stopped = 0;
+  const handle: GoalChildHandle = {
+    managed: true,
+    model: "owning-provider/model",
+    identity: {
+      sessionId: "owner",
+      runtimeId: "worker-runtime",
+      taskId: "task",
+      childId: "child",
+      jobId: "normal-group",
+      attempt: 1,
+      workerEpoch: "worker-epoch",
+    },
+    async start() {
+      throw new Error("unused");
+    },
+    async resume() {
+      throw new Error("the goal must not be resumed");
+    },
+    // This worker never becomes idle, so resume must refuse.
+    async pause() {
+      return {
+        goalId: "g",
+        activationId: "a",
+        status: "paused",
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async observe() {
+      return {
+        goalId: "g",
+        activationId: "a",
+        status: "paused",
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async stop() {
+      stopped++;
+    },
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "parent",
+    async launch() {
+      return handle;
+    },
+    async recover() {
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  const e = entry("never-idle-goal");
+  e.child = { taskId: "task", childId: "child", jobId: "normal-group", attempt: 1, model: "m" };
+  await assert.rejects(executor.resume(e), (error) => isDelegatedGoalNoEffectError(error));
+  assert.equal(stopped, 1);
 });
 
 test("one goal observation failure does not disable unrelated goal execution", async () => {

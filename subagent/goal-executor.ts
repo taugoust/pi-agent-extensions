@@ -1,6 +1,7 @@
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { sameGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 export type ChildGoalSnapshot = {
   goalId: string;
@@ -180,6 +181,8 @@ export function createDelegatedGoalExecutor(options: {
       resume ? structuredClone(entry.child!) : undefined,
     );
     const id = structuredClone(handle.identity);
+    // Set once the goal itself is started or resumed in the new worker.
+    let goalActivated = false;
     try {
       if (
         typeof handle.model !== "string" ||
@@ -216,10 +219,11 @@ export function createDelegatedGoalExecutor(options: {
       let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
-      if (restored?.status === "active") {
-        // The previous execution is verified stopped above, so an active goal
-        // restored from its session is stale. A cancelled or lost coordinator
-        // never paused it. Pause it in this fresh worker before resuming.
+      if (restored && restored.status !== "complete" && !restored.executionStopped) {
+        // The previous execution is verified stopped above. The fresh worker can
+        // still be busy: a cancelled or lost coordinator never paused its goal,
+        // or startup messages are running. Pausing stops that run in this fresh
+        // worker, and is a no-op on an already paused goal.
         restored = validate(
           await handle.pause(restored.goalId, restored.activationId),
           restored.goalId,
@@ -229,6 +233,7 @@ export function createDelegatedGoalExecutor(options: {
         throw new Error("Goal Resume requires verified stopped execution");
       // Goal identity is stable. Bind the new activation separately; the native
       // worker epoch still fences this exact process/attempt.
+      goalActivated = true;
       let snapshot = validate(
         await (resume
           ? handle.resume(restored!.goalId, restored!.activationId)
@@ -276,6 +281,10 @@ export function createDelegatedGoalExecutor(options: {
         // Keep the cause. The stop failure alone hides why the launch failed.
         throw new Error(`${errorText(error)}\n${errorText(stopError)}`);
       }
+      // The goal never ran in the new worker, and that worker is verifiably
+      // stopped, so this attempt left nothing behind. Saying so clears the
+      // write-ahead intent, so the goal isn't blocked for reconciliation.
+      if (!goalActivated) throw new DelegatedGoalNoEffectError(errorText(error));
       throw error;
     }
   }
