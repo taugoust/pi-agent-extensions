@@ -203,7 +203,9 @@ export function createDelegatedGoalExecutor(options: {
                 id.attempt === entry.child!.attempt &&
                 id.childId === entry.child!.childId &&
                 id.jobId === entry.child!.jobId) ||
-              (id.attempt === entry.child!.attempt + 1 &&
+              // Later than the recorded attempt. Failed resumes can leave stopped
+              // attempts in between, so the number may skip.
+              (id.attempt > entry.child!.attempt &&
                 id.childId !== entry.child!.childId &&
                 (!previous || id.workerEpoch !== previous.identity.workerEpoch))
             )))

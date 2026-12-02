@@ -305,8 +305,11 @@ type RetainedGroupIndex = {
     attempt: number;
     launchNoEffect?: true;
     reaped?: true;
+    state?: Child["state"];
   }>;
 };
+/** Child states whose execution has ended. */
+const STOPPED_CHILD_STATES = new Set<Child["state"]>(["completed", "failed", "cancelled", "lost"]);
 type NativeOwnerLock = {
   owner: string;
   lock: string;
@@ -639,13 +642,16 @@ export class TuiNativeManager {
   private indexRetainedGroup(group: Group) {
     this.retainedGroups.set(group.id, {
       owner: group.owner,
-      children: group.children.map(({ childId, taskId, attempt, launchNoEffect, reaped }) => ({
-        childId,
-        taskId,
-        attempt: attempt ?? 1,
-        ...(launchNoEffect ? { launchNoEffect } : {}),
-        ...(reaped ? { reaped } : {}),
-      })),
+      children: group.children.map(
+        ({ childId, taskId, attempt, launchNoEffect, reaped, state }) => ({
+          childId,
+          taskId,
+          attempt: attempt ?? 1,
+          state,
+          ...(launchNoEffect ? { launchNoEffect } : {}),
+          ...(reaped ? { reaped } : {}),
+        }),
+      ),
     });
   }
   private loadRetainedGroup(id: string): Group | undefined {
@@ -1206,21 +1212,24 @@ export class TuiNativeManager {
     }
     return latest;
   }
-  /** With skipReaped, a reaped later attempt does not supersede an unreaped one. A failed
-   * Goal resume can leave such an attempt that the Goal never recorded. */
+  /** With skipStopped, a later attempt that is reaped or stopped does not supersede an
+   * unreaped one. A failed Goal resume can leave such an attempt that the Goal never
+   * recorded. Only a later attempt that may still run supersedes. */
   private isCurrentTaskAttempt(
     owner: string,
     group: Group,
     child: Child,
-    skipReaped = false,
+    skipStopped = false,
   ): boolean {
     let latest: { groupId: string; childId: string; attempt: number } | undefined;
     let ambiguous = false;
-    const skipReapedLater = skipReaped && child.reaped !== true;
+    const skipStoppedLater = skipStopped && child.reaped !== true;
+    const stopped = (retained: RetainedGroupIndex["children"][number]) =>
+      retained.reaped === true || STOPPED_CHILD_STATES.has(retained.state ?? "pending");
     const skipped = (retained: RetainedGroupIndex["children"][number]) =>
       retained.taskId !== child.taskId ||
       retained.launchNoEffect === true ||
-      (skipReapedLater && retained.reaped === true && retained.childId !== child.childId);
+      (skipStoppedLater && retained.childId !== child.childId && stopped(retained));
     const consider = (candidate: { id: string; children: RetainedGroupIndex["children"] }) => {
       for (const retained of candidate.children) {
         if (skipped(retained)) continue;
@@ -1252,6 +1261,7 @@ export class TuiNativeManager {
           attempt: retained.attempt ?? 1,
           ...(retained.launchNoEffect ? { launchNoEffect: retained.launchNoEffect } : {}),
           ...(retained.reaped ? { reaped: retained.reaped } : {}),
+          state: retained.state,
         })),
       });
     }

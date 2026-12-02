@@ -26,3 +26,6 @@ checkout. Claude auth is read from the real Claude config and never copied.
 | `E2E_EVIDENCE_DIR`      | `$TMPDIR/pae-goal-lifecycle`            | Where logs and snapshots go                                |
 
 Stop a kept root with `node tests/live/goal-lifecycle/ctl.mjs ROOT stop`.
+
+`orphan-attempt.mjs` covers a Goal whose coordinator was killed, with a stopped later attempt the
+Goal never recorded, as failed resumes leave behind. Resume must launch a new attempt past it.
