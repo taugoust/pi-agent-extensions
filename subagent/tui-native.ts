@@ -1999,7 +1999,12 @@ export class TuiNativeManager {
       c.cleanupWorktreeRequested = true;
       this.save(g);
     }
-    const cleanup = c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true;
+    // A newer attempt resumed this task's session, so it owns the session's
+    // workers and worktrees. Reaping the old attempt leaves their cleanup to it.
+    const superseded = this.newerAttempt(g.owner, c);
+    const cleanup =
+      !superseded &&
+      (c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true);
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
@@ -2033,6 +2038,15 @@ export class TuiNativeManager {
     }
     // Ordinary profiles release only the worker lease and retain the Git worktree.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
+  }
+  /** Another unreaped attempt of the same task is newer than this child. */
+  private newerAttempt(owner: string, c: Child): boolean {
+    for (const group of this.groups.values()) {
+      if (group.owner !== owner) continue;
+      for (const other of group.children)
+        if (other.taskId === c.taskId && (other.attempt ?? 1) > (c.attempt ?? 1)) return true;
+    }
+    return false;
   }
   private async reconcileWorktrees(
     g: Group,
