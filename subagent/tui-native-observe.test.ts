@@ -2047,7 +2047,7 @@ test(
   },
 );
 
-test("a reaped unrecorded attempt does not supersede the Goal's recorded attempt", async () => {
+test("a stopped unrecorded attempt does not supersede the Goal's recorded attempt", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-orphan-attempt-"));
   const owner = "orphan-parent";
   const taskId = `subagent-task-${"a".repeat(24)}`;
@@ -2098,6 +2098,10 @@ test("a reaped unrecorded attempt does not supersede the Goal's recorded attempt
     assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild), false);
     assert.equal(manager.nextTaskAttempt(owner, recordedChild), 3);
     orphan.children[0].reaped = false;
+    orphan.children[0].state = "cancelled";
+    manager.indexRetainedGroup(orphan);
+    assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild, true), true);
+    orphan.children[0].state = "running";
     manager.indexRetainedGroup(orphan);
     assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild, true), false);
   } finally {

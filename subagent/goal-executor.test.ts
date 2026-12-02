@@ -534,3 +534,61 @@ test(
     await assert.rejects(executor.pause(a), /Stale dedicated goal child binding/);
   },
 );
+
+test("resume accepts an attempt number past stopped orphan attempts", async () => {
+  let activation = 1,
+    status: "active" | "paused" = "paused";
+  const snapshot = () => ({
+    goalId: "logical-goal",
+    activationId: `activation-${activation}`,
+    status,
+    executionStopped: status !== "active",
+    waiting: null,
+  });
+  // The Goal records attempt 1. Failed resumes left attempts 2 and 3, so the
+  // fresh worker is attempt 4.
+  const handle: GoalChildHandle = {
+    model: "owning-provider/model",
+    identity: {
+      sessionId: "owner",
+      runtimeId: "parent",
+      taskId: "task",
+      childId: "child-4",
+      jobId: "group-4",
+      attempt: 4,
+      workerEpoch: "worker-epoch-4",
+    },
+    async start() {
+      return snapshot();
+    },
+    async resume() {
+      status = "active";
+      activation++;
+      return snapshot();
+    },
+    async pause() {
+      status = "paused";
+      return snapshot();
+    },
+    async observe() {
+      return snapshot();
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "parent",
+    async launch() {
+      return handle;
+    },
+    async recover() {
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  const e = entry("orphaned-goal");
+  e.child = { taskId: "task", childId: "child-1", jobId: "group-1", attempt: 1, model: "m" };
+  const resumed = await executor.resume(e);
+  assert.equal(resumed.attempt, 4);
+  assert.equal(status, "active");
+});
