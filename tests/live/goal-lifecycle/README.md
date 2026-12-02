@@ -24,8 +24,17 @@ checkout. Claude auth is read from the real Claude config and never copied.
 | `E2E_CLAUDE_CONFIG_DIR` | `~/.claude`                             | Claude config for claude-bridge auth                       |
 | `E2E_RESUME_DELAY_MS`   | `3000`                                  | Test-only delay before resume observes, like a slow parent |
 | `E2E_EVIDENCE_DIR`      | `$TMPDIR/pae-goal-lifecycle`            | Where logs and snapshots go                                |
+| `E2E_PARENT_MODEL`      | `e2e/driver` (scripted)                 | A real parent model as `provider/model` instead            |
 
 Stop a kept root with `node tests/live/goal-lifecycle/ctl.mjs ROOT stop`.
 
 `orphan-attempt.mjs` covers a Goal whose coordinator was killed, with a stopped later attempt the
 Goal never recorded, as failed resumes leave behind. Resume must launch a new attempt past it.
+
+`interface.mjs` tests the Goal interface the way a user meets it. The parent is a real haiku model
+(`E2E_PARENT_MODEL` defaults to `claude-bridge/claude-haiku-5-5` there) and gets plain prompts and
+`/goal` commands. It covers a current goal run to completion, `/goal pause` and `/goal resume`,
+`goal_wait` on a background job, `/goal clear`, and a saved goal created, started, paused, resumed,
+listed, reaped, updated and deleted by plain request. Checks read files and session state, never the
+model's wording. It also checks that every model turn in every session was the parent model.
+Scenarios are independent, so one failure does not stop the rest.
