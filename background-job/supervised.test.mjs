@@ -97,6 +97,61 @@ assert.deepEqual(
   [currentWatchId, staleWatchId].sort(),
 );
 assert.deepEqual(observedBackendJobs.sort(), [currentWatchId, staleWatchId].sort());
+const getRaceId = "job-cccccccccccccccccccccccc";
+const getRaceMetadata = watchMetadata(getRaceId, process.pid, currentControllerToken);
+let getRaceCurrentMetadata = getRaceMetadata;
+const typedGoneService = {
+  store: {
+    async listIdsReadOnly() {
+      return [getRaceId];
+    },
+    async readMetadata() {
+      if (getRaceCurrentMetadata) return getRaceCurrentMetadata;
+      throw Object.assign(new Error("missing job"), { code: "ENOENT" });
+    },
+  },
+  async get() {
+    getRaceCurrentMetadata = undefined;
+    throw Object.assign(new Error("job already removed"), {
+      code: "BACKGROUND_JOB_NOT_FOUND",
+    });
+  },
+};
+assert.deepEqual(
+  await readOwnedWatchRunners(typedGoneService, ownerSession, currentControllerToken),
+  [],
+);
+const backendGoneService = {
+  store: {
+    async listIdsReadOnly() {
+      return [getRaceId];
+    },
+    async readMetadata() {
+      return getRaceMetadata;
+    },
+  },
+  async get() {
+    throw Object.assign(new Error("backend socket missing"), { code: "ENOENT" });
+  },
+};
+await assert.rejects(
+  readOwnedWatchRunners(backendGoneService, ownerSession, currentControllerToken),
+  /backend socket missing/,
+);
+const changedMetadataService = {
+  ...backendGoneService,
+  async get() {
+    getRaceCurrentMetadata = { ...getRaceMetadata, sessionId: "changed-owner" };
+    throw Object.assign(new Error("job already removed"), {
+      code: "BACKGROUND_JOB_NOT_FOUND",
+    });
+  },
+};
+getRaceCurrentMetadata = getRaceMetadata;
+await assert.rejects(
+  readOwnedWatchRunners(changedMetadataService, ownerSession, currentControllerToken),
+  /metadata changed during shutdown cleanup/,
+);
 const absentInventory = {
   store: {
     async listIdsReadOnly() {
@@ -2313,7 +2368,7 @@ try {
     await heldStateLock;
   }
   execFileSync(tmux, ["-S", privateSocket, "kill-pane", "-t", protectedPane]);
-  const cleaned = await store.withRuntimeLock(
+  const stateCleanupResult = await store.withRuntimeLock(
     async (assertRuntimeOwned) =>
       await store.tryWithStateLock(async (assertStateOwned) =>
         manager.backend.cleanupPrivateRuntime(lockedService.launch, async () => {
@@ -2322,7 +2377,7 @@ try {
         }),
       ),
   );
-  assert.deepEqual(cleaned, { acquired: true, value: true });
+  assert.deepEqual(stateCleanupResult, { acquired: true, value: true });
   const cleanedAgain = await store.withRuntimeLock(
     async (assertRuntimeOwned) =>
       await store.tryWithStateLock(async (assertStateOwned) =>

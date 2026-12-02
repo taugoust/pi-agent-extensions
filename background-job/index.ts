@@ -494,7 +494,7 @@ export async function readOwnedWatchRunners(
     try {
       record = await service.get(metadata.id, false);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      if (!(await watchMetadataStillMatches(service.store, metadata))) continue;
       throw error;
     }
     if (JSON.stringify(record.metadata) !== JSON.stringify(metadata))
