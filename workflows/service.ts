@@ -1548,9 +1548,18 @@ export function createWorkflowService(
       throw new Error("Finish pending workflow/permission operations before saved-Goal mutations");
     }
     const create = params.action === "create";
-    const entry = create ? undefined : findDelegatedEntry(params.goal_id);
+    let entry = create ? undefined : findDelegatedEntry(params.goal_id);
     if (!create && !entry) throw new Error("Saved Goal not found in this owner session");
     rejectIfChangedSinceSeen(params.action, entry);
+    if (entry?.status === "active" && (params.action === "pause" || params.action === "resume")) {
+      // A coordinator that stopped or died reads active until it is observed.
+      // Observe it now, so pause and resume act on its real state.
+      const seen = seenSavedRevisions.get(entry.id);
+      await delegated.refresh();
+      current();
+      entry = findDelegatedEntry(params.goal_id)!;
+      if (seen !== undefined) seenSavedRevisions.set(entry.id, entry.revision);
+    }
     const cwd = ctx.cwd;
     const resolvedLimits = () =>
       JSON.stringify(
