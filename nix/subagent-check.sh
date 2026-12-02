@@ -215,6 +215,7 @@ runtimeTests=(
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/headless-foreground.test.ts
+  subagent/result-report.test.ts
   subagent/late-session-start.test.ts
   subagent/session-source.test.ts
   subagent/tui-worker-seal.test.ts
