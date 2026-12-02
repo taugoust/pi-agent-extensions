@@ -109,6 +109,8 @@ type Diagnostic = {
 /** Per-session state. It lives on globalThis so it survives an extension reload, so
  * field names must stay stable across versions. */
 type Hub = {
+  /** Dispatch delay of the installQuietState instance that owns this session. */
+  delayMs?: number;
   /** Dispatch intents whose 'queued' receipt could not be written yet. */
   unsent?: Map<string, Item>;
   brokerUpdates?: Map<string, QuietUpdate>;
@@ -1293,7 +1295,7 @@ export function holdWakes(session: string, held: () => boolean): () => void {
 /** Deliver wakes that a hold kept back, once the hold no longer applies. */
 export function releaseHeldWakes(session: string): void {
   const hub = hubs().get(session);
-  if (hub) schedule(hub, 1000);
+  if (hub) schedule(hub, hub.delayMs ?? 1000);
 }
 function wakesHeld(hub: Hub): boolean {
   const held = hub.ctx ? wakeHolds().get(session(hub.ctx)) : undefined;
@@ -1795,6 +1797,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
     hub.writer = writer;
     hub.pi = pi;
     hub.ctx = ctx;
+    hub.delayMs = delayMs;
     hub.guidanceSource = source ?? hub.guidanceSource;
     hub.dispatching = false;
     hub.ui = false;
