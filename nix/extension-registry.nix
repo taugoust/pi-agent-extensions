@@ -66,7 +66,10 @@ let
           else if name == "sandbox" then
             [ "subagent" ]
           else if name == "subagent" then
-            [ "subagent-finalizer" ]
+            [
+              "subagent-finalizer"
+              "background-job"
+            ]
           else
             [ ];
       }
