@@ -905,7 +905,30 @@ export class DelegatedGoalRegistry {
     this.observations.set(entryId, { state: "unavailable", ...lastSeen, reason });
   }
 
+  /** A start or resume that failed after its intent was written blocks the Goal.
+   * Clear the intent only when observation proves no execution runs for it. */
+  private async reconcileLaunchIntent(entryId: string): Promise<void> {
+    const intent = this.pending.get(entryId);
+    if (!intent || !["goals.start", "goals.resume"].includes(intent.action)) return;
+    const entry = this.state.entries.find((candidate) => candidate.id === entryId);
+    if (!entry?.child || entry.status === "active" || !this.executor.observe) return;
+    let observed: DelegatedGoalObservation | null;
+    try {
+      observed = await this.executor.observe(copy(entry));
+    } catch {
+      return;
+    }
+    if (!observed || observed.status === "active" || observed.executionStopped !== true) return;
+    const pending = new Map(this.pending);
+    pending.delete(entryId);
+    this.journal.save(pending.size ? copy([...pending.values()]) : null);
+    this.pending = pending;
+  }
+
   private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
+    const launchIntent = this.pending.get(r.expectedGoalId ?? "");
+    if (launchIntent && launchIntent.action !== "goals.pause")
+      await this.reconcileLaunchIntent(launchIntent.entryId);
     const pendingPause = this.pending.get(r.expectedGoalId ?? "");
     if (pendingPause?.action === "goals.pause") {
       await this.observeActiveChildren();

@@ -304,6 +304,7 @@ type RetainedGroupIndex = {
     taskId: string;
     attempt: number;
     launchNoEffect?: true;
+    reaped?: true;
   }>;
 };
 type NativeOwnerLock = {
@@ -638,11 +639,12 @@ export class TuiNativeManager {
   private indexRetainedGroup(group: Group) {
     this.retainedGroups.set(group.id, {
       owner: group.owner,
-      children: group.children.map(({ childId, taskId, attempt, launchNoEffect }) => ({
+      children: group.children.map(({ childId, taskId, attempt, launchNoEffect, reaped }) => ({
         childId,
         taskId,
         attempt: attempt ?? 1,
         ...(launchNoEffect ? { launchNoEffect } : {}),
+        ...(reaped ? { reaped } : {}),
       })),
     });
   }
@@ -1204,12 +1206,24 @@ export class TuiNativeManager {
     }
     return latest;
   }
-  private isCurrentTaskAttempt(owner: string, group: Group, child: Child): boolean {
+  /** With skipReaped, a reaped later attempt does not supersede an unreaped one. A failed
+   * Goal resume can leave such an attempt that the Goal never recorded. */
+  private isCurrentTaskAttempt(
+    owner: string,
+    group: Group,
+    child: Child,
+    skipReaped = false,
+  ): boolean {
     let latest: { groupId: string; childId: string; attempt: number } | undefined;
     let ambiguous = false;
+    const skipReapedLater = skipReaped && child.reaped !== true;
+    const skipped = (retained: RetainedGroupIndex["children"][number]) =>
+      retained.taskId !== child.taskId ||
+      retained.launchNoEffect === true ||
+      (skipReapedLater && retained.reaped === true && retained.childId !== child.childId);
     const consider = (candidate: { id: string; children: RetainedGroupIndex["children"] }) => {
       for (const retained of candidate.children) {
-        if (retained.taskId !== child.taskId || retained.launchNoEffect === true) continue;
+        if (skipped(retained)) continue;
         const attempt = retained.attempt ?? 1;
         if (!latest || attempt > latest.attempt) {
           latest = { groupId: candidate.id, childId: retained.childId, attempt };
@@ -1237,6 +1251,7 @@ export class TuiNativeManager {
           taskId: retained.taskId,
           attempt: retained.attempt ?? 1,
           ...(retained.launchNoEffect ? { launchNoEffect: retained.launchNoEffect } : {}),
+          ...(retained.reaped ? { reaped: retained.reaped } : {}),
         })),
       });
     }
@@ -2038,6 +2053,22 @@ export class TuiNativeManager {
     }
     // Ordinary profiles release only the worker lease and retain the Git worktree.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
+  }
+  /** One past every attempt of the task that took effect, so a resume never reuses an
+   * orphan's number. A no-effect attempt's number is free to reuse. */
+  private nextTaskAttempt(owner: string, child: { taskId: string; attempt?: number }): number {
+    let highest = child.attempt ?? 1;
+    const seen = (other: { taskId: string; attempt?: number; launchNoEffect?: true }) => {
+      if (other.taskId !== child.taskId || other.launchNoEffect === true) return;
+      highest = Math.max(highest, other.attempt ?? 1);
+    };
+    for (const [, indexed] of this.retainedGroups) {
+      if (indexed.owner === owner) indexed.children.forEach(seen);
+    }
+    for (const group of this.groups.values()) {
+      if (group.owner === owner) group.children.forEach(seen);
+    }
+    return highest + 1;
   }
   /** Another unreaped attempt of the same task is newer than this child. */
   private newerAttempt(owner: string, c: Child): boolean {
@@ -3260,7 +3291,7 @@ export class TuiNativeManager {
       children: specs.map((spec) => ({
         childId: id("subagent-child"),
         taskId: resume?.child.taskId ?? id("subagent-task"),
-        attempt: resume ? (resume.child.attempt ?? 1) + 1 : 1,
+        attempt: resume ? this.nextTaskAttempt(owner, resume.child) : 1,
         ...(resume
           ? {
               resumeSessionFile: resume.sessionFile,
@@ -3446,7 +3477,7 @@ export class TuiNativeManager {
         (c.reaped && !retained)
       )
         throw new Error("Managed Goal task/attempt changed");
-      if (!this.isCurrentTaskAttempt(owner, g, c))
+      if (!this.isCurrentTaskAttempt(owner, g, c, true))
         throw new Error("Managed Goal has a successor attempt");
       const m = this.manifest(c);
       if (!m?.assignedGoal || m.assignedGoal.entryId !== entryId)
