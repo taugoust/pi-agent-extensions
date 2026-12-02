@@ -618,11 +618,9 @@ export class BackgroundJobManager {
               excluded.add(id);
           } catch (error) {
             if (error instanceof BackgroundJobNotFoundError) continue;
-            try {
-              await this.rethrowUnlessGone(id, error);
-            } catch (classified) {
-              if (!(classified instanceof BackgroundJobNotFoundError)) throw classified;
-            }
+            // A job that cannot be checked still counts as running. It must not block
+            // unrelated new jobs (#323).
+            await this.rethrowUnlessGone(id, error).catch(() => undefined);
           }
         }
       }),
