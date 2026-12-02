@@ -76,7 +76,7 @@ async function runtimeFixture(t: any, options: any = {}) {
       readSettings: async () => ({
         enabled: options.enabled !== false,
         autoLearn: options.autoLearn !== false,
-        consolidationModel: "openai-codex/gpt-6-luna",
+        consolidationModel: options.consolidationModel ?? "openai-codex/gpt-6-luna",
         lessonInjection: "selective",
       }),
       openDatabase: async () => {
@@ -101,6 +101,7 @@ async function runtimeFixture(t: any, options: any = {}) {
     mode: "tui",
     hasUI: true,
     cwd: "/work/alpha",
+    model: options.sessionModel,
     isIdle: () => true,
     hasPendingMessages: () => false,
     sessionManager: { buildContextEntries: () => [] },
@@ -925,6 +926,27 @@ test("learning consumes only its snapshot and retains new inflight human input",
   await fixture.command("learn");
   await flushTasks();
   assert.equal(fixture.calls.length, 2);
+});
+
+test("a tier consolidation model follows the session's provider", async (t) => {
+  for (const [provider, expected] of [
+    ["claude-bridge", "claude-haiku-5-5"],
+    ["openai-codex", "gpt-6-luna"],
+  ]) {
+    const fixture = await runtimeFixture(t, {
+      consolidationModel: "cheap",
+      sessionModel: { provider, id: "session-model", api: "test-api" },
+    });
+    await fixture.emit("session_start");
+    await confirmInput(fixture, "I prefer the helix editor.");
+    await fixture.command("learn");
+    await flushTasks();
+    assert.equal(fixture.calls.length, 1);
+    assert.deepEqual(
+      { provider: fixture.calls[0][0].provider, id: fixture.calls[0][0].id },
+      { provider, id: expected },
+    );
+  }
 });
 
 test("learning failure notice renders the model error as a readable chain", async (t) => {

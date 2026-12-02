@@ -336,7 +336,7 @@ test("settings merge managed defaults with PI_CODING_AGENT_DIR preferences", asy
   const builtins = await readMemorySettings();
   assert.equal(builtins.enabled, true);
   assert.equal(builtins.autoLearn, true);
-  assert.equal(builtins.consolidationModel, "openai-codex/gpt-6-luna");
+  assert.equal(builtins.consolidationModel, "cheap");
   await writeFile(
     join(root, "defaults", "memory.json"),
     JSON.stringify({

@@ -8,7 +8,9 @@ tmp_dir="$workdir/tmp"
 mkdir -p "$srcdir/memory" "$srcdir/shared" "$home_dir" "$workdir/state" "$tmp_dir"
 cp "$SOURCE_ROOT"/memory/*.ts "$srcdir/memory/"
 cp "$SOURCE_ROOT/shared/extension-defaults.ts" \
-  "$SOURCE_ROOT/shared/extension-config-manifest.json" "$srcdir/shared/"
+  "$SOURCE_ROOT/shared/extension-config-manifest.json" \
+  "$SOURCE_ROOT/shared/model-tiers.ts" \
+  "$SOURCE_ROOT/shared/session-routing.ts" "$srcdir/shared/"
 printf '%s\n' '{"type":"module"}' >"$srcdir/package.json"
 
 substituteInPlace "$srcdir/shared/extension-defaults.ts" \

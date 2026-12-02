@@ -557,8 +557,8 @@ in
             autoLearn = boolOption true (
               "Learn from confirmed human turns after the agent settles and becomes idle."
             );
-            consolidationModel = stringOption "openai-codex/gpt-6-luna" (
-              "Model used to consolidate memory; must be available to this Pi installation."
+            consolidationModel = stringOption "cheap" (
+              "Memory consolidation model: a tier on the session's provider, or provider/model."
             );
           };
           idle-context-warning = {

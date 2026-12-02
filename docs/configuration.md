@@ -115,10 +115,9 @@ Named options or `.settings` write `idle-context-warning.json`
 
 ### memory
 
-`extensions.memory.consolidationModel`, default `"openai-codex/gpt-6-luna"`, and
-`extensions.memory.autoLearn`, default `true`, write `defaults/memory.json`. Raw
-`extensions.memory.settings` values override these named options and merge with the writable
-`memory.json` preference file.
+`extensions.memory.consolidationModel`, default `"cheap"`, and `extensions.memory.autoLearn`,
+default `true`, write `defaults/memory.json`. Raw `extensions.memory.settings` values override these
+named options and merge with the writable `memory.json` preference file.
 
 Memory is available only in the main interactive session. Automatic learning starts after at least
 three genuine human turns, then waits until the agent has settled and been idle for 30 seconds. Busy

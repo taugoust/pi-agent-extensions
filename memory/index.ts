@@ -10,7 +10,8 @@ import { buildContextBlock, projectSlug, recalledInContext } from "./injector.ts
 import { MemoryStore } from "./store.ts";
 import { openLocalDatabase, stateDatabasePath } from "./storage.ts";
 
-const DEFAULT_MODEL = "openai-codex/gpt-6-luna";
+// A tier follows the session's provider, so a claude-bridge session learns with Claude.
+const DEFAULT_MODEL = "cheap";
 const MAX_INPUT_COUNT = 20;
 const MAX_INPUT_CHARS = 2000;
 const MODEL_TIMEOUT_MS = 45_000;
@@ -86,6 +87,15 @@ function parseModel(model: string): { provider: string; id: string } | undefined
   return { provider: model.slice(0, separator), id: model.slice(separator + 1) };
 }
 
+/** A tier such as `cheap` names that tier's model on the session's provider. */
+async function consolidationSelector(ctx: any, configured: string): Promise<string> {
+  const tiers = await import("../shared/model-tiers.ts");
+  const parsed = tiers.parseModelSelector(configured);
+  if (!parsed.tier) return configured;
+  const resolved = tiers.resolveSessionTierSelector(ctx, `${parsed.tier}`);
+  return resolved.replace(/:[a-z]+$/, "");
+}
+
 function notify(ctx: any, text: string, level: "info" | "warning" | "error" = "info"): void {
   if (ctx?.hasUI) ctx.ui.notify(text, level);
 }
@@ -147,12 +157,13 @@ async function learnFromInputs(
   signal: AbortSignal,
   isCurrent: () => boolean,
 ): Promise<number> {
-  const modelRef = parseModel(settings.consolidationModel);
-  if (!modelRef) throw new Error("consolidationModel must be provider/model-id");
+  const selector = await consolidationSelector(ctx, settings.consolidationModel);
+  const modelRef = parseModel(selector);
+  if (!modelRef) throw new Error("consolidationModel must be a tier or provider/model-id");
   const model = ctx.modelRegistry.find(modelRef.provider, modelRef.id);
-  if (!model) throw new Error(`Consolidation model ${settings.consolidationModel} is unavailable`);
+  if (!model) throw new Error(`Consolidation model ${selector} is unavailable`);
   if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
-    throw new Error(`No configured authentication for ${settings.consolidationModel}`);
+    throw new Error(`No configured authentication for ${selector}`);
   }
   const facts = store
     .listSemantic("accepted", 100)
