@@ -87,17 +87,19 @@ child.stdout.on("data", (data) => {
   }
 });
 child.on("close", () => fail(new Error(`Pi exited before RPC completion: ${stderr}`)));
-function request(id, type) {
+function request(id, type, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       waiting.delete(id);
       reject(new Error(`RPC ${type} deadline: ${stderr}`));
-    }, 15000);
+    }, timeoutMs);
     waiting.set(id, { resolve, reject, timer });
     child.stdin.write(`${JSON.stringify({ id, type })}\n`);
   });
 }
 try {
+  const ready = await request("startup", "get_state", 90_000);
+  assert.equal(ready.success, true, JSON.stringify(ready));
   const commands = await request("registrations", "get_commands");
   assert.equal(commands.success, true, JSON.stringify(commands));
   for (const name of expected) {

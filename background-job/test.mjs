@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { BackgroundJobManager, boundedTail, ReapReservation } from "./manager.js";
+import {
+  BackgroundJobManager,
+  boundedTail,
+  ReapReservation,
+  withReapReservation,
+} from "./manager.js";
 import { JobStore } from "./store.js";
 import { TmuxBackend, resolveLocalPlacement } from "./tmux.js";
 
@@ -141,6 +146,35 @@ async function waitForOutput(store, jobId, expected, timeoutMs = 30_000) {
     assert(/reserved/.test(String(error)), String(error));
   }
   releaseNext();
+  gate.enter()();
+}
+
+// Reserved cancellation drains current operations, rejects new starts while active, and releases.
+{
+  const gate = new ReapReservation();
+  let finish;
+  let signalStarted;
+  const started = new Promise((resolve) => {
+    signalStarted = resolve;
+  });
+  const cancellation = withReapReservation(
+    gate,
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+        signalStarted();
+      }),
+  );
+  await started;
+  let blockedDuringCancellation = false;
+  try {
+    gate.enter();
+  } catch {
+    blockedDuringCancellation = true;
+  }
+  assert(blockedDuringCancellation, "job operation entered during worker cancellation");
+  finish();
+  await cancellation;
   gate.enter()();
 }
 

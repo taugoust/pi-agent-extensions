@@ -31,6 +31,7 @@ import {
 import { basename, dirname, join, resolve, relative, sep, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
+import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
@@ -1800,12 +1801,19 @@ export class HeadlessForegroundManager {
           ? `user-stop:${createHash("sha256").update(userRequestId).digest("hex").slice(0, 48)}`
           : `cancel:${child.childId}:${randomBytes(8).toString("hex")}`;
         try {
-          await callTuiWorker(
+          const cancelled = await callTuiWorker(
             manifest,
             { operation: "cancel" },
-            { timeoutMs: 10_000, requestId: cancelId },
+            { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS, requestId: cancelId },
           );
-        } catch {}
+          if (!cancelled.ok)
+            throw new Error(cancelled.message || "Worker cancellation was not confirmed");
+        } catch (error) {
+          child.error = error instanceof Error ? error.message : String(error);
+          child.updatedAt = new Date().toISOString();
+          this.persist(group);
+          throw error;
+        }
         const deadline = Date.now() + 30_000;
         while (Date.now() < deadline) {
           await this.observe(group, child);

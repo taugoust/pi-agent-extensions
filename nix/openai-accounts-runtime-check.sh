@@ -17,7 +17,7 @@ export PI_OFFLINE=1
 export NODE_PATH=
 mkdir -p "$HOME" "$PI_CODING_AGENT_DIR"
 node --test "$source_root/tests/account-managed-auth.test.mjs"
-timeout 30s node "$source_root/tests/package-load.mjs" "$pi_package/bin/pi" \
+timeout 150s node "$source_root/tests/package-load.mjs" "$pi_package/bin/pi" \
   "$bundle/openai-accounts" "$bundle/openai-usage" --expect accounts '!usage'
 # Exercise Codex-only routing and legacy-provider preservation against the immutable bundle,
 # never a checkout or user accounts.

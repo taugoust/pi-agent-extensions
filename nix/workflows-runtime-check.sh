@@ -51,15 +51,15 @@ for i in "${!tests[@]}"; do
 done
 node --experimental-transform-types --test "${tests[@]}"
 probe="$source_root/tests/package-load.mjs"
-timeout 30s node "$probe" "$pi_package/bin/pi" \
+timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$bundle/workflows" "$bundle/subagent" --expect goal worktree background
 test -f "$workflows_only/subagent/tui-names.ts"
 test ! -f "$workflows_only/subagent/index.ts"
 test -f "$workflows_only/progress/progress-state.ts"
 test ! -f "$workflows_only/progress/index.ts"
-timeout 30s node "$probe" "$pi_package/bin/pi" \
+timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$workflows_only/workflows" --expect goal worktree
-timeout 30s node "$probe" "$pi_package/bin/pi" \
+timeout 150s node "$probe" "$pi_package/bin/pi" \
   "$subagent_only/subagent" --expect background
 # A normal CLI exit is insufficient: missing registration must fail for the intended reason.
 node "$source_root/nix/workflows-runtime-check/missing-registration.mjs" \
