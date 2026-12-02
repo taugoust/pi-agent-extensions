@@ -71,6 +71,7 @@ import {
 } from "./tui-names.ts";
 import {
   TuiWorkerTmux,
+  runningWorkerJobs,
   tuiWorkerLaunchContract,
   processIdentity,
   processIsAlive,
@@ -105,6 +106,7 @@ const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const GOAL_STOP_TIMEOUT_MS = 5_000;
 const GOAL_STOP_RETRY_MS = 100;
+const GOAL_SETTLE_TIMEOUT_MS = 10_000;
 
 export class ManagedGoalStopPendingError extends Error {
   constructor() {
@@ -3563,6 +3565,28 @@ export class TuiNativeManager {
       model: c.spec.model,
     };
   }
+  /** A cancelled run takes a moment to go idle, so settle is retried briefly. */
+  private async settleCancelledGoal(
+    owner: string,
+    ref: { taskId: string; childId: string; jobId: string; attempt: number },
+    c: Child,
+    goal: ChildGoalSnapshot,
+  ) {
+    const deadline = Date.now() + GOAL_SETTLE_TIMEOUT_MS;
+    for (;;) {
+      try {
+        await this.goalRequest(owner, ref, c.spec.assignedGoal!.entryId, {
+          operation: "settle",
+          expectedGoalId: goal.goalId,
+          expectedActivationId: goal.activationId,
+        });
+        return;
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+        await pause(GOAL_STOP_RETRY_MS);
+      }
+    }
+  }
   private async cancelGroup(g: Group) {
     g.cancelled = true;
     delete g.cancelError;
@@ -3579,8 +3603,20 @@ export class TuiNativeManager {
         const m = this.manifest(c);
         if (!m)
           throw new Error("Worker manifest unavailable. Owned-job cancellation is unconfirmed.");
-        if ((await this.tmux.inspect(m)).dead)
-          throw new Error("Worker is unreachable. Owned-job cancellation could not be confirmed.");
+        if ((await this.tmux.inspect(m)).dead) {
+          // A gone worker runs nothing more. Its Goal stop is proven by the same
+          // inspection, so only jobs it left running can still need cancelling.
+          const running = await runningWorkerJobs(m.sessionFile, true);
+          if (running?.length)
+            throw new Error(
+              `Worker is gone, but its jobs are still running (${running.join(", ")}).\n` +
+                "Cancel them with background_job.",
+            );
+          c.state = "cancelled";
+          delete c.error;
+          this.save(g);
+          continue;
+        }
         let goal: ChildGoalSnapshot | undefined;
         const ref = { taskId: c.taskId, childId: c.childId, jobId: g.id, attempt: c.attempt };
         if (c.spec.assignedGoal) {
@@ -3601,12 +3637,7 @@ export class TuiNativeManager {
         );
         if (!stopped.ok)
           throw new Error(stopped.message || "Worker cancellation was not confirmed");
-        if (goal)
-          await this.goalRequest(g.owner, ref, c.spec.assignedGoal!.entryId, {
-            operation: "settle",
-            expectedGoalId: goal.goalId,
-            expectedActivationId: goal.activationId,
-          });
+        if (goal) await this.settleCancelledGoal(g.owner, ref, c, goal);
         c.state = "cancelled";
         delete c.error;
         this.save(g);

@@ -113,7 +113,7 @@ const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<voi
 /** Best-effort presentation: coalesce edits, retry unchanged desired aliases, stop on reload. */
 /** Running background jobs a worker session started. Workers share the parent's
  * agent directory, so its job store holds them. Used to verify child jobs before reap. */
-async function runningWorkerJobs(
+export async function runningWorkerJobs(
   sessionFile: string,
   workerDead: boolean,
 ): Promise<string[] | undefined> {
@@ -161,7 +161,9 @@ async function runningWorkerJobs(
     let metadata: { sessionId?: string };
     try {
       metadata = JSON.parse(await readFile(join(jobs, id, "metadata.json"), "utf8"));
-    } catch {
+    } catch (error) {
+      // A job directory without metadata was reaped or never started. It owns nothing.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw new Error("Worker job inventory is unknown. Refusing reap.");
     }
     if (metadata.sessionId !== header.id) continue;
@@ -492,7 +494,15 @@ export class TuiWorkerTmux {
           return { dead: true, gone: true, panePid: m.panePid!, placement: p };
         throw new Error("Tmux server identity changed. The worker process may still be alive.");
       }
-      const { dead, panePid: pid, panePidAvailable } = await this.inspectPaneIdentity(m, p);
+      let identity: Awaited<ReturnType<TuiWorkerTmux["inspectPaneIdentity"]>>;
+      try {
+        identity = await this.inspectPaneIdentity(m, p);
+      } catch (error) {
+        if (await this.proveRemovedPaneGone(m, p))
+          return { dead: true, gone: true, panePid: m.panePid!, placement: p };
+        throw error;
+      }
+      const { dead, panePid: pid, panePidAvailable } = identity;
       if (!dead && m.paneProcessToken) {
         let token: string;
         try {
@@ -529,6 +539,27 @@ export class TuiWorkerTmux {
         placement,
       };
     }
+  }
+  /**
+   * tmux never reuses a pane ID within one server, so a pane missing from the
+   * same server, together with its recorded process being gone, proves the
+   * worker is gone. This covers dead panes that were closed by hand.
+   */
+  private async proveRemovedPaneGone(
+    m: TuiWorkerManifest,
+    placement: TuiWorkerPlacement,
+  ): Promise<boolean> {
+    if (!m.paneProcessToken || !m.panePid) return false;
+    if (Number(m.paneProcessToken.split(":", 1)[0]) !== m.panePid) return false;
+    try {
+      if ((await this.epoch(placement.socketPath)) !== placement.serverEpoch) return false;
+      const panes = await this.run(placement.socketPath, ["list-panes", "-a", "-F", "#{pane_id}"]);
+      if (panes.split("\n").includes(placement.paneId)) return false;
+      if ((await this.epoch(placement.socketPath)) !== placement.serverEpoch) return false;
+    } catch {
+      return false;
+    }
+    return (await processIdentityStatus(m.paneProcessToken)) === "gone";
   }
   private async proveRestartedWorkerGone(
     m: TuiWorkerManifest,
