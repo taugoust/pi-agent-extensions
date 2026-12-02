@@ -410,6 +410,173 @@ test("only finished Goal cleanup may reap idle waiting workers", async () => {
   }
 });
 
+test("finished plain coordinators persist accepted idle descendant cancellation", async () => {
+  const f = await fixture();
+  let coordinatorServer: TuiWorkerServer | undefined;
+  let childServer: TuiWorkerServer | undefined;
+  try {
+    const coordinator = f.groups[0],
+      target = f.groups[1],
+      nested = f.groups[2];
+    nested.children[0].reaped = true;
+    nested.children[0].state = "completed";
+    nested.children[0].report = f.stores[2].report(2, {
+      assistant: { stopReason: "stop", content: "nested worker done" },
+    });
+    coordinator.children[0].reaped = false;
+    coordinator.children[0].state = "completed";
+    coordinator.children[0].report = f.stores[0].report(2, {
+      assistant: { stopReason: "stop", content: "coordinator done" },
+    });
+    target.children[0].reaped = false;
+    target.children[0].state = "waiting";
+    target.children[0].report = f.stores[1].report(2, {
+      assistant: { stopReason: "stop", content: "worker done" },
+    });
+    atomicPrivateJson(join(f.root, "groups", `${coordinator.id}.json`), coordinator);
+    atomicPrivateJson(join(f.root, "groups", `${target.id}.json`), target);
+    atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
+    f.manager.groups.set(coordinator.id, coordinator);
+    coordinatorServer = new TuiWorkerServer(f.stores[0], {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+      async prepareJobReap(preserve) {
+        await preserve({ jobs: [] });
+        return () => {};
+      },
+    });
+    childServer = new TuiWorkerServer(f.stores[1], {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+      async prepareJobReap(preserve) {
+        await preserve({ jobs: [] });
+        return () => {};
+      },
+    });
+    await coordinatorServer.start();
+    coordinatorServer.settled({ assistant: { stopReason: "stop", content: "coordinator done" } });
+    await childServer.start();
+    childServer.settled({ assistant: { stopReason: "stop", content: "worker done" } });
+    coordinatorServer.running(true);
+    await assert.rejects(
+      f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
+    );
+    assert.equal(childServer.state.parentCancelledIdle, undefined);
+    coordinatorServer.settled({ assistant: { stopReason: "stop", content: "coordinator done" } });
+    coordinatorServer.state.interactions = [
+      {
+        id: "pending-coordinator-question",
+        workerEpoch: f.manifests[0].workerEpoch,
+        createdAt: new Date().toISOString(),
+        request: {},
+      },
+    ];
+    await assert.rejects(
+      f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
+    );
+    assert.equal(childServer.state.parentCancelledIdle, undefined);
+    coordinatorServer.state.interactions = [];
+
+    const result = await f.manager.operation(
+      { operation: "cancel", child_id: f.manifests[1].childId },
+      "session-0",
+    );
+    assert.equal(result.details.child_id, f.manifests[1].childId);
+    assert.equal(childServer.state.parentCancelledIdle, true);
+    const persisted = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
+    assert.equal(persisted.children[0].state, "cancelled");
+    f.manager.tmux.reap = async (manifest: any) => {
+      const reaped = await callTuiWorker(manifest, { operation: "prepare_reap" });
+      assert.equal(reaped.ok, true, JSON.stringify(reaped));
+    };
+    await f.manager.operation({ operation: "reap", job_id: target.id }, "session-0");
+    const reapedTarget = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
+    assert.equal(reapedTarget.children[0].reaped, true);
+    await f.manager.operation({ operation: "reap", job_id: coordinator.id }, "session-0");
+    assert.equal(coordinatorServer.state.sealed, true);
+    assert.equal(childServer.state.sealed, true);
+    assert.equal(f.manager.groups.get(coordinator.id).children[0].reaped, true);
+  } finally {
+    await childServer?.close();
+    await coordinatorServer?.close();
+    await f.close();
+  }
+});
+
+test("interrupted plain coordinator gates do not block idle descendant cancellation", async () => {
+  const f = await fixture();
+  let coordinatorServer: TuiWorkerServer | undefined;
+  let childServer: TuiWorkerServer | undefined;
+  try {
+    const coordinator = f.groups[0],
+      target = f.groups[1],
+      gates = [{ command: "unavailable coordinator check" }];
+    f.manifests[0].verification = gates;
+    f.stores[0].writeManifest(f.manifests[0]);
+    coordinator.children[0].reaped = false;
+    coordinator.children[0].state = "completed";
+    coordinator.children[0].spec.verification = gates;
+    coordinator.children[0].report = f.stores[0].report(2, {
+      assistant: { stopReason: "stop", content: "coordinator done" },
+    });
+    target.children[0].reaped = false;
+    target.children[0].state = "waiting";
+    atomicPrivateJson(join(f.root, "groups", `${coordinator.id}.json`), coordinator);
+    atomicPrivateJson(join(f.root, "groups", `${target.id}.json`), target);
+    f.manager.groups.set(coordinator.id, coordinator);
+    coordinatorServer = new TuiWorkerServer(f.stores[0], {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    childServer = new TuiWorkerServer(f.stores[1], {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    await coordinatorServer.start();
+    coordinatorServer.settled({ assistant: { stopReason: "stop", content: "coordinator done" } });
+    await childServer.start();
+    childServer.settled({ assistant: { stopReason: "stop", content: "worker done" } });
+    coordinatorServer.state.verification = {
+      version: 1,
+      identity: {
+        ownerSessionId: f.manifests[0].ownerSessionId,
+        taskId: f.manifests[0].taskId,
+        childId: f.manifests[0].childId,
+        attempt: f.manifests[0].attempt,
+        workerEpoch: f.manifests[0].workerEpoch,
+        runtimeId: f.manifests[0].runtimeId,
+        cwd: f.root,
+      },
+      contract: "interrupted-fixture",
+      status: "interrupted",
+      runs: [],
+    };
+
+    const result = await f.manager.operation(
+      { operation: "cancel", child_id: f.manifests[1].childId },
+      "session-0",
+    );
+    assert.equal(result.details.child_id, f.manifests[1].childId);
+    assert.equal(childServer.state.parentCancelledIdle, true);
+    await assert.rejects(
+      f.manager.operation({ operation: "reap", job_id: coordinator.id }, "session-0"),
+    );
+    assert.equal(coordinatorServer.state.sealed, false);
+  } finally {
+    await childServer?.close();
+    await coordinatorServer?.close();
+    await f.close();
+  }
+});
+
 test(
   "parent cancels and reaps idle descendants only under a fresh final Goal",
   { timeout: 15_000 },
@@ -552,7 +719,7 @@ test(
       observedGoalId = "other-goal";
       await assert.rejects(
         f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0"),
-        /requires its finished Goal coordinator/,
+        /requires its finished coordinator/,
       );
       assert.equal(childServer.state.parentCancelledIdle, undefined);
       assert.equal(coordinatorServer.state.sealed, false);
@@ -563,6 +730,9 @@ test(
       );
       assert.equal(cancelled.details.child_id, f.manifests[1].childId);
       assert.equal(childServer.state.parentCancelledIdle, true);
+      await coordinatorManager.refresh("session-1");
+      const persisted = readPrivateJson(join(f.root, "groups", `${f.groups[1].id}.json`)) as any;
+      assert.equal(persisted.children[0].state, "cancelled");
       assert.equal(childAborts, 0);
       assert.equal(coordinatorAborts, 0);
       await f.manager.operation({ operation: "reap", job_id: f.groups[0].id }, "session-0");

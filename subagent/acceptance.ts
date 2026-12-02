@@ -709,7 +709,10 @@ export function currentVerification(
     record.runs.length > gates.length
   )
     return initialVerification(identity, gates);
+  const receipt = liveReceipts.get(record);
   const result = structuredClone(record);
+  if (receipt === hash(JSON.stringify(record)) && receipt === hash(JSON.stringify(result)))
+    liveReceipts.set(result, receipt);
   for (const [index, run] of result.runs.entries()) {
     if (
       !run ||

@@ -264,6 +264,12 @@ test(
       const record = initialVerification(identity(cwd), gates);
       await runVerification(record, gates, supervisor().jobs, () => {});
       assert.equal(currentVerification(record, identity(cwd), gates).status, "passed");
+      const rewritten = currentVerification(record, identity(cwd), gates);
+      assert.equal(
+        currentVerification(rewritten, identity(cwd), gates).status,
+        "passed",
+        "an unchanged validated rewrite keeps its live receipt",
+      );
       const corrupted = structuredClone(record);
       corrupted.runs[0].exitCode = 7;
       assert.notEqual(
