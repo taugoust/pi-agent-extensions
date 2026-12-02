@@ -1003,8 +1003,8 @@ parent-crash-survived',cwd:${JSON.stringify(root)}});
   await assertReject(manager.reap(crashId), /identity changed/);
   await store.writeLaunch(crashId, { ...crashJob.launch, paneStartToken: "stale" });
   await assertReject(manager.reap(crashId), /ownership\/placement changed/);
-  await store.writeLaunch(crashId, { ...crashJob.launch, panePid: crashJob.launch.panePid + 1 });
-  await assertReject(manager.reap(crashId), /identity changed/);
+  // A different saved PID alone no longer refuses a dead pane whose ownership
+  // tokens all match (#307). reap-server.test.mjs keeps the live-pane refusal.
   await store.writeLaunch(crashId, crashJob.launch);
   await tmuxCall(
     "set-option",
