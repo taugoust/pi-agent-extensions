@@ -574,6 +574,7 @@ try {
     return true;
   });
   store.readMetadata = originalReadMetadata;
+  await store.remove(metadataFailureId);
 
   const backendFailureId = await fixture();
   const backendFailure = Object.assign(new Error("backend unavailable"), { code: "EIO" });
@@ -587,6 +588,7 @@ try {
     assert.equal(error.code, "EIO");
     return true;
   });
+  await store.remove(backendFailureId);
 
   const deferredRemovalId = await fixture();
   let upgradedPaneReaps = 0;
@@ -700,7 +702,7 @@ try {
   });
   await preserveEntered.promise;
   const expiry = foreign.reapExpired(sessionId, Date.now(), OUTPUT_RETENTION_MS).catch((error) => {
-    assert.equal(error.code, "ENOENT"); // session cleanup won the race
+    assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND"); // session cleanup won the race
   });
   await pause(50);
   assert.equal(deleted, false, "expiry deleted a session awaiting preservation");
