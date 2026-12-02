@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import {
   TuiWorkerTmux,
   tuiWorkerLaunchContract,
@@ -581,6 +582,73 @@ test(
           assert.equal(f.kills(), 1);
         },
       );
+      await t.test("ESRCH follows the owned snapshot retry without bypassing guards", async (t) => {
+        const nativeFs = createRequire(import.meta.url)("node:fs/promises");
+        const originalReadFile = nativeFs.readFile;
+        const serverPid = vanishedPid - 1;
+        let errorCode = "ESRCH";
+        nativeFs.readFile = async (path: unknown, ...args: unknown[]) => {
+          if (path === `/proc/${vanishedPid}/stat` || path === `/proc/${serverPid}/stat`)
+            throw Object.assign(new Error("Process entry disappeared"), { code: errorCode });
+          return originalReadFile(path, ...args);
+        };
+        syncBuiltinESMExports();
+        try {
+          await t.test("rechecks before accepting a dead owned pane", async () => {
+            const f = fixture([live, dead]);
+            const result = await f.backend.inspect(manifest);
+            assert.equal(result.dead, true);
+            assert.equal(result.panePid, vanishedPid);
+            assert.equal(f.reads(), 2);
+            assert.equal(f.kills(), 0);
+          });
+          for (const [name, snapshot] of [
+            ["nonce", dead.replace("owned-nonce", "foreign-nonce")],
+            ["group", dead.replace("owned-group", "foreign-group")],
+            ["PID", dead.replace(String(vanishedPid), String(process.pid))],
+          ])
+            await t.test(`refuses changed ${name} after ESRCH`, async () => {
+              const f = fixture([live, snapshot]);
+              await assert.rejects(f.backend.inspect(manifest));
+              assert.equal(f.reads(), 2);
+              assert.equal(f.kills(), 0);
+            });
+          await t.test("keeps retries bounded while tmux still reports live", async () => {
+            const f = fixture([live]);
+            await assert.rejects(f.backend.inspect(manifest), { code: "ESRCH" });
+            assert.equal(f.reads(), 3);
+            assert.equal(f.kills(), 0);
+          });
+          await t.test("does not retry unrelated proc errors", async () => {
+            errorCode = "EACCES";
+            const f = fixture([live, dead]);
+            await assert.rejects(f.backend.inspect(manifest), { code: "EACCES" });
+            assert.equal(f.reads(), 1);
+            assert.equal(f.kills(), 0);
+            errorCode = "ESRCH";
+          });
+          await t.test(
+            "reconciles a missing server only with both process identities gone",
+            async () => {
+              const gone = {
+                ...manifest,
+                placement: { ...manifest.placement, serverEpoch: `${serverPid}:456` },
+              };
+              const f = fixture([live]);
+              (f.backend as any).run = async () => {
+                throw Object.assign(new Error("Private server disappeared"), { code: "ENOENT" });
+              };
+              const result = await f.backend.inspect(gone);
+              assert.equal(result.dead, true);
+              assert.equal(result.gone, true);
+              assert.equal(f.kills(), 0);
+            },
+          );
+        } finally {
+          nativeFs.readFile = originalReadFile;
+          syncBuiltinESMExports();
+        }
+      });
       await t.test(
         "dead worker without cleanup proof refuses reap rather than orphaning unknown jobs",
         async () => {

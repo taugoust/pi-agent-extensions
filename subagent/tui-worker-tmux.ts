@@ -263,6 +263,11 @@ export async function processIsAlive(pid: number, expectedToken: string): Promis
   }
 }
 
+function processEntryGone(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ESRCH";
+}
+
 type ProcessIdentityStatus = "alive" | "gone" | "unknown";
 
 /** Launch state carried from preparation into the commit that opens the gate. */
@@ -296,7 +301,7 @@ async function processIdentityStatus(identity: string): Promise<ProcessIdentityS
       return "gone";
     return "alive";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "gone";
+    if (processEntryGone(error)) return "gone";
     return "unknown";
   }
 }
@@ -456,7 +461,7 @@ export class TuiWorkerTmux {
           // The process may exit after tmux's live snapshot but before /proc is
           // read. Missing /proc is NOT proof of an owned dead pane: obtain a
           // fresh snapshot and revalidate every identity, with bounded retries.
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT" || attempt >= 2) throw error;
+          if (!processEntryGone(error) || attempt >= 2) throw error;
           await pause(25);
           continue;
         }
