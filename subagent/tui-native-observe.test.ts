@@ -666,10 +666,14 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
   };
   workerStore.writeManifest(manifest);
   const sent: unknown[] = [];
+  let resolveDispatch!: () => void;
+  const dispatched = new Promise<void>((resolve) => (resolveDispatch = resolve));
   const worker = new TuiWorkerServer(workerStore, {
     isIdle: () => true,
+    goalState: () => ({ entryId: goalId, status: "active" }),
     send(message: unknown) {
       sent.push(message);
+      resolveDispatch();
     },
     abort() {},
     shutdown() {},
@@ -726,6 +730,8 @@ test("unrelated pending intent does not revoke an active Goal prompt authority",
       },
       owner,
     );
+    assert.equal(result.details.prompt_receipt, "queued");
+    await dispatched;
     assert.equal(sent.length, 1);
     assert.equal(result.details.job_id, groupId);
     assert.equal(child.state, "running");
