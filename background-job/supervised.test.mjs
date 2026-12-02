@@ -2357,9 +2357,11 @@ try {
     assert.equal(blockingStateAttempts, 0, "shutdown tried to wait for the global state lock");
     assert.equal(stateLockResult?.acquired, false, "shutdown acquired a busy state lock");
     await assert.rejects(readFile(store.path(lockedServiceId, "metadata.json")), /ENOENT/);
+    const watchRunnerPane = await manager.backend.paneState(lockedServiceId, lockedService.launch);
     assert.equal(
-      (await manager.backend.paneState(lockedServiceId, lockedService.launch)).dead,
-      true,
+      watchRunnerPane.exists && !watchRunnerPane.dead,
+      false,
+      "shutdown left the watch runner pane active",
     );
     assert.equal(statSync(runtimeRoot).isDirectory(), true);
     assert.equal(statSync(privateSocket).isSocket(), true);
