@@ -9,7 +9,11 @@ import { appendFile, mkdtemp, readFile, readdir, rename, rm, writeFile } from "n
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import backgroundJob, { readOwnedWatchRunners, supervisedLaunch } from "./index.js";
+import backgroundJob, {
+  readOwnedWatchRunners,
+  stopOwnedWatchRunners,
+  supervisedLaunch,
+} from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { processStartToken, TmuxBackend } from "./tmux.js";
@@ -122,6 +126,65 @@ const uncertainInventory = {
 };
 await assert.rejects(
   readOwnedWatchRunners(uncertainInventory, ownerSession, currentControllerToken),
+);
+const racedWatchMetadata = (id) => ({
+  schemaVersion: 1,
+  id,
+  name: "Persistent log watch service",
+  command: "sleep 60",
+  cwd: "/tmp",
+  shell: "/bin/sh",
+  createdAt: new Date().toISOString(),
+  ownerPid: process.pid,
+  ownerToken: currentControllerToken,
+  sessionId: ownerSession,
+  infrastructure: true,
+});
+const racedWatchOne = racedWatchMetadata("job-aaaaaaaaaaaaaaaaaaaaaaaa");
+const racedWatchTwo = racedWatchMetadata("job-bbbbbbbbbbbbbbbbbbbbbbbb");
+const racedMetadata = new Map([
+  [racedWatchOne.id, racedWatchOne],
+  [racedWatchTwo.id, racedWatchTwo],
+]);
+const cancelCalls = [];
+const reapCalls = [];
+const racedService = {
+  store: {
+    async readMetadata(id) {
+      const metadata = racedMetadata.get(id);
+      if (metadata) return metadata;
+      throw Object.assign(new Error("missing job"), { code: "ENOENT" });
+    },
+  },
+  async cancel(id) {
+    cancelCalls.push(id);
+    if (id === racedWatchOne.id) {
+      racedMetadata.delete(id);
+      throw Object.assign(new Error("concurrent reaper removed metadata"), { code: "ENOENT" });
+    }
+  },
+  async reap(id) {
+    reapCalls.push(id);
+    racedMetadata.delete(id);
+  },
+};
+await stopOwnedWatchRunners(racedService, [
+  { metadata: racedWatchOne, launch: {}, status: "running" },
+  { metadata: racedWatchTwo, launch: {}, status: "running" },
+]);
+assert.deepEqual(cancelCalls, [racedWatchOne.id, racedWatchTwo.id]);
+assert.deepEqual(reapCalls, [racedWatchTwo.id]);
+await assert.rejects(
+  stopOwnedWatchRunners(
+    {
+      ...racedService,
+      async cancel() {
+        throw new Error("backend refused cancellation");
+      },
+    },
+    [{ metadata: racedWatchTwo, launch: {}, status: "running" }],
+  ),
+  /backend refused cancellation/,
 );
 
 const agentDir = join(work, "agent");
@@ -2230,6 +2293,8 @@ try {
       (await manager.backend.paneState(lockedServiceId, lockedService.launch)).dead,
       true,
     );
+    assert.equal(statSync(runtimeRoot).isDirectory(), true);
+    assert.equal(statSync(privateSocket).isSocket(), true);
     assert.match(
       execFileSync(tmux, ["-S", privateSocket, "list-panes", "-a", "-F", "#{pane_id}"], {
         encoding: "utf8",
@@ -2258,6 +2323,16 @@ try {
       ),
   );
   assert.deepEqual(cleaned, { acquired: true, value: true });
+  const cleanedAgain = await store.withRuntimeLock(
+    async (assertRuntimeOwned) =>
+      await store.tryWithStateLock(async (assertStateOwned) =>
+        manager.backend.cleanupPrivateRuntime(lockedService.launch, async () => {
+          await assertRuntimeOwned();
+          await assertStateOwned();
+        }),
+      ),
+  );
+  assert.deepEqual(cleanedAgain, { acquired: true, value: true });
 
   // A supervisor that goes away fails the job instead of running it natively.
   await new Promise((resolve) => server.close(resolve));

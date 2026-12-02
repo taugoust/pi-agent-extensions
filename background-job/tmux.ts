@@ -821,7 +821,13 @@ export class TmuxBackend implements JobProcessBackend {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const directory = await lstat(this.store.runtimeRoot);
+    let directory;
+    try {
+      directory = await lstat(this.store.runtimeRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw error;
+    }
     if (
       !directory.isDirectory() ||
       directory.isSymbolicLink() ||

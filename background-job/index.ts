@@ -423,6 +423,18 @@ export async function listJobIdsIfPresent(store: JobStore): Promise<string[] | u
   }
 }
 
+async function readJobMetadataIfPresent(
+  store: JobStore,
+  id: string,
+): Promise<JobMetadata | undefined> {
+  try {
+    return await store.readMetadata(id);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 async function hasRetainedInfrastructure(store: JobStore): Promise<boolean | undefined> {
   const ids = await listJobIdsIfPresent(store);
   if (!ids) return undefined;
@@ -461,13 +473,8 @@ export async function readOwnedWatchRunners(
       while (next < ids.length) {
         const id = ids[next++];
         await assertAvailable();
-        let metadata: JobMetadata;
-        try {
-          metadata = await service.store.readMetadata(id);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
-        }
+        const metadata = await readJobMetadataIfPresent(service.store, id);
+        if (!metadata) continue;
         if (
           metadata.sessionId !== owner ||
           !metadata.infrastructure ||
@@ -495,6 +502,48 @@ export async function readOwnedWatchRunners(
     if (record.launch) records.push(record);
   }
   return records;
+}
+
+async function watchMetadataStillMatches(store: JobStore, expected: JobMetadata): Promise<boolean> {
+  const current = await readJobMetadataIfPresent(store, expected.id);
+  if (!current) return false;
+  if (JSON.stringify(current) !== JSON.stringify(expected))
+    throw new Error("Watch service metadata changed during shutdown cleanup");
+  return true;
+}
+
+async function cleanupWatchRunnerRecord(
+  service: BackgroundJobManager,
+  record: JobRecord,
+  action: () => Promise<unknown>,
+): Promise<boolean> {
+  if (!(await watchMetadataStillMatches(service.store, record.metadata))) return false;
+  try {
+    await action();
+    return true;
+  } catch (error) {
+    if (!(await watchMetadataStillMatches(service.store, record.metadata))) return false;
+    throw error;
+  }
+}
+
+export async function stopOwnedWatchRunners(
+  service: BackgroundJobManager,
+  records: JobRecord[],
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<void> {
+  for (const record of records) {
+    await assertAvailable();
+    if (!(await watchMetadataStillMatches(service.store, record.metadata))) continue;
+    if (!record.result) {
+      const cancelled = await cleanupWatchRunnerRecord(service, record, () =>
+        service.cancel(record.metadata.id),
+      );
+      if (!cancelled) continue;
+    }
+    await assertAvailable();
+    await cleanupWatchRunnerRecord(service, record, () => service.reap(record.metadata.id));
+  }
 }
 
 function runtimeRoot(stateRoot: string): string {
@@ -1275,11 +1324,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
             currentControllerToken,
             assertOwned,
           );
-          for (const record of owned) {
-            await assertOwned();
-            if (!record.result) await service.cancel(record.metadata.id);
-            await service.reap(record.metadata.id);
-          }
+          await stopOwnedWatchRunners(service, owned, assertOwned);
           return owned.map((record) => record.launch!);
         },
       );
