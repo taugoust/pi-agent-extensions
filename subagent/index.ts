@@ -4283,7 +4283,7 @@ export default function (pi: ExtensionAPI) {
         const legacy = await backgroundManager.list(owner, 1000);
         const native = process.platform === "linux" ? nativeTui(ctx) : undefined;
         const tui = await native?.operation({ operation: "list", limit: 1000 }, owner, signal);
-        const headless = (await headlessForeground?.waitGroups(owner)) ?? [];
+        const headless = (await headlessNative(ctx)?.waitGroups(owner)) ?? [];
         let groups = [
           ...(tui?.details.groups ?? []),
           ...headless,
@@ -4410,7 +4410,7 @@ export default function (pi: ExtensionAPI) {
             );
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
         }
-        const foreground = await headlessForeground?.operation(params, owner, signal);
+        const foreground = await headlessNative(ctx)?.operation(params, owner, signal);
         if ((params.operation === "list" || params.operation === "tasks") && foreground) {
           const native = nativeTui(ctx)!;
           const result = await native.operation(params, owner, signal);
@@ -5136,7 +5136,7 @@ export default function (pi: ExtensionAPI) {
           }
           if (params.operation) {
             if (params.operation === "list" || params.operation === "tasks") {
-              const foregroundOperation = await headlessForeground?.operation(
+              const foregroundOperation = await headlessNative(ctx)?.operation(
                 params,
                 stableSessionId(ctx),
                 signal,
@@ -5167,7 +5167,7 @@ export default function (pi: ExtensionAPI) {
                 };
               return foregroundOperation ?? tuiOperation;
             }
-            const foregroundOperation = await headlessForeground?.operation(
+            const foregroundOperation = await headlessNative(ctx)?.operation(
               params,
               stableSessionId(ctx),
               signal,
