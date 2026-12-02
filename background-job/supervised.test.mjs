@@ -2175,6 +2175,90 @@ try {
     true,
   );
 
+  // Shutdown must not wait on the global launch lock or kill an idle server another
+  // legacy launcher may still be using.
+  for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+  let lockedServiceId = recoveredServiceId;
+  await waitFor(async () => {
+    lockedServiceId = (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim();
+    return lockedServiceId !== recoveredServiceId;
+  }, "session resume did not recover the watch for the state-lock test");
+  const lockedService = await manager.get(lockedServiceId);
+  const privateSocket = join(runtimeRoot, "tmux.sock");
+  const protectedPane = execFileSync(
+    tmux,
+    ["-S", privateSocket, "new-window", "-d", "-P", "-F", "#{pane_id}", "sleep 60"],
+    { encoding: "utf8" },
+  ).trim();
+  let unlockState;
+  let stateLockEntered;
+  const stateLockReady = new Promise((resolve) => {
+    stateLockEntered = resolve;
+  });
+  const stateLockGate = new Promise((resolve) => {
+    unlockState = resolve;
+  });
+  const heldStateLock = store.withLock(async () => {
+    stateLockEntered();
+    await stateLockGate;
+  });
+  await stateLockReady;
+  const originalWithLock = JobStore.prototype.withLock;
+  const originalTryWithStateLock = JobStore.prototype.tryWithStateLock;
+  let blockingStateAttempts = 0;
+  let stateLockResult;
+  JobStore.prototype.withLock = async function (...args) {
+    if (this.root === store.root) {
+      blockingStateAttempts++;
+      throw new Error("shutdown attempted to wait for the state lock");
+    }
+    return await originalWithLock.apply(this, args);
+  };
+  JobStore.prototype.tryWithStateLock = async function (...args) {
+    if (this.root === store.root) {
+      stateLockResult = await originalTryWithStateLock.apply(this, args);
+      return stateLockResult;
+    }
+    return await originalTryWithStateLock.apply(this, args);
+  };
+  try {
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+    assert.equal(blockingStateAttempts, 0, "shutdown tried to wait for the global state lock");
+    assert.equal(stateLockResult?.acquired, false, "shutdown acquired a busy state lock");
+    await assert.rejects(readFile(store.path(lockedServiceId, "metadata.json")), /ENOENT/);
+    assert.equal(
+      (await manager.backend.paneState(lockedServiceId, lockedService.launch)).dead,
+      true,
+    );
+    assert.match(
+      execFileSync(tmux, ["-S", privateSocket, "list-panes", "-a", "-F", "#{pane_id}"], {
+        encoding: "utf8",
+      }),
+      new RegExp(`^${protectedPane}$`, "m"),
+      "shutdown removed the server pane protected by the state lock",
+    );
+    assert.equal(
+      await processStartToken(lockedService.launch.serverPid),
+      lockedService.launch.serverStartToken,
+    );
+  } finally {
+    JobStore.prototype.withLock = originalWithLock;
+    JobStore.prototype.tryWithStateLock = originalTryWithStateLock;
+    unlockState();
+    await heldStateLock;
+  }
+  execFileSync(tmux, ["-S", privateSocket, "kill-pane", "-t", protectedPane]);
+  const cleaned = await store.withRuntimeLock(
+    async (assertRuntimeOwned) =>
+      await store.tryWithStateLock(async (assertStateOwned) =>
+        manager.backend.cleanupPrivateRuntime(lockedService.launch, async () => {
+          await assertRuntimeOwned();
+          await assertStateOwned();
+        }),
+      ),
+  );
+  assert.deepEqual(cleaned, { acquired: true, value: true });
+
   // A supervisor that goes away fails the job instead of running it natively.
   await new Promise((resolve) => server.close(resolve));
   const orphan = await call({ action: "start", command: "touch should-not-exist" });

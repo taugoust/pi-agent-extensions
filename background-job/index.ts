@@ -1286,10 +1286,19 @@ export default function backgroundJob(pi: ExtensionAPI) {
       if (runtimeLaunches.length === 0) return;
       const infrastructureRemains = await hasRetainedInfrastructure(service.store);
       if (infrastructureRemains !== false) return;
-      await service.store.withRuntimeLock(async (assertOwned) => {
-        for (const launch of runtimeLaunches)
-          if (await (service.backend as TmuxBackend).cleanupPrivateRuntime(launch, assertOwned))
-            return;
+      await service.store.withRuntimeLock(async (assertRuntimeOwned) => {
+        const stateLock = await service.store.tryWithStateLock(async (assertStateOwned) => {
+          for (const launch of runtimeLaunches)
+            if (
+              await (service.backend as TmuxBackend).cleanupPrivateRuntime(launch, async () => {
+                await assertRuntimeOwned();
+                await assertStateOwned();
+              })
+            )
+              return true;
+          return false;
+        });
+        if (!stateLock.acquired || !stateLock.value) return;
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);

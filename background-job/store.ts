@@ -842,6 +842,64 @@ export class JobStore {
     return await this.withOwnedLock(".lock", "state", operation);
   }
 
+  async tryWithStateLock<T>(
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<{ acquired: boolean; value?: T }> {
+    try {
+      await this.assertPrivateDirectory(this.root);
+      await this.assertPrivateDirectory(this.jobsRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { acquired: false };
+      throw error;
+    }
+    const lock = join(this.root, ".lock");
+    const owner = await this.createLockOwner();
+    const ownerName = `owner-${owner.token}`;
+    const ownerPath = join(lock, ownerName);
+    const candidate = join(this.root, `.lock-candidate-${owner.token}`);
+    let acquired = false;
+    try {
+      await mkdir(candidate, { mode: 0o700 });
+      await writeFile(join(candidate, ownerName), `${JSON.stringify(owner)}\n`, {
+        mode: 0o600,
+        flag: "wx",
+      });
+      try {
+        await lstat(lock);
+        return { acquired: false };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      try {
+        await rename(candidate, lock);
+        acquired = true;
+      } catch (error) {
+        if (isLockContention(error)) return { acquired: false };
+        throw error;
+      }
+      const assertOwned = async () => {
+        if (!(await this.hasLockOwner(ownerPath, owner)))
+          throw new Error("Background-job state lock ownership lost");
+      };
+      await assertOwned();
+      const value = await operation(assertOwned);
+      await assertOwned();
+      return { acquired: true, value };
+    } finally {
+      try {
+        if (acquired) {
+          if (
+            !(await this.hasLockOwner(ownerPath, owner)) ||
+            !(await this.retireLockOwner(lock, ownerName, ".lock-retired-"))
+          )
+            throw new Error("Background-job state lock ownership lost");
+        }
+      } finally {
+        await rm(candidate, { recursive: true, force: true });
+      }
+    }
+  }
+
   async withRuntimeLock<T>(
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
