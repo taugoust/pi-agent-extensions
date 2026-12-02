@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import {
   BackgroundJobManager,
@@ -19,6 +19,13 @@ if (!tmux || !runner) throw new Error("TEST_TMUX and TEST_RUNNER are required");
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
 };
+// A PID whose process has exited, so /proc has no entry for it.
+async function deadProcessPid() {
+  const child = spawn(process.execPath, ["-e", ""]);
+  await new Promise((resolve) => child.once("exit", resolve));
+  return child.pid;
+}
+
 async function assertReject(promise, pattern) {
   try {
     await promise;
@@ -944,6 +951,33 @@ try {
     (await backend.paneState(first.metadata.id, first.launch)).exists,
     "reaping siblings removed a retained completed pane",
   );
+
+  // A job whose tmux server died is lost, and must not block new starts (#323).
+  // A dying server takes the pane and its command with it.
+  const stranded = await manager.start({ command: "sleep 60", cwd: root });
+  await tmuxCall("kill-pane", "-t", stranded.launch.paneId);
+  const deadServerPid = await deadProcessPid();
+  await store.writeLaunch(stranded.metadata.id, { ...stranded.launch, serverPid: deadServerPid });
+  const afterDeadServer = await manager.start({ command: ":", cwd: root });
+  assert(afterDeadServer.metadata.id, "a dead tmux server blocked a new start");
+  const strandedStatus = (await manager.get(stranded.metadata.id)).status;
+  assert(strandedStatus === "lost", `a job on a dead tmux server is ${strandedStatus}`);
+  await manager.wait(afterDeadServer.metadata.id, 5000);
+  // A job that cannot be checked does not block new starts either.
+  const unverifiable = await manager.start({ command: "sleep 60", cwd: root });
+  await store.writeLaunch(unverifiable.metadata.id, {
+    ...unverifiable.launch,
+    serverStartToken: "linux-proc:1",
+  });
+  const afterUnverifiable = await manager.start({ command: ":", cwd: root });
+  assert(afterUnverifiable.metadata.id, "an unverifiable job blocked a new start");
+  await assertReject(manager.reap(unverifiable.metadata.id), /identity changed/);
+  await store.writeLaunch(unverifiable.metadata.id, unverifiable.launch);
+  await manager.cancel(unverifiable.metadata.id);
+  await manager.wait(afterUnverifiable.metadata.id, 5000);
+  // Leave the window as it was for the pane counts below.
+  for (const job of [stranded, afterDeadServer, unverifiable, afterUnverifiable])
+    await manager.reap(job.metadata.id);
 
   const placement = await resolveLocalPlacement(tmux);
   await assertReject(

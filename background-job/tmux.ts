@@ -623,12 +623,24 @@ export class TmuxBackend implements JobProcessBackend {
     }
   }
 
+  /** Whether the tmux server that started this job still runs, has exited, or was replaced. */
+  private async savedServerState(launch: JobLaunch): Promise<"same" | "gone" | "replaced"> {
+    if (!launch.serverPid) return "same";
+    let current: string;
+    try {
+      current = await this.identityToken(launch.serverPid);
+    } catch (error) {
+      return procEntryGone(error) ? "gone" : "replaced";
+    }
+    return current === launch.serverStartToken ? "same" : "replaced";
+  }
+
   private async inspect(id: string, launch: JobLaunch, exitRecheck = false): Promise<PaneState> {
     const socket = launch.socketPath ?? this.store.socketPath;
-    if (
-      launch.serverPid &&
-      (await this.identityToken(launch.serverPid).catch(() => "")) !== launch.serverStartToken
-    )
+    const savedServer = await this.savedServerState(launch);
+    // A dead tmux server took the job's pane with it, so the job is lost (#323).
+    if (savedServer === "gone") return { exists: false };
+    if (savedServer === "replaced")
       throw new Error("Saved tmux server identity changed; refusing replacement work");
     const result = await this.run(
       [
