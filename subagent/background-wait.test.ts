@@ -639,6 +639,20 @@ async function operationCheck() {
     tool.execute("resume-misuse", resumeMisuse, undefined, undefined, ctx),
     /unsupported fields: model, background, task/,
   );
+  await assert.rejects(
+    tool.execute(
+      "resume-unknown",
+      { operation: "resume", task_id: taskId },
+      undefined,
+      undefined,
+      ctx,
+    ),
+    (error) =>
+      error instanceof Error &&
+      error.message.includes(taskId) &&
+      /unknown.*task/i.test(error.message) &&
+      !/ENOENT|native-tasks-v1/.test(error.message),
+  );
 
   const unsupportedIdentity = {
     childId: createSubagentChildId(),
