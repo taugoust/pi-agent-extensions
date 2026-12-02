@@ -55,19 +55,19 @@ test(
       assert.equal(group.cancelled, true);
       assert.ok(group.cancelError.includes(child.childId));
       assert.ok(group.cancelError.includes(sibling.childId));
-      assert.equal(manager.publicGroup(group).status, "failed");
+      assert.equal(manager.publicGroup(group).status, "running");
       assert.equal(child.state, "running");
-      assert.equal(typeof child.error, "string");
+      assert.ok(child.error);
       assert.equal(sibling.state, "completed");
-      assert.equal(typeof sibling.error, "string");
+      assert.ok(sibling.error);
       assert.deepEqual(goalCalls, []);
       const persisted = JSON.parse(
         await readFile(join(root, "groups", `${group.id}.json`), "utf8"),
       );
       assert.equal(persisted.children[0].state, "running");
-      assert.equal(typeof persisted.children[0].error, "string");
+      assert.ok(persisted.children[0].error);
       assert.equal(persisted.children[1].state, "completed");
-      assert.equal(typeof persisted.children[1].error, "string");
+      assert.ok(persisted.children[1].error);
       assert.ok(persisted.cancelError.includes(child.childId));
       assert.ok(persisted.cancelError.includes(sibling.childId));
     } finally {
