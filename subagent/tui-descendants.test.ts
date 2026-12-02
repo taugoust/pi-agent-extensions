@@ -1136,6 +1136,45 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
   }
 });
 
+test("parallel reaps of one dead owner wait for each other instead of reporting it live", async () => {
+  const f = await fixture();
+  try {
+    const first = f.manager.observerLease("session-2");
+    assert.ok(first, "a dead owner's lease is available");
+    let second: (() => void) | undefined;
+    const waiting = f.manager.awaitObserverLease("session-2").then((release: any) => {
+      second = release;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(second, undefined, "the second reap waits while the first holds the lease");
+    first();
+    await waiting;
+    assert.equal(typeof second, "function", "the second reap gets the lease once it is free");
+    second!();
+  } finally {
+    await f.close();
+  }
+});
+
+test("a lease held by another live owner is not waited for", async () => {
+  const f = await fixture();
+  const activeManager: any = new TuiNativeManager(
+    f.root,
+    () => "native",
+    () => false,
+    16,
+  );
+  try {
+    activeManager.activate("session-2");
+    const started = Date.now();
+    assert.equal(await f.manager.awaitObserverLease("session-2"), undefined);
+    assert.ok(Date.now() - started < 5_000);
+  } finally {
+    await activeManager.shutdown(false);
+    await f.close();
+  }
+});
+
 test("live descendant owner prevents persistence and ancestor takeover", async () => {
   const f = await fixture();
   const activeManager: any = new TuiNativeManager(
