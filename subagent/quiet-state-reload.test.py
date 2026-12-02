@@ -117,16 +117,15 @@ throw new Error("canonical name lost");
     )
     buffered = b""
 
-    def command(name, expected=None):
+    def command(name, expected=None, command_type="prompt", timeout=15):
         global buffered
         request_id = f"{name}-{time.monotonic_ns()}"
-        process.stdin.write(
-            (
-                json.dumps({"id": request_id, "type": "prompt", "message": "/" + name}) + "\n"
-            ).encode()
-        )
+        request = {"id": request_id, "type": command_type}
+        if command_type == "prompt":
+            request["message"] = "/" + name
+        process.stdin.write((json.dumps(request) + "\n").encode())
         process.stdin.flush()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + timeout
         replied, observed = False, expected is None
         while time.monotonic() < deadline:
             while b"\n" in buffered:
@@ -151,6 +150,7 @@ throw new Error("canonical name lost");
 
     try:
         pid = process.pid
+        command("startup", command_type="get_state", timeout=90)
         command("probe", "SILENT")
         command("idleprobe", "IDLE-FORWARD-OK")
         command("acceptance", "OLD-ACCEPTANCE")

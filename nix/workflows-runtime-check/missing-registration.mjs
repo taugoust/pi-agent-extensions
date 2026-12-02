@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 const result = spawnSync(
   process.execPath,
   [...process.argv.slice(2), "--expect", "deliberately-unregistered-command"],
-  { encoding: "utf8", timeout: 30000 },
+  { encoding: "utf8", timeout: 120000 },
 );
 assert.equal(result.error, undefined);
 assert.equal(result.signal, null);

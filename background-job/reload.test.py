@@ -46,17 +46,15 @@ export default function(pi) {
     )
     buffered = b""
 
-    def command(name, expected=None):
+    def command(name, expected=None, command_type="prompt", timeout=15):
         global buffered
         request_id = f"{name}-{time.monotonic_ns()}"
-        process.stdin.write(
-            (
-                json.dumps({"id": request_id, "type": "prompt", "message": "/" + name})
-                + "\n"
-            ).encode()
-        )
+        request = {"id": request_id, "type": command_type}
+        if command_type == "prompt":
+            request["message"] = "/" + name
+        process.stdin.write((json.dumps(request) + "\n").encode())
         process.stdin.flush()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + timeout
         replied = False
         observed = expected is None
         while time.monotonic() < deadline:
@@ -80,6 +78,7 @@ export default function(pi) {
 
     try:
         pid = process.pid
+        command("startup", command_type="get_state", timeout=90)
         command("schema", "MAX=1234")
         for folder in ("background-job", "shared"):
             link = extensions / folder
