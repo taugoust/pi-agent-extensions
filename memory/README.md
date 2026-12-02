@@ -12,7 +12,8 @@ prevent automatic requests. Typed inputs observed from Pi's `input` event with
 `source: "interactive"` and matched to a user-started run are eligible; accepted human prompts
 submitted through the Paseo bridge are also eligible. Other extension inputs and notifications are
 ignored. Worker, coordinator-worker, and headless sessions cannot learn. The extraction model is the
-`cheap` tier on the session's provider by default, and is called through Pi's built-in model registry.
+`cheap` tier on the session's provider by default, and is called through Pi's built-in model
+registry.
 
 `/memory learn` is the manual fallback, including when `autoLearn` is false. Both triggers use the
 same bounded, cancellable extraction. Successful extraction consumes only its input snapshot,
@@ -58,10 +59,10 @@ This prevents same-basename projects from sharing scoped memory. Moving a projec
 canonical path intentionally creates a separate scope.
 
 Supported settings are `enabled` (boolean), `autoLearn` (boolean, default `true`),
-`consolidationModel` (a tier such as `cheap`, or `provider/model-id`), and `lessonInjection` (`selective` or `all`). Set
-`"autoLearn": false` in the user preference document to disable automatic extraction while retaining
-manual learning. Defaults and preferences merge using the shared public extension-settings
-convention, with user preferences taking precedence.
+`consolidationModel` (a tier such as `cheap`, or `provider/model-id`), and `lessonInjection`
+(`selective` or `all`). Set `"autoLearn": false` in the user preference document to disable
+automatic extraction while retaining manual learning. Defaults and preferences merge using the
+shared public extension-settings convention, with user preferences taking precedence.
 
 ## Runtime tests
 

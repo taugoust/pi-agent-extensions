@@ -558,7 +558,7 @@ in
               "Learn from confirmed human turns after the agent settles and becomes idle."
             );
             consolidationModel = stringOption "cheap" (
-              "Model used to consolidate memory: a tier on the session's provider, or provider/model."
+              "Memory consolidation model: a tier on the session's provider, or provider/model."
             );
           };
           idle-context-warning = {
