@@ -121,13 +121,14 @@ assert.deepEqual(
   await readOwnedWatchRunners(typedGoneService, ownerSession, currentControllerToken),
   [],
 );
+getRaceCurrentMetadata = getRaceMetadata;
 const backendGoneService = {
   store: {
     async listIdsReadOnly() {
       return [getRaceId];
     },
     async readMetadata() {
-      return getRaceMetadata;
+      return getRaceCurrentMetadata;
     },
   },
   async get() {
