@@ -500,6 +500,27 @@ test("goal_pr records a PR on the goal and survives reload", async () => {
   f.dispose();
 });
 
+test("a long goal keeps more than 20 merged PRs", async () => {
+  const f = fixture();
+  f.create();
+  const numbers = Array.from({ length: 30 }, (_, i) => 100 + i);
+  for (const number of numbers) {
+    forge(number, { verdict: "ok", state: "merged", ci: "green" });
+    await f.call("goal_pr", { pr: `github.com/o/r#${number}` });
+  }
+  const refs = numbers.map((number) => `github.com/o/r#${number}`);
+  assert.deepEqual(
+    f.runtime.activeGoal.prs.map((pr) => pr.ref),
+    refs,
+  );
+  assert.deepEqual(
+    loadGoalStateFromSession(f.ctx).goal.prs.map((pr) => pr.ref),
+    refs,
+    "merged PRs stay recorded after reload",
+  );
+  f.dispose();
+});
+
 test("goal_complete waits for every PR to merge with green CI", async () => {
   const f = fixture();
   f.create();

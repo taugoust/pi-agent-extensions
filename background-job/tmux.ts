@@ -686,8 +686,19 @@ export class TmuxBackend implements JobProcessBackend {
       return { exists: true, dead: true, panePid: launch.panePid, panePidAvailable: false };
     }
     const panePid = Number(pidRaw);
-    if (!Number.isSafeInteger(panePid) || panePid !== launch.panePid)
+    if (!Number.isSafeInteger(panePid))
       throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+    if (panePid !== launch.panePid) {
+      // A dead pane runs nothing. With every ownership token matched above and
+      // the saved process gone, a different PID cannot be replacement work.
+      const ownedDeadPane =
+        deadRaw === "1" &&
+        launch.ownershipToken !== undefined &&
+        (await this.identityGone(launch.panePid, launch.paneStartToken));
+      if (!ownedDeadPane)
+        throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+      return { exists: true, dead: true, panePid };
+    }
     if (deadRaw === "0") {
       if (exitRecheck)
         throw new Error(
@@ -888,7 +899,7 @@ export class TmuxBackend implements JobProcessBackend {
       `#{==:#{window_id},${launch.windowId}}`,
       state.panePidAvailable === false
         ? "#{==:#{pane_pid},}"
-        : `#{==:#{pane_pid},${launch.panePid}}`,
+        : `#{==:#{pane_pid},${state.panePid ?? launch.panePid}}`,
       "#{pane_dead}",
     ];
     const guard = checks.reduce((left, right) => `#{&&:${left},${right}}`);

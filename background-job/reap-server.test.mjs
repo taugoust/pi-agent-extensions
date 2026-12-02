@@ -178,6 +178,43 @@ try {
     );
     delete process.env[name];
   }
+  // An owned dead pane that reports a different PID runs nothing. It is reaped
+  // once the saved process is gone, pinned to the PID tmux reported.
+  await fs.rm(calls, { force: true });
+  process.env.FAKE_PANE_PID = "33";
+  await backend(new Map([[11, "linux-proc:101"]])).reap("job-1", launch);
+  const changedPidMutation = (await callsRead())
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .find((args) => args.includes("if-shell"));
+  assert.ok(changedPidMutation, "owned dead pane with a changed PID was not reaped");
+  const changedPidGuard = changedPidMutation[changedPidMutation.indexOf("if-shell") + 4];
+  assert.ok(changedPidGuard.includes("#{==:#{pane_pid},33}"));
+  assert.ok(changedPidGuard.includes("#{pane_dead}"));
+  await fs.rm(calls, { force: true });
+  await assert.rejects(
+    backend(
+      new Map([
+        [11, "linux-proc:101"],
+        [22, "linux-proc:202"],
+      ]),
+    ).reap("job-1", launch),
+  );
+  assert.equal(
+    (await callsRead()).includes("if-shell"),
+    false,
+    "a changed PID cannot authorize reap while the saved process is live",
+  );
+  await fs.rm(calls, { force: true });
+  process.env.FAKE_PANE_DEAD = "0";
+  await assert.rejects(backend(new Map([[11, "linux-proc:101"]])).reap("job-1", launch));
+  assert.equal(
+    (await callsRead()).includes("if-shell"),
+    false,
+    "a live pane with a changed PID reached pane removal",
+  );
   delete process.env.FAKE_PANE_PID;
   delete process.env.FAKE_PANE_DEAD;
   console.log(

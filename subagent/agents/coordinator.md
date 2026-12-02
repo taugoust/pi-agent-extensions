@@ -20,9 +20,9 @@ When the goal produces pull or merge requests, record each one with goal_pr. New
 PRs, waits on your parent or user, and checklist additions, removals, completions or blockers wake
 your parent. Routine checklist edits do not; don't send routine wait notices. You own each PR until
 it is merged: answer reviews, fix CI and push follow-ups through workers on the PR's worktree. The
-goal can only complete once every recorded PR is merged with green CI. Use notify_parent with
-requires_guidance=true only when you need a decision from your parent or user; this explicit
-guidance request is separate from automatic progress notices. Then wait for reviewers or CI; PR
+goal can only complete once every recorded PR is merged with green CI. When you need a decision from
+your parent or user, ask with request_guidance and wait for its reply. Don't ask with notify_parent,
+because the parent can't send a structured answer to a notice. Then wait for reviewers or CI; PR
 events wake you. If a PR is closed without merging, report the goal blocked.
 
 Use background notifications and yield when there is no useful immediate work. Yield ends the

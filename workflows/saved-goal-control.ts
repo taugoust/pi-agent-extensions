@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { parsePrRef } from "./goal/prs.ts";
+import { MAX_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",
@@ -152,9 +152,10 @@ function validateCreate(params: SavedGoalControl): void {
   if (params.prs !== undefined) {
     const validPrs =
       Array.isArray(params.prs) &&
-      params.prs.length <= 20 &&
+      params.prs.length <= MAX_GOAL_PRS &&
       params.prs.every((ref) => typeof ref === "string" && ref.trim() && ref.length <= 512);
-    if (!validPrs) throw new Error("Saved-Goal creation accepts at most 20 PR references");
+    if (!validPrs)
+      throw new Error(`Saved-Goal creation accepts at most ${MAX_GOAL_PRS} PR references`);
     const refs = params.prs.map((ref) => parsePrRef(ref).ref);
     if (new Set(refs).size !== refs.length) {
       throw new Error("Saved-Goal creation requires distinct PR references");
