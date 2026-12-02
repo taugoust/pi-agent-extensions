@@ -15,9 +15,13 @@ await fs.writeFile(
     `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");\n` +
     `if (args.includes("display-message")) {\n` +
     `  const dead = process.env.FAKE_PANE_DEAD || "0";\n` +
+    `  const panePid = process.env.FAKE_PANE_PID ?? "22";\n` +
+    `  const tag = process.env.FAKE_JOB_TAG ?? "job-1";\n` +
+    `  const ownership = process.env.FAKE_JOB_TOKEN ?? "ownership";\n` +
+    `  const startToken = process.env.FAKE_JOB_START_TOKEN ?? "linux-proc:202";\n` +
     `  const fields = [\n` +
-    `    "job-1", dead, "22", "ownership", "$1", "@1", "11",\n` +
-    `    "linux-proc:202",\n` +
+    `    tag, dead, panePid, ownership, "$1", "@1", "11",\n` +
+    `    startToken,\n` +
     `  ];\n` +
     `  process.stdout.write(fields.join("|") + "\\n");\n` +
     `}\n`,
@@ -124,8 +128,60 @@ try {
   delete process.env.FAKE_PANE_DEAD;
   const finalOperations = (await callsRead()).trim().split("\n").filter(Boolean).map(operation);
   assert(finalOperations.includes("if-shell"));
+
+  await fs.rm(calls, { force: true });
+  process.env.FAKE_PANE_DEAD = "1";
+  process.env.FAKE_PANE_PID = "";
+  const emptyPid = backend(new Map([[11, "linux-proc:101"]]));
+  await emptyPid.reap("job-1", launch);
+  const emptyPidCalls = (await callsRead())
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const emptyPidMutation = emptyPidCalls.find((args) => args.includes("if-shell"));
+  assert.ok(emptyPidMutation, "dead pane with missing pane_pid was not reaped");
+  const emptyPidGuard = emptyPidMutation[emptyPidMutation.indexOf("if-shell") + 4];
+  assert.ok(emptyPidGuard.includes("@pi_background_job_token"));
+  assert.ok(emptyPidGuard.includes("@pi_background_job_id"));
+  assert.ok(emptyPidGuard.includes("@pi_background_job_start_token"));
+  assert.ok(emptyPidGuard.includes("#{==:#{pid},11}"));
+  assert.ok(emptyPidGuard.includes("#{==:#{pane_pid},}"));
+  assert.ok(emptyPidGuard.includes("#{pane_dead}"));
+
+  await fs.rm(calls, { force: true });
+  await assert.rejects(
+    backend(
+      new Map([
+        [11, "linux-proc:101"],
+        [22, "linux-proc:202"],
+      ]),
+    ).reap("job-1", launch),
+  );
+  assert.equal(
+    (await callsRead()).includes("if-shell"),
+    false,
+    "empty PID cannot authorize reap while the saved process identity is live",
+  );
+  for (const [name, value] of [
+    ["FAKE_JOB_TAG", "foreign-job"],
+    ["FAKE_JOB_TOKEN", "foreign-token"],
+    ["FAKE_JOB_START_TOKEN", "linux-proc:999"],
+  ]) {
+    await fs.rm(calls, { force: true });
+    process.env[name] = value;
+    await assert.rejects(backend(new Map([[11, "linux-proc:101"]])).reap("job-1", launch));
+    assert.equal(
+      (await callsRead()).includes("if-shell"),
+      false,
+      `changed ${name} reached pane removal`,
+    );
+    delete process.env[name];
+  }
+  delete process.env.FAKE_PANE_PID;
+  delete process.env.FAKE_PANE_DEAD;
   console.log(
-    "background-job server reap: dead/replaced identities safe; unknown/live guards hold",
+    "background-job server reap: dead/replaced identities safe; empty PID requires process proof",
   );
 } finally {
   await fs.rm(root, { recursive: true, force: true });

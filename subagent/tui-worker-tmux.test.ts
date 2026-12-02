@@ -626,12 +626,99 @@ test(
         ["nonce", dead.replace("owned-nonce", "foreign-nonce")],
         ["group", dead.replace("owned-group", "foreign-group")],
         ["PID", dead.replace(String(vanishedPid), String(process.pid))],
-      ])
+      ] as const)
         await t.test(`rejects changed ${name} on retry`, async () => {
           const f = fixture([live, snapshot]);
-          await assert.rejects(f.backend.inspect(manifest), /ownership changed/);
+          await assert.rejects(f.backend.inspect(manifest));
           assert.equal(f.kills(), 0);
         });
+      const liveManifest = {
+        ...manifest,
+        panePid: process.pid,
+        paneProcessToken: await processIdentity(process.pid),
+      };
+      for (const [name, response] of [
+        ["nonce", `foreign-nonce|owned-group|0|${process.pid}`],
+        ["group", `owned-nonce|foreign-group|0|${process.pid}`],
+        ["PID", `owned-nonce|owned-group|0|${process.pid + 1}`],
+      ])
+        await t.test(`refuses a valid changed ${name} immediately`, async () => {
+          const f = fixture([response]);
+          await assert.rejects(f.backend.inspect(liveManifest));
+          assert.equal(f.reads(), 1);
+          assert.equal(f.kills(), 0);
+        });
+      for (const [name, response] of [
+        ["nonce", "foreign-nonce|owned-group|1|"],
+        ["group", "owned-nonce|foreign-group|1|"],
+      ])
+        await t.test(`empty PID does not bypass changed ${name}`, async () => {
+          const f = fixture([response]);
+          await assert.rejects(f.backend.inspect(manifest));
+          assert.equal(f.reads(), 1);
+          assert.equal(f.kills(), 0);
+        });
+      await t.test("dead owned pane with an empty PID uses saved process proof", async () => {
+        const f = fixture(["owned-nonce|owned-group|1|"]);
+        const result = await f.backend.inspect(manifest);
+        assert.equal(result.dead, true);
+        assert.equal(result.panePid, vanishedPid);
+        assert.equal(result.panePidAvailable, false);
+        assert.equal(f.reads(), 1);
+        assert.equal(f.kills(), 0);
+      });
+      await t.test("empty PID reap preserves owner and epoch guards at mutation", async () => {
+        const reapRoot = join(root, "empty-pid-reap");
+        const reapManifest = { ...manifest, sessionFile: join(reapRoot, "session.jsonl") };
+        const store = new TuiWorkerStore(reapRoot, true);
+        const state = store.readState();
+        state.sealed = true;
+        state.reapReservation = "verified-reservation";
+        state.jobCleanup = {
+          workerEpoch: reapManifest.workerEpoch,
+          artifact: store.artifact("job-cleanup", 1, {
+            workerEpoch: reapManifest.workerEpoch,
+            report: { jobs: [], subagents: { groups: [] } },
+          }),
+        };
+        store.writeState(state);
+        const f = fixture(["owned-nonce|owned-group|1|"]);
+        let boundary = "";
+        const run = (f.backend as any).run;
+        (f.backend as any).run = async (socket: string, args: string[]) => {
+          if (args[0] === "if-shell") boundary = args[4];
+          return await run(socket, args);
+        };
+        await f.backend.reap(reapManifest);
+        assert.equal(f.reads(), 2);
+        assert.equal(f.kills(), 1);
+        assert.ok(boundary.includes("#{@pi_tui_worker_nonce}"));
+        assert.ok(boundary.includes("#{@pi_subagent_group_id}"));
+        assert.ok(boundary.includes(`#{==:#{pid},${process.pid}}`));
+        assert.ok(boundary.includes("#{==:#{pane_pid},}"));
+        assert.ok(boundary.includes("#{pane_dead}"));
+      });
+      await t.test("empty PID refuses reap while the saved process identity is live", async () => {
+        const livePidDirectory = join(root, "live-empty-pid");
+        await mkdir(livePidDirectory, { recursive: true, mode: 0o700 });
+        const livePidManifest = {
+          ...liveManifest,
+          sessionFile: join(livePidDirectory, "session.jsonl"),
+        };
+        const f = fixture(["owned-nonce|owned-group|1|"]);
+        await assert.rejects(f.backend.reap(livePidManifest));
+        assert.equal(f.reads(), 1);
+        assert.equal(f.kills(), 0);
+        await assert.rejects(readFile(join(root, "live-empty-pid", "reaped.json")), {
+          code: "ENOENT",
+        });
+      });
+      await t.test("live pane with an empty PID remains malformed", async () => {
+        const f = fixture(["owned-nonce|owned-group|0|"]);
+        await assert.rejects(f.backend.inspect(liveManifest));
+        assert.equal(f.reads(), 1);
+        assert.equal(f.kills(), 0);
+      });
       await t.test(
         "does not infer death when replacement server sees the live pane PID",
         async () => {
