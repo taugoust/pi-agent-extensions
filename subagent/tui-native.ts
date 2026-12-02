@@ -3555,7 +3555,11 @@ export class TuiNativeManager {
       const existing = this.owned(owner, previous.jobId);
       if (existing) {
         const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
-        await this.verifyGoalStopped(owner, previous, assignment.entryId);
+        // A just-cancelled turn takes a moment to unwind, so wait for it.
+        await waitForGoalStop(
+          () => this.verifyGoalStopped(owner, previous, assignment.entryId),
+          this.goalStopTimeoutMs,
+        );
         if (!c.reaped && !(await this.tmux.inspect(m)).dead) {
           if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
           g.cancelled = false;
