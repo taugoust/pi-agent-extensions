@@ -86,6 +86,7 @@ import {
 import { physicalPath } from "./physical-path.ts";
 import {
   callTuiWorker,
+  awaitTuiWorkerPromptDispatch,
   awaitTuiWorkerVerification,
   applyTuiWorkerOperatorMode,
 } from "./tui-worker-client.ts";
@@ -2826,7 +2827,7 @@ export class TuiNativeManager {
     const accepted = await callTuiWorker(
       m,
       { operation: "prompt", mode: "steer", message: prompt },
-      { requestId: `initial:${c.childId}` },
+      { requestId: `initial:${c.childId}`, enqueueAck: true },
     );
     if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
     this.notifyActivity(g, c, accepted.sequence);
@@ -5141,11 +5142,17 @@ export class TuiNativeManager {
         if (!compacted.ok)
           throw new Error(`Resume compaction failed: ${compacted.code}: ${compacted.message}`);
       }
-      const result = await callTuiWorker(m!, {
-        operation: "prompt",
-        mode: params.control_mode ?? "steer",
-        message: params.message ?? "Continue from the saved task context.",
-      });
+      let result = await callTuiWorker(
+        m!,
+        {
+          operation: "prompt",
+          mode: params.control_mode ?? "steer",
+          message: params.message ?? "Continue from the saved task context.",
+        },
+        { enqueueAck: true },
+      );
+      if (params.wait_for_response || params.control_mode === "interrupt")
+        result = await awaitTuiWorkerPromptDispatch(m!, result, signal);
       if (!result.ok) throw new Error(`Worker prompt failed: ${result.code}: ${result.message}`);
       this.notifyActivity(g, c, result.sequence);
       c.state = "running";
@@ -5158,12 +5165,19 @@ export class TuiNativeManager {
           await this.refresh(owner);
         }
       }
-      return response(this.text(g, params.wait_for_response === true), {
-        operation: op,
-        group: this.publicGroup(g),
-        job_id: g.id,
-        child_id: c.childId,
-      });
+      return response(
+        this.text(g, params.wait_for_response === true) +
+          (result.receipt === "queued" ? "\nPrompt queued for delivery." : ""),
+        {
+          operation: op,
+          group: this.publicGroup(g),
+          job_id: g.id,
+          child_id: c.childId,
+          prompt_receipt: result.receipt,
+          prompt_request_id: result.requestId,
+          prompt_sequence: result.sequence,
+        },
+      );
     }
     if (op === "cancel") await this.serial(() => this.cancelGroup(g));
     if (op === "promote") await this.promote(owner, g.id);

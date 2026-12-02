@@ -147,9 +147,17 @@ export function parseTuiWorkerJobParams(value: unknown): TuiWorkerJobParams {
 }
 
 export type TuiWorkerOperation =
+  /** Internal authenticated handshake; not exposed through the model tool schema. */
+  | { operation: "capabilities" }
   | { operation: "status" }
+  | { operation: "receipt"; targetRequestId: string }
   | { operation: "events"; afterSequence: number }
-  | { operation: "prompt"; mode: "steer" | "follow_up" | "interrupt"; message: string }
+  | {
+      operation: "prompt";
+      mode: "steer" | "follow_up" | "interrupt";
+      message: string;
+      acknowledgment?: "enqueue";
+    }
   /** Parent-panel user input; not exposed in model tool parameters. */
   | { operation: "user_prompt"; message: string }
   | { operation: "cancel"; idleOnly?: true }
@@ -186,7 +194,7 @@ export type TuiWorkerResponse = {
   requestId: string;
   workerEpoch: string;
 } & (
-  | { ok: true; receipt: "accepted" | "applied"; sequence: number; data?: unknown }
+  | { ok: true; receipt: "queued" | "accepted" | "applied"; sequence: number; data?: unknown }
   | {
       ok: false;
       code:
@@ -217,6 +225,7 @@ export type TuiWorkerEvent = {
   kind:
     | "ready"
     | "running"
+    | "prompt_queued"
     | "settled"
     | "verification_settled"
     | "notification"
@@ -301,7 +310,9 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     "operation",
   ];
   const fields: Record<string, string[]> = {
+    capabilities: [],
     status: [],
+    receipt: ["targetRequestId"],
     events: ["afterSequence"],
     prompt: ["mode", "message"],
     user_prompt: ["message"],
@@ -322,7 +333,9 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
       ? ["force", "reason"].filter((key) => Object.hasOwn(data, key))
       : operation === "cancel" && data.idleOnly === true
         ? ["idleOnly"]
-        : [];
+        : operation === "prompt" && Object.hasOwn(data, "acknowledgment")
+          ? ["acknowledgment"]
+          : [];
   exactKeys(data, [
     ...base,
     ...fields[operation].filter((key) => !optionalFields.includes(key)),
@@ -342,8 +355,17 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     workerEpoch: text(data.workerEpoch, 64, /^[a-f0-9]{32}$/),
   };
   switch (operation) {
+    case "capabilities":
+    case "status":
+      return { ...identity, operation };
     case "jobs":
       return { ...identity, operation, params: parseTuiWorkerJobParams(data.params) };
+    case "receipt":
+      return {
+        ...identity,
+        operation,
+        targetRequestId: text(data.targetRequestId, 128, /^[a-zA-Z0-9._:-]+$/),
+      };
     case "events":
       return { ...identity, operation, afterSequence: integer(data.afterSequence, 0) };
     case "user_prompt": {
@@ -357,7 +379,15 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
         throw new Error("Invalid prompt mode");
       const message = text(data.message, TUI_WORKER_MAX_MESSAGE_BYTES);
       if (!message.trim()) throw new Error("Empty prompt");
-      return { ...identity, operation, mode, message };
+      if (data.acknowledgment !== undefined && data.acknowledgment !== "enqueue")
+        throw new Error("Invalid prompt acknowledgment mode");
+      return {
+        ...identity,
+        operation,
+        mode,
+        message,
+        ...(data.acknowledgment === undefined ? {} : { acknowledgment: "enqueue" as const }),
+      };
     }
     case "promote":
       return { ...identity, operation, placement: parseTuiWorkerPlacement(data.placement) };
@@ -397,7 +427,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
         ...(data.force === true ? { reason: String(data.reason) } : {}),
       };
     }
-    case "status":
     case "compact":
     case "verify":
       return { ...identity, operation };
