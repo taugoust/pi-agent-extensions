@@ -85,9 +85,9 @@ export function registerGoalLifecycle(
   runtime.mergedWorktreeGuard = createSessionGuard;
   runtime.mergedWorktreeSignal = () => lifecycleAbort.signal;
   const retryMergedWorktrees = (ctx: StatusContext) => {
-    void runtime
-      .retryMergedWorktrees?.(ctx, createSessionGuard(ctx), lifecycleAbort.signal)
-      .catch(() => undefined);
+    void Promise.resolve(
+      runtime.retryMergedWorktrees?.(ctx, createSessionGuard(ctx), lifecycleAbort.signal),
+    ).catch(() => undefined);
   };
   pi.on("session_start", async (event, ctx) => {
     lifecycleAbort.abort(new DOMException("Goal session replaced", "AbortError"));
