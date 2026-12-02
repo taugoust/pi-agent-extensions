@@ -1316,3 +1316,39 @@ test(
     assert.equal(f.registry.snapshot().entries[0].prs![0].state, "merged");
   },
 );
+
+test("a failed resume intent clears once observation proves its Goal stopped", async () => {
+  const f = fixture();
+  await f.create("resume after a lost attempt");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  await f.act(f.registry.snapshot().entries[0], "goals.pause");
+  const paused = f.registry.snapshot();
+  const entry = paused.entries[0];
+  let stopped = false;
+  f.executor.observe = async () => {
+    if (!stopped) throw Error("an unrecorded attempt is still live");
+    return { status: "paused", executionStopped: true, waiting: null, summary: "stopped" };
+  };
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, paused, {
+    initial: {
+      requestId: "lost-resume",
+      entryId: entry.id,
+      action: "goals.resume",
+      expectedEntryRevision: entry.revision,
+    },
+    save() {},
+  });
+  const resume = (requestId: string) =>
+    restored.mutate("parent", {
+      action: "goals.resume",
+      requestId,
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+  await assert.rejects(resume("while-live"), /reconciliation/);
+  assert.ok(restored.blockedReason(entry.id));
+  stopped = true;
+  const result = await resume("after-stop");
+  assert.equal(result.entries[0].status, "active");
+  assert.equal(restored.blockedReason(entry.id), null);
+});

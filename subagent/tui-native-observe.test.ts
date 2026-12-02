@@ -2046,3 +2046,62 @@ test(
     }
   },
 );
+
+test("a reaped unrecorded attempt does not supersede the Goal's recorded attempt", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-orphan-attempt-"));
+  const owner = "orphan-parent";
+  const taskId = `subagent-task-${"a".repeat(24)}`;
+  const recordedGroupId = `subagent-job-${"b".repeat(24)}`;
+  const orphanGroupId = `subagent-job-${"c".repeat(24)}`;
+  const child = (attempt: number, state: string, reaped: boolean): any => ({
+    childId: `subagent-child-${String(attempt).repeat(24)}`,
+    taskId,
+    attempt,
+    directory: join(root, "workers", String(attempt).repeat(24)),
+    activityCwd: root,
+    spec: { task: "goal coordinator", cwd: root },
+    state,
+    operatorCapability: "3".repeat(64),
+    started: true,
+    reaped,
+    notifiedSequence: 0,
+  });
+  const group = (id: string, member: any) => ({
+    version: 1,
+    id,
+    owner,
+    createdAt: new Date().toISOString(),
+    mode: "single",
+    background: true,
+    cancelled: true,
+    children: [member],
+    parentOwnerToken: `${process.pid}:1`,
+    operatorEnabled: true,
+    launcher: "/nix/store/fixture/bin/pi",
+    launchMode: "none",
+  });
+  const recorded = group(recordedGroupId, child(1, "cancelled", false));
+  const orphan = group(orphanGroupId, child(2, "lost", true));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  try {
+    for (const g of [recorded, orphan]) {
+      manager.groups.set(g.id, g);
+      manager.indexRetainedGroup(g);
+    }
+    const recordedChild = recorded.children[0];
+    assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild, true), true);
+    assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild), false);
+    assert.equal(manager.nextTaskAttempt(owner, recordedChild), 3);
+    orphan.children[0].reaped = false;
+    manager.indexRetainedGroup(orphan);
+    assert.equal(manager.isCurrentTaskAttempt(owner, recorded, recordedChild, true), false);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
