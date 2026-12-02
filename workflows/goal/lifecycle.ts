@@ -56,8 +56,34 @@ export function registerGoalLifecycle(
   // starts true so handlers keep working on runners where session_start was
   // never emitted (for example late extension loading).
   let sessionActive = true;
+  let lifecycleGeneration = 0;
+  let lifecycleAbort = new AbortController();
+  const createSessionGuard = (ctx: StatusContext) => {
+    const generation = lifecycleGeneration;
+    const session = ctx.sessionManager;
+    const signal = lifecycleAbort.signal;
+    return () => {
+      if (
+        !sessionActive ||
+        signal.aborted ||
+        generation !== lifecycleGeneration ||
+        ctx.sessionManager !== session
+      )
+        throw new Error("Goal session changed during merged worktree cleanup");
+    };
+  };
+  runtime.mergedWorktreeGuard = createSessionGuard;
+  runtime.mergedWorktreeSignal = () => lifecycleAbort.signal;
+  const retryMergedWorktrees = (ctx: StatusContext) => {
+    void runtime
+      .retryMergedWorktrees?.(ctx, createSessionGuard(ctx), lifecycleAbort.signal)
+      .catch(() => undefined);
+  };
   pi.on("session_start", async (event, ctx) => {
+    lifecycleAbort.abort(new DOMException("Goal session replaced", "AbortError"));
+    lifecycleAbort = new AbortController();
     sessionActive = true;
+    lifecycleGeneration += 1;
     runtime.bindWorkflowSession(ctx.sessionManager);
     runtime.replaceMenuSession();
     runtime.clearCompletionStatusTimer();
@@ -115,6 +141,7 @@ export function registerGoalLifecycle(
       runtime.persistGoal(runtime.activeGoal);
       runtime.ensureInactiveGoalContextContract(ctx);
       runtime.updateStatus(ctx, runtime.activeGoal);
+      retryMergedWorktrees(ctx);
       return;
     }
 
@@ -130,6 +157,7 @@ export function registerGoalLifecycle(
             "Resume it after the other workflow ends.",
           "warning",
         );
+        retryMergedWorktrees(ctx);
         return;
       }
       runtime.activeGoal = loaded.goal;
@@ -160,6 +188,7 @@ export function registerGoalLifecycle(
       }
       runtime.updateStatus(ctx, runtime.activeGoal);
       runtime.restoreGoalWaitTimer(ctx);
+      retryMergedWorktrees(ctx);
       if (options.restorePaused && event.reason === "reload" && !runtime.activeGoal.waiting) {
         runtime.requestContinuation(runtime.activeGoal);
         runtime.scheduleContinuationDispatch(ctx, runtime.activeGoal.id);
@@ -181,10 +210,14 @@ export function registerGoalLifecycle(
       runtime.ensureInactiveGoalContextContract(ctx);
       ctx.ui.setStatus(STATUS_KEY, undefined);
     }
+    retryMergedWorktrees(ctx);
   });
 
   pi.on("session_tree", (_event, ctx) => {
     if (!sessionActive) return;
+    lifecycleAbort.abort(new DOMException("Goal context replaced", "AbortError"));
+    lifecycleAbort = new AbortController();
+    lifecycleGeneration += 1;
     // History navigation is not authorization to replay autonomous work. Revoke
     // the old branch's leases before reading the selected branch's record.
     const previousGoal = runtime.activeGoal;
@@ -236,6 +269,8 @@ export function registerGoalLifecycle(
 
   pi.on("session_shutdown", (_event, ctx) => {
     sessionActive = false;
+    lifecycleAbort.abort(new DOMException("Goal session shut down", "AbortError"));
+    lifecycleGeneration += 1;
     const shutdownSession = ctx.sessionManager;
     runController.unbindSession();
     runtime.closeMenuSession();
@@ -787,6 +822,7 @@ export function registerGoalLifecycle(
     runtime.finalizeSettledRecovery(ctx);
     const resumedWait = runtime.dispatchDueGoalWait(ctx);
     if (!resumedWait) runtime.dispatchContinuationIfSettled(ctx);
+    retryMergedWorktrees(ctx);
     runtime.clearSettledSafetyTracking();
   });
 

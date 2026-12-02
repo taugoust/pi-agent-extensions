@@ -158,12 +158,18 @@ export function ownedWorktreeCompletionHost(
   reapAllowed: { ownerSessionId: string; taskId: string; childId: string }[] = [],
   reapOwnerIds: string[] = [],
   reservedBorrower?: import("./worker-worktree-context.ts").WorktreeIdentity,
+  permissionGuard?: () => Promise<void>,
 ): WorktreeReapHost {
   const owner = ctx.sessionManager.getSessionId();
   const current = () => {
     guard();
     if (!owner || ctx.sessionManager.getSessionId() !== owner || signal?.aborted)
       throw new Error("Worktree owner session changed or operation cancelled");
+  };
+  const authorizeCleanup = async () => {
+    current();
+    await permissionGuard?.();
+    current();
   };
   const record = async (task: string, subjectOwner = owner, allowManifestRoot = false) => {
     current();
@@ -415,8 +421,6 @@ export function ownedWorktreeCompletionHost(
           (b) => !b.released && !(reservedRoot && sameWorktreeIdentity(b, reservedBorrower)),
         ) ||
         (!reservedRoot && extra.active) ||
-        !ctx.isIdle() ||
-        ctx.hasPendingMessages() ||
         (!idleReservedRoot && within(r.path, ctx.cwd)) ||
         processActive,
       remainingFiles,
@@ -456,6 +460,7 @@ export function ownedWorktreeCompletionHost(
     return r;
   }
   const host: Omit<WorktreeReapHost, "removeForReap"> = {
+    authorizeCleanup,
     inspectForReap: async (task: string, reservedRoot = false, subjectOwner = owner) =>
       inspect(task, reservedRoot, subjectOwner),
     authorize: async (task) => {
@@ -476,11 +481,14 @@ export function ownedWorktreeCompletionHost(
     inspect: async (_session, task) => inspect(task),
     removeWorktree: async (_session, task, oid) => {
       const r = await guarded(task, oid, false);
+      await authorizeCleanup();
       await removeIgnoredWorktreeFiles(r.path, signal);
+      await authorizeCleanup();
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
     },
     deleteBranch: async (_session, task, oid) => {
       const r = await guarded(task, oid, true);
+      await authorizeCleanup();
       await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.repo, signal);
     },
   };

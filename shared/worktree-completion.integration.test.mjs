@@ -236,6 +236,24 @@ test(
       assert.ok(await fs.stat(f.repo));
     }),
 );
+test("busy owner outside the target does not block merged cleanup", () =>
+  fixture(async (f) => {
+    f.ctx.isIdle = () => false;
+    f.ctx.hasPendingMessages = () => true;
+    await mark(f.host, task, "PR merged");
+    const result = await cleanup(f.host, task);
+    assert.equal(result.phase, "cleaned");
+  }));
+test("busy owner working inside the target remains protected", () =>
+  fixture(async (f) => {
+    f.ctx.cwd = f.path;
+    f.ctx.isIdle = () => false;
+    f.ctx.hasPendingMessages = () => true;
+    await mark(f.host, task, "PR merged");
+    const result = await cleanup(f.host, task);
+    assert.match(result.blockedReason, /using/);
+    assert.ok(await fs.stat(f.path));
+  }));
 test("descriptive registered branch retains completion and cleanup identity checks", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Owner reviewed descriptive fixture output");

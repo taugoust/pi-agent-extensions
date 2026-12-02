@@ -107,7 +107,7 @@ function fixture(status = "active") {
     toolFreeRepeatCount: 3,
   };
   runtime.persistGoal(runtime.activeGoal);
-  registerGoalLifecycle(pi, runtime, {});
+  registerGoalLifecycle(pi, runtime, { bindSession() {}, unbindSession() {} });
   return {
     runtime,
     ctx,
@@ -157,6 +157,29 @@ for (const [label, budget, limits, stopped] of [
     assert.equal(runtime.activeGoal.automaticModelTurns, 8);
     assert.equal(runtime.activeGoal.toolFreeRepeatCount, 3);
   });
+test("settled retry survives goal completion and is fenced on session replacement", async () => {
+  const f = fixture();
+  const calls = [];
+  f.runtime.retryMergedWorktrees = async (ctx, guard, signal) => {
+    calls.push({ ctx, guard, signal });
+    if (calls.length === 1)
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+  };
+  await f.handlers.get("session_start")({ reason: "new" }, f.ctx);
+  assert.equal(calls.length, 1, "restoration retries durable cleanup requests");
+  const old = calls[0];
+  await f.handlers.get("session_start")({ reason: "reload" }, f.ctx);
+  assert.equal(calls.length, 2, "the replacement boundary starts a latest retry");
+  assert.equal(old.signal.aborted, true, "replacement aborts the old cleanup context");
+  assert.throws(old.guard, /session changed/);
+  f.runtime.activeGoal = undefined;
+  await f.handlers.get("agent_settled")({}, f.ctx);
+  assert.equal(calls.length, 3, "cleanup retries without an active model goal");
+  const current = calls.at(-1);
+  f.handlers.get("session_shutdown")({}, f.ctx);
+  assert.equal(current.signal.aborted, true, "shutdown aborts in-flight cleanup");
+  assert.throws(current.guard, /session changed/);
+});
 test("paused policy persists, inherits defaults, and preserves allowances", () => {
   const f = fixture("paused"),
     { runtime, ctx } = f;
