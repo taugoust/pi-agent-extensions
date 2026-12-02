@@ -32,6 +32,24 @@ export class RootReloadError extends Error {
   }
 }
 
+function addedPaneLines(before: string, after: string): string {
+  const counts = new Map<string, number>();
+  for (const line of before.split("\n")) {
+    const text = line.trim();
+    counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  return after
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => {
+      const remaining = counts.get(line) ?? 0;
+      if (!remaining) return true;
+      counts.set(line, remaining - 1);
+      return false;
+    })
+    .join("\n");
+}
+
 /** Test-only synchronization around the actual built-in interactive /reload command. */
 export async function reloadRoot(
   result: string,
@@ -52,6 +70,7 @@ export async function reloadRoot(
   let events: ReloadEvent[] = [];
   let epoch = priorEpoch;
   let pane = "";
+  let submittedPane = "";
   const fail = (reason: string): never => {
     throw new RootReloadError(reason, { phase, request, events, epoch }, pane);
   };
@@ -88,14 +107,10 @@ export async function reloadRoot(
         pane.includes(`ROOT_RELOAD_READY_${request.nonce}`)
       ) {
         phase = "awaiting acceptance";
+        submittedPane = await io.capture();
         await io.send("/reload");
       }
     } else {
-      if (pane.includes("Wait for the current response to finish before reloading."))
-        fail("refused while streaming");
-      if (pane.includes("Wait for compaction to finish before reloading."))
-        fail("refused while compacting");
-      if (pane.includes("Reload failed:")) fail("failed");
       const shutdown = events.findIndex(
         (event) => event.phase === "shutdown" && event.epoch === priorEpoch,
       );
@@ -107,6 +122,12 @@ export async function reloadRoot(
         phase = "awaiting interactive completion";
         if (pane.includes("Reloaded keybindings, extensions, skills, prompts, themes")) return;
       }
+      const added = addedPaneLines(submittedPane, pane);
+      if (added.includes("Wait for the current response to finish before reloading."))
+        fail("refused while streaming");
+      if (added.includes("Wait for compaction to finish before reloading."))
+        fail("refused while compacting");
+      if (added.includes("Reload failed:")) fail("failed");
     }
     if (io.now() >= deadline) fail("timed out");
     await io.pause();

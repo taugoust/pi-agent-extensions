@@ -125,6 +125,61 @@ for (const [phase, text] of [
   });
 }
 
+const streamingWarning = "Wait for the current response to finish before reloading.";
+
+for (const stale of [streamingWarning, "Reload failed: prior request"]) {
+  test(`stale pane evidence cannot reject a fresh completed reload ${stale}`, async () => {
+    const fixture = reloadFixture();
+    fixture.configure(
+      (fixture) => {
+        fixture.ready();
+        fixture.render(`${stale}\nROOT_RELOAD_READY_${fixture.request.nonce}`);
+      },
+      () => {},
+    );
+    const pause = fixture.io.pause;
+    fixture.io.pause = async () => {
+      await pause();
+      if (fixture.io.now() === 300) {
+        fixture.complete();
+        fixture.render(`${stale}\n${completed}`);
+      }
+    };
+    await fixture.run();
+    assert.equal(fixture.files.get("result.epoch"), nextEpoch);
+    assert.equal(fixture.sent.filter((text) => text === "/reload").length, 1);
+  });
+}
+
+test("a visibly appended repeated warning is a fresh refusal", async () => {
+  const fixture = reloadFixture();
+  fixture.configure(
+    (fixture) => {
+      fixture.ready();
+      fixture.render(`${streamingWarning}\nROOT_RELOAD_READY_${fixture.request.nonce}`);
+    },
+    (fixture) => fixture.render(`${streamingWarning}\n${streamingWarning}`),
+  );
+  const error = await failure(fixture);
+  assert.equal(error.phase, "refused while streaming");
+  assert.ok(fixture.io.now() < 30_000);
+});
+
+test("byte-identical old warning is not evidence that a command was refused again", async () => {
+  const fixture = reloadFixture();
+  fixture.configure(
+    (fixture) => {
+      fixture.ready();
+      fixture.render(`${streamingWarning}\nROOT_RELOAD_READY_${fixture.request.nonce}`);
+    },
+    () => {},
+  );
+  const error = await failure(fixture);
+  assert.equal(error.phase, "timed out");
+  assert.equal((error.evidence as any).phase, "awaiting acceptance");
+  assert.equal(fixture.io.now(), 30_000);
+});
+
 test("dropped reload reports lack of acceptance within the shared budget", async () => {
   const fixture = reloadFixture();
   fixture.configure(ready, () => {});
