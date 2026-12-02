@@ -15,6 +15,9 @@ export default function emptyJobsFixture(pi: ExtensionAPI): void {
     (globalThis as any).__paeLocalJobControllerV1 = {
       protocol: 1,
       sessionId: ctx.sessionManager.getSessionId(),
+      async cancelOwnedActiveJobs() {
+        return 0;
+      },
       async prepareReap(preserve: (report: unknown) => Promise<void>) {
         await preserve({ jobs: [], fixture: "no job extension installed" });
         return () => {};

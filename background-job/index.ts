@@ -26,6 +26,7 @@ import {
 import {
   BackgroundJobManager,
   ReapReservation,
+  withReapReservation,
   resolveExecutable,
   sanitizeOutput,
   type AdoptionGate,
@@ -55,6 +56,8 @@ import {
   LOCAL_JOB_CONTROLLER_KEY,
   JobParameters,
   countOwnedActiveJobs,
+  isWorkerOwnedActiveJob,
+  isConfirmedWorkerJobStopped,
   validateJobParams,
   type JobParams,
   type JobPlacement,
@@ -1100,6 +1103,52 @@ export default function backgroundJob(pi: ExtensionAPI) {
         const service = await manager();
         const records = await service.listReadOnlyOwners([{ sessionId: owner }]);
         return countOwnedActiveJobs(records, owner);
+      },
+      async cancelOwnedActiveJobs() {
+        const deadline = performance.now() + JOB_REAP_TIMEOUT_MS;
+        const assertSession = () => {
+          if (performance.now() >= deadline)
+            throw new Error("Background job cancellation exceeded its 20 second deadline");
+          if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
+            throw new Error("Local job controller session is unavailable");
+        };
+        assertSession();
+        let cancelled = 0;
+        await withReapReservation(reapReservation, async () => {
+          const service = await manager();
+          assertSession();
+          const records = await service.sessionInventory(owner, assertSession);
+          for (const record of records) {
+            assertSession();
+            if (!isWorkerOwnedActiveJob(record, owner)) continue;
+            const current = await service.get(record.metadata.id);
+            assertSession();
+            if (
+              current.metadata.sessionId !== owner ||
+              current.metadata.infrastructure ||
+              current.metadata.verification ||
+              current.metadata.observed ||
+              current.metadata.pane ||
+              JSON.stringify(current.metadata) !== JSON.stringify(record.metadata)
+            )
+              throw new Error(
+                `Background job ${record.metadata.id} ownership changed during cancellation`,
+              );
+            if (isConfirmedWorkerJobStopped(current)) continue;
+            if (!["starting", "running"].includes(current.status))
+              throw new Error(
+                `Background job ${record.metadata.id} terminal state was not confirmed`,
+              );
+            const stopped = await service.cancel(record.metadata.id);
+            assertSession();
+            if (!isConfirmedWorkerJobStopped(stopped))
+              throw new Error(
+                `Background job ${record.metadata.id} cancellation was not confirmed`,
+              );
+            if (stopped.status === "cancelled") cancelled++;
+          }
+        });
+        return cancelled;
       },
       async execute(callId, params, signal) {
         if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)

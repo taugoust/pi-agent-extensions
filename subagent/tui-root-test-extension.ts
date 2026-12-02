@@ -204,6 +204,67 @@ export default function rootTest(pi: ExtensionAPI) {
     }
     assert.fail(`Timed out observing waiting job ${job}`);
   };
+  register("tui-root-cancel-job-192", async (ctx) => {
+    const started = await execute(ctx, {
+      task: "RUN_LOCAL_JOB",
+      model: "harness-test/mock:off",
+      background: true,
+      acceptance: ["Cancel stops worker-owned background jobs before reap"],
+    });
+    const waiting = await waitForWaitingJob(ctx, started.details.job_id);
+    const worker = manifestFor(waiting);
+    const listed = await callTuiWorker(worker, {
+      operation: "jobs",
+      params: { action: "list" },
+    });
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    const jobs = (listed.data as any).details.jobs;
+    assert.equal(jobs.length, 1, JSON.stringify(listed));
+    const jobId = jobs[0].job_id;
+    const readyPath = process.env.PI_TUI_ROOT_CANCEL_READY;
+    const releasePath = process.env.PI_TUI_ROOT_CANCEL_RELEASE;
+    if (readyPath && releasePath) {
+      const status = await callTuiWorker(worker, { operation: "status" });
+      assert.equal(status.ok, true, JSON.stringify(status));
+      await writeFile(
+        readyPath,
+        JSON.stringify({
+          jobId,
+          workerPid: (status.data as any).pid,
+          workerEpoch: worker.workerEpoch,
+        }),
+      );
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        try {
+          await readFile(releasePath);
+          break;
+        } catch {
+          await sleep(50);
+        }
+      }
+      await readFile(releasePath);
+    }
+    let reapRefused = false;
+    try {
+      await execute(ctx, { operation: "reap", job_id: started.details.job_id });
+    } catch {
+      reapRefused = true;
+    }
+    assert.equal(reapRefused, true, "Reap must be guarded while the owned job is live");
+    const cancelled = await execute(ctx, { operation: "cancel", job_id: started.details.job_id });
+    assert.equal(cancelled.details.group.status, "cancelled", JSON.stringify(cancelled));
+    const jobStatus = await callTuiWorker(worker, {
+      operation: "jobs",
+      params: { action: "status", job_id: jobId },
+    });
+    assert.equal((jobStatus.data as any).details.status, "cancelled", JSON.stringify(jobStatus));
+    await execute(ctx, { operation: "reap", job_id: started.details.job_id });
+    const cleanup = new TuiWorkerStore(dirname(worker.sessionFile)).readState().jobCleanup;
+    assert.ok(cleanup, "guarded reap must preserve the cancelled job result");
+    assert.match(await readFile(cleanup.artifact, "utf8"), /child-job-marker/);
+    return { ownedJobStopped: true, guardedReap: true, jobId };
+  });
   register("tui-root-automatic-worktrees", async (ctx) => {
     const repo = join(dirname(output), "automatic-worktree-repository");
     await mkdir(repo);
