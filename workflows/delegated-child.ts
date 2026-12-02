@@ -170,6 +170,8 @@ export function createDelegatedChildGoalService(
       activatedGoalId = goal.id;
       // Seed its existing checklist before its first goal prompt is dispatched.
       goal.tasks = structuredClone(entry.tasks);
+      goal.prs = structuredClone(entry.prs ?? []);
+      goal.checks = structuredClone(entry.checks ?? []);
       recorder?.baseline({ status: goal.status, tasks: readGoalTasks(ctx, goal) });
     };
     const budget = entry.tokenBudget ?? undefined;
@@ -246,6 +248,8 @@ export function createDelegatedChildGoalService(
       tokenBudget: entry.tokenBudget ?? undefined,
       tokenBudgetExplicit: entry.tokenBudget !== null,
       continuationLimits: entry.continuationLimits,
+      prs: structuredClone(entry.prs ?? []),
+      checks: structuredClone(entry.checks ?? []),
     };
     runtime.persistGoal(runtime.activeGoal);
     writeProgress(pi, ctx, entry.tasks, goal.id, true);

@@ -15,6 +15,14 @@ import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
 import { delegatedGoalStore } from "./delegated-goal-store.ts";
 import { validateSavedGoalControl, type SavedGoalControl } from "./saved-goal-control.ts";
+import {
+  checkPr,
+  gateResult,
+  parsePrRef,
+  prFromCheck,
+  type GoalCheck,
+  type GoalPr,
+} from "./goal/prs.ts";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { workspaceRepositories } from "./worktree/repositories.js";
 import {
@@ -221,12 +229,14 @@ export function createWorkflowService(
       throw new Error("Dedicated goal child execution is unavailable for this session");
     return executor;
   }
-  function executionUnavailableReason(): string | null {
+  function executionUnavailableReason(entry?: Readonly<DelegatedGoalEntry>): string | null {
     try {
       const executor = childExecutor();
-      if (executor.executionAvailable?.() !== true)
-        return executor.executionUnavailableReason?.()?.slice(0, 1000) || EXECUTION_UNAVAILABLE;
-      return delegated.blockedReason();
+      if (executor.executionAvailable?.(entry) !== true)
+        return (
+          executor.executionUnavailableReason?.(entry)?.slice(0, 1000) || EXECUTION_UNAVAILABLE
+        );
+      return null;
     } catch {
       return EXECUTOR_UNAVAILABLE;
     }
@@ -240,7 +250,7 @@ export function createWorkflowService(
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
-      executionAvailable: () => executionUnavailableReason() === null,
+      executionAvailable: (entry) => executionUnavailableReason(entry) === null,
       executionUnavailableReason,
       start: (entry) => childExecutor().start(withResolvedLimits(entry)),
       resume: (entry) => childExecutor().resume(withResolvedLimits(entry)),
@@ -928,7 +938,7 @@ export function createWorkflowService(
     const entry = delegated.snapshot().entries.find((e) => e.id === r.expectedGoalId);
     if (r.action === "goals.pause") childExecutor();
     if (["goals.start", "goals.resume"].includes(r.action)) {
-      const unavailable = executionUnavailableReason();
+      const unavailable = executionUnavailableReason(entry);
       if (unavailable) throw new Error(unavailable);
       if (!entry || entry.revision !== r.expectedEntryRevision) throw new Error("Goal changed");
       const workspace = ctx.cwd;
@@ -943,7 +953,7 @@ export function createWorkflowService(
       const message = dedicatedLaunchMessage(entry, workspace, limits);
       if (!(await commandCtx.ui.confirm(title, message))) return;
       current(op);
-      const changedAvailability = executionUnavailableReason();
+      const changedAvailability = executionUnavailableReason(entry);
       if (changedAvailability) throw new Error(changedAvailability);
     }
     await delegated.mutate(sessionId, r);
@@ -1560,6 +1570,9 @@ export function createWorkflowService(
     toolMutation = fence;
     try {
       current();
+      const checkedPrs = create ? await checkedSavedPrs(params.prs ?? [], signal) : undefined;
+      current();
+      fence.check();
       if (launch) {
         const unavailable = executionUnavailableReason();
         if (unavailable) throw new Error(unavailable);
@@ -1567,7 +1580,7 @@ export function createWorkflowService(
       // Fresh authorization was supplied through the registered model tool,
       // not a fabricated UI-dialog response. All registry/executor fences,
       // durable intent, exact child identity and stop proofs are shared.
-      const result = await delegated.mutate(sessionId, savedGoalRequest(params, entry));
+      const result = await delegated.mutate(sessionId, savedGoalRequest(params, entry, checkedPrs));
       current();
       const id = create ? result.entries.at(-1)!.id : params.goal_id!;
       return { scope: "saved", goal: seenSaved(savedGoalView(findDelegatedEntry(id)!)) };
@@ -1588,15 +1601,32 @@ export function createWorkflowService(
           };
     return { user_authorized: true, summary: params.summary, ...taskEvidence };
   }
+  async function checkedSavedPrs(refs: string[], signal?: AbortSignal) {
+    const prs: GoalPr[] = [];
+    const checks: GoalCheck[] = [];
+    for (const input of refs) {
+      signal?.throwIfAborted();
+      const ref = parsePrRef(input).ref;
+      const check = await checkPr(ref, true, signal);
+      prs.push(prFromCheck(ref, check));
+      checks.push(gateResult(ref, check));
+    }
+    return { prs, checks };
+  }
   /** The registry request for a saved-goal mutation. */
-  function savedGoalRequest(params: SavedGoalControl, entry: SavedEntry | undefined) {
+  function savedGoalRequest(
+    params: SavedGoalControl,
+    entry: SavedEntry | undefined,
+    checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] },
+  ) {
     const action = params.action === "update" ? "goals.tasks" : `goals.${params.action}`;
     const target =
       params.action === "create"
         ? {
             expectedGoalId: null,
             objective: params.objective!,
-            initialTasks: (params.steps ?? []).map((step) => step.text),
+            initialTasks: (params.steps ?? []).map(({ text, status }) => ({ text, status })),
+            initialPrs: checkedPrs ?? { prs: [], checks: [] },
             ...(params.token_budget === undefined ? {} : { tokenBudget: params.token_budget }),
             expectedRegistryRevision: delegated.snapshot().revision,
           }

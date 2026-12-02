@@ -160,6 +160,68 @@ test(
   },
 );
 
+test("one goal observation failure does not disable unrelated goal execution", async () => {
+  const handles = new Map<string, GoalChildHandle>();
+  const makeHandle = (goal: DelegatedGoalEntry): GoalChildHandle => ({
+    model: "fixture",
+    identity: {
+      sessionId: "s",
+      runtimeId: "r",
+      taskId: `task-${goal.id}`,
+      childId: `child-${goal.id}`,
+      jobId: `job-${goal.id}`,
+      attempt: 1,
+      workerEpoch: `epoch-${goal.id}`,
+    },
+    async start() {
+      return {
+        goalId: goal.id,
+        status: "active",
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async resume() {
+      throw Error("unexpected resume");
+    },
+    async pause() {
+      throw Error("unexpected pause");
+    },
+    async observe() {
+      if (goal.id === "affected") throw Error("child endpoint unavailable");
+      return {
+        goalId: goal.id,
+        status: "active",
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async stop() {},
+  });
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "s",
+    runtimeId: "r",
+    async launch(goal) {
+      const handle = makeHandle(goal as DelegatedGoalEntry);
+      handles.set(goal.id, handle);
+      return handle;
+    },
+    async verifyStopped(goal) {
+      if (goal.id === "affected") throw Error("exact stop proof unavailable");
+    },
+  });
+  const affected = entry("affected");
+  affected.child = await executor.start(affected);
+  assert.equal(await executor.observe(affected), null);
+  await assert.rejects(executor.resume(affected), /observation unavailable/);
+  assert.equal(executor.executionAvailable(), true);
+
+  const independent = entry("independent");
+  independent.child = await executor.start(independent);
+  assert.equal(independent.child.taskId, "task-independent");
+  assert.ok(handles.has("independent"));
+});
+
 test(
   "two child bindings retain tasks across attempts; " +
     "pause awaits halt and rejects stale attempts",

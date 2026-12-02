@@ -525,7 +525,7 @@ export class TuiWorkerServer {
   }
   /** Records a notification, optionally deduplicated by its latest meaningful state. */
   notification(data: unknown, dedupe?: { key: string; revision: string }[]): string {
-    if (dedupe?.length && dedupe.every((state) => this.hasNotification(state))) return "";
+    if (dedupe?.length && dedupe.every((state) => this.hasNotificationState(state))) return "";
     if (dedupe && !this.validNotificationStates(dedupe))
       throw new Error("Invalid notification state identity");
     if ((data as any)?.requires_guidance === true) this.inhibitAutoContinuation();
@@ -541,7 +541,7 @@ export class TuiWorkerServer {
     this.event("notification", { artifact });
     return `${this.manifest.groupId}:${this.manifest.childId}:${this.state.sequence}`;
   }
-  private hasNotification(state: { key: string; revision: string }): boolean {
+  hasNotificationState(state: { key: string; revision: string }): boolean {
     return this.state.notificationStates?.[state.key] === state.revision;
   }
   private validNotificationStates(states: { key: string; revision: string }[]): boolean {

@@ -178,7 +178,16 @@ export class NativeTaskStore {
     }
   }
   get(owner: string, id: string): NativeTaskRecord {
-    const r = boundedJson(join(this.dir(id), "state.json")) as NativeTaskRecord;
+    const file = join(this.dir(id), "state.json");
+    let r: NativeTaskRecord;
+    try {
+      r = boundedJson(file) as NativeTaskRecord;
+    } catch (error) {
+      const missing = error as NodeJS.ErrnoException;
+      if (missing.code === "ENOENT" && missing.syscall === "open" && missing.path === file)
+        throw new Error(`Unknown task_id ${id}.`);
+      throw error;
+    }
     if (r.version !== 1 || r.taskId !== id || r.ownerSessionId !== owner)
       throw new Error("Task belongs to another parent session or has invalid state");
     if (
