@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { writeFile, readFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import { writeFile, readFile, appendFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { ReloadRequest, ReloadEvent } from "./tui-root-reload.ts";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { sharedBackgroundSubagentManager } from "./background.ts";
@@ -51,19 +52,54 @@ export default function rootTest(pi: ExtensionAPI) {
   subagent(proxy);
   progress(proxy);
   workflows(proxy);
-  pi.on("session_start", async (_event, ctx) => {
-    if (ctx.hasUI) ctx.ui.setStatus("root-test-ready", "ROOT_FIXTURE_READY");
-    if (!process.env.PI_TUI_WORKER_MANIFEST)
-      await writeFile(
-        `${process.env.PI_TUI_ROOT_RESULT}.epoch`,
-        JSON.stringify({
-          pid: process.pid,
-          at: Date.now(),
-          session: ctx.sessionManager.getSessionId(),
-        }),
-      );
-  });
   const output = process.env.PI_TUI_ROOT_RESULT!;
+  let epoch = "";
+  const reloadRequest = async (ctx: any): Promise<ReloadRequest | undefined> => {
+    if (process.env.PI_TUI_WORKER_MANIFEST) return;
+    try {
+      const request = JSON.parse(await readFile(`${output}.reload-request`, "utf8"));
+      if (request.pid === process.pid && request.session === ctx.sessionManager.getSessionId())
+        return request;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  };
+  const recordReload = async (request: ReloadRequest, phase: ReloadEvent["phase"]) => {
+    const event: ReloadEvent = { ...request, phase, epoch };
+    await appendFile(`${output}.reload-events`, `${JSON.stringify(event)}\n`);
+  };
+  pi.on("session_start", async (event, ctx) => {
+    if (!process.env.PI_TUI_WORKER_MANIFEST) {
+      epoch = JSON.stringify({
+        pid: process.pid,
+        id: randomUUID(),
+        session: ctx.sessionManager.getSessionId(),
+      });
+      await writeFile(`${output}.epoch`, epoch);
+      if (event.reason === "reload") {
+        const request = await reloadRequest(ctx);
+        if (request) await recordReload(request, "start");
+      }
+    }
+    if (ctx.hasUI) ctx.ui.setStatus("root-test-ready", "ROOT_FIXTURE_READY");
+  });
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (event.reason !== "reload") return;
+    const request = await reloadRequest(ctx);
+    if (request?.priorEpoch === epoch) await recordReload(request, "shutdown");
+  });
+  pi.registerCommand("tui-root-reload-ready", {
+    description: "Synchronize the real root reload fixture",
+    handler: async (nonce, ctx) => {
+      await ctx.waitForIdle();
+      const request = await reloadRequest(ctx);
+      assert.equal(request?.nonce, nonce);
+      assert.equal(request?.priorEpoch, epoch);
+      await recordReload(request!, "ready");
+      // Last action after async work. Observe this rendered before typing /reload.
+      if (ctx.hasUI) ctx.ui.setStatus("root-reload-ready", `ROOT_RELOAD_READY_${nonce}`);
+    },
+  });
   const backgroundFile = `${output}.background`;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const register = (name: string, work: (ctx: any) => Promise<unknown>) =>

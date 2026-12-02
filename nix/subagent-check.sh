@@ -221,6 +221,7 @@ runtimeTests=(
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
   subagent/tui-root.test.ts
+  subagent/tui-root-reload.test.ts
 )
 runtimePaths=()
 for file in "${runtimeTests[@]}"; do

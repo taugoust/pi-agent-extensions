@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { processIsAlive } from "./tui-worker-tmux.ts";
+import { reloadRoot } from "./tui-root-reload.ts";
 
 const execute = promisify(execFile);
 const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
@@ -160,12 +161,7 @@ test(
       assert.equal(goalStart.ok, true, JSON.stringify(goalStart));
       const oldEpoch = await readFile(`${result}.epoch`, "utf8");
       await rm(result);
-      await send("/reload");
-      const reloadDeadline = Date.now() + 30_000;
-      while ((await readFile(`${result}.epoch`, "utf8")) === oldEpoch) {
-        assert.ok(Date.now() < reloadDeadline, "Parent reload did not complete");
-        await sleep(100);
-      }
+      await reloadRoot(result, oldEpoch, { send, capture });
       await send("/tui-root-goal-check");
       const goalCheck = await waitFile(result, 90_000);
       assert.equal(goalCheck.ok, true, JSON.stringify(goalCheck));
