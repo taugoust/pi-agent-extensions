@@ -1,0 +1,28 @@
+# Live Goal lifecycle test
+
+Drives a real Pi through a saved Goal's whole lifecycle with real coordinator and worker models:
+start, live cancel, pause, resume after cancel, hard kill and resume, live pause and resume,
+completion, and normal reap of every attempt. It fails on the first broken step and keeps the state
+for inspection. Each step checks the result, idleness while paused, stray processes and leftover
+intents.
+
+The parent Pi uses a scripted model from `e2e-driver.ts`, so every tool call is exact. Subagents
+route to `claude-bridge`, where every tier is `claude-haiku-5-5`.
+
+```sh
+node tests/live/goal-lifecycle/sequence.mjs "$PWD" my-run
+```
+
+Everything runs under a private root in `$XDG_RUNTIME_DIR` with its own HOME, tmux server, state
+roots and a copy of the agent settings and extensions. Extensions under test come from the given
+checkout. Claude auth is read from the real Claude config and never copied.
+
+| Variable                | Default                                 | Meaning                                                    |
+| ----------------------- | --------------------------------------- | ---------------------------------------------------------- |
+| `E2E_PI_BIN`            | `pi` on PATH                            | Pi binary to run                                           |
+| `E2E_AGENT_SOURCE`      | `$PI_CODING_AGENT_DIR` or `~/.pi/agent` | Agent dir to copy                                          |
+| `E2E_CLAUDE_CONFIG_DIR` | `~/.claude`                             | Claude config for claude-bridge auth                       |
+| `E2E_RESUME_DELAY_MS`   | `3000`                                  | Test-only delay before resume observes, like a slow parent |
+| `E2E_EVIDENCE_DIR`      | `$TMPDIR/pae-goal-lifecycle`            | Where logs and snapshots go                                |
+
+Stop a kept root with `node tests/live/goal-lifecycle/ctl.mjs ROOT stop`.

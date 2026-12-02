@@ -978,6 +978,10 @@ export class DelegatedGoalRegistry {
         return null;
       }
     }
+    // After completion is reconciled, a goal that isn't running has nothing to
+    // stop, so pausing it again is a no-op.
+    if (r.action === "goals.pause" && entry.status !== "active" && !isFinalGoalStatus(entry.status))
+      return null;
     if (isFinalGoalStatus(entry.status) && !FINAL_GOAL_ACTIONS.includes(r.action)) {
       throw new Error("Goal is terminal");
     }

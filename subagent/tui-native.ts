@@ -104,7 +104,8 @@ import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const GOAL_STOP_TIMEOUT_MS = 5_000;
+// A cancelled model turn can take a while to unwind under load.
+const GOAL_STOP_TIMEOUT_MS = 30_000;
 const GOAL_STOP_RETRY_MS = 100;
 const GOAL_SETTLE_TIMEOUT_MS = 10_000;
 const OBSERVER_LEASE_WAIT_MS = 120_000;
@@ -1998,7 +1999,12 @@ export class TuiNativeManager {
       c.cleanupWorktreeRequested = true;
       this.save(g);
     }
-    const cleanup = c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true;
+    // A newer attempt resumed this task's session, so it owns the session's
+    // workers and worktrees. Reaping the old attempt leaves their cleanup to it.
+    const superseded = this.newerAttempt(g.owner, c);
+    const cleanup =
+      !superseded &&
+      (c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true);
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
@@ -2032,6 +2038,15 @@ export class TuiNativeManager {
     }
     // Ordinary profiles release only the worker lease and retain the Git worktree.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
+  }
+  /** Another unreaped attempt of the same task is newer than this child. */
+  private newerAttempt(owner: string, c: Child): boolean {
+    for (const group of this.groups.values()) {
+      if (group.owner !== owner) continue;
+      for (const other of group.children)
+        if (other.taskId === c.taskId && (other.attempt ?? 1) > (c.attempt ?? 1)) return true;
+    }
+    return false;
   }
   private async reconcileWorktrees(
     g: Group,
@@ -3214,7 +3229,13 @@ export class TuiNativeManager {
       throw new Error("Subagent launch cancelled or cleanup reserved");
     if (!this.ready())
       throw new Error("Parent authority is not active; refusing native TUI launch");
-    const contract = tuiWorkerLaunchContract(this.disposition());
+    let contract: ReturnType<typeof tuiWorkerLaunchContract>;
+    try {
+      contract = tuiWorkerLaunchContract(this.disposition());
+    } catch (error) {
+      // Nothing is written before this check, so a Goal launch had no effect.
+      throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
+    }
     const enabled = contract.launchMode === "guard-only" ? this.liveOperatorMode(owner) : true;
     if (typeof enabled !== "boolean") throw new Error("Parent operator authority unavailable");
     const groupId = id("subagent-job");
@@ -3480,6 +3501,14 @@ export class TuiNativeManager {
     )
       throw new ManagedGoalStopPendingError();
   }
+  /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
+  goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { g, c } = this.goalManifest(owner, child, entryId, true);
+    if (!g.cancelled && c.state !== "cancelled") return;
+    g.cancelled = false;
+    if (c.state === "cancelled") c.state = "waiting";
+    this.save(g);
+  }
   async stopGoal(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { g, c, m } = this.goalManifest(owner, child, entryId, true);
     if (c.reaped || (await this.tmux.inspect(m)).dead) {
@@ -3518,14 +3547,20 @@ export class TuiNativeManager {
     legacySession?: string,
   ): Promise<DelegatedGoalChild> {
     validateManagedGoalAssignment(assignment);
+    // Preflight failures happen before any worker exists. Reporting no effect
+    // clears the start or resume intent, so the goal isn't blocked for good.
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
-      throw new Error("Ordinary delegation authority unavailable");
+      throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
     if (previous) {
       this.loadRetainedGoal(owner, previous);
       const existing = this.owned(owner, previous.jobId);
       if (existing) {
         const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
-        await this.verifyGoalStopped(owner, previous, assignment.entryId);
+        // A just-cancelled turn takes a moment to unwind, so wait for it.
+        await waitForGoalStop(
+          () => this.verifyGoalStopped(owner, previous, assignment.entryId),
+          this.goalStopTimeoutMs,
+        );
         if (!c.reaped && !(await this.tmux.inspect(m)).dead) {
           if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
           g.cancelled = false;

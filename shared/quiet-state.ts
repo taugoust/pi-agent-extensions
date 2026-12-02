@@ -109,6 +109,8 @@ type Diagnostic = {
 /** Per-session state. It lives on globalThis so it survives an extension reload, so
  * field names must stay stable across versions. */
 type Hub = {
+  /** Dispatch delay of the installQuietState instance that owns this session. */
+  delayMs?: number;
   /** Dispatch intents whose 'queued' receipt could not be written yet. */
   unsent?: Map<string, Item>;
   brokerUpdates?: Map<string, QuietUpdate>;
@@ -1125,7 +1127,8 @@ function guidanceTimerBlocked(hub: Hub): boolean {
     return true;
   // Pending idle-decision controls bypass the UI, pause and admission gates.
   const controls = controlPending(hub);
-  if (!controls && (hub.ui || hub.guidanceDisabled || hub.wakeAdmission)) return true;
+  if (!controls && (hub.ui || hub.guidanceDisabled || hub.wakeAdmission || wakesHeld(hub)))
+    return true;
   return !guidancePending(hub) && !hub.retryAt;
 }
 /** Controls go out promptly. Other guidance keeps a minimum gap after the last send.
@@ -1148,7 +1151,8 @@ function guidanceSendBlocked(hub: Hub, items: Item[]): boolean {
     !hub.ctx ||
     hub.compacting ||
     disabled(hub) ||
-    (!onlyControls && (!hub.ctx.isIdle() || hub.ctx.hasPendingMessages?.() || hub.ui))
+    (!onlyControls &&
+      (wakesHeld(hub) || !hub.ctx.isIdle() || hub.ctx.hasPendingMessages?.() || hub.ui))
   );
 }
 
@@ -1157,6 +1161,8 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
   hub.timer = undefined;
   if (!hub.pi || !hub.ctx || (hub.ui && !controlPending(hub)) || hub.compacting || disabled(hub))
     return;
+  // A timer armed before a hold began must not send now. Release reschedules.
+  if (wakesHeld(hub) && !controlPending(hub)) return;
   if (hub.retryAt && Date.now() < hub.retryAt) {
     schedule(hub, Math.max(delayMs, hub.retryAt - Date.now()));
     return;
@@ -1274,9 +1280,38 @@ function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
 // Completion and watch alert delivery (idle only)
 // ---------------------------------------------------------------------------
 
+const WAKE_HOLD_KEY = "__paeQuietWakeHoldBySessionV1";
+function wakeHolds(): Map<string, () => boolean> {
+  return ((globalThis as any)[WAKE_HOLD_KEY] ??= new Map());
+}
+/**
+ * While `held()` is true, worker wakes for this session stay pending instead of
+ * starting a turn. A Goal coordinator holds them while its goal isn't active,
+ * so a paused or restored coordinator stays idle. Idle-decision controls still go out.
+ */
+export function holdWakes(session: string, held: () => boolean): () => void {
+  wakeHolds().set(session, held);
+  return () => {
+    if (wakeHolds().get(session) === held) wakeHolds().delete(session);
+  };
+}
+/** Deliver wakes that a hold kept back, once the hold no longer applies. */
+export function releaseHeldWakes(session: string): void {
+  const hub = hubs().get(session);
+  if (hub) schedule(hub, hub.delayMs ?? 1000);
+}
+function wakesHeld(hub: Hub): boolean {
+  const held = hub.ctx ? wakeHolds().get(session(hub.ctx)) : undefined;
+  try {
+    return held?.() === true;
+  } catch {
+    return false;
+  }
+}
 function completionTimerBlocked(hub: Hub): boolean {
   return (
     !!hub.completionTimer ||
+    wakesHeld(hub) ||
     !!hub.wakeAdmission ||
     hub.ui ||
     hub.compacting ||
@@ -1294,6 +1329,7 @@ function scheduleCompletions(hub: Hub, delayMs: number) {
 /** The agent is not idle, or delivery is otherwise blocked. */
 function completionSendBlocked(hub: Hub): boolean {
   return (
+    wakesHeld(hub) ||
     !hub.pi ||
     !hub.ctx ||
     hub.ui ||
@@ -1764,6 +1800,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
     hub.writer = writer;
     hub.pi = pi;
     hub.ctx = ctx;
+    hub.delayMs = delayMs;
     hub.guidanceSource = source ?? hub.guidanceSource;
     hub.dispatching = false;
     hub.ui = false;

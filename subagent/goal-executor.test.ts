@@ -288,7 +288,7 @@ test("resume stops a fresh worker that is busy with an already paused goal", asy
   assert.equal(status, "active");
 });
 
-test("a resume that fails before the goal runs reports no effect after a verified stop", async () => {
+test("a failed resume reports no effect after a verified stop", async () => {
   let stopped = 0;
   const handle: GoalChildHandle = {
     managed: true,

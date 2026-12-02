@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import {
+  holdWakes,
   installQuietState,
   notifyParent,
   QUIET_STATE_RECEIPT_CUSTOM_TYPE,
+  releaseHeldWakes,
   WATCH_ALERT_PREFIX,
 } from "./quiet-state.js";
 
@@ -485,6 +487,45 @@ await fail.emit("session_shutdown", { reason: "quit" });
 // result consumption, busy-parent deferral, and restart deduplication.
 entries = [];
 idle = true;
+// A held session keeps worker wakes pending, then delivers them once released.
+sessionName = `quiet-hold-${process.pid}`;
+const idleBeforeHold = idle;
+idle = true;
+const held = fixture();
+const heldQuiet = installQuietState(held.pi, 5);
+await held.emit("session_start");
+let holding = true;
+const disposeHold = holdWakes(sessionName, () => holding);
+heldQuiet.enqueue(ctx, {
+  kind: "subagent",
+  id: "held-done",
+  state: "completed",
+  completion: true,
+  job_id: "group-held",
+  child_id: "child-held",
+});
+await pause(80);
+assert.equal(held.messages.length, 0, "a held wake started a turn");
+// A guidance request held the same way, even with its timer armed before the hold.
+holding = false;
+heldQuiet.enqueue(ctx, {
+  kind: "notification",
+  id: "held-question",
+  child_id: "subagent-child-" + "7".repeat(24),
+  requires_guidance: true,
+  message: "Where should hello.txt go?",
+});
+holding = true;
+await pause(80);
+assert.equal(held.messages.length, 0, "a held guidance request started a turn");
+holding = false;
+releaseHeldWakes(sessionName);
+await pause(80);
+assert.ok(held.messages.length >= 1, "released wakes were not delivered");
+disposeHold();
+await held.emit("session_shutdown", { reason: "exit" });
+idle = idleBeforeHold;
+
 sessionName = `quiet-completion-${process.pid}`;
 const terminal = fixture();
 const terminalQuiet = installQuietState(terminal.pi, 5);
