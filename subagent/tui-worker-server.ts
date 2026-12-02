@@ -990,10 +990,14 @@ export class TuiWorkerServer {
       sequence: this.state.sequence + 1,
       data: { operation: "prompt", status: "queued" },
     });
-    this.state.autoContinuation = {
-      used: this.state.autoContinuation?.used ?? false,
-      inhibited: true,
-    };
+    if (this.state.phase === "ready" && this.state.autoContinuation === undefined) {
+      this.state.autoContinuation = { used: false, inhibited: false };
+    } else {
+      this.state.autoContinuation = {
+        used: this.state.autoContinuation?.used ?? false,
+        inhibited: true,
+      };
+    }
     this.state.receipts[receiptKey] = { digest, response: queued };
     this.queuedPromptInFlight.set(receiptKey, queued);
     try {

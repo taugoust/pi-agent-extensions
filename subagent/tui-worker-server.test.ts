@@ -993,6 +993,132 @@ test(
   },
 );
 
+test("initial enqueue preserves routine continuation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-initial-enqueue-continuation-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let releaseJobs!: () => void;
+  let jobsStarted!: () => void;
+  let sends = 0;
+  const jobsGate = new Promise<void>((resolve) => (releaseJobs = resolve));
+  const started = new Promise<void>((resolve) => (jobsStarted = resolve));
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    jobs: async () => {
+      jobsStarted();
+      await jobsGate;
+      return { jobs: [] };
+    },
+    send: () => {
+      sends++;
+    },
+    abort() {},
+    shutdown() {},
+  });
+  const heldControl = workerRequest(
+    manifest,
+    { operation: "jobs", params: { action: "list" } },
+    "hold-initial-dispatch",
+  );
+  const initialPrompt = workerRequest(
+    manifest,
+    { operation: "prompt", mode: "steer", message: "start assignment", acknowledgment: "enqueue" },
+    "initial-assignment",
+  );
+  try {
+    const held = server.handle(heldControl);
+    await started;
+    const queued = await server.handle(initialPrompt);
+    assert.equal(queued.receipt, "queued");
+    assert.equal(server.state.phase, "ready");
+    assert.deepEqual(server.state.autoContinuation, { used: false, inhibited: false });
+    releaseJobs();
+    await held;
+    const dispatched = await waitForPromptReceipt(() => server.handle(initialPrompt));
+    assert.equal(dispatched.receipt, "accepted");
+    assert.equal(sends, 1);
+    server.outcome({
+      version: 1,
+      state: "partial",
+      summary: "Routine work remains",
+      acceptance: [],
+      artifacts: [],
+      remaining: ["test"],
+      next_action: "Run the test suite",
+      continuation: "routine",
+    });
+    assert.match(server.claimAutoContinuation()!, /No additional authority/);
+    assert.deepEqual(server.state.autoContinuation, { used: true, inhibited: false });
+  } finally {
+    releaseJobs();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a second queued prompt in ready phase inhibits initial routine continuation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-second-enqueue-continuation-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let releaseJobs!: () => void;
+  let jobsStarted!: () => void;
+  const jobsGate = new Promise<void>((resolve) => (releaseJobs = resolve));
+  const started = new Promise<void>((resolve) => (jobsStarted = resolve));
+  let sends = 0;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    jobs: async () => {
+      jobsStarted();
+      await jobsGate;
+      return { jobs: [] };
+    },
+    send: () => {
+      sends++;
+    },
+    abort() {},
+    shutdown() {},
+  });
+  const heldControl = workerRequest(
+    manifest,
+    { operation: "jobs", params: { action: "list" } },
+    "hold-second-dispatch",
+  );
+  const firstPrompt = workerRequest(
+    manifest,
+    { operation: "prompt", mode: "steer", message: "start assignment", acknowledgment: "enqueue" },
+    "first-assignment-prompt",
+  );
+  const secondPrompt = workerRequest(
+    manifest,
+    { operation: "prompt", mode: "steer", message: "change course", acknowledgment: "enqueue" },
+    "second-parent-prompt",
+  );
+  try {
+    const held = server.handle(heldControl);
+    await started;
+    assert.equal((await server.handle(firstPrompt)).receipt, "queued");
+    assert.deepEqual(server.state.autoContinuation, { used: false, inhibited: false });
+    assert.equal(server.state.phase, "ready");
+    assert.equal((await server.handle(secondPrompt)).receipt, "queued");
+    assert.deepEqual(server.state.autoContinuation, { used: false, inhibited: true });
+    assert.equal(server.state.phase, "ready", "both prompt receipts were queued before execution");
+    releaseJobs();
+    await held;
+    const first = await waitForPromptReceipt(() => server.handle(firstPrompt));
+    const second = await waitForPromptReceipt(() => server.handle(secondPrompt));
+    assert.equal(first.receipt, "accepted");
+    assert.equal(second.receipt, "accepted");
+    assert.equal(sends, 2);
+    assert.deepEqual(server.state.autoContinuation, { used: false, inhibited: true });
+  } finally {
+    releaseJobs();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test(
   "cancel intent inhibits continuation before asynchronous queue clearing; failed persistence " +
     "fails closed",
