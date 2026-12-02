@@ -216,10 +216,11 @@ export function createDelegatedGoalExecutor(options: {
       let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
-      if (restored?.status === "active") {
-        // The previous execution is verified stopped above, so an active goal
-        // restored from its session is stale. A cancelled or lost coordinator
-        // never paused it. Pause it in this fresh worker before resuming.
+      if (restored && restored.status !== "complete" && !restored.executionStopped) {
+        // The previous execution is verified stopped above. The fresh worker can
+        // still be busy: a cancelled or lost coordinator never paused its goal,
+        // or startup messages are running. Pausing stops that run in this fresh
+        // worker, and is a no-op on an already paused goal.
         restored = validate(
           await handle.pause(restored.goalId, restored.activationId),
           restored.goalId,
