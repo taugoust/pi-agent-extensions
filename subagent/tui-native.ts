@@ -107,6 +107,8 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const GOAL_STOP_TIMEOUT_MS = 5_000;
 const GOAL_STOP_RETRY_MS = 100;
 const GOAL_SETTLE_TIMEOUT_MS = 10_000;
+const OBSERVER_LEASE_WAIT_MS = 120_000;
+const OBSERVER_LEASE_RETRY_MS = 50;
 
 export class ManagedGoalStopPendingError extends Error {
   constructor() {
@@ -1344,6 +1346,21 @@ export class TuiNativeManager {
       return readFileSync(join(lease.lock, lease.ownerFile), "utf8") === lease.contents;
     } catch {
       return false;
+    }
+  }
+  /**
+   * Like observerLease, but waits while another operation in this process holds
+   * the same owner's lease, so parallel reaps of one owner's jobs run in turn.
+   * Returns undefined only when another process holds it.
+   */
+  private async awaitObserverLease(owner: string): Promise<(() => void) | undefined> {
+    const deadline = Date.now() + OBSERVER_LEASE_WAIT_MS;
+    for (;;) {
+      const release = this.observerLease(owner);
+      if (release || !this.observerLeases.has(owner)) return release;
+      if (Date.now() >= deadline)
+        throw new Error("Another reap of this owner's jobs is still running. Retry when it ends.");
+      await pause(OBSERVER_LEASE_RETRY_MS);
     }
   }
   private observerLease(owner: string): (() => void) | undefined {
@@ -4762,7 +4779,7 @@ export class TuiNativeManager {
           throw new Error(
             `Active descendants block ancestor reap: ${blockers.slice(0, 32).join(", ")}`,
           );
-        const release = this.observerLease(descendant.owner);
+        const release = await this.awaitObserverLease(descendant.owner);
         if (!release)
           throw new Error(`Descendant owner is live; ask its parent to reap ${descendant.id}`);
         try {
