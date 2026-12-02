@@ -159,6 +159,91 @@ test(
   },
 );
 
+test("bootstrap seeds migrated statuses and PR metadata", async () => {
+  const entry = {
+    id: "11111111-1111-4111-8111-111111111111",
+    revision: 1,
+    status: "paused",
+    child: null,
+    text: "Migrated goal",
+    tokenBudget: null,
+    tokensUsed: 0,
+    automaticTurns: 0,
+    noProgressTurns: 0,
+    summary: null,
+    waiting: null,
+    tasks: [
+      { id: "done-task", text: "Already completed", status: "completed" },
+      { id: "working-task", text: "Continue work", status: "in_progress" },
+    ],
+    prs: [
+      {
+        ref: "github.com/acme/demo#42",
+        url: "https://github.com/acme/demo/pull/42",
+        title: "Migration PR",
+        state: "open",
+        ci: "pending",
+        checkedAt: 123,
+      },
+    ],
+    checks: [
+      {
+        command: "forge-pr -R github.com/acme/demo check 42 --ci-green",
+        verdict: "pending",
+        detail: "CI running",
+        at: 123,
+      },
+    ],
+  };
+  const entries = [];
+  const runtime = {
+    activeGoal: undefined,
+    settings: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    get continuationLimits() {
+      return this.settings.continuationLimits;
+    },
+    snapshotSettingsApplicationState: () => ({}),
+  };
+  const ctx = {
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    ui: {},
+    sessionManager: { getSessionId: () => "migration-child", getBranch: () => entries },
+  };
+  const pi = {
+    appendEntry(customType, data) {
+      entries.push({ type: "custom", customType, data });
+    },
+  };
+  const commands = {
+    async startGoal(_text, _budget, _ctx, onActivated) {
+      runtime.activeGoal = {
+        id: "child-goal",
+        activationId: "activation",
+        status: "active",
+        tokensUsed: 0,
+        automaticModelTurns: 0,
+        toolFreeRepeatCount: 0,
+      };
+      onActivated(runtime.activeGoal);
+      assert.deepEqual(runtime.activeGoal.tasks, entry.tasks);
+      assert.deepEqual(runtime.activeGoal.prs, entry.prs);
+      assert.deepEqual(runtime.activeGoal.checks, entry.checks);
+    },
+  };
+  const service = createDelegatedChildGoalService(pi, ctx, runtime, commands);
+  try {
+    const observed = await service.bootstrap(entry);
+    assert.deepEqual(observed.goal.tasks, entry.tasks);
+    assert.deepEqual(observed.goal.prs, entry.prs);
+    assert.deepEqual(observed.goal.checks, entry.checks);
+    assert.deepEqual(service.snapshot().goal.prs, entry.prs);
+    assert.deepEqual(service.snapshot().goal.checks, entry.checks);
+  } finally {
+    service.dispose();
+  }
+});
+
 test(
   "legacy paused execution keeps its original engine/progress IDs and counters on " + "Resume",
   async () => {
