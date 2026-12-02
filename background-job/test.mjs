@@ -125,14 +125,19 @@ async function assertReject(promise, pattern) {
 {
   const gate = new ReapReservation();
   let finish;
+  let signalStarted;
+  const started = new Promise((resolve) => {
+    signalStarted = resolve;
+  });
   const cancellation = withReapReservation(
     gate,
     () =>
       new Promise((resolve) => {
         finish = resolve;
+        signalStarted();
       }),
   );
-  await Promise.resolve();
+  await started;
   let blockedDuringCancellation = false;
   try {
     gate.enter();
