@@ -2239,6 +2239,17 @@ try {
     "cleanup killed an unrecognized pane",
   );
   execFileSync(tmux, ["-S", join(runtimeRoot, "tmux.sock"), "kill-pane", "-t", foreignPane]);
+  await waitFor(async () => {
+    try {
+      return (
+        (await processStartToken(otherInfrastructure.launch.serverPid)) !==
+        otherInfrastructure.launch.serverStartToken
+      );
+    } catch (error) {
+      if (["ENOENT", "ESRCH"].includes(error.code)) return true;
+      throw error;
+    }
+  }, "private server did not stop after its final pane closed");
   assert.equal(await manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch), true);
   await assert.rejects(readFile(join(runtimeRoot, "tmux.sock")), /ENOENT/);
 
