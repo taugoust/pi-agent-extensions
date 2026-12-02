@@ -454,7 +454,7 @@ test("live exited child rejects a retained completion for another goal", async (
   });
   entry.child = await executor.start(entry);
   assert.equal(await executor.observe(entry), null);
-  assert.equal(executor.executionAvailable(), false);
+  assert.equal(executor.executionAvailable(), true);
   assert.equal(stops, 0);
 });
 

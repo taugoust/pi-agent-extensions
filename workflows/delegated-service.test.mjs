@@ -1188,7 +1188,39 @@ test(
       assert.equal(snapshot.notice, null);
       assert.deepEqual(calls, []);
       assert.ok(!readdirSync(root).some((name) => name.endsWith(".intent")));
-      globalThis.__paeDelegatedGoalExecutorV1.executionAvailable = () => false;
+      const executor = globalThis.__paeDelegatedGoalExecutorV1;
+      const realExecutionUnavailableReason = executor.executionUnavailableReason;
+      executor.executionAvailable = (entry) => !entry || entry.id !== first.id;
+      executor.executionUnavailableReason = (entry) =>
+        entry?.id === first.id ? "Owned child observation is unavailable" : null;
+      snapshot = await snap();
+      assert.equal(snapshot.capabilities.delegatedGoalExecution, true);
+      snapshot = await request({
+        action: "goals.start",
+        expectedGoalId: first.id,
+        expectedEntryRevision: first.revision,
+      });
+      assert.equal(snapshot.dialog, null);
+      assert.deepEqual(calls, []);
+      snapshot = await snap();
+      snapshot = await request({
+        action: "goals.start",
+        expectedGoalId: second.id,
+        expectedEntryRevision: snapshot.delegatedGoals.entries[1].revision,
+      });
+      assert.equal(snapshot.dialog.kind, "confirm");
+      await service.handle({
+        ...identity,
+        requestId: randomUUID(),
+        operation: "send",
+        operationId: snapshot.operationId,
+        dialogId: snapshot.dialog.id,
+        value: false,
+      });
+      snapshot = await snap();
+      assert.equal(snapshot.operationId, null);
+      executor.executionUnavailableReason = realExecutionUnavailableReason;
+      executor.executionAvailable = () => false;
       snapshot = await snap();
       assert.equal(snapshot.capabilities.delegatedGoalExecution, false);
       assert.match(snapshot.notice, /tools denied/);

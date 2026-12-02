@@ -221,12 +221,14 @@ export function createWorkflowService(
       throw new Error("Dedicated goal child execution is unavailable for this session");
     return executor;
   }
-  function executionUnavailableReason(): string | null {
+  function executionUnavailableReason(entry?: Readonly<DelegatedGoalEntry>): string | null {
     try {
       const executor = childExecutor();
-      if (executor.executionAvailable?.() !== true)
-        return executor.executionUnavailableReason?.()?.slice(0, 1000) || EXECUTION_UNAVAILABLE;
-      return delegated.blockedReason();
+      if (executor.executionAvailable?.(entry) !== true)
+        return (
+          executor.executionUnavailableReason?.(entry)?.slice(0, 1000) || EXECUTION_UNAVAILABLE
+        );
+      return null;
     } catch {
       return EXECUTOR_UNAVAILABLE;
     }
@@ -240,7 +242,7 @@ export function createWorkflowService(
   const delegated = new DelegatedGoalRegistry(
     sessionId,
     {
-      executionAvailable: () => executionUnavailableReason() === null,
+      executionAvailable: (entry) => executionUnavailableReason(entry) === null,
       executionUnavailableReason,
       start: (entry) => childExecutor().start(withResolvedLimits(entry)),
       resume: (entry) => childExecutor().resume(withResolvedLimits(entry)),
@@ -928,7 +930,7 @@ export function createWorkflowService(
     const entry = delegated.snapshot().entries.find((e) => e.id === r.expectedGoalId);
     if (r.action === "goals.pause") childExecutor();
     if (["goals.start", "goals.resume"].includes(r.action)) {
-      const unavailable = executionUnavailableReason();
+      const unavailable = executionUnavailableReason(entry);
       if (unavailable) throw new Error(unavailable);
       if (!entry || entry.revision !== r.expectedEntryRevision) throw new Error("Goal changed");
       const workspace = ctx.cwd;
@@ -943,7 +945,7 @@ export function createWorkflowService(
       const message = dedicatedLaunchMessage(entry, workspace, limits);
       if (!(await commandCtx.ui.confirm(title, message))) return;
       current(op);
-      const changedAvailability = executionUnavailableReason();
+      const changedAvailability = executionUnavailableReason(entry);
       if (changedAvailability) throw new Error(changedAvailability);
     }
     await delegated.mutate(sessionId, r);
