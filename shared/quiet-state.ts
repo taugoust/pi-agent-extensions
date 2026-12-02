@@ -1151,7 +1151,8 @@ function guidanceSendBlocked(hub: Hub, items: Item[]): boolean {
     !hub.ctx ||
     hub.compacting ||
     disabled(hub) ||
-    (!onlyControls && (!hub.ctx.isIdle() || hub.ctx.hasPendingMessages?.() || hub.ui))
+    (!onlyControls &&
+      (wakesHeld(hub) || !hub.ctx.isIdle() || hub.ctx.hasPendingMessages?.() || hub.ui))
   );
 }
 
@@ -1160,6 +1161,8 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
   hub.timer = undefined;
   if (!hub.pi || !hub.ctx || (hub.ui && !controlPending(hub)) || hub.compacting || disabled(hub))
     return;
+  // A timer armed before a hold began must not send now. Release reschedules.
+  if (wakesHeld(hub) && !controlPending(hub)) return;
   if (hub.retryAt && Date.now() < hub.retryAt) {
     schedule(hub, Math.max(delayMs, hub.retryAt - Date.now()));
     return;
