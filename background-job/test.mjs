@@ -268,6 +268,39 @@ try {
   const untouchedStore = new JobStore(path.join(root, "never-initialize"));
   await assertReject(untouchedStore.listIdsReadOnly(), /ENOENT/);
   assert(!fs.existsSync(untouchedStore.root), "read-only ID enumeration initialized storage");
+  const notificationStore = new JobStore(path.join(root, "notification-state"));
+  await notificationStore.initialize();
+  const notificationId = `job-${"b".repeat(24)}`;
+  await fs.promises.mkdir(notificationStore.jobDir(notificationId));
+  assert(
+    await notificationStore.markNotified(notificationId),
+    "real store did not create the completion marker",
+  );
+  assert(
+    !(await notificationStore.markNotified(notificationId)),
+    "real store did not distinguish an existing completion marker",
+  );
+  await fs.promises.rm(notificationStore.jobDir(notificationId), { recursive: true });
+  assert(
+    (await notificationStore.markNotified(notificationId)) === undefined,
+    "real store did not report a concurrently reaped notification target",
+  );
+  assert(
+    !fs.existsSync(notificationStore.jobDir(notificationId)),
+    "marking a reaped job recreated its directory",
+  );
+  const invalidTargetId = `job-${"c".repeat(24)}`;
+  await fs.promises.writeFile(notificationStore.jobDir(invalidTargetId), "not a directory");
+  let notificationError;
+  try {
+    await notificationStore.markNotified(invalidTargetId);
+  } catch (error) {
+    notificationError = error;
+  }
+  assert(
+    notificationError?.code === "ENOTDIR",
+    "real store swallowed a non-missing notification I/O error",
+  );
   const scanStore = new JobStore(path.join(root, "scan-state"));
   const retained = Array.from(
     { length: 80 },
