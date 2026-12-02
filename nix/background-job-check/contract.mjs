@@ -388,6 +388,17 @@ try {
   foreignBlocked = true;
 }
 if (!foreignBlocked) throw new Error("sibling read another child's job");
+let foreignReapBlocked = false;
+try {
+  await broker.execute(
+    { ...identity, childId: "subagent-child-222222222222222222222222" },
+    "foreign-reap",
+    { action: "reap", job_id: childJob.details.job_id },
+  );
+} catch {
+  foreignReapBlocked = true;
+}
+if (!foreignReapBlocked) throw new Error("sibling reaped another child's job");
 let denied = false;
 try {
   await broker.execute(
@@ -412,11 +423,63 @@ const parentView = await afterReload.tool.execute(
 );
 if (parentView.details.child_id !== identity.childId)
   throw new Error("parent lost child job ownership metadata");
+const { JobStore } = await import("./out/background-job/store.js");
+const liveStore = new JobStore(
+  join(process.env.PI_CODING_AGENT_DIR, "state", "background-jobs-v1"),
+);
 const reaped = await broker.execute(identity, "child-reap", {
   action: "reap",
   job_id: childJob.details.job_id,
 });
 if (!reaped.details.reaped) throw new Error("explicit reap tool action failed");
+if (await liveStore.exists(liveStore.jobDir(childJob.details.job_id)))
+  throw new Error("explicit reap retained the job directory");
+const afterReap = await afterReload.tool.execute(
+  "reap-again",
+  { action: "reap", job_id: childJob.details.job_id },
+  undefined,
+  undefined,
+  reloadContext,
+);
+const afterReapText = afterReap.content?.find((part) => part.type === "text")?.text ?? "";
+if (
+  afterReap.isError !== true ||
+  afterReap.details?.error_code !== "BACKGROUND_JOB_NOT_FOUND" ||
+  afterReap.details?.reaped !== false ||
+  /metadata\.json|background-jobs-v1|ENOENT/.test(afterReapText)
+)
+  throw new Error(
+    "already-reaped job was reported as successfully reaped or leaked storage details",
+  );
+
+const staleJob = await afterReload.tool.execute(
+  "stale-start",
+  { action: "start", command: "printf stale-handle" },
+  undefined,
+  undefined,
+  reloadContext,
+);
+await terminalOutput(
+  (params) =>
+    afterReload.tool.execute("stale-terminal", params, undefined, undefined, reloadContext),
+  staleJob.details.job_id,
+);
+const staleStore = liveStore;
+await rm(staleStore.path(staleJob.details.job_id, "metadata.json"));
+const staleReap = await afterReload.tool.execute(
+  "stale-reap",
+  { action: "reap", job_id: staleJob.details.job_id },
+  undefined,
+  undefined,
+  reloadContext,
+);
+const staleText = staleReap.content?.find((part) => part.type === "text")?.text ?? "";
+if (
+  staleReap.isError !== true ||
+  staleReap.details?.reaped !== false ||
+  /metadata\.json|background-jobs-v1|ENOENT/.test(staleText)
+)
+  throw new Error("stale-handle reap did not return a safe unsuccessful outcome");
 const retained = await afterReload.tool.execute(
   "parent-retained",
   { action: "status", job_id: started.details.job_id },
