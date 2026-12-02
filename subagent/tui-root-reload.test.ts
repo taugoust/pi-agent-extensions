@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { reloadRoot, RootReloadError } from "./tui-root-reload.ts";
+import type { ReloadIO, ReloadEvent, ReloadRequest } from "./tui-root-reload.ts";
+
+const priorEpoch = JSON.stringify({ pid: 123, session: "root", id: "old" });
+const nextEpoch = JSON.stringify({ pid: 123, session: "root", id: "new" });
+const completed = "Reloaded keybindings, extensions, skills, prompts, themes, and context files";
+
+type Scenario = (fixture: ReturnType<typeof reloadFixture>) => void;
+
+function reloadFixture() {
+  const files = new Map([["result.epoch", priorEpoch]]);
+  const sent: string[] = [];
+  let pane = "";
+  let clock = 0;
+  let onReady: Scenario = () => {};
+  let onReload: Scenario = () => {};
+  const fixture = {
+    files,
+    sent,
+    get request(): ReloadRequest {
+      return JSON.parse(files.get("result.reload-request")!);
+    },
+    render(text: string) {
+      pane = text;
+    },
+    event(phase: ReloadEvent["phase"], epoch = priorEpoch, overrides = {}) {
+      const event = { ...fixture.request, phase, epoch, ...overrides };
+      const path = "result.reload-events";
+      files.set(path, (files.get(path) ?? "") + JSON.stringify(event) + "\n");
+    },
+    ready() {
+      fixture.event("ready");
+      fixture.render(`ROOT_RELOAD_READY_${fixture.request.nonce}`);
+    },
+    complete() {
+      fixture.event("shutdown");
+      files.set("result.epoch", nextEpoch);
+      fixture.event("start", nextEpoch);
+      fixture.render(completed);
+    },
+    configure(ready: Scenario, reload: Scenario) {
+      onReady = ready;
+      onReload = reload;
+    },
+    io: {
+      async send(text) {
+        sent.push(text);
+        if (text.startsWith("/tui-root-reload-ready ")) onReady(fixture);
+        else if (text === "/reload") onReload(fixture);
+        else assert.fail(`Unexpected command ${text}`);
+      },
+      async capture() {
+        return pane;
+      },
+      async read(path) {
+        if (files.has(path)) return files.get(path)!;
+        throw Object.assign(new Error("Missing fixture file"), { code: "ENOENT" });
+      },
+      async write(path, value) {
+        files.set(path, value);
+      },
+      now: () => clock,
+      async pause() {
+        clock += 100;
+      },
+    } satisfies ReloadIO,
+    run() {
+      return reloadRoot("result", priorEpoch, fixture.io, fixture.io);
+    },
+  };
+  return fixture;
+}
+
+async function failure(fixture: ReturnType<typeof reloadFixture>) {
+  try {
+    await fixture.run();
+  } catch (error) {
+    assert.ok(error instanceof RootReloadError);
+    return error;
+  }
+  assert.fail("Reload incorrectly succeeded");
+}
+
+const ready: Scenario = (fixture) => fixture.ready();
+
+test("root reload sends one builtin command after journal and rendered readiness", async () => {
+  const fixture = reloadFixture();
+  fixture.configure(ready, (fixture) => fixture.complete());
+  await fixture.run();
+  assert.deepEqual(fixture.sent, [`/tui-root-reload-ready ${fixture.request.nonce}`, "/reload"]);
+});
+
+for (const observed of ["journal only", "render only", "neither"]) {
+  test(`root reload does not submit without readiness ${observed}`, async () => {
+    const fixture = reloadFixture();
+    fixture.configure(
+      (fixture) => {
+        if (observed === "journal only") fixture.event("ready");
+        if (observed === "render only")
+          fixture.render(`ROOT_RELOAD_READY_${fixture.request.nonce}`);
+      },
+      (fixture) => fixture.complete(),
+    );
+    const error = await failure(fixture);
+    assert.equal(fixture.sent.length, 1);
+    assert.equal((error.evidence as any).phase, "awaiting readiness");
+  });
+}
+
+for (const [phase, text] of [
+  ["refused while streaming", "Wait for the current response to finish before reloading."],
+  ["refused while compacting", "Wait for compaction to finish before reloading."],
+  ["failed", "Reload failed: deterministic failure"],
+]) {
+  test(`root reload stops immediately when ${phase}`, async () => {
+    const fixture = reloadFixture();
+    fixture.configure(ready, (fixture) => fixture.render(text));
+    const error = await failure(fixture);
+    assert.equal(error.phase, phase);
+    assert.ok(fixture.io.now() < 30_000);
+    assert.equal(fixture.sent.filter((text) => text === "/reload").length, 1);
+    assert.equal(fixture.files.get("result.epoch"), priorEpoch);
+  });
+}
+
+test("dropped reload reports lack of acceptance within the shared budget", async () => {
+  const fixture = reloadFixture();
+  fixture.configure(ready, () => {});
+  const error = await failure(fixture);
+  assert.equal((error.evidence as any).phase, "awaiting acceptance");
+  assert.equal(fixture.io.now(), 30_000);
+  assert.equal(fixture.sent.filter((text) => text === "/reload").length, 1);
+});
+
+test("readiness and reload share one deadline", async () => {
+  const fixture = reloadFixture();
+  fixture.configure(
+    () => {},
+    () => {},
+  );
+  const pause = fixture.io.pause;
+  fixture.io.pause = async () => {
+    await pause();
+    if (fixture.io.now() === 29_900) fixture.ready();
+  };
+  const error = await failure(fixture);
+  assert.equal((error.evidence as any).phase, "awaiting acceptance");
+  assert.equal(fixture.io.now(), 30_000);
+  assert.equal(fixture.sent.filter((text) => text === "/reload").length, 1);
+});
+
+for (const missing of ["shutdown", "start", "completion"]) {
+  test(`epoch change does not replace ${missing} observation`, async () => {
+    const fixture = reloadFixture();
+    fixture.configure(ready, (fixture) => {
+      if (missing !== "shutdown") fixture.event("shutdown");
+      fixture.files.set("result.epoch", nextEpoch);
+      if (missing !== "start") fixture.event("start", nextEpoch);
+      if (missing !== "completion") fixture.render(completed);
+    });
+    await failure(fixture);
+  });
+}
+
+for (const overrides of [
+  { nonce: "stale" },
+  { priorEpoch: "stale" },
+  { pid: 999 },
+  { session: "other" },
+]) {
+  test(`unrelated reload journal cannot claim success ${JSON.stringify(overrides)}`, async () => {
+    const fixture = reloadFixture();
+    fixture.configure(ready, (fixture) => {
+      fixture.event("shutdown", priorEpoch, overrides);
+      fixture.files.set("result.epoch", nextEpoch);
+      fixture.event("start", nextEpoch, overrides);
+      fixture.render(completed);
+    });
+    await failure(fixture);
+  });
+}
