@@ -6224,8 +6224,8 @@ async function main() {
           "PI_AGENTSH_APPROVAL_POLL_MS",
         ].map((key) => [key, process.env[key]]),
       );
-      const tokenA = Buffer.alloc(32, 3).toString("base64url");
-      const tokenB = Buffer.alloc(32, 4).toString("base64url");
+      const tokenA = Buffer.alloc(32, 3).toString("hex");
+      const tokenB = Buffer.alloc(32, 4).toString("hex");
       let boundSession = "session-00000000-0000-0000-0000-000000000003";
       let boundToken = tokenA;
       let approvals = [];
