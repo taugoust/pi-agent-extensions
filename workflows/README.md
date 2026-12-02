@@ -133,23 +133,24 @@ presentation caches never authorize mutations.
 
 Metadata is separate from parent messages and singular `goal-state`, keyed to the parent session
 under `$PI_DELEGATED_GOALS_STATE_ROOT` or the XDG state directory. Completed and cleared entries are
-retained. Cross-process mutations first persist a pending-intent journal; uncertain child delivery
-or metadata persistence failure blocks affected-entry mutations and new child execution across
-reload until ownership is reconciled. Deterministic execution preflight failures do not create an
-intent. A native initial launch that is positively certified to have failed before any spawn attempt
-clears its intent after successful cleanup; generic failures, failed cleanup, resumed attempts and
-uncertain delivery remain fenced. This never automatically retries a goal. Unrelated paused metadata
-can still be created or edited without discarding the pending journal. There is currently no
-automatic reconciliation API: uncertain delivery requires authoritative manual inspection of the
-owned child/task binding before an operator can repair the journal; merely refreshing never clears
-it. The service does not silently retry a failed launch or cancel active children when
-disposed/cleared. Paused linked edits are metadata-only and never launch, prompt or journal a child
-mutation. New executions use the saved Goal's stable ID and seed its recorded checklist/usage
-directly into the existing engine; legacy executions retain their recorded Goal/progress lineage
-without rewriting historical contracts. The next explicit confirmed Resume carries the current entry
-and synchronizes its objective, explicit budget (including cap removal) and checklist into the
-existing paused child engine before activation. Cached inactive child observations cannot overwrite
-those edits. Resume rejects missing metadata rather than silently running stale scope.
+retained. Cross-process mutations first persist a pending-intent journal; it can retain intents for
+multiple goals, and each uncertain delivery blocks mutations and new child execution only for its
+own goal across reload. Deterministic execution preflight failures do not create an intent. A native
+launch failure before the committed launch gate is certified as having no child execution effect;
+its intent is cleared only after successful journal cleanup. Generic failures, failed cleanup and
+uncertain delivery remain fenced to their affected goals. Unrelated goals can continue lifecycle
+operations and observation without replacing another goal's intent. An interrupted Pause is
+reconciled by authoritative observation: a proven stopped child updates the saved entry before its
+intent is cleared, while a proven active child permits retrying that Pause. Pause waits for exact
+stop proof with a bounded deadline. These paths never automatically relaunch or retry execution. The
+service does not silently retry a failed launch or cancel active children when disposed/cleared.
+Paused linked edits are metadata-only and never launch, prompt or journal a child mutation. New
+executions use the saved Goal's stable ID and seed its recorded checklist/usage directly into the
+existing engine; legacy executions retain their recorded Goal/progress lineage without rewriting
+historical contracts. The next explicit confirmed Resume carries the current entry and synchronizes
+its objective, explicit budget (including cap removal) and checklist into the existing paused child
+engine before activation. Cached inactive child observations cannot overwrite those edits. Resume
+rejects missing metadata rather than silently running stale scope.
 
 Trusted dedicated workers opt into `workflows(pi, {delegatedChild:true})`, which installs only their
 existing Goal engine and the internal structured lifecycle seam, not another parent registry. The

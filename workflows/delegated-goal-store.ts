@@ -87,28 +87,38 @@ export function delegatedGoalStore(
     save(registry: DelegatedGoals) {
       save(path, { sessionId, registry });
     },
-    loadIntent(): DelegatedGoalIntent | null {
+    loadIntent(): DelegatedGoalIntent[] {
       const data = read(`${path}.intent`);
-      if (!data) return null;
+      if (!data) return [];
+      const intents = data.intents ?? (data.intent ? [data.intent] : null);
       if (
-        !data.intent ||
-        typeof data.intent.requestId !== "string" ||
-        typeof data.intent.action !== "string" ||
-        typeof data.intent.entryId !== "string" ||
-        !Number.isSafeInteger(data.intent.expectedEntryRevision)
+        !Array.isArray(intents) ||
+        intents.some(
+          (intent: DelegatedGoalIntent) =>
+            !intent ||
+            typeof intent.requestId !== "string" ||
+            typeof intent.action !== "string" ||
+            typeof intent.entryId !== "string" ||
+            !Number.isSafeInteger(intent.expectedEntryRevision),
+        ) ||
+        new Set(intents.map((intent: DelegatedGoalIntent) => intent.entryId)).size !==
+          intents.length
       )
         throw new Error("Invalid delegated goal pending intent");
-      return data.intent;
+      return intents;
     },
-    saveIntent(intent: DelegatedGoalIntent | null) {
-      if (intent === null) {
+    saveIntent(intents: DelegatedGoalIntent[] | null) {
+      if (!intents?.length) {
         try {
           unlinkSync(`${path}.intent`);
           syncDirectory();
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
-      } else save(`${path}.intent`, { sessionId, intent });
+      } else {
+        const value = intents.length === 1 ? { intent: intents[0] } : { intents };
+        save(`${path}.intent`, { sessionId, ...value });
+      }
     },
   };
 }

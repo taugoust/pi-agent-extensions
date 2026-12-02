@@ -164,8 +164,7 @@ export function createDelegatedGoalExecutor(options: {
     entry: Readonly<DelegatedGoalEntry>,
     resume: boolean,
   ): Promise<DelegatedGoalChild> {
-    const unavailable =
-      restorationFailures.values().next().value ?? options.executionUnavailableReason?.();
+    const unavailable = restorationFailures.get(entry.id) ?? options.executionUnavailableReason?.();
     if (unavailable) throw new Error(unavailable);
     if (resume) await recover(entry);
     const previous = resume && bindings.has(entry.id) ? binding(entry) : undefined;
@@ -289,10 +288,14 @@ export function createDelegatedGoalExecutor(options: {
   return {
     protocol: 1 as const,
     sessionId: options.sessionId,
-    executionAvailable: () =>
-      restorationFailures.size === 0 && (options.executionUnavailableReason?.() ?? null) === null,
-    executionUnavailableReason: () =>
-      restorationFailures.values().next().value ?? options.executionUnavailableReason?.() ?? null,
+    executionAvailable: (entry?: Readonly<DelegatedGoalEntry>) =>
+      !entry || !restorationFailures.has(entry.id)
+        ? (options.executionUnavailableReason?.() ?? null) === null
+        : false,
+    executionUnavailableReason: (entry?: Readonly<DelegatedGoalEntry>) =>
+      (entry ? restorationFailures.get(entry.id) : undefined) ??
+      options.executionUnavailableReason?.() ??
+      null,
     verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
     reviewRoot: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
