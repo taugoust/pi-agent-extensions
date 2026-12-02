@@ -225,6 +225,56 @@ const modelContext = {
 }
 
 {
+  const cause = "AgentSH subagent cannot reach its supervisor";
+  const stderr =
+    `Error: ${cause}\nError: socket disconnected\n` +
+    Array.from({ length: 20 }, (_, index) => `    at failureFrame${index}`).join("\n");
+  const failed = {
+    mode: "single",
+    terminal: { state: "failed" },
+    results: [
+      {
+        label: "subagent",
+        terminal: { state: "failed", message: "This operation was aborted" },
+        errorMessage: "This operation was aborted",
+        final: "This operation was aborted",
+        stderr,
+        exitCode: 1,
+      },
+    ],
+  };
+  const output = boundedSubagentParentOutput(failed);
+  assert.ok(output.includes("This operation was aborted"));
+  assert.ok(output.includes(cause));
+  assert.ok(output.includes("socket disconnected"));
+  assert.ok(output.includes("at failureFrame19"));
+  assert.ok(!output.split("\n").some((line) => /^Error:/.test(line)));
+  const [retained] = trustedRetainedSubagentReports(failed, subagentParentDetails(failed));
+  assert.ok(retained.text.includes(cause));
+  assert.ok(retained.text.includes("This operation was aborted"));
+
+  const successful = {
+    mode: "single",
+    terminal: { state: "completed" },
+    results: [
+      {
+        label: "subagent",
+        terminal: { state: "completed" },
+        final: "The successful answer.",
+        stderr: "Unrelated warning",
+        exitCode: 0,
+      },
+    ],
+  };
+  assert.equal(boundedSubagentParentOutput(successful), "[subagent] The successful answer.");
+  const [successfulReport] = trustedRetainedSubagentReports(
+    successful,
+    subagentParentDetails(successful),
+  );
+  assert.equal(successfulReport.text, "The successful answer.");
+}
+
+{
   const output = boundedSubagentParentOutput({
     content: [{ type: "text", text: "direct parent text" }],
     final: "lower-priority final",

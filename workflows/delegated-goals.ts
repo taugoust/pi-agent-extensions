@@ -1,4 +1,10 @@
-import { normalizeGoalChecks, normalizeGoalPrs, type GoalCheck, type GoalPr } from "./goal/prs.ts";
+import {
+  MAX_GOAL_PRS,
+  normalizeGoalChecks,
+  normalizeGoalPrs,
+  type GoalCheck,
+  type GoalPr,
+} from "./goal/prs.ts";
 import {
   createGoalRecord,
   goalControlFingerprint,
@@ -34,7 +40,7 @@ import {
   type GoalContinuationLimits,
 } from "../shared/delegated-goal-policy.ts";
 import { completionSummaryRejection } from "./goal/completion-summary.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { mutateSavedGoalTasks, savedGoalTaskText } from "./saved-goal-tasks.ts";
 
 export { DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
@@ -104,7 +110,15 @@ export type DelegatedGoalRequest = {
   text?: string;
   tokenBudget?: number | null;
   /** Atomic checklist creation; IDs are allocated by the canonical registry. */
-  initialTasks?: string[];
+  initialTasks?: Array<
+    | string
+    | {
+        text: string;
+        status: "pending" | "in_progress" | "completed" | "blocked";
+      }
+  >;
+  /** Freshly checked PR metadata prepared by the authenticated saved-goal service. */
+  initialPrs?: { prs: GoalPr[]; checks: GoalCheck[] };
   reviewTitle?: string;
   reviewTarget?: string;
   reviewRole?: "source" | "deliverable";
@@ -145,13 +159,13 @@ export type DelegatedGoalObservation = Partial<
     | "review"
     | "prs"
     | "checks"
-  >
+  > & { executionStopped?: boolean }
 >;
 type ReadonlyEntry = Readonly<DelegatedGoalEntry>;
 export interface DelegatedGoalExecutor {
   /** Live preflight; object presence alone does not authorize executable tools. */
-  executionAvailable?(): boolean;
-  executionUnavailableReason?(): string | null;
+  executionAvailable?(entry?: ReadonlyEntry): boolean;
+  executionUnavailableReason?(entry?: ReadonlyEntry): string | null;
   start(entry: ReadonlyEntry): Promise<DelegatedGoalChild>;
   resume(entry: ReadonlyEntry): Promise<DelegatedGoalChild>;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
@@ -202,7 +216,6 @@ const GOAL_STATUSES = [
   "cleared",
 ];
 const TASK_STATUSES = ["pending", "in_progress", "completed", "blocked"];
-const LIFECYCLE_ACTIONS = ["goals.start", "goals.resume", "goals.pause"];
 const PAUSE_OR_RESUME = ["goals.pause", "goals.resume"];
 /** Actions still allowed on a completed or cleared goal. */
 const FINAL_GOAL_ACTIONS = ["goals.reference", "goals.blocker.clear"];
@@ -239,6 +252,7 @@ const CREATE_REQUEST_FIELDS = [
   "tokenBudget",
   "continuationLimits",
   "initialTasks",
+  "initialPrs",
 ];
 const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.edit", ["objective", "tokenBudget", "continuationLimits"]],
@@ -571,15 +585,43 @@ function createEntry(next: DelegatedGoals, r: DelegatedGoalRequest): DelegatedGo
   }
   const validInitialTasks =
     r.initialTasks === undefined ||
-    (Array.isArray(r.initialTasks) && r.initialTasks.length <= MAX_GOAL_TASKS);
+    (Array.isArray(r.initialTasks) &&
+      r.initialTasks.length <= MAX_GOAL_TASKS &&
+      r.initialTasks.every(
+        (task) =>
+          typeof task === "string" ||
+          (task &&
+            Object.keys(task).every((key) => key === "text" || key === "status") &&
+            typeof task.text === "string" &&
+            ["pending", "in_progress", "completed", "blocked"].includes(task.status)),
+      ));
   if (!validInitialTasks) throw new Error("Invalid initial Goal checklist");
+  const initialPrs = r.initialPrs ?? { prs: [], checks: [] };
+  if (
+    !Array.isArray(initialPrs.prs) ||
+    initialPrs.prs.length > MAX_GOAL_PRS ||
+    !Array.isArray(initialPrs.checks) ||
+    initialPrs.checks.length > MAX_GOAL_PRS ||
+    normalizeGoalPrs(initialPrs.prs)?.length !== initialPrs.prs.length ||
+    normalizeGoalChecks(initialPrs.checks)?.length !== initialPrs.checks.length
+  ) {
+    throw new Error("Invalid initial Goal PR metadata");
+  }
   const record = createGoalRecord({
     text: objective(r.objective, MAX_OBJECTIVE_LENGTH),
     tokenBudget: budget(r.tokenBudget),
     baselineTokens: 0,
     now: Date.now(),
   });
-  const tasks = checklist([], r.initialTasks ?? []);
+  const initialTasks = (r.initialTasks ?? []).map((task) =>
+    typeof task === "string"
+      ? { text: savedGoalTaskText(task), status: "pending" as const }
+      : { text: savedGoalTaskText(task.text), status: task.status },
+  );
+  const tasks = mergeGoalChecklist([], initialTasks).map((task) => ({
+    ...task,
+    id: task.id!,
+  }));
   const limits =
     r.continuationLimits === undefined ? {} : { continuationLimits: copy(r.continuationLimits) };
   const entry: DelegatedGoalEntry = {
@@ -597,6 +639,8 @@ function createEntry(next: DelegatedGoals, r: DelegatedGoalRequest): DelegatedGo
     noProgressTurns: record.toolFreeRepeatCount,
     summary: null,
     waiting: null,
+    prs: copy(initialPrs.prs),
+    checks: copy(initialPrs.checks),
   };
   next.entries.push(entry);
   return entry;
@@ -669,8 +713,8 @@ function verifiedTaskEvidence(
 }
 
 type IntentJournal = {
-  initial?: DelegatedGoalIntent | null;
-  save: (intent: DelegatedGoalIntent | null) => void;
+  initial?: DelegatedGoalIntent | DelegatedGoalIntent[] | null;
+  save: (intents: DelegatedGoalIntent[] | null) => void;
 };
 
 /** Session-bound durable metadata. One serialized mutation lane, including child RPC.
@@ -682,7 +726,7 @@ export class DelegatedGoalRegistry {
   private state: DelegatedGoals;
   private lane: Promise<unknown> = Promise.resolve();
   private requests = new Map<string, { fingerprint: string; promise: Promise<DelegatedGoals> }>();
-  private pending: DelegatedGoalIntent | null;
+  private pending = new Map<string, DelegatedGoalIntent>();
   private observations = new Map<string, NonNullable<DelegatedGoalEntry["observation"]>>();
   constructor(
     readonly sessionId: string,
@@ -698,16 +742,22 @@ export class DelegatedGoalRegistry {
       entry.policyRevision ??= entry.revision;
       delete entry.observation;
     }
-    this.pending = copy(journal.initial ?? null);
+    const initialIntents = journal.initial ?? [];
+    for (const intent of Array.isArray(initialIntents)
+      ? initialIntents
+      : initialIntents
+        ? [initialIntents]
+        : [])
+      this.pending.set(intent.entryId, copy(intent));
   }
 
-  blockedReason(): string | null {
-    if (!this.pending) return null;
-    const { action, entryId } = this.pending;
+  blockedReason(entryId?: string): string | null {
+    const intent = entryId ? this.pending.get(entryId) : this.pending.values().next().value;
+    if (!intent) return null;
+    const { action, entryId: affectedGoalId } = intent;
     return (
-      `Dedicated child delivery requires reconciliation (${action}, goal ${entryId}); ` +
-      "affected-goal mutations and new child execution are blocked " +
-      "to prevent duplicate execution"
+      `Dedicated child delivery requires reconciliation (${action}, goal ${affectedGoalId}).\n` +
+      "This Goal is blocked to prevent duplicate execution."
     );
   }
 
@@ -753,17 +803,70 @@ export class DelegatedGoalRegistry {
     this.state = next;
   }
 
+  private retryablePauses = new Set<string>();
+
   private async observeActiveChildren(): Promise<void> {
-    if (!this.executor.observe || this.pending) return;
+    if (!this.executor.observe) return;
+    const pendingPauses = new Set(
+      [...this.pending.values()]
+        .filter((intent) => intent.action === "goals.pause")
+        .map((intent) => intent.entryId),
+    );
     const next = copy(this.state);
     let changed = false;
+    const reconciledPauses: string[] = [];
+    const retryablePauses = new Set<string>();
     for (const entry of next.entries) {
-      if (!entry.child || entry.status !== "active") continue;
+      const hasPendingPause = pendingPauses.has(entry.id);
+      if (!entry.child || (entry.status !== "active" && !hasPendingPause)) continue;
+      if (hasPendingPause) {
+        let observed: DelegatedGoalObservation | null;
+        try {
+          observed = await this.executor.observe(copy(entry));
+          if (!observed) throw new Error("Child observation unavailable");
+          if (observed.status === "cleared")
+            throw new Error("Child cannot clear parent goal history");
+        } catch (error) {
+          this.markObservationUnavailable(entry.id, error);
+          continue;
+        }
+        const previous = JSON.stringify(entry);
+        const previousControl = controlFingerprint(entry);
+        const previousStatus = entry.status;
+        applyObservedFields(entry, observed, OBSERVED_FIELDS);
+        mergeObservedMetadata(entry, observed);
+        normalizeTaskDescriptions(entry);
+        validateDelegatedGoals({ version: 1, revision: next.revision, entries: [entry] });
+        this.observations.set(entry.id, { state: "current", at: Date.now() });
+        if (observed.executionStopped === true && observed.status && observed.status !== "active") {
+          entry.status = observed.status;
+          reconciledPauses.push(entry.id);
+        } else if (observed.status === "active" && typeof observed.executionStopped === "boolean") {
+          // An idle active Goal may be parked in a durable wait. Reissuing only
+          // the same Pause is safe for either running or quiescent execution.
+          retryablePauses.add(entry.id);
+        }
+        if (JSON.stringify(entry) !== previous) {
+          if (entry.status !== previousStatus) bumpPolicyRevision(entry);
+          if (controlFingerprint(entry) !== previousControl) entry.revision++;
+          changed = true;
+        }
+        continue;
+      }
       if (await this.observeChild(entry, next.revision)) changed = true;
     }
-    if (!changed) return;
-    next.revision++;
-    this.commit(next);
+    if (changed) {
+      next.revision++;
+      this.commit(next);
+    }
+    if (reconciledPauses.length) {
+      const remaining = [...this.pending.values()].filter(
+        (intent) => !reconciledPauses.includes(intent.entryId),
+      );
+      this.journal.save(remaining.length ? copy(remaining) : null);
+      for (const entryId of reconciledPauses) this.pending.delete(entryId);
+    }
+    this.retryablePauses = retryablePauses;
   }
 
   /** Copies one child's observation onto its entry and returns whether the entry changed. */
@@ -803,11 +906,20 @@ export class DelegatedGoalRegistry {
   }
 
   private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
+    const pendingPause = this.pending.get(r.expectedGoalId ?? "");
+    if (pendingPause?.action === "goals.pause") {
+      await this.observeActiveChildren();
+      if (!this.pending.has(pendingPause.entryId) && r.action === "goals.pause")
+        return this.snapshot();
+    }
     const next = copy(this.state);
-    const blocked =
-      this.pending &&
-      (r.expectedGoalId === this.pending.entryId || LIFECYCLE_ACTIONS.includes(r.action));
-    if (blocked) throw new Error(this.blockedReason()!);
+    const blockedIntent = r.expectedGoalId ? this.pending.get(r.expectedGoalId) : undefined;
+    const canRetryPause =
+      blockedIntent?.action === "goals.pause" &&
+      r.action === "goals.pause" &&
+      this.retryablePauses.has(blockedIntent.entryId);
+    if (blockedIntent && !canRetryPause)
+      throw new Error(this.blockedReason(blockedIntent.entryId)!);
     const allowed = allowedRequestFields(r.action);
     if (Object.keys(r).some((key) => !allowed.includes(key))) {
       throw new Error("Unknown delegated goal request fields");
@@ -833,8 +945,10 @@ export class DelegatedGoalRegistry {
     next.entries.forEach(normalizeTaskDescriptions);
     this.commit(next);
     if (performedEffect) {
-      this.journal.save(null);
-      this.pending = null;
+      const pending = new Map(this.pending);
+      pending.delete(changed.id);
+      this.journal.save(pending.size ? copy([...pending.values()]) : null);
+      this.pending = pending;
     }
     return this.snapshot();
   }
@@ -897,8 +1011,8 @@ export class DelegatedGoalRegistry {
   ): EffectFence {
     return async <T>(call: () => Promise<T>): Promise<T> => {
       const launches = ["goals.start", "goals.resume"].includes(r.action);
-      if (launches && this.executor.executionAvailable?.() === false) {
-        const reason = this.executor.executionUnavailableReason?.();
+      if (launches && this.executor.executionAvailable?.(copy(entry)) === false) {
+        const reason = this.executor.executionUnavailableReason?.(copy(entry));
         throw new Error(reason || "Dedicated child execution preflight refused");
       }
       const intent = {
@@ -907,15 +1021,19 @@ export class DelegatedGoalRegistry {
         entryId: entry.id,
         expectedEntryRevision: entry.revision,
       };
-      this.journal.save(copy(intent));
-      this.pending = intent;
+      const pending = new Map(this.pending);
+      pending.set(intent.entryId, intent);
+      this.journal.save(copy([...pending.values()]));
+      this.pending = pending;
       onEffect();
       try {
         return await call();
       } catch (error) {
-        if (error instanceof DelegatedGoalNoEffectError) {
-          this.journal.save(null);
-          this.pending = null;
+        if (isDelegatedGoalNoEffectError(error)) {
+          const pending = new Map(this.pending);
+          pending.delete(intent.entryId);
+          this.journal.save(pending.size ? copy([...pending.values()]) : null);
+          this.pending = pending;
         }
         throw error;
       }

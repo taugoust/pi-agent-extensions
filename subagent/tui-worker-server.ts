@@ -64,6 +64,7 @@ export type TuiWorkerAdapter = {
     requestId: string,
   ): Promise<unknown>;
   activeJobs?(): Promise<number>;
+  cancelOwnedJobs?(): Promise<number>;
   applyOperatorMode?(enabled: boolean): unknown | Promise<unknown>;
 };
 const MUTATIONS = new Set([
@@ -77,6 +78,16 @@ const MUTATIONS = new Set([
   "respond_interaction",
   "idle_decision",
 ]);
+
+function promptFailureDetail(value: unknown): string {
+  const detail = value instanceof Error ? value.message : String(value);
+  const text = detail
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^(?:Error:\s*)+/u, "").trim())
+    .filter(Boolean)
+    .join("\n");
+  return truncateUtf8(text, 2000).text;
+}
 
 /** Public guidance scope (no token), so a restarted owner can see a stale binding. */
 function guidanceSnapshot() {
@@ -93,6 +104,8 @@ export class TuiWorkerServer {
   private socketInode?: number;
   private lockHeld = false;
   private queue: Promise<unknown> = Promise.resolve();
+  private queuedPromptInFlight = new Map<string, TuiWorkerResponse>();
+  private cancelInProgress = false;
   private closing = false;
   private failed = false;
   private activityGeneration = 0;
@@ -168,6 +181,24 @@ export class TuiWorkerServer {
         }
       }
       this.persist();
+    }
+    const interruptedPrompts: TuiWorkerResponse[] = [];
+    for (const receipt of Object.values(this.state.receipts)) {
+      if (receipt.response?.receipt !== "queued") continue;
+      receipt.response = {
+        ...receipt.response,
+        ok: false,
+        code: "unavailable",
+        receipt: "failed",
+        message:
+          "Queued prompt was interrupted before dispatch.\nInspect status and explicitly retry.",
+        data: { operation: "prompt", status: "not_dispatched" },
+      };
+      interruptedPrompts.push(receipt.response);
+    }
+    if (interruptedPrompts.length) {
+      this.persist();
+      for (const response of interruptedPrompts) this.reportQueuedPromptFailure(response);
     }
   }
   private verificationIdentity(): VerificationIdentity {
@@ -524,7 +555,7 @@ export class TuiWorkerServer {
   }
   /** Records a notification, optionally deduplicated by its latest meaningful state. */
   notification(data: unknown, dedupe?: { key: string; revision: string }[]): string {
-    if (dedupe?.length && dedupe.every((state) => this.hasNotification(state))) return "";
+    if (dedupe?.length && dedupe.every((state) => this.hasNotificationState(state))) return "";
     if (dedupe && !this.validNotificationStates(dedupe))
       throw new Error("Invalid notification state identity");
     if ((data as any)?.requires_guidance === true) this.inhibitAutoContinuation();
@@ -540,7 +571,7 @@ export class TuiWorkerServer {
     this.event("notification", { artifact });
     return `${this.manifest.groupId}:${this.manifest.childId}:${this.state.sequence}`;
   }
-  private hasNotification(state: { key: string; revision: string }): boolean {
+  hasNotificationState(state: { key: string; revision: string }): boolean {
     return this.state.notificationStates?.[state.key] === state.revision;
   }
   private validNotificationStates(states: { key: string; revision: string }[]): boolean {
@@ -763,6 +794,7 @@ export class TuiWorkerServer {
   private async snapshot() {
     const activeJobs = await this.adapter.activeJobs?.();
     const verification = this.verificationSnapshot();
+    const queuedPrompts = this.queuedPromptInFlight.size > 0;
     return {
       ownerSessionId: this.manifest.ownerSessionId,
       taskId: this.manifest.taskId,
@@ -773,6 +805,7 @@ export class TuiWorkerServer {
       workerEpoch: this.manifest.workerEpoch,
       active:
         this.state.active ||
+        queuedPrompts ||
         !this.adapter.isIdle() ||
         this.idleDecisions.size > 0 ||
         !!this.verificationFlight,
@@ -822,6 +855,7 @@ export class TuiWorkerServer {
       accepted_delivery:
         this.state.phase === "settled" &&
         !this.state.active &&
+        !queuedPrompts &&
         (!this.manifest.verification?.length || verification?.status === "passed") &&
         (activeJobs ?? 0) <= 0 &&
         !this.state.waitingReport &&
@@ -838,6 +872,17 @@ export class TuiWorkerServer {
         (this.adapter.canRun?.() ?? true),
       permissionPromptsEnabled: this.adapter.permissionMode?.(),
     };
+  }
+  private assignedGoalPromptBlocker(): string | undefined {
+    const assignment = this.manifest.assignedGoal;
+    if (!assignment) return undefined;
+    try {
+      const goal = this.adapter.goalState?.();
+      if (goal?.entryId === assignment.entryId && goal.status === "active") return undefined;
+    } catch {
+      return "Assigned Goal state is unavailable";
+    }
+    return "Assigned Goal is no longer active";
   }
   private authenticated(r: TuiWorkerRequest): boolean {
     const expected = Buffer.from(this.manifest.controlToken);
@@ -864,11 +909,12 @@ export class TuiWorkerServer {
     } as TuiWorkerResponse;
   }
   async handle(r: TuiWorkerRequest): Promise<TuiWorkerResponse> {
+    if (r.operation === "prompt" && r.acknowledgment === "enqueue") return this.enqueuePrompt(r);
     // Status/events always bypass mutation serialization. Cancellation also
     // bypasses while checks/reap are pending, including the interval before a
     // reap-triggered verification flight is installed.
     if (
-      ["status", "events", "rebind_guidance"].includes(r.operation) ||
+      ["capabilities", "status", "receipt", "events", "rebind_guidance"].includes(r.operation) ||
       (r.operation === "cancel" &&
         (this.verificationFlight !== undefined || this.pendingNormalReapRequests > 0))
     )
@@ -884,7 +930,149 @@ export class TuiWorkerServer {
       if (pendingNormalReap) this.pendingNormalReapRequests--;
     }
   }
-  private async dispatch(r: TuiWorkerRequest): Promise<TuiWorkerResponse> {
+  private reportQueuedPromptFailure(response: TuiWorkerResponse): void {
+    if (response.ok) return;
+    const delivery = response.code === "ambiguous" ? "dispatch is uncertain" : "was not dispatched";
+    const message =
+      `Prompt ${response.requestId} ${delivery}.\n` + promptFailureDetail(response.message);
+    this.notification(
+      {
+        message,
+        requires_guidance: false,
+        wake_parent: true,
+        prompt_request_id: response.requestId,
+        prompt_delivery: response.code === "ambiguous" ? "uncertain" : "not_dispatched",
+      },
+      [
+        {
+          key: `prompt-delivery:${response.requestId}`,
+          revision: createHash("sha256").update(JSON.stringify(response)).digest("hex"),
+        },
+      ],
+    );
+  }
+  private failQueuedPrompts(): void {
+    const failures: TuiWorkerResponse[] = [];
+    for (const receiptKey of this.queuedPromptInFlight.keys()) {
+      const receipt = this.state.receipts[receiptKey];
+      if (receipt?.response?.receipt !== "queued") continue;
+      receipt.response = {
+        ...receipt.response,
+        ok: false,
+        code: "unavailable",
+        receipt: "failed",
+        message:
+          "Prompt was cancelled before dispatch.\nInspect status before explicitly retrying.",
+        data: { operation: "prompt", status: "not_dispatched" },
+      };
+      failures.push(receipt.response);
+    }
+    if (failures.length) {
+      this.persist();
+      for (const response of failures) this.reportQueuedPromptFailure(response);
+    }
+  }
+  private enqueuePrompt(r: TuiWorkerRequest): TuiWorkerResponse {
+    const fail = (code: string, message: string) => this.response(r, { ok: false, code, message });
+    if (!this.authenticated(r)) return fail("unauthorized", "Worker authentication failed");
+    if (r.requestId.startsWith("operator:")) return fail("invalid", "Reserved request namespace");
+    const { token: _secret, ...publicRequest } = r;
+    const digest = createHash("sha256").update(JSON.stringify(publicRequest)).digest("hex");
+    const receiptKey = `model:${r.requestId}`;
+    const prior = this.state.receipts[receiptKey];
+    if (prior) {
+      if (prior.digest !== digest)
+        return fail("invalid", "Request ID reused with different payload");
+      if (prior.response) return prior.response;
+      const pending = this.queuedPromptInFlight.get(receiptKey);
+      if (pending) return pending;
+      return fail(
+        "ambiguous",
+        "Prior dispatch has no confirmed receipt.\nDo not replay automatically.",
+      );
+    }
+    if (this.closing || this.failed || this.cancelInProgress)
+      return fail("unavailable", "Worker control unavailable");
+    if (this.state.sealed || this.preparingReap)
+      return fail("sealed", "Worker is reserved for explicit reap");
+    if (this.adapter.canRun?.() === false)
+      return fail("unavailable", "Worker command authority unavailable");
+    if (Object.keys(this.state.receipts).length >= 4096)
+      return fail("unavailable", "Worker receipt capacity exhausted");
+    const queued = this.response(r, {
+      ok: true,
+      receipt: "queued",
+      sequence: this.state.sequence + 1,
+      data: { operation: "prompt", status: "queued" },
+    });
+    if (this.state.phase === "ready" && this.state.autoContinuation === undefined) {
+      this.state.autoContinuation = { used: false, inhibited: false };
+    } else {
+      this.state.autoContinuation = {
+        used: this.state.autoContinuation?.used ?? false,
+        inhibited: true,
+      };
+    }
+    this.state.receipts[receiptKey] = { digest, response: queued };
+    this.queuedPromptInFlight.set(receiptKey, queued);
+    try {
+      this.event("prompt_queued", { requestId: r.requestId });
+    } catch (error) {
+      this.queuedPromptInFlight.delete(receiptKey);
+      const failure = {
+        ...queued,
+        ok: false,
+        code: "unavailable",
+        receipt: "failed",
+        message: "Prompt enqueue persistence failed. It was not dispatched.",
+        data: { operation: "prompt", status: "not_dispatched" },
+      } as TuiWorkerResponse;
+      this.state.receipts[receiptKey] = { digest, response: failure };
+      try {
+        this.persist();
+      } catch {
+        this.failed = true;
+      }
+      throw error;
+    }
+    const work = this.queue
+      .catch(() => undefined)
+      .then(() => this.dispatch(r, true))
+      .then(
+        (response) => {
+          if (!response.ok) {
+            const terminal = { ...response, receipt: "failed" as const } as TuiWorkerResponse;
+            this.state.receipts[receiptKey] = { digest, response: terminal };
+            this.persist();
+            this.reportQueuedPromptFailure(terminal);
+            return terminal;
+          }
+          return response;
+        },
+        (error) => {
+          const response = this.response(r, {
+            ok: false,
+            code: "ambiguous",
+            message:
+              "Prompt dispatch failed.\n" +
+              promptFailureDetail(error) +
+              "\nInspect retained state before explicitly retrying.",
+          });
+          this.state.receipts[receiptKey] = { digest, response };
+          this.persist();
+          this.reportQueuedPromptFailure(response);
+          return response;
+        },
+      )
+      .finally(() => this.queuedPromptInFlight.delete(receiptKey));
+    this.queue = work.catch(() => {
+      // A detached delivery must not become an unhandled rejection if durable writes fail.
+      // Retain ambiguous intent and refuse further control instead of replaying the prompt.
+      this.failed = true;
+    });
+    return queued;
+  }
+  private async dispatch(r: TuiWorkerRequest, queuedPrompt = false): Promise<TuiWorkerResponse> {
     const fail = (code: string, message: string) => this.response(r, { ok: false, code, message });
     if (!this.authenticated(r)) return fail("unauthorized", "Worker authentication failed");
     if (this.closing || this.failed) return fail("unavailable", "Worker control unavailable");
@@ -901,12 +1089,46 @@ export class TuiWorkerServer {
     if (prior) {
       if (prior.digest !== digest)
         return fail("invalid", "Request ID reused with different payload");
-      if (r.operation === "prepare_reap" && prior.response?.ok)
-        setTimeout(() => this.adapter.shutdown(), 25);
-      return (
-        prior.response ??
-        fail("ambiguous", "Prior dispatch has no confirmed receipt; do not replay automatically")
-      );
+      if (queuedPrompt && prior.response?.receipt === "queued") {
+        prior.response = undefined;
+        this.persist();
+      } else {
+        if (r.operation === "prepare_reap" && prior.response?.ok)
+          setTimeout(() => this.adapter.shutdown(), 25);
+        return (
+          prior.response ??
+          fail("ambiguous", "Prior dispatch has no confirmed receipt; do not replay automatically")
+        );
+      }
+    }
+    if (r.operation === "capabilities")
+      return this.response(r, {
+        ok: true,
+        receipt: "applied",
+        sequence: this.state.sequence,
+        data: { capabilities: { promptEnqueueAck: true, promptReceiptLookup: true } },
+      });
+    if (r.operation === "receipt") {
+      const targetKey = `model:${r.targetRequestId}`;
+      const target = this.state.receipts[targetKey];
+      const receipt = target?.response
+        ? target.response
+        : target && this.queuedPromptInFlight.has(targetKey)
+          ? this.queuedPromptInFlight.get(targetKey)
+          : target
+            ? this.response(r, {
+                requestId: r.targetRequestId,
+                ok: false,
+                code: "ambiguous",
+                message: "Prior dispatch has no confirmed receipt.\nDo not replay automatically.",
+              })
+            : undefined;
+      return this.response(r, {
+        ok: true,
+        receipt: "applied",
+        sequence: this.state.sequence,
+        data: { targetRequestId: r.targetRequestId, found: !!target, receipt },
+      });
     }
     if (r.operation === "status") {
       const data = await this.snapshot();
@@ -914,7 +1136,7 @@ export class TuiWorkerServer {
         ok: true,
         receipt: "applied",
         sequence: data.sequence,
-        data,
+        data: { ...data, capabilities: { promptEnqueueAck: true, promptReceiptLookup: true } },
       });
     }
     if (r.operation === "rebind_guidance") {
@@ -973,6 +1195,10 @@ export class TuiWorkerServer {
       this.adapter.canRun?.() === false
     )
       return fail("unavailable", "Worker command authority unavailable");
+    if (r.operation === "prompt") {
+      const goalBlocker = this.assignedGoalPromptBlocker();
+      if (goalBlocker) return fail("unavailable", goalBlocker);
+    }
     if (
       r.operation === "compact" &&
       (!this.adapter.compact || this.state.active || !this.adapter.isIdle())
@@ -1081,6 +1307,27 @@ export class TuiWorkerServer {
     // Persist intent before side effects. A lost post-dispatch write is explicitly ambiguous.
     this.state.receipts[receiptKey] = { digest };
     this.persist();
+    const cancelOwnedJobs = async () => {
+      if (this.adapter.cancelOwnedJobs) return await this.adapter.cancelOwnedJobs();
+      if ((await this.adapter.activeJobs?.()) ?? 0)
+        throw new Error("Worker-owned background job cancellation unavailable");
+      return 0;
+    };
+    const cancellationFailure = (error: unknown) => {
+      const response = this.response(r, {
+        ok: false,
+        code: "cancel_incomplete",
+        receipt: "failed",
+        sequence: this.state.sequence,
+        message:
+          error instanceof Error
+            ? error.message
+            : "Worker-owned background job cancellation failed",
+      });
+      this.state.receipts[receiptKey].response = response;
+      this.persist();
+      return response;
+    };
     let data: unknown;
     switch (r.operation) {
       case "jobs":
@@ -1101,6 +1348,7 @@ export class TuiWorkerServer {
           const incomplete =
             reason ??
             this.interruptBlocker(generation) ??
+            this.assignedGoalPromptBlocker() ??
             (!this.adapter.isIdle() ? "Worker activity changed during interrupt" : undefined);
           if (incomplete) {
             this.state.active =
@@ -1195,25 +1443,48 @@ export class TuiWorkerServer {
           const pendingInteraction = this.state.interactions?.some(
             (interaction) => !interaction.answer && !interaction.cancelledAt,
           );
-          if (this.state.active || !this.adapter.isIdle() || pendingInteraction)
+          if (
+            this.state.active ||
+            !this.adapter.isIdle() ||
+            pendingInteraction ||
+            this.queuedPromptInFlight.size > 0
+          )
             return fail("busy", "Idle-only cancellation refused while worker needs attention");
+          let cancelledJobs: number;
+          try {
+            cancelledJobs = await cancelOwnedJobs();
+          } catch (error) {
+            return cancellationFailure(error);
+          }
           this.inhibitAutoContinuation();
           this.state.parentCancelledIdle = true;
           this.event("cancelled");
-          data = { ...(await this.snapshot()), idleOnly: true };
+          data = { ...(await this.snapshot()), idleOnly: true, cancelledJobs };
           break;
         }
-        this.inhibitAutoContinuation();
-        const verificationCancellationPending = !!this.verificationFlight;
-        this.verificationAbort?.abort();
-        // Cancellation acknowledges the abort request immediately. The gate
-        // flight owns its supervised cleanup and keeps reap blocked until done.
-        this.cancelPendingIdleDecisions(new Error("Worker cancelled by parent"));
-        await this.adapter.clearQueue?.();
-        await this.adapter.abort();
-        this.state.active = !this.adapter.isIdle();
-        this.event("cancelled");
-        data = { ...(await this.snapshot()), verificationCancellationPending };
+        this.cancelInProgress = true;
+        try {
+          this.failQueuedPrompts();
+          this.inhibitAutoContinuation();
+          const verificationCancellationPending = !!this.verificationFlight;
+          this.verificationAbort?.abort();
+          // Cancellation acknowledges the abort request immediately. The gate
+          // flight owns its supervised cleanup and keeps reap blocked until done.
+          this.cancelPendingIdleDecisions(new Error("Worker cancelled by parent"));
+          await this.adapter.clearQueue?.();
+          await this.adapter.abort();
+          let cancelledJobs: number;
+          try {
+            cancelledJobs = await cancelOwnedJobs();
+          } catch (error) {
+            return cancellationFailure(error);
+          }
+          this.state.active = !this.adapter.isIdle();
+          this.event("cancelled");
+          data = { ...(await this.snapshot()), verificationCancellationPending, cancelledJobs };
+        } finally {
+          this.cancelInProgress = false;
+        }
         break;
       case "promote":
         if (!this.manifest.placement)

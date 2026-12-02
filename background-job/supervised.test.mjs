@@ -5,14 +5,18 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import backgroundJob, { supervisedLaunch } from "./index.js";
+import backgroundJob, {
+  readOwnedWatchRunners,
+  stopOwnedWatchRunners,
+  supervisedLaunch,
+} from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
-import { TmuxBackend } from "./tmux.js";
+import { processStartToken, TmuxBackend } from "./tmux.js";
 import { reapExpiredRetrieved } from "./retention.js";
 import { readWatch, saveWatch, scanSupervisedWatch, serveWatches } from "./watch-runner.mjs";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
@@ -21,6 +25,225 @@ const tmux = process.env.TEST_TMUX;
 const runner = process.env.TEST_RUNNER;
 assert.ok(tmux && runner, "TEST_TMUX and TEST_RUNNER are required");
 const work = await mkdtemp(join(tmpdir(), "background-job-supervised-"));
+const ownerSession = "owned-watch-session";
+const currentControllerToken = await processStartToken(process.pid);
+const foreignJobIds = [];
+const metadataById = new Map();
+for (let index = 0; index < 256; index++) {
+  const id = `job-${index.toString(16).padStart(24, "0")}`;
+  foreignJobIds.push(id);
+  metadataById.set(id, {
+    schemaVersion: 1,
+    id,
+    name: "Persistent log watch service",
+    command: "sleep 60",
+    cwd: "/tmp",
+    shell: "/bin/sh",
+    createdAt: new Date().toISOString(),
+    ownerPid: process.pid,
+    ownerToken: currentControllerToken,
+    sessionId: `foreign-session-${index}`,
+    infrastructure: true,
+  });
+}
+const currentWatchId = "job-eeeeeeeeeeeeeeeeeeeeeeee";
+const staleWatchId = "job-dddddddddddddddddddddddd";
+const watchMetadata = (id, ownerPid, ownerToken) => ({
+  schemaVersion: 1,
+  id,
+  name: "Persistent log watch service",
+  command: "sleep 60",
+  cwd: "/tmp",
+  shell: "/bin/sh",
+  createdAt: new Date().toISOString(),
+  ownerPid,
+  ownerToken,
+  sessionId: ownerSession,
+  infrastructure: true,
+});
+metadataById.set(
+  currentWatchId,
+  watchMetadata(currentWatchId, process.pid, currentControllerToken),
+);
+metadataById.set(
+  staleWatchId,
+  watchMetadata(staleWatchId, Number.MAX_SAFE_INTEGER, "linux-proc:1"),
+);
+const observedBackendJobs = [];
+const inventory = [...foreignJobIds, currentWatchId, staleWatchId];
+const inventoryService = {
+  store: {
+    async listIdsReadOnly() {
+      return inventory;
+    },
+    async readMetadata(id) {
+      const metadata = metadataById.get(id);
+      if (metadata) return metadata;
+      throw Object.assign(new Error("missing job"), { code: "ENOENT" });
+    },
+  },
+  async get(id) {
+    observedBackendJobs.push(id);
+    return { metadata: metadataById.get(id), launch: {}, status: "running" };
+  },
+};
+const eligibleWatchRunners = await readOwnedWatchRunners(
+  inventoryService,
+  ownerSession,
+  currentControllerToken,
+);
+assert.deepEqual(
+  eligibleWatchRunners.map((record) => record.metadata.id).sort(),
+  [currentWatchId, staleWatchId].sort(),
+);
+assert.deepEqual(observedBackendJobs.sort(), [currentWatchId, staleWatchId].sort());
+const getRaceId = "job-cccccccccccccccccccccccc";
+const getRaceMetadata = watchMetadata(getRaceId, process.pid, currentControllerToken);
+let getRaceCurrentMetadata = getRaceMetadata;
+const typedGoneService = {
+  store: {
+    async listIdsReadOnly() {
+      return [getRaceId];
+    },
+    async readMetadata() {
+      if (getRaceCurrentMetadata) return getRaceCurrentMetadata;
+      throw Object.assign(new Error("missing job"), { code: "ENOENT" });
+    },
+  },
+  async get() {
+    getRaceCurrentMetadata = undefined;
+    throw Object.assign(new Error("job already removed"), {
+      code: "BACKGROUND_JOB_NOT_FOUND",
+    });
+  },
+};
+assert.deepEqual(
+  await readOwnedWatchRunners(typedGoneService, ownerSession, currentControllerToken),
+  [],
+);
+getRaceCurrentMetadata = getRaceMetadata;
+const backendGoneService = {
+  store: {
+    async listIdsReadOnly() {
+      return [getRaceId];
+    },
+    async readMetadata() {
+      return getRaceCurrentMetadata;
+    },
+  },
+  async get() {
+    throw Object.assign(new Error("backend socket missing"), { code: "ENOENT" });
+  },
+};
+await assert.rejects(
+  readOwnedWatchRunners(backendGoneService, ownerSession, currentControllerToken),
+  /backend socket missing/,
+);
+const changedMetadataService = {
+  ...backendGoneService,
+  async get() {
+    getRaceCurrentMetadata = { ...getRaceMetadata, sessionId: "changed-owner" };
+    throw Object.assign(new Error("job already removed"), {
+      code: "BACKGROUND_JOB_NOT_FOUND",
+    });
+  },
+};
+getRaceCurrentMetadata = getRaceMetadata;
+await assert.rejects(
+  readOwnedWatchRunners(changedMetadataService, ownerSession, currentControllerToken),
+  /metadata changed during shutdown cleanup/,
+);
+const absentInventory = {
+  store: {
+    async listIdsReadOnly() {
+      throw Object.assign(new Error("inventory absent"), { code: "ENOENT" });
+    },
+  },
+  async get() {
+    assert.fail("absent inventory must not observe or recreate jobs");
+  },
+};
+assert.deepEqual(
+  await readOwnedWatchRunners(absentInventory, ownerSession, currentControllerToken),
+  [],
+);
+const uncertainInventory = {
+  store: {
+    async listIdsReadOnly() {
+      return [currentWatchId];
+    },
+    async readMetadata() {
+      throw Object.assign(new Error("inventory unreadable"), { code: "EACCES" });
+    },
+  },
+  async get() {
+    assert.fail("uncertain metadata must not trigger backend observation");
+  },
+};
+await assert.rejects(
+  readOwnedWatchRunners(uncertainInventory, ownerSession, currentControllerToken),
+);
+const racedWatchMetadata = (id) => ({
+  schemaVersion: 1,
+  id,
+  name: "Persistent log watch service",
+  command: "sleep 60",
+  cwd: "/tmp",
+  shell: "/bin/sh",
+  createdAt: new Date().toISOString(),
+  ownerPid: process.pid,
+  ownerToken: currentControllerToken,
+  sessionId: ownerSession,
+  infrastructure: true,
+});
+const racedWatchOne = racedWatchMetadata("job-aaaaaaaaaaaaaaaaaaaaaaaa");
+const racedWatchTwo = racedWatchMetadata("job-bbbbbbbbbbbbbbbbbbbbbbbb");
+const racedMetadata = new Map([
+  [racedWatchOne.id, racedWatchOne],
+  [racedWatchTwo.id, racedWatchTwo],
+]);
+const cancelCalls = [];
+const reapCalls = [];
+const racedService = {
+  store: {
+    async readMetadata(id) {
+      const metadata = racedMetadata.get(id);
+      if (metadata) return metadata;
+      throw Object.assign(new Error("missing job"), { code: "ENOENT" });
+    },
+  },
+  async cancel(id) {
+    cancelCalls.push(id);
+    if (id === racedWatchOne.id) {
+      racedMetadata.delete(id);
+      throw Object.assign(new Error("concurrent reaper removed metadata"), { code: "ENOENT" });
+    }
+  },
+  async reap(id) {
+    reapCalls.push(id);
+    racedMetadata.delete(id);
+  },
+};
+await stopOwnedWatchRunners(racedService, [
+  { metadata: racedWatchOne, launch: {}, status: "running" },
+  { metadata: racedWatchTwo, launch: {}, status: "running" },
+]);
+assert.deepEqual(cancelCalls, [racedWatchOne.id, racedWatchTwo.id]);
+assert.deepEqual(reapCalls, [racedWatchTwo.id]);
+racedMetadata.set(racedWatchTwo.id, racedWatchTwo);
+await assert.rejects(
+  stopOwnedWatchRunners(
+    {
+      ...racedService,
+      async cancel() {
+        throw new Error("backend refused cancellation");
+      },
+    },
+    [{ metadata: racedWatchTwo, launch: {}, status: "running" }],
+  ),
+  /backend refused cancellation/,
+);
+
 const agentDir = join(work, "agent");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_SUPERVISED = "1";
@@ -196,6 +419,7 @@ const requests = [];
 const cancels = [];
 const signals = [];
 const running = new Map();
+let concurrentController;
 // Ending the session kills its running commands and refuses later requests.
 let sessionEnded = false;
 const endSession = () => {
@@ -1875,6 +2099,310 @@ try {
   );
   assert.equal((await store.listIds()).length, countBeforeLost, "a refused start created a job");
   supervisorState = { ...supervisorState, active: true, status: "connected" };
+  supervisorMetadata = {
+    background_exec: { supported: true, max_concurrency: 4, signal: true },
+    read_file: { byte_range: true, expect_identity: true },
+    approvals: { request_kinds: ["pane", "process"] },
+  };
+
+  // Session shutdown stops owned watch services while retaining watch state, ordinary jobs,
+  // unrecognized panes and a same-session runner owned by a live controller.
+  const ownerPiSessionId = ctx.sessionManager.getSessionId();
+  const shutdownLog = join(work, "shutdown.log");
+  await writeFile(shutdownLog, "initial\n");
+  const shutdownWatch = await call({
+    action: "watch",
+    log_path: shutdownLog,
+    patterns: [{ name: "stage", match: "stage" }],
+    poll_ms: 250,
+  });
+  const shutdownWatchFile = watchFile(shutdownWatch.details.watch_id);
+  const shutdownServiceId = (
+    await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")
+  ).trim();
+  const shutdownService = await manager.get(shutdownServiceId);
+  assert.equal(shutdownService.status, "running");
+  const staleController = { ownerPid: Number.MAX_SAFE_INTEGER, ownerToken: "linux-proc:1" };
+  await store.replaceMetadata({
+    ...(await store.readMetadata(shutdownServiceId)),
+    ...staleController,
+  });
+  const terminalWatcher = await manager.start({
+    command: "true",
+    cwd: work,
+    sessionId: ownerPiSessionId,
+    name: "Persistent log watch service",
+    infrastructure: true,
+  });
+  assert.equal((await manager.wait(terminalWatcher.metadata.id, 15000)).record.status, "completed");
+  await store.replaceMetadata({
+    ...(await store.readMetadata(terminalWatcher.metadata.id)),
+    ...staleController,
+  });
+  const ownedWatchServices = [];
+  for (const id of await store.listIdsReadOnly()) {
+    const metadata = await store.readMetadata(id);
+    if (
+      metadata.sessionId === ownerPiSessionId &&
+      metadata.ownerPid === process.pid &&
+      metadata.infrastructure &&
+      metadata.name === "Persistent log watch service"
+    )
+      ownedWatchServices.push(id);
+  }
+  const foreignPane = execFileSync(
+    tmux,
+    [
+      "-S",
+      join(runtimeRoot, "tmux.sock"),
+      "new-window",
+      "-d",
+      "-P",
+      "-F",
+      "#{pane_id}",
+      "sleep 60",
+    ],
+    { encoding: "utf8" },
+  ).trim();
+  concurrentController = spawn("sleep", ["120"], { cwd: work, stdio: "ignore" });
+  await new Promise((resolve, reject) => {
+    concurrentController.once("spawn", resolve);
+    concurrentController.once("error", reject);
+  });
+  const concurrentControllerToken = await processStartToken(concurrentController.pid);
+  const otherInfrastructure = await manager.start({
+    command: "sleep 60",
+    cwd: work,
+    sessionId: ownerPiSessionId,
+    name: "Persistent log watch service",
+    infrastructure: true,
+  });
+  await store.replaceMetadata({
+    ...(await store.readMetadata(otherInfrastructure.metadata.id)),
+    ownerPid: concurrentController.pid,
+    ownerToken: concurrentControllerToken,
+  });
+  const ordinary = await manager.start({ command: "sleep 60", cwd: work });
+  const ordinaryLaunch = ordinary.launch;
+  for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  for (const id of ownedWatchServices)
+    await assert.rejects(readFile(store.path(id, "metadata.json")), /ENOENT/);
+  await assert.rejects(readFile(store.path(shutdownServiceId, "metadata.json")), /ENOENT/);
+  await assert.rejects(
+    readFile(store.path(terminalWatcher.metadata.id, "metadata.json")),
+    /ENOENT/,
+  );
+  assert.equal(readWatch(shutdownWatchFile).status, "running", "shutdown discarded watch state");
+  assert.equal((await manager.get(otherInfrastructure.metadata.id)).status, "running");
+  assert.equal((await manager.get(ordinary.metadata.id)).status, "running");
+  for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+  let recoveredServiceId = shutdownServiceId;
+  await waitFor(async () => {
+    recoveredServiceId = (
+      await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")
+    ).trim();
+    return recoveredServiceId !== shutdownServiceId;
+  }, "reload did not recover the retained watch");
+  assert.equal((await manager.get(recoveredServiceId)).status, "running");
+  for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  await assert.rejects(readFile(store.path(recoveredServiceId, "metadata.json")), /ENOENT/);
+  assert.equal(readWatch(shutdownWatchFile).status, "running");
+  assert.equal(
+    (await manager.backend.paneState(ordinary.metadata.id, ordinaryLaunch)).exists,
+    true,
+    "session shutdown closed an ordinary job in the caller's tmux server",
+  );
+  assert.equal(
+    (await manager.backend.paneState(otherInfrastructure.metadata.id, otherInfrastructure.launch))
+      .exists,
+    true,
+    "session shutdown closed same-session infrastructure owned by a live controller",
+  );
+  assert.equal((await manager.get(otherInfrastructure.metadata.id)).status, "running");
+  await manager.cancel(otherInfrastructure.metadata.id);
+  await manager.reap(otherInfrastructure.metadata.id);
+  concurrentController.kill("SIGKILL");
+  await new Promise((resolve) => concurrentController.once("exit", resolve));
+  concurrentController = undefined;
+  await manager.cancel(ordinary.metadata.id);
+  await manager.reap(ordinary.metadata.id);
+  assert.equal(await manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch), false);
+  assert.match(
+    execFileSync(
+      tmux,
+      ["-S", join(runtimeRoot, "tmux.sock"), "list-panes", "-a", "-F", "#{pane_id}"],
+      {
+        encoding: "utf8",
+      },
+    ),
+    new RegExp(`^${foreignPane}$`, "m"),
+    "cleanup killed an unrecognized pane",
+  );
+  execFileSync(tmux, ["-S", join(runtimeRoot, "tmux.sock"), "kill-pane", "-t", foreignPane]);
+  await waitFor(async () => {
+    try {
+      return (
+        (await processStartToken(otherInfrastructure.launch.serverPid)) !==
+        otherInfrastructure.launch.serverStartToken
+      );
+    } catch (error) {
+      if (["ENOENT", "ESRCH"].includes(error.code)) return true;
+      throw error;
+    }
+  }, "private server did not stop after its final pane closed");
+  assert.equal(await manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch), true);
+  await assert.rejects(readFile(join(runtimeRoot, "tmux.sock")), /ENOENT/);
+
+  let runtimeLaunchEntered;
+  let releaseRuntimeLaunch;
+  const runtimeLaunchReady = new Promise((resolve) => {
+    runtimeLaunchEntered = resolve;
+  });
+  const runtimeLaunchGate = new Promise((resolve) => {
+    releaseRuntimeLaunch = resolve;
+  });
+  const initializeRuntime = store.initializeRuntime.bind(store);
+  store.initializeRuntime = async () => {
+    runtimeLaunchEntered();
+    await runtimeLaunchGate;
+    await initializeRuntime();
+  };
+  const racingLaunch = manager.start({
+    command: "sleep 60",
+    cwd: work,
+    sessionId: ownerPiSessionId,
+    name: "launch cleanup race",
+    infrastructure: true,
+  });
+  await runtimeLaunchReady;
+  const racingCleanup = store.withRuntimeLock(() =>
+    manager.backend.cleanupPrivateRuntime(otherInfrastructure.launch),
+  );
+  await waitFor(
+    async () =>
+      (await readdir(store.root)).some((name) => name.startsWith(".runtime-lock-candidate-")),
+    "cleanup did not queue behind the private launch lock",
+  );
+  releaseRuntimeLaunch();
+  const launchedDuringCleanup = await racingLaunch;
+  store.initializeRuntime = initializeRuntime;
+  assert.equal(await racingCleanup, false, "stale cleanup removed a newly launched runtime");
+  assert.equal(
+    (
+      await manager.backend.paneState(
+        launchedDuringCleanup.metadata.id,
+        launchedDuringCleanup.launch,
+      )
+    ).exists,
+    true,
+    "cleanup killed a private launch that won the runtime lock",
+  );
+  await manager.cancel(launchedDuringCleanup.metadata.id);
+  await manager.reap(launchedDuringCleanup.metadata.id);
+  assert.equal(
+    await store.withRuntimeLock(() =>
+      manager.backend.cleanupPrivateRuntime(launchedDuringCleanup.launch),
+    ),
+    true,
+  );
+
+  // Shutdown must not wait on the global launch lock or kill an idle server another
+  // legacy launcher may still be using.
+  for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+  let lockedServiceId = recoveredServiceId;
+  await waitFor(async () => {
+    lockedServiceId = (await readFile(join(dirname(shutdownWatchFile), "service"), "utf8")).trim();
+    return lockedServiceId !== recoveredServiceId;
+  }, "session resume did not recover the watch for the state-lock test");
+  const lockedService = await manager.get(lockedServiceId);
+  const privateSocket = join(runtimeRoot, "tmux.sock");
+  const protectedPane = execFileSync(
+    tmux,
+    ["-S", privateSocket, "new-window", "-d", "-P", "-F", "#{pane_id}", "sleep 60"],
+    { encoding: "utf8" },
+  ).trim();
+  let unlockState;
+  let stateLockEntered;
+  const stateLockReady = new Promise((resolve) => {
+    stateLockEntered = resolve;
+  });
+  const stateLockGate = new Promise((resolve) => {
+    unlockState = resolve;
+  });
+  const heldStateLock = store.withLock(async () => {
+    stateLockEntered();
+    await stateLockGate;
+  });
+  await stateLockReady;
+  const originalWithLock = JobStore.prototype.withLock;
+  const originalTryWithStateLock = JobStore.prototype.tryWithStateLock;
+  let blockingStateAttempts = 0;
+  let stateLockResult;
+  JobStore.prototype.withLock = async function (...args) {
+    if (this.root === store.root) {
+      blockingStateAttempts++;
+      throw new Error("shutdown attempted to wait for the state lock");
+    }
+    return await originalWithLock.apply(this, args);
+  };
+  JobStore.prototype.tryWithStateLock = async function (...args) {
+    if (this.root === store.root) {
+      stateLockResult = await originalTryWithStateLock.apply(this, args);
+      return stateLockResult;
+    }
+    return await originalTryWithStateLock.apply(this, args);
+  };
+  try {
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+    assert.equal(blockingStateAttempts, 0, "shutdown tried to wait for the global state lock");
+    assert.equal(stateLockResult?.acquired, false, "shutdown acquired a busy state lock");
+    await assert.rejects(readFile(store.path(lockedServiceId, "metadata.json")), /ENOENT/);
+    const watchRunnerPane = await manager.backend.paneState(lockedServiceId, lockedService.launch);
+    assert.equal(
+      watchRunnerPane.exists && !watchRunnerPane.dead,
+      false,
+      "shutdown left the watch runner pane active",
+    );
+    assert.equal(statSync(runtimeRoot).isDirectory(), true);
+    assert.equal(statSync(privateSocket).isSocket(), true);
+    assert.match(
+      execFileSync(tmux, ["-S", privateSocket, "list-panes", "-a", "-F", "#{pane_id}"], {
+        encoding: "utf8",
+      }),
+      new RegExp(`^${protectedPane}$`, "m"),
+      "shutdown removed the server pane protected by the state lock",
+    );
+    assert.equal(
+      await processStartToken(lockedService.launch.serverPid),
+      lockedService.launch.serverStartToken,
+    );
+  } finally {
+    JobStore.prototype.withLock = originalWithLock;
+    JobStore.prototype.tryWithStateLock = originalTryWithStateLock;
+    unlockState();
+    await heldStateLock;
+  }
+  execFileSync(tmux, ["-S", privateSocket, "kill-pane", "-t", protectedPane]);
+  const stateCleanupResult = await store.withRuntimeLock(
+    async (assertRuntimeOwned) =>
+      await store.tryWithStateLock(async (assertStateOwned) =>
+        manager.backend.cleanupPrivateRuntime(lockedService.launch, async () => {
+          await assertRuntimeOwned();
+          await assertStateOwned();
+        }),
+      ),
+  );
+  assert.deepEqual(stateCleanupResult, { acquired: true, value: true });
+  const cleanedAgain = await store.withRuntimeLock(
+    async (assertRuntimeOwned) =>
+      await store.tryWithStateLock(async (assertStateOwned) =>
+        manager.backend.cleanupPrivateRuntime(lockedService.launch, async () => {
+          await assertRuntimeOwned();
+          await assertStateOwned();
+        }),
+      ),
+  );
+  assert.deepEqual(cleanedAgain, { acquired: true, value: true });
 
   // A supervisor that goes away fails the job instead of running it natively.
   await new Promise((resolve) => server.close(resolve));
@@ -1884,6 +2412,8 @@ try {
   assert.match(record.result.reason, /supervisor request failed/);
   await assert.rejects(readFile(join(work, "should-not-exist")), /ENOENT/);
 } finally {
+  if (concurrentController && alive(concurrentController.pid))
+    process.kill(concurrentController.pid, "SIGKILL");
   for (const child of running.values()) {
     try {
       process.kill(-child.pid, "SIGKILL");

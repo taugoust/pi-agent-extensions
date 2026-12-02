@@ -48,6 +48,9 @@ export function requireAcceptance(value: unknown): string[] {
     throw new Error("Duplicate acceptance criteria");
   return criteria;
 }
+function unmatchedAcceptanceCriteria(acceptance: any[], expected: string[]): string[] {
+  return expected.filter((criterion) => !acceptance.some((entry) => entry.criterion === criterion));
+}
 export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcome {
   if (
     !v ||
@@ -99,18 +102,25 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
   }
   v.remaining.forEach((x: any) => str(x, 500, "remaining work"));
   if (v.next_action !== undefined) str(v.next_action, 2000, "next action");
-  if (
-    v.state === "delivered" &&
-    (!v.acceptance.length ||
+  if (v.state === "delivered") {
+    const unmatched = unmatchedAcceptanceCriteria(v.acceptance, expected);
+    if (
+      !v.acceptance.length ||
       v.remaining.length ||
       v.acceptance.some((a: any) => a.status !== "passed" || !a.evidence) ||
-      expected.some(
-        (c) => !v.acceptance.some((a: any) => a.criterion === c && a.status === "passed"),
-      ))
-  )
-    throw new Error(
-      "delivered requires evidence for all acceptance criteria and no remaining work",
-    );
+      unmatched.length
+    ) {
+      if (unmatched.length)
+        throw new Error(
+          `Assigned acceptance criteria have no matching entry:\n${unmatched
+            .map((criterion) => `- ${JSON.stringify(criterion)}`)
+            .join("\n")}\nUse each original criterion string exactly as assigned.`,
+        );
+      throw new Error(
+        "Delivered requires evidence for all acceptance criteria and no remaining work.",
+      );
+    }
+  }
   if (["partial", "blocked", "checkpointed"].includes(v.state) && !v.next_action)
     throw new Error("Incomplete outcomes require next_action");
   if (

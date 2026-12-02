@@ -41,7 +41,7 @@ const {
   provisionWorktrees,
 } = await import("./subagent-worktrees.ts");
 const { reapOwnedWorktrees, WorktreeReapError } = await import("./worktree-reap.ts");
-const { ownedWorktreeReapHost, ownedWorktreeCompletionHost } =
+const { currentOwnerWorktreeSafety, ownedWorktreeReapHost, ownedWorktreeCompletionHost } =
   await import("./worktree-completion-host.ts");
 const { markWorktreeComplete, cleanupCompletedWorktree } = await import("./worktree-completion.ts");
 const realReaddir = fs.readdir.bind(fs),
@@ -941,6 +941,77 @@ test("reap reconciles a marked completion with a missing path and retains its br
     assert.equal(after.completion.phase, "marked");
     assert.equal(after.reap.phase, "cleaned");
     assert.equal((await git(["rev-parse", row.branch], row.repo)).trim(), row.unmergedOid);
+  }));
+test("merged-PR completion adopts a durable guarded reap after the worktree is removed", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    await reapOwnedWorktrees(req(records));
+    const reaped = (await ownedWorktrees(target.ownerSessionId)).find(
+      (row) => row.taskId === target.taskId,
+    );
+    assert.equal(reaped.reap.phase, "cleaned");
+    assert.equal(await fs.stat(target.path).catch((error) => error.code), "ENOENT");
+
+    const context = {
+      cwd: process.cwd(),
+      sessionManager: { getSessionId: () => target.ownerSessionId },
+      isIdle: () => true,
+      hasPendingMessages: () => false,
+    };
+    globalThis.__paeHarnessReadOnlyV1 = {
+      protocol: 1,
+      subagents: {
+        protocol: 1,
+        sessionId: target.ownerSessionId,
+        list: async () => ({
+          protocol: 1,
+          state: "available",
+          sessionId: target.ownerSessionId,
+          items: [
+            {
+              taskId: target.taskId,
+              childId: target.childId,
+              attempt: 1,
+              runtimeId: "fixture-runtime",
+            },
+          ],
+          lastUpdated: null,
+          stale: true,
+        }),
+        sessionSource: async () => ({
+          taskId: target.taskId,
+          childId: target.childId,
+          groupId: "fixture-group",
+          attempt: 1,
+          runtimeId: "fixture-runtime",
+          sessionFile: "/fixture/session.jsonl",
+          cwd: target.path,
+          status: "completed",
+          reaped: true,
+        }),
+      },
+    };
+    try {
+      const completionHost = ownedWorktreeCompletionHost(context, (record) =>
+        currentOwnerWorktreeSafety(context, record),
+      );
+      const marker = await markWorktreeComplete(
+        completionHost,
+        target.taskId,
+        "PR merged: https://example.invalid/repo/pull/1",
+      );
+      assert.equal(marker.branchOid, reaped.reap.branchOid);
+      assert.equal(marker.branchIdentity, reaped.reap.branchIdentity);
+      assert.equal(marker.branchName, reaped.reap.branchName);
+      assert.equal(marker.branchFsType, reaped.reap.branchFsType);
+      assert.equal(
+        (await cleanupCompletedWorktree(completionHost, target.taskId)).phase,
+        "cleaned",
+      );
+      assert.equal((await git(["branch", "--list", target.branch], target.repo)).trim(), "");
+    } finally {
+      delete globalThis.__paeHarnessReadOnlyV1;
+    }
   }));
 test("marked completion reconciles an externally removed path and branch", async () =>
   fixture(async (_root, records) => {

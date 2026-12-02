@@ -374,6 +374,15 @@ export async function resolveExecutable(
   throw new Error(`Required executable not found in PATH: ${name}`);
 }
 
+export class BackgroundJobNotFoundError extends Error {
+  readonly code = "BACKGROUND_JOB_NOT_FOUND";
+
+  constructor() {
+    super("Background job was not found or has already been reaped");
+    this.name = "BackgroundJobNotFoundError";
+  }
+}
+
 export class BackgroundJobManager {
   private readonly paneCaptureAt = new Map<string, number>();
   /** Last known size of supervised adopted logs, so a tail read usually takes one request. */
@@ -1046,8 +1055,9 @@ export class BackgroundJobManager {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       const intent = await this.store.readRemovalIntent(id);
-      if (!intent || this.store.isRemovalReceiptExpired(intent)) throw error;
-      if (!intent.result) throw error;
+      if (!intent || this.store.isRemovalReceiptExpired(intent))
+        throw new BackgroundJobNotFoundError();
+      if (!intent.result) throw new BackgroundJobNotFoundError();
       authorize?.(intent.metadata);
       return {
         metadata: intent.metadata,
@@ -2011,5 +2021,17 @@ export class ReapReservation {
       if (timer !== undefined) clearTimeout(timer);
       this.resolveIdle = undefined;
     }
+  }
+}
+
+export async function withReapReservation<T>(
+  reservation: ReapReservation,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const release = await reservation.prepare(async () => {});
+  try {
+    return await operation();
+  } finally {
+    release();
   }
 }

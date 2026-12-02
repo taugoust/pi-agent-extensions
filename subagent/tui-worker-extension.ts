@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { installWorkerWorktreeContext } from "../shared/worker-worktree-context.ts";
-import { TUI_WORKER_MANIFEST_ENV } from "../shared/tui-worker-protocol.ts";
+import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
 import { currentSubagentPermissionAuthority } from "../shared/subagent-permission.ts";
@@ -31,6 +31,46 @@ export function isAcceptedGoalCompletion(event: {
     event.toolName === "goal_complete" &&
     !event.isError &&
     (event.details as { accepted?: unknown } | undefined)?.accepted === true
+  );
+}
+
+export async function cancelWorkerOwnedJobs(
+  manifest: Pick<TuiWorkerManifest, "execution" | "tools">,
+  controller: LocalJobController | undefined,
+  sessionId: string,
+): Promise<number> {
+  if (
+    manifest.execution === "rpc-headless" ||
+    (manifest.tools && !manifest.tools.includes("background_job"))
+  )
+    return 0;
+  if (
+    controller?.protocol !== 1 ||
+    controller.sessionId !== sessionId ||
+    !controller.cancelOwnedActiveJobs
+  )
+    throw new Error("Child-local job cancellation controller unavailable for this session");
+  return await controller.cancelOwnedActiveJobs();
+}
+
+export function createGoalParentNotificationService(
+  getWorker: () => TuiWorkerServer | undefined,
+  allowed: () => boolean,
+) {
+  return Object.assign(
+    (message: string, states: { key: string; revision: string }[], wakeParent = true) => {
+      const worker = getWorker();
+      if (!worker || worker.sealed || !allowed()) return false;
+      worker.notification(
+        { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
+        states,
+      );
+      return true;
+    },
+    {
+      hasDeliveredReport: (state: { key: string; revision: string }) =>
+        Boolean(getWorker()?.hasNotificationState(state)),
+    },
   );
 }
 
@@ -470,6 +510,17 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             params,
           );
         },
+        cancelOwnedJobs: async () => {
+          const controller = (globalThis as any).__paeLocalJobControllerV1 as
+            | LocalJobController
+            | undefined;
+          if (!context) throw new Error("Child-local job cancellation context unavailable");
+          return await cancelWorkerOwnedJobs(
+            manifest,
+            controller,
+            context.sessionManager.getSessionId(),
+          );
+        },
         recursiveCleanup: true,
         prepareJobReap: async (preserve, options = {}) => {
           const session = context;
@@ -678,18 +729,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       });
       await worker.start();
       if (launchManifest?.assignedGoal) {
-        (globalThis as any).__paeGoalParentNotifyV1 = (
-          message: string,
-          states: { key: string; revision: string }[],
-          wakeParent = true,
-        ) => {
-          if (!worker || worker.sealed || !allowed()) return false;
-          worker.notification(
-            { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
-            states,
-          );
-          return true;
-        };
+        const notifyParent = createGoalParentNotificationService(() => worker, allowed);
+        (globalThis as any).__paeGoalParentNotifyV1 = notifyParent;
       }
       if (nameStore && appliedName) await applyName(appliedName, "pi");
       if (nameStore) {

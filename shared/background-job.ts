@@ -4,6 +4,43 @@ import type { TuiWorkerJobParams } from "./tui-worker-protocol.ts";
 /** Trusted in-process controller, permanently bound to the actual local Pi
  * session. Never accepts a model-selected session or delegated owner override. */
 export const LOCAL_JOB_CONTROLLER_KEY = "__paeLocalJobControllerV1";
+/** A worker can cancel only its own active command jobs, never adopted observations or panes. */
+export function isWorkerOwnedActiveJob(
+  record: {
+    metadata: {
+      sessionId?: string;
+      infrastructure?: boolean;
+      verification?: boolean;
+      observed?: unknown;
+      pane?: unknown;
+    };
+    result?: unknown;
+    status: string;
+  },
+  sessionId: string,
+): boolean {
+  return (
+    record.metadata.sessionId === sessionId &&
+    !record.metadata.infrastructure &&
+    !record.metadata.verification &&
+    !record.metadata.observed &&
+    !record.metadata.pane &&
+    !record.result &&
+    (record.status === "running" || record.status === "starting")
+  );
+}
+
+export function isConfirmedWorkerJobStopped(record: {
+  status: string;
+  result?: { status: string };
+}): boolean {
+  return (
+    !!record.result &&
+    record.status === record.result.status &&
+    ["cancelled", "completed", "failed"].includes(record.status)
+  );
+}
+
 /** Count live jobs launched by this exact session, excluding infrastructure, verification,
  * and adopted/observed processes that remain independently managed. */
 export function countOwnedActiveJobs(
@@ -20,16 +57,7 @@ export function countOwnedActiveJobs(
   }>,
   sessionId: string,
 ): number {
-  return records.filter(
-    (record) =>
-      record.metadata.sessionId === sessionId &&
-      !record.metadata.infrastructure &&
-      !record.metadata.verification &&
-      !record.metadata.observed &&
-      !record.metadata.pane &&
-      !record.result &&
-      (record.status === "running" || record.status === "starting"),
-  ).length;
+  return records.filter((record) => isWorkerOwnedActiveJob(record, sessionId)).length;
 }
 
 export type LocalJobController = {
@@ -37,6 +65,7 @@ export type LocalJobController = {
   sessionId: string;
   execute(callId: string, params: TuiWorkerJobParams, signal?: AbortSignal): Promise<any>;
   activeJobs?(): Promise<number>;
+  cancelOwnedActiveJobs?(): Promise<number>;
   /** Trusted runtime-only entry: live tools + Permission Gate, always actual session cwd. */
   startVerification?(callId: string, command: string, signal?: AbortSignal): Promise<any>;
   resolveVerification?(

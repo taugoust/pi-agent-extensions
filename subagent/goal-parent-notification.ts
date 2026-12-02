@@ -3,6 +3,7 @@ import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { parsePrRef } from "../workflows/goal/prs.ts";
 
 type StateRevision = { key: string; revision: string };
+type CoordinatorReport = { identity: string; message: string };
 type ParentNotifier = (message: string, states: StateRevision[], wakeParent?: boolean) => boolean;
 type ToolResultRegistrar = (handler: (event: ToolResultEvent) => void) => () => void;
 type ToolCallRegistrar = (
@@ -39,22 +40,35 @@ function notifyInput(branch: unknown[], index: number, result: any): any {
   return undefined;
 }
 
-function latestCoordinatorReport(branch: unknown[]): string {
+function reportIdentity(branch: unknown[], index: number, result: any): string {
+  const callId = result.toolCallId;
+  if (typeof callId === "string" && callId) return `tool:${callId}`;
+  const entry = branch[index] as any;
+  const message = entry?.type === "message" ? entry.message : entry;
+  if (typeof entry?.id === "string" && entry.id) return `entry:${entry.id}`;
+  if (typeof message?.id === "string" && message.id) return `entry:${message.id}`;
+  if (message?.role === "assistant")
+    return `assistant:${index}:${fingerprint(assistantText(message.content))}`;
+  return `branch:${index}`;
+}
+
+function latestCoordinatorReport(branch: unknown[]): CoordinatorReport | undefined {
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i] as any;
     const message = entry?.type === "message" ? entry.message : entry;
     if (message?.role === "toolResult" && message.toolName === "notify_parent") {
       if (message.isError) continue;
       const input = notifyInput(branch, i, message);
-      const report = typeof input?.message === "string" ? input.message.trim() : "";
-      if (report && input.requires_guidance !== true) return report;
+      const text = typeof input?.message === "string" ? input.message.trim() : "";
+      if (text && input.requires_guidance !== true)
+        return { identity: reportIdentity(branch, i, message), message: text };
       continue;
     }
     if (message?.role !== "assistant") continue;
     const text = assistantText(message.content).trim();
-    if (text) return text;
+    if (text) return { identity: reportIdentity(branch, i, message), message: text };
   }
-  return "";
+  return undefined;
 }
 
 function clippedHead(text: string, budget: number): string {
@@ -109,13 +123,23 @@ function registeredPr(event: ToolResultEvent): string | undefined {
   }
 }
 
+function reportState(report: CoordinatorReport): StateRevision {
+  const revision = fingerprint(report.identity);
+  return { key: `coordinator-report:${revision}`, revision };
+}
+
+export function hasDeliveredGoalReport(state: { key: string; revision: string }): boolean {
+  const service = (globalThis as any).__paeGoalParentNotifyV1;
+  return Boolean(service?.hasDeliveredReport?.(state));
+}
+
 function reportNotice(
   notify: ParentNotifier,
   action: string,
-  report: string,
+  report: CoordinatorReport,
   states: StateRevision[],
-): void {
-  notify(reportMessage(action, report), states);
+): boolean {
+  return notify(reportMessage(action, report.message), [...states, reportState(report)]);
 }
 
 function taskSummary(tasks: Array<[unknown, unknown, unknown]>): string {
@@ -158,17 +182,19 @@ function latestTaskState(branch: unknown[]): Array<[unknown, unknown, unknown]> 
   return undefined;
 }
 
-function latestExplicitReport(branch: unknown[]): string {
+function latestExplicitReport(branch: unknown[]): CoordinatorReport | undefined {
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i] as any;
     const message = entry?.type === "message" ? entry.message : entry;
     if (message?.role !== "toolResult" || message.toolName !== "notify_parent" || message.isError)
       continue;
     const input = notifyInput(branch, i, message);
-    if (input?.requires_guidance !== true && typeof input?.message === "string")
-      return input.message.trim();
+    if (input?.requires_guidance !== true && typeof input?.message === "string") {
+      const text = input.message.trim();
+      if (text) return { identity: reportIdentity(branch, i, message), message: text };
+    }
   }
-  return "";
+  return undefined;
 }
 
 /** Attach automatic Goal notifications to the real extension tool-result hook. */
@@ -178,6 +204,7 @@ export function registerGoalParentNotifications(
   getBranch: () => unknown[],
   getCurrentTasks?: () => Array<[unknown, unknown, unknown]> | undefined,
   registerToolCall?: ToolCallRegistrar,
+  hasDeliveredReport?: (state: StateRevision) => boolean,
 ): () => void {
   const initialBranch = getBranch();
   let previousTasks = latestTaskState(initialBranch) ?? getCurrentTasks?.();
@@ -186,7 +213,12 @@ export function registerGoalParentNotifications(
     if (!["goal_manage", "update_progress"].includes(event.toolName)) return;
     tasksBeforeCalls.set(event.toolCallId, getCurrentTasks?.() ?? previousTasks);
   });
-  let previousReport = latestExplicitReport(initialBranch);
+  const initialReport = latestExplicitReport(initialBranch);
+  let previousReport =
+    initialReport && hasDeliveredReport?.(reportState(initialReport))
+      ? initialReport.identity
+      : undefined;
+  let reportSequence = 0;
   const handleResult = (event: ToolResultEvent) => {
     const capturedTasks = tasksBeforeCalls.get(event.toolCallId);
     tasksBeforeCalls.delete(event.toolCallId);
@@ -197,13 +229,21 @@ export function registerGoalParentNotifications(
     if (!notify) return;
     const branch = getBranch();
     const report = latestCoordinatorReport(branch);
+    const attachedReport =
+      report && !hasDeliveredReport?.(reportState(report)) ? report : undefined;
     const currentTasks = previousTasks ?? latestTaskState(branch) ?? getCurrentTasks?.();
     const explicitReport = latestExplicitReport(branch);
     const pr = registeredPr(event);
     if (pr) {
       notify(
-        reportMessage(`Coordinator recorded PR ${pr}.${checklistContext(currentTasks)}`, report),
-        [{ key: `coordinator-pr:${fingerprint(pr)}`, revision: fingerprint("recorded") }],
+        reportMessage(
+          `Coordinator recorded PR ${pr}.${checklistContext(currentTasks)}`,
+          attachedReport?.message ?? "",
+        ),
+        [
+          { key: `coordinator-pr:${fingerprint(pr)}`, revision: fingerprint("recorded") },
+          ...(attachedReport ? [reportState(attachedReport)] : []),
+        ],
       );
       return;
     }
@@ -217,18 +257,23 @@ export function registerGoalParentNotifications(
       }
       const wake = taskChangeNeedsWake(priorTasks, tasks);
       previousTasks = tasks;
-      if (explicitReport && fingerprint(explicitReport) !== fingerprint(previousReport)) {
-        previousReport = explicitReport;
-        reportNotice(
+      if (explicitReport && explicitReport.identity !== previousReport) {
+        const delivered = reportNotice(
           notify,
           `Coordinator report changed.${checklistContext(tasks)}`,
           explicitReport,
-          [{ key: "coordinator-report", revision: fingerprint(explicitReport) }],
+          [],
         );
+        if (delivered) previousReport = explicitReport.identity;
       }
+      const checklistReport =
+        report && !hasDeliveredReport?.(reportState(report)) ? report : undefined;
       notify(
-        reportMessage(taskSummary(tasks), report),
-        [{ key: "coordinator-tasks", revision: fingerprint(tasks) }],
+        reportMessage(taskSummary(tasks), checklistReport?.message ?? ""),
+        [
+          { key: "coordinator-tasks", revision: fingerprint(tasks) },
+          ...(checklistReport ? [reportState(checklistReport)] : []),
+        ],
         wake,
       );
       return;
@@ -237,23 +282,34 @@ export function registerGoalParentNotifications(
       if (event.input.requires_guidance === true) return;
       const message = String(event.input.message ?? "").trim();
       if (message) {
-        if (fingerprint(message) === fingerprint(previousReport)) return;
-        previousReport = message;
-        reportNotice(
+        const reportIdentity =
+          typeof event.toolCallId === "string" && event.toolCallId
+            ? `tool:${event.toolCallId}`
+            : `event:${branch.length}:${++reportSequence}`;
+        if (reportIdentity === previousReport) return;
+        const delivered = reportNotice(
           notify,
           `Coordinator report changed.${checklistContext(currentTasks)}`,
-          message,
-          [{ key: "coordinator-report", revision: fingerprint(message) }],
+          { identity: reportIdentity, message },
+          [],
         );
+        if (delivered) previousReport = reportIdentity;
       }
       return;
     }
     if (event.toolName === "goal_wait") {
       const details = event.details as { status?: unknown } | undefined;
       if (details?.status !== "waiting") return;
-      reportNotice(notify, `Coordinator is waiting.${checklistContext(currentTasks)}`, report, [
-        { key: "coordinator-wait", revision: fingerprint(report) },
-      ]);
+      notify(
+        reportMessage(
+          `Coordinator is waiting.${checklistContext(currentTasks)}`,
+          attachedReport?.message ?? "",
+        ),
+        [
+          { key: "coordinator-wait", revision: fingerprint(report?.identity ?? "empty") },
+          ...(attachedReport ? [reportState(attachedReport)] : []),
+        ],
+      );
     }
   };
   const removeToolResult = register(handleResult);

@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { processIsAlive } from "./tui-worker-tmux.ts";
+import { captureRootPane, waitForRootPaneCondition } from "./tui-root-wait.ts";
+import { reloadRoot } from "./tui-root-reload.ts";
 
 const execute = promisify(execFile);
 const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
@@ -99,28 +101,44 @@ test(
     };
     const capture = () =>
       tmux("capture-pane", "-p", "-S", "-200", "-t", parentPane).catch(() => "");
-    const waitForPaneText = async (marker: string, timeout: number) => {
-      const deadline = Date.now() + timeout;
-      while (Date.now() < deadline) {
-        const text = await capture();
-        if (text.includes(marker)) return text;
-        await sleep(100);
-      }
-      throw new Error(
-        `Timed out waiting for rendered marker ${JSON.stringify(marker)}\\n${await capture()}`,
-      );
+    const readPaneStatus = async () => {
+      const [dead, exitStatus, exitSignal] = (
+        await tmux(
+          "display-message",
+          "-p",
+          "-t",
+          parentPane,
+          "#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}",
+        )
+      ).split("|");
+      if (dead !== "0" && dead !== "1") throw new Error(`Unexpected pane status ${dead}`);
+      return { dead: dead === "1", exitStatus, exitSignal };
     };
+    const waitForPaneText = (marker: string, timeout: number) =>
+      waitForRootPaneCondition({
+        description: `rendered marker ${JSON.stringify(marker)}`,
+        timeoutMs: timeout,
+        readPaneStatus,
+        readValue: capture,
+        isReady: (text) => text.includes(marker),
+        capturePane: capture,
+      });
     const waitForReady = () => waitForPaneText("ROOT_FIXTURE_READY", 30_000);
-    const waitFile = async (path: string, timeout: number) => {
-      const deadline = Date.now() + timeout;
-      while (Date.now() < deadline) {
-        try {
-          return JSON.parse(await readFile(path, "utf8"));
-        } catch {}
-        await sleep(100);
-      }
-      throw new Error(`Timed out waiting for ${path}\\n${await capture()}`);
-    };
+    const waitFile = (path: string, timeout: number) =>
+      waitForRootPaneCondition({
+        description: `result file ${path}`,
+        timeoutMs: timeout,
+        readPaneStatus,
+        readValue: async () => {
+          try {
+            return JSON.parse(await readFile(path, "utf8"));
+          } catch {
+            return undefined;
+          }
+        },
+        isReady: (value) => value !== undefined,
+        capturePane: capture,
+      });
     try {
       parentPane = await tmux(
         "new-session",
@@ -140,6 +158,12 @@ test(
       for (const [key, value] of Object.entries(environment))
         await tmux("set-environment", "-g", key, value);
       await waitForReady();
+      await send("/tui-root-cancel-job-192");
+      const cancelledWorkerJob = await waitFile(result, 90_000);
+      assert.equal(cancelledWorkerJob.ok, true, JSON.stringify(cancelledWorkerJob));
+      assert.equal(cancelledWorkerJob.result.ownedJobStopped, true);
+      assert.equal(cancelledWorkerJob.result.guardedReap, true);
+      await rm(result);
       await send("/tui-root-automatic-worktrees");
       const automaticWorktrees = await waitFile(result, 120_000);
       assert.equal(automaticWorktrees.ok, true, JSON.stringify(automaticWorktrees));
@@ -154,12 +178,15 @@ test(
       assert.equal(goalStart.ok, true, JSON.stringify(goalStart));
       const oldEpoch = await readFile(`${result}.epoch`, "utf8");
       await rm(result);
-      await send("/reload");
-      const reloadDeadline = Date.now() + 30_000;
-      while ((await readFile(`${result}.epoch`, "utf8")) === oldEpoch) {
-        assert.ok(Date.now() < reloadDeadline, "Parent reload did not complete");
-        await sleep(100);
-      }
+      await reloadRoot(result, oldEpoch, {
+        send,
+        capture: () =>
+          captureRootPane({
+            description: "parent reload to complete",
+            readPaneStatus,
+            capturePane: capture,
+          }),
+      });
       await send("/tui-root-goal-check");
       const goalCheck = await waitFile(result, 90_000);
       assert.equal(goalCheck.ok, true, JSON.stringify(goalCheck));

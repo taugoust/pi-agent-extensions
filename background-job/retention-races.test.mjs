@@ -417,7 +417,12 @@ try {
   const deleting = other.reapExpired(id, Date.now(), OUTPUT_RETENTION_MS);
   await reapEntered.promise;
   const lateOutput = manager.output(id);
-  const rejected = assert.rejects(lateOutput, /ENOENT/);
+  const rejected = assert.rejects(lateOutput, (error) => {
+    assert.equal(error.name, "BackgroundJobNotFoundError");
+    assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND");
+    assert.equal(error.path, undefined);
+    return true;
+  });
   releaseReap.resolve();
   await deleting;
   await rejected;
@@ -635,7 +640,46 @@ try {
   await writeFile(staleReceiptPath, `${JSON.stringify(staleReceipt)}\n`, { mode: 0o600 });
   await restartedStore.initialize();
   assert.equal(await restartedStore.readRemovalIntent(staleReceiptId), undefined);
-  await assert.rejects(staleManager.get(staleReceiptId), /ENOENT/);
+  await assert.rejects(staleManager.get(staleReceiptId), (error) => {
+    assert.equal(error.name, "BackgroundJobNotFoundError");
+    assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND");
+    assert.equal(error.path, undefined);
+    return true;
+  });
+  await assert.rejects(staleManager.get(`job-${"f".repeat(24)}`), (error) => {
+    assert.equal(error.name, "BackgroundJobNotFoundError");
+    assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND");
+    assert.equal(error.path, undefined);
+    return true;
+  });
+  const metadataFailureId = await fixture();
+  const originalReadMetadata = store.readMetadata;
+  const metadataFailure = Object.assign(new Error("metadata unavailable"), { code: "EIO" });
+  store.readMetadata = async function (id) {
+    if (id === metadataFailureId) throw metadataFailure;
+    return await originalReadMetadata.call(this, id);
+  };
+  await assert.rejects(staleManager.get(metadataFailureId), (error) => {
+    assert.equal(error, metadataFailure);
+    assert.equal(error.code, "EIO");
+    return true;
+  });
+  store.readMetadata = originalReadMetadata;
+  await store.remove(metadataFailureId);
+
+  const backendFailureId = await fixture();
+  const backendFailure = Object.assign(new Error("backend unavailable"), { code: "EIO" });
+  const backendFailureManager = new BackgroundJobManager(store, {
+    async reap() {
+      throw backendFailure;
+    },
+  });
+  await assert.rejects(backendFailureManager.reap(backendFailureId), (error) => {
+    assert.equal(error, backendFailure);
+    assert.equal(error.code, "EIO");
+    return true;
+  });
+  await store.remove(backendFailureId);
 
   const deferredRemovalId = await fixture();
   let upgradedPaneReaps = 0;
@@ -751,7 +795,7 @@ try {
   });
   await preserveEntered.promise;
   const expiry = foreign.reapExpired(sessionId, Date.now(), OUTPUT_RETENTION_MS).catch((error) => {
-    assert.equal(error.code, "ENOENT"); // session cleanup won the race
+    assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND"); // session cleanup won the race
   });
   await pause(50);
   assert.equal(deleted, false, "expiry deleted a session awaiting preservation");

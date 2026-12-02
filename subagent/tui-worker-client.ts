@@ -34,10 +34,96 @@ export function workerRequest(
 export async function callTuiWorker(
   manifest: TuiWorkerManifest,
   operation: TuiWorkerOperation,
+  options: {
+    requestId?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    enqueueAck?: boolean;
+  } = {},
+): Promise<TuiWorkerResponse> {
+  const requestId = options.requestId ?? randomBytes(16).toString("hex");
+  let selectedOperation = operation;
+  if (options.enqueueAck && operation.operation === "prompt") {
+    try {
+      const capabilities = await exchangeTuiWorker(
+        manifest.controlSocket,
+        workerRequest(manifest, { operation: "capabilities" }),
+        manifest.workerEpoch,
+        { ...options, timeoutMs: Math.min(options.timeoutMs ?? 10_000, 1000) },
+      );
+      if (!capabilities.ok && capabilities.code === "unauthorized")
+        return { ...capabilities, requestId };
+      if (
+        capabilities.ok &&
+        (capabilities.data as { capabilities?: { promptEnqueueAck?: unknown } } | undefined)
+          ?.capabilities?.promptEnqueueAck === true
+      )
+        selectedOperation = { ...operation, acknowledgment: "enqueue" };
+    } catch {
+      if (options.signal?.aborted) throw options.signal.reason ?? new Error("Prompt cancelled");
+      // Capability discovery is read-only. Send the original mutation once for old workers.
+    }
+  }
+  const request = workerRequest(manifest, selectedOperation, requestId);
+  return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, options);
+}
+
+/** Authenticated read-only lookup of a worker's durable dispatch receipt. */
+export async function lookupTuiWorkerReceipt(
+  manifest: TuiWorkerManifest,
+  targetRequestId: string,
   options: { requestId?: string; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<TuiWorkerResponse> {
-  const request = workerRequest(manifest, operation, options.requestId);
-  return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, options);
+  return await callTuiWorker(manifest, { operation: "receipt", targetRequestId }, options);
+}
+
+function promptObservationCancelled() {
+  return new Error("Prompt observation cancelled.\nQueued work continues.");
+}
+
+async function waitForPromptReceiptPoll(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw promptObservationCancelled();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, 100);
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      reject(promptObservationCancelled());
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+/** Wait for dispatch, never replay, before waiting for a worker's new response. */
+export async function awaitTuiWorkerPromptDispatch(
+  manifest: TuiWorkerManifest,
+  initial: TuiWorkerResponse,
+  signal?: AbortSignal,
+): Promise<TuiWorkerResponse> {
+  if (!initial.ok || initial.receipt !== "queued") return initial;
+  for (;;) {
+    if (signal?.aborted) throw promptObservationCancelled();
+    const observed = await lookupTuiWorkerReceipt(manifest, initial.requestId, { signal });
+    if (!observed.ok) return { ...observed, requestId: initial.requestId };
+    const data = observed.data as { found?: boolean; receipt?: TuiWorkerResponse } | undefined;
+    const receipt = data?.receipt;
+    if (
+      !data?.found ||
+      !receipt ||
+      receipt.protocol !== 1 ||
+      receipt.requestId !== initial.requestId ||
+      receipt.workerEpoch !== initial.workerEpoch ||
+      typeof receipt.ok !== "boolean"
+    ) {
+      throw new Error("Queued prompt receipt is unavailable.\nInspect status before retrying.");
+    }
+    if (!receipt.ok || receipt.receipt === "accepted") return receipt;
+    if (receipt.receipt !== "queued") throw new Error("Invalid queued prompt dispatch receipt");
+    await waitForPromptReceiptPoll(signal);
+  }
 }
 
 /** Poll the same durable verify receipt until its final verdict or a bounded deadline. */
@@ -155,7 +241,7 @@ export async function exchangeTuiWorker(
           response.ok &&
           (!Number.isSafeInteger(response.sequence) ||
             response.sequence < 0 ||
-            !["accepted", "applied"].includes(response.receipt))
+            !["queued", "accepted", "applied"].includes(response.receipt))
         )
           throw new Error("Invalid worker receipt");
         finish(undefined, response);

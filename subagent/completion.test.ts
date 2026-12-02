@@ -143,12 +143,30 @@ for (const start of activityStarts)
           );
         }
         rejectActivity = start === "result-storage-failure";
-        if (start === "prompt" || deliveredFirst)
-          await manager.operation(
+        if (start === "prompt" || deliveredFirst) {
+          const prompt = await manager.operation(
             { operation: "prompt", child_id: child.childId, message: "continue" },
             "parent",
           );
-        else {
+          assert.equal(prompt.details.prompt_receipt, "queued");
+          assert.ok(
+            prompt.details.prompt_request_id,
+            "prompt enqueue receipt must expose the authenticated lookup identity",
+          );
+          assert.ok(
+            prompt.details.prompt_sequence > oldSequence,
+            "accepted enqueue must reserve a sequence newer than the pending completion",
+          );
+          assert.ok(
+            worker.state.events.some(
+              (event) =>
+                event.kind === "prompt_queued" &&
+                event.sequence === prompt.details.prompt_sequence &&
+                (event.data as any)?.requestId === prompt.details.prompt_request_id,
+            ),
+            "queued prompt sequence was not durably recorded as a parent intervention",
+          );
+        } else {
           idle = false;
           worker.running(true);
           if (start === "human") await manager.refresh("parent");

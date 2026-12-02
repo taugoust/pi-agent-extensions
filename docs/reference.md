@@ -1203,17 +1203,20 @@ yielding. Existing completion and guidance notifications wake the parent indepen
 that ID without exposing a PID, transport, or child state directory. The ID remains the same through
 foreground-to-background handoff and hot extension reload. While a native child is active,
 `operation=prompt` returns when Pi accepts the message by default; it does not wait for the child to
-finish or claim the message has been processed. `steer` (the default) queues delivery at the next
-turn boundary; `follow_up` queues delivery after current work. `interrupt` first clears queued
-continuations and waits for the current run to abort, then submits the replacement. Native worker
-interrupts allow up to five seconds for confirmed idle and recheck local command authority before
-replacement. If cancellation was requested but the replacement was not dispatched,
-`interrupt_incomplete` retains that partial result: same-request-ID retries return the receipt
-without repeating cancellation or sending. Inspect worker state before explicitly retrying with a
-new request (the model tool creates a new request ID per prompt). Lost dispatch/persistence remains
-ambiguous, not a side-effect-free busy refusal. Use status/output/result or `yield` snapshots to
-supervise subsequent work. Foreground wait behavior is unchanged; background snapshots return
-immediately and leave workers running.
+finish or claim the message has been processed. Negotiated native-worker control may return a
+persisted `queued` receipt before serialized control operations finish. This confirms enqueue only.
+Later dispatch failures surface through existing worker notifications. Internal callers can inspect
+the authenticated read-only receipt lookup. Queued work is never replayed automatically after
+reload. `steer` (the default) queues delivery at the next turn boundary; `follow_up` queues delivery
+after current work. `interrupt` first clears queued continuations and waits for the current run to
+abort, then submits the replacement. Native worker interrupts allow up to five seconds for confirmed
+idle and recheck local command authority before replacement. If cancellation was requested but the
+replacement was not dispatched, `interrupt_incomplete` retains that partial result: same-request-ID
+retries return the receipt without repeating cancellation or sending. Inspect worker state before
+explicitly retrying with a new request (the model tool creates a new request ID per prompt). Lost
+dispatch/persistence remains ambiguous, not a side-effect-free busy refusal. Use
+status/output/result or `yield` snapshots to supervise subsequent work. Foreground wait behavior is
+unchanged; background snapshots return immediately and leave workers running.
 
 Set `wait_for_response: true` only for a deliberately synchronous conversation: that waits through
 the child's next logical `agent_settled` boundary, potentially its entire long-running task, with a

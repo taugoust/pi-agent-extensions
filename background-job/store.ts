@@ -34,7 +34,7 @@ const LOCK_EMPTY_STALE_MS = 30_000;
 const RETIRED_LOCK_SWEEP_INTERVAL_MS = 60_000;
 const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
 const LOCK_RETIRED_PATTERN =
-  /^\.(?:lock|retention-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
+  /^\.(?:lock|retention-lock|runtime-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
 
 function isLockContention(error: unknown): boolean {
   const failure = error as NodeJS.ErrnoException;
@@ -387,20 +387,23 @@ export class JobStore {
 
   async initialize(): Promise<void> {
     await mkdir(this.jobsRoot, { recursive: true, mode: 0o700 });
+    await Promise.all([
+      this.assertPrivateDirectory(this.root),
+      this.assertPrivateDirectory(this.jobsRoot),
+    ]);
+    await this.cleanupPendingRemovals();
+    await this.cleanupLegacyRemovals();
+  }
+
+  async initializeRuntime(): Promise<void> {
     await mkdir(this.runtimeRoot, { recursive: true, mode: 0o700 });
+    await this.assertPrivateDirectory(this.runtimeRoot);
     await writeFile(
       this.tmuxConfigPath,
       "set-option -g @pi_background_server v1\nset-option -g remain-on-exit on\nset-option -g " +
         "remain-on-exit-format ''\nset-option -g history-limit 2000\nset-option -g status off\n",
       { mode: 0o600 },
     );
-    await Promise.all([
-      this.assertPrivateDirectory(this.root),
-      this.assertPrivateDirectory(this.jobsRoot),
-      this.assertPrivateDirectory(this.runtimeRoot),
-    ]);
-    await this.cleanupPendingRemovals();
-    await this.cleanupLegacyRemovals();
   }
 
   private async assertPrivateDirectory(path: string): Promise<void> {
@@ -601,13 +604,16 @@ export class JobStore {
     return await this.exists(this.path(id, "notified"));
   }
 
-  async markNotified(id: string): Promise<boolean> {
+  /** True when marked, false when already marked, undefined when the job was reaped. */
+  async markNotified(id: string): Promise<boolean | undefined> {
     try {
       const handle = await open(this.path(id, "notified"), "wx", 0o600);
       await handle.close();
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") return false;
+      if (code === "ENOENT") return undefined;
       throw error;
     }
   }
@@ -900,9 +906,74 @@ export class JobStore {
     return await this.withOwnedLock(".lock", "state", operation);
   }
 
+  async tryWithStateLock<T>(
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<{ acquired: boolean; value?: T }> {
+    try {
+      await this.assertPrivateDirectory(this.root);
+      await this.assertPrivateDirectory(this.jobsRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { acquired: false };
+      throw error;
+    }
+    const lock = join(this.root, ".lock");
+    const owner = await this.createLockOwner();
+    const ownerName = `owner-${owner.token}`;
+    const ownerPath = join(lock, ownerName);
+    const candidate = join(this.root, `.lock-candidate-${owner.token}`);
+    let acquired = false;
+    try {
+      await mkdir(candidate, { mode: 0o700 });
+      await writeFile(join(candidate, ownerName), `${JSON.stringify(owner)}\n`, {
+        mode: 0o600,
+        flag: "wx",
+      });
+      try {
+        await lstat(lock);
+        return { acquired: false };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      try {
+        await rename(candidate, lock);
+        acquired = true;
+      } catch (error) {
+        if (isLockContention(error)) return { acquired: false };
+        throw error;
+      }
+      const assertOwned = async () => {
+        if (!(await this.hasLockOwner(ownerPath, owner)))
+          throw new Error("Background-job state lock ownership lost");
+      };
+      await assertOwned();
+      const value = await operation(assertOwned);
+      await assertOwned();
+      return { acquired: true, value };
+    } finally {
+      try {
+        if (acquired) {
+          if (
+            !(await this.hasLockOwner(ownerPath, owner)) ||
+            !(await this.retireLockOwner(lock, ownerName, ".lock-retired-"))
+          )
+            throw new Error("Background-job state lock ownership lost");
+        }
+      } finally {
+        await rm(candidate, { recursive: true, force: true });
+      }
+    }
+  }
+
+  async withRuntimeLock<T>(
+    operation: (assertOwned: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    await this.initialize();
+    return await this.withOwnedLock(".runtime-lock", "runtime", operation);
+  }
+
   private async withOwnedLock<T>(
     lockName: string,
-    label: "state" | "retention",
+    label: "state" | "retention" | "runtime",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     return await this.withOwnedLockAt(join(this.root, lockName), label, operation);
@@ -910,7 +981,7 @@ export class JobStore {
 
   private async withOwnedLockAt<T>(
     lock: string,
-    label: "state" | "retention" | "session" | "job" | "pane",
+    label: "state" | "retention" | "runtime" | "session" | "job" | "pane",
     operation: (assertOwned: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     const parent = dirname(lock);
@@ -949,11 +1020,8 @@ export class JobStore {
           const details =
             label === "state"
               ? (await this.lockTimeoutError(lock)).message
-              : label === "retention"
-                ? `Timed out acquiring the background-job retention lock at ${lock}. ` +
-                  `Blocking owner ${await this.retentionOwnerDetails(lock)}`
-                : `Timed out acquiring the background-job ${label} lock at ${lock}. ` +
-                  `Blocking owner ${await this.retentionOwnerDetails(lock)}`;
+              : `Timed out acquiring the background-job ${label} lock at ${lock}.\n` +
+                `Blocking owner ${await this.retentionOwnerDetails(lock)}`;
           throw new Error(details);
         }
         await new Promise((resolve) => setTimeout(resolve, 25));

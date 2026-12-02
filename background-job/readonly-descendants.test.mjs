@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, access, symlink, stat, rename } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, access, symlink, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -153,7 +153,7 @@ try {
       .slice(0, 16)}`,
   );
   const first = await api.list({ sessionId: "owner-0", limit: 50 });
-  const configMtime = (await stat(join(runtime, "tmux.conf"))).mtimeMs;
+  await assert.rejects(access(join(runtime, "tmux.conf")), /ENOENT/);
   assert.equal(first.items.length, 50);
   assert.ok(first.nextCursor);
   const second = await api.list({ sessionId: "owner-0", limit: 50, cursor: first.nextCursor });
@@ -179,11 +179,7 @@ try {
   assert.ok(Buffer.byteLength(bounded.text) <= 48 * 1024);
   assert.equal(bounded.truncated, true);
   assert.ok(!bounded.text.includes("\ufffd"), "UTF8 tails remain valid");
-  assert.equal(
-    (await stat(join(runtime, "tmux.conf"))).mtimeMs,
-    configMtime,
-    "read RPC must not rewrite runtime/config state",
-  );
+  await assert.rejects(access(join(runtime, "tmux.conf")), /ENOENT/);
   await assert.rejects(access(store.path(grandchild, "notified")));
   await assert.rejects(access(store.path(grandchild, "retrieved-at")));
   await rm(store.path(grandchild, "output.log"));
