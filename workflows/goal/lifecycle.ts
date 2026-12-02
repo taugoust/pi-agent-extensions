@@ -43,6 +43,15 @@ interface GoalLifecycleOptions {
   restorePaused?: boolean;
 }
 
+function sessionIdFor(ctx: StatusContext): string | undefined {
+  const session = ctx.sessionManager;
+  if (!session || typeof session !== "object") return undefined;
+  const getSessionId = Reflect.get(session, "getSessionId");
+  if (typeof getSessionId !== "function") return undefined;
+  const value = Reflect.apply(getSessionId, session, []);
+  return typeof value === "string" && value ? value : undefined;
+}
+
 export function registerGoalLifecycle(
   pi: ExtensionAPI,
   runtime: GoalRuntime,
@@ -60,7 +69,7 @@ export function registerGoalLifecycle(
   let lifecycleAbort = new AbortController();
   const createSessionGuard = (ctx: StatusContext) => {
     const generation = lifecycleGeneration;
-    const sessionId = ctx.sessionManager?.getSessionId();
+    const sessionId = sessionIdFor(ctx);
     const signal = lifecycleAbort.signal;
     return () => {
       if (
@@ -68,7 +77,7 @@ export function registerGoalLifecycle(
         signal.aborted ||
         generation !== lifecycleGeneration ||
         !sessionId ||
-        ctx.sessionManager?.getSessionId() !== sessionId
+        sessionIdFor(ctx) !== sessionId
       )
         throw new Error("Goal session changed during merged worktree cleanup");
     };
