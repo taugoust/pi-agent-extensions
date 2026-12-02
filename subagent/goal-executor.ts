@@ -58,6 +58,8 @@ export type GoalChildHandle = {
   /** Resolves only after exact owned execution stop proof; a normal worker may remain idle. */
   stop(completion?: ChildGoalSnapshot): Promise<void>;
 };
+const errorText = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).replace(/^Error: /, "");
 export function createDelegatedGoalExecutor(options: {
   sessionId: string;
   runtimeId: string;
@@ -211,9 +213,18 @@ export function createDelegatedGoalExecutor(options: {
         )
           throw new Error("Dedicated child execution is already bound to another goal");
       }
-      const restored = resume
+      let restored = resume
         ? validate(await handle.observe(), previous?.goalId, previous?.last.activationId)
         : undefined;
+      if (restored?.status === "active") {
+        // The previous execution is verified stopped above, so an active goal
+        // restored from its session is stale. A cancelled or lost coordinator
+        // never paused it. Pause it in this fresh worker before resuming.
+        restored = validate(
+          await handle.pause(restored.goalId, restored.activationId),
+          restored.goalId,
+        );
+      }
       if (restored && (!restored.executionStopped || restored.status === "active"))
         throw new Error("Goal Resume requires verified stopped execution");
       // Goal identity is stable. Bind the new activation separately; the native
@@ -259,7 +270,12 @@ export function createDelegatedGoalExecutor(options: {
         model: handle.model,
       };
     } catch (error) {
-      await handle.stop();
+      try {
+        await handle.stop();
+      } catch (stopError) {
+        // Keep the cause. The stop failure alone hides why the launch failed.
+        throw new Error(`${errorText(error)}\n${errorText(stopError)}`);
+      }
       throw error;
     }
   }

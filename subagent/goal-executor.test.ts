@@ -160,6 +160,69 @@ test(
   },
 );
 
+test("resume pauses a stale active goal left by a stopped coordinator", async () => {
+  let activation = 1,
+    status: "active" | "paused" = "active",
+    paused = 0;
+  const snapshot = () => ({
+    goalId: "logical-goal",
+    activationId: `activation-${activation}`,
+    status,
+    executionStopped: status !== "active",
+    waiting: null,
+  });
+  // A fresh worker restored the session of a coordinator that was cancelled
+  // or lost while its goal was active. That old process is gone.
+  const handle: GoalChildHandle = {
+    managed: true,
+    model: "owning-provider/model",
+    identity: {
+      sessionId: "owner",
+      runtimeId: "worker-runtime",
+      taskId: "task",
+      childId: "child",
+      jobId: "normal-group",
+      attempt: 1,
+      workerEpoch: "worker-epoch",
+    },
+    async start() {
+      return snapshot();
+    },
+    async resume() {
+      assert.equal(status, "paused", "resume starts from a paused goal");
+      status = "active";
+      activation++;
+      return snapshot();
+    },
+    async pause() {
+      paused++;
+      status = "paused";
+      return snapshot();
+    },
+    async observe() {
+      return snapshot();
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "parent",
+    async launch() {
+      return handle;
+    },
+    async recover() {
+      return null;
+    },
+    async verifyStopped() {},
+  });
+  const e = entry("stale-active-goal");
+  e.child = { taskId: "task", childId: "child", jobId: "normal-group", attempt: 1, model: "m" };
+  const resumed = await executor.resume(e);
+  assert.equal(resumed.childId, "child");
+  assert.equal(paused, 1);
+  assert.equal(status, "active");
+});
+
 test("one goal observation failure does not disable unrelated goal execution", async () => {
   const handles = new Map<string, GoalChildHandle>();
   const makeHandle = (goal: DelegatedGoalEntry): GoalChildHandle => ({
