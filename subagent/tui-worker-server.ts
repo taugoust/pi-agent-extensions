@@ -73,6 +73,7 @@ const MUTATIONS = new Set([
   "cancel",
   "compact",
   "verify",
+  "exit",
   "prepare_reap",
   "promote",
   "respond_interaction",
@@ -1487,6 +1488,22 @@ export class TuiWorkerServer {
           this.cancelInProgress = false;
         }
         break;
+      case "exit": {
+        const pendingInteraction = this.state.interactions?.some(
+          (interaction) => !interaction.answer && !interaction.cancelledAt,
+        );
+        if (
+          this.state.active ||
+          !this.adapter.isIdle() ||
+          pendingInteraction ||
+          this.queuedPromptInFlight.size > 0 ||
+          this.verificationFlight !== undefined
+        )
+          return fail("busy", "Exit refused while the worker is busy");
+        this.event("closing");
+        setTimeout(() => this.adapter.shutdown(), 25);
+        break;
+      }
       case "promote":
         if (!this.manifest.placement)
           return fail("invalid", "Headless worker promotion is unsupported");

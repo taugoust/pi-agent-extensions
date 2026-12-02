@@ -675,6 +675,9 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.equal(paused.goal.status, "paused");
     const resumed = await goalCall(ctx, { scope: "saved", action: "resume", goal_id: saved.id });
     assert.equal(resumed.goal.child.taskId, saved.child.taskId);
+    // Pause ends the coordinator, so resume runs the same task in a fresh attempt.
+    const attemptChildIds = [saved.child.childId, resumed.goal.child.childId];
+    await writeFile(`${output}.goal`, JSON.stringify({ ...saved, attemptChildIds }));
     await goalState(ctx, saved.id, (goal) => goal.status === "active" && !!goal.waiting);
     await execute(ctx, {
       operation: "prompt",
@@ -698,7 +701,7 @@ export default function rootTest(pi: ExtensionAPI) {
           update.kind === "notification" &&
           update.wake_parent === true &&
           update.requires_guidance !== true &&
-          update.child_id === saved.child.childId &&
+          attemptChildIds.includes(update.child_id) &&
           update.message.includes("MANAGED_GOAL_WAIT_REPORT"),
       );
     const reportFreshness = await auditGoalReportFreshness(manifest, goalWaits.length);
@@ -2130,7 +2133,7 @@ export default function rootTest(pi: ExtensionAPI) {
         update.kind === "notification" &&
         update.wake_parent === true &&
         update.requires_guidance !== true &&
-        update.child_id === managedGoal.child.childId
+        (managedGoal.attemptChildIds ?? [managedGoal.child.childId]).includes(update.child_id)
       );
     }
     function isManagedGoalWait(update: any): boolean {

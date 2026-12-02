@@ -205,11 +205,12 @@ r = await call("goal_manage", { action: "pause", scope: "saved", goal_id: goalId
 check(r.ok, "live pause of an active coordinator");
 const paused = await goalStatus(goalId);
 check(paused?.status === "paused", "goal is paused after live pause");
-const pausedAt = new Date().toISOString();
+const pausedAttempt = coordinatorRow(goalId).child.attempt;
 await sleep(10000);
-assertIdleSince(goalId, pausedAt, "paused coordinator stays idle for 10 s");
+check(coordinatorPids(goalId).length === 0, "paused coordinator's process has exited");
 r = await call("goal_manage", { action: "resume", scope: "saved", goal_id: goalId });
 check(r.ok && json(r.body)?.goal?.status === "active", "resume after live pause");
+check(coordinatorRow(goalId).child.attempt > pausedAttempt, "resume starts a fresh attempt");
 snapshot("06-resumed-after-pause");
 
 // 7. Finish.

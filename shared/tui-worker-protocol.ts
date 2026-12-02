@@ -163,6 +163,8 @@ export type TuiWorkerOperation =
   | { operation: "cancel"; idleOnly?: true }
   | { operation: "compact" }
   | { operation: "verify" }
+  /** Ends an idle worker's process without reaping it. Its records stay for resume and reap. */
+  | { operation: "exit" }
   | { operation: "jobs"; params: TuiWorkerJobParams }
   // prepare_reap reserves input while the child controller preserves/cleans
   // owned terminal jobs, then seals the boundary before a launcher removes the
@@ -319,6 +321,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     cancel: [],
     compact: [],
     verify: [],
+    exit: [],
     jobs: ["params"],
     prepare_reap: [],
     promote: ["placement"],
@@ -429,6 +432,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     }
     case "compact":
     case "verify":
+    case "exit":
       return { ...identity, operation };
     case "cancel":
       if (data.idleOnly !== undefined && data.idleOnly !== true)

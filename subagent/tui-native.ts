@@ -125,6 +125,8 @@ export class ManagedGoalStopTimeoutError extends Error {
   }
 }
 
+/** How long a stopped coordinator gets to exit after it is asked to. */
+const GOAL_EXIT_TIMEOUT_MS = 10_000;
 export async function waitForGoalStop(
   verify: () => Promise<void>,
   timeoutMs = GOAL_STOP_TIMEOUT_MS,
@@ -3541,6 +3543,18 @@ export class TuiNativeManager {
       goal.executionStopped !== true
     )
       throw new ManagedGoalStopPendingError();
+  }
+  /** Ends a stopped coordinator's process so nothing idles while its Goal is paused or done.
+   * Its records stay, so a later resume starts a fresh attempt and reap still cleans up. */
+  async exitGoalWorker(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { m } = this.goalManifest(owner, child, entryId, true);
+    if ((await this.tmux.inspect(m)).dead) return;
+    await this.verifyGoalStopped(owner, child, entryId);
+    const exited = await callTuiWorker(m, { operation: "exit" }, { timeoutMs: 5000 });
+    if (!exited.ok) throw new Error(exited.message || "Coordinator exit was refused");
+    await waitForGoalStop(async () => {
+      if (!(await this.tmux.inspect(m)).dead) throw new ManagedGoalStopPendingError();
+    }, GOAL_EXIT_TIMEOUT_MS);
   }
   /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
   goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
