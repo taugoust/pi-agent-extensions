@@ -811,6 +811,7 @@ export class TuiWorkerServer {
         !!this.verificationFlight,
       sealed: this.sealed,
       phase: this.state.phase,
+      parentCancelledIdle: this.state.parentCancelledIdle === true,
       activeJobs: activeJobs ?? null,
       waitingOnJobs: !!this.state.waitingReport || !!this.state.waitingJobIds?.length,
       lastReport: this.state.lastReport,

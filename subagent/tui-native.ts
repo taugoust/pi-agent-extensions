@@ -3014,6 +3014,18 @@ export class TuiNativeManager {
   private goalDone(group: Group, child: Child): boolean {
     return finishedGoal(child) || this.parentCompletedGoal(group, child);
   }
+  /** A finished coordinator may cancel idle descendants without delivery authority. */
+  private async finishedCoordinatorOwner(owner: string): Promise<boolean> {
+    if (await this.finishedGoalOwner(owner)) return true;
+    for (const group of this.groups.values())
+      for (const child of group.children) {
+        if (child.workerSessionId !== owner || child.spec.assignedGoal || child.reaped) continue;
+        await this.observe(group, child, true);
+        if (child.needsAttention || child.observationError || !this.finishedRun(child)) continue;
+        return true;
+      }
+    return false;
+  }
   private async finishedGoalOwner(owner: string): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
@@ -4678,8 +4690,8 @@ export class TuiNativeManager {
         if (params.task_id !== undefined)
           throw new Error("Descendant cancellation requires an exact child_id");
         await this.refresh(owner);
-        if (!(await this.finishedGoalOwner(descendant.owner)))
-          throw new Error("Descendant cancellation requires its finished Goal coordinator");
+        if (!(await this.finishedCoordinatorOwner(descendant.owner)))
+          throw new Error("Descendant cancellation requires its finished coordinator");
         const target = descendant.children.find(
           (c) => c.childId === params.child_id || c.taskId === params.task_id,
         );
@@ -4697,6 +4709,9 @@ export class TuiNativeManager {
         );
         if (!stopped.ok)
           throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
+        if ((stopped.data as any)?.parentCancelledIdle !== true)
+          throw new Error("Idle descendant cancellation was not durably recorded");
+        await this.observeDescendants(owner);
         return response("Idle descendant cancellation accepted.", {
           operation: op,
           job_id: descendant.id,
