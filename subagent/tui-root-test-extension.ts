@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { writeFile, readFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import { writeFile, readFile, appendFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { ReloadRequest, ReloadEvent } from "./tui-root-reload.ts";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { sharedBackgroundSubagentManager } from "./background.ts";
@@ -51,19 +52,54 @@ export default function rootTest(pi: ExtensionAPI) {
   subagent(proxy);
   progress(proxy);
   workflows(proxy);
-  pi.on("session_start", async (_event, ctx) => {
-    if (ctx.hasUI) ctx.ui.setStatus("root-test-ready", "ROOT_FIXTURE_READY");
-    if (!process.env.PI_TUI_WORKER_MANIFEST)
-      await writeFile(
-        `${process.env.PI_TUI_ROOT_RESULT}.epoch`,
-        JSON.stringify({
-          pid: process.pid,
-          at: Date.now(),
-          session: ctx.sessionManager.getSessionId(),
-        }),
-      );
-  });
   const output = process.env.PI_TUI_ROOT_RESULT!;
+  let epoch = "";
+  const reloadRequest = async (ctx: any): Promise<ReloadRequest | undefined> => {
+    if (process.env.PI_TUI_WORKER_MANIFEST) return;
+    try {
+      const request = JSON.parse(await readFile(`${output}.reload-request`, "utf8"));
+      if (request.pid === process.pid && request.session === ctx.sessionManager.getSessionId())
+        return request;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  };
+  const recordReload = async (request: ReloadRequest, phase: ReloadEvent["phase"]) => {
+    const event: ReloadEvent = { ...request, phase, epoch };
+    await appendFile(`${output}.reload-events`, `${JSON.stringify(event)}\n`);
+  };
+  pi.on("session_start", async (event, ctx) => {
+    if (!process.env.PI_TUI_WORKER_MANIFEST) {
+      epoch = JSON.stringify({
+        pid: process.pid,
+        id: randomUUID(),
+        session: ctx.sessionManager.getSessionId(),
+      });
+      await writeFile(`${output}.epoch`, epoch);
+      if (event.reason === "reload") {
+        const request = await reloadRequest(ctx);
+        if (request) await recordReload(request, "start");
+      }
+    }
+    if (ctx.hasUI) ctx.ui.setStatus("root-test-ready", "ROOT_FIXTURE_READY");
+  });
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (event.reason !== "reload") return;
+    const request = await reloadRequest(ctx);
+    if (request?.priorEpoch === epoch) await recordReload(request, "shutdown");
+  });
+  pi.registerCommand("tui-root-reload-ready", {
+    description: "Synchronize the real root reload fixture",
+    handler: async (nonce, ctx) => {
+      await ctx.waitForIdle();
+      const request = await reloadRequest(ctx);
+      assert.equal(request?.nonce, nonce);
+      assert.equal(request?.priorEpoch, epoch);
+      await recordReload(request!, "ready");
+      // Last action after async work. Observe this rendered before typing /reload.
+      if (ctx.hasUI) ctx.ui.setStatus("root-reload-ready", `ROOT_RELOAD_READY_${nonce}`);
+    },
+  });
   const backgroundFile = `${output}.background`;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const register = (name: string, work: (ctx: any) => Promise<unknown>) =>
@@ -204,6 +240,67 @@ export default function rootTest(pi: ExtensionAPI) {
     }
     assert.fail(`Timed out observing waiting job ${job}`);
   };
+  register("tui-root-cancel-job-192", async (ctx) => {
+    const started = await execute(ctx, {
+      task: "RUN_LOCAL_JOB",
+      model: "harness-test/mock:off",
+      background: true,
+      acceptance: ["Cancel stops worker-owned background jobs before reap"],
+    });
+    const waiting = await waitForWaitingJob(ctx, started.details.job_id);
+    const worker = manifestFor(waiting);
+    const listed = await callTuiWorker(worker, {
+      operation: "jobs",
+      params: { action: "list" },
+    });
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    const jobs = (listed.data as any).details.jobs;
+    assert.equal(jobs.length, 1, JSON.stringify(listed));
+    const jobId = jobs[0].job_id;
+    const readyPath = process.env.PI_TUI_ROOT_CANCEL_READY;
+    const releasePath = process.env.PI_TUI_ROOT_CANCEL_RELEASE;
+    if (readyPath && releasePath) {
+      const status = await callTuiWorker(worker, { operation: "status" });
+      assert.equal(status.ok, true, JSON.stringify(status));
+      await writeFile(
+        readyPath,
+        JSON.stringify({
+          jobId,
+          workerPid: (status.data as any).pid,
+          workerEpoch: worker.workerEpoch,
+        }),
+      );
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        try {
+          await readFile(releasePath);
+          break;
+        } catch {
+          await sleep(50);
+        }
+      }
+      await readFile(releasePath);
+    }
+    let reapRefused = false;
+    try {
+      await execute(ctx, { operation: "reap", job_id: started.details.job_id });
+    } catch {
+      reapRefused = true;
+    }
+    assert.equal(reapRefused, true, "Reap must be guarded while the owned job is live");
+    const cancelled = await execute(ctx, { operation: "cancel", job_id: started.details.job_id });
+    assert.equal(cancelled.details.group.status, "cancelled", JSON.stringify(cancelled));
+    const jobStatus = await callTuiWorker(worker, {
+      operation: "jobs",
+      params: { action: "status", job_id: jobId },
+    });
+    assert.equal((jobStatus.data as any).details.status, "cancelled", JSON.stringify(jobStatus));
+    await execute(ctx, { operation: "reap", job_id: started.details.job_id });
+    const cleanup = new TuiWorkerStore(dirname(worker.sessionFile)).readState().jobCleanup;
+    assert.ok(cleanup, "guarded reap must preserve the cancelled job result");
+    assert.match(await readFile(cleanup.artifact, "utf8"), /child-job-marker/);
+    return { ownedJobStopped: true, guardedReap: true, jobId };
+  });
   register("tui-root-automatic-worktrees", async (ctx) => {
     const repo = join(dirname(output), "automatic-worktree-repository");
     await mkdir(repo);

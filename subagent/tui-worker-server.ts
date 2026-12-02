@@ -64,6 +64,7 @@ export type TuiWorkerAdapter = {
     requestId: string,
   ): Promise<unknown>;
   activeJobs?(): Promise<number>;
+  cancelOwnedJobs?(): Promise<number>;
   applyOperatorMode?(enabled: boolean): unknown | Promise<unknown>;
 };
 const MUTATIONS = new Set([
@@ -1306,6 +1307,27 @@ export class TuiWorkerServer {
     // Persist intent before side effects. A lost post-dispatch write is explicitly ambiguous.
     this.state.receipts[receiptKey] = { digest };
     this.persist();
+    const cancelOwnedJobs = async () => {
+      if (this.adapter.cancelOwnedJobs) return await this.adapter.cancelOwnedJobs();
+      if ((await this.adapter.activeJobs?.()) ?? 0)
+        throw new Error("Worker-owned background job cancellation unavailable");
+      return 0;
+    };
+    const cancellationFailure = (error: unknown) => {
+      const response = this.response(r, {
+        ok: false,
+        code: "cancel_incomplete",
+        receipt: "failed",
+        sequence: this.state.sequence,
+        message:
+          error instanceof Error
+            ? error.message
+            : "Worker-owned background job cancellation failed",
+      });
+      this.state.receipts[receiptKey].response = response;
+      this.persist();
+      return response;
+    };
     let data: unknown;
     switch (r.operation) {
       case "jobs":
@@ -1428,10 +1450,16 @@ export class TuiWorkerServer {
             this.queuedPromptInFlight.size > 0
           )
             return fail("busy", "Idle-only cancellation refused while worker needs attention");
+          let cancelledJobs: number;
+          try {
+            cancelledJobs = await cancelOwnedJobs();
+          } catch (error) {
+            return cancellationFailure(error);
+          }
           this.inhibitAutoContinuation();
           this.state.parentCancelledIdle = true;
           this.event("cancelled");
-          data = { ...(await this.snapshot()), idleOnly: true };
+          data = { ...(await this.snapshot()), idleOnly: true, cancelledJobs };
           break;
         }
         this.cancelInProgress = true;
@@ -1445,9 +1473,15 @@ export class TuiWorkerServer {
           this.cancelPendingIdleDecisions(new Error("Worker cancelled by parent"));
           await this.adapter.clearQueue?.();
           await this.adapter.abort();
+          let cancelledJobs: number;
+          try {
+            cancelledJobs = await cancelOwnedJobs();
+          } catch (error) {
+            return cancellationFailure(error);
+          }
           this.state.active = !this.adapter.isIdle();
           this.event("cancelled");
-          data = { ...(await this.snapshot()), verificationCancellationPending };
+          data = { ...(await this.snapshot()), verificationCancellationPending, cancelledJobs };
         } finally {
           this.cancelInProgress = false;
         }

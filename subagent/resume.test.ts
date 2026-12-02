@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeTaskStore, createTaskId } from "./resume.js";
@@ -8,6 +16,17 @@ const child = (n: string) => `subagent-child-${n.repeat(24)}`;
 try {
   const store = new NativeTaskStore(join(root, "tasks"));
   const id = createTaskId();
+  const unknownId = createTaskId();
+  mkdirSync(join(store.root, unknownId), { mode: 0o700 });
+  assert.throws(
+    () => store.get("owner", unknownId),
+    (error) =>
+      error instanceof Error &&
+      error.message.includes(unknownId) &&
+      /unknown.*task/i.test(error.message) &&
+      !error.message.includes(store.root),
+  );
+  assert.throws(() => store.get("owner", "../outside"), /Invalid task_id/);
   const original = await store.create(
     "owner",
     id,
@@ -70,6 +89,7 @@ try {
   assert.equal((await store.beginResume("owner", id, child("4"))).attempt, 3);
   assert.equal(store.list("foreign").length, 0);
   assert.equal(store.list("owner")[0].task_id, id);
+  assert.throws(() => store.get("foreign", id), /another parent session/);
   const legacyId = createTaskId();
   await store.create("owner", legacyId, { task: "Legacy policy", cwd: root }, child("5"));
   const legacyState = join(root, "tasks", legacyId, "state.json");
@@ -77,6 +97,18 @@ try {
   delete legacyRecord.spec.cleanupWorktreesOnReap;
   writeFileSync(legacyState, JSON.stringify(legacyRecord));
   assert.equal(store.get("owner", legacyId).spec.cleanupWorktreesOnReap, false);
+  writeFileSync(legacyState, "not valid JSON");
+  assert.throws(
+    () => store.get("owner", legacyId),
+    (error) => error instanceof SyntaxError && !/unknown.*task/i.test(error.message),
+  );
+  writeFileSync(legacyState, JSON.stringify(legacyRecord));
+  unlinkSync(legacyState);
+  symlinkSync(join(store.root, id, "state.json"), legacyState);
+  assert.throws(
+    () => store.get("owner", legacyId),
+    (error) => error instanceof Error && !/unknown.*task/i.test(error.message),
+  );
   assert.throws(() => store.get("owner", "../outside"));
   console.log("native task resume checks passed");
 } finally {

@@ -4,7 +4,10 @@ import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import workerExtension, { isAcceptedGoalCompletion } from "./tui-worker-extension.ts";
+import workerExtension, {
+  cancelWorkerOwnedJobs,
+  isAcceptedGoalCompletion,
+} from "./tui-worker-extension.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { processIdentity } from "./tui-worker-tmux.ts";
 import { callTuiWorker, awaitTuiWorkerVerification } from "./tui-worker-client.ts";
@@ -982,6 +985,50 @@ test(
       else process.env.PI_TUI_WORKER_MANIFEST = previous;
       await rm(root, { recursive: true, force: true });
     }
+  },
+);
+
+test(
+  "owned-job cancellation requires a controller only for workers with " + "background_job",
+  async () => {
+    assert.equal(
+      await cancelWorkerOwnedJobs({ execution: "tmux", tools: ["read"] }, undefined, "worker"),
+      0,
+    );
+    assert.equal(
+      await cancelWorkerOwnedJobs(
+        { execution: "rpc-headless", tools: ["background_job"] },
+        undefined,
+        "worker",
+      ),
+      0,
+    );
+    await assert.rejects(
+      cancelWorkerOwnedJobs(
+        { execution: "tmux", tools: ["read", "background_job"] },
+        undefined,
+        "worker",
+      ),
+    );
+    await assert.rejects(cancelWorkerOwnedJobs({ execution: "tmux" }, undefined, "worker"));
+    let cancellations = 0;
+    assert.equal(
+      await cancelWorkerOwnedJobs(
+        { execution: "tmux", tools: ["background_job"] },
+        {
+          protocol: 1,
+          sessionId: "worker",
+          execute: async () => ({}),
+          cancelOwnedActiveJobs: async () => {
+            cancellations++;
+            return 2;
+          },
+        },
+        "worker",
+      ),
+      2,
+    );
+    assert.equal(cancellations, 1);
   },
 );
 

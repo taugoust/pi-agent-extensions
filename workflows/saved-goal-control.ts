@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { parsePrRef } from "./goal/prs.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",
@@ -20,6 +21,7 @@ export type SavedGoalControl = {
   request_id?: string;
   objective?: string;
   steps?: { id?: string; text: string; status: string }[];
+  prs?: string[];
   token_budget?: number;
   summary?: string;
   task_evidence?: { task_id: string; evidence: string }[];
@@ -47,7 +49,7 @@ export async function manageSavedGoal(
   return service.manageSavedGoal(params, ctx, signal);
 }
 
-const CREATE_FIELDS = ["objective", "steps", "token_budget"];
+const CREATE_FIELDS = ["objective", "steps", "prs", "token_budget"];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
@@ -65,14 +67,14 @@ const MAX_TOKEN_BUDGET = 1_000_000;
 const isIntegerIn = (value: unknown, min: number, max: number) =>
   Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max;
 
-/** New saved-goal steps are pending and get their IDs from the registry. */
+/** Saved-create steps preserve valid progress but get fresh IDs from the registry. */
 function validNewSteps(steps: unknown) {
   if (!Array.isArray(steps) || steps.length > MAX_NEW_STEPS) return false;
   return steps.every(
     (step) =>
       step &&
       Object.keys(step).every((key) => key === "text" || key === "status") &&
-      step.status === "pending" &&
+      ["pending", "in_progress", "completed", "blocked"].includes(step.status) &&
       typeof step.text === "string" &&
       step.text.trim() &&
       step.text.length <= MAX_STEP_LENGTH,
@@ -144,8 +146,18 @@ function validateCreate(params: SavedGoalControl): void {
   if (params.token_budget !== undefined && !validBudget) throw new Error("Invalid token_budget");
   if (params.steps !== undefined && !validNewSteps(params.steps)) {
     throw new Error(
-      "New saved-Goal steps require pending status " +
-        "and fresh server-allocated IDs (maximum 50)",
+      "New saved-Goal steps require valid statuses and fresh server-allocated IDs (maximum 50)",
     );
+  }
+  if (params.prs !== undefined) {
+    const validPrs =
+      Array.isArray(params.prs) &&
+      params.prs.length <= 20 &&
+      params.prs.every((ref) => typeof ref === "string" && ref.trim() && ref.length <= 512);
+    if (!validPrs) throw new Error("Saved-Goal creation accepts at most 20 PR references");
+    const refs = params.prs.map((ref) => parsePrRef(ref).ref);
+    if (new Set(refs).size !== refs.length) {
+      throw new Error("Saved-Goal creation requires distinct PR references");
+    }
   }
 }

@@ -10,7 +10,8 @@ const pause = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 let records = [],
   notified = new Set(),
   poll,
-  deferNotified;
+  deferNotified,
+  disappearedOnNotify;
 JobStore.prototype.initialize = async () => {};
 JobStore.prototype.withRetentionLock = async (operation) => operation();
 JobStore.prototype.markRetrieved = async () => {};
@@ -26,6 +27,8 @@ JobStore.prototype.isNotified = async function (id) {
   return value;
 };
 JobStore.prototype.markNotified = async (id) => {
+  if (id === disappearedOnNotify) return undefined;
+  if (notified.has(id)) return false;
   notified.add(id);
   return true;
 };
@@ -171,6 +174,21 @@ try {
     await pause(1100);
     assert.equal(h.messages.length, 2, `${action} left a delayed wake`);
   }
+  // A reaped record disappears between the list snapshot and notification write.
+  const disappeared = record();
+  const alreadyNotified = record();
+  const healthy = record();
+  records = [disappeared, alreadyNotified, healthy];
+  notified.add(alreadyNotified.metadata.id);
+  disappearedOnNotify = disappeared.metadata.id;
+  const listed = await h.call({ action: "list" });
+  assert.deepEqual(
+    listed.details.jobs.map((job) => job.job_id),
+    [alreadyNotified.metadata.id, healthy.metadata.id],
+    "list should skip only reaped records and preserve already-notified and healthy jobs",
+  );
+  assert.equal(notified.has(healthy.metadata.id), true);
+  disappearedOnNotify = undefined;
   // Poll's async notified read began before a tool persisted consumption.
   const raced = record();
   records.push(raced);

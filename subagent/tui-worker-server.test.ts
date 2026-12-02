@@ -1058,6 +1058,110 @@ test("initial enqueue preserves routine continuation", async () => {
   }
 });
 
+test("worker cancellation waits for owned-job cleanup and reports its count", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-cancel-jobs-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let finishCleanup!: () => void;
+  let cleanupStarted = false;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+    cancelOwnedJobs: async () => {
+      cleanupStarted = true;
+      await new Promise<void>((resolve) => {
+        finishCleanup = resolve;
+      });
+      return 2;
+    },
+  });
+  try {
+    const cancellation = server.handle(
+      workerRequest(manifest, { operation: "cancel" }, "cancel-jobs"),
+    );
+    while (!cleanupStarted) await new Promise((resolve) => setTimeout(resolve, 1));
+    let completed = false;
+    void cancellation.then(() => {
+      completed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    assert.equal(completed, false, "worker cancel returned before owned-job cleanup finished");
+    finishCleanup();
+    const response = await cancellation;
+    assert.equal(response.ok, true);
+    assert.equal((response.data as any).cancelledJobs, 2);
+  } finally {
+    finishCleanup?.();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("cancel stops owned jobs and fails queued parent prompts", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-cancel-queued-prompt-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let releaseJobs!: () => void;
+  let jobsStarted!: () => void;
+  let sends = 0;
+  let cleanups = 0;
+  const jobsGate = new Promise<void>((resolve) => (releaseJobs = resolve));
+  const started = new Promise<void>((resolve) => (jobsStarted = resolve));
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    jobs: async () => {
+      jobsStarted();
+      await jobsGate;
+      return { jobs: [] };
+    },
+    send: () => {
+      sends++;
+    },
+    abort() {},
+    shutdown() {},
+    cancelOwnedJobs: async () => {
+      cleanups++;
+      return 2;
+    },
+  });
+  const promptRequest = workerRequest(
+    manifest,
+    { operation: "prompt", mode: "steer", message: "continue", acknowledgment: "enqueue" },
+    "cancel-queued-prompt",
+  );
+  try {
+    const held = server.handle(
+      workerRequest(manifest, { operation: "jobs", params: { action: "list" } }, "hold-cancel"),
+    );
+    await started;
+    assert.equal((await server.handle(promptRequest)).receipt, "queued");
+    // A verification flight is one legitimate cancellation path that bypasses the mutation queue.
+    (server as any).verificationFlight = Promise.resolve();
+    const cancelled = await server.handle(
+      workerRequest(manifest, { operation: "cancel" }, "cancel-parent-with-queued-prompt"),
+    );
+    assert.equal(cancelled.ok, true, JSON.stringify(cancelled));
+    assert.equal((cancelled.data as any).cancelledJobs, 2);
+    assert.equal(cleanups, 1);
+    (server as any).verificationFlight = undefined;
+    releaseJobs();
+    await held;
+    const prompt = await waitForPromptReceipt(() => server.handle(promptRequest));
+    assert.equal(prompt.ok, false);
+    assert.equal(prompt.receipt, "failed");
+    assert.equal(prompt.data?.status, "not_dispatched");
+    assert.equal(sends, 0, "cancellation must prevent the queued prompt from dispatching");
+  } finally {
+    releaseJobs();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a second queued prompt in ready phase inhibits initial routine continuation", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-second-enqueue-continuation-"));
   const store = new TuiWorkerStore(directory);
@@ -1115,6 +1219,62 @@ test("a second queued prompt in ready phase inhibits initial routine continuatio
     assert.deepEqual(server.state.autoContinuation, { used: false, inhibited: true });
   } finally {
     releaseJobs();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("idle-only cancellation also cleans owned background jobs", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-idle-cancel-jobs-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let cleanups = 0;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+    cancelOwnedJobs: async () => {
+      cleanups++;
+      return 1;
+    },
+  });
+  try {
+    const response = await server.handle(
+      workerRequest(manifest, { operation: "cancel", idleOnly: true }, "idle-cancel-jobs"),
+    );
+    assert.equal(response.ok, true);
+    assert.equal(cleanups, 1);
+    assert.equal((response.data as any).cancelledJobs, 1);
+  } finally {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("worker cancellation reports owned-job cleanup failures", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-cancel-job-failure-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+    cancelOwnedJobs: async () => {
+      throw new Error("job cancellation not confirmed");
+    },
+  });
+  try {
+    const response = await server.handle(
+      workerRequest(manifest, { operation: "cancel" }, "cancel-job-failure"),
+    );
+    assert.equal(response.ok, false);
+    assert.equal(response.code, "cancel_incomplete");
+    assert.equal(response.receipt, "failed");
+  } finally {
     await server.close();
     await rm(directory, { recursive: true, force: true });
   }

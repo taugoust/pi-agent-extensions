@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
 import {
   extractRetainedSubagentReports,
   formatRemoteSubagentArtifactHints,
+  sanitizedFailureStderr,
   type RetainedSubagentReport,
 } from "../subagent/result-artifact.js";
 import {
@@ -297,7 +298,7 @@ export function subagentParentDetails(
 function resultLine(result: any) {
   const label = stringifyData(result?.label || "subagent");
   const failed = subagentTerminalFailed(result?.terminal);
-  const text = stringifyData(
+  const primary = stringifyData(
     failed
       ? result?.error ||
           result?.errorMessage ||
@@ -317,6 +318,12 @@ function resultLine(result: any) {
           result?.stopReason ||
           "",
   ).trim();
+  const stderr = failed ? sanitizedFailureStderr(result?.stderr ?? result?.stderrTail) : "";
+  const text = [primary, stderr]
+    .filter(Boolean)
+    .filter((line, index, lines) => lines.indexOf(line) === index)
+    .join("\n")
+    .trim();
   return text
     ? `[${label}] ${truncateByBytes(text)}`
     : `[${label}] ${result?.exit_code ?? result?.exitCode ?? "completed"}`;
@@ -364,6 +371,8 @@ export function trustedRetainedSubagentReports(
       final: final || "(no visible terminal report)",
       final_truncated: raw?.final_truncated ?? raw?.finalTruncated,
       final_total_bytes: raw?.final_total_bytes ?? raw?.finalTotalBytes,
+      failed: !completed,
+      stderr: raw?.stderr ?? raw?.stderrTail ?? child?.stderrTail,
     };
   });
   return extractRetainedSubagentReports({ results: source });
