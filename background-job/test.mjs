@@ -139,7 +139,7 @@ async function assertReject(promise, pattern) {
   } catch {
     blockedDuringCancellation = true;
   }
-  assert.equal(blockedDuringCancellation, true);
+  assert(blockedDuringCancellation, "job operation entered during worker cancellation");
   finish();
   await cancellation;
   gate.enter()();
