@@ -13,6 +13,7 @@ let records = [],
   deferNotified,
   disappearedOnNotify;
 JobStore.prototype.initialize = async () => {};
+JobStore.prototype.withLock = async (operation) => operation(async () => {});
 JobStore.prototype.withRetentionLock = async (operation) => operation();
 JobStore.prototype.markRetrieved = async () => {};
 JobStore.prototype.readRetrieved = async () => undefined;

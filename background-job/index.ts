@@ -49,8 +49,8 @@ import {
 import { watchMenu } from "../shared/watch-menu.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
-import { TmuxBackend } from "./tmux.ts";
-import type { JobRecord } from "./types.ts";
+import { processStartToken, TmuxBackend } from "./tmux.ts";
+import type { JobMetadata, JobRecord } from "./types.ts";
 import {
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
@@ -406,6 +406,149 @@ function sessionId(ctx: ExtensionContext): string {
   return value;
 }
 
+async function controllerIsGone(metadata: JobMetadata): Promise<boolean> {
+  const { ownerPid, ownerToken } = metadata;
+  if (!ownerToken) return false;
+  try {
+    return (await processStartToken(ownerPid)) !== ownerToken;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH");
+  }
+}
+
+export async function listJobIdsIfPresent(store: JobStore): Promise<string[] | undefined> {
+  try {
+    return await store.listIdsReadOnly();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function readJobMetadataIfPresent(
+  store: JobStore,
+  id: string,
+): Promise<JobMetadata | undefined> {
+  try {
+    return await store.readMetadata(id);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function hasRetainedInfrastructure(store: JobStore): Promise<boolean | undefined> {
+  const ids = await listJobIdsIfPresent(store);
+  if (!ids) return undefined;
+  let next = 0;
+  let found = false;
+  await Promise.all(
+    Array.from({ length: Math.min(8, ids.length) }, async () => {
+      while (next < ids.length && !found) {
+        const id = ids[next++];
+        let metadata;
+        try {
+          metadata = await store.readMetadata(id);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        if (metadata.infrastructure) found = true;
+      }
+    }),
+  );
+  return found;
+}
+
+export async function readOwnedWatchRunners(
+  service: BackgroundJobManager,
+  owner: string,
+  currentControllerToken: string,
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<JobRecord[]> {
+  const ids = await listJobIdsIfPresent(service.store);
+  if (!ids) return [];
+  const candidates: JobMetadata[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(8, ids.length) }, async () => {
+      while (next < ids.length) {
+        const id = ids[next++];
+        await assertAvailable();
+        const metadata = await readJobMetadataIfPresent(service.store, id);
+        if (!metadata) continue;
+        if (
+          metadata.sessionId !== owner ||
+          !metadata.infrastructure ||
+          metadata.name !== "Persistent log watch service"
+        )
+          continue;
+        const sameController =
+          metadata.ownerPid === process.pid && metadata.ownerToken === currentControllerToken;
+        if (sameController || (await controllerIsGone(metadata))) candidates.push(metadata);
+      }
+    }),
+  );
+  const records: JobRecord[] = [];
+  for (const metadata of candidates) {
+    await assertAvailable();
+    let record: JobRecord;
+    try {
+      record = await service.get(metadata.id, false);
+    } catch (error) {
+      if (!(await watchMetadataStillMatches(service.store, metadata))) continue;
+      throw error;
+    }
+    if (JSON.stringify(record.metadata) !== JSON.stringify(metadata))
+      throw new Error("Watch service metadata changed during shutdown cleanup");
+    if (record.launch) records.push(record);
+  }
+  return records;
+}
+
+async function watchMetadataStillMatches(store: JobStore, expected: JobMetadata): Promise<boolean> {
+  const current = await readJobMetadataIfPresent(store, expected.id);
+  if (!current) return false;
+  if (JSON.stringify(current) !== JSON.stringify(expected))
+    throw new Error("Watch service metadata changed during shutdown cleanup");
+  return true;
+}
+
+async function cleanupWatchRunnerRecord(
+  service: BackgroundJobManager,
+  record: JobRecord,
+  action: () => Promise<unknown>,
+): Promise<boolean> {
+  if (!(await watchMetadataStillMatches(service.store, record.metadata))) return false;
+  try {
+    await action();
+    return true;
+  } catch (error) {
+    if (!(await watchMetadataStillMatches(service.store, record.metadata))) return false;
+    throw error;
+  }
+}
+
+export async function stopOwnedWatchRunners(
+  service: BackgroundJobManager,
+  records: JobRecord[],
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<void> {
+  for (const record of records) {
+    await assertAvailable();
+    if (!(await watchMetadataStillMatches(service.store, record.metadata))) continue;
+    if (!record.result) {
+      const cancelled = await cleanupWatchRunnerRecord(service, record, () =>
+        service.cancel(record.metadata.id),
+      );
+      if (!cancelled) continue;
+    }
+    await assertAvailable();
+    await cleanupWatchRunnerRecord(service, record, () => service.reap(record.metadata.id));
+  }
+}
+
 function runtimeRoot(stateRoot: string): string {
   const configured = process.env.XDG_RUNTIME_DIR;
   const preferred = configured && isAbsolute(configured) ? configured : "/tmp";
@@ -585,6 +728,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let sessionContext: ExtensionContext | undefined;
   let pollRunning = false;
+  let pollCompletion: Promise<void> | undefined;
+  let resolvePollCompletion: (() => void) | undefined;
   let sessionGeneration = 0;
   let runningReminderArmed = false;
   const idlePending = new Set<string>();
@@ -700,6 +845,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
     if (!ctx) return;
     const generation = sessionGeneration;
     pollRunning = true;
+    pollCompletion = new Promise((resolve) => {
+      resolvePollCompletion = resolve;
+    });
     let releasePoll: (() => void) | undefined;
     try {
       releasePoll = reapReservation.enter();
@@ -744,6 +892,9 @@ export default function backgroundJob(pi: ExtensionAPI) {
     } finally {
       releasePoll?.();
       pollRunning = false;
+      resolvePollCompletion?.();
+      resolvePollCompletion = undefined;
+      pollCompletion = undefined;
     }
   };
 
@@ -1208,7 +1359,50 @@ export default function backgroundJob(pi: ExtensionAPI) {
     idlePending.clear();
   });
 
-  pi.on("session_shutdown", (_event, ctx) => {
+  const cleanupWatchRuntime = async (owner: string) => {
+    if (!managerPromise) return;
+    try {
+      const service = await manager();
+      const watches = new WatchManager(service, owner);
+      const currentControllerToken = await processStartToken(process.pid);
+      const runtimeLaunches = await new JobStore(join(watches.root, "lock-state")).withLock(
+        async (assertOwned) => {
+          const owned = await readOwnedWatchRunners(
+            service,
+            owner,
+            currentControllerToken,
+            assertOwned,
+          );
+          await stopOwnedWatchRunners(service, owned, assertOwned);
+          return owned.map((record) => record.launch!);
+        },
+      );
+      if (runtimeLaunches.length === 0) return;
+      const infrastructureRemains = await hasRetainedInfrastructure(service.store);
+      if (infrastructureRemains !== false) return;
+      await service.store.withRuntimeLock(async (assertRuntimeOwned) => {
+        const stateLock = await service.store.tryWithStateLock(async (assertStateOwned) => {
+          for (const launch of runtimeLaunches)
+            if (
+              await (service.backend as TmuxBackend).cleanupPrivateRuntime(launch, async () => {
+                await assertRuntimeOwned();
+                await assertStateOwned();
+              })
+            )
+              return true;
+          return false;
+        });
+        if (!stateLock.acquired || !stateLock.value) return;
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error("Background job shutdown cleanup failed.");
+      console.error(detail);
+    }
+  };
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const owner = sessionId(ctx);
     if ((globalThis as any)[JOB_BROKER_KEY] === broker) delete (globalThis as any)[JOB_BROKER_KEY];
     if ((globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] === localController)
       delete (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY];
@@ -1231,6 +1425,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
     deliveryClaims.clear();
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;
+    await pollCompletion;
+    await cleanupWatchRuntime(owner);
   });
 
   pi.on("agent_end", async (_event, ctx) => {

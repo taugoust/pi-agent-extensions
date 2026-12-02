@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
-import { lstat, realpath, rm, readFile, writeFile, rename } from "node:fs/promises";
+import {
+  lstat,
+  realpath,
+  rm,
+  readFile,
+  writeFile,
+  rename,
+  readdir,
+  unlink,
+  rmdir,
+} from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { validateRuntimePath } from "./runtime-path.ts";
@@ -204,12 +214,15 @@ export class TmuxBackend implements JobProcessBackend {
     return false;
   }
 
-  private async removeStaleSocket(): Promise<void> {
+  private async removeStaleSocket(
+    assertOwned: () => Promise<void> = async () => {},
+  ): Promise<void> {
     try {
       const info = await lstat(this.store.socketPath);
       if (!info.isSocket()) throw new Error("background-job tmux socket path is not a Unix socket");
       if (info.uid !== process.getuid?.())
         throw new Error("background-job tmux socket has the wrong owner");
+      await assertOwned();
       await rm(this.store.socketPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -356,51 +369,70 @@ export class TmuxBackend implements JobProcessBackend {
         throw error;
       }
     }
-    let exists = await this.sessionExists();
-    if (!exists) await this.removeStaleSocket();
-    const format = "#{window_id}|#{pane_id}|#{pane_pid}";
-    const command =
-      `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ` +
-      `${quote(shell)} 1048576`;
-    const ownershipToken = randomBytes(16).toString("hex");
-    const args = exists
-      ? ["new-window", "-d", "-P", "-F", format, "-t", `${SESSION}:`, "-n", id, "-c", cwd, command]
-      : ["new-session", "-d", "-P", "-F", format, "-s", SESSION, "-n", id, "-c", cwd, command];
-    let result;
-    try {
-      result = await this.run(args);
-    } catch (error) {
-      if (!exists && (await this.sessionExists())) {
-        exists = true;
-        result = await this.run([
-          "new-window",
-          "-d",
-          "-P",
-          "-F",
-          format,
-          "-t",
-          `${SESSION}:`,
-          "-n",
+    return await this.store.withRuntimeLock(async (assertOwned) => {
+      await this.store.initializeRuntime();
+      await assertOwned();
+      let exists = await this.sessionExists();
+      if (!exists) await this.removeStaleSocket(assertOwned);
+      const format = "#{window_id}|#{pane_id}|#{pane_pid}";
+      const command =
+        `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ` +
+        `${quote(shell)} 1048576`;
+      const ownershipToken = randomBytes(16).toString("hex");
+      const args = exists
+        ? [
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            format,
+            "-t",
+            `${SESSION}:`,
+            "-n",
+            id,
+            "-c",
+            cwd,
+            command,
+          ]
+        : ["new-session", "-d", "-P", "-F", format, "-s", SESSION, "-n", id, "-c", cwd, command];
+      let result;
+      await assertOwned();
+      try {
+        result = await this.run(args);
+      } catch (error) {
+        if (!exists && (await this.sessionExists())) {
+          exists = true;
+          await assertOwned();
+          result = await this.run([
+            "new-window",
+            "-d",
+            "-P",
+            "-F",
+            format,
+            "-t",
+            `${SESSION}:`,
+            "-n",
+            id,
+            "-c",
+            cwd,
+            command,
+          ]);
+        } else throw error;
+      }
+      try {
+        return await this.finishLaunch(
           id,
-          "-c",
-          cwd,
-          command,
-        ]);
-      } else throw error;
-    }
-    try {
-      return await this.finishLaunch(
-        id,
-        result.stdout,
-        this.store.socketPath,
-        undefined,
-        ownershipToken,
-        options?.name,
-      );
-    } catch (error) {
-      await this.cleanupFailedLaunch(id, result.stdout, this.store.socketPath, ownershipToken);
-      throw error;
-    }
+          result.stdout,
+          this.store.socketPath,
+          undefined,
+          ownershipToken,
+          options?.name,
+        );
+      } catch (error) {
+        await this.cleanupFailedLaunch(id, result.stdout, this.store.socketPath, ownershipToken);
+        throw error;
+      }
+    });
   }
 
   private async cleanupFailedLaunch(
@@ -732,6 +764,88 @@ export class TmuxBackend implements JobProcessBackend {
       }
     }
     // Cancellation terminates execution but deliberately retains the dead pane.
+  }
+
+  /** Remove this private server only when its saved identity still matches and it has no panes. */
+  async cleanupPrivateRuntime(
+    launch: JobLaunch,
+    assertOwned: () => Promise<void> = async () => {},
+  ): Promise<boolean> {
+    if (
+      launch.socketPath !== this.store.socketPath ||
+      !launch.serverPid ||
+      !launch.serverStartToken
+    )
+      return false;
+    let currentToken: string | undefined;
+    try {
+      currentToken = await this.identityToken(launch.serverPid);
+    } catch (error) {
+      if (!procEntryGone(error)) throw error;
+    }
+    if (currentToken && currentToken !== launch.serverStartToken) return false;
+    if (currentToken === launch.serverStartToken) {
+      const identity = await this.run(["display-message", "-p", "#{pid}"], true);
+      if (identity.code !== 0 || Number(identity.stdout.trim()) !== launch.serverPid) return false;
+      const marker = await this.run(["show-option", "-gv", "@pi_background_server"], true);
+      if (marker.code !== 0 || marker.stdout.trim() !== "v1") return false;
+      const panes = await this.run(["list-panes", "-a", "-F", "#{pane_id}"], true);
+      if (panes.code !== 0 || panes.stdout.trim()) return false;
+      if ((await this.identityToken(launch.serverPid)) !== launch.serverStartToken) return false;
+      await assertOwned();
+      await this.run(["kill-server"]);
+      let stopped = false;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        try {
+          const token = await this.identityToken(launch.serverPid);
+          if (token !== launch.serverStartToken) return false;
+        } catch (error) {
+          if (!procEntryGone(error)) throw error;
+          stopped = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      if (!stopped) throw new Error("Private tmux server remained after cleanup");
+      const after = await this.run(["display-message", "-p", "#{pid}"], true);
+      if (after.code === 0) return false;
+    } else {
+      const server = await this.run(["display-message", "-p", "#{pid}"], true);
+      if (server.code === 0) return false;
+    }
+    await this.removeStaleSocket(assertOwned);
+    try {
+      const socket = await lstat(this.store.socketPath);
+      if (socket.isSocket()) return false;
+      throw new Error("Private tmux socket path changed during cleanup");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    let directory;
+    try {
+      directory = await lstat(this.store.runtimeRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw error;
+    }
+    if (
+      !directory.isDirectory() ||
+      directory.isSymbolicLink() ||
+      directory.uid !== process.getuid?.()
+    )
+      return false;
+    const names = await readdir(this.store.runtimeRoot);
+    if (names.some((name) => name !== "tmux.conf")) return false;
+    if (names.includes("tmux.conf")) {
+      const config = await lstat(this.store.tmuxConfigPath);
+      if (!config.isFile() || config.isSymbolicLink() || config.uid !== process.getuid?.())
+        return false;
+      await assertOwned();
+      await unlink(this.store.tmuxConfigPath);
+    }
+    await assertOwned();
+    await rmdir(this.store.runtimeRoot);
+    return true;
   }
 
   async reap(id: string, launch: JobLaunch): Promise<void> {
