@@ -9,7 +9,7 @@ import { appendFile, mkdtemp, readFile, readdir, rename, rm, writeFile } from "n
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import backgroundJob, { supervisedLaunch } from "./index.js";
+import backgroundJob, { readOwnedWatchRunners, supervisedLaunch } from "./index.js";
 import { BackgroundJobManager } from "./manager.js";
 import { JobStore } from "./store.js";
 import { processStartToken, TmuxBackend } from "./tmux.js";
@@ -21,6 +21,109 @@ const tmux = process.env.TEST_TMUX;
 const runner = process.env.TEST_RUNNER;
 assert.ok(tmux && runner, "TEST_TMUX and TEST_RUNNER are required");
 const work = await mkdtemp(join(tmpdir(), "background-job-supervised-"));
+const ownerSession = "owned-watch-session";
+const currentControllerToken = await processStartToken(process.pid);
+const foreignJobIds = [];
+const metadataById = new Map();
+for (let index = 0; index < 256; index++) {
+  const id = `job-${index.toString(16).padStart(24, "0")}`;
+  foreignJobIds.push(id);
+  metadataById.set(id, {
+    schemaVersion: 1,
+    id,
+    name: "Persistent log watch service",
+    command: "sleep 60",
+    cwd: "/tmp",
+    shell: "/bin/sh",
+    createdAt: new Date().toISOString(),
+    ownerPid: process.pid,
+    ownerToken: currentControllerToken,
+    sessionId: `foreign-session-${index}`,
+    infrastructure: true,
+  });
+}
+const currentWatchId = "job-eeeeeeeeeeeeeeeeeeeeeeee";
+const staleWatchId = "job-dddddddddddddddddddddddd";
+const watchMetadata = (id, ownerPid, ownerToken) => ({
+  schemaVersion: 1,
+  id,
+  name: "Persistent log watch service",
+  command: "sleep 60",
+  cwd: "/tmp",
+  shell: "/bin/sh",
+  createdAt: new Date().toISOString(),
+  ownerPid,
+  ownerToken,
+  sessionId: ownerSession,
+  infrastructure: true,
+});
+metadataById.set(
+  currentWatchId,
+  watchMetadata(currentWatchId, process.pid, currentControllerToken),
+);
+metadataById.set(
+  staleWatchId,
+  watchMetadata(staleWatchId, Number.MAX_SAFE_INTEGER, "linux-proc:1"),
+);
+const observedBackendJobs = [];
+const inventory = [...foreignJobIds, currentWatchId, staleWatchId];
+const inventoryService = {
+  store: {
+    async listIdsReadOnly() {
+      return inventory;
+    },
+    async readMetadata(id) {
+      const metadata = metadataById.get(id);
+      if (metadata) return metadata;
+      throw Object.assign(new Error("missing job"), { code: "ENOENT" });
+    },
+  },
+  async get(id) {
+    observedBackendJobs.push(id);
+    return { metadata: metadataById.get(id), launch: {}, status: "running" };
+  },
+};
+const eligibleWatchRunners = await readOwnedWatchRunners(
+  inventoryService,
+  ownerSession,
+  currentControllerToken,
+);
+assert.deepEqual(
+  eligibleWatchRunners.map((record) => record.metadata.id).sort(),
+  [currentWatchId, staleWatchId].sort(),
+);
+assert.deepEqual(observedBackendJobs.sort(), [currentWatchId, staleWatchId].sort());
+const absentInventory = {
+  store: {
+    async listIdsReadOnly() {
+      throw Object.assign(new Error("inventory absent"), { code: "ENOENT" });
+    },
+  },
+  async get() {
+    assert.fail("absent inventory must not observe or recreate jobs");
+  },
+};
+assert.deepEqual(
+  await readOwnedWatchRunners(absentInventory, ownerSession, currentControllerToken),
+  [],
+);
+const uncertainInventory = {
+  store: {
+    async listIdsReadOnly() {
+      return [currentWatchId];
+    },
+    async readMetadata() {
+      throw Object.assign(new Error("inventory unreadable"), { code: "EACCES" });
+    },
+  },
+  async get() {
+    assert.fail("uncertain metadata must not trigger backend observation");
+  },
+};
+await assert.rejects(
+  readOwnedWatchRunners(uncertainInventory, ownerSession, currentControllerToken),
+);
+
 const agentDir = join(work, "agent");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_SUPERVISED = "1";
@@ -1884,6 +1987,7 @@ try {
 
   // Session shutdown stops owned watch services while retaining watch state, ordinary jobs,
   // unrecognized panes and a same-session runner owned by a live controller.
+  const ownerPiSessionId = ctx.sessionManager.getSessionId();
   const shutdownLog = join(work, "shutdown.log");
   await writeFile(shutdownLog, "initial\n");
   const shutdownWatch = await call({
@@ -1906,7 +2010,7 @@ try {
   const terminalWatcher = await manager.start({
     command: "true",
     cwd: work,
-    sessionId,
+    sessionId: ownerPiSessionId,
     name: "Persistent log watch service",
     infrastructure: true,
   });
@@ -1919,7 +2023,7 @@ try {
   for (const id of await store.listIdsReadOnly()) {
     const metadata = await store.readMetadata(id);
     if (
-      metadata.sessionId === sessionId &&
+      metadata.sessionId === ownerPiSessionId &&
       metadata.ownerPid === process.pid &&
       metadata.infrastructure &&
       metadata.name === "Persistent log watch service"
@@ -1949,7 +2053,7 @@ try {
   const otherInfrastructure = await manager.start({
     command: "sleep 60",
     cwd: work,
-    sessionId,
+    sessionId: ownerPiSessionId,
     name: "Persistent log watch service",
     infrastructure: true,
   });
@@ -2035,7 +2139,7 @@ try {
   const racingLaunch = manager.start({
     command: "sleep 60",
     cwd: work,
-    sessionId,
+    sessionId: ownerPiSessionId,
     name: "launch cleanup race",
     infrastructure: true,
   });

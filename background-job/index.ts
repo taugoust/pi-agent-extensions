@@ -49,7 +49,7 @@ import { watchMenu } from "../shared/watch-menu.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import { processStartToken, TmuxBackend } from "./tmux.ts";
-import type { JobRecord } from "./types.ts";
+import type { JobMetadata, JobRecord } from "./types.ts";
 import {
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
@@ -403,8 +403,8 @@ function sessionId(ctx: ExtensionContext): string {
   return value;
 }
 
-async function controllerIsGone(record: JobRecord): Promise<boolean> {
-  const { ownerPid, ownerToken } = record.metadata;
+async function controllerIsGone(metadata: JobMetadata): Promise<boolean> {
+  const { ownerPid, ownerToken } = metadata;
   if (!ownerToken) return false;
   try {
     return (await processStartToken(ownerPid)) !== ownerToken;
@@ -412,6 +412,89 @@ async function controllerIsGone(record: JobRecord): Promise<boolean> {
     const code = (error as NodeJS.ErrnoException).code;
     return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH");
   }
+}
+
+export async function listJobIdsIfPresent(store: JobStore): Promise<string[] | undefined> {
+  try {
+    return await store.listIdsReadOnly();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function hasRetainedInfrastructure(store: JobStore): Promise<boolean | undefined> {
+  const ids = await listJobIdsIfPresent(store);
+  if (!ids) return undefined;
+  let next = 0;
+  let found = false;
+  await Promise.all(
+    Array.from({ length: Math.min(8, ids.length) }, async () => {
+      while (next < ids.length && !found) {
+        const id = ids[next++];
+        let metadata;
+        try {
+          metadata = await store.readMetadata(id);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        if (metadata.infrastructure) found = true;
+      }
+    }),
+  );
+  return found;
+}
+
+export async function readOwnedWatchRunners(
+  service: BackgroundJobManager,
+  owner: string,
+  currentControllerToken: string,
+  assertAvailable: () => void | Promise<void> = () => {},
+): Promise<JobRecord[]> {
+  const ids = await listJobIdsIfPresent(service.store);
+  if (!ids) return [];
+  const candidates: JobMetadata[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(8, ids.length) }, async () => {
+      while (next < ids.length) {
+        const id = ids[next++];
+        await assertAvailable();
+        let metadata: JobMetadata;
+        try {
+          metadata = await service.store.readMetadata(id);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        if (
+          metadata.sessionId !== owner ||
+          !metadata.infrastructure ||
+          metadata.name !== "Persistent log watch service"
+        )
+          continue;
+        const sameController =
+          metadata.ownerPid === process.pid && metadata.ownerToken === currentControllerToken;
+        if (sameController || (await controllerIsGone(metadata))) candidates.push(metadata);
+      }
+    }),
+  );
+  const records: JobRecord[] = [];
+  for (const metadata of candidates) {
+    await assertAvailable();
+    let record: JobRecord;
+    try {
+      record = await service.get(metadata.id, false);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (JSON.stringify(record.metadata) !== JSON.stringify(metadata))
+      throw new Error("Watch service metadata changed during shutdown cleanup");
+    if (record.launch) records.push(record);
+  }
+  return records;
 }
 
 function runtimeRoot(stateRoot: string): string {
@@ -1185,31 +1268,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
       const watches = new WatchManager(service, owner);
       const currentControllerToken = await processStartToken(process.pid);
       const runtimeLaunches = await new JobStore(join(watches.root, "lock-state")).withLock(
-        async () => {
-          const ids = await service.store.listIdsReadOnly();
-          const owned = [];
-          for (const id of ids) {
-            let record;
-            try {
-              record = await service.get(id, false);
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-              throw error;
-            }
-            const sameController =
-              record.metadata.ownerPid === process.pid &&
-              record.metadata.ownerToken === currentControllerToken;
-            const staleController = !sameController && (await controllerIsGone(record));
-            if (
-              record.metadata.sessionId === owner &&
-              record.metadata.infrastructure &&
-              record.metadata.name === "Persistent log watch service" &&
-              record.launch &&
-              (sameController || staleController)
-            )
-              owned.push(record);
-          }
+        async (assertOwned) => {
+          const owned = await readOwnedWatchRunners(
+            service,
+            owner,
+            currentControllerToken,
+            assertOwned,
+          );
           for (const record of owned) {
+            await assertOwned();
             if (!record.result) await service.cancel(record.metadata.id);
             await service.reap(record.metadata.id);
           }
@@ -1217,17 +1284,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
         },
       );
       if (runtimeLaunches.length === 0) return;
-      const ids = await service.store.listIdsReadOnly();
-      for (const id of ids) {
-        let metadata;
-        try {
-          metadata = await service.store.readMetadata(id);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw error;
-        }
-        if (metadata.infrastructure) return;
-      }
+      const infrastructureRemains = await hasRetainedInfrastructure(service.store);
+      if (infrastructureRemains !== false) return;
       await service.store.withRuntimeLock(async (assertOwned) => {
         for (const launch of runtimeLaunches)
           if (await (service.backend as TmuxBackend).cleanupPrivateRuntime(launch, assertOwned))
