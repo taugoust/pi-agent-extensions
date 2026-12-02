@@ -1435,20 +1435,25 @@ export default function backgroundJob(pi: ExtensionAPI) {
                   (!internal || record.metadata.childId === internal.childId),
               )
               .slice(0, params.limit ?? 20);
+            const present = [];
             for (const record of records) {
+              if (record.result) {
+                const marked = await service.store.markNotified(record.metadata.id);
+                if (marked === undefined) continue;
+              }
               reapedJobNames.set(
                 record.metadata.id,
                 record.metadata.name
                   ? preview(record.metadata.name, 80)
                   : preview(record.metadata.command, 80),
               );
-              if (record.result) await service.store.markNotified(record.metadata.id);
+              present.push(record);
             }
             response = toolResult(
-              records.length
-                ? records.map(recordLine).join("\n")
+              present.length
+                ? present.map(recordLine).join("\n")
                 : "No background jobs for this Pi session.",
-              { action: params.action, jobs: records.map(publicDetails) },
+              { action: params.action, jobs: present.map(publicDetails) },
             );
             break;
           }
