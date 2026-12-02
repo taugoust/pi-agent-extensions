@@ -25,6 +25,7 @@ import {
 } from "../shared/agentsh-mode.ts";
 import {
   BackgroundJobManager,
+  BackgroundJobNotFoundError,
   ReapReservation,
   withReapReservation,
   resolveExecutable,
@@ -1594,20 +1595,34 @@ export default function backgroundJob(pi: ExtensionAPI) {
           }
           case "reap": {
             const id = requireJobId(params);
-            const record = await service.get(id);
-            owned(record);
-            renderedJobName = record.metadata.name
-              ? preview(record.metadata.name, 80)
-              : preview(record.metadata.command, 80);
-            reapedJobNames.set(id, renderedJobName);
-            await service.reap(id);
-            quietState.consume(ctx, "job", id);
-            response = toolResult("Job reaped", {
-              action: params.action,
-              job_id: id,
-              name: renderedJobName,
-              reaped: true,
-            });
+            try {
+              const record = await service.get(id);
+              owned(record);
+              renderedJobName = record.metadata.name
+                ? preview(record.metadata.name, 80)
+                : preview(record.metadata.command, 80);
+              reapedJobNames.set(id, renderedJobName);
+              await service.reap(id);
+              quietState.consume(ctx, "job", id);
+              response = toolResult("Job reaped", {
+                action: params.action,
+                job_id: id,
+                name: renderedJobName,
+                reaped: true,
+              });
+            } catch (error) {
+              if (!(error instanceof BackgroundJobNotFoundError)) throw error;
+              response = toolResult(
+                error.message,
+                {
+                  action: params.action,
+                  job_id: id,
+                  error_code: error.code,
+                  reaped: false,
+                },
+                true,
+              );
+            }
             break;
           }
           case "cancel": {
