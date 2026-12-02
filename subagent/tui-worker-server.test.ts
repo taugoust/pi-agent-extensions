@@ -13,7 +13,36 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { workspaceIdentity } from "./acceptance.ts";
 import { callTuiWorker, applyTuiWorkerOperatorMode, workerRequest } from "./tui-worker-client.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
-import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
+import type { TuiWorkerManifest, TuiWorkerResponse } from "../shared/tui-worker-protocol.ts";
+
+async function waitForPromptReceipt(
+  next: () => Promise<TuiWorkerResponse>,
+): Promise<TuiWorkerResponse> {
+  const deadline = Date.now() + 2000;
+  let response = await next();
+  while (response.ok && response.receipt === "queued" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    response = await next();
+  }
+  assert.notEqual(
+    response.ok && response.receipt === "queued",
+    true,
+    "prompt dispatch stayed queued",
+  );
+  return response;
+}
+
+async function queuedPromptFailures(server: TuiWorkerServer) {
+  const notifications = await Promise.all(
+    server.state.events
+      .filter((event) => event.kind === "notification")
+      .map(async (event) => {
+        const artifact = (event.data as { artifact: string }).artifact;
+        return JSON.parse(await readFile(artifact, "utf8"));
+      }),
+  );
+  return notifications.filter((notice) => typeof notice.prompt_request_id === "string");
+}
 
 export function manifestAt(directory: string): TuiWorkerManifest {
   return {
@@ -1036,6 +1065,338 @@ test(
   },
 );
 
+test("prompt receipt is returned while a preceding control operation is held", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-held-control-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let releaseCompact!: () => void;
+  let compactStarted!: () => void;
+  const compactGate = new Promise<void>((resolve) => (releaseCompact = resolve));
+  const started = new Promise<void>((resolve) => (compactStarted = resolve));
+  let sends = 0;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send: () => {
+      sends++;
+    },
+    compact: async () => {
+      compactStarted();
+      await compactGate;
+    },
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    await server.start();
+    const compact = callTuiWorker(manifest, { operation: "compact" }, { requestId: "held" });
+    await started;
+    const capabilities = await callTuiWorker(manifest, { operation: "status" });
+    // Main has no capability field. The held-control invariant below still runs there.
+    const enqueueSupported = (capabilities.data as any).capabilities?.promptEnqueueAck;
+    if (enqueueSupported !== undefined) assert.equal(enqueueSupported, true);
+    const prompt = await callTuiWorker(
+      manifest,
+      { operation: "prompt", mode: "steer", message: "continue" },
+      { requestId: "queued-prompt", timeoutMs: 3000, enqueueAck: true },
+    ).catch((error) => {
+      throw new Error("Prompt enqueue acknowledgement failed", { cause: error });
+    });
+    assert.equal(prompt.ok, true);
+    assert.equal(prompt.receipt, "queued");
+    const receiptCount = Object.keys(server.state.receipts).length;
+    const queuedLookup = await callTuiWorker(manifest, {
+      operation: "receipt",
+      targetRequestId: "queued-prompt",
+    });
+    assert.equal(queuedLookup.ok, true);
+    assert.equal((queuedLookup.data as any).found, true);
+    assert.equal((queuedLookup.data as any).receipt.receipt, "queued");
+    assert.equal(
+      Object.keys(server.state.receipts).length,
+      receiptCount,
+      "lookup must be read-only",
+    );
+    const missingLookup = await callTuiWorker(manifest, {
+      operation: "receipt",
+      targetRequestId: "unknown-prompt",
+    });
+    assert.equal((missingLookup.data as any).found, false);
+    const forgedLookup = await callTuiWorker(
+      { ...manifest, controlToken: "0".repeat(64) },
+      { operation: "receipt", targetRequestId: "queued-prompt" },
+    );
+    assert.equal(forgedLookup.ok, false);
+    assert.equal(forgedLookup.code, "unauthorized");
+    assert.equal(sends, 0, "prompt side effects must remain serialized behind the held operation");
+    const { awaitTuiWorkerPromptDispatch } = await import("./tui-worker-client.ts");
+    let dispatchFinished = false;
+    const dispatchReceipt = awaitTuiWorkerPromptDispatch(manifest, prompt).then((receipt) => {
+      dispatchFinished = true;
+      return receipt;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(dispatchFinished, false, "response waiting must first wait for real dispatch");
+    const conflict = await callTuiWorker(
+      manifest,
+      { operation: "prompt", mode: "steer", message: "different" },
+      { requestId: "queued-prompt", enqueueAck: true, timeoutMs: 3000 },
+    );
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.code, "invalid", "same request ID must reject conflicting payload");
+    const unauthenticated = await callTuiWorker(
+      { ...manifest, controlToken: "0".repeat(64) },
+      { operation: "prompt", mode: "steer", message: "forged" },
+      { requestId: "forged-prompt", enqueueAck: true, timeoutMs: 3000 },
+    );
+    assert.equal(unauthenticated.ok, false);
+    assert.equal(unauthenticated.code, "unauthorized");
+    const cancellation = callTuiWorker(
+      manifest,
+      { operation: "cancel" },
+      { requestId: "cancel-after-queue" },
+    );
+    releaseCompact();
+    assert.equal((await compact).ok, true);
+    assert.equal((await cancellation).ok, true);
+    const deadline = Date.now() + 1000;
+    while (sends === 0 && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(sends, 1);
+    assert.equal((await dispatchReceipt).receipt, "accepted");
+    const completedLookup = await callTuiWorker(manifest, {
+      operation: "receipt",
+      targetRequestId: "queued-prompt",
+    });
+    assert.equal((completedLookup.data as any).receipt.receipt, "accepted");
+    assert.equal(
+      (
+        await callTuiWorker(
+          manifest,
+          { operation: "prompt", mode: "steer", message: "continue" },
+          { requestId: "queued-prompt", enqueueAck: true },
+        )
+      ).receipt,
+      "accepted",
+    );
+  } finally {
+    releaseCompact();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("prompt queued behind reap receives an explicit non-dispatch receipt", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-reap-queue-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let releaseCompact!: () => void;
+  let compactStarted!: () => void;
+  const compactGate = new Promise<void>((resolve) => (releaseCompact = resolve));
+  const started = new Promise<void>((resolve) => (compactStarted = resolve));
+  let sends = 0;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send: () => {
+      sends++;
+    },
+    compact: async () => {
+      compactStarted();
+      await compactGate;
+    },
+    prepareJobReap: async (preserve) => {
+      await preserve({ jobs: [] });
+      return () => {};
+    },
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    await server.start();
+    const compact = callTuiWorker(manifest, { operation: "compact" }, { requestId: "before-reap" });
+    await started;
+    const reap = callTuiWorker(
+      manifest,
+      { operation: "prepare_reap" },
+      { requestId: "queued-reap" },
+    );
+    const promptOperation = {
+      operation: "prompt" as const,
+      mode: "steer" as const,
+      message: "late",
+    };
+    const prompt = await callTuiWorker(manifest, promptOperation, {
+      requestId: "after-reap",
+      enqueueAck: true,
+    });
+    assert.equal(prompt.ok, true);
+    assert.equal(prompt.receipt, "queued");
+    releaseCompact();
+    assert.equal((await compact).ok, true);
+    assert.equal((await reap).ok, true);
+    const final = await waitForPromptReceipt(() =>
+      callTuiWorker(manifest, promptOperation, {
+        requestId: "after-reap",
+        enqueueAck: true,
+      }),
+    );
+    assert.equal(final.ok, false);
+    assert.equal(final.code, "sealed");
+    assert.equal(final.receipt, "failed");
+    assert.equal(sends, 0, "a prompt acknowledged before reap must not run after the seal");
+    const notices = await queuedPromptFailures(server);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].prompt_request_id, "after-reap");
+    assert.equal(notices[0].prompt_delivery, "not_dispatched");
+    assert.equal(notices[0].wake_parent, true);
+  } finally {
+    releaseCompact();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("queued prompt persistence failure stays observed and never replays", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-queued-persist-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let releaseCompact!: () => void;
+  let compactStarted!: () => void;
+  let sent!: () => void;
+  const compactGate = new Promise<void>((resolve) => (releaseCompact = resolve));
+  const started = new Promise<void>((resolve) => (compactStarted = resolve));
+  const dispatched = new Promise<void>((resolve) => (sent = resolve));
+  let sends = 0;
+  const adapter = {
+    isIdle: () => true,
+    send() {
+      sends++;
+      sent();
+    },
+    async compact() {
+      compactStarted();
+      await compactGate;
+    },
+    abort() {},
+    shutdown() {},
+  };
+  let server = new TuiWorkerServer(store, adapter);
+  const originalWrite = store.writeState.bind(store);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown) => unhandled.push(error);
+  process.on("unhandledRejection", onUnhandled);
+  const prompt = {
+    operation: "prompt" as const,
+    mode: "steer" as const,
+    message: "continue after held control",
+  };
+  try {
+    await server.start();
+    const compact = callTuiWorker(manifest, { operation: "compact" });
+    await started;
+    const queued = await callTuiWorker(manifest, prompt, {
+      requestId: "persist-failure",
+      enqueueAck: true,
+    });
+    assert.equal(queued.receipt, "queued");
+    store.writeState = (state) => {
+      if (sends) throw new Error("Fixture storage failure after dispatch");
+      originalWrite(state);
+    };
+    releaseCompact();
+    assert.equal((await compact).ok, true);
+    await dispatched;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+    assert.equal(sends, 1);
+    const unavailable = await callTuiWorker(manifest, { operation: "status" });
+    assert.equal(unavailable.ok, false);
+    assert.equal(unavailable.code, "unavailable");
+    assert.equal(store.readState().receipts["model:persist-failure"].response, undefined);
+    store.writeState = originalWrite;
+    await server.close();
+    server = new TuiWorkerServer(store, adapter);
+    await server.start();
+    const replay = await callTuiWorker(manifest, prompt, {
+      requestId: "persist-failure",
+      enqueueAck: true,
+    });
+    assert.equal(replay.ok, false);
+    assert.equal(replay.code, "ambiguous");
+    assert.equal(sends, 1);
+  } finally {
+    releaseCompact();
+    store.writeState = originalWrite;
+    await server.close();
+    process.removeListener("unhandledRejection", onUnhandled);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("queued prompt recovered after reload is definitively not dispatched", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-queued-recovery-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  const request = workerRequest(
+    manifest,
+    { operation: "prompt", mode: "steer", message: "resume", acknowledgment: "enqueue" },
+    "interrupted-queue",
+  );
+  const { token: _token, ...publicRequest } = request;
+  const digest = createHash("sha256").update(JSON.stringify(publicRequest)).digest("hex");
+  const state = store.readState();
+  state.receipts["model:interrupted-queue"] = {
+    digest,
+    response: {
+      protocol: 1,
+      requestId: request.requestId,
+      workerEpoch: request.workerEpoch,
+      ok: true,
+      receipt: "queued",
+      sequence: state.sequence,
+      data: { operation: "prompt", status: "queued" },
+    },
+  };
+  store.writeState(state);
+  let sends = 0;
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send: () => {
+      sends++;
+    },
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    assert.equal(
+      store.readState().receipts["model:interrupted-queue"].response?.code,
+      "unavailable",
+      "reload must convert an unstarted queue into a definitive non-dispatch receipt",
+    );
+    await server.start();
+    const receipt = await callTuiWorker(
+      manifest,
+      { operation: "prompt", mode: "steer", message: "resume" },
+      { requestId: "interrupted-queue", enqueueAck: true },
+    );
+    assert.equal(receipt.ok, false);
+    assert.equal(receipt.receipt, "failed");
+    assert.equal(sends, 0, "reload must not replay acknowledged queued prompts");
+    const notices = await queuedPromptFailures(server);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].prompt_request_id, "interrupted-queue");
+    assert.equal(notices[0].prompt_delivery, "not_dispatched");
+    assert.equal(notices[0].wake_parent, true);
+  } finally {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test(
   "child-hosted control reconnects, deduplicates, observes direct work and seals idle " + "reap",
   async () => {
@@ -1092,8 +1453,15 @@ test(
         mode: "steer" as const,
         message: "/permission-gate off",
       };
-      const receipt = await callTuiWorker(manifest, prompt, { requestId: "same" });
+      const receipt = await waitForPromptReceipt(() =>
+        callTuiWorker(manifest, prompt, { requestId: "same" }),
+      );
       assert.equal(receipt.ok, true);
+      assert.equal(
+        receipt.receipt,
+        "accepted",
+        "legacy callers retain their existing prompt receipt",
+      );
       assert.deepEqual(await callTuiWorker(manifest, prompt, { requestId: "same" }), receipt);
       assert.equal(sends, 1);
       assert.equal(
@@ -1185,11 +1553,16 @@ test(
     const request = (id: string) =>
       workerRequest(
         manifest,
-        { operation: "prompt", mode: "interrupt", message: "replacement" },
+        {
+          operation: "prompt",
+          mode: "interrupt",
+          message: "replacement",
+          acknowledgment: "enqueue",
+        },
         id,
       );
     try {
-      const timeout = await server.handle(request("timeout"));
+      const timeout = await waitForPromptReceipt(() => server.handle(request("timeout")));
       assert.equal(timeout.code, "interrupt_incomplete");
       assert.match(timeout.message, /timeout/);
       assert.deepEqual(timeout.data, { abortRequested: true, replacementDispatched: false });
@@ -1199,14 +1572,14 @@ test(
       await server.close();
       server = new TuiWorkerServer(store, adapter, 25);
       assert.deepEqual(
-        await server.handle(request("timeout")),
+        await waitForPromptReceipt(() => server.handle(request("timeout"))),
         timeout,
         "reload replay lost definitive partial receipt",
       );
       assert.equal(aborts, 1);
       assert.equal(sends, 0);
       assert.equal(
-        (await server.handle(request("explicit-retry"))).ok,
+        (await waitForPromptReceipt(() => server.handle(request("explicit-retry")))).ok,
         true,
         "explicit new-ID retry at idle failed",
       );
@@ -1215,20 +1588,20 @@ test(
       behavior = () => {
         throw new Error("abort failed");
       };
-      const failed = await server.handle(request("abort-error"));
+      const failed = await waitForPromptReceipt(() => server.handle(request("abort-error")));
       assert.equal(failed.code, "interrupt_incomplete");
       assert.match(failed.message, /cancellation may have occurred/);
       behavior = () => {
         idle = true;
         server.running(true);
       };
-      const raced = await server.handle(request("local-input"));
+      const raced = await waitForPromptReceipt(() => server.handle(request("local-input")));
       assert.equal(raced.code, "interrupt_incomplete");
       assert.equal(server.state.active, true, "new local input reservation was lost");
       behavior = () => {
         void server.close();
       };
-      const closed = await server.handle(request("shutdown"));
+      const closed = await waitForPromptReceipt(() => server.handle(request("shutdown")));
       assert.equal(closed.code, "interrupt_incomplete");
       assert.equal(
         store.readState().receipts["model:shutdown"].response?.code,
@@ -1701,7 +2074,9 @@ test("known prompt refusal stays idle; uncertain dispatch remains non-replayable
       mode: "interrupt" as const,
       message: "replacement",
     };
-    const refused = await callTuiWorker(manifest, prompt, { requestId: "interrupt" });
+    const refused = await waitForPromptReceipt(() =>
+      callTuiWorker(manifest, prompt, { requestId: "interrupt" }),
+    );
     assert.equal(refused.ok, false);
     assert.equal(refused.code, "interrupt_incomplete");
     assert.match(refused.message, /Cancellation was requested; replacement was not dispatched/);

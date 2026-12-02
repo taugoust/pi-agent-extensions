@@ -560,11 +560,12 @@ export default function rootTest(pi: ExtensionAPI) {
       dashboard.items.some((item: any) => item.taskId === saved.child.taskId),
       "Reload lost normal Agents visibility",
     );
-    await execute(ctx, {
+    const prompt = await execute(ctx, {
       operation: "prompt",
       child_id: state.child.childId,
       message: "STEER_MANAGED_GOAL",
     });
+    assert.equal(prompt.details?.prompt_receipt, "queued");
     const group = await execute(ctx, { operation: "status", job_id: state.child.jobId });
     const manifest = manifestFor(group.details.group);
     const deadline = Date.now() + 30_000;
@@ -607,6 +608,7 @@ export default function rootTest(pi: ExtensionAPI) {
     return {
       managedGoal: true,
       ordinarySteering: true,
+      promptEnqueueAck: true,
       reloadRebound: true,
       sameTask: true,
       completed: true,

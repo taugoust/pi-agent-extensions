@@ -46,6 +46,15 @@ test("bounded commands preserve model text as data, including slash-looking inst
   assert.equal(parseTuiWorkerRequest(idle as any).operation, "idle_decision");
   assert.throws(() => parseTuiWorkerRequest({ ...idle, choice: "yes" } as any));
   assert.deepEqual(decodeTuiWorkerRequest(Buffer.from(JSON.stringify(request))), request);
+  assert.equal(
+    parseTuiWorkerRequest({ ...request, acknowledgment: "enqueue" }).acknowledgment,
+    "enqueue",
+  );
+  assert.throws(() => parseTuiWorkerRequest({ ...request, acknowledgment: "replay" }));
+  assert.deepEqual(
+    parseTuiWorkerRequest({ ...identity, operation: "receipt", targetRequestId: "prompt-1" }),
+    { ...identity, operation: "receipt", targetRequestId: "prompt-1" },
+  );
   // Protocol deliberately has no operator mode operation or command-dispatch flag.
   assert.throws(() =>
     parseTuiWorkerRequest({ ...identity, operation: "set_gate_mode", mode: "off" }),
