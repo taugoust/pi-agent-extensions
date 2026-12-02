@@ -165,6 +165,78 @@ export function diagnosticReport(text: string): string {
   ].join("\n\n");
 }
 
+function utf8Head(value: string, maximum: number): string {
+  let bytes = Buffer.from(value, "utf8").subarray(0, maximum);
+  while (bytes.length > 0 && bytes.length < Buffer.byteLength(value, "utf8")) {
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      break;
+    } catch {
+      bytes = bytes.subarray(0, -1);
+    }
+  }
+  return bytes.toString("utf8");
+}
+
+function utf8Tail(value: string, maximum: number): string {
+  const source = Buffer.from(value, "utf8");
+  let bytes = source.subarray(Math.max(0, source.length - maximum));
+  while (bytes.length > 0) {
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      break;
+    } catch {
+      bytes = bytes.subarray(1);
+    }
+  }
+  return bytes.toString("utf8");
+}
+
+export function sanitizedFailureStderr(stderr: unknown, maximumBytes = 4 * 1024): string {
+  if (typeof stderr !== "string") return "";
+  const cleaned = cleanText(stderr);
+  if (!cleaned) return "";
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*Error:\s*/i, "").trim())
+    .filter(Boolean);
+  const selectedLines = lines.length > 8 ? [...lines.slice(0, 2), ...lines.slice(-6)] : lines;
+  const selected = selectedLines.join("\n");
+  if (Buffer.byteLength(selected, "utf8") <= maximumBytes) return selected;
+  const first = selectedLines.slice(0, 2).join("\n");
+  const last = selectedLines.slice(-6).join("\n");
+  const headBytes = Math.floor((maximumBytes - 1) / 2);
+  const tailBytes = maximumBytes - headBytes - 1;
+  return [utf8Head(first, headBytes), utf8Tail(last, tailBytes)].filter(Boolean).join("\n");
+}
+
+function failureDetails(result: any): string {
+  const exitCode = result?.exitCode ?? result?.exit_code;
+  const stopReason = String(result?.stopReason ?? result?.stop_reason ?? "").toLowerCase();
+  const terminalState = String(result?.terminal?.state ?? "").toLowerCase();
+  if (exitCode === -1 || ["pending", "running"].includes(result?.backgroundState)) return "";
+
+  const failed =
+    result?.failed === true ||
+    (Number.isFinite(exitCode) && exitCode !== 0) ||
+    ["error", "aborted", "timeout", "failed"].includes(stopReason) ||
+    ["error", "aborted", "timeout", "failed", "timed_out"].includes(terminalState);
+  const succeeded =
+    result?.failed === false ||
+    exitCode === 0 ||
+    ["stop", "completed"].includes(stopReason) ||
+    terminalState === "completed";
+  const inferredError =
+    !failed &&
+    !succeeded &&
+    typeof result?.errorMessage === "string" &&
+    result.errorMessage.trim().length > 0;
+  if (!(failed || inferredError)) return "";
+
+  const stderr = sanitizedFailureStderr(result.stderr);
+  return stderr ? `Failure details:\n${stderr}` : "";
+}
+
 export function extractRetainedSubagentReports(source: unknown): RetainedSubagentReport[] {
   const object = source && typeof source === "object" ? (source as any) : undefined;
   const symbolReports = object?.[RETAINED_REPORTS];
@@ -206,15 +278,17 @@ export function extractRetainedSubagentReports(source: unknown): RetainedSubagen
         : []),
     ].join("\n");
     const text =
-      cleanText([metadata, rawText].filter(Boolean).join("\n\n")) || "(no visible terminal report)";
+      cleanText([metadata, rawText, failureDetails(result)].filter(Boolean).join("\n\n")) ||
+      "(no visible terminal report)";
     const visibleBytes = Buffer.byteLength(text, "utf8");
     const rawBytes = Buffer.byteLength(String(rawText), "utf8");
     const declaredTotal = Number(result?.final_total_bytes ?? result?.finalTotalBytes);
     const declaredTruncated = result?.final_truncated === true || result?.finalTruncated === true;
-    const totalBytes =
+    const missingBytes =
       declaredTruncated && Number.isSafeInteger(declaredTotal) && declaredTotal > rawBytes
-        ? declaredTotal
-        : visibleBytes;
+        ? declaredTotal - rawBytes
+        : 0;
+    const totalBytes = visibleBytes + missingBytes;
     const explicitChild = Number.isSafeInteger(result?.child)
       ? Number(result.child)
       : Number.isSafeInteger(result?.step)
