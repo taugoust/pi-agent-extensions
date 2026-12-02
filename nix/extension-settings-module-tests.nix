@@ -278,12 +278,12 @@ assert memoryDefaults.home.file ? ".pi/agent/extensions/shared";
 assert
   memoryDefaultJSON == {
     autoLearn = true;
-    consolidationModel = "openai-codex/gpt-6-luna";
+    consolidationModel = "cheap";
   };
 assert
   memoryNamedFalseJSON == {
     autoLearn = false;
-    consolidationModel = "openai-codex/gpt-6-luna";
+    consolidationModel = "cheap";
   };
 assert
   memoryOverrideJSON == {
