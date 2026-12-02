@@ -118,8 +118,7 @@ export async function completeMergedWorktree(
       pr,
       readFetchRemoteUrls,
     );
-    if (!worktree) return undefined;
-    if (!goalId) return `Its worktree ${worktree.path} is marked complete.`;
+    if (!worktree || !goalId) return undefined;
     const parsed = parsePrRef(pr.ref);
     const permissionGuard = async () => {
       if (!(await mergedPrCleanupStillAuthorized(ctx!, goalId, parsed.ref)))
@@ -232,10 +231,21 @@ async function mergedPrCleanupStillAuthorized(
     (entry) => entry?.type === "custom" && entry.customType === "goal-state",
   );
   const index = states.findLastIndex((entry) => entry.data?.goal?.id === goalId);
-  if (index < 0 || states.slice(index + 1).some((entry) => entry.data?.goal === null)) return false;
+  if (index < 0 || clearedAfterGoal(states, index, goalId)) return false;
   const goal = states[index].data.goal;
   if (goal.status !== "active" && goal.status !== "complete") return false;
   return goal.prs?.some((pr: GoalPr) => pr.ref === ref && pr.state === "merged") ?? false;
+}
+
+function clearedAfterGoal(states: any[], goalIndex: number, goalId: string): boolean {
+  for (let index = goalIndex + 1; index < states.length; index++) {
+    if (states[index].data?.goal !== null) continue;
+    const previousGoal = states
+      .slice(0, index)
+      .findLast((entry) => entry.data?.goal && typeof entry.data.goal.id === "string")?.data.goal;
+    if (previousGoal?.id === goalId) return true;
+  }
+  return false;
 }
 
 async function readFetchRemoteUrls(repository: string): Promise<string[]> {

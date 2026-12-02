@@ -306,6 +306,11 @@ test("blocked merged cleanup retries after restore without another PR event", as
     f.ctx.cwd = "/outside/target";
     f.ctx.isIdle = () => false;
     f.ctx.hasPendingMessages = () => true;
+    assert.equal(await completeMergedWorktree(f.ctx, pr), undefined);
+    assert.equal(
+      (await ownedWorktrees("offline")).find((row) => row.taskId === taskId).completion,
+      undefined,
+    );
     const result = await completeMergedWorktree(f.ctx, pr, f.runtime.activeGoal.id);
     assert.match(result, /cleanup is blocked/);
     const originalOid = (await ownedWorktrees("offline"))[0].completion.branchOid;
@@ -354,6 +359,27 @@ test("blocked merged cleanup retries after restore without another PR event", as
       () => {},
       new AbortController().signal,
     );
+    assert.ok(await import("node:fs/promises").then(({ stat }) => stat(worktree)));
+
+    const completedA = { ...pausedGoal, status: "complete", prs: [pr] };
+    const activeB = { ...completedA, id: "goal-b", status: "active", prs: [] };
+    const untracked = join(worktree, "untracked-from-next-goal");
+    writeFileSync(untracked, "keep this artifact\\n");
+    restored.ctx.sessionManager.getBranch = () => [
+      goalEntry(completedA),
+      goalEntry(activeB),
+      goalEntry(null),
+    ];
+    await restored.runtime.retryMergedWorktrees?.(
+      restored.ctx,
+      () => {},
+      new AbortController().signal,
+    );
+    const blockedAfterGoalBClear = (await ownedWorktrees("offline")).find(
+      (row) => row.taskId === taskId,
+    ).completion.blockedReason;
+    assert.match(blockedAfterGoalBClear, /remaining files/i);
+    rmSync(untracked);
     assert.ok(await import("node:fs/promises").then(({ stat }) => stat(worktree)));
 
     const completed = { ...restored.runtime.activeGoal, status: "complete" };

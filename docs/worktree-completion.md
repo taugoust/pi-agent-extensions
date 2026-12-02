@@ -87,14 +87,16 @@ evidence blocks cleanup. Checks are repeated immediately before destructive Git 
 Git/filesystem operations do not provide an atomic lock against arbitrary non-cooperating external
 processes, so this does not claim an OS-wide transaction.
 
-Manual `/worktree complete` remains mark-only and never creates an automatic cleanup request.
-Pending merged-PR requests retry only at `agent_settled` and after session restoration has bound and
-restored the owner context. There is no periodic scanner, model wake, or goal activation. Completed
-goals may finish an already-authorized cleanup request. Paused or safety-stopped goals defer it
-until an authorized resume; missing, cleared, ambiguous or unreadable goal state, and a removed or
-no-longer merged PR, also defer without mutation. Retry operations serialize overlapping boundaries
-and are fenced by session/context replacement and shutdown. A new boundary is retained if an older
-retry is still unwinding.
+Manual `/worktree complete` remains mark-only and never creates an automatic cleanup request. Old
+blocked markers without merged-PR request metadata are not migrated or retried; use manual guarded
+`/worktree cleanup` or reap after reviewing the blocker. Pending merged-PR requests retry only at
+`agent_settled` and after session restoration has bound and restored the owner context. There is no
+periodic scanner, model wake, or goal activation. Completed goals may finish an already-authorized
+cleanup request. Paused or safety-stopped goals defer it until an authorized resume; missing,
+cleared, ambiguous or unreadable goal state, and a removed or no-longer merged PR, also defer
+without mutation. Retry operations serialize overlapping boundaries and are fenced by
+session/context replacement and shutdown. A new boundary is retained if an older retry is still
+unwinding.
 
 Confirmation remains mandatory on both manual command and service paths. Cancellation/context
 replacement invalidates the operation. Automatic cleanup is limited to the explicit durable

@@ -60,14 +60,15 @@ export function registerGoalLifecycle(
   let lifecycleAbort = new AbortController();
   const createSessionGuard = (ctx: StatusContext) => {
     const generation = lifecycleGeneration;
-    const session = ctx.sessionManager;
+    const sessionId = ctx.sessionManager?.getSessionId();
     const signal = lifecycleAbort.signal;
     return () => {
       if (
         !sessionActive ||
         signal.aborted ||
         generation !== lifecycleGeneration ||
-        ctx.sessionManager !== session
+        !sessionId ||
+        ctx.sessionManager?.getSessionId() !== sessionId
       )
         throw new Error("Goal session changed during merged worktree cleanup");
     };
