@@ -603,6 +603,41 @@ test("reaps authenticated root and nested owner records without deleting branche
       true,
     );
   }));
+for (const state of ["removed", "source-directory", "registered", "present"])
+  test(`missing source checkout respects target lifecycle guards (${state})`, async () =>
+    fixture(async (root, records) => {
+      const target = records[1],
+        repository = target.repo,
+        source = join(root, "source-coordinator");
+      await git(["worktree", "add", "-b", "pi/source-coordinator", source], repository);
+      await saveOwnedWorktree({ ...target, repo: source });
+      const missingTarget = state === "removed" || state === "source-directory";
+      if (missingTarget) await git(["worktree", "remove", target.path], repository);
+      if (state === "registered") await fs.rm(target.path, { recursive: true });
+      await git(["worktree", "remove", source], repository);
+      if (state === "source-directory") await fs.mkdir(source);
+      const request = req(records);
+      if (missingTarget) {
+        const report = await reapOwnedWorktrees(request);
+        assert.equal(report.blocked.length, 0);
+        assert.ok(report.removed.includes(target.path));
+        const row = (await ownedWorktrees(target.ownerSessionId)).find(
+          (record) => record.taskId === target.taskId,
+        );
+        assert.equal(row.reap.phase, "cleaned");
+      } else {
+        await assert.rejects(reapOwnedWorktrees(request), (error) => {
+          assert.ok(error instanceof WorktreeReapError);
+          assert.ok(error.report.blocked.some((record) => record.path === target.path));
+          assert.equal(error.report.removed.includes(target.path), false);
+          return true;
+        });
+      }
+      assert.equal(
+        (await git(["rev-parse", target.branch], repository)).trim(),
+        target.unmergedOid,
+      );
+    }));
 test("nested cleanup reconciles after its source coordinator checkout has been removed", async () =>
   fixture(async (root, records) => {
     const parent = records[0],

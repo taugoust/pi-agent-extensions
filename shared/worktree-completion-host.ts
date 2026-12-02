@@ -224,23 +224,11 @@ export function ownedWorktreeCompletionHost(
       throw new Error("Harness worktree provenance unavailable");
     if ((await fs.realpath(r.commonDir)) !== r.commonDir)
       throw new Error("Repository identity changed");
-    let repository = r.repo;
-    try {
-      if ((await fs.realpath(repository)) !== repository)
-        throw new Error("Repository identity changed");
-    } catch (error: any) {
-      // A nested record may have been provisioned from the coordinator root.
-      // After verified root-last cleanup that source no longer exists. Only
-      // reconcile a durably removed target through its stable common Git dir.
-      if (
-        error.code !== "ENOENT" ||
-        exists ||
-        !r.reap ||
-        !["worktree-removed", "cleaned"].includes(r.reap.phase)
-      )
-        throw error;
-      repository = r.commonDir;
-    }
+    // A missing nested checkout may outlive its source coordinator checkout,
+    // even before a reap marker exists. Inspect its stable common Git directory.
+    const repository = exists ? r.repo : r.commonDir;
+    if ((await fs.realpath(repository)) !== repository)
+      throw new Error("Repository identity changed");
     const common = (
       await worktreeGit(
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
