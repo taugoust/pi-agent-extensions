@@ -5140,6 +5140,7 @@ export class TuiNativeManager {
           child_id: c.childId,
           prompt_receipt: result.receipt,
           prompt_request_id: result.requestId,
+          prompt_sequence: result.sequence,
         },
       );
     }

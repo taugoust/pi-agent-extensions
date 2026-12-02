@@ -103,7 +103,7 @@ export class TuiWorkerServer {
   private socketInode?: number;
   private lockHeld = false;
   private queue: Promise<unknown> = Promise.resolve();
-  private queuedPromptInFlight = new Set<string>();
+  private queuedPromptInFlight = new Map<string, TuiWorkerResponse>();
   private cancelInProgress = false;
   private closing = false;
   private failed = false;
@@ -938,7 +938,7 @@ export class TuiWorkerServer {
   }
   private failQueuedPrompts(): void {
     const failures: TuiWorkerResponse[] = [];
-    for (const receiptKey of this.queuedPromptInFlight) {
+    for (const receiptKey of this.queuedPromptInFlight.keys()) {
       const receipt = this.state.receipts[receiptKey];
       if (receipt?.response?.receipt !== "queued") continue;
       receipt.response = {
@@ -969,13 +969,8 @@ export class TuiWorkerServer {
       if (prior.digest !== digest)
         return fail("invalid", "Request ID reused with different payload");
       if (prior.response) return prior.response;
-      if (this.queuedPromptInFlight.has(receiptKey))
-        return this.response(r, {
-          ok: true,
-          receipt: "queued",
-          sequence: this.state.sequence,
-          data: { operation: r.operation, status: "queued" },
-        });
+      const pending = this.queuedPromptInFlight.get(receiptKey);
+      if (pending) return pending;
       return fail(
         "ambiguous",
         "Prior dispatch has no confirmed receipt.\nDo not replay automatically.",
@@ -992,17 +987,35 @@ export class TuiWorkerServer {
     const queued = this.response(r, {
       ok: true,
       receipt: "queued",
-      sequence: this.state.sequence,
-      data: { operation: r.operation, status: "queued" },
+      sequence: this.state.sequence + 1,
+      data: { operation: "prompt", status: "queued" },
     });
+    this.state.autoContinuation = {
+      used: this.state.autoContinuation?.used ?? false,
+      inhibited: true,
+    };
     this.state.receipts[receiptKey] = { digest, response: queued };
+    this.queuedPromptInFlight.set(receiptKey, queued);
     try {
-      this.persist();
+      this.event("prompt_queued", { requestId: r.requestId });
     } catch (error) {
-      delete this.state.receipts[receiptKey];
+      this.queuedPromptInFlight.delete(receiptKey);
+      const failure = {
+        ...queued,
+        ok: false,
+        code: "unavailable",
+        receipt: "failed",
+        message: "Prompt enqueue persistence failed. It was not dispatched.",
+        data: { operation: "prompt", status: "not_dispatched" },
+      } as TuiWorkerResponse;
+      this.state.receipts[receiptKey] = { digest, response: failure };
+      try {
+        this.persist();
+      } catch {
+        this.failed = true;
+      }
       throw error;
     }
-    this.queuedPromptInFlight.add(receiptKey);
     const work = this.queue
       .catch(() => undefined)
       .then(() => this.dispatch(r, true))
@@ -1075,13 +1088,7 @@ export class TuiWorkerServer {
       const receipt = target?.response
         ? target.response
         : target && this.queuedPromptInFlight.has(targetKey)
-          ? this.response(r, {
-              requestId: r.targetRequestId,
-              ok: true,
-              receipt: "queued",
-              sequence: this.state.sequence,
-              data: { operation: "prompt", status: "queued" },
-            })
+          ? this.queuedPromptInFlight.get(targetKey)
           : target
             ? this.response(r, {
                 requestId: r.targetRequestId,

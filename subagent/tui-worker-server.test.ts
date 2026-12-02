@@ -1104,6 +1104,9 @@ test("prompt receipt is returned while a preceding control operation is held", a
     });
     assert.equal(prompt.ok, true);
     assert.equal(prompt.receipt, "queued");
+    assert.equal(prompt.sequence, server.state.sequence);
+    assert.equal(server.state.events.at(-1)?.kind, "prompt_queued");
+    assert.equal(server.state.autoContinuation?.inhibited, true);
     const receiptCount = Object.keys(server.state.receipts).length;
     const queuedLookup = await callTuiWorker(manifest, {
       operation: "receipt",

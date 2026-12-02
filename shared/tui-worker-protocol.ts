@@ -223,6 +223,7 @@ export type TuiWorkerEvent = {
   kind:
     | "ready"
     | "running"
+    | "prompt_queued"
     | "settled"
     | "verification_settled"
     | "notification"
