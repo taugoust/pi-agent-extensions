@@ -194,6 +194,13 @@ const GUIDANCE_PREFIX =
   "Worker guidance is pending. For structured requests use guidance list and reply to the exact " +
   "authenticated target; subagent operation=prompt with child_id is only for legacy notices, " +
   "not an awaited guidance answer or permission.\n";
+const NOTICE_GUIDANCE_PREFIX =
+  "A worker asked for a decision. It has no guidance list record. " +
+  "Answer with subagent operation=prompt and its child_id.\n";
+/** Only structured broker requests have guidance list records. */
+function guidancePrefix(updates: QuietUpdate[]): string {
+  return updates.some((update) => update.guidance) ? GUIDANCE_PREFIX : NOTICE_GUIDANCE_PREFIX;
+}
 
 // ---------------------------------------------------------------------------
 // Preferences: environment kill switch and declarative defaults
@@ -407,7 +414,8 @@ function completionBatchBytes(updates: QuietUpdate[]): number {
 }
 /** Size of a guidance wake: message content plus details. */
 function guidanceBatchBytes(updates: QuietUpdate[]): number {
-  return bytes(GUIDANCE_PREFIX + JSON.stringify(updates)) + bytes(JSON.stringify({ updates }));
+  const content = guidancePrefix(updates) + JSON.stringify(updates);
+  return bytes(content) + bytes(JSON.stringify({ updates }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1188,7 +1196,7 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
 /** Mark the batch as dispatching, send it, then wait for the logged message as acknowledgement. */
 function dispatchGuidance(hub: Hub, items: Item[], delayMs: number): void {
   const updates = items.map((i) => i.data),
-    content = GUIDANCE_PREFIX + JSON.stringify(updates);
+    content = guidancePrefix(updates) + JSON.stringify(updates);
   if (!markDispatching(hub, items)) {
     schedule(hub, 1000);
     return;

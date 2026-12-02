@@ -735,6 +735,29 @@ test(
         assert.equal(f.reads(), 1);
         assert.equal(f.kills(), 0);
       });
+      const removedPane = (listed: string) => {
+        const backend = new TuiWorkerTmux();
+        (backend as any).run = async (_socket: string, args: string[]) => {
+          if (args.at(-1) === "#{pid}") return String(process.pid);
+          if (args.at(-1)?.includes("#{pane_dead}"))
+            throw Object.assign(new Error("can't find pane"), { code: 1 });
+          if (args[0] === "list-panes") return listed;
+          throw new Error(`Unexpected tmux command: ${args.join(" ")}`);
+        };
+        return backend;
+      };
+      await t.test("a removed pane whose process is gone counts as gone", async () => {
+        const result = await removedPane("%7\n%9").inspect(manifest);
+        assert.equal(result.dead, true);
+        assert.equal(result.gone, true);
+      });
+      await t.test("a removed pane whose process is live is not proof", async () => {
+        await assert.rejects(removedPane("%7\n%9").inspect(liveManifest));
+      });
+      await t.test("a still listed pane that fails inspection is not proof", async () => {
+        const paneId = manifest.placement.paneId;
+        await assert.rejects(removedPane(`%7\n${paneId}`).inspect(manifest));
+      });
       await t.test("empty PID reap preserves owner and epoch guards at mutation", async () => {
         const reapRoot = join(root, "empty-pid-reap");
         const reapManifest = { ...manifest, sessionFile: join(reapRoot, "session.jsonl") };

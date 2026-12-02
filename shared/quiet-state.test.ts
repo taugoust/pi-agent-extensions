@@ -225,6 +225,8 @@ assert.equal(
 );
 assert.match(guidance.messages[0].message.content, /operation=prompt/);
 assert.match(guidance.messages[0].message.content, /child_id/);
+// Notices without a broker record must not send the parent to guidance list.
+assert.doesNotMatch(guidance.messages[0].message.content, /use guidance list/);
 await guidance.emit("session_shutdown", { reason: "reload" });
 const rateReload = fixture();
 const quietRateReload = installQuietState(rateReload.pi, 5);
