@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reloadRoot, RootReloadError } from "./tui-root-reload.ts";
 import type { ReloadIO, ReloadEvent, ReloadRequest } from "./tui-root-reload.ts";
+import { captureRootPane } from "./tui-root-wait.ts";
+import type { RootPaneStatus } from "./tui-root-wait.ts";
 
 const priorEpoch = JSON.stringify({ pid: 123, session: "root", id: "old" });
 const nextEpoch = JSON.stringify({ pid: 123, session: "root", id: "new" });
@@ -19,6 +21,8 @@ function reloadFixture() {
   const fixture = {
     files,
     sent,
+    paneStatus: { dead: false } as RootPaneStatus,
+    paneChecks: 0,
     get request(): ReloadRequest {
       return JSON.parse(files.get("result.reload-request")!);
     },
@@ -52,7 +56,14 @@ function reloadFixture() {
         else assert.fail(`Unexpected command ${text}`);
       },
       async capture() {
-        return pane;
+        return captureRootPane({
+          description: "parent reload to complete",
+          readPaneStatus: async () => {
+            fixture.paneChecks++;
+            return fixture.paneStatus;
+          },
+          capturePane: async () => pane,
+        });
       },
       async read(path) {
         if (files.has(path)) return files.get(path)!;
@@ -84,6 +95,40 @@ async function failure(fixture: ReturnType<typeof reloadFixture>) {
 }
 
 const ready: Scenario = (fixture) => fixture.ready();
+
+for (const stage of ["readiness", "acceptance", "replacement", "completion"]) {
+  test(`pane death interrupts root reload during ${stage} on its first observation`, async () => {
+    const fixture = reloadFixture();
+    fixture.configure(stage === "readiness" ? () => {} : ready, (fixture) => {
+      if (stage === "replacement" || stage === "completion") fixture.event("shutdown");
+      if (stage === "completion") {
+        fixture.files.set("result.epoch", nextEpoch);
+        fixture.event("start", nextEpoch);
+      }
+    });
+    const pause = fixture.io.pause;
+    fixture.io.pause = async () => {
+      await pause();
+      if (fixture.io.now() === 200) {
+        fixture.paneStatus = { dead: true, exitStatus: "139", exitSignal: "SEGV" };
+        fixture.render("deterministic root crash diagnostic");
+      }
+    };
+    await assert.rejects(fixture.run(), (error: Error) => {
+      assert.ok(!(error instanceof RootReloadError));
+      assert.match(error.message, /139/);
+      assert.match(error.message, /SEGV/);
+      assert.ok(error.message.includes("deterministic root crash diagnostic"));
+      return true;
+    });
+    assert.equal(fixture.io.now(), 200);
+    assert.equal(fixture.paneChecks, stage === "readiness" ? 3 : 4);
+    assert.equal(
+      fixture.sent.filter((text) => text === "/reload").length,
+      stage === "readiness" ? 0 : 1,
+    );
+  });
+}
 
 test("root reload sends one builtin command after journal and rendered readiness", async () => {
   const fixture = reloadFixture();
