@@ -3260,6 +3260,19 @@ export default function (pi: ExtensionAPI) {
       activeSessionId = sessionId;
       if (process.env.PI_DEDICATED_GOAL_CHILD !== "1") {
         const runtimeId = randomUUID();
+        /** Ends a stopped coordinator's process. A worker too old to exit keeps the
+         * previous behavior: it idles until resumed or reaped. */
+        const exitStoppedCoordinator = async (
+          manager: NonNullable<ReturnType<typeof nativeTui>>,
+          child: DelegatedGoalChild,
+          entryId: string,
+        ) => {
+          try {
+            await manager.exitGoalWorker(sessionId, child, entryId);
+          } catch (error) {
+            if (!/Unknown worker operation/.test(String(error))) throw error;
+          }
+        };
         const managedHandle = (
           entry: Readonly<DelegatedGoalEntry>,
           child: DelegatedGoalChild,
@@ -3315,7 +3328,11 @@ export default function (pi: ExtensionAPI) {
                 expectedPolicyRevision,
                 expectedActivationId,
               }),
-            stop: () => manager.stopGoal(sessionId, child, entry.id),
+            stop: async (completion) => {
+              await manager.stopGoal(sessionId, child, entry.id);
+              // A completed coordinator still owes its final report, so it stays until reaped.
+              if (!completion) await exitStoppedCoordinator(manager, child, entry.id);
+            },
           };
         };
         delegatedGoalGlobal.__paeDelegatedGoalExecutorV1 = createDelegatedGoalExecutor({

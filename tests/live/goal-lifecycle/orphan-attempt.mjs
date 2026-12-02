@@ -152,11 +152,11 @@ check(r.ok && json(r.body)?.goal?.status === "paused", "pause while a worker run
 const recorded = coordinatorRow(goalId).child;
 log(`recorded attempt ${recorded.attempt} task ${recorded.taskId}`);
 // On eliza the recorded coordinator is gone, so resume must launch a new attempt.
+// Pause ends the coordinator. Kill it only if an older build left it running.
 const pids = coordinatorPids(goalId);
-check(pids.length > 0, `coordinator runs before the kill (${pids.join(" ")})`);
-spawnSync("kill", ["-KILL", ...pids.map(String)]);
+if (pids.length) spawnSync("kill", ["-KILL", ...pids.map(String)]);
 await sleep(5000);
-check(coordinatorPids(goalId).length === 0, "coordinator killed");
+check(coordinatorPids(goalId).length === 0, "the recorded coordinator is gone");
 
 // Make an attempt the Goal never records, like a resume that failed after launching.
 let orphan;
