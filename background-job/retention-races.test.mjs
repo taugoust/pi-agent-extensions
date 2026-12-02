@@ -336,6 +336,7 @@ try {
       }
       await independentReap?.catch(() => undefined);
     }
+    await store.remove(heldOutputId);
   }
 
   // A slow cross-session reap must not block reading another job.
@@ -372,6 +373,7 @@ try {
       releaseReap.resolve();
       await slowReap;
     }
+    await store.remove(unrelatedOutputId);
   }
 
   // Retrieval owns the per-job lock from snapshot through timestamp publication.

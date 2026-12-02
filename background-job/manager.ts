@@ -414,18 +414,25 @@ export class BackgroundJobManager {
 
     const records = await this.list(1000, false);
     await this.prune(records, async () => {});
-    const bootstrapReservations = await this.bootstrapStartReservations(records);
+    const excluded = await this.reconcileStartCandidates();
     const metadata = await this.store.withSessionLock(request.sessionId ?? "", () =>
       this.store.withLock(async (assertOwned) => {
-        const indexed = (await this.store.readStartReservations()) ?? bootstrapReservations;
+        // Old creators know only State, not the index. Enumerate again while excluding them.
+        const candidates = new Set([
+          ...(await this.store.listIdsReadOnly()),
+          ...((await this.store.readStartReservations()) ?? []),
+        ]);
         const active: JobMetadata[] = [];
         const reservations: string[] = [];
-        for (const id of indexed) {
+        for (const id of candidates) {
+          // Terminal results and adoption kinds cannot become native running reservations again.
+          if (excluded.has(id)) continue;
           let existing: JobMetadata;
           try {
             existing = await this.store.readMetadata(id);
-          } catch {
-            continue;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+            throw error;
           }
           if (
             existing.observed ||
@@ -434,18 +441,6 @@ export class BackgroundJobManager {
             (await this.store.readResult(id))
           )
             continue;
-          if (
-            !(await this.store.readLaunch(id)) &&
-            Date.now() - Date.parse(existing.createdAt) > STARTING_GRACE_MS &&
-            !(await this.ownerIsAlive(existing))
-          ) {
-            await assertOwned();
-            await this.store.publishResult(
-              id,
-              result("lost", null, "launch metadata was never published"),
-            );
-            continue;
-          }
           active.push(existing);
           reservations.push(id);
         }
@@ -602,40 +597,37 @@ export class BackgroundJobManager {
     }
   }
 
-  private async bootstrapStartReservations(records: JobRecord[]): Promise<string[]> {
-    const indexed = await this.store.readStartReservations();
-    const listed = new Map(records.map((record) => [record.metadata.id, record]));
-    const candidates = indexed ?? (await this.store.listIds());
-    const active: string[] = [];
-    for (const id of candidates) {
-      const record = listed.get(id);
-      let metadata = record?.metadata;
-      if (!metadata) {
-        try {
-          metadata = await this.store.readMetadata(id);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-          active.push(id);
-          continue;
+  /** Slow reconciliation never holds State. Only bounded active jobs and new directories remain. */
+  private async reconcileStartCandidates(): Promise<Set<string>> {
+    const candidates = await this.store.listIds();
+    const excluded = new Set<string>();
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(8, candidates.length) }, async () => {
+        while (next < candidates.length) {
+          const id = candidates[next++];
+          try {
+            const metadata = await this.store.readMetadata(id);
+            if (
+              metadata.observed ||
+              metadata.pane ||
+              metadata.infrastructure ||
+              (await this.store.readResult(id)) ||
+              (await this.get(id)).result
+            )
+              excluded.add(id);
+          } catch (error) {
+            if (error instanceof BackgroundJobNotFoundError) continue;
+            try {
+              await this.rethrowUnlessGone(id, error);
+            } catch (classified) {
+              if (!(classified instanceof BackgroundJobNotFoundError)) throw classified;
+            }
+          }
         }
-      }
-      if (metadata.observed || metadata.pane || metadata.infrastructure || record?.result) continue;
-      if (!record || record.status === "lost") {
-        try {
-          if ((await this.get(id)).result) continue;
-        } catch {
-          // Keep uncertain jobs counted until a later reconciliation succeeds.
-        }
-      }
-      try {
-        if (await this.store.readResult(id)) continue;
-      } catch {
-        active.push(id);
-        continue;
-      }
-      active.push(id);
-    }
-    return active;
+      }),
+    );
+    return excluded;
   }
 
   private async releaseStartReservation(id: string): Promise<void> {
@@ -1020,10 +1012,40 @@ export class BackgroundJobManager {
     reconcile = true,
     authorize?: (metadata: JobMetadata) => void,
   ): Promise<JobRecord> {
-    const record = await this.inspect(id, reconcile, authorize);
-    // An adopted log's read lease ends with its job: finished, lost or cancelled.
-    if (reconcile && record.result && record.metadata.observed) await this.endReadLease(id);
-    return record;
+    try {
+      const record = await this.inspect(id, reconcile, authorize);
+      try {
+        await this.store.readMetadata(id);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        const intent = await this.store.readRemovalIntent(id);
+        if (
+          !intent?.result ||
+          this.store.isRemovalReceiptExpired(intent) ||
+          JSON.stringify(intent.metadata) !== JSON.stringify(record.metadata)
+        )
+          throw new BackgroundJobNotFoundError();
+      }
+      // An adopted log's read lease ends with its job: finished, lost or cancelled.
+      if (reconcile && record.result && record.metadata.observed) await this.endReadLease(id);
+      return record;
+    } catch (error) {
+      return await this.rethrowUnlessGone(id, error);
+    }
+  }
+
+  /** Only a missing job, not a missing external log or an existing job's IO error, is gone. */
+  private async rethrowUnlessGone(id: string, error: unknown): Promise<never> {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      try {
+        await this.store.readMetadata(id);
+      } catch (metadataError) {
+        if ((metadataError as NodeJS.ErrnoException).code === "ENOENT")
+          throw new BackgroundJobNotFoundError();
+        throw metadataError;
+      }
+    }
+    throw error;
   }
 
   /** Give an adopted log's read lease back and forget it. */
@@ -1360,9 +1382,15 @@ export class BackgroundJobManager {
     id: string,
     options: { actor?: Record<string, unknown> } = {},
   ): Promise<OutputSnapshot> {
-    return await this.store.withJobLock(id, () =>
-      this.readOutput(id, true, undefined, options.actor),
-    );
+    return await this.store.withJobLock(id, async () => {
+      try {
+        const snapshot = await this.readOutput(id, true, undefined, options.actor);
+        await this.store.readMetadata(id);
+        return snapshot;
+      } catch (error) {
+        return await this.rethrowUnlessGone(id, error);
+      }
+    });
   }
 
   /** Read existing output without result reconciliation or notification writes. */
@@ -1371,8 +1399,14 @@ export class BackgroundJobManager {
     authorize?: (metadata: JobMetadata) => void,
   ): Promise<OutputSnapshot> {
     return await this.store.withReader(id, async () => {
-      privateDirectory(this.store.jobDir(id));
-      return await this.readOutput(id, false, authorize);
+      try {
+        privateDirectory(this.store.jobDir(id));
+        const snapshot = await this.readOutput(id, false, authorize);
+        await this.store.readMetadata(id);
+        return snapshot;
+      } catch (error) {
+        return await this.rethrowUnlessGone(id, error);
+      }
     });
   }
 
@@ -1472,6 +1506,8 @@ export class BackgroundJobManager {
         await this.store.markRetrieved(id);
       }
     }
+    // Old deletion does not honor Job. Do not return a newly missing job as retained output.
+    await this.store.readMetadata(id);
     return { ...bounded, source };
   }
 
@@ -1514,7 +1550,15 @@ export class BackgroundJobManager {
         recordReadLease(state, asked, chunk.lease);
         // A symlink swapped while AgentSH granted the lease: lease the new target next time.
         if (asked.ttl_ms && chunk.lease?.reason === "target_changed") state.relet = true;
-        if (JSON.stringify(state) !== before) await this.store.writeReadLease(id, state);
+        if (JSON.stringify(state) !== before) {
+          try {
+            await this.store.writeReadLease(id, state);
+          } catch (error) {
+            // A legacy reaper may have removed the job while AgentSH renewed its token.
+            await this.giveBackReadLease(state);
+            throw error;
+          }
+        }
       }
       return chunk;
     };
@@ -1757,7 +1801,9 @@ export class BackgroundJobManager {
     assertAvailable: () => void = () => {},
   ): Promise<void> {
     return await this.store.withSessionLock(sessionId, () =>
-      this.reapSessionLocked(sessionId, preserve, assertAvailable),
+      this.store.withRetentionLock(() =>
+        this.reapSessionLocked(sessionId, preserve, assertAvailable),
+      ),
     );
   }
 
@@ -1852,7 +1898,7 @@ export class BackgroundJobManager {
       throw new Error(`Background jobs remain after cleanup: ${remainingIds.join(", ")}`);
   }
 
-  /** Lock order is session before state, pane, or job; output acquires only its job lock. */
+  /** Session precedes State or LegacyRetention -> Job. Never take State below Legacy or Job. */
   private async withSessionLocks<T>(ids: string[], operation: () => Promise<T>): Promise<T> {
     const ordered = [...new Set(ids)].sort();
     const acquire = async (index: number): Promise<T> => {
@@ -1867,38 +1913,59 @@ export class BackgroundJobManager {
     // this is only a hint, and the authoritative timestamp is checked below.
     const candidate = await this.store.readRetrieved(id);
     if (candidate === undefined || now - candidate < retentionMs) return;
-    const metadata = await this.store.readMetadata(id);
-    await this.store.withSessionLock(metadata.sessionId ?? "", () =>
-      this.store.withJobLock(id, async () => {
-        const record = await this.get(id);
-        if (record.metadata.sessionId !== metadata.sessionId)
-          throw new Error(`Background job ${id} changed owner during expiry`);
-        if (
-          !record.result ||
-          !record.launch ||
-          record.metadata.infrastructure ||
-          record.metadata.verification ||
-          record.metadata.observed ||
-          record.metadata.pane
-        )
-          return;
-        const retrieved = await this.store.readRetrieved(id);
-        if (retrieved === undefined || now - retrieved < retentionMs) return;
-        await this.reapLocked(id);
-      }),
-    );
+    await this.withDestructiveLock(id, async () => {
+      const record = await this.get(id);
+      if (
+        !record.result ||
+        !record.launch ||
+        record.metadata.infrastructure ||
+        record.metadata.verification ||
+        record.metadata.observed ||
+        record.metadata.pane
+      )
+        return;
+      const retrieved = await this.store.readRetrieved(id);
+      if (retrieved === undefined || now - retrieved < retentionMs) return;
+      await this.reapLocked(id);
+    });
+  }
+
+  /** Old controllers take State -> Legacy. New deletion never takes State while holding Legacy. */
+  private async withDestructiveLock<T>(
+    id: string,
+    operation: () => Promise<T>,
+    reserveSession = true,
+  ): Promise<T> {
+    const prior = await this.get(id, false);
+    const acquire = () =>
+      this.store.withRetentionLock(() =>
+        this.store.withJobLock(id, async () => {
+          const current = await this.get(id, false);
+          if (current.metadata.sessionId !== prior.metadata.sessionId)
+            throw new Error(`Background job ${id} changed owner during cleanup`);
+          return await operation();
+        }),
+      );
+    // Manual deletion must not block unrelated starts in the same session.
+    return reserveSession
+      ? await this.store.withSessionLock(prior.metadata.sessionId ?? "", acquire)
+      : await acquire();
   }
 
   async reap(id: string, expectedSessionId?: string): Promise<void> {
     await this.awaitCancellation(id);
-    await this.store.withJobLock(id, async () => {
-      if (expectedSessionId !== undefined) {
-        const current = await this.get(id);
-        if (current.metadata.sessionId !== expectedSessionId)
-          throw new Error(`Background job ${id} changed owner during reap`);
-      }
-      await this.reapLocked(id);
-    });
+    await this.withDestructiveLock(
+      id,
+      async () => {
+        if (expectedSessionId !== undefined) {
+          const current = await this.get(id);
+          if (current.metadata.sessionId !== expectedSessionId)
+            throw new Error(`Background job ${id} changed owner during reap`);
+        }
+        await this.reapLocked(id);
+      },
+      false,
+    );
   }
 
   /** A reap issued alongside cancel waits for that cancel to finish instead of failing. */
