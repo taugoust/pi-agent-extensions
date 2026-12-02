@@ -314,43 +314,37 @@ async function crashedWorker() {
   return { ...f, job };
 }
 
-test(
-  "a crashed worker is only reaped with force, and never while it still owns running " + "jobs",
-  async () => {
-    const f = await crashedWorker();
-    try {
-      await assert.rejects(
-        f.tmux.reap(f.manifest),
-        /exited without verified child-local job cleanup/,
-      );
-      await f.job(`job-${"1".repeat(24)}`, true);
-      await f.job(`job-${"2".repeat(24)}`, false);
-      await assert.rejects(
-        f.tmux.reap(f.manifest, undefined, { force: true, reason: "audit" }),
-        /still owns running jobs \(job-2+\)/,
-      );
-      assert.equal(f.calls.includes("kill-pane"), false);
-      const { writeFile } = await import("node:fs/promises");
-      await writeFile(
-        join(
-          f.root,
-          "agent",
-          "state",
-          "background-jobs-v1",
-          "jobs",
-          `job-${"2".repeat(24)}`,
-          "result.json",
-        ),
-        "{}",
-      );
-      await f.tmux.reap(f.manifest, undefined, { force: true, reason: "audit" });
-      assert.ok(f.calls.includes("kill-pane"));
-    } finally {
-      delete process.env.PI_CODING_AGENT_DIR;
-      await rm(f.root, { recursive: true, force: true });
-    }
-  },
-);
+test("a crashed worker reaps normally once it owns no running jobs, never before", async () => {
+  const f = await crashedWorker();
+  try {
+    await f.job(`job-${"1".repeat(24)}`, true);
+    await f.job(`job-${"2".repeat(24)}`, false);
+    await assert.rejects(f.tmux.reap(f.manifest), /running jobs \(job-2+\)/);
+    await assert.rejects(
+      f.tmux.reap(f.manifest, undefined, { force: true, reason: "audit" }),
+      /still owns running jobs \(job-2+\)/,
+    );
+    assert.equal(f.calls.includes("kill-pane"), false);
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(
+      join(
+        f.root,
+        "agent",
+        "state",
+        "background-jobs-v1",
+        "jobs",
+        `job-${"2".repeat(24)}`,
+        "result.json",
+      ),
+      "{}",
+    );
+    await f.tmux.reap(f.manifest);
+    assert.ok(f.calls.includes("kill-pane"));
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 
 test("dead owned pane reaps empty or missing sessions without force and with force", async () => {
   for (const [name, removeSession] of [

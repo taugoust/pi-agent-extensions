@@ -969,9 +969,6 @@ export class DelegatedGoalRegistry {
     // A parent-completed goal is authoritative even if its historical child
     // still has paused metadata. Stale lifecycle controls cannot resurrect it.
     if (entry.status === "complete" && PAUSE_OR_RESUME.includes(r.action)) return null;
-    // A goal that isn't running has nothing to stop, so pausing it again is a no-op.
-    if (r.action === "goals.pause" && entry.status !== "active" && !isFinalGoalStatus(entry.status))
-      return null;
     // Reconcile authenticated completion before writing a lifecycle intent.
     // A stale Pause or Resume is an observation, never a new execution.
     if (mayHaveCompleted(entry, r)) {
@@ -981,6 +978,10 @@ export class DelegatedGoalRegistry {
         return null;
       }
     }
+    // After completion is reconciled, a goal that isn't running has nothing to
+    // stop, so pausing it again is a no-op.
+    if (r.action === "goals.pause" && entry.status !== "active" && !isFinalGoalStatus(entry.status))
+      return null;
     if (isFinalGoalStatus(entry.status) && !FINAL_GOAL_ACTIONS.includes(r.action)) {
       throw new Error("Goal is terminal");
     }

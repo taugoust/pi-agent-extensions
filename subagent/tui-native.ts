@@ -3229,7 +3229,13 @@ export class TuiNativeManager {
       throw new Error("Subagent launch cancelled or cleanup reserved");
     if (!this.ready())
       throw new Error("Parent authority is not active; refusing native TUI launch");
-    const contract = tuiWorkerLaunchContract(this.disposition());
+    let contract: ReturnType<typeof tuiWorkerLaunchContract>;
+    try {
+      contract = tuiWorkerLaunchContract(this.disposition());
+    } catch (error) {
+      // Nothing is written before this check, so a Goal launch had no effect.
+      throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
+    }
     const enabled = contract.launchMode === "guard-only" ? this.liveOperatorMode(owner) : true;
     if (typeof enabled !== "boolean") throw new Error("Parent operator authority unavailable");
     const groupId = id("subagent-job");
@@ -3545,11 +3551,6 @@ export class TuiNativeManager {
     // clears the start or resume intent, so the goal isn't blocked for good.
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
       throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
-    try {
-      tuiWorkerLaunchContract(this.disposition());
-    } catch (error) {
-      throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
-    }
     if (previous) {
       this.loadRetainedGoal(owner, previous);
       const existing = this.owned(owner, previous.jobId);
