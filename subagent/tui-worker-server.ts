@@ -793,6 +793,7 @@ export class TuiWorkerServer {
   private async snapshot() {
     const activeJobs = await this.adapter.activeJobs?.();
     const verification = this.verificationSnapshot();
+    const queuedPrompts = this.queuedPromptInFlight.size > 0;
     return {
       ownerSessionId: this.manifest.ownerSessionId,
       taskId: this.manifest.taskId,
@@ -803,6 +804,7 @@ export class TuiWorkerServer {
       workerEpoch: this.manifest.workerEpoch,
       active:
         this.state.active ||
+        queuedPrompts ||
         !this.adapter.isIdle() ||
         this.idleDecisions.size > 0 ||
         !!this.verificationFlight,
@@ -852,6 +854,7 @@ export class TuiWorkerServer {
       accepted_delivery:
         this.state.phase === "settled" &&
         !this.state.active &&
+        !queuedPrompts &&
         (!this.manifest.verification?.length || verification?.status === "passed") &&
         (activeJobs ?? 0) <= 0 &&
         !this.state.waitingReport &&
@@ -868,6 +871,17 @@ export class TuiWorkerServer {
         (this.adapter.canRun?.() ?? true),
       permissionPromptsEnabled: this.adapter.permissionMode?.(),
     };
+  }
+  private assignedGoalPromptBlocker(): string | undefined {
+    const assignment = this.manifest.assignedGoal;
+    if (!assignment) return undefined;
+    try {
+      const goal = this.adapter.goalState?.();
+      if (goal?.entryId === assignment.entryId && goal.status === "active") return undefined;
+    } catch {
+      return "Assigned Goal state is unavailable";
+    }
+    return "Assigned Goal is no longer active";
   }
   private authenticated(r: TuiWorkerRequest): boolean {
     const expected = Buffer.from(this.manifest.controlToken);
@@ -1173,6 +1187,10 @@ export class TuiWorkerServer {
       this.adapter.canRun?.() === false
     )
       return fail("unavailable", "Worker command authority unavailable");
+    if (r.operation === "prompt") {
+      const goalBlocker = this.assignedGoalPromptBlocker();
+      if (goalBlocker) return fail("unavailable", goalBlocker);
+    }
     if (
       r.operation === "compact" &&
       (!this.adapter.compact || this.state.active || !this.adapter.isIdle())
@@ -1301,6 +1319,7 @@ export class TuiWorkerServer {
           const incomplete =
             reason ??
             this.interruptBlocker(generation) ??
+            this.assignedGoalPromptBlocker() ??
             (!this.adapter.isIdle() ? "Worker activity changed during interrupt" : undefined);
           if (incomplete) {
             this.state.active =

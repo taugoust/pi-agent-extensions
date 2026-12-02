@@ -8,7 +8,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { TuiWorkerStore, validateWorkerManifest } from "./tui-worker-store.ts";
+import { TuiWorkerStore, readPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { workspaceIdentity } from "./acceptance.ts";
 import { callTuiWorker, applyTuiWorkerOperatorMode, workerRequest } from "./tui-worker-client.ts";
@@ -1190,6 +1190,150 @@ test(
     }
   },
 );
+
+test("queued prompts count as controller activity, not worker execution", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-queued-stop-proof-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = { ...manifestAt(directory), acceptance: ["done"] };
+  store.writeManifest(manifest);
+  let releaseJobs!: () => void;
+  let jobsStarted!: () => void;
+  let idle = true;
+  const jobsGate = new Promise<void>((resolve) => (releaseJobs = resolve));
+  const started = new Promise<void>((resolve) => (jobsStarted = resolve));
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => idle,
+    jobs: async () => {
+      jobsStarted();
+      await jobsGate;
+      return { jobs: [] };
+    },
+    send: () => {
+      idle = false;
+    },
+    abort() {},
+    shutdown() {},
+  });
+  const promptRequest = workerRequest(
+    manifest,
+    { operation: "prompt", mode: "steer", message: "continue", acknowledgment: "enqueue" },
+    "queued-stop-proof",
+  );
+  try {
+    server.running(true);
+    await server.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Completed work",
+      acceptance: [{ criterion: "done", status: "passed", evidence: "done" }],
+      artifacts: [],
+      remaining: [],
+    });
+    server.settled({ assistant: { stopReason: "stop", content: [] } });
+    const before = await server.handle(
+      workerRequest(manifest, { operation: "status" }, "before-queue"),
+    );
+    assert.equal(before.data?.accepted_delivery, true);
+
+    const held = server.handle(
+      workerRequest(manifest, { operation: "jobs", params: { action: "list" } }, "hold-control"),
+    );
+    await started;
+    const queued = await server.handle(promptRequest);
+    assert.equal(queued.receipt, "queued");
+    const snapshot = await server.handle(
+      workerRequest(manifest, { operation: "status" }, "queued-status"),
+    );
+    assert.equal(
+      snapshot.data?.active,
+      true,
+      "queued controller work must prevent idle stop proof",
+    );
+    assert.equal(snapshot.data?.worker_finished, true, "queueing must not claim Pi execution");
+    assert.equal(snapshot.data?.phase, "settled", "queueing must not rewrite the Pi phase");
+    assert.equal(snapshot.data?.accepted_delivery, false);
+
+    releaseJobs();
+    await held;
+    assert.equal(
+      (await waitForPromptReceipt(() => server.handle(promptRequest))).receipt,
+      "accepted",
+    );
+  } finally {
+    releaseJobs();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("queued Goal prompt is refused if the assigned Goal pauses before dispatch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-paused-goal-"));
+  const assignment = {
+    entryId: "11111111-1111-4111-8111-111111111111",
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_manage", "goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const store = new TuiWorkerStore(directory);
+  const manifest = {
+    ...manifestAt(directory),
+    assignedGoal: assignment,
+    tools: assignment.goalTools,
+  };
+  store.writeManifest(manifest);
+  let goalStatus = "active";
+  let releaseJobs!: () => void;
+  let jobsStarted!: () => void;
+  let sends = 0;
+  const jobsGate = new Promise<void>((resolve) => (releaseJobs = resolve));
+  const started = new Promise<void>((resolve) => (jobsStarted = resolve));
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    goalState: () => ({ entryId: assignment.entryId, status: goalStatus }),
+    jobs: async () => {
+      jobsStarted();
+      await jobsGate;
+      return { jobs: [] };
+    },
+    send: () => {
+      sends++;
+    },
+    abort() {},
+    shutdown() {},
+  });
+  const promptRequest = workerRequest(
+    manifest,
+    { operation: "prompt", mode: "steer", message: "continue Goal", acknowledgment: "enqueue" },
+    "paused-goal-prompt",
+  );
+  try {
+    const held = server.handle(
+      workerRequest(
+        manifest,
+        { operation: "jobs", params: { action: "list" } },
+        "hold-goal-control",
+      ),
+    );
+    await started;
+    assert.equal((await server.handle(promptRequest)).receipt, "queued");
+    goalStatus = "paused";
+    releaseJobs();
+    await held;
+    const final = await waitForPromptReceipt(() => server.handle(promptRequest));
+    assert.equal(final.ok, false);
+    assert.equal(final.receipt, "failed");
+    assert.equal(final.code, "unavailable");
+    assert.equal(sends, 0, "paused Goal prompt must not reach the Pi adapter");
+    const event = server.state.events.findLast((item) => item.kind === "notification");
+    assert.ok(event, "non-dispatch must notify the parent");
+    const notification = readPrivateJson((event.data as any).artifact) as any;
+    assert.equal(notification.prompt_request_id, promptRequest.requestId);
+    assert.equal(notification.prompt_delivery, "not_dispatched");
+  } finally {
+    releaseJobs();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("prompt receipt is returned while a preceding control operation is held", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-held-control-"));
