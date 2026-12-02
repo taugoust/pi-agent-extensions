@@ -326,6 +326,7 @@ assert lib.all (name: sandbox.home.file ? ${".pi/agent/extensions/${name}"}) [
   "sandbox"
   "subagent"
   "subagent-finalizer"
+  "background-job"
   "shared"
 ];
 assert lib.all (name: builtins.elem name (map lib.getName sandbox.home.packages)) [

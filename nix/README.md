@@ -228,10 +228,10 @@ alone is insufficient. These APIs do not require any Paseo client changes.
 
 `extension-registry.nix` is the single source of installation names and extension dependencies. Both
 Home Manager and `lib.mkExtensionBundle` use its closure:
-`sandbox -> subagent -> subagent-finalizer`. The shared runtime is included when required. Home
-Manager consumes the generated bundle via recursive file links, keeping containing directories
-writable. Fast Mode's package-owned `src` tree is installed this way, so its runtime `config.json`
-is not a store symlink; consumers must not assemble six internal source files.
+`sandbox -> subagent -> {subagent-finalizer, background-job}`. The shared runtime is included when
+required. Home Manager consumes the generated bundle via recursive file links, keeping containing
+directories writable. Fast Mode's package-owned `src` tree is installed this way, so its runtime
+`config.json` is not a store symlink; consumers must not assemble six internal source files.
 
 On activation, legacy whole-directory extension links are migrated **before** Home Manager's
 collision check, but only for currently declared recursive extension directories (including

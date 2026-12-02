@@ -244,6 +244,9 @@ for bundle in "$sandboxOnlyBundle" "$subagentOnlyBundle"; do
   test "$(jq '[.pi.extensions[] | select(. == "subagent")] | length' "$bundle/package.json")" -eq 1
   test "$(jq '[.pi.extensions[] | select(. == "subagent-finalizer")] | length' \
     "$bundle/package.json")" -eq 1
+  test "$(jq '[.pi.extensions[] | select(. == "background-job")] | length' \
+    "$bundle/package.json")" -eq 1
+  test -f "$bundle/background-job/index.ts"
   test -f "$bundle/subagent/index.ts"
   test -f "$bundle/subagent/background.ts"
   test -f "$bundle/subagent/control.ts"
