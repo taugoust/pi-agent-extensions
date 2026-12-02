@@ -1,6 +1,8 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import assert from "node:assert/strict";
-import { writeFile, readFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import { writeFile, readFile, appendFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { ReloadRequest, ReloadEvent } from "./tui-root-reload.ts";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
 import { sharedBackgroundSubagentManager } from "./background.ts";
@@ -9,7 +11,12 @@ import { promisify } from "node:util";
 import subagent from "./index.ts";
 import workflows from "../workflows/index.ts";
 import progress from "../progress/index.ts";
-import { TuiWorkerStore, discoverTuiWorkers, atomicPrivateJson } from "./tui-worker-store.ts";
+import {
+  TuiWorkerStore,
+  discoverTuiWorkers,
+  atomicPrivateJson,
+  readPrivateJson,
+} from "./tui-worker-store.ts";
 import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
@@ -45,19 +52,54 @@ export default function rootTest(pi: ExtensionAPI) {
   subagent(proxy);
   progress(proxy);
   workflows(proxy);
-  pi.on("session_start", async (_event, ctx) => {
-    if (ctx.hasUI) ctx.ui.setStatus("root-test-ready", "ROOT_FIXTURE_READY");
-    if (!process.env.PI_TUI_WORKER_MANIFEST)
-      await writeFile(
-        `${process.env.PI_TUI_ROOT_RESULT}.epoch`,
-        JSON.stringify({
-          pid: process.pid,
-          at: Date.now(),
-          session: ctx.sessionManager.getSessionId(),
-        }),
-      );
-  });
   const output = process.env.PI_TUI_ROOT_RESULT!;
+  let epoch = "";
+  const reloadRequest = async (ctx: any): Promise<ReloadRequest | undefined> => {
+    if (process.env.PI_TUI_WORKER_MANIFEST) return;
+    try {
+      const request = JSON.parse(await readFile(`${output}.reload-request`, "utf8"));
+      if (request.pid === process.pid && request.session === ctx.sessionManager.getSessionId())
+        return request;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  };
+  const recordReload = async (request: ReloadRequest, phase: ReloadEvent["phase"]) => {
+    const event: ReloadEvent = { ...request, phase, epoch };
+    await appendFile(`${output}.reload-events`, `${JSON.stringify(event)}\n`);
+  };
+  pi.on("session_start", async (event, ctx) => {
+    if (!process.env.PI_TUI_WORKER_MANIFEST) {
+      epoch = JSON.stringify({
+        pid: process.pid,
+        id: randomUUID(),
+        session: ctx.sessionManager.getSessionId(),
+      });
+      await writeFile(`${output}.epoch`, epoch);
+      if (event.reason === "reload") {
+        const request = await reloadRequest(ctx);
+        if (request) await recordReload(request, "start");
+      }
+    }
+    if (ctx.hasUI) ctx.ui.setStatus("root-test-ready", "ROOT_FIXTURE_READY");
+  });
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (event.reason !== "reload") return;
+    const request = await reloadRequest(ctx);
+    if (request?.priorEpoch === epoch) await recordReload(request, "shutdown");
+  });
+  pi.registerCommand("tui-root-reload-ready", {
+    description: "Synchronize the real root reload fixture",
+    handler: async (nonce, ctx) => {
+      await ctx.waitForIdle();
+      const request = await reloadRequest(ctx);
+      assert.equal(request?.nonce, nonce);
+      assert.equal(request?.priorEpoch, epoch);
+      await recordReload(request!, "ready");
+      // Last action after async work. Observe this rendered before typing /reload.
+      if (ctx.hasUI) ctx.ui.setStatus("root-reload-ready", `ROOT_RELOAD_READY_${nonce}`);
+    },
+  });
   const backgroundFile = `${output}.background`;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const register = (name: string, work: (ctx: any) => Promise<unknown>) =>
@@ -99,6 +141,85 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.equal(value.details.group.status, "completed", JSON.stringify(value));
     return value.details.group;
   };
+  const auditGoalReportFreshness = async (manifest: TuiWorkerManifest, managedWaits: number) => {
+    const childEntries = (await readFile(manifest.sessionFile, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const reportSourceEntries = childEntries.filter((entry) => {
+      if (entry.type !== "message" || entry.message?.role !== "assistant") return false;
+      const content = entry.message.content;
+      const text =
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+                .filter((part: any) => part?.type === "text")
+                .map((part: any) => String(part.text ?? ""))
+                .join("\n")
+            : "";
+      return text.includes("MANAGED_GOAL_WAIT_REPORT");
+    });
+    const reportSourceIds = reportSourceEntries.map((entry) => {
+      assert.equal(typeof entry.id, "string", "Assistant report entry must have a stable ID");
+      return `entry:${entry.id}`;
+    });
+    assert.equal(
+      new Set(reportSourceIds).size,
+      reportSourceIds.length,
+      "Distinct assistant report entries must have distinct source identities",
+    );
+    const reportStateKeys = new Set(
+      reportSourceIds.map((identity) => {
+        const revision = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+        return `coordinator-report:${revision}`;
+      }),
+    );
+    const childStore = new TuiWorkerStore(dirname(manifest.controlSocket));
+    const reportDeliveries = childStore
+      .readState()
+      .events.filter((event) => event.kind === "notification")
+      .flatMap((event) => {
+        const notification = readPrivateJson((event.data as any).artifact) as any;
+        return (notification.dedupe_state ?? []).filter((state: any) =>
+          reportStateKeys.has(state.key),
+        );
+      });
+    const deliveryCounts = new Map<string, number>();
+    for (const delivery of reportDeliveries)
+      deliveryCounts.set(delivery.key, (deliveryCounts.get(delivery.key) ?? 0) + 1);
+    const evidence = JSON.stringify({
+      reportSourceIds,
+      expectedReportStateKeys: [...reportStateKeys].sort(),
+      deliveredReportStateKeys: [...deliveryCounts.keys()].sort(),
+      deliveryCounts: Object.fromEntries(deliveryCounts),
+      managedWaits,
+    });
+    assert.ok(
+      reportStateKeys.size >= 2,
+      `Fixture must create distinct equal-text reports. ${evidence}`,
+    );
+    assert.equal(
+      managedWaits,
+      reportStateKeys.size,
+      `Each distinct assistant report entry must wake once. ${evidence}`,
+    );
+    assert.deepEqual(
+      [...deliveryCounts.keys()].sort(),
+      [...reportStateKeys].sort(),
+      `Every assistant report identity must have a durable notification. ${evidence}`,
+    );
+    assert.ok(
+      [...deliveryCounts.values()].every((count) => count === 1),
+      `An assistant report identity must not be delivered more than once. ${evidence}`,
+    );
+    return {
+      reportSourceIds,
+      deliveredReportStateKeys: [...deliveryCounts.keys()].sort(),
+      deliveryCounts: Object.fromEntries(deliveryCounts),
+      managedWaits,
+    };
+  };
   const waitForWaitingJob = async (ctx: any, job: string) => {
     const initial = await execute(ctx, { operation: "status", job_id: job });
     const group = initial.details.group;
@@ -119,6 +240,67 @@ export default function rootTest(pi: ExtensionAPI) {
     }
     assert.fail(`Timed out observing waiting job ${job}`);
   };
+  register("tui-root-cancel-job-192", async (ctx) => {
+    const started = await execute(ctx, {
+      task: "RUN_LOCAL_JOB",
+      model: "harness-test/mock:off",
+      background: true,
+      acceptance: ["Cancel stops worker-owned background jobs before reap"],
+    });
+    const waiting = await waitForWaitingJob(ctx, started.details.job_id);
+    const worker = manifestFor(waiting);
+    const listed = await callTuiWorker(worker, {
+      operation: "jobs",
+      params: { action: "list" },
+    });
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    const jobs = (listed.data as any).details.jobs;
+    assert.equal(jobs.length, 1, JSON.stringify(listed));
+    const jobId = jobs[0].job_id;
+    const readyPath = process.env.PI_TUI_ROOT_CANCEL_READY;
+    const releasePath = process.env.PI_TUI_ROOT_CANCEL_RELEASE;
+    if (readyPath && releasePath) {
+      const status = await callTuiWorker(worker, { operation: "status" });
+      assert.equal(status.ok, true, JSON.stringify(status));
+      await writeFile(
+        readyPath,
+        JSON.stringify({
+          jobId,
+          workerPid: (status.data as any).pid,
+          workerEpoch: worker.workerEpoch,
+        }),
+      );
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        try {
+          await readFile(releasePath);
+          break;
+        } catch {
+          await sleep(50);
+        }
+      }
+      await readFile(releasePath);
+    }
+    let reapRefused = false;
+    try {
+      await execute(ctx, { operation: "reap", job_id: started.details.job_id });
+    } catch {
+      reapRefused = true;
+    }
+    assert.equal(reapRefused, true, "Reap must be guarded while the owned job is live");
+    const cancelled = await execute(ctx, { operation: "cancel", job_id: started.details.job_id });
+    assert.equal(cancelled.details.group.status, "cancelled", JSON.stringify(cancelled));
+    const jobStatus = await callTuiWorker(worker, {
+      operation: "jobs",
+      params: { action: "status", job_id: jobId },
+    });
+    assert.equal((jobStatus.data as any).details.status, "cancelled", JSON.stringify(jobStatus));
+    await execute(ctx, { operation: "reap", job_id: started.details.job_id });
+    const cleanup = new TuiWorkerStore(dirname(worker.sessionFile)).readState().jobCleanup;
+    assert.ok(cleanup, "guarded reap must preserve the cancelled job result");
+    assert.match(await readFile(cleanup.artifact, "utf8"), /child-job-marker/);
+    return { ownedJobStopped: true, guardedReap: true, jobId };
+  });
   register("tui-root-automatic-worktrees", async (ctx) => {
     const repo = join(dirname(output), "automatic-worktree-repository");
     await mkdir(repo);
@@ -448,9 +630,14 @@ export default function rootTest(pi: ExtensionAPI) {
       "Goal coordinator missing from the ordinary Agents inventory",
     );
     await goalState(ctx, created.goal.id, (goal) => goal.status === "active" && !!goal.waiting);
+    const manifest = manifestFor(group.details.group);
     await writeFile(
       `${output}.goal`,
-      JSON.stringify({ id: created.goal.id, child: started.goal.child }),
+      JSON.stringify({
+        id: created.goal.id,
+        child: started.goal.child,
+        sessionFile: manifest.sessionFile,
+      }),
     );
     return { goal: true, child: started.goal.child };
   });
@@ -498,12 +685,29 @@ export default function rootTest(pi: ExtensionAPI) {
     const final = await wait(ctx, resumed.goal.child.jobId);
     assert.equal(final.children[0].task_outcome.state, "delivered");
     await execute(ctx, { operation: "reap", job_id: resumed.goal.child.jobId });
+    const parentEntries = (await readFile(ctx.sessionManager.getSessionFile()!, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const goalWaits = parentEntries
+      .filter((entry) => entry.type === "custom_message" && entry.customType === "harness-state")
+      .flatMap((entry) => entry.details?.updates ?? [])
+      .filter(
+        (update: any) =>
+          update.kind === "notification" &&
+          update.wake_parent === true &&
+          update.requires_guidance !== true &&
+          update.child_id === saved.child.childId &&
+          update.message.includes("MANAGED_GOAL_WAIT_REPORT"),
+      );
+    const reportFreshness = await auditGoalReportFreshness(manifest, goalWaits.length);
     return {
       managedGoal: true,
       ordinarySteering: true,
       reloadRebound: true,
       sameTask: true,
       completed: true,
+      reportFreshness,
     };
   });
   register("tui-root-verification", async (ctx) => {
@@ -1918,6 +2122,7 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.ok(notifications.length > 0, "background completion must notify the parent");
     const goalFile = `${process.env.PI_TUI_ROOT_RESULT!}.goal`;
     const managedGoal = JSON.parse(await readFile(goalFile, "utf8"));
+    const manifest = new TuiWorkerStore(dirname(managedGoal.sessionFile)).readManifest();
     function isManagedGoalProgress(update: any): boolean {
       return (
         update.kind === "notification" &&
@@ -1949,11 +2154,7 @@ export default function rootTest(pi: ExtensionAPI) {
     const managedWaits = notifications
       .flatMap((entry) => entry.details.updates)
       .filter(isManagedGoalWait);
-    assert.equal(
-      managedWaits.length,
-      2,
-      "The initial report and its return after a different report must each wake once",
-    );
+    const reportFreshness = await auditGoalReportFreshness(manifest, managedWaits.length);
     assert.ok(
       entries.some(
         (entry) => entry.type === "custom" && entry.customType === "harness-state-receipt",
@@ -1966,6 +2167,7 @@ export default function rootTest(pi: ExtensionAPI) {
       parallel: parallel.details.job_id,
       chain: chain.details.job_id,
       resume: resumed.details.job_id,
+      reportFreshness,
     };
   });
 }

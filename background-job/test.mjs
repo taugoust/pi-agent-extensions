@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { BackgroundJobManager, boundedTail, ReapReservation } from "./manager.js";
+import {
+  BackgroundJobManager,
+  boundedTail,
+  ReapReservation,
+  withReapReservation,
+} from "./manager.js";
 import { JobStore } from "./store.js";
 import { TmuxBackend, resolveLocalPlacement } from "./tmux.js";
 
@@ -22,6 +27,34 @@ async function assertReject(promise, pattern) {
     return;
   }
   throw new Error(`Expected rejection ${pattern}`);
+}
+async function waitForFile(file, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+async function waitForDeadPane(backend, id, launch, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let pane = await backend.paneState(id, launch);
+  while (!pane.dead && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    pane = await backend.paneState(id, launch);
+  }
+  return pane;
+}
+async function waitForOutput(store, jobId, expected, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (fs.readFileSync(store.path(jobId, "output.log"), "utf8").includes(expected)) return;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Persisted output did not contain ${JSON.stringify(expected)}`);
 }
 
 // Cleanup exclusion is acquired before any await, and failures keep it usable.
@@ -113,6 +146,35 @@ async function assertReject(promise, pattern) {
     assert(/reserved/.test(String(error)), String(error));
   }
   releaseNext();
+  gate.enter()();
+}
+
+// Reserved cancellation drains current operations, rejects new starts while active, and releases.
+{
+  const gate = new ReapReservation();
+  let finish;
+  let signalStarted;
+  const started = new Promise((resolve) => {
+    signalStarted = resolve;
+  });
+  const cancellation = withReapReservation(
+    gate,
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+        signalStarted();
+      }),
+  );
+  await started;
+  let blockedDuringCancellation = false;
+  try {
+    gate.enter();
+  } catch {
+    blockedDuringCancellation = true;
+  }
+  assert(blockedDuringCancellation, "job operation entered during worker cancellation");
+  finish();
+  await cancellation;
   gate.enter()();
 }
 
@@ -252,6 +314,39 @@ try {
   const untouchedStore = new JobStore(path.join(root, "never-initialize"));
   await assertReject(untouchedStore.listIdsReadOnly(), /ENOENT/);
   assert(!fs.existsSync(untouchedStore.root), "read-only ID enumeration initialized storage");
+  const notificationStore = new JobStore(path.join(root, "notification-state"));
+  await notificationStore.initialize();
+  const notificationId = `job-${"b".repeat(24)}`;
+  await fs.promises.mkdir(notificationStore.jobDir(notificationId));
+  assert(
+    await notificationStore.markNotified(notificationId),
+    "real store did not create the completion marker",
+  );
+  assert(
+    !(await notificationStore.markNotified(notificationId)),
+    "real store did not distinguish an existing completion marker",
+  );
+  await fs.promises.rm(notificationStore.jobDir(notificationId), { recursive: true });
+  assert(
+    (await notificationStore.markNotified(notificationId)) === undefined,
+    "real store did not report a concurrently reaped notification target",
+  );
+  assert(
+    !fs.existsSync(notificationStore.jobDir(notificationId)),
+    "marking a reaped job recreated its directory",
+  );
+  const invalidTargetId = `job-${"c".repeat(24)}`;
+  await fs.promises.writeFile(notificationStore.jobDir(invalidTargetId), "not a directory");
+  let notificationError;
+  try {
+    await notificationStore.markNotified(invalidTargetId);
+  } catch (error) {
+    notificationError = error;
+  }
+  assert(
+    notificationError?.code === "ENOTDIR",
+    "real store swallowed a non-missing notification I/O error",
+  );
   const scanStore = new JobStore(path.join(root, "scan-state"));
   const retained = Array.from(
     { length: 80 },
@@ -358,8 +453,11 @@ try {
   process.env.TMUX_PANE = caller;
   process.env.BG_TEST_VALUE = "exact value with spaces";
 
+  const finalOutputGate = path.join(root, "release-final-output");
   const first = await manager.start({
-    command: "printf 'cwd=%s\\nenv=%s\\n' \"$PWD\" \"$BG_TEST_VALUE\"; sleep 1; printf 'done\\n'",
+    command:
+      `printf 'cwd=%s\\nenv=%s\\nearly\\n' "$PWD" "$BG_TEST_VALUE"; ` +
+      `while [ ! -e '${finalOutputGate}' ]; do sleep 0.1; done; printf 'done\\n'`,
     cwd: root,
     name: "  survival\n ",
     sessionId: "test-session",
@@ -394,6 +492,11 @@ try {
     "environment snapshot is not private",
   );
 
+  await waitForOutput(store, first.metadata.id, "early\n");
+  // Persistence follows receipt timestamping. Age that chunk beyond the rolling
+  // window before permitting the command to emit its final bytes.
+  await new Promise((resolve) => setTimeout(resolve, 1250));
+
   const shortWait = await manager.wait(first.metadata.id, 10);
   assert(
     shortWait.timedOut && shortWait.record.status === "running",
@@ -412,6 +515,7 @@ try {
     (await manager.get(first.metadata.id)).status === "running",
     "aborting the wait cancelled the job itself",
   );
+  fs.writeFileSync(finalOutputGate, "release\\n", { mode: 0o600 });
 
   const reloadedStore = new JobStore(stateRoot, runtimeRoot);
   const reloaded = new BackgroundJobManager(
@@ -426,9 +530,9 @@ try {
       finished.record.result?.exitCode === 0,
     "reloaded manager did not recover completed job",
   );
-  // The runner records when output arrived: the first lines a second before "done".
+  // The runner timestamps received chunks, not their persisted log flush time.
   const timing = finished.record.result?.output;
-  const printed = `cwd=${root}\nenv=exact value with spaces\ndone\n`;
+  const printed = `cwd=${root}\nenv=exact value with spaces\nearly\ndone\n`;
   assert(
     timing && timing.bytes === Buffer.byteLength(printed),
     `output byte count was not recorded: ${JSON.stringify(timing)}`,
@@ -649,13 +753,15 @@ try {
   }
   assert(!childAlive, "cancel left a command descendant alive");
 
-  const orphaned = await manager.start({ command: "trap '' HUP; sleep 60", cwd: root });
-  const processPath = path.join(store.jobDir(orphaned.metadata.id), "process.json");
-  for (let attempt = 0; attempt < 100 && !fs.existsSync(processPath); attempt += 1)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  assert(fs.existsSync(processPath), "runner did not publish command process identity");
+  const readinessPath = path.join(root, "orphan-command-ready");
+  const orphaned = await manager.start({
+    command: `sleep 1; trap '' HUP; : > '${readinessPath}'; sleep 60`,
+    cwd: root,
+  });
+  await waitForFile(readinessPath);
   process.kill(orphaned.launch.panePid, "SIGKILL");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  const paneState = await waitForDeadPane(backend, orphaned.metadata.id, orphaned.launch);
+  assert(paneState.dead, "runner did not die after SIGKILL");
   const recoveredOrphan = await manager.get(orphaned.metadata.id);
   assert(recoveredOrphan.status === "running", "runner loss hid a still-running command process");
   const cancelledOrphan = await manager.cancel(orphaned.metadata.id);

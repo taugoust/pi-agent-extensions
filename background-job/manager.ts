@@ -1847,3 +1847,15 @@ export class ReapReservation {
     }
   }
 }
+
+export async function withReapReservation<T>(
+  reservation: ReapReservation,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const release = await reservation.prepare(async () => {});
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}

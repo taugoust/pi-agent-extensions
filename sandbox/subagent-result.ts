@@ -1,8 +1,10 @@
 import {
   cloneSubagentTerminal,
   normalizeSubagentTerminal,
+  subagentTerminalFailed,
   type SubagentTerminal,
 } from "./subagent-terminal.js";
+import { sanitizedFailureStderr } from "../subagent/result-artifact.js";
 import {
   sanitizeSubagentToolArgs,
   truncateByBytes,
@@ -237,7 +239,11 @@ export function createSubagentProgressCapsule(source: CapsuleSource): SubagentPr
       ? truncateByBytes(sanitizeCapsuleText(source.errorMessage), MAX_CAPSULE_ERROR_BYTES)
       : undefined,
     stderrTail: source.stderr
-      ? sanitizeCapsuleText(tailByBytes(source.stderr, MAX_CAPSULE_STDERR_BYTES))
+      ? sanitizeCapsuleText(
+          subagentTerminalFailed(terminal)
+            ? sanitizedFailureStderr(source.stderr, MAX_CAPSULE_STDERR_BYTES)
+            : tailByBytes(source.stderr, MAX_CAPSULE_STDERR_BYTES),
+        )
       : undefined,
     usage: boundedUsage(source.usage),
     model: source.model ? truncateByBytes(source.model, 256) : undefined,

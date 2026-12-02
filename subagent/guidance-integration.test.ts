@@ -130,6 +130,61 @@ async function setup(t: any) {
   return { owner, worker, notices, execute };
 }
 
+test("direct and escalated guidance share the worker runtime epoch", async (t) => {
+  const { worker, owner, notices, execute } = await setup(t);
+  const direct = execute(worker, "request_guidance", { prompt: "First direct request?" });
+  const directRecord = await notices.next();
+  await execute(owner, "guidance", {
+    operation: "reply",
+    target: guidanceTarget(directRecord),
+    replyId: "before-escalation",
+    guidance: "Direct guidance works.",
+  });
+  assert.equal((await direct).content[0].text, "Direct guidance works.");
+
+  const secondEntry = await import("./guidance-worker.ts?second-entry");
+  const root = await mkdtemp(join(tmpdir(), "guidance-runtime-epoch-"));
+  const forwarded = inbox();
+  const middle = new GuidanceBroker(
+    "middle",
+    root,
+    (record) => forwarded.put(record),
+    secondEntry.upstreamGuidance(),
+  );
+  await middle.start();
+  t.after(async () => {
+    await middle.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const child = requestGuidance(middle.bind(identity("middle", 2)), "descendant-runtime", {
+    kind: "guidance",
+    prompt: "Escalate this decision?",
+  });
+  const childRecord = await forwarded.next();
+  const escalation = middle.forward(guidanceTarget(childRecord));
+  const parentRecord = await notices.next();
+  assert.equal(parentRecord.workerRuntimeEpoch, directRecord.workerRuntimeEpoch);
+  await execute(owner, "guidance", {
+    operation: "reply",
+    target: guidanceTarget(parentRecord),
+    replyId: "after-escalation",
+    guidance: "Escalation works.",
+  });
+  await escalation;
+  assert.equal((await child).guidance, "Escalation works.");
+
+  const after = execute(worker, "request_guidance", { prompt: "Second direct request?" });
+  const afterRecord = await notices.next();
+  await execute(owner, "guidance", {
+    operation: "reply",
+    target: guidanceTarget(afterRecord),
+    replyId: "after-direct",
+    guidance: "Direct guidance still works.",
+  });
+  assert.equal((await after).content[0].text, "Direct guidance still works.");
+});
+
 test(
   "registered worker guidance tool awaits real coordinator tool reply, " + "not prompt acceptance",
   async (t) => {

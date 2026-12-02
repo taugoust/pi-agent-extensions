@@ -3,6 +3,9 @@ import { test } from "node:test";
 import { nativeResultReport } from "./result-report.ts";
 import { extractToolPresentation } from "../shared/tool-presentation.ts";
 
+const resultArtifactModule = process.env.PAE_RESULT_ARTIFACT_MODULE ?? "./result-artifact.ts";
+const { extractRetainedSubagentReports } = await import(resultArtifactModule);
+
 const options = {
   reportText: "Worker report prose.",
   jobId: "subagent-job-" + "a".repeat(24),
@@ -58,6 +61,105 @@ test("absent report and errors are prose, arbitrary diagnostic objects are not s
     ),
     /secret|\[object Object\]/,
   );
+});
+
+test("failed reports retain bounded sanitized stderr causes without changing successes", () => {
+  const cause = "AgentSH subagent cannot reach its supervisor";
+  const secret = "private-regression-token";
+  for (const shape of [
+    { errorMessage: "This operation was aborted" },
+    {
+      messages: [
+        { role: "assistant", content: [{ type: "text", text: "This operation was aborted" }] },
+      ],
+    },
+    { final: "This operation was aborted" },
+  ]) {
+    const [report] = extractRetainedSubagentReports({
+      details: {
+        results: [
+          {
+            exitCode: 1,
+            stopReason: "aborted",
+            ...shape,
+            stderr:
+              `Error: ${cause}\nError: socket disconnected\napi_key=${secret}\n` +
+              Array.from({ length: 20 }, (_, index) => `    at failureFrame${index}`).join("\n"),
+          },
+        ],
+      },
+    });
+    const lines = report.text.split("\n");
+    assert.ok(lines.includes(cause));
+    assert.ok(lines.includes("socket disconnected"));
+    assert.ok(lines.includes("at failureFrame19"));
+    assert.ok(!lines.some((line) => /^Error:/.test(line)));
+    assert.doesNotMatch(report.text, /private-regression-token/);
+  }
+  const answer = "The requested successful worker answer.";
+  const [success] = extractRetainedSubagentReports({
+    details: {
+      results: [{ exitCode: 0, stopReason: "stop", final: answer, stderr: "Unrelated warning" }],
+    },
+  });
+  assert.equal(success.text, answer);
+  for (const errorMessage of ["", "stale prior error"]) {
+    const [running] = extractRetainedSubagentReports({
+      details: {
+        results: [
+          {
+            exitCode: -1,
+            backgroundState: "running",
+            errorMessage,
+            stderr: `Error: ${cause}`,
+          },
+        ],
+      },
+    });
+    assert.ok(!running.text.includes(cause));
+    const [staleSuccess] = extractRetainedSubagentReports({
+      details: {
+        results: [
+          {
+            exitCode: 0,
+            stopReason: "stop",
+            final: answer,
+            errorMessage,
+            stderr: `Error: ${cause}`,
+          },
+        ],
+      },
+    });
+    assert.equal(staleSuccess.text, answer);
+  }
+  const [large] = extractRetainedSubagentReports({
+    details: {
+      results: [
+        {
+          exitCode: 1,
+          errorMessage: "This operation was aborted",
+          stderr: "irrelevant diagnostic line\n".repeat(50000) + cause,
+        },
+      ],
+    },
+  });
+  assert.ok(large.text.includes(cause));
+  assert.ok(Buffer.byteLength(large.text) < 48 * 1024);
+  const [truncated] = extractRetainedSubagentReports({
+    details: {
+      results: [
+        {
+          exitCode: 1,
+          final: "The visible report is incomplete.",
+          final_truncated: true,
+          final_total_bytes: 4096,
+          stderr: `Error: ${cause}`,
+        },
+      ],
+    },
+  });
+  assert.equal(truncated.complete, false);
+  assert.ok(truncated.totalBytes > Buffer.byteLength(truncated.text));
 });
 
 test("typed result projection preserves human pages and paging details without raw report", () => {

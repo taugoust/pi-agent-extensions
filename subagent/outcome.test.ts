@@ -19,7 +19,45 @@ const complete = {
   remaining: [],
 };
 assert.equal(validateTaskOutcome(complete, ["test passes"]).state, "delivered");
-assert.throws(() => validateTaskOutcome(complete, ["missing criterion"]), /all acceptance/);
+const assignedCriteria = [
+  "already matched criterion",
+  "original criterion",
+  "second original criterion",
+];
+const rewordedOutcome = {
+  ...complete,
+  acceptance: [
+    { criterion: "already matched criterion", status: "passed", evidence: "test.log" },
+    { criterion: "shortened criterion", status: "passed", evidence: "test.log" },
+  ],
+};
+assert.throws(
+  () => validateTaskOutcome(rewordedOutcome, assignedCriteria),
+  (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.ok(error.message.includes("original criterion"));
+    assert.ok(error.message.includes("second original criterion"));
+    assert.ok(!error.message.includes("already matched criterion"));
+    assert.match(error.message, /verbatim|exact/i);
+    return true;
+  },
+);
+for (const status of ["failed", "not_run"])
+  assert.throws(
+    () =>
+      validateTaskOutcome(
+        {
+          ...complete,
+          acceptance: [{ criterion: "original criterion", status, evidence: "test.log" }],
+        },
+        ["original criterion"],
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(!/verbatim|exact/i.test(error.message));
+      return true;
+    },
+  );
 assert.throws(
   () => validateTaskOutcome({ ...complete, remaining: ["unfinished"] }),
   /no remaining/,
@@ -45,6 +83,20 @@ const partial = {
   continuation: "routine",
 };
 assert.equal(validateTaskOutcome(partial).continuation, "routine");
+for (const state of ["partial", "checkpointed"])
+  assert.equal(
+    validateTaskOutcome(
+      {
+        ...complete,
+        state,
+        acceptance: [{ criterion: "reworded criterion", status: "not_run" }],
+        remaining: ["Continue validation"],
+        next_action: "Continue validation",
+      },
+      ["original criterion"],
+    ).state,
+    state,
+  );
 for (const state of ["delivered", "blocked", "checkpointed"])
   assert.throws(() => validateTaskOutcome({ ...partial, state }));
 assert.throws(() => validateTaskOutcome({ ...partial, remaining: [] }), /requires remaining/);

@@ -1,4 +1,5 @@
 import { resultPage } from "./result-page.ts";
+import type { SubagentControlMode } from "./control.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
 import { guidanceLaunchEnvironment, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
@@ -30,6 +31,7 @@ import {
 import { basename, dirname, join, resolve, relative, sep, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
+import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
@@ -1559,6 +1561,30 @@ export class HeadlessForegroundManager {
       return "";
     }
   }
+  private acceptedPromptReceipt(group: Group, child: Child, controlMode: SubagentControlMode) {
+    return {
+      content: [
+        {
+          type: "text",
+          text:
+            "Prompt accepted by the headless worker. Acceptance does not mean the message " +
+            "has been processed or the work is complete. Continue supervising with " +
+            "status, output, result, or bounded waits.",
+        },
+      ],
+      details: {
+        tui_subagent: true,
+        backend: "native",
+        operation: "prompt",
+        job_id: group.id,
+        child_id: child.childId,
+        control_mode: controlMode,
+        accepted: true,
+        status: child.status,
+        failed: false,
+      },
+    };
+  }
   private result(
     group: Group,
     selected?: Child,
@@ -1775,12 +1801,19 @@ export class HeadlessForegroundManager {
           ? `user-stop:${createHash("sha256").update(userRequestId).digest("hex").slice(0, 48)}`
           : `cancel:${child.childId}:${randomBytes(8).toString("hex")}`;
         try {
-          await callTuiWorker(
+          const cancelled = await callTuiWorker(
             manifest,
             { operation: "cancel" },
-            { timeoutMs: 10_000, requestId: cancelId },
+            { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS, requestId: cancelId },
           );
-        } catch {}
+          if (!cancelled.ok)
+            throw new Error(cancelled.message || "Worker cancellation was not confirmed");
+        } catch (error) {
+          child.error = error instanceof Error ? error.message : String(error);
+          child.updatedAt = new Date().toISOString();
+          this.persist(group);
+          throw error;
+        }
         const deadline = Date.now() + 30_000;
         while (Date.now() < deadline) {
           await this.observe(group, child);
@@ -3365,6 +3398,8 @@ export class HeadlessForegroundManager {
             await this.observe(group, child);
             await pause(100);
           }
+        else if (op === "prompt")
+          return this.acceptedPromptReceipt(group, child, params.control_mode ?? "follow_up");
         return this.result(group, child);
       } finally {
         if (acquireResume) this.resuming.delete(child.taskId);

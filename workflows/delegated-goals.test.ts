@@ -724,7 +724,7 @@ test(
         /disk failure/,
       );
       assert.equal(f.launches(), 1);
-      assert.equal(store.loadIntent()!.entryId, entry.id);
+      assert.equal(store.loadIntent()[0].entryId, entry.id);
       await assert.rejects(
         registry.mutate("parent", {
           action: "goals.start",
@@ -742,7 +742,7 @@ test(
         objective: "independent paused metadata",
       });
       assert.equal(registry.snapshot().entries.length, 2);
-      assert.equal(store.loadIntent()!.entryId, entry.id);
+      assert.equal(store.loadIntent()[0].entryId, entry.id);
       const reloaded = make();
       await assert.rejects(
         reloaded.mutate("parent", {
@@ -806,7 +806,7 @@ test(
         }),
         DelegatedGoalNoEffectError,
       );
-      assert.equal(store.loadIntent(), null);
+      assert.deepEqual(store.loadIntent(), []);
       assert.equal(registry.blockedReason(), null);
       assert.equal(registry.snapshot().entries[0].status, "paused");
 
@@ -817,9 +817,9 @@ test(
         expectedEntryRevision: entry.revision,
       });
       assert.equal(f.launches(), 1);
-      assert.equal(
+      assert.deepEqual(
         store.loadIntent(),
-        null,
+        [],
         "successful launch persists state then clears its intent",
       );
       assert.equal(registry.snapshot().entries[0].status, "active");
@@ -828,6 +828,253 @@ test(
     }
   },
 );
+
+test("certified no-effect errors retain their brand across extension entrypoints", async () => {
+  const duplicatedModule = await import(
+    new URL("../shared/delegated-goal-errors.ts?entrypoint=workflow-test", import.meta.url).href
+  );
+  const f = fixture();
+  await f.create("separate extension loader");
+  const entry = f.registry.snapshot().entries[0];
+  const failure = new duplicatedModule.DelegatedGoalNoEffectError(
+    "launcher confirmed the execution gate never opened",
+  );
+  assert.equal(failure instanceof DelegatedGoalNoEffectError, false);
+  f.executor.start = async () => {
+    throw failure;
+  };
+  await assert.rejects(f.act(entry, "goals.start"), (error) => error === failure);
+  assert.equal(f.registry.blockedReason(), null);
+  assert.equal(f.registry.snapshot().entries[0].status, "paused");
+});
+
+test("an uncertain launch fences only its own goal execution", async () => {
+  const f = fixture();
+  await f.create("uncertain launch");
+  await f.create("independent launch");
+  const [affected, independent] = f.registry.snapshot().entries;
+  f.executor.start = async () => {
+    throw Error("transport disconnected; spawn status unknown");
+  };
+  await assert.rejects(f.act(affected, "goals.start"), /spawn status unknown/);
+  assert.ok(f.registry.blockedReason());
+  await assert.rejects(f.act(f.registry.snapshot().entries[0], "goals.start"), /reconciliation/);
+  const independentExecutor = f.executor;
+  independentExecutor.start = async (entry) => ({
+    taskId: `task:${entry.id}`,
+    childId: `child:${entry.id}:1`,
+    jobId: `job:${entry.id}:1`,
+    attempt: 1,
+  });
+  const result = await f.act(independent, "goals.start");
+  assert.equal(result.entries.find((entry) => entry.id === independent.id)?.status, "active");
+  assert.equal(f.registry.blockedReason() !== null, true);
+  assert.equal(result.entries.find((entry) => entry.id === affected.id)?.status, "paused");
+});
+
+test("multiple durable intents survive unrelated starts and restore independently", async () => {
+  const root = mkdtempSync(join(tmpdir(), "delegated-multiple-intents-"));
+  try {
+    const store = delegatedGoalStore("parent", root);
+    const f = fixture();
+    await f.create("uncertain first goal");
+    await f.create("independent second goal");
+    const original = f.registry.snapshot();
+    store.save(original);
+    let saved = original;
+    const make = () =>
+      new DelegatedGoalRegistry(
+        "parent",
+        f.executor,
+        (state) => {
+          saved = structuredClone(state);
+          store.save(state);
+        },
+        store.load(),
+        {
+          initial: store.loadIntent(),
+          save: (intents) => store.saveIntent(intents),
+        },
+      );
+    const registry = make();
+    let requestId = 0;
+    const act = (current: DelegatedGoalRegistry, entry: DelegatedGoalEntry, action: string) =>
+      current.mutate("parent", {
+        action: action as any,
+        requestId: `multi-${++requestId}`,
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      });
+    const [affected, independent] = original.entries;
+    f.executor.start = async () => {
+      throw Error("launch receipt lost");
+    };
+    await assert.rejects(act(registry, affected, "goals.start"), /receipt lost/);
+    assert.deepEqual(
+      store.loadIntent().map((intent) => intent.entryId),
+      [affected.id],
+    );
+    f.executor.start = async (entry) => ({
+      taskId: `task:${entry.id}`,
+      childId: `child:${entry.id}:1`,
+      jobId: `job:${entry.id}:1`,
+      attempt: 1,
+    });
+    await act(registry, independent, "goals.start");
+    assert.deepEqual(
+      store.loadIntent().map((intent) => intent.entryId),
+      [affected.id],
+    );
+
+    const restored = make();
+    await assert.rejects(act(restored, saved.entries[0], "goals.start"), /reconciliation/);
+    assert.equal(
+      (await act(restored, saved.entries[1], "goals.pause")).entries[1].status,
+      "paused",
+    );
+    assert.deepEqual(
+      store.loadIntent().map((intent) => intent.entryId),
+      [affected.id],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pending pause reconciles from exact stopped child observation after reload", async () => {
+  const f = fixture();
+  await f.create("pending pause");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  const journal: unknown[] = [];
+  f.executor.observe = async () => ({ status: "paused", executionStopped: true }) as any;
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, state, {
+    initial: {
+      requestId: "interrupted-pause",
+      action: "goals.pause",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+    },
+    save(intent) {
+      journal.push(intent);
+    },
+  });
+  await restored.refresh();
+  assert.equal(restored.snapshot().entries[0].status, "paused");
+  assert.equal(restored.blockedReason(), null);
+  assert.deepEqual(journal, [null]);
+  assert.equal(f.calls.filter((call) => call.startsWith("resume:")).length, 0);
+});
+
+test("pending pause retries only after observation proves the child is still active", async () => {
+  const f = fixture();
+  await f.create("retry interrupted pause");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  let observations = 0;
+  let pauses = 0;
+  const journal: unknown[] = [];
+  f.executor.observe = async () => {
+    observations++;
+    return { status: "active", executionStopped: false } as any;
+  };
+  f.executor.pause = async () => {
+    pauses++;
+    return { status: "paused", executionStopped: true } as any;
+  };
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, state, {
+    initial: {
+      requestId: "interrupted-pause",
+      action: "goals.pause",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+    },
+    save(intent) {
+      journal.push(intent);
+    },
+  });
+  const result = await restored.mutate("parent", {
+    action: "goals.pause",
+    requestId: "retry-pause",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+  });
+  assert.equal(result.entries[0].status, "paused");
+  assert.equal(observations, 2);
+  assert.equal(pauses, 1);
+  assert.equal(restored.blockedReason(), null);
+  assert.equal(journal.length, 2);
+  assert.deepEqual(journal[1], null);
+});
+
+test("pending pause retries an active Goal parked in a durable wait", async () => {
+  const f = fixture();
+  await f.create("quiescent interrupted pause");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  let observations = 0;
+  let pauses = 0;
+  const journal: unknown[] = [];
+  f.executor.observe = async () => {
+    observations++;
+    return { status: "active", executionStopped: true } as any;
+  };
+  f.executor.pause = async () => {
+    pauses++;
+    return { status: "paused", executionStopped: true } as any;
+  };
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, state, {
+    initial: {
+      requestId: "interrupted-wait-pause",
+      action: "goals.pause",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+    },
+    save(intent) {
+      journal.push(intent);
+    },
+  });
+  const result = await restored.mutate("parent", {
+    action: "goals.pause",
+    requestId: "retry-quiescent-pause",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+  });
+  assert.equal(result.entries[0].status, "paused");
+  assert.equal(observations, 2);
+  assert.equal(pauses, 1);
+  assert.equal(restored.blockedReason(), null);
+  assert.deepEqual(journal.at(-1), null);
+});
+
+test("pending pause observation does not suspend unrelated child refresh", async () => {
+  const f = fixture();
+  await f.create("interrupted pause");
+  await f.create("unrelated active child");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  await f.act(f.registry.snapshot().entries[1], "goals.start");
+  const state = f.registry.snapshot();
+  const affected = state.entries[0];
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, state, {
+    initial: {
+      requestId: "interrupted-pause",
+      action: "goals.pause",
+      entryId: affected.id,
+      expectedEntryRevision: affected.revision,
+    },
+    save() {},
+  });
+  f.executor.observe = async (entry) =>
+    entry.id === affected.id
+      ? { status: "active", tokensUsed: 0 }
+      : { status: "active", tokensUsed: 41 };
+  await restored.refresh();
+  assert.equal(restored.snapshot().entries[1].tokensUsed, 41);
+  assert.ok(restored.blockedReason());
+});
 
 test("generic launch failure retains durable fence across registry restore", async () => {
   const root = mkdtempSync(join(tmpdir(), "delegated-ambiguous-"));
@@ -859,7 +1106,7 @@ test("generic launch failure retains durable fence across registry restore", asy
       }),
       /spawn status unknown/,
     );
-    assert.equal(store.loadIntent()!.entryId, entry.id);
+    assert.equal(store.loadIntent()[0].entryId, entry.id);
     assert.ok(registry.blockedReason());
     const restored = make();
     assert.ok(restored.blockedReason());
@@ -909,7 +1156,7 @@ test("no-effect classification cannot clear intent when journal cleanup fails", 
     }),
     /journal cleanup failed/,
   );
-  assert.equal(intent.entryId, entry.id);
+  assert.equal(intent[0].entryId, entry.id);
   assert.ok(registry.blockedReason());
 });
 
@@ -924,6 +1171,21 @@ test("deterministic execution preflight refusal never poisons pending journal", 
   f.executor.executionAvailable = () => true;
   await f.act(entry, "goals.start");
   assert.equal(f.launches(), 1);
+});
+
+test("goal-specific execution preflight does not poison intent or disable a sibling", async () => {
+  const f = fixture();
+  await f.create("unavailable goal");
+  await f.create("available sibling");
+  const [unavailable, sibling] = f.registry.snapshot().entries;
+  f.executor.executionAvailable = (entry) => entry?.id !== unavailable.id;
+  f.executor.executionUnavailableReason = (entry) =>
+    entry?.id === unavailable.id ? "Owned child observation is unavailable" : null;
+  await assert.rejects(f.act(unavailable, "goals.start"), /observation is unavailable/);
+  assert.equal(f.registry.blockedReason(), null);
+  const result = await f.act(sibling, "goals.start");
+  assert.equal(result.entries[1].status, "active");
+  assert.equal(f.registry.blockedReason(), null);
 });
 
 test("clear rejects cached paused metadata unless exact child stop is verified", async () => {
@@ -973,7 +1235,7 @@ test("pause and resume persistence failures retain uncertain-delivery fence", as
     const entry = registry.snapshot().entries[0];
     fail = true;
     await assert.rejects(mutate(action, entry), /persist failed/);
-    assert.equal(pending.action, action);
+    assert.equal(pending[0].action, action);
     assert.deepEqual(registry.snapshot().entries[0], entry);
     const effects = f.calls.length;
     await assert.rejects(mutate(action, entry), /reconciliation/);
