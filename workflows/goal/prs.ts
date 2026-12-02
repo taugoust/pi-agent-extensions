@@ -39,7 +39,7 @@ export interface PrEvent {
   [key: string]: unknown;
 }
 
-export const MAX_GOAL_PRS = 20;
+export const MAX_GOAL_PRS = 50;
 const CHECK_TIMEOUT_MS = 120_000;
 const PR_URL = /^https:\/\/([^/]+)\/(.+?)\/(?:pull|-\/merge_requests)\/(\d+)\/?$/;
 const PR_REF = /^([a-z0-9.-]+\.[a-z]{2,})\/([^#\s]+\/[^#\s]+)#(\d+)$/i;
