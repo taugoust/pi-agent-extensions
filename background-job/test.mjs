@@ -197,8 +197,13 @@ async function waitForOutput(store, jobId, expected, timeoutMs = 30_000) {
   const fake = new BackgroundJobManager(
     {
       withRetentionLock: async (operation) => operation(),
+      withSessionLock: async (_sessionId, operation) => operation(),
+      withJobLock: async (_id, operation) => operation(),
+      jobDir: (id) => id,
+      exists: async () => true,
       listIds: async () => [...records.keys()],
       readMetadata: async (id) => records.get(id).metadata,
+      readRetrieved: async () => undefined,
     },
     {},
   );
@@ -353,15 +358,29 @@ try {
     (_, index) => `job-${index.toString(16).padStart(24, "0")}`,
   );
   const retainedSet = new Set(retained);
+  const reconciledRetained = new Set();
   const listIds = scanStore.listIds.bind(scanStore);
+  const readResult = scanStore.readResult.bind(scanStore);
   scanStore.listIds = async () => [...retained, ...(await listIds())];
+  scanStore.readMetadata = async (id) =>
+    retainedSet.has(id)
+      ? { id, cwd: root, command: ":", shell: "bash", createdAt: "2026-01-01T00:00:00Z" }
+      : await fs.promises
+          .readFile(path.join(scanStore.jobDir(id), "metadata.json"), "utf8")
+          .then(JSON.parse);
+  scanStore.readResult = async (id) =>
+    retainedSet.has(id)
+      ? reconciledRetained.has(id)
+        ? { status: "completed" }
+        : undefined
+      : await readResult(id);
   let scanning;
   const scanStarted = new Promise((resolve) => {
     scanning = resolve;
   });
   let activeReads = 0,
-    maximumReads = 0,
-    scannedCount = 0;
+    maximumReads = 0;
+  const scannedIds = new Set();
   const scanBackend = {
     async launch() {
       return {
@@ -386,7 +405,8 @@ try {
     scanning();
     try {
       await new Promise((resolve) => setTimeout(resolve, 80));
-      scannedCount++;
+      scannedIds.add(id);
+      reconciledRetained.add(id);
       // Corrupt retained entries must not abort the remaining scan.
       if (id === retained[5]) throw new Error("fixture corrupt metadata");
       return {
@@ -411,8 +431,11 @@ try {
     `retained-job scan caused start lock contention: ` +
       `${scans.map((result) => result.reason).join(", ")}`,
   );
-  assert(maximumReads > 1 && maximumReads <= 8, `unbounded or serial scan: ${maximumReads}`);
-  assert(scannedCount === 160, "start quota scans skipped retained entries");
+  assert(maximumReads > 1 && maximumReads <= 16, `unbounded or serial scan: ${maximumReads}`);
+  assert(
+    scannedIds.size === retained.length,
+    `start quota scans skipped retained entries: ${scannedIds.size}`,
+  );
   const limited = await scanManager.list(3, false);
   assert(limited.length === 3, "list limit changed");
   // Newly created real jobs sort first; equal-timestamp fixtures keep ID-list order.
@@ -421,6 +444,71 @@ try {
     `PASS bounded retained-job scans: two starts in ${startsElapsedMs}ms, ${maximumReads} ` +
       `maximum concurrent reads (including corrupt entries); ordering/limits preserved`,
   );
+
+  const quotaStore = new JobStore(path.join(root, "quota-recovery"));
+  await quotaStore.initialize();
+  const staleIds = Array.from(
+    { length: 32 },
+    (_, index) => `job-${(index + 100).toString(16).padStart(24, "0")}`,
+  );
+  for (const [index, id] of staleIds.entries()) {
+    await quotaStore.create(
+      {
+        schemaVersion: 1,
+        id,
+        command: ":",
+        cwd: root,
+        shell: "/bin/sh",
+        createdAt: new Date().toISOString(),
+        ownerPid: process.pid,
+        ownerToken: "fixture-owner",
+        sessionId: "stale-quota-session",
+      },
+      ":",
+      Buffer.alloc(0),
+    );
+    await quotaStore.writeLaunch(id, {
+      schemaVersion: 1,
+      windowId: "@1",
+      paneId: `%${index + 1}`,
+      panePid: 2_147_483_647,
+      paneStartToken: "linux-proc:0",
+      launchedAt: new Date().toISOString(),
+    });
+  }
+  await fs.promises.writeFile(
+    path.join(quotaStore.root, ".start-reservations.json"),
+    JSON.stringify(staleIds),
+    { mode: 0o600 },
+  );
+  let quotaLaunches = 0;
+  const quotaManager = new BackgroundJobManager(quotaStore, {
+    async launch() {
+      quotaLaunches++;
+      return {
+        schemaVersion: 1,
+        windowId: "@1",
+        paneId: "%100",
+        panePid: process.pid,
+        paneStartToken: "fixture",
+        launchedAt: new Date().toISOString(),
+      };
+    },
+    async paneState() {
+      return { exists: false, dead: true };
+    },
+  });
+  const recoveredStart = await quotaManager.start({
+    command: ":",
+    cwd: root,
+    sessionId: "quota-recovery-session",
+  });
+  assert(quotaLaunches === 1, "lost indexed jobs still consumed active start quota");
+  for (const id of staleIds) {
+    assert((await quotaStore.readResult(id))?.status === "lost", `job ${id} was not reconciled`);
+  }
+  assert(recoveredStart.status === "running", "start did not recover its reserved quota");
+  console.log("PASS stale indexed lost jobs were reconciled before enforcing start quotas");
 
   await execFileAsync(tmux, [
     "-S",

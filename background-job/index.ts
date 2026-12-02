@@ -1798,7 +1798,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
                 ? preview(record.metadata.name, 80)
                 : preview(record.metadata.command, 80);
               reapedJobNames.set(id, renderedJobName);
-              await service.reap(id);
+              await service.reap(id, ownerSessionId);
               quietState.consume(ctx, "job", id);
               response = toolResult("Job reaped", {
                 action: params.action,
@@ -2072,7 +2072,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
             ["Reap job", "Keep job"],
           )) === "Reap job"
         ) {
-          await service.reap(record.metadata.id);
+          await service.reap(record.metadata.id, record.metadata.sessionId);
           await show(
             "Job reaped",
             "Owned pane and retained job runtime removed; external source logs and sibling panes " +

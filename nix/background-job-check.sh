@@ -28,7 +28,8 @@ shared_sources=(
   quiet-state.test.ts
 )
 background_sources=(
-  index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs store.ts tmux.ts
+  index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs
+  legacy-overlap.test.mjs store.ts tmux.ts
   types.ts
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
@@ -64,7 +65,8 @@ tsc \
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 node --test "$outdir/shared/verification-worker.test.js"
 background_tests=(
-  test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs runner.mjs watch-runner.mjs
+  test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
+  runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
   startup.test.mjs completion.test.mjs reap-server.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
@@ -133,6 +135,8 @@ PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/com
 PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
+PI_CODING_AGENT_DIR="$workdir/legacy-overlap-agent" \
+  node "$outdir/background-job/legacy-overlap.test.mjs"
 env -u PI_SUPERVISED -u PI_AUTO -u AGENTSH_SESSION_SUPERVISOR -u AGENTSH_CHILD_CAPABILITY \
   PI_CODING_AGENT_DIR="$workdir/supervised-agent" \
   node "$outdir/background-job/supervised.test.mjs"

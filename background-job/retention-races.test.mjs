@@ -283,8 +283,101 @@ try {
     }
   }
 
-  // Retrieval owns the lock from snapshot through timestamp publication. The
-  // sweeper sees an expired hint but must recheck after the fresh output read.
+  // A slow output in another process must not block an unrelated session's reap.
+  {
+    const heldOutputId = await fixture();
+    const unrelatedId = await fixture();
+    await store.replaceMetadata({
+      ...(await store.readMetadata(unrelatedId)),
+      sessionId: "independent-session",
+    });
+    const script = join(root, "held-output-child.mjs");
+    const storeModuleUrl = JSON.stringify(new URL("./store.js", import.meta.url).href);
+    const managerModuleUrl = JSON.stringify(new URL("./manager.js", import.meta.url).href);
+    await writeFile(
+      script,
+      `import { JobStore } from ${storeModuleUrl};
+      import { BackgroundJobManager } from ${managerModuleUrl};
+      const manager = new BackgroundJobManager(new JobStore(process.argv[2]), {
+        async capture() {
+          process.send("capture-entered");
+          await new Promise((resolve) => process.once("message", resolve));
+          return "held output";
+        },
+      });
+      await manager.output(process.argv[3]);
+      process.send("output-finished");`,
+    );
+    child = fork(script, [root, heldOutputId], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+    const childExit = once(child, "exit");
+    let independentReap;
+    try {
+      const [entered] = await once(child, "message");
+      assert.equal(entered, "capture-entered");
+      let reaped = false;
+      independentReap = new BackgroundJobManager(secondStore, { async reap() {} })
+        .reap(unrelatedId)
+        .then(() => {
+          reaped = true;
+        });
+      await pause(4500);
+      assert.equal(reaped, true, "a delayed cross-process output blocked unrelated reap");
+      child.send("release");
+      const [finished] = await once(child, "message");
+      assert.equal(finished, "output-finished");
+      await childExit;
+      child = undefined;
+      await independentReap;
+    } finally {
+      if (child) {
+        child.kill("SIGKILL");
+        await childExit;
+        child = undefined;
+      }
+      await independentReap?.catch(() => undefined);
+    }
+    await store.remove(heldOutputId);
+  }
+
+  // A slow cross-session reap must not block reading another job.
+  {
+    const slowReapId = await fixture();
+    const unrelatedOutputId = await fixture();
+    await store.replaceMetadata({
+      ...(await store.readMetadata(slowReapId)),
+      sessionId: "slow-reap-session",
+    });
+    await store.replaceMetadata({
+      ...(await store.readMetadata(unrelatedOutputId)),
+      sessionId: "independent-output-session",
+    });
+    await writeFile(store.path(unrelatedOutputId, "output.log"), "independent output\n", {
+      mode: 0o600,
+    });
+    const reapEntered = gate();
+    const releaseReap = gate();
+    const slowReap = new BackgroundJobManager(store, {
+      async reap() {
+        reapEntered.resolve();
+        await releaseReap.promise;
+      },
+    }).reap(slowReapId);
+    try {
+      await reapEntered.promise;
+      const independentOutput = await new BackgroundJobManager(secondStore, {}).output(
+        unrelatedOutputId,
+      );
+      assert.match(independentOutput.text, /independent output/);
+      await pause(5200);
+    } finally {
+      releaseReap.resolve();
+      await slowReap;
+    }
+    await store.remove(unrelatedOutputId);
+  }
+
+  // Retrieval owns the per-job lock from snapshot through timestamp publication.
+  // The sweeper rechecks the authoritative timestamp after acquiring that lock.
   const id = await fixture();
   await store.markRetrieved(id, Date.now() - OUTPUT_RETENTION_MS - 1000);
   const captureEntered = gate(),
@@ -681,6 +774,7 @@ try {
   const sessionId = await fixture();
   await writeFile(store.path(sessionId, "output.log"), "preserve me", { mode: 0o600 });
   await store.markRetrieved(sessionId, Date.now() - OUTPUT_RETENTION_MS - 1000);
+  const preservedRetrievalAt = await store.readRetrieved(sessionId);
   const preserveEntered = gate(),
     releasePreserve = gate();
   let preserved = false,
@@ -696,6 +790,7 @@ try {
   const cleanup = owner.reapSession("owner", async (payload) => {
     assert.equal(payload.jobs.length, 1);
     assert.equal(payload.jobs[0].output, "preserve me");
+    assert.equal(payload.jobs[0].retrievedAt, preservedRetrievalAt);
     preserveEntered.resolve();
     await releasePreserve.promise;
     preserved = true;
