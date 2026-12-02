@@ -748,6 +748,20 @@ test(
     };
     await rejectUnchanged({}, /changed since you last saw it/);
     await rejectUnchanged({ goal_id: "foreign" }, /require scope:saved/);
+    for (const action of ["status", "update", "pause"]) {
+      await assert.rejects(
+        f.tools
+          .get("goal_manage")
+          .execute(
+            "current-pr",
+            { action, prs: ["github.com/acme/demo#42"] },
+            undefined,
+            undefined,
+            f.ctx,
+          ),
+        /require scope:saved/,
+      );
+    }
     for (const summary of [undefined, "", "   ", "x".repeat(4001), "The goal is not complete."])
       await rejectUnchanged({ summary }, /summary/);
     f.runtime.beginAgentRun(f.runtime.activeGoal.id, "automatic");

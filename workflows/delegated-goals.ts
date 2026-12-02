@@ -1,4 +1,10 @@
-import { normalizeGoalChecks, normalizeGoalPrs, type GoalCheck, type GoalPr } from "./goal/prs.ts";
+import {
+  MAX_GOAL_PRS,
+  normalizeGoalChecks,
+  normalizeGoalPrs,
+  type GoalCheck,
+  type GoalPr,
+} from "./goal/prs.ts";
 import {
   createGoalRecord,
   goalControlFingerprint,
@@ -104,7 +110,15 @@ export type DelegatedGoalRequest = {
   text?: string;
   tokenBudget?: number | null;
   /** Atomic checklist creation; IDs are allocated by the canonical registry. */
-  initialTasks?: string[];
+  initialTasks?: Array<
+    | string
+    | {
+        text: string;
+        status: "pending" | "in_progress" | "completed" | "blocked";
+      }
+  >;
+  /** Freshly checked PR metadata prepared by the authenticated saved-goal service. */
+  initialPrs?: { prs: GoalPr[]; checks: GoalCheck[] };
   reviewTitle?: string;
   reviewTarget?: string;
   reviewRole?: "source" | "deliverable";
@@ -238,6 +252,7 @@ const CREATE_REQUEST_FIELDS = [
   "tokenBudget",
   "continuationLimits",
   "initialTasks",
+  "initialPrs",
 ];
 const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.edit", ["objective", "tokenBudget", "continuationLimits"]],
@@ -570,15 +585,43 @@ function createEntry(next: DelegatedGoals, r: DelegatedGoalRequest): DelegatedGo
   }
   const validInitialTasks =
     r.initialTasks === undefined ||
-    (Array.isArray(r.initialTasks) && r.initialTasks.length <= MAX_GOAL_TASKS);
+    (Array.isArray(r.initialTasks) &&
+      r.initialTasks.length <= MAX_GOAL_TASKS &&
+      r.initialTasks.every(
+        (task) =>
+          typeof task === "string" ||
+          (task &&
+            Object.keys(task).every((key) => key === "text" || key === "status") &&
+            typeof task.text === "string" &&
+            ["pending", "in_progress", "completed", "blocked"].includes(task.status)),
+      ));
   if (!validInitialTasks) throw new Error("Invalid initial Goal checklist");
+  const initialPrs = r.initialPrs ?? { prs: [], checks: [] };
+  if (
+    !Array.isArray(initialPrs.prs) ||
+    initialPrs.prs.length > MAX_GOAL_PRS ||
+    !Array.isArray(initialPrs.checks) ||
+    initialPrs.checks.length > MAX_GOAL_PRS ||
+    normalizeGoalPrs(initialPrs.prs)?.length !== initialPrs.prs.length ||
+    normalizeGoalChecks(initialPrs.checks)?.length !== initialPrs.checks.length
+  ) {
+    throw new Error("Invalid initial Goal PR metadata");
+  }
   const record = createGoalRecord({
     text: objective(r.objective, MAX_OBJECTIVE_LENGTH),
     tokenBudget: budget(r.tokenBudget),
     baselineTokens: 0,
     now: Date.now(),
   });
-  const tasks = checklist([], r.initialTasks ?? []);
+  const initialTasks = (r.initialTasks ?? []).map((task) =>
+    typeof task === "string"
+      ? { text: savedGoalTaskText(task), status: "pending" as const }
+      : { text: savedGoalTaskText(task.text), status: task.status },
+  );
+  const tasks = mergeGoalChecklist([], initialTasks).map((task) => ({
+    ...task,
+    id: task.id!,
+  }));
   const limits =
     r.continuationLimits === undefined ? {} : { continuationLimits: copy(r.continuationLimits) };
   const entry: DelegatedGoalEntry = {
@@ -596,6 +639,8 @@ function createEntry(next: DelegatedGoals, r: DelegatedGoalRequest): DelegatedGo
     noProgressTurns: record.toolFreeRepeatCount,
     summary: null,
     waiting: null,
+    prs: copy(initialPrs.prs),
+    checks: copy(initialPrs.checks),
   };
   next.entries.push(entry);
   return entry;

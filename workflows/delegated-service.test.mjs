@@ -1,7 +1,7 @@
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -113,6 +113,9 @@ function discoveryFixture(t, busy = true) {
     },
     async pause() {},
     async resume() {},
+    async observe(entry) {
+      return globalThis.__testChildObservation?.(entry) ?? null;
+    },
   };
   const service = createWorkflowService(
     {
@@ -131,6 +134,7 @@ function discoveryFixture(t, busy = true) {
     service.dispose();
     delete globalThis.__testOwnershipDiscovery;
     delete globalThis.__testRepositoryDiscovery;
+    delete globalThis.__testChildObservation;
     delete globalThis.__paeDelegatedGoalExecutorV1;
     if (prior === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
     else process.env.PI_DELEGATED_GOALS_STATE_ROOT = prior;
@@ -191,6 +195,123 @@ test(
   },
 );
 
+test("saved create carries task status and checked PR metadata across reload", async (t) => {
+  const f = discoveryFixture(t, false);
+  const forge = join(f.root, "forge-pr");
+  const previousForge = process.env.PI_FORGE_PR_BIN;
+  writeFileSync(
+    forge,
+    [
+      "#!/bin/sh\n",
+      "printf '%s\\n' ",
+      '\'{"verdict":"pending","pr":"https://github.com/acme/demo/pull/42",',
+      '"state":"open","title":"Migration PR","branch":"feat/migration",',
+      '"ci":"pending"}\'\n',
+    ].join(""),
+  );
+  chmodSync(forge, 0o700);
+  process.env.PI_FORGE_PR_BIN = forge;
+  t.after(() => {
+    if (previousForge === undefined) delete process.env.PI_FORGE_PR_BIN;
+    else process.env.PI_FORGE_PR_BIN = previousForge;
+  });
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Migrate saved task and PR progress",
+      steps: [
+        { text: "Already completed", status: "completed" },
+        { text: "Continue this task", status: "in_progress" },
+        { text: "Blocked on dependency", status: "blocked" },
+      ],
+      prs: ["github.com/acme/demo#42"],
+      request_id: "create-migration",
+    },
+    f.ctx,
+  );
+  assert.equal(created.goal.status, "paused");
+  assert.deepEqual(
+    created.goal.tasks.map(({ text, status }) => ({ text, status })),
+    [
+      { text: "Already completed", status: "completed" },
+      { text: "Continue this task", status: "in_progress" },
+      { text: "Blocked on dependency", status: "blocked" },
+    ],
+  );
+  assert.ok(created.goal.tasks.every((task) => task.id));
+  assert.equal(new Set(created.goal.tasks.map((task) => task.id)).size, 3);
+  assert.deepEqual(created.goal.prs, [
+    {
+      ref: "github.com/acme/demo#42",
+      url: "https://github.com/acme/demo/pull/42",
+      title: "Migration PR",
+      branch: "feat/migration",
+      state: "open",
+      ci: "pending",
+      checkedAt: created.goal.prs[0].checkedAt,
+    },
+  ]);
+  assert.deepEqual(
+    created.goal.checks.map((check) => check.verdict),
+    ["pending"],
+  );
+  assert.equal(f.starts(), 0);
+  f.service.dispose();
+  const reloaded = createWorkflowService(
+    {},
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => reloaded.dispose());
+  const loaded = await reloaded.manageSavedGoal(
+    { scope: "saved", action: "status", goal_id: created.goal.id },
+    f.ctx,
+  );
+  assert.deepEqual(loaded.goal.tasks, created.goal.tasks);
+  assert.deepEqual(loaded.goal.prs, created.goal.prs);
+  assert.deepEqual(loaded.goal.checks, created.goal.checks);
+  assert.equal(f.starts(), 0);
+  globalThis.__testChildObservation = (entry) => ({
+    status: "active",
+    tasks: entry.tasks,
+    prs: entry.prs,
+    checks: entry.checks,
+  });
+  await reloaded.manageSavedGoal(
+    { scope: "saved", action: "start", goal_id: created.goal.id, request_id: "start-migrated" },
+    f.ctx,
+  );
+  const observed = await reloaded.manageSavedGoal(
+    { scope: "saved", action: "status", goal_id: created.goal.id },
+    f.ctx,
+  );
+  assert.deepEqual(observed.goal.prs, created.goal.prs);
+  assert.deepEqual(observed.goal.checks, created.goal.checks);
+  assert.equal(f.starts(), 1);
+  const originalCwd = f.ctx.cwd;
+  const staleCreate = reloaded.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Reject stale checked migration",
+      prs: ["github.com/acme/demo#42"],
+      request_id: "create-stale-context",
+    },
+    f.ctx,
+  );
+  f.ctx.cwd = `${originalCwd}/changed`;
+  await assert.rejects(staleCreate, /launch context or limits changed/);
+  f.ctx.cwd = originalCwd;
+  assert.equal(
+    (await reloaded.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx)).goals.length,
+    1,
+  );
+});
+
 test("a reloaded registry keeps the saved draft and its checklist IDs", async (t) => {
   const f = discoveryFixture(t, false);
   const before = await f.service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
@@ -244,7 +365,7 @@ test(
       { activation_id: "foreign" },
       { user_authorized: false },
       { steps: [{ id: "foreign", text: "Step", status: "pending" }] },
-      { steps: [{ text: "Claimed complete", status: "completed" }] },
+      { steps: [{ text: "Invalid status", status: "done" }] },
       {
         steps: [
           { text: "Same", status: "pending" },

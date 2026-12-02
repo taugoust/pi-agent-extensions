@@ -316,14 +316,15 @@ contract.
 ```
 
 List returns up to 50 summaries with `next_offset` (`null` at the end); pass that offset for another
-page. Create takes a concise objective and optional pending `steps`, allocates the Goal and
-checklist IDs atomically and always saves paused metadata; it never launches a model, activates the
-parent or requires an available child executor. Saved create has no `start` field; a legacy `start`
-input is rejected without creating a Goal. The successful response says the Goal is paused and
-directs a separate `action:"start"` call. Supplied task IDs and pre-completed tasks reject. Status
-returns the saved revision, checklist, limits and child binding. `start` requires an unstarted
-paused entry; `resume` retains the linked native task and advances its attempt. `pause`, `clear` and
-paused `complete` take only `goal_id`. Complete also requires `summary`;
+page. Create takes a concise objective, optional `steps` with any valid task status, and up to 20 PR
+references. It allocates fresh Goal/checklist IDs atomically and always saves paused metadata; it
+never launches a model, activates the parent or requires an available child executor. PR references
+are canonicalized and checked by the server before their metadata is recorded. Saved create has no
+`start` field; a legacy `start` input is rejected without creating a Goal. The successful response
+says the Goal is paused and directs a separate `action:"start"` call. Supplied task IDs reject.
+Status returns the saved revision, checklist, limits and child binding. `start` requires an
+unstarted paused entry; `resume` retains the linked native task and advances its attempt. `pause`,
+`clear` and paused `complete` take only `goal_id`. Complete also requires `summary`;
 `task_evidence:[{task_id,evidence}]` reconciles verified existing tasks through the same
 parent-completion checks described above. Active/uncertain execution, unanswered questions and
 unresolved blockers cannot be bypassed.
