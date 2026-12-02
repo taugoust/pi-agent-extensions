@@ -1136,7 +1136,7 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
   }
 });
 
-test("parallel reaps of one dead owner wait for each other instead of reporting it live", async () => {
+test("parallel reaps of one dead owner wait instead of reporting it live", async () => {
   const f = await fixture();
   try {
     const first = f.manager.observerLease("session-2");
