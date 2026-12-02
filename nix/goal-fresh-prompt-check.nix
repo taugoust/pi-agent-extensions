@@ -10,6 +10,7 @@ piPackage.overrideAttrs (old: {
   preBuild = (old.preBuild or "") + ''
     bash ${./goal-fresh-prompt-check.sh} ${self}
   '';
+  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.gitMinimal ];
   # This is a Goal lifecycle/SDK behavioral check. The separate core check builds
   # and executes the actual native process as well as its extracted functions.
   preInstall = "";
