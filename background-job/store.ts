@@ -950,10 +950,10 @@ export class JobStore {
             label === "state"
               ? (await this.lockTimeoutError(lock)).message
               : label === "retention"
-                ? `Timed out acquiring the background-job retention lock at ${lock}; ` +
-                  `blocking owner ${await this.retentionOwnerDetails(lock)}`
-                : `Timed out acquiring the background-job ${label} lock at ${lock}; ` +
-                  `blocking owner ${await this.retentionOwnerDetails(lock)}`;
+                ? `Timed out acquiring the background-job retention lock at ${lock}. ` +
+                  `Blocking owner ${await this.retentionOwnerDetails(lock)}`
+                : `Timed out acquiring the background-job ${label} lock at ${lock}. ` +
+                  `Blocking owner ${await this.retentionOwnerDetails(lock)}`;
           throw new Error(details);
         }
         await new Promise((resolve) => setTimeout(resolve, 25));

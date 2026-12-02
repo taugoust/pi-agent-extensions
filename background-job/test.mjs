@@ -408,9 +408,11 @@ try {
     cwd: root,
     sessionId: "quota-recovery-session",
   });
-  assert.equal(quotaLaunches, 1, "lost indexed jobs still consumed active start quota");
-  for (const id of staleIds) assert.equal((await quotaStore.readResult(id))?.status, "lost");
-  assert.equal(recoveredStart.status, "running");
+  assert(quotaLaunches === 1, "lost indexed jobs still consumed active start quota");
+  for (const id of staleIds) {
+    assert((await quotaStore.readResult(id))?.status === "lost", `job ${id} was not reconciled`);
+  }
+  assert(recoveredStart.status === "running", "start did not recover its reserved quota");
   console.log("PASS stale indexed lost jobs were reconciled before enforcing start quotas");
 
   await execFileAsync(tmux, [
