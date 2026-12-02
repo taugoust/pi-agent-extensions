@@ -368,14 +368,15 @@ export class TuiWorkerTmux {
     if (process.platform !== "linux") throw new Error("Durable native TUI workers are Linux-only");
     this.executable = executable;
   }
-  private async run(socket: string, args: string[]): Promise<string> {
-    return (
+  private async run(socket: string, args: string[], preserveOutput = false): Promise<string> {
+    const output = (
       await exec(this.executable, ["-S", socket, ...args], {
         timeout: 5000,
         maxBuffer: 256 * 1024,
         env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined },
       })
-    ).stdout.trim();
+    ).stdout;
+    return preserveOutput ? output : output.trim();
   }
   async resolveCaller(env: NodeJS.ProcessEnv = process.env): Promise<TuiWorkerPlacement> {
     if (!env.TMUX || !/^%[0-9]+$/.test(env.TMUX_PANE ?? ""))
@@ -414,9 +415,63 @@ export class TuiWorkerTmux {
       ownershipNonce,
     };
   }
-  async inspect(
-    m: TuiWorkerManifest,
-  ): Promise<{ dead: boolean; gone?: boolean; panePid: number; placement: TuiWorkerPlacement }> {
+  private async inspectPaneIdentity(
+    manifest: TuiWorkerManifest,
+    placement: TuiWorkerPlacement,
+  ): Promise<{ dead: boolean; panePid: number; panePidAvailable: boolean }> {
+    let output: string;
+    try {
+      output = await this.run(
+        placement.socketPath,
+        [
+          "display-message",
+          "-p",
+          "-t",
+          placement.paneId,
+          `#{${NONCE}}|#{${GROUP}}|#{pane_dead}|#{pane_pid}`,
+        ],
+        true,
+      );
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      throw new Error(`Worker pane inspection failed${code ? ` (${code})` : ""}.`);
+    }
+    let line = output.endsWith("\n") ? output.slice(0, -1) : output;
+    if (line.endsWith("\r")) line = line.slice(0, -1);
+    const fields = line.split("|");
+    if (!line || line.includes("\n") || line.includes("\r") || fields.length !== 4)
+      throw new Error("Worker pane inspection response was incomplete.");
+    const [nonce, group, dead, pid] = fields;
+    if (nonce !== placement.ownershipNonce) throw new Error("Worker pane nonce changed.");
+    if (group !== manifest.groupId) throw new Error("Worker pane group changed.");
+    if (!["0", "1"].includes(dead!))
+      throw new Error("Worker pane inspection response was incomplete.");
+    if (pid === "" && dead === "1") {
+      const savedPid = manifest.panePid;
+      const processToken = manifest.paneProcessToken;
+      if (
+        !savedPid ||
+        !processToken ||
+        Number(processToken.split(":", 1)[0]) !== savedPid ||
+        (await processIdentityStatus(processToken)) !== "gone"
+      )
+        throw new Error("Worker pane process is not confirmed gone.");
+      return { dead: true, panePid: savedPid, panePidAvailable: false };
+    }
+    if (!/^[1-9][0-9]*$/.test(pid!))
+      throw new Error("Worker pane inspection response was incomplete.");
+    const panePid = Number(pid);
+    if (manifest.panePid !== undefined && panePid !== manifest.panePid)
+      throw new Error("Worker pane PID changed.");
+    return { dead: dead === "1", panePid, panePidAvailable: true };
+  }
+  async inspect(m: TuiWorkerManifest): Promise<{
+    dead: boolean;
+    gone?: boolean;
+    panePid: number;
+    panePidAvailable?: boolean;
+    placement: TuiWorkerPlacement;
+  }> {
     const p = requiredPlacement(m);
     for (let attempt = 0; ; attempt++) {
       let currentEpoch: string;
@@ -432,23 +487,8 @@ export class TuiWorkerTmux {
           return { dead: true, gone: true, panePid: m.panePid!, placement: p };
         throw new Error("Tmux server identity changed. The worker process may still be alive.");
       }
-      const line = await this.run(p.socketPath, [
-        "display-message",
-        "-p",
-        "-t",
-        p.paneId,
-        `#{${NONCE}}|#{${GROUP}}|#{pane_dead}|#{pane_pid}`,
-      ]);
-      const [nonce, group, dead, pid] = line.split("|");
-      if (
-        nonce !== p.ownershipNonce ||
-        group !== m.groupId ||
-        !["0", "1"].includes(dead) ||
-        !/^[1-9][0-9]*$/.test(pid) ||
-        (m.panePid !== undefined && Number(pid) !== m.panePid)
-      )
-        throw new Error("Worker pane ownership changed");
-      if (dead === "0" && m.paneProcessToken) {
+      const { dead, panePid: pid, panePidAvailable } = await this.inspectPaneIdentity(m, p);
+      if (!dead && m.paneProcessToken) {
         let token: string;
         try {
           token = await processIdentity(Number(pid));
@@ -477,7 +517,12 @@ export class TuiWorkerTmux {
       }
       const placement = await this.locate(p.socketPath, p.paneId, p.ownershipNonce);
       if (placement.serverEpoch !== p.serverEpoch) throw new Error("Tmux server identity changed");
-      return { dead: dead === "1", panePid: Number(pid), placement };
+      return {
+        dead,
+        panePid: Number(pid),
+        ...(panePidAvailable ? {} : { panePidAvailable: false }),
+        placement,
+      };
     }
   }
   private async proveRestartedWorkerGone(
@@ -1386,9 +1431,13 @@ export class TuiWorkerTmux {
       paneId: placement.paneId,
     });
     const p = placement;
+    const owner =
+      `#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},` + `#{==:#{${GROUP}},${manifest.groupId}}}`;
+    const serverPid = p.serverEpoch.split(":", 1)[0];
+    const panePid =
+      info.panePidAvailable === false ? "#{==:#{pane_pid},}" : `#{==:#{pane_pid},${info.panePid}}`;
     const condition =
-      `#{&&:#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},` +
-      `#{==:#{pane_pid},${info.panePid}}},#{pane_dead}}`;
+      `#{&&:#{&&:#{&&:${owner},#{==:#{pid},${serverPid}}},` + `${panePid}},#{pane_dead}}`;
     const removed = await this.run(p.socketPath, [
       "if-shell",
       "-F",

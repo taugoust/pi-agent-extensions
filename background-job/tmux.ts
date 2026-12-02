@@ -37,6 +37,7 @@ export type PaneState = {
   exists: boolean;
   dead?: boolean;
   panePid?: number;
+  panePidAvailable?: boolean;
 };
 
 export interface JobProcessBackend {
@@ -646,9 +647,8 @@ export class TmuxBackend implements JobProcessBackend {
         throw new Error("Cannot verify missing tmux pane after exit recheck");
       return { exists: false };
     }
-    const [tag, deadRaw, pidRaw, token, session, window, server, startToken] = result.stdout
-      .trim()
-      .split("|");
+    const fields = result.stdout.trim().split("|");
+    const [tag, deadRaw, pidRaw, token, session, window, server, startToken] = fields;
     // Some tmux versions answer a missing pane with success and only the
     // server fields filled. Confirm the pane is really absent from the server
     // before the ownership check, which would otherwise refuse forever.
@@ -673,11 +673,20 @@ export class TmuxBackend implements JobProcessBackend {
       throw new Error(
         `Refusing unowned tmux pane for ${id}: ${JSON.stringify(result.stdout.slice(0, 500))}`,
       );
-    const panePid = Number(pidRaw);
-    if ((deadRaw !== "0" && deadRaw !== "1") || !Number.isSafeInteger(panePid)) {
+    const deadPanePidUnavailable = deadRaw === "1" && pidRaw === "";
+    if (
+      fields.length !== 8 ||
+      (deadRaw !== "0" && deadRaw !== "1") ||
+      (!deadPanePidUnavailable && !/^[1-9][0-9]*$/.test(pidRaw ?? ""))
+    )
       throw new Error("tmux returned malformed pane state");
+    if (deadPanePidUnavailable) {
+      if (!(await this.identityGone(launch.panePid, launch.paneStartToken)))
+        throw new Error("Saved tmux pane process is not confirmed gone");
+      return { exists: true, dead: true, panePid: launch.panePid, panePidAvailable: false };
     }
-    if (panePid !== launch.panePid)
+    const panePid = Number(pidRaw);
+    if (!Number.isSafeInteger(panePid) || panePid !== launch.panePid)
       throw new Error("Saved tmux pane start identity changed; refusing replacement work");
     if (deadRaw === "0") {
       if (exitRecheck)
@@ -877,7 +886,9 @@ export class TmuxBackend implements JobProcessBackend {
       `#{==:#{@pi_background_job_start_token},${launch.paneStartToken}}`,
       `#{==:#{pid},${launch.serverPid}}`,
       `#{==:#{window_id},${launch.windowId}}`,
-      `#{==:#{pane_pid},${launch.panePid}}`,
+      state.panePidAvailable === false
+        ? "#{==:#{pane_pid},}"
+        : `#{==:#{pane_pid},${launch.panePid}}`,
       "#{pane_dead}",
     ];
     const guard = checks.reduce((left, right) => `#{&&:${left},${right}}`);
