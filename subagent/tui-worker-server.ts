@@ -191,6 +191,7 @@ export class TuiWorkerServer {
         receipt: "failed",
         message:
           "Queued prompt was interrupted before dispatch.\nInspect status and explicitly retry.",
+        data: { operation: "prompt", status: "not_dispatched" },
       };
       interruptedPrompts.push(receipt.response);
     }
@@ -947,6 +948,7 @@ export class TuiWorkerServer {
         receipt: "failed",
         message:
           "Prompt was cancelled before dispatch.\nInspect status before explicitly retrying.",
+        data: { operation: "prompt", status: "not_dispatched" },
       };
       failures.push(receipt.response);
     }

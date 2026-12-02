@@ -1385,6 +1385,7 @@ test("queued prompt recovered after reload is definitively not dispatched", asyn
     );
     assert.equal(receipt.ok, false);
     assert.equal(receipt.receipt, "failed");
+    assert.equal((receipt.data as any).status, "not_dispatched");
     assert.equal(sends, 0, "reload must not replay acknowledged queued prompts");
     const notices = await queuedPromptFailures(server);
     assert.equal(notices.length, 1);
