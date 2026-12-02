@@ -427,6 +427,7 @@ export function ownedWorktreeCompletionHost(
       branchIdentity,
       branchName: r.branch,
       branchFsType,
+      reap: r.reap,
     };
   }
   async function guarded(task: string, oid: string, removed: boolean) {

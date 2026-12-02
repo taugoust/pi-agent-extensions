@@ -18,7 +18,10 @@ import {
   GOAL_REVIEW_ENTRY,
   GOAL_REVIEW_WORKER_KEY,
 } from "../workflows/goal-review-worker.ts";
-import { registerGoalParentNotifications } from "./goal-parent-notification.ts";
+import {
+  hasDeliveredGoalReport,
+  registerGoalParentNotifications,
+} from "./goal-parent-notification.ts";
 
 type Binding = {
   path: string;
@@ -350,6 +353,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
           : undefined;
       },
       (handler) => pi.on("tool_call", handler as any),
+      hasDeliveredGoalReport,
     );
     current = true;
     server = await serveGoalWorker({

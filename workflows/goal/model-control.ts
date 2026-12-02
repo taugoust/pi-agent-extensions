@@ -31,8 +31,9 @@ const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
     "remove_task_ids) and complete (paused goals only, with a summary).",
-  "Saved goal actions: list, status, create, start, resume, pause, clear, update (task_edits, " +
-    "remove_task_ids) and complete (summary and task_evidence).",
+  "Saved goal actions: list, status, create (steps with valid statuses and optional PR refs), " +
+    "start, resume, pause, clear, update (task_edits, remove_task_ids) and complete (summary and " +
+    "task_evidence).",
   "Saved creation is always paused; use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
@@ -56,6 +57,12 @@ const Parameters = Type.Object(
     ),
     objective: Type.Optional(Type.String({ minLength: 1, maxLength: 320 })),
     steps: Type.Optional(ProgressParameters.properties.steps),
+    prs: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
+        maxItems: 20,
+        description: "PR references to verify and record on this saved goal.",
+      }),
+    ),
     token_budget: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),
     summary: Type.Optional(
       Type.String({
@@ -120,10 +127,11 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.goal_id !== undefined ||
       params.offset !== undefined ||
       params.task_evidence !== undefined ||
-      params.task_edits !== undefined;
+      params.task_edits !== undefined ||
+      params.prs !== undefined;
     if (savedOnly)
       throw new Error(
-        "list/start, goal_id, offset, task_evidence and task_edits require scope:saved",
+        "list/start, goal_id, offset, task_evidence, task_edits and prs require scope:saved",
       );
     if (params.action === "create")
       throw new Error(

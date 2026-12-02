@@ -36,6 +36,14 @@ export interface CompletionInspection {
   branchIdentity?: string;
   branchName?: string;
   branchFsType?: string;
+  /** Durable guarded reap proof for reconciling an already-removed checkout. */
+  reap?: {
+    phase: "intent" | "worktree-removed" | "cleaned";
+    branchOid: string;
+    branchIdentity?: string;
+    branchName?: string;
+    branchFsType?: string;
+  };
 }
 export interface CompletionHost {
   /** Serialize with provisioning/resume/release and other cleanup operations. */
@@ -138,7 +146,36 @@ export async function markWorktreeComplete(
       return previous;
     } // Repeated completion cannot move the deletion snapshot.
     const state = await host.inspect(identity.ownerSessionId, task);
-    if (!state.owned || state.identityChanged || !state.worktreeExists || !state.branchOid)
+    let branch = state;
+    if (!state.worktreeExists) {
+      const reap = state.reap;
+      if (
+        !reap ||
+        reap.phase !== "cleaned" ||
+        !state.owned ||
+        !state.released ||
+        state.retained ||
+        state.active ||
+        state.activityUnavailable ||
+        state.identityChanged ||
+        state.remainingFiles ||
+        !/^[a-f0-9]{40,64}$/.test(reap.branchOid) ||
+        (state.branchOid !== undefined &&
+          (!reap.branchIdentity ||
+            !/^[a-f0-9]{64}$/.test(reap.branchIdentity) ||
+            reap.branchIdentity !== state.branchIdentity ||
+            !sameWorktreeBranchIdentity(reap, state)))
+      )
+        throw new Error("Harness worktree identity cannot be verified for completion");
+      branch = {
+        ...state,
+        branchOid: reap.branchOid,
+        branchIdentity: reap.branchIdentity,
+        branchName: reap.branchName,
+        branchFsType: reap.branchFsType,
+      };
+    }
+    if (!state.owned || state.identityChanged || (!state.branchOid && state.worktreeExists))
       throw new Error("Harness worktree identity cannot be verified for completion");
     const marker: WorktreeCompletion = {
       version: 1,
@@ -147,10 +184,10 @@ export async function markWorktreeComplete(
       decidedBySessionId: identity.actorSessionId,
       reason: reason.trim(),
       completedAt: new Date().toISOString(),
-      branchOid: state.branchOid,
-      branchIdentity: state.branchIdentity,
-      branchName: state.branchName,
-      branchFsType: state.branchFsType,
+      branchOid: branch.branchOid!,
+      branchIdentity: branch.branchIdentity,
+      branchName: branch.branchName,
+      branchFsType: branch.branchFsType,
       phase: "marked",
     };
     validateWorktreeCompletion(marker, identity.ownerSessionId, task);
