@@ -9,6 +9,7 @@ import {
 import { requestGoalWorker } from "./goal-rpc.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
 import { guidanceRebinding, pendingGuidance } from "./guidance.ts";
@@ -100,6 +101,50 @@ import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const GOAL_STOP_TIMEOUT_MS = 5_000;
+const GOAL_STOP_RETRY_MS = 100;
+
+export class ManagedGoalStopPendingError extends Error {
+  constructor() {
+    super("Managed Goal execution is not authoritatively stopped");
+    this.name = "ManagedGoalStopPendingError";
+  }
+}
+
+export class ManagedGoalStopTimeoutError extends Error {
+  constructor() {
+    super("Managed Goal stop verification timed out");
+    this.name = "ManagedGoalStopTimeoutError";
+  }
+}
+
+export async function waitForGoalStop(
+  verify: () => Promise<void>,
+  timeoutMs = GOAL_STOP_TIMEOUT_MS,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new ManagedGoalStopTimeoutError();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        verify(),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new ManagedGoalStopTimeoutError()), remaining);
+        }),
+      ]);
+      return;
+    } catch (error) {
+      if (error instanceof ManagedGoalStopTimeoutError) throw error;
+      if (!(error instanceof ManagedGoalStopPendingError)) throw error;
+      if (Date.now() >= deadline) throw new ManagedGoalStopTimeoutError();
+      await pause(Math.min(GOAL_STOP_RETRY_MS, Math.max(0, deadline - Date.now())));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+}
 function workerSessionId(sessionFile: string): string | undefined {
   let fd: number;
   try {
@@ -214,6 +259,8 @@ type Child = {
   lastOutcome?: unknown;
   reportOutcome?: unknown;
   requiresCompaction?: boolean;
+  /** This failed attempt is certified to have never passed the Pi launch gate. */
+  launchNoEffect?: true;
 };
 type Group = {
   windowName?: string;
@@ -244,7 +291,12 @@ type Group = {
 };
 type RetainedGroupIndex = {
   owner: string;
-  children: Array<{ childId: string; taskId: string; attempt: number }>;
+  children: Array<{
+    childId: string;
+    taskId: string;
+    attempt: number;
+    launchNoEffect?: true;
+  }>;
 };
 type NativeOwnerLock = {
   owner: string;
@@ -306,7 +358,10 @@ const sameGoalChild = (linked: any, group: Group, child: Child) =>
 function pendingGoalIntent(path: string, entryId: string): boolean {
   try {
     const saved = readPrivateJson(path, MAX_DELEGATED_GOALS_BYTES) as any;
-    return saved.intent?.entryId === entryId;
+    return (
+      saved.intent?.entryId === entryId ||
+      saved.intents?.some((intent: any) => intent.entryId === entryId) === true
+    );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     return true;
@@ -400,6 +455,7 @@ function taskChecks(
 export class TuiNativeManager {
   readonly root: string;
   readonly tmux = new TuiWorkerTmux();
+  private goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
   private groups = new Map<string, Group>();
   private retainedGroups = new Map<string, RetainedGroupIndex>();
   private groupIndex = new Map<string, string>();
@@ -482,6 +538,8 @@ export class TuiNativeManager {
               (c.spec?.automaticWorktrees !== undefined &&
                 typeof c.spec.automaticWorktrees !== "boolean") ||
               !/^[a-f0-9]{64}$/.test(c.operatorCapability) ||
+              (c.launchNoEffect !== undefined &&
+                (c.launchNoEffect !== true || c.state !== "failed")) ||
               typeof c.directory !== "string" ||
               (c.activityCwd !== undefined &&
                 (typeof c.activityCwd !== "string" || !isAbsolute(c.activityCwd))) ||
@@ -572,10 +630,11 @@ export class TuiNativeManager {
   private indexRetainedGroup(group: Group) {
     this.retainedGroups.set(group.id, {
       owner: group.owner,
-      children: group.children.map(({ childId, taskId, attempt }) => ({
+      children: group.children.map(({ childId, taskId, attempt, launchNoEffect }) => ({
         childId,
         taskId,
         attempt: attempt ?? 1,
+        ...(launchNoEffect ? { launchNoEffect } : {}),
       })),
     });
   }
@@ -598,6 +657,7 @@ export class TuiNativeManager {
           child.childId !== indexed.children[index].childId ||
           child.taskId !== indexed.children[index].taskId ||
           (child.attempt ?? 1) !== indexed.children[index].attempt ||
+          child.launchNoEffect !== indexed.children[index].launchNoEffect ||
           !/^subagent-child-[a-f0-9]{24}$/.test(child.childId) ||
           !/^subagent-task-[a-f0-9]{24}$/.test(child.taskId) ||
           !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
@@ -677,6 +737,8 @@ export class TuiNativeManager {
           !/^subagent-child-[a-f0-9]{24}$/.test(child.childId) ||
           !/^subagent-task-[a-f0-9]{24}$/.test(child.taskId) ||
           !/^[a-f0-9]{64}$/.test(child.operatorCapability) ||
+          (child.launchNoEffect !== undefined &&
+            (child.launchNoEffect !== true || child.state !== "failed")) ||
           !/^[a-f0-9]{24}$/.test(basename(child.directory)) ||
           child.directory !== join(this.root, "workers", basename(child.directory)),
       )
@@ -1096,6 +1158,22 @@ export class TuiNativeManager {
       throw error;
     }
   }
+  /** A missing manifest is no-effect proof only while the private launch gate is absent. */
+  private launchGateNotReleased(c: Child): boolean {
+    try {
+      privateDirectory(c.directory);
+      const directory = lstatSync(c.directory);
+      if (!directory.isDirectory() || directory.isSymbolicLink() || this.manifest(c)) return false;
+    } catch {
+      return false;
+    }
+    try {
+      lstatSync(new TuiWorkerStore(c.directory).path("launch-ready"));
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+  }
   private owned(owner: string, job: string): Group | undefined {
     const g = this.groups.get(job);
     if (g && g.owner !== owner) throw new Error("Subagent belongs to a different Pi session");
@@ -1111,6 +1189,7 @@ export class TuiNativeManager {
         if (child.childId !== childId && child.taskId !== childId) continue;
         if (g.owner !== owner) throw new Error("Subagent belongs to a different Pi session");
         if (child.childId === childId) return { group: g, child };
+        if (child.launchNoEffect === true) continue;
         if (!latest || (child.attempt ?? 1) > (latest.child.attempt ?? 1))
           latest = { group: g, child };
       }
@@ -1122,7 +1201,7 @@ export class TuiNativeManager {
     let ambiguous = false;
     const consider = (candidate: { id: string; children: RetainedGroupIndex["children"] }) => {
       for (const retained of candidate.children) {
-        if (retained.taskId !== child.taskId) continue;
+        if (retained.taskId !== child.taskId || retained.launchNoEffect === true) continue;
         const attempt = retained.attempt ?? 1;
         if (!latest || attempt > latest.attempt) {
           latest = { groupId: candidate.id, childId: retained.childId, attempt };
@@ -1149,6 +1228,7 @@ export class TuiNativeManager {
           childId: retained.childId,
           taskId: retained.taskId,
           attempt: retained.attempt ?? 1,
+          ...(retained.launchNoEffect ? { launchNoEffect: retained.launchNoEffect } : {}),
         })),
       });
     }
@@ -1381,21 +1461,26 @@ export class TuiNativeManager {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
       }
-      let intent: any;
+      let intents: any[] = [];
       try {
-        intent = readPrivateJson(store.intentPath, MAX_DELEGATED_GOALS_BYTES);
+        const savedIntent = readPrivateJson(store.intentPath, MAX_DELEGATED_GOALS_BYTES) as any;
+        intents = savedIntent.intents ?? (savedIntent.intent ? [savedIntent.intent] : []);
         if (
-          intent.sessionId !== group.owner ||
-          typeof intent.intent?.requestId !== "string" ||
-          typeof intent.intent?.action !== "string" ||
-          typeof intent.intent?.entryId !== "string" ||
-          !Number.isSafeInteger(intent.intent?.expectedEntryRevision)
+          savedIntent.sessionId !== group.owner ||
+          !Array.isArray(intents) ||
+          intents.some(
+            (pending: any) =>
+              typeof pending?.requestId !== "string" ||
+              typeof pending.action !== "string" ||
+              typeof pending.entryId !== "string" ||
+              !Number.isSafeInteger(pending.expectedEntryRevision),
+          )
         )
           return true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
       }
-      if (intent?.intent.entryId === assignment.entryId) return true;
+      if (intents.some((pending) => pending.entryId === assignment.entryId)) return true;
       const entry = registry?.registry.entries.find(
         (candidate: any) => candidate.id === assignment.entryId,
       );
@@ -3321,14 +3406,19 @@ export class TuiNativeManager {
     child: DelegatedGoalChild,
     entryId: string,
     request: Record<string, unknown>,
+    timeoutMs = 30_000,
   ): Promise<ChildGoalSnapshot> {
     const { m } = this.goalManifest(owner, child, entryId),
       binding = managedGoalBinding(m);
-    return (await requestGoalWorker(binding.path, {
-      token: binding.token,
-      identity: binding.identity,
-      request,
-    })) as ChildGoalSnapshot;
+    return (await requestGoalWorker(
+      binding.path,
+      {
+        token: binding.token,
+        identity: binding.identity,
+        request,
+      },
+      timeoutMs,
+    )) as ChildGoalSnapshot;
   }
   goalIdentity(owner: string, child: DelegatedGoalChild, entryId: string) {
     return managedGoalBinding(this.goalManifest(owner, child, entryId).m).identity;
@@ -3343,8 +3433,8 @@ export class TuiNativeManager {
     }
     if ((await this.tmux.inspect(m)).dead) return;
     const [status, goal] = await Promise.all([
-      callTuiWorker(m, { operation: "status" }),
-      this.goalRequest(owner, child, entryId, { operation: "observe" }),
+      callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 }),
+      this.goalRequest(owner, child, entryId, { operation: "observe" }, 1000),
     ]);
     if (
       !status.ok ||
@@ -3352,7 +3442,7 @@ export class TuiNativeManager {
       goal.status === "active" ||
       goal.executionStopped !== true
     )
-      throw new Error("Managed Goal execution is not authoritatively stopped");
+      throw new ManagedGoalStopPendingError();
   }
   async stopGoal(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { g, c, m } = this.goalManifest(owner, child, entryId, true);
@@ -3360,10 +3450,13 @@ export class TuiNativeManager {
       await this.verifyGoalStopped(owner, child, entryId);
       return;
     }
-    const cancelled = await callTuiWorker(m, { operation: "cancel" });
+    const cancelled = await callTuiWorker(m, { operation: "cancel" }, { timeoutMs: 5000 });
     if (!cancelled.ok) throw new Error("Managed Goal cancellation was not confirmed");
-    await this.verifyGoalStopped(owner, child, entryId);
-    const goal = await this.goalRequest(owner, child, entryId, { operation: "observe" });
+    await waitForGoalStop(
+      () => this.verifyGoalStopped(owner, child, entryId),
+      this.goalStopTimeoutMs,
+    );
+    const goal = await this.goalRequest(owner, child, entryId, { operation: "observe" }, 1000);
     c.state = goal.status === "complete" ? "completed" : "cancelled";
     g.cancelled = goal.status !== "complete";
     this.save(g);
@@ -3421,8 +3514,15 @@ export class TuiNativeManager {
     await this.refresh(owner);
     const g = this.owned(owner, jobId),
       c = g?.children[0];
-    if (!g || !c || c.state === "failed" || c.state === "lost")
-      throw new Error(c?.error ?? "Managed Goal launch unavailable");
+    if (!g || !c || c.state === "failed" || c.state === "lost") {
+      const message = c?.error ?? "Managed Goal launch unavailable";
+      if (g && c?.state === "failed" && this.launchGateNotReleased(c)) {
+        c.launchNoEffect = true;
+        this.save(g);
+        throw new DelegatedGoalNoEffectError(message);
+      }
+      throw new Error(message);
+    }
     const m = this.manifest(c);
     if (!m) throw new Error("Managed Goal worker did not become ready");
     await this.tmux.waitReady(m);

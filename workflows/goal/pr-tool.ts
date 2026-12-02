@@ -11,7 +11,8 @@ import {
   type PrEvent,
 } from "./prs.ts";
 import type { GoalRuntime, StatusContext } from "./runtime.js";
-import { ownedWorktrees } from "../../shared/subagent-worktrees.ts";
+import { ownedWorktrees, worktreeGit } from "../../shared/subagent-worktrees.ts";
+import { findMergedPrWorktree } from "./merged-pr-worktree.ts";
 import {
   currentOwnerWorktreeSafety,
   ownedWorktreeCompletionHost,
@@ -76,7 +77,7 @@ export async function unmergedPrs(
 
 /** Complete and clean up the coordinator's worktree that a merged PR came from.
  * Returns what happened, for the wake message. All cleanup safeguards still apply. */
-async function completeMergedWorktree(
+export async function completeMergedWorktree(
   ctx: StatusContext | undefined,
   pr: GoalPr,
 ): Promise<string | undefined> {
@@ -84,7 +85,11 @@ async function completeMergedWorktree(
   if (!pr.branch || !context?.sessionManager) return undefined;
   try {
     const owner = context.sessionManager.getSessionId();
-    const worktree = (await ownedWorktrees(owner)).find((record) => record.branch === pr.branch);
+    const worktree = await findMergedPrWorktree(
+      await ownedWorktrees(owner),
+      pr,
+      readFetchRemoteUrls,
+    );
     if (!worktree) return undefined;
     const host = ownedWorktreeCompletionHost(context, (record) =>
       currentOwnerWorktreeSafety(context, record),
@@ -101,6 +106,18 @@ async function completeMergedWorktree(
       `${error instanceof Error ? error.message : String(error)}`
     );
   }
+}
+
+async function readFetchRemoteUrls(repository: string): Promise<string[]> {
+  const remotes = (await worktreeGit(["remote"], repository)).trim();
+  if (!remotes) return [];
+  const urls = await Promise.all(
+    remotes
+      .split("\n")
+      .filter(Boolean)
+      .map((remote) => worktreeGit(["remote", "get-url", "--all", remote], repository)),
+  );
+  return urls.flatMap((output) => output.split("\n").filter(Boolean));
 }
 
 function eventSummary(pr: GoalPr, event: PrEvent): string {

@@ -939,11 +939,86 @@ export class TuiWorkerTmux {
       ]);
     }
   }
+  private async startupExitDetails(
+    manifest: TuiWorkerManifest,
+    inspected: Awaited<ReturnType<TuiWorkerTmux["inspect"]>>,
+  ): Promise<{ authorized: boolean; exitStatus?: number; exitSignal?: number }> {
+    if (inspected.gone) return { authorized: true };
+    try {
+      const before = await this.inspect(manifest);
+      if (!before.dead || before.placement.paneId !== inspected.placement.paneId)
+        return { authorized: false };
+      if (before.gone) return { authorized: true };
+      let result: string | undefined;
+      try {
+        result = await this.run(before.placement.socketPath, [
+          "display-message",
+          "-p",
+          "-t",
+          before.placement.paneId,
+          "#{pane_dead_status}|#{pane_dead_signal}",
+        ]);
+      } catch {
+        /* Retain the safe failure diagnosis if the owned pane still validates. */
+      }
+      const after = await this.inspect(manifest);
+      if (!after.dead || after.placement.paneId !== before.placement.paneId)
+        return { authorized: false };
+      const [rawStatus, rawSignal] = result?.split("|") ?? [];
+      const status = /^\d{1,3}$/.test(rawStatus ?? "") ? Number(rawStatus) : undefined;
+      const signal = /^\d{1,3}$/.test(rawSignal ?? "") ? Number(rawSignal) : undefined;
+      return {
+        authorized: true,
+        ...(status !== undefined && status <= 255 ? { exitStatus: status } : {}),
+        ...(signal !== undefined && signal > 0 && signal <= 255 ? { exitSignal: signal } : {}),
+      };
+    } catch {
+      return { authorized: false };
+    }
+  }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if ((await this.inspect(manifest)).dead)
-        throw new Error("Worker exited before control became ready");
+      const inspected = await this.inspect(manifest);
+      if (inspected.dead) {
+        const exit = await this.startupExitDetails(manifest, inspected);
+        if (!exit.authorized)
+          throw new Error(
+            "Worker exited before control became ready. Startup diagnostics were not retained " +
+              "because pane ownership changed.",
+          );
+        const reason = exit.exitSignal
+          ? "worker-signaled-before-ready"
+          : "worker-exited-before-ready";
+        const presentation =
+          manifest.presentation === "foreground-staged" || manifest.presentation === "background"
+            ? manifest.presentation
+            : "unknown";
+        atomicPrivateJson(
+          new TuiWorkerStore(dirname(manifest.sessionFile)).path("startup-failure.json"),
+          {
+            workerEpoch: /^[a-z0-9-]{1,64}$/i.test(manifest.workerEpoch)
+              ? manifest.workerEpoch
+              : "unknown",
+            reason,
+            ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
+            ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
+            launch: {
+              execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
+              presentation,
+              launchMode:
+                manifest.launchMode === "guard-only" || manifest.launchMode === "none"
+                  ? manifest.launchMode
+                  : "unknown",
+            },
+            at: new Date().toISOString(),
+          },
+        );
+        const detail = exit.exitSignal
+          ? `signal ${exit.exitSignal}`
+          : `status ${exit.exitStatus ?? "unknown"}`;
+        throw new Error(`Worker exited before control became ready with ${detail}.`);
+      }
       try {
         const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 });
         if (status.ok && (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true)
@@ -980,7 +1055,7 @@ export class TuiWorkerTmux {
       },
     );
     throw new Error(
-      `Worker startup timed out (${reason}); owned pane and launch artifacts retained`,
+      `Worker startup timed out (${reason}). The owned pane and launch artifacts were retained.`,
     );
   }
   /** Move the entire staged group window, including its local background jobs. */

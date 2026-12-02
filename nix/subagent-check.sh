@@ -175,6 +175,9 @@ fi
 # Child processes also load TS; CLI flags alone are not inherited. Serialize to
 # avoid timer-test starvation from source transformation and native subprocesses.
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-transform-types"
+node --experimental-transform-types --test \
+  --test-name-pattern="direct and escalated guidance" \
+  "$workdir/tui-runtime/subagent/guidance-integration.test.ts"
 runtimeTests=(
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
@@ -212,6 +215,7 @@ runtimeTests=(
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/headless-foreground.test.ts
+  subagent/result-report.test.ts
   subagent/late-session-start.test.ts
   subagent/session-source.test.ts
   subagent/tui-worker-seal.test.ts

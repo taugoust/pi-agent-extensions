@@ -543,13 +543,16 @@ export class JobStore {
     return await this.exists(this.path(id, "notified"));
   }
 
-  async markNotified(id: string): Promise<boolean> {
+  /** True when marked, false when already marked, undefined when the job was reaped. */
+  async markNotified(id: string): Promise<boolean | undefined> {
     try {
       const handle = await open(this.path(id, "notified"), "wx", 0o600);
       await handle.close();
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") return false;
+      if (code === "ENOENT") return undefined;
       throw error;
     }
   }

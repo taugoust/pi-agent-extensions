@@ -235,6 +235,74 @@ test(
   },
 );
 
+test("early worker exit retains bounded safe startup diagnostics", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-exit-"));
+  const backend = new TuiWorkerTmux();
+  const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
+  (backend as any).inspect = async () => ({ dead: true, placement, panePid: 42 });
+  (backend as any).run = async (_socket: string, args: string[]) => {
+    assert.deepEqual(args.slice(0, 3), ["display-message", "-p", "-t"]);
+    return "17|";
+  };
+  try {
+    const manifest = {
+      sessionFile: join(root, "session.jsonl"),
+      workerEpoch: "epoch",
+      execution: "tmux",
+      presentation: "background",
+      launchMode: "guard-only",
+      controlToken: "credential-must-not-be-retained",
+    } as TuiWorkerManifest;
+    await assert.rejects(backend.waitReady(manifest, 100));
+    const text = await readFile(join(root, "startup-failure.json"), "utf8");
+    const diagnostic = JSON.parse(text);
+    assert.equal(diagnostic.reason, "worker-exited-before-ready");
+    assert.equal(diagnostic.exitStatus, 17);
+    assert.deepEqual(diagnostic.launch, {
+      execution: "tmux",
+      presentation: "background",
+      launchMode: "guard-only",
+    });
+    assert.doesNotMatch(text, /credential-must-not-be-retained/);
+    assert.ok(Buffer.byteLength(text) < 2048);
+    assert.equal((await stat(join(root, "startup-failure.json"))).mode & 0o777, 0o600);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("early worker exit does not retain diagnostics after pane ownership changes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-replaced-"));
+  const backend = new TuiWorkerTmux();
+  const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
+  let inspections = 0;
+  (backend as any).inspect = async () => ({
+    dead: inspections++ === 0,
+    placement: inspections > 1 ? { ...placement, paneId: "%43" } : placement,
+    panePid: 42,
+  });
+  let paneReads = 0;
+  (backend as any).run = async () => {
+    paneReads++;
+    throw new Error("must not read replaced pane");
+  };
+  const diagnosticPath = join(root, "startup-failure.json");
+  try {
+    const manifest = {
+      sessionFile: join(root, "session.jsonl"),
+      workerEpoch: "epoch",
+      execution: "tmux",
+      presentation: "background",
+      launchMode: "none",
+    } as TuiWorkerManifest;
+    await assert.rejects(backend.waitReady(manifest, 100));
+    assert.equal(paneReads, 0);
+    await assert.rejects(readFile(diagnosticPath), { code: "ENOENT" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("startup timeout retains a safe trust diagnosis rather than terminal secrets", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-startup-diagnostic-"));
   const backend = new TuiWorkerTmux();

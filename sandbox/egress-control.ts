@@ -39,12 +39,9 @@ function validateBinding(value: unknown, expectedSessionId: string): EgressContr
     raw.socket_path.length > SOCKET_PATH_LIMIT ||
     raw.socket_path.includes("\0") ||
     typeof raw.token !== "string" ||
-    !/^[A-Za-z0-9_-]{43}$/.test(raw.token)
+    !/^[0-9a-f]{64}$/.test(raw.token)
   )
     throw new Error("AgentSH host egress control binding is invalid");
-  const decoded = Buffer.from(raw.token, "base64url");
-  if (decoded.length !== 32 || decoded.toString("base64url") !== raw.token)
-    throw new Error("AgentSH host egress control capability is invalid");
   return {
     schema_version: 1,
     session_id: expectedSessionId,
