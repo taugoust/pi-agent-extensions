@@ -48,8 +48,10 @@ const fs = require("fs");
 const path = process.argv[1];
 const settings = JSON.parse(fs.readFileSync(path, "utf8"));
 settings.packages = (settings.packages ?? []).filter((p) => /pi-claude-bridge/.test(p));
-settings.defaultProvider = "e2e";
-settings.defaultModel = "driver";
+// E2E_PARENT_MODEL (provider/model) runs a real parent instead of the scripted one.
+const parent = process.env.E2E_PARENT_MODEL ?? "e2e/driver";
+settings.defaultProvider = parent.slice(0, parent.indexOf("/"));
+settings.defaultModel = parent.slice(parent.indexOf("/") + 1);
 fs.writeFileSync(path, JSON.stringify(settings, null, 2));
 ' "$agent/settings.json"
 # Every tier on claude-bridge is haiku, so coordinators and workers only use haiku.
