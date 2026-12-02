@@ -39,6 +39,18 @@ async function waitForDeadPane(backend, id, launch, timeoutMs = 30_000) {
   }
   return pane;
 }
+async function waitForOutput(store, jobId, expected, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (fs.readFileSync(store.path(jobId, "output.log"), "utf8").includes(expected)) return;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Persisted output did not contain ${JSON.stringify(expected)}`);
+}
 
 // Cleanup exclusion is acquired before any await, and failures keep it usable.
 {
@@ -374,8 +386,11 @@ try {
   process.env.TMUX_PANE = caller;
   process.env.BG_TEST_VALUE = "exact value with spaces";
 
+  const finalOutputGate = path.join(root, "release-final-output");
   const first = await manager.start({
-    command: "printf 'cwd=%s\\nenv=%s\\n' \"$PWD\" \"$BG_TEST_VALUE\"; sleep 1; printf 'done\\n'",
+    command:
+      `printf 'cwd=%s\\nenv=%s\\nearly\\n' "$PWD" "$BG_TEST_VALUE"; ` +
+      `while [ ! -e '${finalOutputGate}' ]; do sleep 0.1; done; printf 'done\\n'`,
     cwd: root,
     name: "  survival\n ",
     sessionId: "test-session",
@@ -410,6 +425,11 @@ try {
     "environment snapshot is not private",
   );
 
+  await waitForOutput(store, first.metadata.id, "early\n");
+  // Persistence follows receipt timestamping. Age that chunk beyond the rolling
+  // window before permitting the command to emit its final bytes.
+  await new Promise((resolve) => setTimeout(resolve, 1250));
+
   const shortWait = await manager.wait(first.metadata.id, 10);
   assert(
     shortWait.timedOut && shortWait.record.status === "running",
@@ -428,6 +448,7 @@ try {
     (await manager.get(first.metadata.id)).status === "running",
     "aborting the wait cancelled the job itself",
   );
+  fs.writeFileSync(finalOutputGate, "release\\n", { mode: 0o600 });
 
   const reloadedStore = new JobStore(stateRoot, runtimeRoot);
   const reloaded = new BackgroundJobManager(
@@ -442,9 +463,9 @@ try {
       finished.record.result?.exitCode === 0,
     "reloaded manager did not recover completed job",
   );
-  // The runner records when output arrived: the first lines a second before "done".
+  // The runner timestamps received chunks, not their persisted log flush time.
   const timing = finished.record.result?.output;
-  const printed = `cwd=${root}\nenv=exact value with spaces\ndone\n`;
+  const printed = `cwd=${root}\nenv=exact value with spaces\nearly\ndone\n`;
   assert(
     timing && timing.bytes === Buffer.byteLength(printed),
     `output byte count was not recorded: ${JSON.stringify(timing)}`,
