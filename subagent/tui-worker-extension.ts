@@ -34,6 +34,27 @@ export function isAcceptedGoalCompletion(event: {
   );
 }
 
+export function createGoalParentNotificationService(
+  getWorker: () => TuiWorkerServer | undefined,
+  allowed: () => boolean,
+) {
+  return Object.assign(
+    (message: string, states: { key: string; revision: string }[], wakeParent = true) => {
+      const worker = getWorker();
+      if (!worker || worker.sealed || !allowed()) return false;
+      worker.notification(
+        { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
+        states,
+      );
+      return true;
+    },
+    {
+      hasDeliveredReport: (state: { key: string; revision: string }) =>
+        Boolean(getWorker()?.hasNotificationState(state)),
+    },
+  );
+}
+
 /** Explicit -e entry point, loaded inside the one interactive child Pi process. */
 export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
@@ -678,18 +699,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       });
       await worker.start();
       if (launchManifest?.assignedGoal) {
-        (globalThis as any).__paeGoalParentNotifyV1 = (
-          message: string,
-          states: { key: string; revision: string }[],
-          wakeParent = true,
-        ) => {
-          if (!worker || worker.sealed || !allowed()) return false;
-          worker.notification(
-            { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
-            states,
-          );
-          return true;
-        };
+        const notifyParent = createGoalParentNotificationService(() => worker, allowed);
+        (globalThis as any).__paeGoalParentNotifyV1 = notifyParent;
       }
       if (nameStore && appliedName) await applyName(appliedName, "pi");
       if (nameStore) {

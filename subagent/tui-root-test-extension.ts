@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { writeFile, readFile, lstat, readlink, rm, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@mariozechner/pi-coding-agent";
@@ -9,7 +10,12 @@ import { promisify } from "node:util";
 import subagent from "./index.ts";
 import workflows from "../workflows/index.ts";
 import progress from "../progress/index.ts";
-import { TuiWorkerStore, discoverTuiWorkers, atomicPrivateJson } from "./tui-worker-store.ts";
+import {
+  TuiWorkerStore,
+  discoverTuiWorkers,
+  atomicPrivateJson,
+  readPrivateJson,
+} from "./tui-worker-store.ts";
 import { FOREGROUND_TASKS_KEY } from "../shared/foreground-tasks.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
@@ -98,6 +104,85 @@ export default function rootTest(pi: ExtensionAPI) {
     const value = await terminalSnapshot(ctx, job);
     assert.equal(value.details.group.status, "completed", JSON.stringify(value));
     return value.details.group;
+  };
+  const auditGoalReportFreshness = async (manifest: TuiWorkerManifest, managedWaits: number) => {
+    const childEntries = (await readFile(manifest.sessionFile, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const reportSourceEntries = childEntries.filter((entry) => {
+      if (entry.type !== "message" || entry.message?.role !== "assistant") return false;
+      const content = entry.message.content;
+      const text =
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+                .filter((part: any) => part?.type === "text")
+                .map((part: any) => String(part.text ?? ""))
+                .join("\n")
+            : "";
+      return text.includes("MANAGED_GOAL_WAIT_REPORT");
+    });
+    const reportSourceIds = reportSourceEntries.map((entry) => {
+      assert.equal(typeof entry.id, "string", "Assistant report entry must have a stable ID");
+      return `entry:${entry.id}`;
+    });
+    assert.equal(
+      new Set(reportSourceIds).size,
+      reportSourceIds.length,
+      "Distinct assistant report entries must have distinct source identities",
+    );
+    const reportStateKeys = new Set(
+      reportSourceIds.map((identity) => {
+        const revision = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+        return `coordinator-report:${revision}`;
+      }),
+    );
+    const childStore = new TuiWorkerStore(dirname(manifest.controlSocket));
+    const reportDeliveries = childStore
+      .readState()
+      .events.filter((event) => event.kind === "notification")
+      .flatMap((event) => {
+        const notification = readPrivateJson((event.data as any).artifact) as any;
+        return (notification.dedupe_state ?? []).filter((state: any) =>
+          reportStateKeys.has(state.key),
+        );
+      });
+    const deliveryCounts = new Map<string, number>();
+    for (const delivery of reportDeliveries)
+      deliveryCounts.set(delivery.key, (deliveryCounts.get(delivery.key) ?? 0) + 1);
+    const evidence = JSON.stringify({
+      reportSourceIds,
+      expectedReportStateKeys: [...reportStateKeys].sort(),
+      deliveredReportStateKeys: [...deliveryCounts.keys()].sort(),
+      deliveryCounts: Object.fromEntries(deliveryCounts),
+      managedWaits,
+    });
+    assert.ok(
+      reportStateKeys.size >= 2,
+      `Fixture must create distinct equal-text reports. ${evidence}`,
+    );
+    assert.equal(
+      managedWaits,
+      reportStateKeys.size,
+      `Each distinct assistant report entry must wake once. ${evidence}`,
+    );
+    assert.deepEqual(
+      [...deliveryCounts.keys()].sort(),
+      [...reportStateKeys].sort(),
+      `Every assistant report identity must have a durable notification. ${evidence}`,
+    );
+    assert.ok(
+      [...deliveryCounts.values()].every((count) => count === 1),
+      `An assistant report identity must not be delivered more than once. ${evidence}`,
+    );
+    return {
+      reportSourceIds,
+      deliveredReportStateKeys: [...deliveryCounts.keys()].sort(),
+      deliveryCounts: Object.fromEntries(deliveryCounts),
+      managedWaits,
+    };
   };
   const waitForWaitingJob = async (ctx: any, job: string) => {
     const initial = await execute(ctx, { operation: "status", job_id: job });
@@ -448,9 +533,14 @@ export default function rootTest(pi: ExtensionAPI) {
       "Goal coordinator missing from the ordinary Agents inventory",
     );
     await goalState(ctx, created.goal.id, (goal) => goal.status === "active" && !!goal.waiting);
+    const manifest = manifestFor(group.details.group);
     await writeFile(
       `${output}.goal`,
-      JSON.stringify({ id: created.goal.id, child: started.goal.child }),
+      JSON.stringify({
+        id: created.goal.id,
+        child: started.goal.child,
+        sessionFile: manifest.sessionFile,
+      }),
     );
     return { goal: true, child: started.goal.child };
   });
@@ -498,12 +588,29 @@ export default function rootTest(pi: ExtensionAPI) {
     const final = await wait(ctx, resumed.goal.child.jobId);
     assert.equal(final.children[0].task_outcome.state, "delivered");
     await execute(ctx, { operation: "reap", job_id: resumed.goal.child.jobId });
+    const parentEntries = (await readFile(ctx.sessionManager.getSessionFile()!, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const goalWaits = parentEntries
+      .filter((entry) => entry.type === "custom_message" && entry.customType === "harness-state")
+      .flatMap((entry) => entry.details?.updates ?? [])
+      .filter(
+        (update: any) =>
+          update.kind === "notification" &&
+          update.wake_parent === true &&
+          update.requires_guidance !== true &&
+          update.child_id === saved.child.childId &&
+          update.message.includes("MANAGED_GOAL_WAIT_REPORT"),
+      );
+    const reportFreshness = await auditGoalReportFreshness(manifest, goalWaits.length);
     return {
       managedGoal: true,
       ordinarySteering: true,
       reloadRebound: true,
       sameTask: true,
       completed: true,
+      reportFreshness,
     };
   });
   register("tui-root-verification", async (ctx) => {
@@ -1918,6 +2025,7 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.ok(notifications.length > 0, "background completion must notify the parent");
     const goalFile = `${process.env.PI_TUI_ROOT_RESULT!}.goal`;
     const managedGoal = JSON.parse(await readFile(goalFile, "utf8"));
+    const manifest = new TuiWorkerStore(dirname(managedGoal.sessionFile)).readManifest();
     function isManagedGoalProgress(update: any): boolean {
       return (
         update.kind === "notification" &&
@@ -1949,11 +2057,7 @@ export default function rootTest(pi: ExtensionAPI) {
     const managedWaits = notifications
       .flatMap((entry) => entry.details.updates)
       .filter(isManagedGoalWait);
-    assert.equal(
-      managedWaits.length,
-      2,
-      "The initial report and its return after a different report must each wake once",
-    );
+    const reportFreshness = await auditGoalReportFreshness(manifest, managedWaits.length);
     assert.ok(
       entries.some(
         (entry) => entry.type === "custom" && entry.customType === "harness-state-receipt",
@@ -1966,6 +2070,7 @@ export default function rootTest(pi: ExtensionAPI) {
       parallel: parallel.details.job_id,
       chain: chain.details.job_id,
       resume: resumed.details.job_id,
+      reportFreshness,
     };
   });
 }
