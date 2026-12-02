@@ -104,7 +104,8 @@ import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const GOAL_STOP_TIMEOUT_MS = 5_000;
+// A cancelled model turn can take a while to unwind under load.
+const GOAL_STOP_TIMEOUT_MS = 30_000;
 const GOAL_STOP_RETRY_MS = 100;
 const GOAL_SETTLE_TIMEOUT_MS = 10_000;
 const OBSERVER_LEASE_WAIT_MS = 120_000;
@@ -3518,8 +3519,15 @@ export class TuiNativeManager {
     legacySession?: string,
   ): Promise<DelegatedGoalChild> {
     validateManagedGoalAssignment(assignment);
+    // Preflight failures happen before any worker exists. Reporting no effect
+    // clears the start or resume intent, so the goal isn't blocked for good.
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
-      throw new Error("Ordinary delegation authority unavailable");
+      throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
+    try {
+      tuiWorkerLaunchContract(this.disposition());
+    } catch (error) {
+      throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
+    }
     if (previous) {
       this.loadRetainedGoal(owner, previous);
       const existing = this.owned(owner, previous.jobId);

@@ -5,6 +5,7 @@ import { sameGoalWorker, serveGoalWorker, type GoalWorkerIdentity } from "./goal
 import type { DelegatedGoalEntry } from "../workflows/delegated-goals.ts";
 import { dirname, join } from "node:path";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
+import { holdWakes, releaseHeldWakes } from "../shared/quiet-state.ts";
 import {
   createGoalQuestions,
   GOAL_QUESTIONS_ENTRY,
@@ -118,6 +119,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
   let questions: Questions | undefined;
   let reviews: Reviews | undefined;
   let server: Awaited<ReturnType<typeof serveGoalWorker>> | undefined;
+  let disposeWakeHold: (() => void) | undefined;
   let disposeGoalParentNotifications: (() => void) | undefined;
 
   function startReviews(ctx: ExtensionContext): Reviews | undefined {
@@ -314,6 +316,7 @@ export default async function goalWorker(pi: ExtensionAPI) {
       throw new Error("Goal metadata differs from confirmed continuation limits");
 
     const after = await apply(service, r, before, ctx);
+    if (after.goal?.status === "active") releaseHeldWakes(ctx.sessionManager.getSessionId());
     if (after.entryId !== binding.entryId)
       throw new Error("Dedicated parent goal identity changed");
     if (!sameGoalLimits(policy.continuationLimits, after.limits))
@@ -324,6 +327,8 @@ export default async function goalWorker(pi: ExtensionAPI) {
 
   function stop() {
     current = false;
+    disposeWakeHold?.();
+    disposeWakeHold = undefined;
     disposeGoalParentNotifications?.();
     disposeGoalParentNotifications = undefined;
     questions?.dispose();
@@ -342,6 +347,12 @@ export default async function goalWorker(pi: ExtensionAPI) {
     if (retained) policy = dedicatedGoalPolicy(retained.policy);
     reviews = startReviews(ctx);
     questions = startQuestions(ctx);
+    // Worker wakes would start turns while the goal is paused. That keeps a
+    // restored coordinator busy, so pause, cancel and resume can't prove it stopped.
+    disposeWakeHold = holdWakes(
+      ctx.sessionManager.getSessionId(),
+      () => childGoalService()?.snapshot().goal?.status !== "active",
+    );
     disposeGoalParentNotifications = registerGoalParentNotifications(
       (handler) => pi.on("tool_result", handler),
       () => globals.__paeGoalParentNotifyV1,
