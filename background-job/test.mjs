@@ -23,6 +23,22 @@ async function assertReject(promise, pattern) {
   }
   throw new Error(`Expected rejection ${pattern}`);
 }
+async function waitForFile(file, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.existsSync(file)) {
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+async function waitForDeadPane(backend, id, launch, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let pane = await backend.paneState(id, launch);
+  while (!pane.dead && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    pane = await backend.paneState(id, launch);
+  }
+  return pane;
+}
 
 // Cleanup exclusion is acquired before any await, and failures keep it usable.
 {
@@ -737,13 +753,15 @@ try {
   }
   assert(!childAlive, "cancel left a command descendant alive");
 
-  const orphaned = await manager.start({ command: "trap '' HUP; sleep 60", cwd: root });
-  const processPath = path.join(store.jobDir(orphaned.metadata.id), "process.json");
-  for (let attempt = 0; attempt < 100 && !fs.existsSync(processPath); attempt += 1)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  assert(fs.existsSync(processPath), "runner did not publish command process identity");
+  const readinessPath = path.join(root, "orphan-command-ready");
+  const orphaned = await manager.start({
+    command: `sleep 1; trap '' HUP; : > '${readinessPath}'; sleep 60`,
+    cwd: root,
+  });
+  await waitForFile(readinessPath);
   process.kill(orphaned.launch.panePid, "SIGKILL");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  const paneState = await waitForDeadPane(backend, orphaned.metadata.id, orphaned.launch);
+  assert(paneState.dead, "runner did not die after SIGKILL");
   const recoveredOrphan = await manager.get(orphaned.metadata.id);
   assert(recoveredOrphan.status === "running", "runner loss hid a still-running command process");
   const cancelledOrphan = await manager.cancel(orphaned.metadata.id);

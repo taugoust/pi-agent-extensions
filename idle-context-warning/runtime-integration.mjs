@@ -50,6 +50,11 @@ const { installQuietState, QUIET_STATE_RECEIPT_CUSTOM_TYPE } =
 const { admitHarnessWake } = await import("../shared/idle-admission.ts");
 const test = (name, fn) => nodeTest(name, { timeout: 10000 }, fn);
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+async function advanceGuidanceTimer(timer) {
+  if (timer.cancelled) return;
+  timer.fired = true;
+  await timer.callback();
+}
 async function until(predicate) {
   for (let i = 0; i < 300; i++) {
     if (predicate()) return;
@@ -90,6 +95,7 @@ async function fixture(options = {}) {
     requestUsers: [],
     hooks: [],
     modelSelections: [],
+    shutdowns: 0,
     errors: [],
   };
   const settings = SettingsManager.inMemory({
@@ -163,6 +169,7 @@ async function fixture(options = {}) {
     pi.on("session_start", (_event, context) => {
       ctx = context;
     });
+    pi.on("session_shutdown", () => stats.shutdowns++);
     pi.on("message_end", (event) => stats.messages.push(event.message));
     pi.on("model_select", (event) => stats.modelSelections.push(event));
     options.register?.(pi);
@@ -223,17 +230,37 @@ async function fixture(options = {}) {
       return globalThis[REMOTE_PREFLIGHT_KEY];
     },
     async close() {
-      await session.abort();
-      session.dispose();
-      await modelRuntime.dispose?.();
+      let cleanupError;
+      const cleanup = async (action) => {
+        try {
+          await action();
+        } catch (error) {
+          cleanupError ??= error;
+        }
+      };
+      await cleanup(() => session.abort());
+      const shutdownErrors = stats.errors.length;
+      await cleanup(() =>
+        session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }),
+      );
+      await cleanup(() =>
+        assert.equal(
+          stats.errors.length,
+          shutdownErrors,
+          "session_shutdown handlers must not report errors",
+        ),
+      );
+      await cleanup(() => session.dispose());
+      await cleanup(() => modelRuntime.dispose?.());
       globalThis.fetch = originalFetch;
       if (previousWorker === undefined) delete process.env.PI_SUBAGENT_ID;
       else process.env.PI_SUBAGENT_ID = previousWorker;
       if (previousAgent === undefined) delete process.env.AGENTSH_SUBAGENT_ID;
       else process.env.AGENTSH_SUBAGENT_ID = previousAgent;
       delete globalThis.__piIdleContextParentV1;
-      rmSync(dir, { recursive: true, force: true });
-      assert.equal(network, 0);
+      await cleanup(() => rmSync(dir, { recursive: true, force: true }));
+      await cleanup(() => assert.equal(network, 0));
+      if (cleanupError) throw cleanupError;
     },
   };
 }
@@ -685,6 +712,60 @@ test(
     }
   },
 );
+test("fixture shutdown clears an armed guidance timer before disposing its context", async () => {
+  const f = await fixture();
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let guidanceTimer;
+  let enqueueError;
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (delay !== 1) return originalSetTimeout(callback, delay, ...args);
+    guidanceTimer = {
+      handle: {},
+      callback: () => callback(...args),
+      delay,
+      cancelled: false,
+      fired: false,
+    };
+    return guidanceTimer.handle;
+  };
+  globalThis.clearTimeout = (handle) => {
+    if (handle === guidanceTimer?.handle) {
+      guidanceTimer.cancelled = true;
+      return;
+    }
+    originalClearTimeout(handle);
+  };
+  try {
+    f.quiet.enqueue(f.ctx, {
+      kind: "notification",
+      id: "shutdown-guidance",
+      child_id: "subagent-child-" + "0".repeat(24),
+      requires_guidance: true,
+      message: "Remain queued until fixture shutdown",
+    });
+  } catch (error) {
+    enqueueError = error;
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+  let shutdownError;
+  try {
+    await f.close();
+  } catch (error) {
+    shutdownError = error;
+  } finally {
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+  if (enqueueError) throw enqueueError;
+  if (shutdownError) throw shutdownError;
+  assert.ok(guidanceTimer, "enqueue must arm the quiet-state guidance timer");
+  assert.equal(guidanceTimer.delay, 1);
+  await advanceGuidanceTimer(guidanceTimer);
+  assert.equal(guidanceTimer.cancelled, true, "session_shutdown must clear the timer");
+  assert.equal(f.stats.shutdowns, 1);
+  assert.equal(guidanceTimer.fired, false, "the callback must stay cancelled after advancing time");
+});
 test(
   "idle-decision control wake auto-compacts after an active user decision is " + "cancelled",
   async () => {
@@ -721,6 +802,11 @@ test(
     } finally {
       await f.close();
     }
+    assert.equal(
+      f.stats.shutdowns,
+      1,
+      "fixture teardown must emit session_shutdown before dispose",
+    );
   },
 );
 test(

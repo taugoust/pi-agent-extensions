@@ -10,8 +10,8 @@ const directory = mkdtempSync(join(tmpdir(), "egress-control-"));
 const file = join(directory, "egress-control.json");
 const socketPath = join(directory, "broker.sock");
 const sessionId = "session-00000000-0000-0000-0000-000000000001";
-const tokenA = Buffer.alloc(32, 1).toString("base64url");
-const tokenB = Buffer.alloc(32, 2).toString("base64url");
+const tokenA = Buffer.alloc(32, 1).toString("hex");
+const tokenB = Buffer.alloc(32, 2).toString("hex");
 let expectedToken = tokenA;
 const requests: Array<{ method: string; url: string; authorization?: string; body?: any }> = [];
 
@@ -94,6 +94,7 @@ try {
   assert.equal(requests[0]?.url, `/api/v1/sessions/${sessionId}/approvals/hello`);
   assert.equal(requests[0]?.authorization, `Bearer ${tokenA}`);
   assert.equal(requests[1]?.url, `/api/v1/sessions/${sessionId}/approvals`);
+  assert.match(tokenA, /^[0-9a-f]{64}$/);
 
   await client.resolveApproval("approval-network", {
     decision: "deny",
@@ -142,6 +143,25 @@ try {
   assert.match(String(invalidBindingError), /binding is invalid/);
   assert.equal(requests.length, requestCount, "invalid binding sent a broker request");
   assert(!String(invalidBindingError).includes(tokenB), "error exposed the broker capability");
+
+  const invalidTokens = [
+    Buffer.alloc(32, 5).toString("base64url"),
+    tokenB.slice(1),
+    `${tokenB.slice(0, -1)}g`,
+    "ab".repeat(32).toUpperCase(),
+    `${tokenB}\n`,
+    `${tokenB} `,
+  ];
+  for (const token of invalidTokens) {
+    writeFileSync(file, metadata(token), { mode: 0o600 });
+    chmodSync(file, 0o600);
+    await assert.rejects(client.listApprovals(), (error) => {
+      assert.match(String(error), /binding is invalid/);
+      assert(!String(error).includes(token), "error exposed the invalid token");
+      return true;
+    });
+    assert.equal(requests.length, requestCount, "invalid token sent a broker request");
+  }
 } finally {
   await close();
   rmSync(directory, { recursive: true, force: true });
