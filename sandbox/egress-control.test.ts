@@ -149,11 +149,17 @@ try {
     tokenB.slice(1),
     `${tokenB.slice(0, -1)}g`,
     "ab".repeat(32).toUpperCase(),
+    `${tokenB}\n`,
+    `${tokenB} `,
   ];
   for (const token of invalidTokens) {
     writeFileSync(file, metadata(token), { mode: 0o600 });
     chmodSync(file, 0o600);
-    await assert.rejects(client.listApprovals(), /binding is invalid/);
+    await assert.rejects(client.listApprovals(), (error) => {
+      assert.match(String(error), /binding is invalid/);
+      assert(!String(error).includes(token), "error exposed the invalid token");
+      return true;
+    });
     assert.equal(requests.length, requestCount, "invalid token sent a broker request");
   }
 } finally {
