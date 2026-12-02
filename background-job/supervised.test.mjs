@@ -230,6 +230,7 @@ await stopOwnedWatchRunners(racedService, [
 ]);
 assert.deepEqual(cancelCalls, [racedWatchOne.id, racedWatchTwo.id]);
 assert.deepEqual(reapCalls, [racedWatchTwo.id]);
+racedMetadata.set(racedWatchTwo.id, racedWatchTwo);
 await assert.rejects(
   stopOwnedWatchRunners(
     {
