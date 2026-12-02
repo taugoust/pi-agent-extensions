@@ -10,7 +10,8 @@ import {
 function fixture() {
   let marker: WorktreeCompletion | undefined;
   let removed = 0,
-    deleted = 0;
+    deleted = 0,
+    cleanupAllowed = true;
   const state: CompletionInspection = {
     owned: true,
     released: true,
@@ -29,6 +30,9 @@ function fixture() {
       marker = structuredClone(value);
     },
     inspect: async () => ({ ...state }),
+    authorizeCleanup: async () => {
+      if (!cleanupAllowed) throw new Error("Cleanup permission changed");
+    },
     removeWorktree: async () => {
       removed++;
       state.worktreeExists = false;
@@ -39,7 +43,15 @@ function fixture() {
       state.branchOid = undefined;
     },
   };
-  return { host, state, counts: () => ({ removed, deleted }), marker: () => marker };
+  return {
+    host,
+    state,
+    counts: () => ({ removed, deleted }),
+    marker: () => marker,
+    allowCleanup: (allowed: boolean) => {
+      cleanupAllowed = allowed;
+    },
+  };
 }
 test("explicit completion is required and completion alone never deletes", async () => {
   const f = fixture();
@@ -162,6 +174,18 @@ for (const key of ["retained", "active", "remainingFiles", "identityChanged"] as
     assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
   });
 }
+test("changed Goal permission at the removal barrier prevents deletion", async () => {
+  const f = fixture();
+  await markWorktreeComplete(f.host, "task", "PR merged");
+  const save = f.host.save;
+  f.host.save = async (marker) => {
+    await save(marker);
+    if (marker.phase === "removal-pending") f.allowCleanup(false);
+  };
+  const result = await cleanupCompletedWorktree(f.host, "task");
+  assert.match(result.blockedReason!, /permission changed/);
+  assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
+});
 test("activity arising during durable intent write blocks removal", async () => {
   const f = fixture();
   await markWorktreeComplete(f.host, "task", "Reviewed");

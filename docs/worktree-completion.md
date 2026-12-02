@@ -1,11 +1,12 @@
 # Explicit owner-coordinator worktree completion
 
 Completion is an explicit owner/coordinator judgment, not PR/CI detection. The one exception is a PR
-recorded on a goal with `goal_pr`: when it merges, the goal runtime marks the coordinator's worktree
-for that PR's branch complete with the reason `PR merged: <url>` and runs the normal guarded
-cleanup. All cleanup safeguards below still apply. Neither worker exit, reaping, release nor a clean
-checkout marks work complete. A coordinator is a role using the existing parent/child relationship,
-not an additional security hierarchy.
+recorded on a goal with `goal_pr`: when it merges, the goal runtime matches its branch and
+repository, marks the coordinator's worktree complete with the reason `PR merged: <url>`, and
+records a narrow merged-PR cleanup request before running normal guarded cleanup. All cleanup
+safeguards below still apply. Neither worker exit, reaping, release nor a clean checkout marks work
+complete. A coordinator is a role using the existing parent/child relationship, not an additional
+security hierarchy.
 
 ## Existing command and service surfaces
 
@@ -41,14 +42,18 @@ unretain operation; releasing retention requires explicit operator review of the
 record. Existing failed/preparing/error records and non-successful worker evidence remain retained.
 Repeated completion returns the original decision and cannot move its snapshot to a newer branch.
 
-The durable phases are `marked` → `removal-pending` → `worktree-removed` → `cleaned`. Registry
-writes fsync the temporary record, atomically rename it, then fsync the directory. Cleanup keeps
-registry metadata after both resources are removed. A blocked attempt preserves its phase and a
-truthful `blockedReason`; retrying is idempotent. Remaining-file and protected-state refusals name
-up to ten sorted, escaped relative paths and report when more paths are omitted. Guarded refusal
-errors use the same bounded diagnostic. Worktree removal is non-force; branch deletion compares the
-exact expected OID, even when that commit has not been merged. No merge inference or automatic merge
-is performed.
+The durable phases are `marked` → `removal-pending` → `worktree-removed` → `cleaned`. A merged-PR
+request records the associated goal ID, canonical PR ref/repository and branch alongside the
+completion marker. This metadata is set only by the authenticated, repository-matched merge path. It
+is not a standalone capability: retries re-read the associated goal state and require that the PR
+remain recorded as merged. They preserve the original completion rationale and branch/history
+snapshot. Registry writes fsync the temporary record, atomically rename it, then fsync the
+directory. Cleanup keeps registry metadata after both resources are removed. A blocked attempt
+preserves its phase and a truthful `blockedReason`; retrying is idempotent. Remaining-file and
+protected-state refusals name up to ten sorted, escaped relative paths and report when more paths
+are omitted. Guarded refusal errors use the same bounded diagnostic. Worktree removal is non-force;
+branch deletion compares the exact expected OID, even when that commit has not been merged. No merge
+inference or automatic merge is performed.
 
 Provisioning, resume, release and completion share task serialization and an exclusive filesystem
 lock. Interrupted locks are **not** stolen automatically; an operator must inspect the interrupted
@@ -65,12 +70,15 @@ submodules. It never uses force removal or accepts an arbitrary caller path.
 
 General `/worktree cleanup` synchronously inspects same-UID Linux processes' current directories and
 open descriptors. Unsupported platforms or inaccessible evidence fail closed, preserving an explicit
-reason. Coordinator cleanup-on-reap uses its authenticated native/foreground worker controllers and
-supervised-job cleanup instead; by the explicitly accepted scope, it does not inspect arbitrary
-untracked editors, terminals, shells, or other non-harness processes. Known managed workers using
-the checkout block reap until reaped, and unavailable relevant controller evidence fails closed.
-This narrower policy does not imply arbitrary external processes are idle. Registry release alone is
-not proof that a user has stopped using the checkout.
+reason. A busy coordinator outside the target checkout does not make that checkout active; a
+coordinator whose current directory is inside the target remains protected, as do real processes,
+borrowers, retained worker evidence and managed-worker activity. Coordinator cleanup-on-reap uses
+its authenticated native/foreground worker controllers and supervised-job cleanup instead; by the
+explicitly accepted scope, it does not inspect arbitrary untracked editors, terminals, shells, or
+other non-harness processes. Known managed workers using the checkout block reap until reaped, and
+unavailable relevant controller evidence fails closed. This narrower policy does not imply arbitrary
+external processes are idle. Registry release alone is not proof that a user has stopped using the
+checkout.
 
 A missing path is accepted only after durable removal intent and only when Git registration/branch
 evidence excludes a moved checkout. Reuse after removal blocks branch deletion. Ref history/stat
@@ -79,8 +87,20 @@ evidence blocks cleanup. Checks are repeated immediately before destructive Git 
 Git/filesystem operations do not provide an atomic lock against arbitrary non-cooperating external
 processes, so this does not claim an OS-wide transaction.
 
-Confirmation remains mandatory on both command and service paths. Cancellation/context replacement
-invalidates the operation. There is no automatic cleanup scanner.
+Manual `/worktree complete` remains mark-only and never creates an automatic cleanup request. Old
+blocked markers without merged-PR request metadata are not migrated or retried; use manual guarded
+`/worktree cleanup` or reap after reviewing the blocker. Pending merged-PR requests retry only at
+`agent_settled` and after session restoration has bound and restored the owner context. There is no
+periodic scanner, model wake, or goal activation. Completed goals may finish an already-authorized
+cleanup request. Paused or safety-stopped goals defer it until an authorized resume; missing,
+cleared, ambiguous or unreadable goal state, and a removed or no-longer merged PR, also defer
+without mutation. Retry operations serialize overlapping boundaries and are fenced by
+session/context replacement and shutdown. A new boundary is retained if an older retry is still
+unwinding.
+
+Confirmation remains mandatory on both manual command and service paths. Cancellation/context
+replacement invalidates the operation. Automatic cleanup is limited to the explicit durable
+merged-PR request described above.
 
 ## Offline verification
 

@@ -332,6 +332,13 @@ export class GoalRuntime {
   readonly prWatchers = new PrWatchers((ref, event) => this.handlePrEvent(ref, event));
   /** Told about PR events worth waking the goal for. Set by the goal_pr tool module. */
   onPrEvent?: (ctx: StatusContext | undefined, pr: GoalPr, event: PrEvent) => void;
+  retryMergedWorktrees?: (
+    ctx: StatusContext,
+    guard: () => void,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  mergedWorktreeGuard?: (ctx: StatusContext) => () => void;
+  mergedWorktreeSignal?: () => AbortSignal;
   private prContext?: StatusContext;
   private workflowOwner?: WorkflowMutexOwner;
   private workflowSession?: object;

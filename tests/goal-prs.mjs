@@ -3,7 +3,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  statfsSync,
+  writeFileSync,
+} from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,10 +37,15 @@ const { parsePrRef, applyPrEvent, normalizeGoalPrs } = await jiti.import(
   "../workflows/goal/prs.ts",
 );
 const { loadGoalStateFromSession } = await jiti.import("../workflows/goal/persistence.ts");
+const { completeMergedWorktree } = await jiti.import("../workflows/goal/pr-tool.ts");
+const { saveOwnedWorktree, ownedWorktrees } = await jiti.import("../shared/subagent-worktrees.ts");
+const { ownedWorktreeCompletionHost } = await jiti.import("../shared/worktree-completion-host.ts");
+const { markWorktreeComplete } = await jiti.import("../shared/worktree-completion.ts");
 
 // A fake forge-pr. `check` prints the verdict in $FAKE_DIR/<number>.json.
 // `watch` prints the lines in $FAKE_DIR/<number>.events, then stays alive.
 const fakeDir = mkdtempSync(join(tmpdir(), "goal-prs-"));
+process.env.PI_CODING_AGENT_DIR = join(fakeDir, "agent");
 const fakeBin = join(fakeDir, "forge-pr");
 writeFileSync(
   fakeBin,
@@ -101,6 +116,7 @@ function fixture() {
     hasUI: false,
     isIdle: () => false,
     hasPendingMessages: () => false,
+    managedWorktreeActivity: async () => false,
     ui: { setStatus() {}, notify() {}, confirm: async () => false },
     sessionManager: {
       getSessionId: () => "offline",
@@ -132,6 +148,318 @@ function fixture() {
   };
 }
 
+test("blocked merged cleanup retries after restore without another PR event", async () => {
+  const root = mkdtempSync(join(fakeDir, "merged-cleanup-"));
+  const repo = join(root, "repo");
+  const worktree = join(root, "worktree");
+  mkdirSync(repo);
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "-b", "main");
+  git("config", "user.email", "fixture@example.invalid");
+  git("config", "user.name", "Fixture");
+  writeFileSync(join(repo, "tracked"), "fixture\n");
+  git("add", ".");
+  git("commit", "-m", "fixture");
+  const branch = "feat/merged-cleanup";
+  git("worktree", "add", "-b", branch, worktree);
+  git("remote", "add", "origin", "git@github.com:o/r.git");
+  const commonDir = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const gitDir = realpathSync(
+    execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-dir"], {
+      cwd: worktree,
+      encoding: "utf8",
+    }).trim(),
+  );
+  const gitStat = statSync(gitDir);
+  const worktreeStat = statSync(worktree);
+  const taskId = `subagent-task-${"a".repeat(24)}`;
+  const childId = `subagent-child-${"b".repeat(24)}`;
+  const borrower = {
+    ownerSessionId: "offline",
+    taskId: `subagent-task-${"c".repeat(24)}`,
+    childId: `subagent-child-${"d".repeat(24)}`,
+    released: false,
+  };
+  const record = {
+    version: 1,
+    ownerSessionId: "offline",
+    taskId,
+    childId,
+    title: "merged cleanup fixture",
+    repo,
+    commonDir,
+    path: worktree,
+    cwd: worktree,
+    branch,
+    baseCommit: git("rev-parse", "HEAD"),
+    includedChanges: false,
+    createdAt: new Date().toISOString(),
+    released: true,
+    state: "ready",
+    physicalIdentity: {
+      dev: String(gitStat.dev),
+      ino: String(gitStat.ino),
+      birthtimeMs: String(gitStat.birthtimeMs),
+      fsType: String(statfsSync(gitDir).type),
+      gitDir,
+    },
+    checkoutIdentity: {
+      dev: String(worktreeStat.dev),
+      ino: String(worktreeStat.ino),
+      birthtimeMs: String(worktreeStat.birthtimeMs),
+      fsType: String(statfsSync(worktree).type),
+    },
+    borrowers: [borrower],
+  };
+  await saveOwnedWorktree(record);
+  const manualPath = join(root, "manual-worktree");
+  const manualBranch = "feat/manual-cleanup";
+  git("worktree", "add", "-b", manualBranch, manualPath);
+  const manualGitDir = realpathSync(
+    execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-dir"], {
+      cwd: manualPath,
+      encoding: "utf8",
+    }).trim(),
+  );
+  const manualGitStat = statSync(manualGitDir);
+  const manualPathStat = statSync(manualPath);
+  const manualTaskId = `subagent-task-${"e".repeat(24)}`;
+  const manualRecord = {
+    ...record,
+    taskId: manualTaskId,
+    childId: `subagent-child-${"f".repeat(24)}`,
+    path: manualPath,
+    cwd: manualPath,
+    branch: manualBranch,
+    physicalIdentity: {
+      dev: String(manualGitStat.dev),
+      ino: String(manualGitStat.ino),
+      birthtimeMs: String(manualGitStat.birthtimeMs),
+      fsType: String(statfsSync(manualGitDir).type),
+      gitDir: manualGitDir,
+    },
+    checkoutIdentity: {
+      dev: String(manualPathStat.dev),
+      ino: String(manualPathStat.ino),
+      birthtimeMs: String(manualPathStat.birthtimeMs),
+      fsType: String(statfsSync(manualPath).type),
+    },
+    borrowers: [],
+  };
+  await saveOwnedWorktree(manualRecord);
+  const manualHost = ownedWorktreeCompletionHost(
+    {
+      cwd: repo,
+      sessionManager: { getSessionId: () => "offline" },
+      isIdle: () => true,
+      hasPendingMessages: () => false,
+      managedWorktreeActivity: async () => false,
+    },
+    async () => ({ active: false, retained: false }),
+  );
+  await markWorktreeComplete(manualHost, manualTaskId, "Human reviewed this tree");
+  const readonlyKey = "__paeHarnessReadOnlyV1";
+  const previousReadonly = globalThis[readonlyKey];
+  globalThis[readonlyKey] = {
+    protocol: 1,
+    subagents: {
+      protocol: 1,
+      sessionId: "offline",
+      async list() {
+        return {
+          protocol: 1,
+          state: "available",
+          sessionId: "offline",
+          items: [{ taskId, childId, attempt: 1, runtimeId: null }],
+          lastUpdated: new Date().toISOString(),
+          stale: false,
+        };
+      },
+      async sessionSource() {
+        return {
+          taskId,
+          childId,
+          attempt: 1,
+          runtimeId: null,
+          cwd: worktree,
+          status: "completed",
+          reaped: true,
+        };
+      },
+    },
+  };
+  const readonlyService = globalThis[readonlyKey].subagents;
+  try {
+    const f = fixture();
+    f.create();
+    const pr = {
+      ref: "github.com/o/r#42",
+      url: "https://github.com/o/r/pull/42",
+      branch,
+      state: "merged",
+      ci: "green",
+      checkedAt: Date.now(),
+    };
+    f.runtime.activeGoal = { ...f.runtime.activeGoal, prs: [pr] };
+    f.runtime.persistGoal(f.runtime.activeGoal);
+    f.ctx.cwd = "/outside/target";
+    f.ctx.isIdle = () => false;
+    f.ctx.hasPendingMessages = () => true;
+    assert.equal(await completeMergedWorktree(f.ctx, pr), undefined);
+    assert.equal(
+      (await ownedWorktrees("offline")).find((row) => row.taskId === taskId).completion,
+      undefined,
+    );
+    const result = await completeMergedWorktree(f.ctx, pr, f.runtime.activeGoal.id);
+    assert.match(result, /cleanup is blocked/);
+    const originalOid = (await ownedWorktrees("offline"))[0].completion.branchOid;
+    const paused = { ...f.runtime.activeGoal, status: "paused" };
+    f.runtime.activeGoal = paused;
+    f.runtime.persistGoal(paused);
+    const [blockedRecord] = await ownedWorktrees("offline");
+    await saveOwnedWorktree({
+      ...blockedRecord,
+      borrowers: [{ ...borrower, released: true }],
+    });
+
+    const restored = fixture();
+    restored.entries.push(...f.entries);
+    restored.runtime.activeGoal = loadGoalStateFromSession(restored.ctx).goal;
+    await restored.runtime.retryMergedWorktrees?.(
+      restored.ctx,
+      () => {},
+      new AbortController().signal,
+    );
+    assert.ok(await import("node:fs/promises").then(({ stat }) => stat(worktree)));
+
+    const getBranch = restored.ctx.sessionManager.getBranch;
+    const goalEntry = (goal) => ({
+      type: "custom",
+      customType: "goal-state",
+      data: { goal },
+    });
+    const pausedGoal = { ...restored.runtime.activeGoal, status: "active", prs: [] };
+    restored.ctx.sessionManager.getBranch = () => [goalEntry(pausedGoal)];
+    await restored.runtime.retryMergedWorktrees?.(
+      restored.ctx,
+      () => {},
+      new AbortController().signal,
+    );
+    restored.ctx.sessionManager.getBranch = () => [];
+    await restored.runtime.retryMergedWorktrees?.(
+      restored.ctx,
+      () => {},
+      new AbortController().signal,
+    );
+    const clearedGoal = { ...pausedGoal, status: "complete", prs: [pr] };
+    restored.ctx.sessionManager.getBranch = () => [goalEntry(clearedGoal), goalEntry(null)];
+    await restored.runtime.retryMergedWorktrees?.(
+      restored.ctx,
+      () => {},
+      new AbortController().signal,
+    );
+    assert.ok(await import("node:fs/promises").then(({ stat }) => stat(worktree)));
+
+    const completedA = { ...pausedGoal, status: "complete", prs: [pr] };
+    const activeB = { ...completedA, id: "goal-b", status: "active", prs: [] };
+    const untracked = join(worktree, "untracked-from-next-goal");
+    writeFileSync(untracked, "keep this artifact\\n");
+    restored.ctx.sessionManager.getBranch = () => [
+      goalEntry(completedA),
+      goalEntry(activeB),
+      goalEntry(null),
+    ];
+    await restored.runtime.retryMergedWorktrees?.(
+      restored.ctx,
+      () => {},
+      new AbortController().signal,
+    );
+    const blockedAfterGoalBClear = (await ownedWorktrees("offline")).find(
+      (row) => row.taskId === taskId,
+    ).completion.blockedReason;
+    assert.match(blockedAfterGoalBClear, /remaining files/i);
+    rmSync(untracked);
+    assert.ok(await import("node:fs/promises").then(({ stat }) => stat(worktree)));
+
+    const completed = { ...restored.runtime.activeGoal, status: "complete" };
+    restored.runtime.activeGoal = completed;
+    restored.runtime.persistGoal(completed);
+    restored.runtime.activeGoal = undefined;
+    let permissionReads = 0;
+    restored.ctx.sessionManager.getBranch = () => {
+      permissionReads += 1;
+      if (permissionReads === 1) return getBranch();
+      return [...getBranch().slice(0, -1), goalEntry({ ...completed, status: "paused" })];
+    };
+    await restored.runtime.retryMergedWorktrees?.(
+      restored.ctx,
+      () => {},
+      new AbortController().signal,
+    );
+    assert.ok(await import("node:fs/promises").then(({ stat }) => stat(worktree)));
+    restored.ctx.sessionManager.getBranch = getBranch;
+    let releaseOldInspection;
+    let oldInspectionEntered;
+    const enteredOldInspection = new Promise((resolve) => {
+      oldInspectionEntered = resolve;
+    });
+    const originalList = readonlyService.list.bind(readonlyService);
+    let blockNextInspection = true;
+    readonlyService.list = async (...args) => {
+      if (blockNextInspection) {
+        blockNextInspection = false;
+        oldInspectionEntered();
+        await new Promise((resolve) => {
+          releaseOldInspection = resolve;
+        });
+      }
+      return originalList(...args);
+    };
+    const oldController = new AbortController();
+    const oldFlight = restored.runtime
+      .retryMergedWorktrees(
+        restored.ctx,
+        () => {
+          if (oldController.signal.aborted) throw new Error("old session ended");
+        },
+        oldController.signal,
+      )
+      .catch(() => undefined);
+    await enteredOldInspection;
+    const replacement = fixture();
+    replacement.entries.push(...restored.entries);
+    const replacementController = new AbortController();
+    const latestFlight = restored.runtime
+      .retryMergedWorktrees(replacement.ctx, () => {}, replacementController.signal)
+      .catch(() => undefined);
+    oldController.abort();
+    releaseOldInspection();
+    await Promise.all([oldFlight, latestFlight]);
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      const current = (await ownedWorktrees("offline")).find((row) => row.taskId === taskId);
+      if (current?.completion?.phase === "cleaned") break;
+      await delay(20);
+    }
+    await assert.rejects(
+      import("node:fs/promises").then(({ stat }) => stat(worktree)),
+      {
+        code: "ENOENT",
+      },
+    );
+    assert.equal(git("branch", "--list", branch), "");
+    assert.ok(await import("node:fs/promises").then(({ stat }) => stat(manualPath)));
+    const records = await ownedWorktrees("offline");
+    assert.equal(records.find((row) => row.taskId === taskId).completion.branchOid, originalOid);
+    assert.equal(records.find((row) => row.taskId === manualTaskId).completion.mergedPr, undefined);
+    f.dispose();
+    restored.dispose();
+  } finally {
+    if (previousReadonly === undefined) delete globalThis[readonlyKey];
+    else globalThis[readonlyKey] = previousReadonly;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 test("PR references parse from refs and URLs", () => {
   assert.equal(parsePrRef("github.com/o/r#12").ref, "github.com/o/r#12");
   assert.equal(parsePrRef("https://github.com/o/r/pull/12").ref, "github.com/o/r#12");

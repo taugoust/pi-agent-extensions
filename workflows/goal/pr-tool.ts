@@ -21,6 +21,7 @@ import {
 import {
   cleanupCompletedWorktree,
   markWorktreeComplete,
+  requestMergedPrCleanup,
 } from "../../shared/worktree-completion.ts";
 
 export const GOAL_PR_EVENT_MESSAGE_TYPE = "goal-pr-event";
@@ -52,11 +53,33 @@ export async function unmergedPrs(
   // Keep what the check saw, so the goal and the UI show current state.
   const current = runtime.activeGoal;
   if (current?.id === goal.id) {
-    const checks = results.map((result) => gateResult(result.pr.ref, result.check));
-    runtime.activeGoal = { ...current, prs: results.map((result) => result.pr), checks };
+    const checked = new Map(results.map((result) => [result.pr.ref, result]));
+    const prs = (current.prs ?? []).map((candidate) => checked.get(candidate.ref)?.pr ?? candidate);
+    const checks = prs.flatMap((pr) => {
+      const result = checked.get(pr.ref);
+      return result ? [gateResult(result.pr.ref, result.check)] : [];
+    });
+    runtime.activeGoal = { ...current, prs, checks };
     runtime.persistGoal(runtime.activeGoal);
   }
-  for (const { pr } of results) if (pr.state === "merged") await completeMergedWorktree(ctx, pr);
+  for (const { pr } of results) {
+    const currentGoal = runtime.activeGoal;
+    if (
+      pr.state === "merged" &&
+      currentGoal?.id === goal.id &&
+      currentGoal.status === "active" &&
+      currentGoal.prs?.some((candidate) => candidate.ref === pr.ref && candidate.state === "merged")
+    ) {
+      await completeMergedWorktree(
+        ctx,
+        pr,
+        goal.id,
+        true,
+        ctx ? runtime.mergedWorktreeGuard?.(ctx) : undefined,
+        ctx ? runtime.mergedWorktreeSignal?.() : undefined,
+      );
+    }
+  }
 
   const closed = results.filter((result) => result.check.verdict === "closed");
   if (closed.length)
@@ -80,22 +103,54 @@ export async function unmergedPrs(
 export async function completeMergedWorktree(
   ctx: StatusContext | undefined,
   pr: GoalPr,
+  goalId?: string,
+  cleanupAllowed = true,
+  guard: () => void = () => {},
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   const context = ctx as unknown as CompletionContext | undefined;
   if (!pr.branch || !context?.sessionManager) return undefined;
   try {
+    guard();
     const owner = context.sessionManager.getSessionId();
     const worktree = await findMergedPrWorktree(
       await ownedWorktrees(owner),
       pr,
       readFetchRemoteUrls,
     );
-    if (!worktree) return undefined;
-    const host = ownedWorktreeCompletionHost(context, (record) =>
-      currentOwnerWorktreeSafety(context, record),
+    if (!worktree || !goalId) return undefined;
+    const parsed = parsePrRef(pr.ref);
+    const permissionGuard = async () => {
+      if (!(await mergedPrCleanupStillAuthorized(ctx!, goalId, parsed.ref)))
+        throw new Error("Merged PR cleanup is no longer authorized by the recorded Goal");
+    };
+    await permissionGuard();
+    const host = ownedWorktreeCompletionHost(
+      context,
+      (record) => currentOwnerWorktreeSafety(context, record),
+      signal,
+      guard,
+      undefined,
+      [],
+      [],
+      undefined,
+      permissionGuard,
     );
     await markWorktreeComplete(host, worktree.taskId, `PR merged: ${pr.url}`);
+    guard();
+    await requestMergedPrCleanup(host, worktree.taskId, {
+      goalId,
+      ref: parsed.ref,
+      repository: parsed.repo,
+      branch: pr.branch ?? worktree.branch,
+    });
+    if (!cleanupAllowed)
+      return (
+        `Its worktree ${worktree.path} is marked complete. ` +
+        `Cleanup is deferred while the goal is stopped.`
+      );
     const result = await cleanupCompletedWorktree(host, worktree.taskId);
+    guard();
     return result.blockedReason
       ? `Its worktree ${worktree.path} is marked complete, but cleanup is blocked: ` +
           `${result.blockedReason}`
@@ -106,6 +161,91 @@ export async function completeMergedWorktree(
       `${error instanceof Error ? error.message : String(error)}`
     );
   }
+}
+
+async function retryPendingMergedWorktrees(
+  ctx: StatusContext,
+  guard: () => void,
+  signal: AbortSignal,
+) {
+  const context = ctx as unknown as CompletionContext;
+  if (!context.sessionManager) return;
+  const owner = context.sessionManager.getSessionId();
+  guard();
+  const records = await ownedWorktrees(owner);
+  guard();
+  for (const record of records) {
+    const intent = record.completion?.mergedPr;
+    if (!intent || record.completion?.phase === "cleaned") continue;
+    if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref))) continue;
+    guard();
+    let parsed: ReturnType<typeof parsePrRef>;
+    try {
+      parsed = parsePrRef(intent.ref);
+    } catch {
+      continue;
+    }
+    if (parsed.repo !== intent.repository || record.branch !== intent.branch) continue;
+    const pr: GoalPr = {
+      ref: parsed.ref,
+      url: `https://${parsed.repo}/pull/${parsed.number}`,
+      branch: intent.branch,
+      state: "merged",
+      ci: "green",
+      checkedAt: 0,
+    };
+    const matched = await findMergedPrWorktree([record], pr, readFetchRemoteUrls);
+    guard();
+    if (!matched) continue;
+    const permissionGuard = async () => {
+      if (!(await mergedPrCleanupStillAuthorized(ctx, intent.goalId, intent.ref)))
+        throw new Error("Merged PR cleanup is no longer authorized by the recorded Goal");
+    };
+    const host = ownedWorktreeCompletionHost(
+      context,
+      (owned) => currentOwnerWorktreeSafety(context, owned),
+      signal,
+      guard,
+      undefined,
+      [],
+      [],
+      undefined,
+      permissionGuard,
+    );
+    await cleanupCompletedWorktree(host, record.taskId);
+    guard();
+  }
+}
+
+async function mergedPrCleanupStillAuthorized(
+  ctx: StatusContext,
+  goalId: string,
+  ref: string,
+): Promise<boolean> {
+  const session = ctx.sessionManager as
+    | { getBranch?: () => any[]; getEntries?: () => any[] }
+    | undefined;
+  if (!session) return false;
+  const entries = session.getBranch?.() ?? session.getEntries?.() ?? [];
+  const states = entries.filter(
+    (entry) => entry?.type === "custom" && entry.customType === "goal-state",
+  );
+  const index = states.findLastIndex((entry) => entry.data?.goal?.id === goalId);
+  if (index < 0 || clearedAfterGoal(states, index, goalId)) return false;
+  const goal = states[index].data.goal;
+  if (goal.status !== "active" && goal.status !== "complete") return false;
+  return goal.prs?.some((pr: GoalPr) => pr.ref === ref && pr.state === "merged") ?? false;
+}
+
+function clearedAfterGoal(states: any[], goalIndex: number, goalId: string): boolean {
+  for (let index = goalIndex + 1; index < states.length; index++) {
+    if (states[index].data?.goal !== null) continue;
+    const previousGoal = states
+      .slice(0, index)
+      .findLast((entry) => entry.data?.goal && typeof entry.data.goal.id === "string")?.data.goal;
+    if (previousGoal?.id === goalId) return true;
+  }
+  return false;
 }
 
 async function readFetchRemoteUrls(repository: string): Promise<string[]> {
@@ -150,25 +290,77 @@ function eventSummary(pr: GoalPr, event: PrEvent): string {
 }
 
 export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
+  let retryInFlight: Promise<void> | undefined;
+  let pendingRetry: { ctx: StatusContext; guard: () => void; signal: AbortSignal } | undefined;
+  const startRetryLoop = () => {
+    retryInFlight = (async () => {
+      while (pendingRetry) {
+        const request = pendingRetry;
+        pendingRetry = undefined;
+        await retryPendingMergedWorktrees(request.ctx, request.guard, request.signal);
+      }
+    })().finally(() => {
+      retryInFlight = undefined;
+      if (pendingRetry) void startRetryLoop().catch(() => undefined);
+    });
+    return retryInFlight;
+  };
+  runtime.retryMergedWorktrees = (ctx, guard, signal) => {
+    pendingRetry = { ctx, guard, signal };
+    return retryInFlight ?? startRetryLoop();
+  };
+
   runtime.onPrEvent = (ctx, pr, event) => {
     void (async () => {
-      const worktree = event.event === "merged" ? await completeMergedWorktree(ctx, pr) : undefined;
-      const content = [
-        eventSummary(pr, event),
-        worktree,
-        "Check the PR with forge (see the forge-pr skill) and continue the goal.",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      pi.sendMessage(
-        {
-          customType: GOAL_PR_EVENT_MESSAGE_TYPE,
-          content,
-          display: true,
-          details: { ref: pr.ref, event },
-        },
-        { deliverAs: "followUp", triggerTurn: true },
-      );
+      try {
+        const goal = runtime.activeGoal;
+        const goalId = goal?.id;
+        const cleanupAllowed = goal?.status === "active" || goal?.status === "complete";
+        const guard = ctx ? runtime.mergedWorktreeGuard?.(ctx) : undefined;
+        const worktree =
+          event.event === "merged"
+            ? await completeMergedWorktree(
+                ctx,
+                pr,
+                goalId,
+                cleanupAllowed,
+                guard,
+                ctx ? runtime.mergedWorktreeSignal?.() : undefined,
+              )
+            : undefined;
+        guard?.();
+        const content = [
+          eventSummary(pr, event),
+          worktree,
+          "Check the PR with forge (see the forge-pr skill) and continue the goal.",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        pi.sendMessage(
+          {
+            customType: GOAL_PR_EVENT_MESSAGE_TYPE,
+            content,
+            display: true,
+            details: { ref: pr.ref, event },
+          },
+          { deliverAs: "followUp", triggerTurn: true },
+        );
+      } catch {
+        try {
+          if (ctx) runtime.mergedWorktreeGuard?.(ctx)?.();
+        } catch {
+          return;
+        }
+        pi.sendMessage(
+          {
+            customType: GOAL_PR_EVENT_MESSAGE_TYPE,
+            content: eventSummary(pr, event),
+            display: true,
+            details: { ref: pr.ref, event },
+          },
+          { deliverAs: "followUp", triggerTurn: true },
+        );
+      }
     })();
   };
 

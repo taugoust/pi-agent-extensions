@@ -17,6 +17,12 @@ export type WorktreeCompletion = {
   branchFsType?: string;
   phase: "marked" | "removal-pending" | "worktree-removed" | "cleaned";
   blockedReason?: string;
+  mergedPr?: {
+    goalId: string;
+    ref: string;
+    repository: string;
+    branch: string;
+  };
 };
 export interface CompletionInspection {
   /** Exact, validated ownership record still exists, including recorded path identity. */
@@ -56,6 +62,8 @@ export interface CompletionHost {
   inspect(owner: string, task: string): Promise<CompletionInspection>;
   /** Non-force removal through existing permission boundary. Recheck before mutation. */
   removeWorktree(owner: string, task: string, expectedOid: string): Promise<void>;
+  /** Recheck a durable authorization context immediately before destructive calls. */
+  authorizeCleanup?(): Promise<void>;
   /** Compare-and-delete exact ref with expected OID; refuse a checked-out branch. */
   deleteBranch(owner: string, task: string, expectedOid: string): Promise<void>;
 }
@@ -127,10 +135,53 @@ export function validateWorktreeCompletion(
     (value.branchFsType !== undefined && typeof value.branchFsType !== "string") ||
     !["marked", "removal-pending", "worktree-removed", "cleaned"].includes(value.phase) ||
     (value.blockedReason !== undefined &&
-      (typeof value.blockedReason !== "string" || value.blockedReason.length > 2000))
+      (typeof value.blockedReason !== "string" || value.blockedReason.length > 2000)) ||
+    (value.mergedPr !== undefined && !validMergedPrIntent(value.mergedPr))
   )
     throw new Error("Invalid worktree completion record");
 }
+function validMergedPrIntent(value: unknown): value is NonNullable<WorktreeCompletion["mergedPr"]> {
+  if (!value || typeof value !== "object") return false;
+  const intent = value as Record<string, unknown>;
+  return (
+    typeof intent.goalId === "string" &&
+    intent.goalId.trim() === intent.goalId &&
+    intent.goalId.length > 0 &&
+    intent.goalId.length <= 128 &&
+    typeof intent.repository === "string" &&
+    /^[a-z0-9.-]+\.[a-z]{2,}\/[^#\s]+\/[^#\s]+$/i.test(intent.repository) &&
+    typeof intent.ref === "string" &&
+    intent.ref.startsWith(`${intent.repository}#`) &&
+    /^\d+$/.test(intent.ref.slice(intent.repository.length + 1)) &&
+    typeof intent.branch === "string" &&
+    intent.branch.length > 0 &&
+    intent.branch.length <= 200
+  );
+}
+
+export async function requestMergedPrCleanup(
+  host: CompletionHost,
+  task: string,
+  intent: NonNullable<WorktreeCompletion["mergedPr"]>,
+): Promise<WorktreeCompletion> {
+  if (!validMergedPrIntent(intent)) throw new Error("Invalid merged PR cleanup intent");
+  const identity = await host.authorize(task);
+  return host.exclusive(identity.ownerSessionId, task, async () => {
+    const marker = await host.load(identity.ownerSessionId, task);
+    if (!marker) throw new Error("Explicit completion is required before merged PR cleanup");
+    validateWorktreeCompletion(marker, identity.ownerSessionId, task);
+    if (marker.mergedPr) {
+      if (JSON.stringify(marker.mergedPr) !== JSON.stringify(intent))
+        throw new Error("Merged PR cleanup intent does not match the recorded request");
+      return marker;
+    }
+    const requested = { ...marker, mergedPr: intent };
+    validateWorktreeCompletion(requested, identity.ownerSessionId, task);
+    await host.save(requested);
+    return requested;
+  });
+}
+
 export async function markWorktreeComplete(
   host: CompletionHost,
   task: string,
@@ -226,14 +277,19 @@ export async function cleanupCompletedWorktree(
         state = await host.inspect(identity.ownerSessionId, task);
         blocked = blocker(state, marker);
         if (blocked) return await persist({ blockedReason: blocked });
-        if (state.worktreeExists)
+        if (state.worktreeExists) {
+          await host.authorizeCleanup?.();
           await host.removeWorktree(identity.ownerSessionId, task, marker.branchOid);
+        }
         await persist({ phase: "worktree-removed", blockedReason: undefined });
       }
       state = await host.inspect(identity.ownerSessionId, task);
       blocked = blocker(state, marker);
       if (blocked) return await persist({ blockedReason: blocked });
-      if (state.branchOid) await host.deleteBranch(identity.ownerSessionId, task, marker.branchOid);
+      if (state.branchOid) {
+        await host.authorizeCleanup?.();
+        await host.deleteBranch(identity.ownerSessionId, task, marker.branchOid);
+      }
       return await persist({ phase: "cleaned", blockedReason: undefined });
     } catch (error) {
       return persist({
