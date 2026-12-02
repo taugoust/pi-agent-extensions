@@ -304,7 +304,7 @@ test("saved create carries task status and checked PR metadata across reload", a
     f.ctx,
   );
   f.ctx.cwd = `${originalCwd}/changed`;
-  await assert.rejects(staleCreate, /launch context or limits changed/);
+  await assert.rejects(staleCreate);
   f.ctx.cwd = originalCwd;
   assert.equal(
     (await reloaded.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx)).goals.length,

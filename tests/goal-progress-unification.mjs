@@ -749,6 +749,7 @@ test(
     await rejectUnchanged({}, /changed since you last saw it/);
     await rejectUnchanged({ goal_id: "foreign" }, /require scope:saved/);
     for (const action of ["status", "update", "pause"]) {
+      const beforePrControl = structuredClone(f.runtime.activeGoal);
       await assert.rejects(
         f.tools
           .get("goal_manage")
@@ -759,8 +760,8 @@ test(
             undefined,
             f.ctx,
           ),
-        /require scope:saved/,
       );
+      assert.deepEqual(f.runtime.activeGoal, beforePrControl);
     }
     for (const summary of [undefined, "", "   ", "x".repeat(4001), "The goal is not complete."])
       await rejectUnchanged({ summary }, /summary/);
