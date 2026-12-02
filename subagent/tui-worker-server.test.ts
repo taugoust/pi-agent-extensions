@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import net from "node:net";
 import { createHash } from "node:crypto";
 import { TuiWorkerStore, readPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -1331,6 +1332,129 @@ test("queued Goal prompt is refused if the assigned Goal pauses before dispatch"
   } finally {
     releaseJobs();
     await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("enqueue capability discovery does not wait for active job snapshots", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-capability-jobs-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let releaseJobs!: () => void;
+  let jobsStarted!: () => void;
+  let releaseActiveJobs!: () => void;
+  let activeJobsStarted!: () => void;
+  const jobsGate = new Promise<void>((resolve) => (releaseJobs = resolve));
+  const jobsEntered = new Promise<void>((resolve) => (jobsStarted = resolve));
+  const activeJobsGate = new Promise<void>((resolve) => (releaseActiveJobs = resolve));
+  const activeJobsEntered = new Promise<void>((resolve) => (activeJobsStarted = resolve));
+  const server = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    jobs: async () => {
+      jobsStarted();
+      await jobsGate;
+      return { jobs: [] };
+    },
+    activeJobs: async () => {
+      activeJobsStarted();
+      await activeJobsGate;
+      return 0;
+    },
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    await server.start();
+    const status = server.handle(workerRequest(manifest, { operation: "status" }, "held-status"));
+    await activeJobsEntered;
+    const heldControl = server.handle(
+      workerRequest(manifest, { operation: "jobs", params: { action: "list" } }, "held-jobs"),
+    );
+    await jobsEntered;
+    const prompt = await callTuiWorker(
+      manifest,
+      { operation: "prompt", mode: "steer", message: "continue" },
+      { requestId: "capability-independent-prompt", enqueueAck: true, timeoutMs: 1000 },
+    );
+    assert.equal(prompt.ok, true);
+    assert.equal(prompt.receipt, "queued");
+    releaseJobs();
+    releaseActiveJobs();
+    await status;
+    await heldControl;
+    assert.equal(
+      (
+        await callTuiWorker(
+          manifest,
+          { operation: "prompt", mode: "steer", message: "continue" },
+          { requestId: "capability-independent-prompt", enqueueAck: true },
+        )
+      ).receipt,
+      "accepted",
+    );
+  } finally {
+    releaseJobs();
+    releaseActiveJobs();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("enqueue negotiation falls back to one legacy prompt on older workers", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-legacy-negotiation-"));
+  const manifest = { ...manifestAt(directory), controlSocket: join(directory, "legacy.sock") };
+  const requests: any[] = [];
+  const legacy = net.createServer((socket) => {
+    let buffer = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      const newline = buffer.indexOf(10);
+      if (newline < 0) return;
+      const request = JSON.parse(buffer.subarray(0, newline).toString("utf8"));
+      requests.push(request);
+      const response =
+        request.operation === "capabilities"
+          ? {
+              protocol: 1,
+              requestId: request.requestId,
+              workerEpoch: request.workerEpoch,
+              ok: false,
+              code: "invalid",
+              message: "Unsupported operation",
+            }
+          : {
+              protocol: 1,
+              requestId: request.requestId,
+              workerEpoch: request.workerEpoch,
+              ok: true,
+              receipt: "accepted",
+              sequence: 7,
+            };
+      socket.end(`${JSON.stringify(response)}\n`);
+    });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      legacy.once("error", reject);
+      legacy.listen(manifest.controlSocket, () => {
+        legacy.removeListener("error", reject);
+        resolve();
+      });
+    });
+    const response = await callTuiWorker(
+      manifest,
+      { operation: "prompt", mode: "steer", message: "legacy" },
+      { requestId: "legacy-prompt", enqueueAck: true },
+    );
+    assert.equal(response.ok, true);
+    assert.equal(response.receipt, "accepted");
+    assert.equal(requests.filter((request) => request.operation === "prompt").length, 1);
+    assert.equal(requests[0].operation, "capabilities");
+    assert.equal(Object.hasOwn(requests[1], "acknowledgment"), false);
+  } finally {
+    await new Promise<void>((resolve) => legacy.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
 });

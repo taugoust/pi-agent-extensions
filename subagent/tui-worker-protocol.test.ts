@@ -46,6 +46,10 @@ test("bounded commands preserve model text as data, including slash-looking inst
   assert.equal(parseTuiWorkerRequest(idle as any).operation, "idle_decision");
   assert.throws(() => parseTuiWorkerRequest({ ...idle, choice: "yes" } as any));
   assert.deepEqual(decodeTuiWorkerRequest(Buffer.from(JSON.stringify(request))), request);
+  assert.deepEqual(parseTuiWorkerRequest({ ...identity, operation: "capabilities" }), {
+    ...identity,
+    operation: "capabilities",
+  });
   assert.equal(
     parseTuiWorkerRequest({ ...request, acknowledgment: "enqueue" }).acknowledgment,
     "enqueue",

@@ -147,6 +147,8 @@ export function parseTuiWorkerJobParams(value: unknown): TuiWorkerJobParams {
 }
 
 export type TuiWorkerOperation =
+  /** Internal authenticated handshake; not exposed through the model tool schema. */
+  | { operation: "capabilities" }
   | { operation: "status" }
   | { operation: "receipt"; targetRequestId: string }
   | { operation: "events"; afterSequence: number }
@@ -308,6 +310,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     "operation",
   ];
   const fields: Record<string, string[]> = {
+    capabilities: [],
     status: [],
     receipt: ["targetRequestId"],
     events: ["afterSequence"],
@@ -352,6 +355,9 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     workerEpoch: text(data.workerEpoch, 64, /^[a-f0-9]{32}$/),
   };
   switch (operation) {
+    case "capabilities":
+    case "status":
+      return { ...identity, operation };
     case "jobs":
       return { ...identity, operation, params: parseTuiWorkerJobParams(data.params) };
     case "receipt":
@@ -421,7 +427,6 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
         ...(data.force === true ? { reason: String(data.reason) } : {}),
       };
     }
-    case "status":
     case "compact":
     case "verify":
       return { ...identity, operation };

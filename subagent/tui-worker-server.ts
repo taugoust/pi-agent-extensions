@@ -913,7 +913,7 @@ export class TuiWorkerServer {
     // bypasses while checks/reap are pending, including the interval before a
     // reap-triggered verification flight is installed.
     if (
-      ["status", "receipt", "events", "rebind_guidance"].includes(r.operation) ||
+      ["capabilities", "status", "receipt", "events", "rebind_guidance"].includes(r.operation) ||
       (r.operation === "cancel" &&
         (this.verificationFlight !== undefined || this.pendingNormalReapRequests > 0))
     )
@@ -1100,6 +1100,13 @@ export class TuiWorkerServer {
         );
       }
     }
+    if (r.operation === "capabilities")
+      return this.response(r, {
+        ok: true,
+        receipt: "applied",
+        sequence: this.state.sequence,
+        data: { capabilities: { promptEnqueueAck: true, promptReceiptLookup: true } },
+      });
     if (r.operation === "receipt") {
       const targetKey = `model:${r.targetRequestId}`;
       const target = this.state.receipts[targetKey];

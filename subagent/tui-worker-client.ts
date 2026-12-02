@@ -45,17 +45,18 @@ export async function callTuiWorker(
   let selectedOperation = operation;
   if (options.enqueueAck && operation.operation === "prompt") {
     try {
-      const status = await exchangeTuiWorker(
+      const capabilities = await exchangeTuiWorker(
         manifest.controlSocket,
-        workerRequest(manifest, { operation: "status" }),
+        workerRequest(manifest, { operation: "capabilities" }),
         manifest.workerEpoch,
         { ...options, timeoutMs: Math.min(options.timeoutMs ?? 10_000, 1000) },
       );
-      if (!status.ok && status.code === "unauthorized") return { ...status, requestId };
+      if (!capabilities.ok && capabilities.code === "unauthorized")
+        return { ...capabilities, requestId };
       if (
-        status.ok &&
-        (status.data as { capabilities?: { promptEnqueueAck?: unknown } } | undefined)?.capabilities
-          ?.promptEnqueueAck === true
+        capabilities.ok &&
+        (capabilities.data as { capabilities?: { promptEnqueueAck?: unknown } } | undefined)
+          ?.capabilities?.promptEnqueueAck === true
       )
         selectedOperation = { ...operation, acknowledgment: "enqueue" };
     } catch {
