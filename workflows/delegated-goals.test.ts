@@ -159,7 +159,7 @@ test(
 );
 
 test(
-  "parent completion requires paused state and authoritative exact child stop " + "proof",
+  "parent completion requires a stopped goal and authoritative exact child stop " + "proof",
   async () => {
     const f = fixture();
     await f.create("Verified");
@@ -186,6 +186,7 @@ test(
       /stop is verified/,
     );
     assert.deepEqual(f.registry.snapshot(), before);
+    // Blocked and limited goals are stopped too, and need the same stop proof.
     for (const status of ["blocked", "usage_limited", "budget_limited"] as const) {
       const state = structuredClone(before);
       state.entries[0].status = status;
@@ -199,8 +200,9 @@ test(
           user_authorized: true,
           summary: "Verified result.",
         }),
-        /paused/,
+        /stop is verified/,
       );
+      assert.equal(registry.snapshot().entries[0].status, status);
     }
   },
 );
@@ -1048,6 +1050,78 @@ test("pending pause retries an active Goal parked in a durable wait", async () =
   assert.equal(pauses, 1);
   assert.equal(restored.blockedReason(), null);
   assert.deepEqual(journal.at(-1), null);
+});
+
+test("a stuck pause names why stop isn't proven and settles once it is", async () => {
+  const f = fixture();
+  await f.create("stuck pause");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  const journal: unknown[] = [];
+  let pauses = 0;
+  let stopProof: Error | null = new Error("Worker pane ownership changed");
+  f.executor.observe = async () => {
+    throw new Error("connect ECONNREFUSED control.sock");
+  };
+  f.executor.pause = async () => {
+    pauses++;
+  };
+  f.executor.verifyStopped = async () => {
+    if (stopProof) throw stopProof;
+  };
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, state, {
+    initial: {
+      requestId: "timed-out-pause",
+      action: "goals.pause",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+    },
+    save(intents) {
+      journal.push(intents);
+    },
+  });
+  const pause = (requestId: string) =>
+    restored.mutate("parent", {
+      action: "goals.pause",
+      requestId,
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+  // Unproven: the error carries both causes and the coordinator to cancel.
+  const stuck = await pause("while-unproven").catch((error) => error as Error);
+  assert.ok(stuck instanceof Error);
+  assert.match(stuck.message, /ECONNREFUSED/);
+  assert.match(stuck.message, /Worker pane ownership changed/);
+  assert.ok(stuck.message.includes(entry.child!.jobId));
+  assert.ok(restored.blockedReason(entry.id));
+  // Once the coordinator is gone, its stop is proven although it still can't be observed.
+  stopProof = null;
+  const result = await pause("after-cancel");
+  assert.equal(result.entries[0].status, "paused");
+  assert.equal(restored.blockedReason(entry.id), null);
+  assert.deepEqual(journal.at(-1), null);
+  assert.equal(pauses, 0, "a proven stop needs no second pause delivery");
+});
+
+test("the parent completes a blocked saved goal once its child is stopped", async () => {
+  const f = fixture();
+  await f.create("blocked by a provider error");
+  let e = f.registry.snapshot().entries[0];
+  await f.act(e, "goals.add_task", { text: "Land the change" });
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  f.executor.observe = async () => ({ status: "blocked", executionStopped: true });
+  await f.registry.refresh();
+  e = f.registry.snapshot().entries[0];
+  assert.equal(e.status, "blocked");
+  const done = await f.act(e, "goals.complete", {
+    user_authorized: true,
+    summary: "The change landed and its tests pass.",
+    taskEvidence: [{ taskId: e.tasks[0].id, evidence: "Merged commit with passing checks." }],
+  });
+  assert.equal(done.entries[0].status, "complete");
+  assert.equal(done.entries[0].tasks[0].status, "completed");
+  assert.equal(f.calls.at(-1), `verified-stopped:${e.id}`);
 });
 
 test("pending pause observation does not suspend unrelated child refresh", async () => {

@@ -138,6 +138,8 @@ export type DelegatedGoalRequest = {
   /** Set only by the Work tab service: the user marks the goal complete as an
    * override, regardless of open tasks, blockers, questions or PRs. */
   userOverride?: boolean;
+  /** Fresh merge-gate results for every recorded PR, run by the saved-goal service. */
+  checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] };
   /** Explicit parent verification for existing tasks; never an implicit blanket completion. */
   taskEvidence?: Array<{ taskId: string; evidence: string }>;
   taskEdits?: Array<{ id?: string; text?: string; before_task_id?: string | null }>;
@@ -259,7 +261,7 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.limits", ["tokenBudget", "continuationLimits"]],
   ["goals.add_task", ["text"]],
   ["goals.tasks", ["taskEdits", "removeTaskIds"]],
-  ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride"]],
+  ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
   ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
   ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
 ]);
@@ -285,6 +287,10 @@ const EVENT_KINDS = new Map<string, GoalTimelineKind>([
 type EffectFence = <T>(call: () => Promise<T>) => Promise<T>;
 
 const copy = <T>(value: T): T => structuredClone(value);
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** Joins two failure reasons, leaving out the second when the first already says it. */
+const joinReasons = (first: string, second: string) =>
+  first.includes(second) ? first : `${first}\n${second}`;
 const fingerprint = (r: DelegatedGoalRequest) => {
   const fields = Object.keys(r)
     .sort()
@@ -712,6 +718,39 @@ function verifiedTaskEvidence(
   return verified;
 }
 
+/** The merge gate of parent completion: every PR the goal recorded is merged with green CI.
+ * The saved-goal service runs the checks. This reads their verdicts and keeps the results. */
+function applyMergeGate(entry: DelegatedGoalEntry, checked: DelegatedGoalRequest["checkedPrs"]) {
+  if (!entry.prs?.length) return;
+  if (!checked) throw new Error("Goal completion rejected: its PRs were not checked.");
+  const wellFormed =
+    Array.isArray(checked.prs) &&
+    Array.isArray(checked.checks) &&
+    checked.prs.length === checked.checks.length &&
+    normalizeGoalPrs(checked.prs)?.length === checked.prs.length &&
+    normalizeGoalChecks(checked.checks)?.length === checked.checks.length;
+  const refs = new Set(wellFormed ? checked.prs.map((pr) => pr.ref) : []);
+  const coversEveryPr = refs.size === entry.prs.length && entry.prs.every((pr) => refs.has(pr.ref));
+  if (!wellFormed || !coversEveryPr) {
+    throw new Error("Goal completion rejected: its PR checks don't match its recorded PRs.");
+  }
+  const unmerged = checked.prs.flatMap((pr, index) => {
+    const check = checked.checks[index];
+    return check.verdict === "ok" ? [] : [`${pr.url}: ${check.detail ?? check.verdict}`];
+  });
+  if (unmerged.length) {
+    throw new Error(
+      [
+        "Goal completion rejected: its PRs aren't merged with green CI.",
+        ...unmerged,
+        "Only the user can override this, from the Work tab.",
+      ].join("\n"),
+    );
+  }
+  entry.prs = copy(checked.prs);
+  entry.checks = copy(checked.checks);
+}
+
 type IntentJournal = {
   initial?: DelegatedGoalIntent | DelegatedGoalIntent[] | null;
   save: (intents: DelegatedGoalIntent[] | null) => void;
@@ -755,10 +794,21 @@ export class DelegatedGoalRegistry {
     const intent = entryId ? this.pending.get(entryId) : this.pending.values().next().value;
     if (!intent) return null;
     const { action, entryId: affectedGoalId } = intent;
-    return (
-      `Dedicated child delivery requires reconciliation (${action}, goal ${affectedGoalId}).\n` +
-      "This Goal is blocked to prevent duplicate execution."
-    );
+    const lines = [
+      `Dedicated child delivery requires reconciliation (${action}, goal ${affectedGoalId}).`,
+      "This Goal is blocked to prevent duplicate execution.",
+    ];
+    // Say why the coordinator's stop isn't proven, and how to get there.
+    const reason = this.observations.get(affectedGoalId)?.reason;
+    if (reason) lines.push(`Its coordinator's stop isn't proven: ${reason}`);
+    const entry = this.state.entries.find((candidate) => candidate.id === affectedGoalId);
+    if (action === "goals.pause" && entry?.child) {
+      lines.push(
+        `Cancel the coordinator with subagent operation=cancel job_id=${entry.child.jobId},` +
+          " then pause the goal again.",
+      );
+    }
+    return lines.join("\n");
   }
 
   snapshot(): DelegatedGoals {
@@ -823,11 +873,16 @@ export class DelegatedGoalRegistry {
         let observed: DelegatedGoalObservation | null;
         try {
           observed = await this.executor.observe(copy(entry));
-          if (!observed) throw new Error("Child observation unavailable");
+          if (!observed) throw new Error(this.unobservedReason(entry));
           if (observed.status === "cleared")
             throw new Error("Child cannot clear parent goal history");
         } catch (error) {
-          this.markObservationUnavailable(entry.id, error);
+          // An unobservable coordinator whose stop is proven still settles the pause.
+          if (await this.stopProven(entry, error)) {
+            this.settleUnobservedPause(entry);
+            reconciledPauses.push(entry.id);
+            changed = true;
+          }
           continue;
         }
         const previous = JSON.stringify(entry);
@@ -897,6 +952,39 @@ export class DelegatedGoalRegistry {
     return true;
   }
 
+  /** Why an observation returned nothing, as the executor last recorded it. */
+  private unobservedReason(entry: DelegatedGoalEntry): string {
+    const reason = this.executor.executionUnavailableReason?.(copy(entry));
+    return reason || "Child observation unavailable";
+  }
+
+  /** Whether the exact owned child is proven stopped although it could not be observed.
+   * Otherwise records both failures as the reason its stop isn't proven. */
+  private async stopProven(entry: DelegatedGoalEntry, observeError: unknown): Promise<boolean> {
+    if (!this.executor.verifyStopped) {
+      this.markObservationUnavailable(entry.id, observeError);
+      return false;
+    }
+    try {
+      await this.executor.verifyStopped(copy(entry));
+      return true;
+    } catch (stopError) {
+      const reason = joinReasons(errorText(observeError), errorText(stopError));
+      this.markObservationUnavailable(entry.id, reason);
+      return false;
+    }
+  }
+
+  /** A pending pause whose child is proven stopped ends paused. */
+  private settleUnobservedPause(entry: DelegatedGoalEntry): void {
+    const previousStatus = entry.status;
+    entry.status = nextStatus(entry, "paused");
+    entry.waiting = null;
+    this.observations.set(entry.id, { state: "current", at: Date.now() });
+    if (entry.status !== previousStatus) bumpPolicyRevision(entry);
+    entry.revision++;
+  }
+
   private markObservationUnavailable(entryId: string, error: unknown): void {
     const previous = this.observations.get(entryId);
     const lastSeen = previous?.at === undefined ? {} : { at: previous.at };
@@ -915,9 +1003,11 @@ export class DelegatedGoalRegistry {
     let observed: DelegatedGoalObservation | null;
     try {
       observed = await this.executor.observe(copy(entry));
-    } catch {
+    } catch (error) {
+      this.markObservationUnavailable(entryId, error);
       return;
     }
+    if (!observed) this.markObservationUnavailable(entryId, this.unobservedReason(entry));
     if (!observed || observed.status === "active" || observed.executionStopped !== true) return;
     const pending = new Map(this.pending);
     pending.delete(entryId);
@@ -1187,15 +1277,14 @@ export class DelegatedGoalRegistry {
   }
 
   private async complete(entry: DelegatedGoalEntry, r: DelegatedGoalRequest): Promise<void> {
-    // The user's override works from any stopped state; the model's path needs a paused goal.
-    if (r.userOverride === true ? entry.status === "active" : entry.status !== "paused") {
+    // Completion works from any stopped state: paused, blocked or limited.
+    // Final states were already refused.
+    if (entry.status === "active") {
       throw new Error(
         r.userOverride === true
           ? "Pause the goal before marking it complete"
-          : entry.status === "active"
-            ? "The coordinator is still working on this goal and completes it itself.\n" +
-              "Wait for its completion notice. Pause the goal only if the user asks."
-            : "Parent completion requires a paused goal",
+          : "The coordinator is still working on this goal and completes it itself.\n" +
+              "Wait for its completion notice. Pause the goal only if the user asks.",
       );
     }
     if (r.user_authorized !== true) {
@@ -1213,6 +1302,7 @@ export class DelegatedGoalRegistry {
               .map((task) => [task.id, "Marked complete by the user."] as const),
           )
         : verifiedTaskEvidence(entry, r);
+    if (r.userOverride !== true) applyMergeGate(entry, r.checkedPrs);
     if (entry.child) {
       if (!this.executor.verifyStopped) {
         throw new Error("Cannot complete until exact owned child stop is verified");

@@ -22,6 +22,7 @@ import { readGoalTasks } from "../../shared/goal-progress.ts";
 import { ProgressParameters } from "../../progress/progress-state.js";
 import { mergeGoalTasks } from "./mutations.ts";
 import { completeVerifiedGoal, MAX_COMPLETION_SUMMARY_LENGTH } from "./completion.js";
+import { unmergedPrs } from "./pr-tool.ts";
 import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
@@ -170,12 +171,26 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     return goal;
   }
 
-  function complete(goal: ActiveGoal, summary: string, ctx: ExtensionContext) {
+  async function complete(
+    goal: ActiveGoal,
+    summary: string,
+    ctx: ExtensionContext,
+    signal?: AbortSignal,
+  ) {
     if (goal.status !== "paused")
       throw new Error(
         "Explicit completion requires a paused goal; active autonomous completion uses " +
           "goal_complete",
       );
+    // The same merge gate as goal_complete: every recorded PR is merged with green CI.
+    const unmerged = await unmergedPrs(runtime, ctx, signal).catch(
+      (error) =>
+        `its PRs could not be checked (${error instanceof Error ? error.message : String(error)})`,
+    );
+    if (unmerged) throw new Error(`Goal completion rejected: ${unmerged}.`);
+    if (runtime.activeGoal?.id !== goal.id)
+      throw new Error("Goal completion rejected: the goal changed while its PRs were checked.");
+    goal = runtime.activeGoal;
     completeVerifiedGoal(runtime, ctx, goal, summary);
     runtime.ensureInactiveGoalContextContract(ctx);
     runtime.markGoalSeen();
@@ -333,7 +348,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
         const goal = goalToChange(params.action);
         switch (params.action) {
           case "complete":
-            return complete(goal, params.summary?.trim() ?? "", ctx);
+            return await complete(goal, params.summary?.trim() ?? "", ctx, signal);
           case "pause":
           case "clear":
             return pauseOrClear(goal, params.action, ctx);

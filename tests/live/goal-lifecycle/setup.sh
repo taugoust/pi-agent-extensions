@@ -27,7 +27,8 @@ fi
 cp -rL "$real_agent/extensions/." "$agent/extensions/"
 chmod -R u+w "$agent"
 # Extensions under test come from the source checkout.
-tested="workflows shared subagent subagent-finalizer progress questionnaire background-job permission-gate"
+tested="workflows shared subagent subagent-finalizer progress questionnaire"
+tested="$tested background-job permission-gate"
 for directory in $tested; do
   rm -rf "${agent:?}/extensions/$directory"
   mkdir -p "$agent/extensions/$directory"
@@ -47,6 +48,12 @@ if [ -n "${E2E_RESUME_FAIL_ONCE:-}" ]; then
   node "$here/resume-fail-seam.mjs" "$agent/extensions/subagent/goal-executor.ts" \
     "$root/resume-failed"
   echo "resume fails once" >>"$root/seam.txt"
+fi
+
+# Test-only seam: while $root/stop-hangs exists, a Goal stop never confirms.
+if [ -n "${E2E_STOP_HANG:-}" ]; then
+  node "$here/stop-hang-seam.mjs" "$agent/extensions/subagent/tui-native.ts" "$root/stop-hangs"
+  echo "stop hangs while $root/stop-hangs exists" >>"$root/seam.txt"
 fi
 
 # Keep only the Claude bridge package. Paseo would reach real external state.

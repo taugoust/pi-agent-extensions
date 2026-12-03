@@ -87,21 +87,24 @@ serialization and idempotency guards with the workflow service. Stable task IDs 
 attempts; child/group/attempt identities are checked on every operation. Edits omit `tokenBudget` to
 retain it, or pass `null` to remove an explicit cap; create omits it for unlimited.
 
-The parent can explicitly complete a **paused** delegated goal without launching or resuming its
-child using authenticated `goals.complete`. It requires the exact goal/revision, fresh
-`user_authorized:true`, and a nonempty verification summary (maximum 4,000 characters; contradictory
-summaries reject). Existing completed tasks are retained. For work verified directly by the parent
-after stopping the coordinator, `taskEvidence:[{taskId,evidence}]` can atomically reconcile existing
-task IDs to completed; every unfinished task needs its own explicit evidence (maximum 1,000 UTF-8
-bytes each, 48 KiB total request). This does not add/remove tasks or silently complete a checklist.
-Open blockers/pending questions reject completion. A linked child's exact stopped execution must be
-authoritatively verified; cached paused metadata is insufficient. Failed validation, stop proof or
-persistence leaves the checklist and lifecycle unchanged. The completion summary, evidence and
-parent provenance are retained in history; child identity and recorded usage remain historical, not
-rewritten as a worker-delivery claim. Terminal goals cannot be resurrected by old child
-observations. This is a metadata-only action, not permission to execute, answer a human or start a
-model turn. The existing authenticated bridge operator transport forwards this action without
-changing the snapshot/capability schema or requiring a new UI control.
+The parent can explicitly complete a stopped (paused, blocked or limited) delegated goal without
+launching or resuming its child using authenticated `goals.complete`. It requires the exact
+goal/revision, fresh `user_authorized:true`, and a nonempty verification summary (maximum 4,000
+characters; contradictory summaries reject). Existing completed tasks are retained. For work
+verified directly by the parent after stopping the coordinator, `taskEvidence:[{taskId,evidence}]`
+can atomically reconcile existing task IDs to completed; every unfinished task needs its own
+explicit evidence (maximum 1,000 UTF-8 bytes each, 48 KiB total request). This does not add/remove
+tasks or silently complete a checklist. Open blockers/pending questions reject completion. So do
+recorded PRs that are not all merged with green CI: the saved-goal service runs
+`forge-pr check --ci-green` for each and the registry refuses any other verdict; only the Work tab's
+user override skips this. A linked child's exact stopped execution must be authoritatively verified;
+cached paused metadata is insufficient. Failed validation, stop proof or persistence leaves the
+checklist and lifecycle unchanged. The completion summary, evidence and parent provenance are
+retained in history; child identity and recorded usage remain historical, not rewritten as a
+worker-delivery claim. Terminal goals cannot be resurrected by old child observations. This is a
+metadata-only action, not permission to execute, answer a human or start a model turn. The existing
+authenticated bridge operator transport forwards this action without changing the
+snapshot/capability schema or requiring a new UI control.
 
 ```json
 {
@@ -141,7 +144,9 @@ its intent is cleared only after successful journal cleanup. Generic failures, f
 uncertain delivery remain fenced to their affected goals. Unrelated goals can continue lifecycle
 operations and observation without replacing another goal's intent. An interrupted Pause is
 reconciled by authoritative observation: a proven stopped child updates the saved entry before its
-intent is cleared, while a proven active child permits retrying that Pause. Pause waits for exact
+intent is cleared, while a proven active child permits retrying that Pause. A child that can't be
+observed but whose exact stop is proven settles the Pause as paused. Otherwise the refusal names why
+its stop isn't proven and the coordinator job to cancel before pausing again. Pause waits for exact
 stop proof with a bounded deadline. These paths never automatically relaunch or retry execution. The
 service does not silently retry a failed launch or cancel active children when disposed/cleared.
 Paused linked edits are metadata-only and never launch, prompt or journal a child mutation. New
@@ -324,7 +329,7 @@ are canonicalized and checked by the server before their metadata is recorded. S
 says the Goal is paused and directs a separate `action:"start"` call. Supplied task IDs reject.
 Status returns the saved revision, checklist, limits and child binding. `start` requires an
 unstarted paused entry; `resume` retains the linked native task and advances its attempt. `pause`,
-`clear` and paused `complete` take only `goal_id`. Complete also requires `summary`;
+`clear` and `complete` of a stopped goal take only `goal_id`. Complete also requires `summary`;
 `task_evidence:[{task_id,evidence}]` reconciles verified existing tasks through the same
 parent-completion checks described above. Active/uncertain execution, unanswered questions and
 unresolved blockers cannot be bypassed.
@@ -517,8 +522,9 @@ A goal records the pull or merge requests it produced with `goal_pr({ pr: "host/
 (or the PR URL; `remove: true` drops one). It uses `forge-pr` from the `git-forge` package.
 
 - **Merge gate:** `goal_complete` runs `forge-pr check --ci-green` for every recorded PR and refuses
-  to complete until all are merged with green CI. A PR closed without merging is reported as a
-  reason to call `goal_blocked`. Without `forge-pr`, a goal with PRs cannot complete.
+  to complete until all are merged with green CI. The parent's completion of a saved goal runs the
+  same gate; only the user's Work-tab override skips it. A PR closed without merging is reported as
+  a reason to call `goal_blocked`. Without `forge-pr`, a goal with PRs cannot complete.
 - **Waiting:** while the goal waits, the runtime runs one `forge-pr watch` per open PR. Reviews,
   comments, pushes, CI results, merges and closes wake the goal with a `goal-pr-event` message and
   update the stored PR state. Watchers stop when the wait ends and restart after a reload.
