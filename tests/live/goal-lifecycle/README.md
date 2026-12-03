@@ -43,6 +43,10 @@ listed, reaped, updated and deleted by plain request. Checks read files and sess
 model's wording. It also checks that every model turn in every session was the parent model.
 Scenarios are independent, so one failure does not stop the rest.
 
+`quit-during-goal.mjs` starts a current goal on the scripted parent, which never finishes it, so the
+goal keeps starting turns. It then sends SIGHUP, as when the terminal or tmux goes away. Pi must
+exit within seconds and start at most one more turn.
+
 `reap-after-complete.mjs` reaps a coordinator the moment it completes, once plainly and once after
 pause and resume, then reads the saved Goal's status. It must read complete.
 

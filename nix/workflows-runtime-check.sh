@@ -19,6 +19,7 @@ mkdir -p "$PI_CODING_AGENT_DIR"
 # Fixture hooks prohibit use of the live ownership registry.
 tests=(
   shared/worktree-completion.test.ts
+  shared/process-quit.test.ts
   shared/worktree-completion.integration.test.mjs
   shared/worktree-reap.integration.test.mjs
   shared/automatic-worktrees.integration.test.mjs
