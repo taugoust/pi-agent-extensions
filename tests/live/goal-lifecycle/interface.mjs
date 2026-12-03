@@ -168,13 +168,16 @@ function file(name) {
 // no closing assistant text, so do not wait for one.
 function idle() {
   const all = messages();
-  const pending = new Set();
-  for (const message of all) {
-    if (message.role === "assistant")
-      for (const part of message.content ?? []) if (part.type === "toolCall") pending.add(part.id);
+  // Only the latest assistant message can still be waiting on a tool. An aborted turn can leave
+  // an older sibling call without a recorded result.
+  const last = all.findLastIndex((message) => message.role === "assistant");
+  if (last < 0) return true;
+  const pending = new Set(
+    (all[last].content ?? []).filter((part) => part.type === "toolCall").map((part) => part.id),
+  );
+  for (const message of all.slice(last))
     if (message.role === "toolResult") pending.delete(message.toolCallId);
-  }
-  return pending.size === 0;
+  return pending.size === 0 || all[last].stopReason === "aborted";
 }
 async function waitFor(what, predicate, seconds) {
   const deadline = Date.now() + seconds * 1000;
