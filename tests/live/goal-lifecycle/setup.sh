@@ -42,6 +42,13 @@ if [ -n "${E2E_RESUME_DELAY_MS:-}" ]; then
   echo "resume delay seam ${E2E_RESUME_DELAY_MS} ms" >"$root/seam.txt"
 fi
 
+# Test-only seam: the first resume fails after launching its coordinator.
+if [ -n "${E2E_RESUME_FAIL_ONCE:-}" ]; then
+  node "$here/resume-fail-seam.mjs" "$agent/extensions/subagent/goal-executor.ts" \
+    "$root/resume-failed"
+  echo "resume fails once" >>"$root/seam.txt"
+fi
+
 # Keep only the Claude bridge package. Paseo would reach real external state.
 node -e '
 const fs = require("fs");
