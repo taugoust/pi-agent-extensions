@@ -2109,3 +2109,57 @@ test("a stopped unrecorded attempt does not supersede the Goal's recorded attemp
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a worker that settled before it ended counts as completed, not lost", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-settled-dead-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  const worker = (name: string, active: boolean) => ({
+    childId: `subagent-child-${name.repeat(24)}`,
+    taskId: `subagent-task-${name.repeat(24)}`,
+    attempt: 1,
+    directory: join(root, `worker-${name}`),
+    state: "running",
+    reaped: false,
+    spec: { task: "fixture", acceptance: [] },
+    active,
+  });
+  const settled: any = worker("a", false);
+  const midTurn: any = worker("b", true);
+  const group: any = { id: `subagent-job-${"c".repeat(24)}`, owner: "parent" };
+  group.children = [settled, midTurn];
+  for (const child of group.children) {
+    await mkdir(child.directory, { recursive: true, mode: 0o700 });
+    atomicPrivateJson(join(child.directory, "state.json"), {
+      version: 1,
+      sequence: 3,
+      active: child.active,
+      sealed: false,
+      phase: child.active ? "running" : "settled",
+      receipts: {},
+      events: [],
+      lastReport: { file: "report-2.json" },
+    });
+    delete child.active;
+  }
+  manager.manifest = (child: any) => ({
+    controlSocket: join(child.directory, "control.sock"),
+    workerEpoch: "e".repeat(32),
+    placement: { paneId: "%1" },
+  });
+  manager.tmux.inspect = async () => ({ dead: true, gone: true });
+  manager.retainedArtifact = () => ({ assistant: { stopReason: "stop" } });
+  try {
+    for (const child of group.children) await manager.observe(group, child);
+    assert.equal(settled.state, "completed");
+    assert.equal(settled.error, undefined);
+    assert.equal(midTurn.state, "lost");
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
