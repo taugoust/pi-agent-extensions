@@ -31,6 +31,19 @@ const within = (root: string, path: string) => {
 const isIgnorableProcReadError = (error: any) =>
   error.code === "ENOENT" || error.code === "ESRCH" || error.code === "EACCES";
 /** On-demand same-user process evidence; inaccessible cwd/fd reads are skipped. */
+
+/** Python writes these caches on every test run. They are safe to delete with the worktree. */
+function pythonBytecode(path: string): boolean {
+  return /(^|\/)__pycache__\/[^/]+\.py[co]$/.test(path);
+}
+
+/** True for a __pycache__ directory that holds only Python bytecode files. */
+async function onlyPythonBytecode(directory: string): Promise<boolean> {
+  if (!/(^|\/)__pycache__$/.test(directory)) return false;
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  return entries.every((entry) => entry.isFile() && /\.py[co]$/.test(entry.name));
+}
+
 export async function worktreeHasActiveUsers(
   path: string,
   excludeCurrentProcess = false,
@@ -306,6 +319,7 @@ export function ownedWorktreeCompletionHost(
         .map((entry) => entry.slice(3).replace(/\/$/, ""));
       for (const entry of inventory) {
         if (entry.startsWith("!! ")) continue;
+        if (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))) continue;
         remainingFiles = true;
         const protectedEntry = entry.match(/^(?:initialized submodule|index flag [^:]+): (.*)$/);
         const statusPath = entry.length >= 4 ? entry.slice(3) : entry;
@@ -323,7 +337,10 @@ export function ownedWorktreeCompletionHost(
           const path = prefix + entry.name;
           if (path === ".git" || ignored(path)) continue;
           if (entry.isDirectory()) {
-            if (!tracked.includes(path) && !tracked.some((file) => file.startsWith(`${path}/`))) {
+            const untracked =
+              !tracked.includes(path) && !tracked.some((file) => file.startsWith(`${path}/`));
+            if (untracked && (await onlyPythonBytecode(join(directory, entry.name)))) continue;
+            if (untracked) {
               remainingFiles = true;
               remainingPaths.add(path);
             } else await inspectDirectory(join(directory, entry.name), `${path}/`);

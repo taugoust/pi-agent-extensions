@@ -1199,6 +1199,23 @@ test("ignored-only generated output is removable but untracked work remains prot
     await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
     await assert.rejects(fs.stat(protectedTarget.path), { code: "ENOENT" });
   }));
+test("python bytecode caches don't block reap, other files in them do", async () =>
+  fixture(async (_root, records) => {
+    const target = records[1];
+    const cache = join(target.path, "pkg", "__pycache__");
+    await fs.mkdir(cache, { recursive: true });
+    await fs.writeFile(join(cache, "mod.cpython-313.pyc"), "bytecode");
+    const other = records[2];
+    const odd = join(other.path, "__pycache__");
+    await fs.mkdir(odd, { recursive: true });
+    await fs.writeFile(join(odd, "notes.txt"), "keep\n");
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    assert.equal(await fs.readFile(join(odd, "notes.txt"), "utf8"), "keep\n");
+    await fs.rm(odd, { recursive: true });
+    const report = await reapOwnedWorktrees(req(records));
+    assert.equal(report.removed.length, 3);
+    await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
+  }));
 test(
   "reap reconciles a missing unstarted path and retains its branch " + "after Git deregisters it",
   async () =>
