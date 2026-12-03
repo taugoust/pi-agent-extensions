@@ -17,6 +17,7 @@ import {
   validateGoalLimitOverrides,
   type GoalContinuationLimits,
 } from "../../shared/delegated-goal-policy.ts";
+import { processIsQuitting, watchProcessQuit } from "../../shared/process-quit.ts";
 import {
   formatError,
   isStaleContextError,
@@ -357,6 +358,7 @@ export class GoalRuntime {
   constructor(pi: ExtensionAPI) {
     this.pi = pi;
     this.workflowMutex = new WorkflowMutex(pi);
+    watchProcessQuit();
   }
 
   goalToolsAvailable() {
@@ -534,6 +536,8 @@ export class GoalRuntime {
   }
 
   dispatchContinuationIfSettled(ctx: StatusContext) {
+    // Pi waits for the agent to go idle before it exits, so a quitting Pi starts no new turn.
+    if (processIsQuitting()) return false;
     const intent = this.continuationIntent;
     if (!this.ownsWorkflow()) {
       this.cancelContinuationWork();

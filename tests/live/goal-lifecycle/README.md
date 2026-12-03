@@ -47,6 +47,10 @@ Scenarios are independent, so one failure does not stop the rest.
 its report, then its own process ends. When the parent comes back on the same session, the worker
 must count as completed with a readable report, not lost.
 
+`quit-during-goal.mjs` starts a current goal on the scripted parent, which never finishes it, so the
+goal keeps starting turns. It then sends SIGHUP, as when the terminal or tmux goes away. Pi must
+exit within seconds and start at most one more turn.
+
 `reap-after-complete.mjs` reaps a coordinator the moment it completes, once plainly and once after
 pause and resume, then reads the saved Goal's status. It must read complete.
 

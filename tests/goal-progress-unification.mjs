@@ -327,6 +327,8 @@ test(
     assert.ok(f.runtime.continuationIntent);
     f.idle(true);
     for (const handler of f.handlers.get("agent_settled")) await handler({}, f.ctx);
+    // The next turn is dispatched from a timer, so the event loop runs between turns.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(f.messages.filter(([m]) => m.customType === "goal-continuation").length, 1);
     f.create();
     assert.equal(f.messages.filter(([m]) => m.customType === "goal-continuation").length, 1);
@@ -708,6 +710,7 @@ for (const draft of [true, false])
         assert.deepEqual(reconstructProgress(f.entries), []);
         f.idle(true);
         for (const handler of f.handlers.get("agent_settled")) await handler({}, f.ctx);
+        await new Promise((resolve) => setTimeout(resolve, 5));
         for (const [message, options] of f.messages.slice(messageCount)) {
           assert.equal(message.customType, "goal-contract");
           assert.equal(message.details.state, "inactive");
@@ -849,6 +852,7 @@ test(
     );
     assert.equal(readScopedProgress(f.entries, null)[0].text, "unrelated history");
     for (const handler of f.handlers.get("agent_settled")) await handler({}, f.ctx);
+    await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(f.runtime.activeGoal.status, "paused");
     assert.equal(f.messages.filter(([m]) => m.customType === "goal-continuation").length, 0);
   },
