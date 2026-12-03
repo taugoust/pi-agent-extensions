@@ -70,6 +70,7 @@ const { GoalRuntime, createGoal } = await import("./goal/runtime.ts");
 const { registerGoalLifecycle } = await import("./goal/lifecycle.ts");
 const { loadGoalStateFromSession } = await import("./goal/persistence.ts");
 const { createDelegatedChildGoalService } = await import("./delegated-child.ts");
+const { GoalCommandController } = await import("./goal/commands.ts");
 function fixture(status = "active") {
   const entries = [],
     handlers = new Map();
@@ -531,4 +532,11 @@ test("worker RPC retains confirmed limits across reload and rejects mismatches",
     }
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("clearing a running goal stops the current turn", () => {
+  const f = fixture();
+  new GoalCommandController(f.runtime).clearGoal(f.ctx);
+  assert.equal(f.runtime.activeGoal, undefined);
+  assert.equal(f.aborts(), 1);
 });

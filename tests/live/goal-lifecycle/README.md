@@ -38,3 +38,6 @@ Goal never recorded, as failed resumes leave behind. Resume must launch a new at
 listed, reaped, updated and deleted by plain request. Checks read files and session state, never the
 model's wording. It also checks that every model turn in every session was the parent model.
 Scenarios are independent, so one failure does not stop the rest.
+
+`reap-after-complete.mjs` reaps a coordinator the moment it completes, once plainly and once after
+pause and resume, then reads the saved Goal's status. It must read complete.

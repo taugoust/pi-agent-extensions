@@ -9,6 +9,7 @@ import {
   buildWaitingResumePrompt,
 } from "./prompts.js";
 import {
+  abortCurrentTurn,
   blocksStaleGoalToolCalls,
   createGoal,
   editedGoalStatus,
@@ -374,6 +375,8 @@ export class GoalCommandController {
     }
 
     this.runtime.clearActiveGoal(ctx);
+    // Like pause, stop the turn so the model does not keep working on the cleared goal.
+    abortCurrentTurn(ctx);
     notifyTerminal(ctx.ui, "Goal cleared and retained in history; not marked complete.", "info");
   }
 
