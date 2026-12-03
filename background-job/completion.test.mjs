@@ -35,6 +35,8 @@ JobStore.prototype.markNotified = async (id) => {
   return true;
 };
 BackgroundJobManager.prototype.list = async () => records;
+BackgroundJobManager.prototype.listSession = async (sessionId) =>
+  records.filter((r) => r.metadata.sessionId === sessionId && !r.metadata.infrastructure);
 BackgroundJobManager.prototype.get = async (id) => records.find((r) => r.metadata.id === id);
 BackgroundJobManager.prototype.output = async () => ({
   text: "verified output",

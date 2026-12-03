@@ -12,6 +12,7 @@ import {
   writeSync,
 } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import { isatty } from "node:tty";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
@@ -44,6 +45,8 @@ const launchReadyPath = join(jobDir, "launch-ready");
 const runnerReadyPath = join(jobDir, "runner-ready");
 const metadataPath = join(jobDir, "metadata.json");
 const supervisedOutcomePath = join(jobDir, "supervised-outcome.json");
+// Whether the job can use the pane as its controlling terminal, and why not.
+const terminalPath = join(jobDir, "terminal.json");
 // Supervised jobs run this client instead of the shell. It asks AgentSH to run
 // the command and relays its output, so the job's own process is the client.
 const supervisedClientPath = fileURLToPath(new URL("./supervised-client.mjs", import.meta.url));
@@ -248,6 +251,38 @@ function processStartToken(pid) {
   return `ps-lstart:${token}`;
 }
 
+/** The controlling terminal of this process, 0 when it has none (/proc stat tty_nr). */
+function controllingTerminal() {
+  const text = readFileSync("/proc/self/stat", "utf8");
+  const fields = text
+    .slice(text.lastIndexOf(")") + 2)
+    .trim()
+    .split(/\s+/);
+  return Number(fields[4]);
+}
+
+/**
+ * The job takes the pane as its controlling terminal when the runner has none: the
+ * release-terminal helper gave it up before exec'ing this runner. Records the answer.
+ */
+function terminalHandoff() {
+  let state;
+  if (!isatty(0)) state = { controlling: false, reason: "standard input is not a terminal" };
+  else if (process.platform !== "linux" || controllingTerminal() !== 0)
+    state = {
+      controlling: false,
+      reason: "the runner kept the pane terminal because the python3 helper was unavailable",
+    };
+  else state = { controlling: true };
+  const temporary = `${terminalPath}.tmp-${process.pid}`;
+  writeFileSync(temporary, `${JSON.stringify({ schemaVersion: 1, ...state })}\n`, {
+    mode: 0o600,
+    flag: "wx",
+  });
+  renameSync(temporary, terminalPath);
+  return state.controlling;
+}
+
 function publishProcess(pid) {
   const temporary = `${processPath}.tmp-${process.pid}`;
   writeFileSync(
@@ -319,11 +354,16 @@ try {
   const target = supervised
     ? `exec ${quote(process.execPath)} ${quote(supervisedClientPath)} ${quote(jobDir)}`
     : `exec ${quote(shell)} -c ${quote(command)} background-job`;
+  // The job is a session leader without a terminal, so opening the pane's tty
+  // makes it the controlling terminal and puts the job in its foreground.
+  const takeTerminal =
+    !supervised && terminalHandoff() ? "[ -t 0 ] && true 9<>/proc/self/fd/0 2>/dev/null; " : "";
   child = spawn(
     shell,
     [
       "-c",
       `IFS= read -r gate <&3 || exit 125; exec 3<&-; [ \"$gate\" = ${quotedToken} ] || exit 125; ` +
+        takeTerminal +
         target,
     ],
     {

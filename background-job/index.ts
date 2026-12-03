@@ -37,6 +37,7 @@ import {
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
+import { resolveTerminalHelper } from "./terminal-helper.ts";
 import { JobStore } from "./store.ts";
 import { WatchManager, type SupervisedWatchAccess } from "./watch.ts";
 import {
@@ -81,6 +82,7 @@ const runnerPath = pinRuntimePath(
 
 const JOB_PATTERN = "^job-[0-9a-f]{24}$";
 const POLL_MS = 2000;
+const EXPIRY_SHUTDOWN_WAIT_MS = 3000;
 const COMMAND_AUTHORITY_KEY = "__paeCommandAuthorityV1";
 
 type CommandAuthority = {
@@ -709,9 +711,25 @@ function quietNote(store: JobStore, record: JobRecord): string | undefined {
   }
 }
 
+/** Why a job of ours cannot prompt on /dev/tty, as recorded by its runner. */
+function terminalNote(store: JobStore, record: JobRecord): string | undefined {
+  if (!record.launch || record.metadata.observed || record.metadata.pane) return undefined;
+  try {
+    const state = JSON.parse(readFileSync(store.path(record.metadata.id, "terminal.json"), "utf8"));
+    if (state?.controlling !== false) return undefined;
+    const reason = typeof state.reason === "string" ? sanitizeOutput(state.reason) : "unknown";
+    return (
+      `No controlling terminal: ${preview(reason, 200)}.\n` +
+      "Commands that prompt on /dev/tty, such as sudo, cannot ask for input."
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 function recordTextWithNotes(store: JobStore, record: JobRecord): string {
-  const note = quietNote(store, record);
-  return note ? `${recordText(record)}\n${note}` : recordText(record);
+  const notes = [quietNote(store, record), terminalNote(store, record)].filter(Boolean);
+  return [recordText(record), ...notes].join("\n");
 }
 
 function toolResult(text: string, details: Record<string, unknown>, isError = false) {
@@ -754,7 +772,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
           resolveExecutable("node"),
         ]);
         const runner = runnerPath();
-        const service = new BackgroundJobManager(store, new TmuxBackend(store, tmux, node, runner));
+        const helper = await resolveTerminalHelper();
+        const service = new BackgroundJobManager(
+          store,
+          new TmuxBackend(store, tmux, node, runner, helper),
+        );
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
           const actor = { kind: "tool", label: "Pi background_job" };
@@ -800,11 +822,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
     if (!ctx.hasUI) return;
     try {
       const ownerSessionId = sessionId(ctx);
-      const running = (await (await manager()).list()).filter(
-        (record) =>
-          record.metadata.sessionId === ownerSessionId &&
-          !record.metadata.infrastructure &&
-          (record.status === "running" || record.status === "starting"),
+      const running = (await (await manager()).listSession(ownerSessionId, 1000)).filter(
+        (record) => record.status === "running" || record.status === "starting",
       ).length;
       ctx.ui.setStatus(
         "background-jobs",
@@ -840,6 +859,39 @@ export default function backgroundJob(pi: ExtensionAPI) {
       quietState.enqueue(ctx, { kind: "job", id, state: record.status, completion: true, message });
   };
 
+  // Host-wide expiry touches every session's jobs, so it runs outside the cleanup
+  // reservation and the poll: a slow job elsewhere must not hold up this session's reap
+  // or shutdown. Shutdown stops it and waits only briefly.
+  let expiryFlight: Promise<void> | undefined;
+  let expiryAbort: AbortController | undefined;
+  const expireRetrievedJobs = () => {
+    if (expiryFlight || !reapReservation.available) return;
+    const abort = new AbortController();
+    expiryAbort = abort;
+    expiryFlight = (async () => {
+      try {
+        const service = await manager();
+        await reapExpiredRetrieved(service, service.store, Date.now(), abort.signal);
+      } catch {
+        /* Expiry retries on the next poll. */
+      }
+    })().finally(() => {
+      expiryFlight = undefined;
+      if (expiryAbort === abort) expiryAbort = undefined;
+    });
+  };
+  const stopExpiry = async () => {
+    expiryAbort?.abort();
+    const flight = expiryFlight;
+    if (!flight) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, EXPIRY_SHUTDOWN_WAIT_MS);
+    });
+    await Promise.race([flight, bound]);
+    clearTimeout(timer);
+  };
+
   const poll = async () => {
     if (pollRunning) return;
     const ctx = sessionContext;
@@ -850,19 +902,22 @@ export default function backgroundJob(pi: ExtensionAPI) {
       resolvePollCompletion = resolve;
     });
     let releasePoll: (() => void) | undefined;
+    // Cleanup stops the poll between steps instead of waiting for all of it.
+    const interrupted = new AbortController();
+    const current = () =>
+      generation === sessionGeneration && sessionContext === ctx && !interrupted.signal.aborted;
     try {
-      releasePoll = reapReservation.enter();
+      releasePoll = reapReservation.enter(() => interrupted.abort());
       const ownerSessionId = sessionId(ctx);
       const service = await manager();
-      await reapExpiredRetrieved(service, service.store);
-      const records = (await service.list(1000)).filter(
-        (record) => record.metadata.sessionId === ownerSessionId && !record.metadata.infrastructure,
-      );
+      // Only this session's jobs: probing other sessions' jobs here held up worker reap.
+      const records = await service.listSession(ownerSessionId, 1000, interrupted.signal);
+      if (!current()) return;
       const watches = new WatchManager(service, ownerSessionId);
       await watches.recover();
       let delivered = 0;
       for (const watch of await watches.list()) {
-        if (generation !== sessionGeneration || sessionContext !== ctx || delivered >= 8) break;
+        if (!current() || delivered >= 8) break;
         let page = await watches.events(watch.watch_id, watchNotified.get(watch.watch_id));
         if (page.acknowledged_through > (watchNotified.get(watch.watch_id) ?? 0))
           page = await watches.events(watch.watch_id, page.acknowledged_through);
@@ -882,13 +937,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
         delivered++;
       }
       for (const record of records) {
-        if (generation !== sessionGeneration || sessionContext !== ctx) return;
+        if (!current()) return;
         if (!record.result) continue;
         await deliverTerminal(ctx, service, record);
       }
-      if (generation === sessionGeneration && sessionContext === ctx) await updateStatus(ctx);
+      if (current()) await updateStatus(ctx);
     } catch {
-      if (generation === sessionGeneration && sessionContext === ctx && ctx.hasUI)
+      if (current() && ctx.hasUI)
         ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     } finally {
       releasePoll?.();
@@ -896,6 +951,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       resolvePollCompletion?.();
       resolvePollCompletion = undefined;
       pollCompletion = undefined;
+      if (!interrupted.signal.aborted && generation === sessionGeneration) expireRetrievedJobs();
     }
   };
 
@@ -1427,6 +1483,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;
     await pollCompletion;
+    await stopExpiry();
     await cleanupWatchRuntime(owner);
   });
 

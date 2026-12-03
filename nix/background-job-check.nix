@@ -19,6 +19,7 @@ pkgs.runCommand "background-job-extension-check"
     HAS_TMUX = toString (builtins.elem pkgs.tmux modulePackages);
     HAS_NODE = toString (builtins.elem pkgs.nodejs modulePackages);
     TEST_TMUX = "${pkgs.tmux}/bin/tmux";
+    TEST_PYTHON = "${pkgs.python3}/bin/python3";
     nativeBuildInputs = [
       pkgs.coreutils
       pkgs.findutils

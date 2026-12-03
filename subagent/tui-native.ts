@@ -1495,6 +1495,15 @@ export class TuiNativeManager {
   }
   /** Never overwrite a live parent's scheduler state. A stopped parent's groups
    * can be reconciled under the same PID/start-token lock, without activating a scheduler. */
+  private holdsOwnLease(owner: string): boolean {
+    const lease = this.ownerLock;
+    if (!lease || lease.owner !== owner || this.owner !== owner) return false;
+    try {
+      return readFileSync(join(lease.lock, lease.ownerFile), "utf8") === lease.contents;
+    } catch {
+      return false;
+    }
+  }
   private ownsObserverLease(owner: string): boolean {
     const lease = this.observerLeases.get(owner);
     if (!lease) return false;
@@ -5233,7 +5242,9 @@ export class TuiNativeManager {
   ): Promise<any | undefined> {
     const op = params.operation;
     if (!op) return;
-    if (op === "result" && !retainedReadLocked) {
+    // The retention sweep deletes a group only under its owner's lease. An active
+    // controller holds its own lease, so its result reads need no host-wide lock.
+    if (op === "result" && !retainedReadLocked && !this.holdsOwnLease(owner)) {
       return await new JobStore(this.root).withRetentionLock(async (assertOwned) => {
         await assertOwned();
         return await this.operation(params, owner, signal, true);
