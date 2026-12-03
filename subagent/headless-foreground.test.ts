@@ -1403,3 +1403,59 @@ test(
     }
   },
 );
+
+test("headless startup accepts a worker whose status answers slowly under load", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-startup-slow-"));
+  const net = await import("node:net");
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: `subagent-task-${"a".repeat(24)}`,
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"b".repeat(24)}`,
+    childId: `subagent-child-${"c".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "d".repeat(32),
+    controlToken: "e".repeat(64),
+    controlSocket: join(root, "control.sock"),
+    sessionFile: join(root, "session.jsonl"),
+    runtimePid: process.pid,
+    runtimeProcessToken: await processIdentity(process.pid),
+  };
+  let answered = 0;
+  // Every status answer takes 800 ms, longer than the old fixed 500 ms per try.
+  const server = net.createServer((socket) => {
+    socket.once("data", (bytes) => {
+      const request = JSON.parse(String(bytes));
+      setTimeout(() => {
+        answered++;
+        const data = { readyForPrompts: true, pid: process.pid };
+        const response = {
+          protocol: 1,
+          requestId: request.requestId,
+          workerEpoch: manifest.workerEpoch,
+          ok: true,
+          sequence: 1,
+          receipt: "applied",
+          data,
+        };
+        if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);
+      }, 800);
+    });
+  });
+  await new Promise<void>((done) => server.listen(manifest.controlSocket, done));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  try {
+    const ready = await manager.waitReady(manifest, 4000);
+    assert.equal(ready.runtimePid, process.pid);
+    assert.ok(answered >= 1);
+  } finally {
+    await new Promise<void>((done) => server.close(() => done()));
+    await manager.shutdown?.(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
