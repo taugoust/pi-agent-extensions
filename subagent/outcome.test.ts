@@ -146,4 +146,7 @@ assert.throws(() =>
 // A long summary is shortened instead of refused.
 const long = normalizeOutcomeReport({ ...complete, summary: "x".repeat(5000) });
 assert.ok(Buffer.byteLength(validateTaskOutcome(long, ["test passes"]).summary) <= 2000);
+// Plain artifact paths are accepted.
+const plain = normalizeOutcomeReport({ ...complete, artifacts: ["out.txt"] });
+assert.deepEqual(validateTaskOutcome(plain, ["test passes"]).artifacts, [{ path: "out.txt" }]);
 console.log("structured task outcome checks passed");

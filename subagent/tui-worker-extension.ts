@@ -1206,9 +1206,14 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           type: "array",
           maxItems: 16,
           items: {
-            type: "object",
-            properties: { path: { type: "string" }, sha256: { type: "string" } },
-            required: ["path"],
+            anyOf: [
+              { type: "string", description: "A file path." },
+              {
+                type: "object",
+                properties: { path: { type: "string" }, sha256: { type: "string" } },
+                required: ["path"],
+              },
+            ],
           },
         },
         remaining: {

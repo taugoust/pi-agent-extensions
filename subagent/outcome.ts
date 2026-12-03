@@ -119,7 +119,8 @@ function clip(text: string, limit: number): string {
 /**
  * Fix the two mistakes workers make most when reporting, instead of rejecting the report.
  * A delivered report whose criteria all passed may list follow-ups in remaining; they move
- * into the summary. A summary over the limit is shortened. Everything else is left as is.
+ * into the summary. A summary over the limit is shortened, and plain artifact paths become
+ * artifact entries. Everything else is left as is.
  */
 export function normalizeOutcomeReport(value: any): any {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
@@ -138,6 +139,10 @@ export function normalizeOutcomeReport(value: any): any {
   }
   if (typeof report.summary === "string")
     report.summary = clip(report.summary.trim(), SUMMARY_LIMIT);
+  if (Array.isArray(report.artifacts))
+    report.artifacts = report.artifacts.map((item: unknown) =>
+      typeof item === "string" ? { path: item } : item,
+    );
   return report;
 }
 
