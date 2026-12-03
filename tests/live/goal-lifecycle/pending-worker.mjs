@@ -140,8 +140,9 @@ check(
   parallel().some((row) => row.child.childId === pending.childId && row.child.state === "pending"),
   "the fifth worker is still pending",
 );
-r = await call("subagent", { operation: "reap", job_id: treeJob });
-check(r.ok, "reap of the worktree worker succeeds while a worker is pending");
+// Coordinators clean up their worktree on reap; cleanup_worktree takes the same path.
+r = await call("subagent", { operation: "reap", job_id: treeJob, cleanup_worktree: true });
+check(r.ok, "reap with worktree cleanup succeeds while a worker is pending");
 
 // 4. A prompt to the pending worker is held (#355).
 r = await call("subagent", {
