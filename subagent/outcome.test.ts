@@ -9,6 +9,7 @@ import {
   writeTaskOutcome,
   readTaskOutcome,
   outcomeSummary,
+  normalizeOutcomeReport,
 } from "./outcome.js";
 const complete = {
   version: 1,
@@ -131,4 +132,21 @@ try {
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
+// A finished report with follow-ups in remaining is accepted, with them kept in the summary.
+const withFollowUps = normalizeOutcomeReport({ ...complete, remaining: ["add docs later"] });
+const accepted = validateTaskOutcome(withFollowUps, ["test passes"]);
+assert.equal(accepted.state, "delivered");
+assert.deepEqual(accepted.remaining, []);
+assert.match(accepted.summary, /add docs later/);
+// Unfinished criteria still block delivery.
+const failing = { ...complete, acceptance: [{ criterion: "test passes", status: "failed" }] };
+assert.throws(() =>
+  validateTaskOutcome(normalizeOutcomeReport({ ...failing, remaining: ["fix it"] })),
+);
+// A long summary is shortened instead of refused.
+const long = normalizeOutcomeReport({ ...complete, summary: "x".repeat(5000) });
+assert.ok(Buffer.byteLength(validateTaskOutcome(long, ["test passes"]).summary) <= 2000);
+// Plain artifact paths are accepted.
+const plain = normalizeOutcomeReport({ ...complete, artifacts: ["out.txt"] });
+assert.deepEqual(validateTaskOutcome(plain, ["test passes"]).artifacts, [{ path: "out.txt" }]);
 console.log("structured task outcome checks passed");

@@ -980,3 +980,29 @@ test("reports skip empty assistant turns and fit byte limits with Unicode heads"
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("a report sent but not yet confirmed is not attached to the next notice", () => {
+  const sent: Array<{ message: string; keys: string[] }> = [];
+  let handler: ((event: ToolResultEvent) => void) | undefined;
+  const branch = [textMessage("assistant", "MODULE_REPORT: storage is done.")];
+  registerGoalParentNotifications(
+    (callback) => {
+      handler = callback;
+      return () => {};
+    },
+    () => (message, states) => {
+      sent.push({ message, keys: states.map((state) => state.key) });
+      return true;
+    },
+    () => branch,
+    () => undefined,
+    undefined,
+    () => false,
+  );
+  const wait = (reason: string) => toolResult("goal_wait", { reason }, { status: "waiting" });
+  handler!(wait("Waiting for the query worker"));
+  handler!(toolResult("update_progress", {}, { steps: [{ id: "1", text: "a", status: "done" }] }));
+  handler!(wait("Waiting for the table worker"));
+  const carrying = sent.filter((notice) => notice.message.includes("MODULE_REPORT"));
+  assert.equal(carrying.length, 1);
+});

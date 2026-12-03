@@ -778,7 +778,6 @@ test(
       e = s.delegatedGoals.entries[0];
     await assert.rejects(
       f.service.manageSavedGoal({ scope: "saved", action: "list", goal_id: e.id }, f.ctx),
-      /List omits/,
     );
     await assert.rejects(
       f.service.manageSavedGoal(

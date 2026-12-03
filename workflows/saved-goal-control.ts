@@ -109,7 +109,10 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   const validGoalId = action === "list" ? params.goal_id === undefined : hasGoalId;
   if (!create && !validGoalId) {
     throw new Error(
-      "List omits goal_id; other existing saved-Goal actions require its exact goal_id",
+      action === "list"
+        ? "list takes no goal_id."
+        : `${action} needs the goal_id.\n` +
+            "Call it after create returns, with the id create gave you.",
     );
   }
   const editsTasks = params.task_edits !== undefined || params.remove_task_ids !== undefined;

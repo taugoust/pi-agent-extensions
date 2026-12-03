@@ -106,6 +106,46 @@ function alignAcceptance(acceptance: any[], expected: string[]): void {
   if (unresolved.length && unresolved.length === open.length && !numbered)
     unresolved.forEach((entry, position) => claim(entry, open[position]));
 }
+const SUMMARY_LIMIT = 2000;
+
+/** Shorten text to at most limit bytes, marking the cut with an ellipsis. */
+function clip(text: string, limit: number): string {
+  if (Buffer.byteLength(text) <= limit) return text;
+  let end = Math.min(text.length, limit);
+  while (end > 0 && Buffer.byteLength(`${text.slice(0, end)}…`) > limit) end -= 1;
+  return `${text.slice(0, end)}…`;
+}
+
+/**
+ * Fix the two mistakes workers make most when reporting, instead of rejecting the report.
+ * A delivered report whose criteria all passed may list follow-ups in remaining; they move
+ * into the summary. A summary over the limit is shortened, and plain artifact paths become
+ * artifact entries. Everything else is left as is.
+ */
+export function normalizeOutcomeReport(value: any): any {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const report = { ...value };
+  const allPassed =
+    Array.isArray(report.acceptance) &&
+    report.acceptance.length > 0 &&
+    report.acceptance.every((entry: any) => entry?.status === "passed" && entry?.evidence);
+  const followUps = Array.isArray(report.remaining)
+    ? report.remaining.filter((item: unknown) => typeof item === "string" && item.trim())
+    : [];
+  if (report.state === "delivered" && allPassed && followUps.length) {
+    const notes = followUps.map((item: string) => `- ${item}`).join("\n");
+    report.summary = `${report.summary ?? ""}\n\nFollow-ups:\n${notes}`;
+    report.remaining = [];
+  }
+  if (typeof report.summary === "string")
+    report.summary = clip(report.summary.trim(), SUMMARY_LIMIT);
+  if (Array.isArray(report.artifacts))
+    report.artifacts = report.artifacts.map((item: unknown) =>
+      typeof item === "string" ? { path: item } : item,
+    );
+  return report;
+}
+
 /** Say exactly what keeps an outcome from counting as delivered. */
 function deliveredProblems(v: any): string[] {
   const problems = ["Delivered needs every criterion passed with evidence and no remaining work."];
@@ -114,7 +154,11 @@ function deliveredProblems(v: any): string[] {
     if (entry.status !== "passed") problems.push(`Not passed: ${JSON.stringify(entry.criterion)}.`);
     else if (!entry.evidence) problems.push(`No evidence for: ${JSON.stringify(entry.criterion)}.`);
   }
-  if (v.remaining.length) problems.push("Remaining work is listed. Report partial instead.");
+  if (v.remaining.length)
+    problems.push(
+      "remaining must be empty when delivered. Move notes and follow-ups into the summary, " +
+        "or report partial if task work is unfinished.",
+    );
   return problems;
 }
 

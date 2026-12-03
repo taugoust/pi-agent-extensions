@@ -15,7 +15,7 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { processIsAlive, TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
-import { validateTaskOutcome } from "./outcome.ts";
+import { normalizeOutcomeReport, validateTaskOutcome } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
 import type { LocalJobController } from "../shared/background-job.ts";
 
@@ -1182,7 +1182,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       properties: {
         version: { type: "integer", const: 1 },
         state: { type: "string", enum: ["delivered", "partial", "blocked", "checkpointed"] },
-        summary: { type: "string", maxLength: 2000 },
+        summary: {
+          type: "string",
+          description: "What you did. Kept to 2000 characters. Put notes and follow-ups here.",
+        },
         acceptance: {
           type: "array",
           maxItems: 16,
@@ -1203,12 +1206,24 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           type: "array",
           maxItems: 16,
           items: {
-            type: "object",
-            properties: { path: { type: "string" }, sha256: { type: "string" } },
-            required: ["path"],
+            anyOf: [
+              { type: "string", description: "A file path." },
+              {
+                type: "object",
+                properties: { path: { type: "string" }, sha256: { type: "string" } },
+                required: ["path"],
+              },
+            ],
           },
         },
-        remaining: { type: "array", maxItems: 16, items: { type: "string" } },
+        remaining: {
+          type: "array",
+          maxItems: 16,
+          items: { type: "string" },
+          description:
+            "Work in this task that is still unfinished. Must be empty when delivered. " +
+            "Optional follow-ups beyond the task belong in the summary.",
+        },
         next_action: { type: "string" },
         continuation: { type: "string", enum: ["routine", "needs_input"] },
       },
@@ -1223,7 +1238,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         (globalThis as any).__paeDelegatedChildGoalV1?.snapshot()?.goal?.status !== "complete"
       )
         throw new Error("Assigned Goal delivery requires its verified goal_complete receipt");
-      const outcome = validateTaskOutcome(params, worker.manifest.acceptance ?? []);
+      const report = normalizeOutcomeReport(params);
+      const outcome = validateTaskOutcome(report, worker.manifest.acceptance ?? []);
       await worker.outcome(outcome, signal);
       const verification =
         outcome.state === "delivered" && worker.manifest.verification?.length

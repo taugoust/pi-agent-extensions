@@ -31,6 +31,29 @@ const within = (root: string, path: string) => {
 const isIgnorableProcReadError = (error: any) =>
   error.code === "ENOENT" || error.code === "ESRCH" || error.code === "EACCES";
 /** On-demand same-user process evidence; inaccessible cwd/fd reads are skipped. */
+
+/** Python writes these caches on every test run. They are safe to delete with the worktree. */
+function pythonBytecode(path: string): boolean {
+  return /(^|\/)__pycache__\/[^/]+\.py[co]$/.test(path);
+}
+
+/**
+ * True when a directory holds nothing but Python bytecode caches: __pycache__ directories with
+ * only .pyc or .pyo files, possibly nested in otherwise empty directories.
+ */
+async function onlyPythonBytecode(directory: string): Promise<boolean> {
+  const cache = /(^|\/)__pycache__$/.test(directory);
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  if (!entries.length) return false;
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    if (cache && entry.isFile() && /\.py[co]$/.test(entry.name)) continue;
+    if (!cache && entry.isDirectory() && (await onlyPythonBytecode(path))) continue;
+    return false;
+  }
+  return true;
+}
+
 export async function worktreeHasActiveUsers(
   path: string,
   excludeCurrentProcess = false,
@@ -306,6 +329,7 @@ export function ownedWorktreeCompletionHost(
         .map((entry) => entry.slice(3).replace(/\/$/, ""));
       for (const entry of inventory) {
         if (entry.startsWith("!! ")) continue;
+        if (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))) continue;
         remainingFiles = true;
         const protectedEntry = entry.match(/^(?:initialized submodule|index flag [^:]+): (.*)$/);
         const statusPath = entry.length >= 4 ? entry.slice(3) : entry;
@@ -323,7 +347,10 @@ export function ownedWorktreeCompletionHost(
           const path = prefix + entry.name;
           if (path === ".git" || ignored(path)) continue;
           if (entry.isDirectory()) {
-            if (!tracked.includes(path) && !tracked.some((file) => file.startsWith(`${path}/`))) {
+            const untracked =
+              !tracked.includes(path) && !tracked.some((file) => file.startsWith(`${path}/`));
+            if (untracked && (await onlyPythonBytecode(join(directory, entry.name)))) continue;
+            if (untracked) {
               remainingFiles = true;
               remainingPaths.add(path);
             } else await inspectDirectory(join(directory, entry.name), `${path}/`);
@@ -524,6 +551,15 @@ export function ownedWorktreeCompletionHost(
 
 async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {
   await worktreeGit(["clean", "-fdX"], path, signal);
+  await removeUntrackedPythonBytecode(path, signal);
+}
+
+/** Delete untracked Python bytecode so it doesn't stop Git from removing the worktree. */
+async function removeUntrackedPythonBytecode(path: string, signal?: AbortSignal): Promise<void> {
+  const untracked = (await worktreeGit(["ls-files", "--others", "-z"], path, signal))
+    .split("\0")
+    .filter(pythonBytecode);
+  for (const file of untracked) await fs.rm(join(path, file), { force: true });
 }
 
 export function ownedWorktreeReapHost(
