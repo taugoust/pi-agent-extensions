@@ -1029,7 +1029,8 @@ test(
       await t.test("live pane with an empty PID remains malformed", async () => {
         const f = fixture(["owned-nonce|owned-group|0|"]);
         await assert.rejects(f.backend.inspect(liveManifest));
-        assert.equal(f.reads(), 1);
+        // A partial reply is read again a bounded number of times (#358), then fails.
+        assert.equal(f.reads(), 4);
         assert.equal(f.kills(), 0);
       });
       await t.test(
