@@ -149,4 +149,7 @@ assert.ok(Buffer.byteLength(validateTaskOutcome(long, ["test passes"]).summary) 
 // Plain artifact paths are accepted.
 const plain = normalizeOutcomeReport({ ...complete, artifacts: ["out.txt"] });
 assert.deepEqual(validateTaskOutcome(plain, ["test passes"]).artifacts, [{ path: "out.txt" }]);
+// A malformed optional hash is dropped instead of refusing the report.
+const badHash = normalizeOutcomeReport({ ...complete, artifacts: [{ path: "a", sha256: "abc" }] });
+assert.deepEqual(validateTaskOutcome(badHash, ["test passes"]).artifacts, [{ path: "a" }]);
 console.log("structured task outcome checks passed");
