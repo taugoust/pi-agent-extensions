@@ -59,6 +59,15 @@ reach it with its task.
 `reap-after-complete.mjs` reaps a coordinator the moment it completes, once plainly and once after
 pause and resume, then reads the saved Goal's status. It must read complete.
 
+`startup-under-load.mjs` starts CPU hogs (`stress-ng`, twice the core count, or `E2E_LOAD_HOGS`) and
+stops them itself, even on failure. Under that load it first forces one background `agent: reviewer`
+startup to fail through a test-only seam (`startup-fail-seam.mjs`, `E2E_STARTUP_FAIL_ONCE`). That
+launch must fail with an error naming the unmet startup condition, leave no live worker, stay
+failed, and the parent's notice must say failed. Then it launches two background singles and a
+background parallel pair with `agent: reviewer`. Every one must start and complete. Everything must
+reap with no process left behind. `E2E_LOAD_ONLY=1` skips the forced failure and runs only the
+launches under load.
+
 `finished-exit.mjs` checks that a finished background worker ends its process once its report is
 saved, then is reaped on its own. Its completion notice carries its summary, its report stays
 readable, a prompt starts a new attempt from its session, and no job or process is left behind.

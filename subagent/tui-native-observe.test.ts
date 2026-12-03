@@ -2397,3 +2397,127 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a launch whose worker never got ready stops it and stays failed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-failed-startup-"));
+  const previousLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const previousMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  process.env.PI_TUI_WORKER_LAUNCHER = process.env.PI_TUI_TEST_PI ?? "/nix/store/fixture/bin/pi";
+  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+  const owner = "parent";
+  const directory = join(root, "workers", "a".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const placement = {
+    socketPath: join(root, "tmux.sock"),
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%1",
+    ownershipNonce: "e".repeat(64),
+  };
+  const child: any = {
+    childId: `subagent-child-${"b".repeat(24)}`,
+    taskId: `subagent-task-${"c".repeat(24)}`,
+    attempt: 1,
+    directory,
+    spec: { task: "review", cwd: root, model: "fixture/model", worktree: false },
+    state: "pending",
+    operatorCapability: "3".repeat(64),
+    reaped: false,
+    notifiedSequence: 0,
+  };
+  const group: any = {
+    version: 1,
+    id: `subagent-job-${"d".repeat(24)}`,
+    owner,
+    createdAt: new Date().toISOString(),
+    mode: "single",
+    background: true,
+    cancelled: false,
+    children: [child],
+    caller: placement,
+    parentOwnerToken: `${process.pid}:1`,
+    operatorEnabled: true,
+    launcher: "/nix/store/fixture/bin/pi",
+    launchMode: "none",
+  };
+  let server: TuiWorkerServer | undefined;
+  const prompts: string[] = [];
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const notices: any[] = [];
+  manager.groups.set(group.id, group);
+  manager.activate(owner, (update: any) => {
+    notices.push(update);
+    return true;
+  });
+  manager.tmux.resolveCaller = async () => placement;
+  manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement });
+  // The worker comes up, but only after startup gave up on it, as on a loaded host.
+  manager.tmux.launch = async (input: any) => {
+    const manifest: any = {
+      protocol: 1,
+      ownerSessionId: owner,
+      taskId: input.taskId,
+      runtimeId: "runtime",
+      groupId: input.groupId,
+      childId: input.childId,
+      attempt: input.attempt,
+      workerEpoch: "4".repeat(32),
+      controlToken: "5".repeat(64),
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+      launchMode: "none",
+      presentation: "background",
+      placement,
+      activityCwd: root,
+    };
+    store.writeManifest(manifest);
+    return manifest;
+  };
+  manager.tmux.waitReady = async () => {
+    server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send(message: string) {
+        prompts.push(message);
+      },
+      abort() {},
+      shutdown() {},
+    });
+    await server.start();
+    throw new Error("Worker startup timed out (status-unanswered).");
+  };
+  const stopped: string[] = [];
+  manager.tmux.stopFailedStartup = async (manifest: any) => {
+    stopped.push(manifest.childId);
+    throw new Error("Worker did not exit after SIGKILL.");
+  };
+  try {
+    await manager.refresh(owner);
+    assert.deepEqual(stopped, [child.childId], "the failed launch stops its worker");
+    assert.equal(child.state, "failed");
+    assert.match(child.error, /status-unanswered/);
+    assert.match(child.error, /could not be stopped/);
+    await manager.refresh(owner);
+    await manager.refresh(owner);
+    assert.equal(child.state, "failed", "a live worker of a failed launch is not started later");
+    assert.equal(child.started, undefined);
+    assert.deepEqual(prompts, [], "the task never reaches the worker of a failed launch");
+    const states = notices
+      .filter((update) => update.child_id === child.childId && update.state)
+      .map((update) => update.state);
+    assert.deepEqual(states, ["failed"], "the notice and the status agree");
+  } finally {
+    if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = previousLauncher;
+    if (previousMode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = previousMode;
+    await server?.close();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});

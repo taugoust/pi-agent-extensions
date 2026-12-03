@@ -56,6 +56,13 @@ if [ -n "${E2E_STOP_HANG:-}" ]; then
   echo "stop hangs while $root/stop-hangs exists" >>"$root/seam.txt"
 fi
 
+# Test-only seam: the first worker startup gives up at once.
+if [ -n "${E2E_STARTUP_FAIL_ONCE:-}" ]; then
+  node "$here/startup-fail-seam.mjs" "$agent/extensions/subagent/tui-worker-tmux.ts" \
+    "$root/startup-failed"
+  echo "startup fails once" >>"$root/seam.txt"
+fi
+
 # Keep only the Claude bridge package. Paseo would reach real external state.
 node -e '
 const fs = require("fs");
