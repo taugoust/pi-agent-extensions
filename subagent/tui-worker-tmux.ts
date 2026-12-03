@@ -180,6 +180,15 @@ async function processEnds(pid: number, token: string, timeoutMs: number): Promi
   }
   return true;
 }
+/** Extra reads of a partial pane reply before inspection fails. */
+const PANE_REPLY_RETRIES = 3;
+const PANE_REPLY_RETRY_MS = 50;
+/** tmux answered with a partial pane line, as it can while a pane is being torn down. */
+class IncompletePaneReply extends Error {
+  constructor() {
+    super("Worker pane inspection response was incomplete.");
+  }
+}
 const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
@@ -516,7 +525,21 @@ export class TuiWorkerTmux {
       ownershipNonce,
     };
   }
+  /** Retries a partial reply, which tmux can give briefly while a pane is torn down. */
   private async inspectPaneIdentity(
+    manifest: TuiWorkerManifest,
+    placement: TuiWorkerPlacement,
+  ): Promise<{ dead: boolean; panePid: number; panePidAvailable: boolean }> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.readPaneIdentity(manifest, placement);
+      } catch (error) {
+        if (!(error instanceof IncompletePaneReply) || attempt >= PANE_REPLY_RETRIES) throw error;
+      }
+      await pause(PANE_REPLY_RETRY_MS);
+    }
+  }
+  private async readPaneIdentity(
     manifest: TuiWorkerManifest,
     placement: TuiWorkerPlacement,
   ): Promise<{ dead: boolean; panePid: number; panePidAvailable: boolean }> {
@@ -541,12 +564,11 @@ export class TuiWorkerTmux {
     if (line.endsWith("\r")) line = line.slice(0, -1);
     const fields = line.split("|");
     if (!line || line.includes("\n") || line.includes("\r") || fields.length !== 4)
-      throw new Error("Worker pane inspection response was incomplete.");
+      throw new IncompletePaneReply();
     const [nonce, group, dead, pid] = fields;
     if (nonce !== placement.ownershipNonce) throw new Error("Worker pane nonce changed.");
     if (group !== manifest.groupId) throw new Error("Worker pane group changed.");
-    if (!["0", "1"].includes(dead!))
-      throw new Error("Worker pane inspection response was incomplete.");
+    if (!["0", "1"].includes(dead!)) throw new IncompletePaneReply();
     if (pid === "" && dead === "1") {
       const savedPid = manifest.panePid;
       const processToken = manifest.paneProcessToken;
@@ -559,8 +581,7 @@ export class TuiWorkerTmux {
         throw new Error("Worker pane process is not confirmed gone.");
       return { dead: true, panePid: savedPid, panePidAvailable: false };
     }
-    if (!/^[1-9][0-9]*$/.test(pid!))
-      throw new Error("Worker pane inspection response was incomplete.");
+    if (!/^[1-9][0-9]*$/.test(pid!)) throw new IncompletePaneReply();
     const panePid = Number(pid);
     if (manifest.panePid !== undefined && panePid !== manifest.panePid)
       throw new Error("Worker pane PID changed.");

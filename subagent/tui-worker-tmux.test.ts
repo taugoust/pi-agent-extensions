@@ -1597,3 +1597,52 @@ test("launch gate still gives up at its ceiling", async () => {
   const result = await runGate({ maxPolls: 5, act: async () => undefined });
   assert.deepEqual(result, { code: 125, commandRan: false });
 });
+
+const PANE_GROUP = `subagent-job-${"1".repeat(24)}`;
+/** A backend whose pane identity reads come from the given replies, in order. */
+function paneReplies(replies: string[]) {
+  const backend = new TuiWorkerTmux();
+  const placement = {
+    socketPath: "/fixture/tmux",
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%42",
+    ownershipNonce: "nonce",
+  };
+  const manifest = {
+    groupId: PANE_GROUP,
+    placement,
+    panePid: 4242,
+  } as TuiWorkerManifest;
+  let reads = 0;
+  (backend as any).run = async () => replies[Math.min(reads++, replies.length - 1)];
+  const inspect = () => (backend as any).inspectPaneIdentity(manifest, placement);
+  return { inspect, reads: () => reads };
+}
+
+test("pane inspection retries a partial reply from a pane being torn down", async () => {
+  const full = `nonce|${PANE_GROUP}|0|4242\n`;
+  const pane = paneReplies([`nonce|${PANE_GROUP}||\n`, full]);
+  assert.deepEqual(await pane.inspect(), { dead: false, panePid: 4242, panePidAvailable: true });
+  assert.equal(pane.reads(), 2);
+});
+
+test("pane inspection fails after a bounded number of partial replies", async () => {
+  const pane = paneReplies([`nonce|${PANE_GROUP}\n`]);
+  await assert.rejects(pane.inspect(), /incomplete/);
+  assert.equal(pane.reads(), 4);
+});
+
+test("pane inspection never retries an ownership mismatch", async () => {
+  const full = `nonce|${PANE_GROUP}|0|4242\n`;
+  const nonce = paneReplies([`other|${PANE_GROUP}|0|4242\n`, full]);
+  await assert.rejects(nonce.inspect(), /nonce changed/);
+  assert.equal(nonce.reads(), 1);
+  const group = paneReplies([`nonce|other|0|4242\n`, full]);
+  await assert.rejects(group.inspect(), /group changed/);
+  assert.equal(group.reads(), 1);
+  const pid = paneReplies([`nonce|${PANE_GROUP}|0|4343\n`, full]);
+  await assert.rejects(pid.inspect(), /PID changed/);
+  assert.equal(pid.reads(), 1);
+});
