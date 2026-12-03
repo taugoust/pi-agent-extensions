@@ -43,5 +43,5 @@ Scenarios are independent, so one failure does not stop the rest.
 pause and resume, then reads the saved Goal's status. It must read complete.
 
 `finished-exit.mjs` checks that a finished background worker ends its process once its report
-is saved. Its report stays readable, a prompt starts a new attempt from its session, and reap
-leaves no job or process behind.
+is saved, then is reaped on its own. Its completion notice carries its summary, its report stays
+readable, a prompt starts a new attempt from its session, and no job or process is left behind.

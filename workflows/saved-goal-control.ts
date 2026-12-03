@@ -60,7 +60,7 @@ const EXISTING_GOAL_FIELDS = [
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
-const MAX_OBJECTIVE_LENGTH = 320;
+const MAX_OBJECTIVE_LENGTH = 4000;
 const MAX_LIST_OFFSET = 1000;
 const MAX_TOKEN_BUDGET = 1_000_000;
 
@@ -143,7 +143,7 @@ function validateCreate(params: SavedGoalControl): void {
   const validObjective =
     typeof objective === "string" && objective.trim() && objective.length <= MAX_OBJECTIVE_LENGTH;
   if (!validObjective) {
-    throw new Error("Saved-Goal creation requires a concise objective (maximum 320 characters)");
+    throw new Error("Saved-Goal creation requires an objective of at most 4000 characters");
   }
   const validBudget = isIntegerIn(params.token_budget, 1, MAX_TOKEN_BUDGET);
   if (params.token_budget !== undefined && !validBudget) throw new Error("Invalid token_budget");

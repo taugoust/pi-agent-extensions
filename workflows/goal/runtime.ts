@@ -712,7 +712,7 @@ export class GoalRuntime {
       };
       this.persistGoal(this.activeGoal);
     }
-    if (isWakeEvent(event)) this.onPrEvent?.(this.prContext, next ?? pr, event);
+    if (isWakeEvent(event, pr, next)) this.onPrEvent?.(this.prContext, next ?? pr, event);
   }
 
   clearGoalWaitTimer() {

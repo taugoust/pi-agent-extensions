@@ -411,7 +411,7 @@ active user Goals.
 ## Existing per-child/terminal Goal engine: model-managed goals and tasks
 
 `update_progress` and `goal_manage` use one authoritative goal record and mutation service.
-Objectives are concise outcome-only statements (at most 320 characters); implementation and
+Objectives are concise outcome-only statements (at most 4000 characters); implementation and
 verification steps live in that record's tasks. **Creation authorizes autonomous continuation by
 default**, with configured limits; `start:false` creates a paused draft. Existing goals—including
 paused goals—must be explicitly cleared or successfully completed before another is created.

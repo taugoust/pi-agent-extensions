@@ -4275,9 +4275,11 @@ export default function (pi: ExtensionAPI) {
         "Legacy notify_parent steering still uses prompt.",
       "Linux native background subagent groups survive parent restarts. promote moves a " +
         "foreground group into the background without restarting its workers.",
-      "After reading a subagent’s result and finishing follow-up, reap it by default. " +
-        "Reaping also cleans its owned finished jobs. If cleanup is blocked, resolve the " +
-        "reported blocker; don’t cancel running work merely to tidy up.",
+      "A finished background subagent's completion notice carries its summary, and it is " +
+        "reaped on its own a few minutes later, keeping its worktree. Read the full result " +
+        "only when the summary isn't enough, and reap yourself only to clean up sooner. If " +
+        "cleanup is blocked, resolve the reported blocker; don’t cancel running work merely to " +
+        "tidy up.",
     ],
     parameters: subagentParams(),
 

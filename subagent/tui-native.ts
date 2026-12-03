@@ -104,6 +104,37 @@ import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** How long a prompt or read waits for the shared refresh before going ahead without it. */
+const BOUNDED_REFRESH_MS = 10_000;
+/** These operations check their own target, so a slow refresh of other workers can't hold them. */
+const BOUNDED_REFRESH_OPS = new Set(["prompt", "status", "output", "list", "tasks"]);
+const STALE_VIEW_NOTE =
+  "\nOther workers' state may be out of date: a subagent operation is still running.";
+/** True when work settles within ms. The work keeps running either way. */
+export async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([work.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+/** Add the stale-view note to a tool response's text. */
+function withStaleNote<T extends { content: Array<{ type: string; text?: string }> }>(
+  result: T,
+  stale: boolean,
+): T {
+  if (!stale) return result;
+  const [first, ...rest] = result.content;
+  if (first?.type !== "text") return result;
+  return {
+    ...result,
+    content: [{ ...first, text: `${first.text ?? ""}${STALE_VIEW_NOTE}` }, ...rest],
+  };
+}
 // A cancelled model turn can take a while to unwind under load.
 const GOAL_STOP_TIMEOUT_MS = 30_000;
 const GOAL_STOP_RETRY_MS = 100;
@@ -398,6 +429,22 @@ const pathWithin = (root: string, path: string) => {
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
 };
 const outcomeState = (child: Child) => (child.lastOutcome as any)?.state;
+/** Longest report summary carried in a completion notice. */
+const NOTICE_SUMMARY_CHARS = 900;
+/** The worker's own summary of its finished run, short enough for a completion notice, so the
+ * parent rarely needs a separate result call. */
+function noticeSummary(child: Child): string | undefined {
+  let text = String((child.reportOutcome as any)?.summary ?? "").trim();
+  if (!text && child.report)
+    try {
+      text = reportText(child, readPrivateJson(child.report)).trim();
+    } catch {
+      return undefined;
+    }
+  if (!text) return undefined;
+  if (text.length <= NOTICE_SUMMARY_CHARS) return text;
+  return `${text.slice(0, NOTICE_SUMMARY_CHARS - 1)}…`;
+}
 const hasDeliveredClaim = (child: Child) => outcomeState(child) === "delivered";
 const verificationFailedForDelivery = (child: Child) =>
   !!child.spec?.verification?.length &&
@@ -2930,6 +2977,7 @@ export class TuiNativeManager {
     // A timer tick (or an impatient caller) joins the in-flight pass instead of
     // appending another full-group scan to the serialized mutation queue.
     if (this.refreshFlight) return this.refreshFlight;
+    const autoReap: Group[] = [];
     const flight = this.serial(async () => {
       if (this.closed) return;
       for (const g of this.groups.values()) {
@@ -3050,6 +3098,7 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
+        if (this.reapsOnItsOwn(owner, g)) autoReap.push(g);
       }
       if (
         [...this.groups.values()].some(
@@ -3064,6 +3113,30 @@ export class TuiNativeManager {
       await flight;
     } finally {
       if (this.refreshFlight === flight) this.refreshFlight = undefined;
+    }
+    // Outside the shared queue, since reap takes it too. A failed reap leaves the group for
+    // an explicit reap later.
+    for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
+  }
+  /** A background group whose workers all finished, reported and exited has nothing left to do,
+   * so it is reaped without a model call. Reap keeps worktrees and the saved reports. */
+  private reapsOnItsOwn(owner: string, g: Group): boolean {
+    if (!g.background || g.reaping || g.cancelled || this.reapReserved) return false;
+    const done = g.children.every(
+      (c) =>
+        c.exited === true &&
+        c.state === "completed" &&
+        !c.reaped &&
+        !c.spec.assignedGoal &&
+        !c.spec.verification?.length &&
+        !c.cleanupWorktreeRequested &&
+        c.spec.cleanupWorktreesOnReap !== true,
+    );
+    if (!done) return false;
+    try {
+      return this.descendantGroups(owner, [g], undefined, false, false).length === 0;
+    } catch {
+      return false;
     }
   }
   /** Assignment waits retain reap safety, but final answers still finish a run. */
@@ -3209,6 +3282,7 @@ export class TuiNativeManager {
           child_id: c.childId,
           displayName: this.canonicalTitle(c),
           state: notificationState,
+          ...(noticeSummary(c) ? { message: noticeSummary(c) } : {}),
           completion: true,
           through_sequence:
             Number(c.report?.match(/report-(\d+)-[a-f0-9]{16}\.json$/)?.[1]) || c.runSequence || 0,
@@ -5044,6 +5118,7 @@ export class TuiNativeManager {
       return;
     }
     let retainedResult = false;
+    let stale = false;
     // Selected result reads observe only their selected child, outside the
     // global refresh queue. An unrelated slow worker must not delay a result.
     if (op === "result" && selected) {
@@ -5157,21 +5232,28 @@ export class TuiNativeManager {
           this.currentVerification(child, manifest);
         }
       }
+    } else if (BOUNDED_REFRESH_OPS.has(op)) {
+      // A slow operation in the shared queue (a launch, a cancel) must not hold a prompt for
+      // hours. Go ahead with the last known state instead.
+      stale = !(await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS));
     } else await this.refresh(owner);
     if (op === "list" || op === "tasks")
-      return response(
-        [
-          ...ownedGroups.slice(-(params.limit ?? 20)).map((g) => this.text(g)),
-          ...descendants
-            .filter((g) => g.children.some((c) => !c.reaped))
-            .map((g) => `Descendant: ${this.text(g)}`),
-        ].join("\n\n"),
-        {
-          operation: op,
-          groups: ownedGroups.map((g) => this.publicGroup(g)),
-          descendants: descendants.map((g) => this.publicGroup(g)),
-          ...(op === "tasks" ? { tasks: this.taskList(owner) } : {}),
-        },
+      return withStaleNote(
+        response(
+          [
+            ...ownedGroups.slice(-(params.limit ?? 20)).map((g) => this.text(g)),
+            ...descendants
+              .filter((g) => g.children.some((c) => !c.reaped))
+              .map((g) => `Descendant: ${this.text(g)}`),
+          ].join("\n\n"),
+          {
+            operation: op,
+            groups: ownedGroups.map((g) => this.publicGroup(g)),
+            descendants: descendants.map((g) => this.publicGroup(g)),
+            ...(op === "tasks" ? { tasks: this.taskList(owner) } : {}),
+          },
+        ),
+        stale,
       );
     if (op === "wait_any" || op === "wait_all") {
       const waited = await waitForGroupSnapshot(
@@ -5393,18 +5475,21 @@ export class TuiNativeManager {
           await this.refresh(owner);
         }
       }
-      return response(
-        this.text(g, params.wait_for_response === true) +
-          (result.receipt === "queued" ? "\nPrompt queued for delivery." : ""),
-        {
-          operation: op,
-          group: this.publicGroup(g),
-          job_id: g.id,
-          child_id: c.childId,
-          prompt_receipt: result.receipt,
-          prompt_request_id: result.requestId,
-          prompt_sequence: result.sequence,
-        },
+      return withStaleNote(
+        response(
+          this.text(g, params.wait_for_response === true) +
+            (result.receipt === "queued" ? "\nPrompt queued for delivery." : ""),
+          {
+            operation: op,
+            group: this.publicGroup(g),
+            job_id: g.id,
+            child_id: c.childId,
+            prompt_receipt: result.receipt,
+            prompt_request_id: result.requestId,
+            prompt_sequence: result.sequence,
+          },
+        ),
+        stale,
       );
     }
     if (op === "cancel") await this.serial(() => this.cancelGroup(g));
@@ -5525,10 +5610,13 @@ export class TuiNativeManager {
       this.evictRetainedGroups(owner);
       return result;
     }
-    return response(this.text(g, op === "output"), {
-      operation: op,
-      job_id: g.id,
-      group: this.publicGroup(g),
-    });
+    return withStaleNote(
+      response(this.text(g, op === "output"), {
+        operation: op,
+        job_id: g.id,
+        group: this.publicGroup(g),
+      }),
+      stale,
+    );
   }
 }

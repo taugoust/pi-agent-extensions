@@ -109,6 +109,8 @@ type Diagnostic = {
 /** Per-session state. It lives on globalThis so it survives an extension reload, so
  * field names must stay stable across versions. */
 type Hub = {
+  /** The configured poll interval, which sets how long wakes settle before delivery. */
+  basePollMs?: number;
   /** Dispatch delay of the installQuietState instance that owns this session. */
   delayMs?: number;
   /** Dispatch intents whose 'queued' receipt could not be written yet. */
@@ -169,6 +171,11 @@ const MAX_BATCH_ITEMS = 16;
 const MIN_GUIDANCE_INTERVAL_MS = 30_000;
 const MAX_RETRY_MS = 300_000;
 const ACK_TIMEOUT_MS = 10_000;
+/** A new wake waits this many poll intervals (3 s in production) for others arriving close
+ * behind it, so they share one wake. */
+const WAKE_SETTLE_POLLS = 3;
+/** No wake waits more than this many poll intervals (15 s in production) for company. */
+const WAKE_MAX_HOLD_POLLS = 15;
 
 // Identity formats.
 const CHILD_ID_PATTERN = /^subagent-child-[0-9a-f]{24}$/;
@@ -182,12 +189,14 @@ const SETTLED_STATES = ["delivered", "consumed", "recorded"];
 
 // Wake message openings.
 const COMPLETION_PREFIX =
-  "Background subagent finished. Read its result, then reap it when follow-up is complete.\n";
+  "Background subagent finished. Its message is the worker's summary; read the full result " +
+  "only if you need more. A finished worker is reaped on its own a few minutes later.\n";
 const JOB_COMPLETION_PREFIX =
   "Background job finished. Inspect its output, then reap it when no longer needed.\n";
 const MIXED_COMPLETION_PREFIX =
-  "Background work finished. Read each job’s output or subagent’s result, then reap it when no " +
-  "longer needed.\n";
+  "Background work finished. Read each job’s output and reap it when no longer needed. " +
+  "Each subagent's message is its summary; read its full result only if you need more. " +
+  "Finished subagents are reaped on their own.\n";
 const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained update.\n";
 /** Opening line of every wake message that contains watch alerts. */
 export const WATCH_ALERT_PREFIX =
@@ -1350,6 +1359,11 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     return;
   }
   const latest = collectLatestWakes(hub);
+  const settleMs = wakeSettleDelay([...latest.values()], hub.basePollMs ?? delayMs);
+  if (settleMs > 0) {
+    scheduleCompletions(hub, settleMs);
+    return;
+  }
   const items = fitCompletionBatch(latest);
   if (!items.length) return;
   consumeOlderWakeRevisions(hub, latest);
@@ -1375,6 +1389,16 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     return;
   }
   sendCompletions(hub, admitted, delayMs);
+}
+/** How much longer to wait so notices arriving close together share one wake. Zero once the
+ * newest has settled for a moment, or the oldest has waited long enough. */
+function wakeSettleDelay(items: Item[], pollMs: number, now = Date.now()): number {
+  if (!items.length) return 0;
+  const newest = Math.max(...items.map((item) => item.queuedAt));
+  const oldest = Math.min(...items.map((item) => item.queuedAt));
+  const settle = newest + WAKE_SETTLE_POLLS * pollMs - now;
+  const cap = oldest + WAKE_MAX_HOLD_POLLS * pollMs - now;
+  return Math.max(0, Math.min(settle, cap));
 }
 /** Is `item` the same age or newer than `prior` for the same worker? */
 function isSameOrNewerWake(item: Item, prior: Item): boolean {
@@ -1782,6 +1806,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
     return hub.writer === writer ? hub : undefined;
   };
   const restoreAndSchedule = (hub: Hub, ctx: any) => {
+    hub.basePollMs = delayMs;
     restore(hub, ctx);
     schedule(hub, delayMs);
   };

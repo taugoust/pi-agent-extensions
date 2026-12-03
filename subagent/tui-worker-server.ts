@@ -1390,23 +1390,7 @@ export class TuiWorkerServer {
         );
         break;
       case "compact": {
-        const activityGeneration = this.activityGeneration;
-        this.state.active = true;
-        this.state.phase = "running";
-        this.persist();
-        const reconcileActivity = () => {
-          const idle = this.adapter.isIdle();
-          const activityChanged = activityGeneration !== this.activityGeneration;
-          this.state.active = activityChanged ? this.state.active || !idle : !idle;
-          // When a real activity event intervened, its phase/report are more
-          // authoritative than the temporary compact reservation.
-          if (!activityChanged || this.state.active)
-            this.state.phase = this.state.active
-              ? "running"
-              : this.state.lastReport
-                ? "settled"
-                : "ready";
-        };
+        const reconcileActivity = this.reserveForCompaction();
         try {
           const compactResult = await this.adapter.compact!();
           if (compactResult?.compaction === "not-needed") data = compactResult;
@@ -1629,6 +1613,43 @@ export class TuiWorkerServer {
   }
   private validAnswer(input: any, answer: any): boolean {
     return validInteractionAnswer(input, answer);
+  }
+  /** Mark the worker busy for a compaction. Returns how to release that mark afterwards. */
+  private reserveForCompaction(): () => void {
+    const activityGeneration = this.activityGeneration;
+    this.state.active = true;
+    this.state.phase = "running";
+    this.persist();
+    return () => {
+      const idle = this.adapter.isIdle();
+      const activityChanged = activityGeneration !== this.activityGeneration;
+      this.state.active = activityChanged ? this.state.active || !idle : !idle;
+      // When a real activity event intervened, its phase/report are more
+      // authoritative than the temporary compact reservation.
+      if (!activityChanged || this.state.active)
+        this.state.phase = this.state.active
+          ? "running"
+          : this.state.lastReport
+            ? "settled"
+            : "ready";
+      this.persist();
+    };
+  }
+  /** Compact an idle worker on its own, e.g. a coordinator whose context grew past its limit.
+   * Returns false when the worker is busy or sealed, or compaction failed. */
+  async compactWhenIdle(): Promise<boolean> {
+    if (this.sealed || this.state.active || !this.adapter.isIdle() || !this.adapter.compact)
+      return false;
+    if (this.queuedPromptInFlight.size > 0 || this.verificationFlight !== undefined) return false;
+    const release = this.reserveForCompaction();
+    try {
+      const result = await this.adapter.compact();
+      return result?.compaction !== "not-needed";
+    } catch {
+      return false;
+    } finally {
+      release();
+    }
   }
   async requestInteraction(
     input: import("../shared/foreground-tasks.ts").TaskInteractionInput,

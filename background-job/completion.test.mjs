@@ -6,6 +6,7 @@ import { WatchManager } from "./watch.js";
 import { WATCH_ALERT_PREFIX } from "../shared/quiet-state.js";
 
 // Exercise the actual producer and tool consumption path without starting processes.
+// Completion wakes settle for about 3 s (3 poll intervals) before delivery.
 const pause = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 let records = [],
   notified = new Set(),
@@ -138,7 +139,9 @@ try {
   );
   assert.equal(notified.size, 0, "yield must not acknowledge terminal records");
   poll();
-  await pause(1150);
+  // Notices settle for a few seconds so close ones share a wake.
+  for (let waited = 0; waited < 6000 && !h.messages.length; waited += 100) await pause(100);
+  await pause(200);
   assert.equal(h.messages.length, 1);
   assert.deepEqual(h.messages[0].options, { deliverAs: "followUp", triggerTurn: true });
   // The fixture watch has one unread event, so its alert joins the first batch.
@@ -155,15 +158,15 @@ try {
   assert.match(h.messages[0].message.content, /reap/i);
   assert.ok(firstUpdates.every((u) => u.kind === "job" || u.kind === "watch"));
   poll();
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 1, "repeated polling replayed completion");
   idle = false;
   records.push(record());
   poll();
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 1, "busy parent received an obsolete-prone completion steer");
   idle = true;
-  await pause(1150);
+  await pause(3300);
   assert.deepEqual(h.messages[1].options, { deliverAs: "followUp", triggerTurn: true });
   // Each existing consuming tool must remove a queued completion before it wakes.
   for (const action of ["status", "output", "cancel", "list", "reap"]) {
@@ -172,7 +175,7 @@ try {
     poll();
     await pause();
     await h.call(action === "list" ? { action, limit: 50 } : { action, job_id: r.metadata.id });
-    await pause(1100);
+    await pause(3300);
     assert.equal(h.messages.length, 2, `${action} left a delayed wake`);
   }
   // A reaped record disappears between the list snapshot and notification write.
@@ -203,7 +206,7 @@ try {
   await pause();
   await h.call({ action: "status", job_id: raced.metadata.id });
   release();
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 2, "late notified snapshot bypassed consumption tombstone");
   // Reading a running job is not terminal consumption and must not suppress its finish.
   const running = record("running");
@@ -212,30 +215,30 @@ try {
   running.status = "completed";
   running.result = { status: "completed", exitCode: 0 };
   poll();
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 3, "running status suppressed completion");
   records.push(raced);
   await h.emit("session_shutdown", { reason: "reload" });
   h = harness();
   await h.emit("session_start");
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 0, "consumed completion replayed on reload");
   // Queued delivery retries survive reload; successful delivery deduplicates thereafter.
   await h.emit("session_shutdown", { reason: "reload" });
   records = [record()];
   h = harness(1);
   await h.emit("session_start");
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 0);
   await h.emit("session_shutdown", { reason: "reload" });
   h = harness();
   await h.emit("session_start");
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 1, "failed send lost on reload");
   await h.emit("session_shutdown", { reason: "reload" });
   h = harness();
   await h.emit("session_start");
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 0, "delivered completion replayed on reload");
   // Yield is observation only: never consume completion, retrieve output, or
   // install a second completion producer. Repeated yields still yield one wake.
@@ -248,10 +251,10 @@ try {
     assert.equal(JSON.stringify(result.details).includes("accepted_delivery"), false);
   }
   poll();
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 1, "yield suppressed the existing completion producer");
   poll();
-  await pause(1150);
+  await pause(3300);
   assert.equal(h.messages.length, 1, "yield introduced duplicate completion wakes");
   await h.emit("session_shutdown", { reason: "quit" });
   console.log("background-job completion producer tests passed");

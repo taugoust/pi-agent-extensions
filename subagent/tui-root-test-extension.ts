@@ -689,21 +689,28 @@ export default function rootTest(pi: ExtensionAPI) {
     const final = await wait(ctx, resumed.goal.child.jobId);
     assert.equal(final.children[0].task_outcome.state, "delivered");
     await execute(ctx, { operation: "reap", job_id: resumed.goal.child.jobId });
-    const parentEntries = (await readFile(ctx.sessionManager.getSessionFile()!, "utf8"))
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    const goalWaits = parentEntries
-      .filter((entry) => entry.type === "custom_message" && entry.customType === "harness-state")
-      .flatMap((entry) => entry.details?.updates ?? [])
-      .filter(
-        (update: any) =>
-          update.kind === "notification" &&
-          update.wake_parent === true &&
-          update.requires_guidance !== true &&
-          attemptChildIds.includes(update.child_id) &&
-          update.message.includes("MANAGED_GOAL_WAIT_REPORT"),
-      );
+    const readGoalWaits = async () =>
+      (await readFile(ctx.sessionManager.getSessionFile()!, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((entry) => entry.type === "custom_message" && entry.customType === "harness-state")
+        .flatMap((entry) => entry.details?.updates ?? [])
+        .filter(
+          (update: any) =>
+            update.kind === "notification" &&
+            update.wake_parent === true &&
+            update.requires_guidance !== true &&
+            attemptChildIds.includes(update.child_id) &&
+            update.message.includes("MANAGED_GOAL_WAIT_REPORT"),
+        );
+    // Notices settle for a few seconds so close ones share a wake; wait for them to land.
+    let goalWaits = await readGoalWaits();
+    for (const waitDeadline = Date.now() + 20_000; Date.now() < waitDeadline; ) {
+      if (goalWaits.length >= 2) break;
+      await sleep(250);
+      goalWaits = await readGoalWaits();
+    }
     const reportFreshness = await auditGoalReportFreshness(manifest, goalWaits.length);
     return {
       managedGoal: true,
