@@ -2876,7 +2876,9 @@ export class TuiNativeManager {
         }
       }
       // Recover committed launch after parent death before the initial receipt.
-      if (!c.started && state.readyForPrompts && !g.cancelled) await this.startPrompt(g, c, m);
+      // A launch that already failed stays failed.
+      if (c.state === "launching" && !c.started && state.readyForPrompts && !g.cancelled)
+        await this.startPrompt(g, c, m);
     } catch (error) {
       this.invalidateVerification(
         c,
@@ -3100,7 +3102,7 @@ export class TuiNativeManager {
               running++;
             } catch (error) {
               c.state = "failed";
-              c.error = String(error).slice(0, 1000);
+              c.error = (await this.stopFailedLaunch(c, String(error))).slice(0, 1000);
             }
             this.save(g);
             if (g.mode === "chain") break;
@@ -3127,6 +3129,23 @@ export class TuiNativeManager {
     // Outside the shared queue, since reap takes it too. A failed reap leaves the group for
     // an explicit reap later.
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
+  }
+  /** A failed launch never leaves its worker running without an owner. */
+  private async stopFailedLaunch(c: Child, error: string): Promise<string> {
+    let m: TuiWorkerManifest | undefined;
+    try {
+      m = this.manifest(c);
+    } catch {
+      return error;
+    }
+    if (!m) return error;
+    try {
+      await this.tmux.stopFailedStartup(m);
+      return `${error}\nThe worker was stopped.`;
+    } catch (stopError) {
+      const reason = stopError instanceof Error ? stopError.message : String(stopError);
+      return `${error}\nThe worker could not be stopped: ${reason}`;
+    }
   }
   /** A background group whose workers all finished, reported and exited has nothing left to do,
    * so it is reaped without a model call. Reap keeps worktrees and the saved reports. */
