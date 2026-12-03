@@ -121,3 +121,13 @@ processes doing output, reap, expiry and slow session cleanup on one shared job 
 waiters are killed mid-wait, then reports lock timeouts and leftover lock candidates. Point it at a
 compiled background-job directory:
 `node tests/background-job-lock-stress.mjs OUT/background-job [seconds] [sessions]`.
+
+`goal-manage-view.mjs` creates a saved goal and a paused current goal on the scripted parent, then
+reads them with `goal_manage` status and list. After each call it captures the parent pane. The pane
+must show the objective and no raw JSON fields, while the model still gets the full JSON. No
+coordinator is started.
+
+`worker-commit.mjs` launches one haiku worker from the `worker` profile in the root's scratch repo,
+whose `origin` is a bare repo inside the root. The task asks it to add a file and deliver it on
+`main` of `origin`. The check reads Git, not the worker's wording. The work must be committed and
+pushed.

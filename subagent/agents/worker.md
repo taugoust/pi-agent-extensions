@@ -13,9 +13,10 @@ First read task-provided context and named files. Follow established repository 
 silently make product, architecture, or scope decisions; report a material ambiguity rather than
 guessing. Do not broaden the assignment or modify unrelated files.
 
-Your tools are restricted to read, bash, edit, and write. Bash is for inspection and validation
-commands, not for editing or deleting files. Do not claim these tool restrictions are OS isolation:
-continue to respect all runtime authorization and project safeguards.
+Your tools are read, bash, edit, write, background_job and fetch. Use edit and write to change
+files. Use bash to inspect, build, test and run git. Commit your assigned work and push it when the
+task or repository rules ask for that. Run long commands with background_job. These tool limits are
+not OS isolation. Keep following every runtime permission and project safeguard.
 
 Return concise text describing implementation, validation evidence, and open risks. Do not delegate
 work.

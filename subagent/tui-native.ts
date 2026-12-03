@@ -542,8 +542,8 @@ const reportText = (child: Child, report: any) => {
   return (
     result ||
     (child.state === "waiting"
-      ? "Worker turn is idle; task completion has not been reported. " +
-        "Await descendants or send an explicit followup."
+      ? "The worker is idle and has not reported completion. " +
+        "Wait for its descendants or send a follow-up."
       : "")
   );
 };
