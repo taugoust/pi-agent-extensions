@@ -182,12 +182,13 @@ const SETTLED_STATES = ["delivered", "consumed", "recorded"];
 
 // Wake message openings.
 const COMPLETION_PREFIX =
-  "Background subagent finished. Read its result, then reap it when follow-up is complete.\n";
+  "Background subagent finished. Its message is the worker's summary; read the full result " +
+  "only if you need more. A finished worker is reaped on its own a few minutes later.\n";
 const JOB_COMPLETION_PREFIX =
   "Background job finished. Inspect its output, then reap it when no longer needed.\n";
 const MIXED_COMPLETION_PREFIX =
-  "Background work finished. Read each job’s output or subagent’s result, then reap it when no " +
-  "longer needed.\n";
+  "Background work finished. Read each job’s output and reap it when no longer needed. " +
+  "Each subagent's message is its summary; finished subagents are reaped on their own.\n";
 const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained update.\n";
 /** Opening line of every wake message that contains watch alerts. */
 export const WATCH_ALERT_PREFIX =

@@ -429,6 +429,22 @@ const pathWithin = (root: string, path: string) => {
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
 };
 const outcomeState = (child: Child) => (child.lastOutcome as any)?.state;
+/** Longest report summary carried in a completion notice. */
+const NOTICE_SUMMARY_CHARS = 900;
+/** The worker's own summary of its finished run, short enough for a completion notice, so the
+ * parent rarely needs a separate result call. */
+function noticeSummary(child: Child): string | undefined {
+  let text = String((child.reportOutcome as any)?.summary ?? "").trim();
+  if (!text && child.report)
+    try {
+      text = reportText(child, readPrivateJson(child.report)).trim();
+    } catch {
+      return undefined;
+    }
+  if (!text) return undefined;
+  if (text.length <= NOTICE_SUMMARY_CHARS) return text;
+  return `${text.slice(0, NOTICE_SUMMARY_CHARS - 1)}…`;
+}
 const hasDeliveredClaim = (child: Child) => outcomeState(child) === "delivered";
 const verificationFailedForDelivery = (child: Child) =>
   !!child.spec?.verification?.length &&
@@ -2961,6 +2977,7 @@ export class TuiNativeManager {
     // A timer tick (or an impatient caller) joins the in-flight pass instead of
     // appending another full-group scan to the serialized mutation queue.
     if (this.refreshFlight) return this.refreshFlight;
+    const autoReap: Group[] = [];
     const flight = this.serial(async () => {
       if (this.closed) return;
       for (const g of this.groups.values()) {
@@ -3081,6 +3098,7 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
+        if (this.reapsOnItsOwn(owner, g)) autoReap.push(g);
       }
       if (
         [...this.groups.values()].some(
@@ -3095,6 +3113,30 @@ export class TuiNativeManager {
       await flight;
     } finally {
       if (this.refreshFlight === flight) this.refreshFlight = undefined;
+    }
+    // Outside the shared queue, since reap takes it too. A failed reap leaves the group for
+    // an explicit reap later.
+    for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
+  }
+  /** A background group whose workers all finished, reported and exited has nothing left to do,
+   * so it is reaped without a model call. Reap keeps worktrees and the saved reports. */
+  private reapsOnItsOwn(owner: string, g: Group): boolean {
+    if (!g.background || g.reaping || g.cancelled || this.reapReserved) return false;
+    const done = g.children.every(
+      (c) =>
+        c.exited === true &&
+        c.state === "completed" &&
+        !c.reaped &&
+        !c.spec.assignedGoal &&
+        !c.spec.verification?.length &&
+        !c.cleanupWorktreeRequested &&
+        c.spec.cleanupWorktreesOnReap !== true,
+    );
+    if (!done) return false;
+    try {
+      return this.descendantGroups(owner, [g], undefined, false, false).length === 0;
+    } catch {
+      return false;
     }
   }
   /** Assignment waits retain reap safety, but final answers still finish a run. */
@@ -3240,6 +3282,7 @@ export class TuiNativeManager {
           child_id: c.childId,
           displayName: this.canonicalTitle(c),
           state: notificationState,
+          ...(noticeSummary(c) ? { message: noticeSummary(c) } : {}),
           completion: true,
           through_sequence:
             Number(c.report?.match(/report-(\d+)-[a-f0-9]{16}\.json$/)?.[1]) || c.runSequence || 0,

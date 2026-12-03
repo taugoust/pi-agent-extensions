@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// A finished worker ends its process once its report is saved. Its report stays readable,
-// a prompt starts a new attempt from its session, and reap cleans up.
+// A finished worker ends its process once its report is saved and is then reaped on its own.
+// Its completion notice carries its summary, its report stays readable, and a prompt starts
+// a new attempt from its session.
 // Usage: finished-exit.mjs SOURCE_CHECKOUT LABEL
 // Stops at the first failed check and keeps all state.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -98,6 +99,16 @@ function taskRows(taskId) {
     .filter((row) => row.child.taskId === taskId)
     .sort((a, b) => (a.child.attempt ?? 1) - (b.child.attempt ?? 1));
 }
+// Completion notices the parent received, from its own session files.
+function completionNotices() {
+  const dir = join(root, "sessions");
+  return (existsSync(dir) ? readdirSync(dir) : [])
+    .filter((name) => name.endsWith(".jsonl"))
+    .flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n").map(json))
+    .filter((entry) => entry?.type === "custom_message")
+    .map((entry) => String(entry.content ?? ""))
+    .filter((text) => text.startsWith("Background subagent finished"));
+}
 function pidsOf(childId) {
   return procs()
     .filter((row) => row.child === childId)
@@ -128,11 +139,17 @@ check(pidsOf(firstChild).length > 0, "the finished worker stays up for its grace
 await waitFor("the finished worker to exit", () => first()?.child.exited === true, 60);
 check(pidsOf(firstChild).length === 0, "the finished worker's process has ended");
 check(first().child.state === "completed", "it still counts as completed, not lost");
+check(
+  completionNotices().some((text) => /hello-exit/.test(text)),
+  "the completion notice carries the worker's summary",
+);
+await waitFor("the finished worker to be reaped on its own", () => first()?.child.reaped, 60);
+check(true, "the finished worker was reaped without a reap call");
 snapshot("01-exited");
 
 // 2. Its report is still readable.
 r = await call("subagent", { operation: "result", job_id: jobId });
-check(r.ok && /hello-exit/.test(r.body), "result reads the report after the worker exited");
+check(r.ok && /hello-exit/.test(r.body), "result reads the report after it was reaped");
 
 // 3. A prompt starts a new attempt from the same session.
 r = await call("subagent", {
@@ -140,7 +157,7 @@ r = await call("subagent", {
   child_id: firstChild,
   message: "Now run `echo second-run` and report its output. Change no files.",
 });
-check(r.ok, "prompt to an exited worker is accepted");
+check(r.ok, "prompt to a reaped worker is accepted");
 await waitFor(
   "the new attempt to finish",
   () =>
@@ -152,15 +169,18 @@ r = await call("subagent", { operation: "result", job_id: second.group.id });
 check(r.ok && /second-run/.test(r.body), "the new attempt ran the follow-up");
 await waitFor("the new attempt to exit", () => taskRows(taskId).at(-1)?.child.exited === true, 60);
 check(pidsOf(second.child.childId).length === 0, "the new attempt's process ended too");
+await waitFor(
+  "the new attempt to be reaped on its own",
+  () => taskRows(taskId).at(-1)?.child.reaped,
+  60,
+);
 snapshot("02-resumed");
 
-// 4. Reap cleans up everything.
-for (const row of taskRows(taskId).filter((row) => !row.child.reaped)) {
-  r = await call("subagent", { operation: "reap", job_id: row.group.id });
-  check(r.ok, `reap of attempt ${row.child.attempt ?? 1}`);
-}
+// 4. Nothing is left behind, and both reports stay readable.
 r = await call("subagent", { operation: "result", job_id: jobId });
-check(r.ok && /hello-exit/.test(r.body), "result still reads the report after reap");
+check(r.ok && /hello-exit/.test(r.body), "the first report is still readable");
+r = await call("subagent", { operation: "result", job_id: second.group.id });
+check(r.ok && /second-run/.test(r.body), "the second report is still readable");
 await sleep(3000);
 const unreaped = groups().filter((row) => !row.child.reaped);
 check(unreaped.length === 0, `every job is reaped (${unreaped.length} left)`);
