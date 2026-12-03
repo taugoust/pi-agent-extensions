@@ -195,7 +195,8 @@ const JOB_COMPLETION_PREFIX =
   "Background job finished. Inspect its output, then reap it when no longer needed.\n";
 const MIXED_COMPLETION_PREFIX =
   "Background work finished. Read each job’s output and reap it when no longer needed. " +
-  "Each subagent's message is its summary; finished subagents are reaped on their own.\n";
+  "Each subagent's message is its summary; read its full result only if you need more. " +
+  "Finished subagents are reaped on their own.\n";
 const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained update.\n";
 /** Opening line of every wake message that contains watch alerts. */
 export const WATCH_ALERT_PREFIX =

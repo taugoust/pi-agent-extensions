@@ -825,32 +825,36 @@ sessionName = `quiet-many-completions-${process.pid}`;
 const many = fixture();
 const manyQuiet = installQuietState(many.pi, 5);
 await many.emit("session_start");
+// Close completions may share a wake, so count delivered updates rather than messages.
+const manyUpdates = () =>
+  many.messages.reduce((count, sent) => count + sent.message.details.updates.length, 0);
 for (let i = 0; i < 25; i++) {
   manyQuiet.enqueue(ctx, { kind: "subagent", id: `terminal-${i}`, completion: true });
   await pause(15);
 }
-assert.equal(many.messages.length, 25, "completion inherited guidance throttle/quota");
+await pause(100);
+assert.equal(manyUpdates(), 25, "completion inherited guidance throttle/quota");
 pending = true;
 manyQuiet.enqueue(ctx, { kind: "subagent", id: "pending-messages", completion: true });
 await pause(30);
-assert.equal(many.messages.length, 25);
+assert.equal(manyUpdates(), 25);
 pending = false;
 await pause(1100);
-assert.equal(many.messages.length, 26, "pending messages stalled completion permanently");
+assert.equal(manyUpdates(), 26, "pending messages stalled completion permanently");
 await many.emit("ui_prompt_start");
 manyQuiet.enqueue(ctx, { kind: "subagent", id: "ui-wait", completion: true });
 await pause(30);
-assert.equal(many.messages.length, 26);
+assert.equal(manyUpdates(), 26);
 await many.emit("ui_prompt_end");
-await pause(30);
-assert.equal(many.messages.length, 27);
+await pause(100);
+assert.equal(manyUpdates(), 27);
 await many.commands.get("harness-state").handler("disable", ctx);
 assert.equal(
   manyQuiet.enqueue(ctx, { kind: "subagent", id: "disabled-completion", completion: true }),
   false,
 );
 await pause(30);
-assert.equal(many.messages.length, 27, "explicit disable did not suppress completion");
+assert.equal(manyUpdates(), 27, "explicit disable did not suppress completion");
 await many.emit("session_shutdown", { reason: "quit" });
 // Shell completion uses the same safe delivery path, but backend-specific instructions.
 entries = [];
