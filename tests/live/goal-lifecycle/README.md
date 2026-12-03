@@ -51,6 +51,10 @@ must count as completed with a readable report, not lost.
 goal keeps starting turns. It then sends SIGHUP, as when the terminal or tmux goes away. Pi must
 exit within seconds and start at most one more turn.
 
+`pending-worker.mjs` launches five parallel workers so the fifth waits for a free slot. A worktree
+reap of an unrelated finished worker must work while it waits, and a prompt to it must be held and
+reach it with its task.
+
 `reap-after-complete.mjs` reaps a coordinator the moment it completes, once plainly and once after
 pause and resume, then reads the saved Goal's status. It must read complete.
 
