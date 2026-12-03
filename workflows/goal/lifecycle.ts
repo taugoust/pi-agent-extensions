@@ -831,7 +831,11 @@ export function registerGoalLifecycle(
     }
     runtime.finalizeSettledRecovery(ctx);
     const resumedWait = runtime.dispatchDueGoalWait(ctx);
-    if (!resumedWait) runtime.dispatchContinuationIfSettled(ctx);
+    // Dispatch from a timer, not from this settle. A turn that settles at once would otherwise
+    // chain the next one without returning to the event loop, which starves signals and timers.
+    const goalId = runtime.activeGoal?.id;
+    if (!resumedWait && goalId) runtime.scheduleContinuationDispatch(ctx, goalId);
+    else if (!resumedWait) runtime.dispatchContinuationIfSettled(ctx);
     retryMergedWorktrees(ctx);
     runtime.clearSettledSafetyTracking();
   });
