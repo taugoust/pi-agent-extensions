@@ -205,8 +205,11 @@ for (const toolName of ["goal_pr", "goal_wait", "notify_parent"]) {
           ...notification,
         });
       }
-      t.mock.timers.tick(5);
-      for (let i = 0; i < 16; i++) await Promise.resolve();
+      // A wake settles for three poll intervals so close notices share it.
+      for (let step = 0; step < 8 && !parent.messages.length; step++) {
+        t.mock.timers.tick(5);
+        for (let i = 0; i < 16; i++) await Promise.resolve();
+      }
       assert.equal(parent.messages.length, 1);
       assert.equal(parent.messages[0].options.triggerTurn, true);
       const [update] = parent.messages[0].message.details.updates;
