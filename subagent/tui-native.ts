@@ -9,6 +9,7 @@ import {
 import { requestGoalWorker } from "./goal-rpc.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import {
@@ -2182,12 +2183,14 @@ export class TuiNativeManager {
         c.workerSessionId = workerSessionId(manifest.sessionFile);
         if (c.workerSessionId) this.save(g);
       }
-      if (manifest)
+      if (manifest) {
         await this.tmux.reap(manifest, undefined, {
           ...options,
           ...(cleanup ? { beforeRemove: reconcile } : {}),
         });
-      else if (c.started) throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
+        stopWorkerLeftovers(c.childId);
+      } else if (c.started)
+        throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
       else if (cleanup) await reconcile();
       // Audit only after all worker cleanup and ownership checks have succeeded.
       if (options.force && c.spec.verification?.length) {

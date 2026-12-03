@@ -1,5 +1,6 @@
 import { resultPage } from "./result-page.ts";
 import type { SubagentControlMode } from "./control.ts";
+import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
 import { guidanceLaunchEnvironment, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
@@ -2419,6 +2420,7 @@ export class HeadlessForegroundManager {
       runtimeProcessToken: manifest.runtimeProcessToken,
       reapedAt: new Date().toISOString(),
     });
+    stopWorkerLeftovers(child.childId);
     child.status = child.stopRequested ? "cancelled" : "reaped";
     child.reaped = true;
     child.workerAlive = false;

@@ -32,6 +32,10 @@ Stop a kept root with `node tests/live/goal-lifecycle/ctl.mjs ROOT stop`.
 `orphan-attempt.mjs` covers a Goal whose coordinator was killed, with a stopped later attempt the
 Goal never recorded, as failed resumes leave behind. Resume must launch a new attempt past it.
 
+`escaped-command.mjs` has a worker run `timeout 200 sleep 150`, then pauses the goal. `timeout` runs
+in its own process group, so the worker's group kill misses it. Once the stopped worker is reaped,
+no part of the command may be left.
+
 `failed-resume.mjs` makes one resume fail after it launched a new coordinator, through a test-only
 seam. The failed attempt must leave no process, even after `subagent cancel`. The goal must then
 resume and pause normally, and every attempt must reap with no process left behind.
