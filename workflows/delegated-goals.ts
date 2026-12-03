@@ -1187,15 +1187,14 @@ export class DelegatedGoalRegistry {
   }
 
   private async complete(entry: DelegatedGoalEntry, r: DelegatedGoalRequest): Promise<void> {
-    // The user's override works from any stopped state; the model's path needs a paused goal.
-    if (r.userOverride === true ? entry.status === "active" : entry.status !== "paused") {
+    // Completion works from any stopped state: paused, blocked or limited.
+    // Final states were already refused.
+    if (entry.status === "active") {
       throw new Error(
         r.userOverride === true
           ? "Pause the goal before marking it complete"
-          : entry.status === "active"
-            ? "The coordinator is still working on this goal and completes it itself.\n" +
-              "Wait for its completion notice. Pause the goal only if the user asks."
-            : "Parent completion requires a paused goal",
+          : "The coordinator is still working on this goal and completes it itself.\n" +
+              "Wait for its completion notice. Pause the goal only if the user asks.",
       );
     }
     if (r.user_authorized !== true) {

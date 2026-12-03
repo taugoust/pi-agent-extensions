@@ -1551,9 +1551,10 @@ export function createWorkflowService(
     let entry = create ? undefined : findDelegatedEntry(params.goal_id);
     if (!create && !entry) throw new Error("Saved Goal not found in this owner session");
     rejectIfChangedSinceSeen(params.action, entry);
-    if (entry?.status === "active" && (params.action === "pause" || params.action === "resume")) {
+    const lifecycle = ["pause", "resume", "complete"].includes(params.action);
+    if (entry?.status === "active" && lifecycle) {
       // A coordinator that stopped or died reads active until it is observed.
-      // Observe it now, so pause and resume act on its real state.
+      // Observe it now, so pause, resume and complete act on its real state.
       const seen = seenSavedRevisions.get(entry.id);
       await delegated.refresh();
       current();

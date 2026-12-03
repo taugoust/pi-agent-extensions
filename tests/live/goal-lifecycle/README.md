@@ -61,3 +61,9 @@ pause and resume, then reads the saved Goal's status. It must read complete.
 `finished-exit.mjs` checks that a finished background worker ends its process once its report is
 saved, then is reaped on its own. Its completion notice carries its summary, its report stays
 readable, a prompt starts a new attempt from its session, and no job or process is left behind.
+
+`blocked-complete.mjs` gives the coordinator a real external blocker: a file only the user can
+create, which never appears. After three checks the coordinator reports the goal blocked with
+`goal_blocked`. Once the saved goal reads blocked and the coordinator's process has ended, the
+parent completes it with task evidence. It must read complete, and the coordinator must reap with no
+process left behind.

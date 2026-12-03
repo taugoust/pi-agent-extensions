@@ -87,21 +87,22 @@ serialization and idempotency guards with the workflow service. Stable task IDs 
 attempts; child/group/attempt identities are checked on every operation. Edits omit `tokenBudget` to
 retain it, or pass `null` to remove an explicit cap; create omits it for unlimited.
 
-The parent can explicitly complete a **paused** delegated goal without launching or resuming its
-child using authenticated `goals.complete`. It requires the exact goal/revision, fresh
-`user_authorized:true`, and a nonempty verification summary (maximum 4,000 characters; contradictory
-summaries reject). Existing completed tasks are retained. For work verified directly by the parent
-after stopping the coordinator, `taskEvidence:[{taskId,evidence}]` can atomically reconcile existing
-task IDs to completed; every unfinished task needs its own explicit evidence (maximum 1,000 UTF-8
-bytes each, 48 KiB total request). This does not add/remove tasks or silently complete a checklist.
-Open blockers/pending questions reject completion. A linked child's exact stopped execution must be
-authoritatively verified; cached paused metadata is insufficient. Failed validation, stop proof or
-persistence leaves the checklist and lifecycle unchanged. The completion summary, evidence and
-parent provenance are retained in history; child identity and recorded usage remain historical, not
-rewritten as a worker-delivery claim. Terminal goals cannot be resurrected by old child
-observations. This is a metadata-only action, not permission to execute, answer a human or start a
-model turn. The existing authenticated bridge operator transport forwards this action without
-changing the snapshot/capability schema or requiring a new UI control.
+The parent can explicitly complete a stopped (paused, blocked or limited) delegated goal without
+launching or resuming its child using authenticated `goals.complete`. It requires the exact
+goal/revision, fresh `user_authorized:true`, and a nonempty verification summary (maximum 4,000
+characters; contradictory summaries reject). Existing completed tasks are retained. For work
+verified directly by the parent after stopping the coordinator, `taskEvidence:[{taskId,evidence}]`
+can atomically reconcile existing task IDs to completed; every unfinished task needs its own
+explicit evidence (maximum 1,000 UTF-8 bytes each, 48 KiB total request). This does not add/remove
+tasks or silently complete a checklist. Open blockers/pending questions reject completion. A linked
+child's exact stopped execution must be authoritatively verified; cached paused metadata is
+insufficient. Failed validation, stop proof or persistence leaves the checklist and lifecycle
+unchanged. The completion summary, evidence and parent provenance are retained in history; child
+identity and recorded usage remain historical, not rewritten as a worker-delivery claim. Terminal
+goals cannot be resurrected by old child observations. This is a metadata-only action, not
+permission to execute, answer a human or start a model turn. The existing authenticated bridge
+operator transport forwards this action without changing the snapshot/capability schema or requiring
+a new UI control.
 
 ```json
 {
@@ -324,7 +325,7 @@ are canonicalized and checked by the server before their metadata is recorded. S
 says the Goal is paused and directs a separate `action:"start"` call. Supplied task IDs reject.
 Status returns the saved revision, checklist, limits and child binding. `start` requires an
 unstarted paused entry; `resume` retains the linked native task and advances its attempt. `pause`,
-`clear` and paused `complete` take only `goal_id`. Complete also requires `summary`;
+`clear` and `complete` of a stopped goal take only `goal_id`. Complete also requires `summary`;
 `task_evidence:[{task_id,evidence}]` reconciles verified existing tasks through the same
 parent-completion checks described above. Active/uncertain execution, unanswered questions and
 unresolved blockers cannot be bypassed.

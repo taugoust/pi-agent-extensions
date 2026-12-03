@@ -159,7 +159,7 @@ test(
 );
 
 test(
-  "parent completion requires paused state and authoritative exact child stop " + "proof",
+  "parent completion requires a stopped goal and authoritative exact child stop " + "proof",
   async () => {
     const f = fixture();
     await f.create("Verified");
@@ -186,6 +186,7 @@ test(
       /stop is verified/,
     );
     assert.deepEqual(f.registry.snapshot(), before);
+    // Blocked and limited goals are stopped too, and need the same stop proof.
     for (const status of ["blocked", "usage_limited", "budget_limited"] as const) {
       const state = structuredClone(before);
       state.entries[0].status = status;
@@ -199,8 +200,9 @@ test(
           user_authorized: true,
           summary: "Verified result.",
         }),
-        /paused/,
+        /stop is verified/,
       );
+      assert.equal(registry.snapshot().entries[0].status, status);
     }
   },
 );
@@ -1048,6 +1050,26 @@ test("pending pause retries an active Goal parked in a durable wait", async () =
   assert.equal(pauses, 1);
   assert.equal(restored.blockedReason(), null);
   assert.deepEqual(journal.at(-1), null);
+});
+
+test("the parent completes a blocked saved goal once its child is stopped", async () => {
+  const f = fixture();
+  await f.create("blocked by a provider error");
+  let e = f.registry.snapshot().entries[0];
+  await f.act(e, "goals.add_task", { text: "Land the change" });
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  f.executor.observe = async () => ({ status: "blocked", executionStopped: true });
+  await f.registry.refresh();
+  e = f.registry.snapshot().entries[0];
+  assert.equal(e.status, "blocked");
+  const done = await f.act(e, "goals.complete", {
+    user_authorized: true,
+    summary: "The change landed and its tests pass.",
+    taskEvidence: [{ taskId: e.tasks[0].id, evidence: "Merged commit with passing checks." }],
+  });
+  assert.equal(done.entries[0].status, "complete");
+  assert.equal(done.entries[0].tasks[0].status, "completed");
+  assert.equal(f.calls.at(-1), `verified-stopped:${e.id}`);
 });
 
 test("pending pause observation does not suspend unrelated child refresh", async () => {
