@@ -75,6 +75,13 @@ export function createGoalParentNotificationService(
 }
 
 /** Explicit -e entry point, loaded inside the one interactive child Pi process. */
+/** A coordinator compacts once its context passes this many tokens. */
+const COORDINATOR_COMPACT_TOKENS = 150_000;
+function coordinatorCompactTokens(): number {
+  const raw = Number(process.env.PI_COORDINATOR_COMPACT_TOKENS);
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : COORDINATOR_COMPACT_TOKENS;
+}
+
 export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void> {
   const manifestPath = process.env[TUI_WORKER_MANIFEST_ENV];
   if (!manifestPath) return;
@@ -1099,7 +1106,19 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         fail(ctx, error);
       }
     }
+    compactLargeCoordinator(ctx);
   });
+  /** A coordinator re-reads its whole conversation on every call, and Pi only compacts near the
+   * end of a large window. Compact it once it passes a fixed size instead. Its checklist and
+   * notes live outside the conversation, so little is lost. */
+  function compactLargeCoordinator(ctx: ExtensionContext) {
+    if (!worker || worker.sealed || failed || !launchManifest?.assignedGoal) return;
+    const tokens = ctx.getContextUsage()?.tokens;
+    if (typeof tokens !== "number" || tokens < coordinatorCompactTokens()) return;
+    const current = worker;
+    // After this settlement finishes, so the report is saved before the conversation shrinks.
+    setTimeout(() => void current.compactWhenIdle(), 0);
+  }
   // Ordinary local tools: no parent RPC connection is required to retain these.
   pi.registerTool({
     name: "notify_parent",

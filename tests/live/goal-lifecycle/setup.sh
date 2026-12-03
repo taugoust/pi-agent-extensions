@@ -90,6 +90,7 @@ env -i \
   PI_TUI_WORKER_LAUNCHER="$raw_pi" \
   PI_TUI_WORKER_LAUNCH_MODE=none \
   ${PI_SUBAGENT_FINISHED_EXIT_MS:+PI_SUBAGENT_FINISHED_EXIT_MS="$PI_SUBAGENT_FINISHED_EXIT_MS"} \
+  ${PI_COORDINATOR_COMPACT_TOKENS:+PI_COORDINATOR_COMPACT_TOKENS="$PI_COORDINATOR_COMPACT_TOKENS"} \
   E2E_ROOT="$root" \
   "$tmux_bin" -S "$socket" -f /dev/null new-session -d -s e2e -x 220 -y 50 -c "$repo" \
   "$raw_pi -e $root/e2e-driver.ts; echo PI-EXITED \$?; sleep 86400"
