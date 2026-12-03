@@ -15,7 +15,7 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { processIsAlive, TuiWorkerTmux, WorkerAliasProjection } from "./tui-worker-tmux.ts";
-import { validateTaskOutcome } from "./outcome.ts";
+import { normalizeOutcomeReport, validateTaskOutcome } from "./outcome.ts";
 import { ModelInactivityWatch } from "./model-inactivity.ts";
 import type { LocalJobController } from "../shared/background-job.ts";
 
@@ -1184,8 +1184,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         state: { type: "string", enum: ["delivered", "partial", "blocked", "checkpointed"] },
         summary: {
           type: "string",
-          maxLength: 2000,
-          description: "What you did, in at most 2000 characters. Put notes and follow-ups here.",
+          description: "What you did. Kept to 2000 characters. Put notes and follow-ups here.",
         },
         acceptance: {
           type: "array",
@@ -1234,7 +1233,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         (globalThis as any).__paeDelegatedChildGoalV1?.snapshot()?.goal?.status !== "complete"
       )
         throw new Error("Assigned Goal delivery requires its verified goal_complete receipt");
-      const outcome = validateTaskOutcome(params, worker.manifest.acceptance ?? []);
+      const report = normalizeOutcomeReport(params);
+      const outcome = validateTaskOutcome(report, worker.manifest.acceptance ?? []);
       await worker.outcome(outcome, signal);
       const verification =
         outcome.state === "delivered" && worker.manifest.verification?.length
