@@ -14,8 +14,74 @@ export const GOAL_MANAGE_ACTIONS = [
 ] as const;
 export type GoalManageAction = (typeof GOAL_MANAGE_ACTIONS)[number];
 
-export function goalManagePresentation(action: GoalManageAction, objective?: string) {
-  return { version: 1 as const, tool: "goal_manage" as const, action, objective };
+/** What the user sees of one goal. */
+export type GoalSummary = {
+  objective: string;
+  status: string;
+  waiting: boolean;
+  tasksDone: number;
+  taskCount: number;
+};
+
+/** Summarise a current or saved goal view for display. */
+export function goalSummary(view: unknown): GoalSummary | undefined {
+  const goal = record(view);
+  const objective = goal?.objective ?? goal?.text;
+  if (typeof objective !== "string" || typeof goal?.status !== "string") return undefined;
+  const tasks = Array.isArray(goal.tasks) ? goal.tasks : undefined;
+  const done = tasks?.filter((task) => record(task)?.status === "completed").length;
+  return {
+    objective,
+    status: goal.status,
+    waiting: !!goal.waiting,
+    tasksDone: done ?? (Number(goal.completedTasks) || 0),
+    taskCount: tasks?.length ?? (Number(goal.taskCount) || 0),
+  };
+}
+
+export function goalManagePresentation(
+  action: GoalManageAction,
+  objective?: string,
+  summary?: { goal?: GoalSummary; goals?: GoalSummary[] },
+) {
+  return { version: 1 as const, tool: "goal_manage" as const, action, objective, ...summary };
+}
+
+const STATUS_WORDS: Record<string, string> = {
+  active: "Running",
+  paused: "Paused",
+  blocked: "Blocked",
+  usage_limited: "Stopped at the usage limit",
+  budget_limited: "Stopped at the token budget",
+  complete: "Complete",
+  cleared: "Cleared",
+};
+
+/** One sentence with the goal's state and task progress, like "Paused. 1 of 2 tasks done." */
+function progressLine(goal: GoalSummary): string {
+  const state = goal.status === "active" && goal.waiting ? "Waiting" : STATUS_WORDS[goal.status];
+  const tasks = goal.taskCount
+    ? `${goal.tasksDone} of ${goal.taskCount} ${goal.taskCount === 1 ? "task" : "tasks"} done.`
+    : "No tasks.";
+  return `${state ?? goal.status}. ${tasks}`;
+}
+
+/** The first line of an objective, cut to fit a list row. */
+function shortObjective(objective: string): string {
+  const line = objective.trim().split("\n")[0];
+  return line.length > 100 ? `${line.slice(0, 99)}…` : line;
+}
+
+function savedGoalsText(goals: GoalSummary[]): string {
+  if (!goals.length) return "No saved goals.";
+  const count = `${goals.length} saved ${goals.length === 1 ? "goal" : "goals"}.`;
+  const rows = goals.map((goal) => `• ${shortObjective(goal.objective)}\n  ${progressLine(goal)}`);
+  return [count, ...rows].join("\n");
+}
+
+function isSummary(value: unknown): value is GoalSummary {
+  const goal = record(value);
+  return typeof goal?.objective === "string" && typeof goal.status === "string";
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -46,12 +112,16 @@ export function normalizeGoalManageDisplay(
   const details = record(result.details);
   const failed = isError || result.isError === true;
   const metadata = record(details?.presentation);
-  const objective =
-    metadata?.version === 1 && metadata.tool === "goal_manage"
-      ? metadata.objective
-      : record(details?.goal)?.objective;
-  if (!failed && typeof objective === "string" && objective.trim())
-    return { text: `Objective: ${objective}`, isError: false };
+  const current = metadata?.version === 1 && metadata.tool === "goal_manage";
+  const goals = current ? metadata.goals : undefined;
+  if (!failed && Array.isArray(goals) && goals.every(isSummary))
+    return { text: savedGoalsText(goals), isError: false };
+  const objective = current ? metadata.objective : record(details?.goal)?.objective;
+  if (!failed && typeof objective === "string" && objective.trim()) {
+    const goal = current && isSummary(metadata.goal) ? metadata.goal : undefined;
+    const lines = [`Objective: ${objective}`, ...(goal ? [progressLine(goal)] : [])];
+    return { text: lines.join("\n"), isError: false };
+  }
   return {
     text:
       result.content

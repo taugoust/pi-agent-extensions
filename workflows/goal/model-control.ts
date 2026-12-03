@@ -8,7 +8,10 @@ import { Text } from "@earendil-works/pi-tui";
 import {
   goalManagePresentation,
   goalManageTitle,
+  goalSummary,
   normalizeGoalManageDisplay,
+  type GoalManageAction,
+  type GoalSummary,
 } from "./presentation.js";
 import { currentTokenTotal } from "./accounting.js";
 import { GoalCommandController } from "./commands.js";
@@ -112,6 +115,16 @@ const text = (value: string) => [{ type: "text" as const, text: value }];
 const COORDINATOR_OWNS_WORK =
   "A coordinator now does this goal's work. Don't do that work yourself or check on it. " +
   "You are told when it finishes or needs you.";
+
+/** The user's view of a saved-goal result. The model still gets the full JSON. */
+function savedGoalPresentation(action: GoalManageAction, result: any) {
+  if (Array.isArray(result?.goals)) {
+    const goals = result.goals.map(goalSummary).filter(Boolean) as GoalSummary[];
+    return goalManagePresentation(action, undefined, { goals });
+  }
+  const goal = goalSummary(result?.goal);
+  return goalManagePresentation(action, goal?.objective, goal ? { goal } : undefined);
+}
 
 function savedGoalOutput(action: string, result: any): string {
   if (action === "start" || action === "resume")
@@ -300,7 +313,12 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     };
     return {
       content: text(state ? JSON.stringify(state) : "No current goal."),
-      details: { presentation: goalManagePresentation(action, goal?.text), goal: state ?? null },
+      details: {
+        presentation: goalManagePresentation(action as GoalManageAction, goal?.text, {
+          ...(state ? { goal: goalSummary(state) } : {}),
+        }),
+        goal: state ?? null,
+      },
     };
   }
 
@@ -339,7 +357,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
             details: {
               scope: "saved",
               savedGoals: result,
-              presentation: goalManagePresentation(params.action),
+              presentation: savedGoalPresentation(params.action, result),
             },
           };
         }

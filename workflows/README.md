@@ -456,20 +456,23 @@ existing active-contract/ownership safeguards.
 ### Goal tool transcript presentation
 
 Pi renders calls as `Goal manage <action>` (or `Goal manage saved <action>` for catalog controls)
-(no raw arguments). Successful results with an objective render only `Objective: <objective>`,
-including expanded views. Quotation marks, punctuation and newlines are objective data, not parsed
-from the control prose. Errors and results without an objective retain their diagnostic text. The
-full model-facing `content`, existing structured Goal/task data, authorization and termination
-behavior are unchanged.
+(no raw arguments). Successful results with an objective render `Objective: <objective>`, including
+expanded views. Status reads, updates and saved-goal actions add one line with the goal's state and
+tasks done, such as `Paused. 1 of 2 tasks done.` A saved list shows the count of goals and one short
+row per goal. Raw JSON is never shown to the user. Quotation marks, punctuation and newlines are
+objective data, not parsed from the control prose. Errors and results without an objective retain
+their diagnostic text. The full model-facing `content`, existing structured Goal/task data,
+authorization and termination behavior are unchanged.
 
 Native/Paseo transcript adapters must opt into the same presentation; Pi's
 `renderCall`/`renderResult` components do not run over RPC. Successful results now add
-`details.presentation = { version: 1, tool: "goal_manage", action, objective? }` (including
-pause/clear, where canonical active state may already be gone). `goal/presentation.ts` exports
-`goalManageTitle(args)` and `normalizeGoalManageDisplay(result, isError)` for adapters. The latter
-returns `{ text, isError }`, prefers version-1 metadata, supports older `details.goal.objective`
-results, and falls back to the original text for errors/missing objectives. Never infer success from
-metadata or use the call's proposed objective as the result.
+`details.presentation = { version: 1, tool: "goal_manage", action, objective?, goal?, goals? }`,
+where `goal` and each of `goals` are `{ objective, status, waiting, tasksDone, taskCount }`
+(including pause/clear, where canonical active state may already be gone). `goal/presentation.ts`
+exports `goalManageTitle(args)` and `normalizeGoalManageDisplay(result, isError)` for adapters. The
+latter returns `{ text, isError }`, prefers version-1 metadata, supports older
+`details.goal.objective` results, and falls back to the original text for errors/missing objectives.
+Never infer success from metadata or use the call's proposed objective as the result.
 
 Consumer followup outside this repository: in the bridge/native tool-call normalization path,
 recognize `goal_manage`, use the title helper and suppress its generic argument/schema preview; in
