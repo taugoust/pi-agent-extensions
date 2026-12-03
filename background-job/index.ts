@@ -37,6 +37,7 @@ import {
 import { normalizeByteRead, releaseReadLease } from "./supervised-read.mjs";
 import { normalizeApprovalRequest } from "../shared/approval-request.ts";
 import { reapExpiredRetrieved } from "./retention.ts";
+import { resolveTerminalHelper } from "./terminal-helper.ts";
 import { JobStore } from "./store.ts";
 import { WatchManager, type SupervisedWatchAccess } from "./watch.ts";
 import {
@@ -710,9 +711,25 @@ function quietNote(store: JobStore, record: JobRecord): string | undefined {
   }
 }
 
+/** Why a job of ours cannot prompt on /dev/tty, as recorded by its runner. */
+function terminalNote(store: JobStore, record: JobRecord): string | undefined {
+  if (!record.launch || record.metadata.observed || record.metadata.pane) return undefined;
+  try {
+    const state = JSON.parse(readFileSync(store.path(record.metadata.id, "terminal.json"), "utf8"));
+    if (state?.controlling !== false) return undefined;
+    const reason = typeof state.reason === "string" ? sanitizeOutput(state.reason) : "unknown";
+    return (
+      `No controlling terminal: ${preview(reason, 200)}.\n` +
+      "Commands that prompt on /dev/tty, such as sudo, cannot ask for input."
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 function recordTextWithNotes(store: JobStore, record: JobRecord): string {
-  const note = quietNote(store, record);
-  return note ? `${recordText(record)}\n${note}` : recordText(record);
+  const notes = [quietNote(store, record), terminalNote(store, record)].filter(Boolean);
+  return [recordText(record), ...notes].join("\n");
 }
 
 function toolResult(text: string, details: Record<string, unknown>, isError = false) {
@@ -755,7 +772,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
           resolveExecutable("node"),
         ]);
         const runner = runnerPath();
-        const service = new BackgroundJobManager(store, new TmuxBackend(store, tmux, node, runner));
+        const helper = await resolveTerminalHelper();
+        const service = new BackgroundJobManager(
+          store,
+          new TmuxBackend(store, tmux, node, runner, helper),
+        );
         if (startup.kind === "full") {
           // Adopted logs are only read through the supervisor in supervised sessions.
           const actor = { kind: "tool", label: "Pi background_job" };

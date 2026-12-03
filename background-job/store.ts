@@ -418,7 +418,8 @@ export class JobStore {
       | "stderr.log"
       | "notified"
       | "retrieved-at"
-      | "read-lease.json",
+      | "read-lease.json"
+      | "terminal.json",
   ): string {
     return join(this.jobDir(id), name);
   }

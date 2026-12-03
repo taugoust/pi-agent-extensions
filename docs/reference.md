@@ -502,6 +502,12 @@ runner/controller identity handshake and a bounded, cancellation-aware launch ga
 caller-window split is explicitly rejected for lack of space, the backend may retile that same
 window and retry once; it never creates a hidden visible-job session or closes an unrelated pane.
 
+A job's pane is its controlling terminal, so `/dev/tty` opens and prompts such as sudo's can ask for
+input in the pane. A small python3 helper (`release-terminal.py`) hands the pane terminal from the
+runner to the job; the Nix bundle points it at a store python3 (`runtime-tools.json`), and
+`PI_BACKGROUND_JOB_PYTHON` overrides it. Without python3 a job runs without a controlling terminal,
+and its status says so.
+
 Cleanup holds the host-wide retention lock only for short sections around deleting each job, never
 across another session's slow work, and lock waiters killed while waiting leave no lasting lock
 candidates.

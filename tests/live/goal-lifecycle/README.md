@@ -83,6 +83,12 @@ succeed promptly while the job polls keep probing the hung server, and leave no 
 job behind. On main the reap fails with "Background job operations did not finish before cleanup
 deadline".
 
+`job-tty.mjs` (#254) starts a probe job from the scripted parent and has a haiku worker start the
+same probe. Each job must report its own pane from `tty`, open `/dev/tty` and own the terminal's
+foreground, which is what sudo needs to prompt, and keep its exit code. Checks read the jobs' files,
+not the model's report. A job with a background child is then cancelled, and its whole process group
+must stop. On main `/dev/tty` does not open.
+
 `tests/background-job-lock-stress.mjs` (#265) is not a model test. It runs many sessions as separate
 processes doing output, reap, expiry and slow session cleanup on one shared job store, while lock
 waiters are killed mid-wait, then reports lock timeouts and leftover lock candidates. Point it at a
