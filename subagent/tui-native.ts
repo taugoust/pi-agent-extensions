@@ -3550,11 +3550,24 @@ export class TuiNativeManager {
     const { m } = this.goalManifest(owner, child, entryId, true);
     if ((await this.tmux.inspect(m)).dead) return;
     await this.verifyGoalStopped(owner, child, entryId);
+    await this.exitIdleWorker(m);
+  }
+  /** Ask an idle worker to end its process, then wait until its pane is gone. */
+  private async exitIdleWorker(m: TuiWorkerManifest) {
     const exited = await callTuiWorker(m, { operation: "exit" }, { timeoutMs: 5000 });
-    if (!exited.ok) throw new Error(exited.message || "Coordinator exit was refused");
+    if (!exited.ok) throw new Error(exited.message || "Worker exit was refused");
     await waitForGoalStop(async () => {
       if (!(await this.tmux.inspect(m)).dead) throw new ManagedGoalStopPendingError();
     }, GOAL_EXIT_TIMEOUT_MS);
+  }
+  /** A cancelled coordinator has nothing left to do, so its process ends too. Its records stay
+   * for resume and reap. A worker too old to exit keeps idling as before. */
+  private async exitCancelledCoordinator(m: TuiWorkerManifest) {
+    try {
+      await this.exitIdleWorker(m);
+    } catch (error) {
+      if (!/Unknown worker operation/.test(String(error))) throw error;
+    }
   }
   /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
   goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
@@ -3745,6 +3758,7 @@ export class TuiNativeManager {
         if (!stopped.ok)
           throw new Error(stopped.message || "Worker cancellation was not confirmed");
         if (goal) await this.settleCancelledGoal(g.owner, ref, c, goal);
+        if (c.spec.assignedGoal) await this.exitCancelledCoordinator(m);
         c.state = "cancelled";
         delete c.error;
         this.save(g);

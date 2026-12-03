@@ -159,6 +159,7 @@ check(r.ok, "live cancel of an active coordinator");
 const cancelledAt = new Date().toISOString();
 await sleep(10000);
 assertIdleSince(goalId, cancelledAt, "cancelled coordinator stays idle for 10 s");
+check(coordinatorPids(goalId).length === 0, "cancelled coordinator's process has exited");
 check((await goalStatus(goalId))?.status === "paused", "goal is paused after live cancel");
 
 // 3. Pause again is a no-op.
