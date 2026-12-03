@@ -18,10 +18,11 @@ function textOf(message: any): string {
 }
 
 function nextCall(messages: any[]): { name: string; arguments: unknown } | undefined {
-  const last = messages.at(-1);
-  if (last?.role !== "user") return undefined;
-  const text = textOf(last).trim();
-  if (!text.startsWith(PREFIX)) return undefined;
+  // Goal context can follow the prompt, so look back to the last assistant message.
+  const turn = messages.slice(messages.findLastIndex((m: any) => m?.role === "assistant") + 1);
+  const prompt = turn.find((m: any) => m?.role === "user" && textOf(m).trim().startsWith(PREFIX));
+  if (!prompt) return undefined;
+  const text = textOf(prompt).trim();
   // The prompt names a call file, so long arguments never pass through the editor.
   const number = text.slice(PREFIX.length).trim();
   if (!/^\d+$/.test(number)) throw new Error(`Bad call number: ${number}`);

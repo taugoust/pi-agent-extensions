@@ -1,5 +1,6 @@
 import { resultPage } from "./result-page.ts";
 import type { SubagentControlMode } from "./control.ts";
+import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
 import { guidanceLaunchEnvironment, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
@@ -176,6 +177,11 @@ type Group = {
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
 const active = (c: Child) =>
   ["pending", "running", "waiting-input", "waiting-permission"].includes(c.status);
+/** How long one startup status call may take: 1, 2, 5, then 10 seconds. */
+const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, 10_000];
+function startupStatusTimeout(tries: number): number {
+  return STARTUP_STATUS_TIMEOUTS_MS[Math.min(tries, STARTUP_STATUS_TIMEOUTS_MS.length - 1)];
+}
 /** The checkout a pending worker will launch in, resolved like a launched one. */
 function pendingCheckout(child: { spec: { cwd: string; worktreeInfo?: { path: string } } }) {
   const intended = resolve(child.spec.worktreeInfo?.path ?? child.spec.cwd);
@@ -900,17 +906,23 @@ export class HeadlessForegroundManager {
   ): Promise<HeadlessWorkerManifest> {
     const deadline = Date.now() + timeoutMs;
     let manifest = initial;
+    let tries = 0;
     while (Date.now() < deadline) {
       try {
         new TuiWorkerStore(dirname(manifest.sessionFile)).trimRpcLogs();
       } catch {}
       if (this.closed) throw new Error("Headless foreground owner is shutting down");
       if (signal?.aborted) throw new Error("Headless worker startup cancelled");
+      // A loaded worker can take seconds to answer status, so each try waits longer.
+      const statusTimeoutMs = Math.max(
+        100,
+        Math.min(startupStatusTimeout(tries++), deadline - Date.now()),
+      );
       try {
         const result = await callTuiWorker(
           manifest,
           { operation: "status" },
-          { timeoutMs: 500, signal },
+          { timeoutMs: statusTimeoutMs, signal },
         );
         if (result.ok) {
           const snapshot = result.data as any;
@@ -2408,6 +2420,7 @@ export class HeadlessForegroundManager {
       runtimeProcessToken: manifest.runtimeProcessToken,
       reapedAt: new Date().toISOString(),
     });
+    stopWorkerLeftovers(child.childId);
     child.status = child.stopRequested ? "cancelled" : "reaped";
     child.reaped = true;
     child.workerAlive = false;

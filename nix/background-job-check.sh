@@ -37,6 +37,7 @@ background_sources=(
   readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
   output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
+  terminal-helper.ts release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -58,6 +59,7 @@ tsc \
   "$srcdir/background-job/store.ts" \
   "$srcdir/background-job/tmux.ts" \
   "$srcdir/background-job/types.ts" \
+  "$srcdir/background-job/terminal-helper.ts" \
   "$srcdir/shared/agentsh-mode.ts" \
   "$srcdir/shared/quiet-state.test.ts" \
   "$srcdir/shared/verification-worker.test.ts" \
@@ -71,6 +73,7 @@ background_tests=(
   startup.test.mjs completion.test.mjs reap-server.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
+  release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
@@ -137,6 +140,10 @@ PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/legacy-overlap-agent" \
   node "$outdir/background-job/legacy-overlap.test.mjs"
+node "$outdir/background-job/lock-scope.test.mjs"
+PI_CODING_AGENT_DIR="$workdir/reap-poll-agent" node "$outdir/background-job/reap-poll.test.mjs"
+TEST_PYTHON="$TEST_PYTHON" PI_CODING_AGENT_DIR="$workdir/terminal-agent" \
+  node "$outdir/background-job/terminal.test.mjs"
 env -u PI_SUPERVISED -u PI_AUTO -u AGENTSH_SESSION_SUPERVISOR -u AGENTSH_CHILD_CAPABILITY \
   PI_CODING_AGENT_DIR="$workdir/supervised-agent" \
   node "$outdir/background-job/supervised.test.mjs"
@@ -156,6 +163,11 @@ test "$HAS_NODE" = 1
 
 test -f "$EXTENSION_PACKAGE/background-job/index.ts"
 test -f "$EXTENSION_PACKAGE/background-job/runner.mjs"
+test -f "$EXTENSION_PACKAGE/background-job/release-terminal.py"
+for tools in "$EXTENSION_PACKAGE/background-job/runtime-tools.json" \
+  "$MODULE_EXTENSION/runtime-tools.json"; do
+  test -x "$(jq -er .python3 "$tools")"
+done
 test -f "$EXTENSION_PACKAGE/shared/agentsh-mode.ts"
 filter='[.pi.extensions[] | select(. == "background-job")] | length'
 test "$(jq "$filter" "$SOURCE_ROOT/package.json")" = 1

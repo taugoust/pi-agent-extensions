@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { JobStore } from "../background-job/store.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
@@ -462,6 +463,48 @@ test("retained result reads its report artifact and repeated reap preserves it",
     assert.match(after.content[0].text, /retained report contents/);
     assert.equal(existsSync(record.children[0].report), true);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #265: the sweep deletes a group only under its owner's lease, which an active controller
+// holds. Its result reads must not queue on the host-wide retention lock.
+test("an active controller's result read skips the host-wide retention lock", async () => {
+  const { root } = fixture();
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  let releaseHolder!: () => void;
+  let holder: Promise<void> | undefined;
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    manager.activate(record.owner);
+    let held!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    holder = new JobStore(root).withRetentionLock(async () => {
+      held();
+      await new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+    });
+    await holding;
+    const started = Date.now();
+    const result = await manager.operation(
+      { operation: "result", job_id: record.id },
+      record.owner,
+    );
+    assert.ok(Date.now() - started < 3_000, "result waited for the retention lock");
+    assert.match(result.content[0].text, /retained report contents/);
+  } finally {
+    releaseHolder?.();
+    await holder;
+    await manager.shutdown(false);
     rmSync(root, { recursive: true, force: true });
   }
 });

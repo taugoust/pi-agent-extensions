@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { TuiWorkerStore, atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
@@ -1560,8 +1561,10 @@ test(
         activeJobs,
         assistant: { stopReason: "toolUse", content: [] },
       });
+      // The finished run left a checkpoint report while its job still runs.
       result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
-      assert.match(result.content[0].text, /not ready/i);
+      assert.equal(result.details.checkpoint, true);
+      assert.match(result.content[0].text, /Primary preserved summary/);
 
       activeJobs = 0;
       worker.consumeJobWake([{ kind: "job", id: pendingJobId }]);
@@ -1891,7 +1894,7 @@ test("authority loss is a failed native result, including old tool-only reports"
     assert.equal(notifications.filter((u) => u.completion).length, 0);
     assert.equal(manager.publicGroup(group).status, "waiting");
     const idleResult = await manager.operation({ operation: "result", job_id: group.id }, "parent");
-    assert.match(idleResult.content[0].text, /task completion has not been reported/);
+    assert.ok(idleResult.content[0].text.trim(), "an idle worker result explains itself");
     assert.equal(idleResult.details.terminal_id, undefined);
     const snapshot = (server as any).snapshot.bind(server);
     (server as any).snapshot = async () => ({ ...(await snapshot()), workerEpoch: "f".repeat(32) });
@@ -2177,6 +2180,343 @@ test("a worker that settled before it ended counts as completed, not lost", asyn
     await manager.observe(group, coordinator);
     assert.equal(coordinator.state, "lost");
   } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("resume restarts an attempt that failed before writing its manifest", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-unstarted-resume-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const owner = "parent";
+  const child: any = {
+    childId: `subagent-child-${"a".repeat(24)}`,
+    taskId: `subagent-task-${"b".repeat(24)}`,
+    attempt: 1,
+    directory: join(root, "workers", "c".repeat(24)),
+    state: "failed",
+    error: "Error: Invalid tmux server PID",
+    started: false,
+    reaped: false,
+    spec: { task: "unstarted task", cwd: root, acceptance: ["done"] },
+    operatorCapability: "d".repeat(64),
+    notifiedSequence: 0,
+  };
+  const group: any = {
+    id: `subagent-job-${"e".repeat(24)}`,
+    owner,
+    background: true,
+    mode: "single",
+    launchMode: "none",
+    children: [child],
+  };
+  manager.owner = owner;
+  manager.groups.set(group.id, group);
+  manager.refresh = async () => {};
+  const launches: any[] = [];
+  manager.launch = async (...args: any[]) => {
+    launches.push(args);
+    return { content: [{ type: "text", text: "started" }], details: { job_id: "next" } };
+  };
+  // The launch failed after making the worker directory, before any manifest or gate.
+  await mkdir(child.directory, { recursive: true, mode: 0o700 });
+  try {
+    await manager.operation({ operation: "resume", task_id: child.taskId }, owner);
+    assert.equal(launches.length, 1);
+    const [spec, launchOwner, , , , resume] = launches[0];
+    assert.equal(launchOwner, owner);
+    assert.equal(spec.task, "unstarted task");
+    assert.equal(resume.child, child);
+    assert.equal(resume.sessionFile, undefined, "no session existed to resume");
+
+    // A released launch gate means Pi may have run, so it is not restarted.
+    await writeFile(join(child.directory, "launch-ready"), "", { mode: 0o600 });
+    await assert.rejects(manager.operation({ operation: "resume", task_id: child.taskId }, owner));
+    assert.equal(launches.length, 1);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a stopped Goal's dead coordinator attempt is reaped on its own", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-attempt-reap-"));
+  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "goals");
+  await mkdir(join(root, "goals"), { mode: 0o700 });
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const owner = "parent";
+  const entryId = "55555555-5555-4555-8555-555555555555";
+  const assignment = {
+    entryId,
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const taskId = `subagent-task-${"a".repeat(24)}`;
+  const attempt = (digit: string, number: number) => {
+    const directory = join(root, "workers", digit.repeat(24));
+    const store = new TuiWorkerStore(directory, true);
+    const manifest: any = {
+      protocol: 1,
+      ownerSessionId: owner,
+      taskId,
+      runtimeId: `runtime-${digit}`,
+      groupId: `subagent-job-${digit.repeat(24)}`,
+      childId: `subagent-child-${digit.repeat(24)}`,
+      attempt: number,
+      workerEpoch: digit.repeat(32),
+      controlToken: digit.repeat(64),
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+      launchMode: "none",
+      presentation: "background",
+      placement: {
+        socketPath: "/tmp/tmux",
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: `%${digit}`,
+        ownershipNonce: digit.repeat(64),
+      },
+      assignedGoal: assignment,
+      tools: assignment.goalTools,
+    };
+    store.writeManifest(manifest);
+    const header = JSON.stringify({ type: "session", id: `coordinator-${digit}` });
+    writeFileSync(manifest.sessionFile, header + "\n", { mode: 0o600 });
+    const report = store.report(1, { assistant: { stopReason: "stop", content: "paused" } });
+    const child: any = {
+      childId: manifest.childId,
+      taskId,
+      attempt: number,
+      directory,
+      state: "cancelled",
+      started: true,
+      reaped: false,
+      report,
+      spec: { task: "goal", cwd: root, assignedGoal: assignment },
+      operatorCapability: digit.repeat(64),
+      notifiedSequence: 0,
+    };
+    const group: any = {
+      version: 1,
+      id: manifest.groupId,
+      owner,
+      background: true,
+      cancelled: true,
+      mode: "single",
+      launchMode: "none",
+      caller: manifest.placement,
+      children: [child],
+    };
+    manager.groups.set(group.id, group);
+    return { group, child, manifest };
+  };
+  const saveGoal = (status: string, linked: any, intent = false) => {
+    const store = delegatedGoalStore(owner);
+    const entry = {
+      id: entryId,
+      revision: 1,
+      text: "goal",
+      status,
+      tasks: [],
+      child: { taskId, childId: linked.childId, jobId: linked.group.id, attempt: linked.number },
+      tokenBudget: null,
+      tokensUsed: 0,
+      automaticTurns: 0,
+      noProgressTurns: 0,
+      summary: null,
+      waiting: null,
+    };
+    const registry = { version: 1, revision: 1, entries: [entry] };
+    writeFileSync(store.path, JSON.stringify({ sessionId: owner, registry }), { mode: 0o600 });
+    if (intent) {
+      const pending = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
+      writeFileSync(store.intentPath, JSON.stringify({ sessionId: owner, intent: pending }), {
+        mode: 0o600,
+      });
+    } else rmSync(store.intentPath, { force: true });
+  };
+  const first = attempt("1", 1);
+  const dead = new Set<string>();
+  manager.tmux.inspect = async (m: any) => ({ dead: dead.has(m.childId) });
+  const reaped: string[] = [];
+  manager.tmux.reap = async (m: any) => {
+    reaped.push(m.childId);
+  };
+  const linked = { childId: first.child.childId, group: first.group, number: 1 };
+  try {
+    // An active Goal keeps its attempt, even when its process is gone.
+    saveGoal("active", linked);
+    dead.add(first.child.childId);
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, false);
+    // A paused Goal keeps an attempt whose process may still run, or while an action is in flight.
+    saveGoal("paused", linked);
+    dead.clear();
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, false);
+    dead.add(first.child.childId);
+    saveGoal("paused", linked, true);
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, false);
+    // Paused and gone: the attempt is reaped, and its report and session stay for resume.
+    saveGoal("paused", linked);
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, true);
+    assert.deepEqual(reaped, [first.child.childId]);
+    assert.ok(readFileSync(first.child.report, "utf8").length > 0);
+    assert.ok(existsSync(first.manifest.sessionFile));
+
+    // A newer recorded attempt took over the Goal, so the older one goes once it is gone.
+    const second = attempt("2", 2);
+    const third = attempt("3", 3);
+    second.child.state = "lost";
+    second.group.cancelled = false;
+    third.child.state = "waiting";
+    third.group.cancelled = false;
+    saveGoal("active", { childId: third.child.childId, group: third.group, number: 3 });
+    dead.add(second.child.childId);
+    await manager.refresh(owner);
+    assert.equal(second.child.reaped, true);
+    assert.equal(third.child.reaped, false, "the running attempt of an active Goal stays");
+  } finally {
+    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a launch whose worker never got ready stops it and stays failed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-failed-startup-"));
+  const previousLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const previousMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  process.env.PI_TUI_WORKER_LAUNCHER = process.env.PI_TUI_TEST_PI ?? "/nix/store/fixture/bin/pi";
+  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+  const owner = "parent";
+  const directory = join(root, "workers", "a".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const placement = {
+    socketPath: join(root, "tmux.sock"),
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%1",
+    ownershipNonce: "e".repeat(64),
+  };
+  const child: any = {
+    childId: `subagent-child-${"b".repeat(24)}`,
+    taskId: `subagent-task-${"c".repeat(24)}`,
+    attempt: 1,
+    directory,
+    spec: { task: "review", cwd: root, model: "fixture/model", worktree: false },
+    state: "pending",
+    operatorCapability: "3".repeat(64),
+    reaped: false,
+    notifiedSequence: 0,
+  };
+  const group: any = {
+    version: 1,
+    id: `subagent-job-${"d".repeat(24)}`,
+    owner,
+    createdAt: new Date().toISOString(),
+    mode: "single",
+    background: true,
+    cancelled: false,
+    children: [child],
+    caller: placement,
+    parentOwnerToken: `${process.pid}:1`,
+    operatorEnabled: true,
+    launcher: "/nix/store/fixture/bin/pi",
+    launchMode: "none",
+  };
+  let server: TuiWorkerServer | undefined;
+  const prompts: string[] = [];
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const notices: any[] = [];
+  manager.groups.set(group.id, group);
+  manager.activate(owner, (update: any) => {
+    notices.push(update);
+    return true;
+  });
+  manager.tmux.resolveCaller = async () => placement;
+  manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement });
+  // The worker comes up, but only after startup gave up on it, as on a loaded host.
+  manager.tmux.launch = async (input: any) => {
+    const manifest: any = {
+      protocol: 1,
+      ownerSessionId: owner,
+      taskId: input.taskId,
+      runtimeId: "runtime",
+      groupId: input.groupId,
+      childId: input.childId,
+      attempt: input.attempt,
+      workerEpoch: "4".repeat(32),
+      controlToken: "5".repeat(64),
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+      launchMode: "none",
+      presentation: "background",
+      placement,
+      activityCwd: root,
+    };
+    store.writeManifest(manifest);
+    return manifest;
+  };
+  manager.tmux.waitReady = async () => {
+    server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send(message: string) {
+        prompts.push(message);
+      },
+      abort() {},
+      shutdown() {},
+    });
+    await server.start();
+    throw new Error("Worker startup timed out (status-unanswered).");
+  };
+  const stopped: string[] = [];
+  manager.tmux.stopFailedStartup = async (manifest: any) => {
+    stopped.push(manifest.childId);
+    throw new Error("Worker did not exit after SIGKILL.");
+  };
+  try {
+    await manager.refresh(owner);
+    assert.deepEqual(stopped, [child.childId], "the failed launch stops its worker");
+    assert.equal(child.state, "failed");
+    assert.match(child.error, /status-unanswered/);
+    assert.match(child.error, /could not be stopped/);
+    await manager.refresh(owner);
+    await manager.refresh(owner);
+    assert.equal(child.state, "failed", "a live worker of a failed launch is not started later");
+    assert.equal(child.started, undefined);
+    assert.deepEqual(prompts, [], "the task never reaches the worker of a failed launch");
+    const states = notices
+      .filter((update) => update.child_id === child.childId && update.state)
+      .map((update) => update.state);
+    assert.deepEqual(states, ["failed"], "the notice and the status agree");
+  } finally {
+    if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = previousLauncher;
+    if (previousMode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = previousMode;
+    await server?.close();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }

@@ -57,6 +57,7 @@ function workerStateEnvironment(): { remove: string[]; forward: Record<string, s
   };
 }
 const WORKER_STATUS_TIMEOUT_MS = 10_000;
+const TMUX_COMMAND_TIMEOUT_MS = 5000;
 /** Ceiling for one launch, about 10 minutes at the 0.05 s poll interval. */
 const LAUNCH_GATE_MAX_POLLS = 12_000;
 
@@ -99,6 +100,95 @@ export const prepareReapBudget = (manifest: Pick<TuiWorkerManifest, "verificatio
   verificationBudget(manifest) + JOB_REAP_TIMEOUT_MS + REAP_RESPONSE_MARGIN_MS;
 const NONCE = "@pi_tui_worker_nonce";
 const GROUP = "@pi_subagent_group_id";
+/** Startup status calls get longer each try, since a loaded worker answers slowly. */
+const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, WORKER_STATUS_TIMEOUT_MS];
+/** Extra startup time for a worker whose own state says it is up but has not answered. */
+const STARTUP_READY_GRACE_MS = 60_000;
+/** A pane check costs several tmux calls, so startup runs it at most this often. */
+const STARTUP_INSPECT_INTERVAL_MS = 2000;
+/** How long a failed worker gets to end after each stop step. */
+const STARTUP_STOP_GRACE_MS = 5000;
+type StartupProbe = { tries: number; answered: boolean; reportedReady: boolean };
+type StartupTimeoutReason =
+  | "no-ready-report"
+  | "status-unanswered"
+  | "not-ready-for-prompts"
+  | "project-trust-prompt";
+const STARTUP_TIMEOUT_DETAIL: Record<StartupTimeoutReason, string> = {
+  "no-ready-report": "The worker never reported ready and never answered a status request.",
+  "status-unanswered": "The worker reported ready but never answered a status request.",
+  "not-ready-for-prompts": "The worker answered but never became ready for prompts.",
+  "project-trust-prompt": "The worker is waiting on a project trust prompt.",
+};
+function startupTimeoutReason(probe: StartupProbe): StartupTimeoutReason {
+  if (probe.answered) return "not-ready-for-prompts";
+  return probe.reportedReady ? "status-unanswered" : "no-ready-report";
+}
+/** The worker's own durable ready event, from a process that is still alive. */
+function workerReportedReady(manifest: TuiWorkerManifest): boolean {
+  try {
+    const state = new TuiWorkerStore(dirname(manifest.sessionFile)).readState();
+    const ready = state.events.findLast(
+      (event) => event.kind === "ready" && event.workerEpoch === manifest.workerEpoch,
+    );
+    const pid = (ready?.data as { pid?: unknown } | undefined)?.pid;
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** A tmux format that is true only for this worker's own pane after its process ended. */
+function ownedDeadPaneCondition(
+  manifest: TuiWorkerManifest,
+  info: { panePid: number; panePidAvailable?: boolean },
+): string {
+  const p = requiredPlacement(manifest);
+  const owner =
+    `#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},` + `#{==:#{${GROUP}},${manifest.groupId}}}`;
+  const serverPid = p.serverEpoch.split(":", 1)[0];
+  const panePid =
+    info.panePidAvailable === false ? "#{==:#{pane_pid},}" : `#{==:#{pane_pid},${info.panePid}}`;
+  return `#{&&:#{&&:#{&&:${owner},#{==:#{pid},${serverPid}}},` + `${panePid}},#{pane_dead}}`;
+}
+/** Asks an idle worker to exit. A worker that does not accept is signalled instead. */
+async function requestWorkerExit(manifest: TuiWorkerManifest): Promise<boolean> {
+  try {
+    const exit = { operation: "exit" } as const;
+    return (await callTuiWorker(manifest, exit, { timeoutMs: STARTUP_STOP_GRACE_MS })).ok;
+  } catch {
+    return false;
+  }
+}
+/** Signals the pane's process group (tmux makes the pane process its leader). */
+async function signalPaneGroup(pid: number, token: string, signal: NodeJS.Signals) {
+  if (!(await processIsAlive(pid, token))) return;
+  for (const target of [-pid, pid]) {
+    try {
+      process.kill(target, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+}
+async function processEnds(pid: number, token: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (await processIsAlive(pid, token)) {
+    if (Date.now() >= deadline) return false;
+    await pause(100);
+  }
+  return true;
+}
+/** Extra reads of a partial pane reply before inspection fails. */
+const PANE_REPLY_RETRIES = 3;
+const PANE_REPLY_RETRY_MS = 50;
+/** tmux answered with a partial pane line, as it can while a pane is being torn down. */
+class IncompletePaneReply extends Error {
+  constructor() {
+    super("Worker pane inspection response was incomplete.");
+  }
+}
 const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
@@ -377,13 +467,21 @@ export class TuiWorkerTmux {
     this.executable = executable;
   }
   private async run(socket: string, args: string[], preserveOutput = false): Promise<string> {
-    const output = (
-      await exec(this.executable, ["-S", socket, ...args], {
-        timeout: 5000,
-        maxBuffer: 256 * 1024,
-        env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined },
-      })
-    ).stdout;
+    let output: string;
+    try {
+      output = (
+        await exec(this.executable, ["-S", socket, ...args], {
+          timeout: TMUX_COMMAND_TIMEOUT_MS,
+          maxBuffer: 256 * 1024,
+          env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined },
+        })
+      ).stdout;
+    } catch (error) {
+      // A killed client means the server did not answer in time, not a tmux error.
+      if ((error as { killed?: boolean }).killed)
+        throw new Error(`Tmux ${args[0]} did not answer within 5 seconds.`, { cause: error });
+      throw error;
+    }
     return preserveOutput ? output : output.trim();
   }
   async resolveCaller(env: NodeJS.ProcessEnv = process.env): Promise<TuiWorkerPlacement> {
@@ -411,6 +509,10 @@ export class TuiWorkerTmux {
       paneId,
       "#{session_id}|#{window_id}|#{pane_id}",
     ]);
+    if (!line)
+      throw new Error(
+        `Tmux returned no placement for pane ${paneId}.\nThe tmux server may be overloaded.`,
+      );
     const [sessionId, windowId, actualPane] = line.split("|");
     if (!/^\$[0-9]+$/.test(sessionId) || !/^@[0-9]+$/.test(windowId) || actualPane !== paneId)
       throw new Error("Invalid tmux placement");
@@ -423,7 +525,21 @@ export class TuiWorkerTmux {
       ownershipNonce,
     };
   }
+  /** Retries a partial reply, which tmux can give briefly while a pane is torn down. */
   private async inspectPaneIdentity(
+    manifest: TuiWorkerManifest,
+    placement: TuiWorkerPlacement,
+  ): Promise<{ dead: boolean; panePid: number; panePidAvailable: boolean }> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.readPaneIdentity(manifest, placement);
+      } catch (error) {
+        if (!(error instanceof IncompletePaneReply) || attempt >= PANE_REPLY_RETRIES) throw error;
+      }
+      await pause(PANE_REPLY_RETRY_MS);
+    }
+  }
+  private async readPaneIdentity(
     manifest: TuiWorkerManifest,
     placement: TuiWorkerPlacement,
   ): Promise<{ dead: boolean; panePid: number; panePidAvailable: boolean }> {
@@ -448,12 +564,11 @@ export class TuiWorkerTmux {
     if (line.endsWith("\r")) line = line.slice(0, -1);
     const fields = line.split("|");
     if (!line || line.includes("\n") || line.includes("\r") || fields.length !== 4)
-      throw new Error("Worker pane inspection response was incomplete.");
+      throw new IncompletePaneReply();
     const [nonce, group, dead, pid] = fields;
     if (nonce !== placement.ownershipNonce) throw new Error("Worker pane nonce changed.");
     if (group !== manifest.groupId) throw new Error("Worker pane group changed.");
-    if (!["0", "1"].includes(dead!))
-      throw new Error("Worker pane inspection response was incomplete.");
+    if (!["0", "1"].includes(dead!)) throw new IncompletePaneReply();
     if (pid === "" && dead === "1") {
       const savedPid = manifest.panePid;
       const processToken = manifest.paneProcessToken;
@@ -466,8 +581,7 @@ export class TuiWorkerTmux {
         throw new Error("Worker pane process is not confirmed gone.");
       return { dead: true, panePid: savedPid, panePidAvailable: false };
     }
-    if (!/^[1-9][0-9]*$/.test(pid!))
-      throw new Error("Worker pane inspection response was incomplete.");
+    if (!/^[1-9][0-9]*$/.test(pid!)) throw new IncompletePaneReply();
     const panePid = Number(pid);
     if (manifest.panePid !== undefined && panePid !== manifest.panePid)
       throw new Error("Worker pane PID changed.");
@@ -1061,58 +1175,88 @@ export class TuiWorkerTmux {
     }
   }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const inspected = await this.inspect(manifest);
-      if (inspected.dead) {
-        const exit = await this.startupExitDetails(manifest, inspected);
-        if (!exit.authorized)
-          throw new Error(
-            "Worker exited before control became ready. Startup diagnostics were not retained " +
-              "because pane ownership changed.",
-          );
-        const reason = exit.exitSignal
-          ? "worker-signaled-before-ready"
-          : "worker-exited-before-ready";
-        const presentation =
-          manifest.presentation === "foreground-staged" || manifest.presentation === "background"
-            ? manifest.presentation
-            : "unknown";
-        atomicPrivateJson(
-          new TuiWorkerStore(dirname(manifest.sessionFile)).path("startup-failure.json"),
-          {
-            workerEpoch: /^[a-z0-9-]{1,64}$/i.test(manifest.workerEpoch)
-              ? manifest.workerEpoch
-              : "unknown",
-            reason,
-            ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
-            ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
-            launch: {
-              execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
-              presentation,
-              launchMode:
-                manifest.launchMode === "guard-only" || manifest.launchMode === "none"
-                  ? manifest.launchMode
-                  : "unknown",
-            },
-            at: new Date().toISOString(),
-          },
-        );
-        const detail = exit.exitSignal
-          ? `signal ${exit.exitSignal}`
-          : `status ${exit.exitStatus ?? "unknown"}`;
-        throw new Error(`Worker exited before control became ready with ${detail}.`);
+    const started = Date.now();
+    const probe: StartupProbe = { tries: 0, answered: false, reportedReady: false };
+    let deadline = started + timeoutMs;
+    let inspectedAt = -Infinity;
+    for (;;) {
+      // Ask the worker first: tmux checks are slow on a loaded host.
+      if (await this.startupStatus(manifest, probe)) return;
+      if (!probe.reportedReady && workerReportedReady(manifest)) {
+        probe.reportedReady = true;
+        deadline = Math.max(deadline, started + timeoutMs + STARTUP_READY_GRACE_MS);
       }
-      try {
-        const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 });
-        if (status.ok && (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true)
-          return;
-      } catch {}
+      if (Date.now() >= deadline) break;
+      if (Date.now() - inspectedAt >= STARTUP_INSPECT_INTERVAL_MS) {
+        const inspected = await this.inspect(manifest);
+        inspectedAt = Date.now();
+        if (inspected.dead) await this.failExitedStartup(manifest, inspected);
+      }
       await pause(50);
     }
+    await this.failStartupTimeout(manifest, probe);
+  }
+  /** One status call. Each try waits longer, since a loaded worker answers slowly. */
+  private async startupStatus(manifest: TuiWorkerManifest, probe: StartupProbe) {
+    const step = Math.min(probe.tries, STARTUP_STATUS_TIMEOUTS_MS.length - 1);
+    probe.tries++;
+    try {
+      const status = await callTuiWorker(
+        manifest,
+        { operation: "status" },
+        { timeoutMs: STARTUP_STATUS_TIMEOUTS_MS[step] },
+      );
+      probe.answered = true;
+      return status.ok && (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true;
+    } catch {
+      return false;
+    }
+  }
+  private async failExitedStartup(
+    manifest: TuiWorkerManifest,
+    inspected: Awaited<ReturnType<TuiWorkerTmux["inspect"]>>,
+  ): Promise<never> {
+    const exit = await this.startupExitDetails(manifest, inspected);
+    if (!exit.authorized)
+      throw new Error(
+        "Worker exited before control became ready. Startup diagnostics were not retained " +
+          "because pane ownership changed.",
+      );
+    const reason = exit.exitSignal ? "worker-signaled-before-ready" : "worker-exited-before-ready";
+    const presentation =
+      manifest.presentation === "foreground-staged" || manifest.presentation === "background"
+        ? manifest.presentation
+        : "unknown";
+    atomicPrivateJson(
+      new TuiWorkerStore(dirname(manifest.sessionFile)).path("startup-failure.json"),
+      {
+        workerEpoch: /^[a-z0-9-]{1,64}$/i.test(manifest.workerEpoch)
+          ? manifest.workerEpoch
+          : "unknown",
+        reason,
+        ...(exit.exitStatus !== undefined ? { exitStatus: exit.exitStatus } : {}),
+        ...(exit.exitSignal !== undefined ? { exitSignal: exit.exitSignal } : {}),
+        launch: {
+          execution: manifest.execution === "rpc-headless" ? "rpc-headless" : "tmux",
+          presentation,
+          launchMode:
+            manifest.launchMode === "guard-only" || manifest.launchMode === "none"
+              ? manifest.launchMode
+              : "unknown",
+        },
+        at: new Date().toISOString(),
+      },
+    );
+    const detail = exit.exitSignal
+      ? `signal ${exit.exitSignal}`
+      : `status ${exit.exitStatus ?? "unknown"}`;
+    throw new Error(`Worker exited before control became ready with ${detail}.`);
+  }
+  /** Records which startup condition was never met, then fails the launch. */
+  private async failStartupTimeout(manifest: TuiWorkerManifest, probe: StartupProbe) {
     // Preserve a bounded diagnosis, never terminal contents (which may contain
     // credentials). Revalidate ownership on both sides of the read-only capture.
-    let reason = "control-not-ready";
+    let reason = startupTimeoutReason(probe);
     try {
       const before = await this.inspect(manifest);
       const p = before.placement;
@@ -1135,12 +1279,49 @@ export class TuiWorkerTmux {
       {
         workerEpoch: manifest.workerEpoch,
         reason,
+        statusTries: probe.tries,
+        reportedReady: probe.reportedReady,
         at: new Date().toISOString(),
       },
     );
     throw new Error(
-      `Worker startup timed out (${reason}). The owned pane and launch artifacts were retained.`,
+      `Worker startup timed out (${reason}).\n${STARTUP_TIMEOUT_DETAIL[reason]}\n` +
+        "Launch artifacts were retained.",
     );
+  }
+  /**
+   * Ends a worker whose launch failed, so no Pi is left running without an owner.
+   * Such a worker never accepted a task. It is asked to exit, then its pane's process
+   * group is signalled, and its dead pane is removed. Liveness comes from /proc, not
+   * tmux, because a slow tmux server is a common cause of the failed start.
+   */
+  async stopFailedStartup(manifest: TuiWorkerManifest, graceMs = STARTUP_STOP_GRACE_MS) {
+    const { panePid, paneProcessToken } = manifest;
+    if (!panePid || !paneProcessToken) throw new Error("Worker process identity is unknown.");
+    if (await processIsAlive(panePid, paneProcessToken)) {
+      // A worker that accepted the exit request gets time to end on its own.
+      const steps = (await requestWorkerExit(manifest)) ? [undefined] : [];
+      for (const signal of [...steps, "SIGTERM", "SIGKILL"] as const) {
+        if (signal) await signalPaneGroup(panePid, paneProcessToken, signal);
+        if (await processEnds(panePid, paneProcessToken, graceMs)) break;
+        if (signal === "SIGKILL") throw new Error("Worker did not exit after SIGKILL.");
+      }
+    }
+    await this.removeDeadPane(manifest).catch(() => undefined);
+  }
+  /** Removes an owned pane only after its process ended. Best effort. */
+  private async removeDeadPane(manifest: TuiWorkerManifest) {
+    const p = requiredPlacement(manifest);
+    const inspected = await this.inspect(manifest);
+    if (inspected.gone || !inspected.dead) return;
+    await this.run(p.socketPath, [
+      "if-shell",
+      "-F",
+      "-t",
+      p.paneId,
+      ownedDeadPaneCondition(manifest, inspected),
+      `kill-pane -t ${p.paneId}`,
+    ]);
   }
   /** Move the entire staged group window, including its local background jobs. */
   async promote(
@@ -1473,13 +1654,7 @@ export class TuiWorkerTmux {
       paneId: placement.paneId,
     });
     const p = placement;
-    const owner =
-      `#{&&:#{==:#{${NONCE}},${p.ownershipNonce}},` + `#{==:#{${GROUP}},${manifest.groupId}}}`;
-    const serverPid = p.serverEpoch.split(":", 1)[0];
-    const panePid =
-      info.panePidAvailable === false ? "#{==:#{pane_pid},}" : `#{==:#{pane_pid},${info.panePid}}`;
-    const condition =
-      `#{&&:#{&&:#{&&:${owner},#{==:#{pid},${serverPid}}},` + `${panePid}},#{pane_dead}}`;
+    const condition = ownedDeadPaneCondition(manifest, info);
     const removed = await this.run(p.socketPath, [
       "if-shell",
       "-F",

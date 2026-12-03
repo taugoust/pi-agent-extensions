@@ -201,6 +201,7 @@ runtimeTests=(
   subagent/tui-native-observe.test.ts
   subagent/group-retention.test.ts
   subagent/retained-goal-lookups.test.ts
+  shared/worker-leftovers.test.ts
   subagent/native-owner-lock.test.ts
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts
@@ -215,6 +216,8 @@ runtimeTests=(
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
   subagent/worktree-reap-manager.test.ts
+  subagent/dead-worker-resume.test.ts
+  subagent/goal-attempt-reap.test.ts
   subagent/tui-worker-tmux-reap-policy.test.ts
   subagent/tui-worker-extension.test.ts
   subagent/goal-parent-notification.test.ts

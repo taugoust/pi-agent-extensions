@@ -9,9 +9,15 @@ import {
 import { requestGoalWorker } from "./goal-rpc.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
-import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
+import {
+  WorktreeReapError,
+  reapOwnedWorktrees,
+  type ReapIdentity,
+  type ReapReport,
+} from "../shared/worktree-reap.ts";
 import { guidanceRebinding, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
 import {
@@ -357,6 +363,18 @@ type RetainedGroupIndex = {
 };
 /** Child states whose execution has ended. */
 const STOPPED_CHILD_STATES = new Set<Child["state"]>(["completed", "failed", "cancelled", "lost"]);
+/** A worker attempt, as the worktree activity check identifies it. */
+type AttemptIdentity = WorktreeIdentity & { attempt?: number };
+/** What a new attempt of a task resumes from. Without a session file it starts the task
+ * afresh. */
+type ResumeFrom = {
+  child: Child;
+  sessionFile?: string;
+  compact: boolean;
+  message?: string;
+  /** Earlier attempts that can no longer run, so they don't hold the task's worktree. */
+  stoppedAttempts?: AttemptIdentity[];
+};
 type NativeOwnerLock = {
   owner: string;
   lock: string;
@@ -408,6 +426,15 @@ const worktreeCleanupResolved = (child: Child) => {
 };
 const finishedGoal = (child: Child) =>
   !!child.spec.assignedGoal && child.assignedGoalStatus === "complete";
+/** A coordinator whose Goal still runs, even if it only waits between turns. */
+const activeGoal = (child: Child) =>
+  !!child.spec?.assignedGoal && child.assignedGoalStatus === "active";
+/** A finished worker of this kind is reaped on its own once its process has ended. */
+const reapableKind = (child: Child) =>
+  !child.spec?.assignedGoal &&
+  !child.spec?.verification?.length &&
+  !child.cleanupWorktreeRequested &&
+  child.spec?.cleanupWorktreesOnReap !== true;
 const sameGoalChild = (linked: any, group: Group, child: Child) =>
   linked?.jobId === group.id &&
   linked.taskId === child.taskId &&
@@ -446,6 +473,20 @@ const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
 };
+/** A refused cleanup's worktrees, kept rather than removed. Nothing is left blocked. */
+function keptAfterRefusal(report: ReapReport): ReapReport {
+  const kept = new Map<string, ReapIdentity & { reason: string }>();
+  for (const row of report.remainingWorktrees)
+    kept.set(row.path, { ...row, reason: "Kept after worktree cleanup was refused" });
+  for (const { requestedRoot: _root, ...row } of report.blocked) kept.set(row.path, row);
+  return {
+    ...report,
+    blocked: [],
+    remaining: [],
+    remainingWorktrees: [],
+    retainedWorktrees: [...kept.values()],
+  };
+}
 const outcomeState = (child: Child) => (child.lastOutcome as any)?.state;
 /** Longest report summary carried in a completion notice. */
 const NOTICE_SUMMARY_CHARS = 900;
@@ -502,8 +543,8 @@ const reportText = (child: Child, report: any) => {
   return (
     result ||
     (child.state === "waiting"
-      ? "Worker turn is idle; task completion has not been reported. " +
-        "Await descendants or send an explicit followup."
+      ? "The worker is idle and has not reported completion. " +
+        "Wait for its descendants or send a follow-up."
       : "")
   );
 };
@@ -1269,6 +1310,17 @@ export class TuiNativeManager {
       return (error as NodeJS.ErrnoException).code === "ENOENT";
     }
   }
+  /** An attempt whose launch failed before any Pi could run: its worker directory was never
+   * made, or its launch gate was never released. */
+  private neverStarted(c: Child): boolean {
+    if (c.started || active(c)) return false;
+    try {
+      lstatSync(c.directory);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    return this.launchGateNotReleased(c);
+  }
   private owned(owner: string, job: string): Group | undefined {
     const g = this.groups.get(job);
     if (g && g.owner !== owner) throw new Error("Subagent belongs to a different Pi session");
@@ -1299,10 +1351,13 @@ export class TuiNativeManager {
     group: Group,
     child: Child,
     skipStopped = false,
+    recorded = false,
   ): boolean {
     let latest: { groupId: string; childId: string; attempt: number } | undefined;
     let ambiguous = false;
-    const skipStoppedLater = skipStopped && child.reaped !== true;
+    // A stopped later attempt never supersedes the attempt its Goal recorded, even once that
+    // recorded attempt is reaped. A reaped attempt the Goal no longer records stays stale.
+    const skipStoppedLater = skipStopped && (child.reaped !== true || recorded);
     const stopped = (retained: RetainedGroupIndex["children"][number]) =>
       retained.reaped === true || STOPPED_CHILD_STATES.has(retained.state ?? "pending");
     const skipped = (retained: RetainedGroupIndex["children"][number]) =>
@@ -1444,6 +1499,15 @@ export class TuiNativeManager {
   }
   /** Never overwrite a live parent's scheduler state. A stopped parent's groups
    * can be reconciled under the same PID/start-token lock, without activating a scheduler. */
+  private holdsOwnLease(owner: string): boolean {
+    const lease = this.ownerLock;
+    if (!lease || lease.owner !== owner || this.owner !== owner) return false;
+    try {
+      return readFileSync(join(lease.lock, lease.ownerFile), "utf8") === lease.contents;
+    } catch {
+      return false;
+    }
+  }
   private ownsObserverLease(owner: string): boolean {
     const lease = this.observerLeases.get(owner);
     if (!lease) return false;
@@ -2109,19 +2173,25 @@ export class TuiNativeManager {
     const cleanup =
       !superseded &&
       (c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true);
+    // A dead coordinator of a Goal that no longer runs in it is reaped even when its worktree
+    // cleanup is refused. Those worktrees are kept, never removed.
+    const keepRefused = cleanup && (await this.deadGoalAttempt(g, c));
+    const reconcile = () => this.reconcileWorktrees(g, c, options, keepRefused);
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
         c.workerSessionId = workerSessionId(manifest.sessionFile);
         if (c.workerSessionId) this.save(g);
       }
-      if (manifest)
+      if (manifest) {
         await this.tmux.reap(manifest, undefined, {
           ...options,
-          ...(cleanup ? { beforeRemove: () => this.reconcileWorktrees(g, c, options) } : {}),
+          ...(cleanup ? { beforeRemove: reconcile } : {}),
         });
-      else if (c.started) throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
-      else if (cleanup) await this.reconcileWorktrees(g, c, options);
+        stopWorkerLeftovers(c.childId);
+      } else if (c.started)
+        throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
+      else if (cleanup) await reconcile();
       // Audit only after all worker cleanup and ownership checks have succeeded.
       if (options.force && c.spec.verification?.length) {
         c.verificationBypasses ??= [];
@@ -2138,7 +2208,7 @@ export class TuiNativeManager {
     } else if (cleanup) {
       // A forced prior reap deliberately retained discoverable worktrees. A
       // later normal retry still reconciles them instead of silently succeeding.
-      await this.reconcileWorktrees(g, c, options);
+      await reconcile();
     }
     // Ordinary profiles release only the worker lease and retain the Git worktree.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
@@ -2172,6 +2242,7 @@ export class TuiNativeManager {
     g: Group,
     c: Child,
     options: { force?: true; reason?: string; allowFinishedWaiters?: true },
+    keepRefused = false,
   ) {
     const owners = new Set<string>();
     const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true);
@@ -2231,10 +2302,79 @@ export class TuiNativeManager {
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
-      throw error;
+      if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
+      c.worktreeCleanup = keptAfterRefusal(error.report);
+      this.save(g);
+      return c.worktreeCleanup;
     } finally {
       for (const release of leases.reverse()) release();
     }
+  }
+  /** A Goal coordinator attempt is reaped on its own once its process is provably gone and its
+   * Goal no longer runs in it. Reap keeps its session and report, so a later resume still
+   * works, and keeps its worktrees unless they were set to be removed on reap. */
+  private async goalAttemptReapsOnItsOwn(owner: string, g: Group): Promise<boolean> {
+    if (!g.background || g.reaping || this.reapReserved || g.children.length !== 1) return false;
+    const c = g.children[0];
+    if (!c.spec.assignedGoal || c.reaped || active(c)) return false;
+    if (!this.goalLeftAttempt(g, c) || !(await this.processGone(c))) return false;
+    return this.descendantsReaped(owner, g);
+  }
+  /** The Goal stopped, finished or was removed, or a newer recorded attempt took it over. A Goal
+   * action still in flight, or a store that can't be read, keeps the attempt. */
+  private goalLeftAttempt(group: Group, child: Child): boolean {
+    const entryId = child.spec.assignedGoal!.entryId;
+    try {
+      const store = delegatedGoalStore(group.owner);
+      const saved = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES) as any;
+      if (saved.sessionId !== group.owner) return false;
+      validateDelegatedGoals(saved.registry);
+      if (pendingGoalIntent(store.intentPath, entryId)) return false;
+      const entry = saved.registry.entries.find((item: any) => item.id === entryId);
+      if (!entry?.child || entry.child.taskId !== child.taskId) return true;
+      if (sameGoalChild(entry.child, group, child)) return entry.status !== "active";
+      // A later attempt the Goal never recorded stays, so it never supersedes the recorded one.
+      return entry.child.attempt > (child.attempt ?? 1);
+    } catch {
+      return false;
+    }
+  }
+  /** The Goal's saved record names exactly this attempt. A store that can't be read says no. */
+  private goalRecordsAttempt(group: Group, child: Child, entryId: string): boolean {
+    try {
+      const store = delegatedGoalStore(group.owner);
+      const saved = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES) as any;
+      if (saved.sessionId !== group.owner) return false;
+      validateDelegatedGoals(saved.registry);
+      const entry = saved.registry.entries.find((item: any) => item.id === entryId);
+      return !!entry?.child && sameGoalChild(entry.child, group, child);
+    } catch {
+      return false;
+    }
+  }
+  /** The worker's pane is dead, or its launch never let a Pi run. */
+  private async processGone(c: Child): Promise<boolean> {
+    try {
+      const m = this.manifest(c);
+      if (!m) return this.neverStarted(c);
+      return (await this.tmux.inspect(m)).dead;
+    } catch {
+      return false;
+    }
+  }
+  /** Every worker started from this group's sessions, at any depth, is reaped. */
+  private descendantsReaped(owner: string, g: Group): boolean {
+    try {
+      return this.descendantGroups(owner, [g]).every((group) =>
+        group.children.every((child) => child.reaped === true),
+      );
+    } catch {
+      return false;
+    }
+  }
+  /** A coordinator attempt whose process is gone, of a Goal that no longer runs in it. */
+  private async deadGoalAttempt(g: Group, c: Child): Promise<boolean> {
+    return !!c.spec.assignedGoal && this.goalLeftAttempt(g, c) && (await this.processGone(c));
   }
   private async reapStoppedDescendants(
     groups: Group[],
@@ -2894,7 +3034,9 @@ export class TuiNativeManager {
         }
       }
       // Recover committed launch after parent death before the initial receipt.
-      if (!c.started && state.readyForPrompts && !g.cancelled) await this.startPrompt(g, c, m);
+      // A launch that already failed stays failed.
+      if (c.state === "launching" && !c.started && state.readyForPrompts && !g.cancelled)
+        await this.startPrompt(g, c, m);
     } catch (error) {
       this.invalidateVerification(
         c,
@@ -2903,22 +3045,100 @@ export class TuiNativeManager {
       );
       c.observationError = `Worker unavailable: ${String(error).slice(0, 300)}`;
       try {
-        if ((await this.tmux.inspect(m)).dead && active(c)) {
-          // A worker that settled and saved its report before it ended finished its work.
-          // One that was still waiting can't be woken any more, so it is lost. A coordinator's
-          // goal decides whether it is done, so a stopped coordinator stays lost here.
-          const finished =
-            !c.spec.assignedGoal && this.settleFromRetained(g, c, true) && c.state !== "waiting";
-          if (!finished) {
-            c.state = "lost";
-            c.error = "Pi exited before reporting settlement";
-          }
-        }
+        if ((await this.tmux.inspect(m)).dead) this.workerGone(g, c);
       } catch {
         /* Retain the causal error and the separate observation failure. */
       }
       // Parent/observer failure alone never marks a live TUI lost.
     }
+  }
+  /** The worker's process is provably gone, so its saved state is final and a failed
+   * observation no longer means it might still run. */
+  private workerGone(g: Group, c: Child): void {
+    if (active(c)) {
+      // A worker that settled and saved its report before it ended finished its work.
+      // One that was still waiting can't be woken any more, so it is lost. A coordinator's
+      // goal decides whether it is done, so a stopped coordinator stays lost here.
+      const finished =
+        !c.spec.assignedGoal && this.settleFromRetained(g, c, true) && c.state !== "waiting";
+      if (!finished) {
+        c.state = "lost";
+        c.error = "Pi exited before reporting settlement";
+      }
+    }
+    c.observationError = undefined;
+    // Like a finished worker that exited: a prompt or resume starts a new attempt.
+    // A coordinator's Goal decides how it resumes, so it is left as it is.
+    if (!c.spec.assignedGoal) c.exited = true;
+  }
+  /** Starts the next attempt of a task whose current attempt can no longer run. That attempt's
+   * worktree lease passes to the new one. */
+  private async launchSuccessor(
+    owner: string,
+    g: Group,
+    c: Child,
+    signal: AbortSignal | undefined,
+    resume: ResumeFrom,
+  ) {
+    if (this.resuming.has(c.taskId) || !this.isCurrentTaskAttempt(owner, g, c))
+      throw new Error("Task already has a successor attempt");
+    this.resuming.add(c.taskId);
+    try {
+      if (c.spec.worktree && !c.reaped) await releaseWorktree(owner, c.taskId, c.childId);
+      return await this.launch(
+        { ...c.spec, displayName: this.canonicalTitle(c), background: true },
+        owner,
+        c.spec.cwd,
+        signal,
+        undefined,
+        { ...resume, stoppedAttempts: this.stoppedAttempts(owner, c.taskId) },
+      );
+    } finally {
+      this.resuming.delete(c.taskId);
+    }
+  }
+  /** Attempts of a task that can no longer run: reaped, ended, or never started. */
+  private stoppedAttempts(owner: string, taskId: string): AttemptIdentity[] {
+    const rows: AttemptIdentity[] = [];
+    for (const group of this.groups.values()) {
+      if (group.owner !== owner) continue;
+      for (const child of group.children) {
+        if (child.taskId !== taskId || active(child)) continue;
+        if (!child.reaped && !child.exited && !this.neverStarted(child)) continue;
+        rows.push({
+          ownerSessionId: owner,
+          taskId,
+          childId: child.childId,
+          attempt: child.attempt,
+        });
+      }
+    }
+    return rows;
+  }
+  /**
+   * Resumes an attempt that failed before it wrote its manifest. Its launch gate was never
+   * released, so no Pi ran. It starts again from the session it resumed, or from its task.
+   */
+  private async relaunchUnstarted(
+    owner: string,
+    g: Group,
+    c: Child,
+    params: any,
+    signal?: AbortSignal,
+  ) {
+    if (!this.neverStarted(c))
+      throw new Error(
+        "Worker has no manifest, and it can't be proven that it never started.\n" +
+          "Start a new task instead.",
+      );
+    // Prompts held for it while it was pending go out with the new attempt.
+    const messages = [...(c.heldPrompts ?? []), params.message].filter(Boolean);
+    return await this.launchSuccessor(owner, g, c, signal, {
+      child: c,
+      sessionFile: c.resumeSessionFile,
+      compact: params.compact === true && c.resumeSessionFile !== undefined,
+      message: messages.length ? messages.join("\n\n") : undefined,
+    });
   }
   private notifyActivity(g: Group, c: Child, sequence: number): void {
     // group/child IDs identify this worker attempt; task IDs may span attempts.
@@ -3002,9 +3222,8 @@ export class TuiNativeManager {
     const task = c.resumeSessionFile
       ? `Continue the retained session, not a new assignment. ` +
         `Latest parent instruction: ${c.resumeMessage ?? "Continue from the saved checkpoint."}`
-      : g.mode === "chain"
-        ? c.spec.task.replaceAll("{previous}", previous)
-        : c.spec.task;
+      : (g.mode === "chain" ? c.spec.task.replaceAll("{previous}", previous) : c.spec.task) +
+        (c.resumeMessage ? `\n\nLatest parent instruction: ${c.resumeMessage}` : "");
     const prompt =
       `Task: ${task}\n\nAcceptance criteria: ${JSON.stringify(c.spec.acceptance ?? [])}\n` +
       heldPromptText(c) +
@@ -3142,7 +3361,7 @@ export class TuiNativeManager {
               running++;
             } catch (error) {
               c.state = "failed";
-              c.error = String(error).slice(0, 1000);
+              c.error = (await this.stopFailedLaunch(c, String(error))).slice(0, 1000);
             }
             this.save(g);
             if (g.mode === "chain") break;
@@ -3150,7 +3369,8 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
-        if (this.reapsOnItsOwn(owner, g)) autoReap.push(g);
+        if (this.reapsOnItsOwn(owner, g) || (await this.goalAttemptReapsOnItsOwn(owner, g)))
+          autoReap.push(g);
       }
       if (
         [...this.groups.values()].some(
@@ -3170,26 +3390,46 @@ export class TuiNativeManager {
     // an explicit reap later.
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
+  /** A failed launch never leaves its worker running without an owner. */
+  private async stopFailedLaunch(c: Child, error: string): Promise<string> {
+    let m: TuiWorkerManifest | undefined;
+    try {
+      m = this.manifest(c);
+    } catch {
+      return error;
+    }
+    if (!m) return error;
+    try {
+      await this.tmux.stopFailedStartup(m);
+      return `${error}\nThe worker was stopped.`;
+    } catch (stopError) {
+      const reason = stopError instanceof Error ? stopError.message : String(stopError);
+      return `${error}\nThe worker could not be stopped: ${reason}`;
+    }
+  }
   /** A background group whose workers all finished, reported and exited has nothing left to do,
    * so it is reaped without a model call. Reap keeps worktrees and the saved reports. */
   private reapsOnItsOwn(owner: string, g: Group): boolean {
     if (!g.background || g.reaping || g.cancelled || this.reapReserved) return false;
     const done = g.children.every(
-      (c) =>
-        c.exited === true &&
-        c.state === "completed" &&
-        !c.reaped &&
-        !c.spec.assignedGoal &&
-        !c.spec.verification?.length &&
-        !c.cleanupWorktreeRequested &&
-        c.spec.cleanupWorktreesOnReap !== true,
+      (c) => c.exited === true && !c.reaped && c.state === "completed" && reapableKind(c),
     );
     if (!done) return false;
+    return this.withoutDescendants(owner, g);
+  }
+  private withoutDescendants(owner: string, g: Group): boolean {
     try {
       return this.descendantGroups(owner, [g], undefined, false, false).length === 0;
     } catch {
       return false;
     }
+  }
+  /** Whether a completion notice may say the worker is reaped on its own. Coordinators,
+   * workers with checks or cleanup, and waiting workers wait for an explicit reap. */
+  private reapsAfterExit(g: Group, c: Child): boolean {
+    if (!g.background || g.cancelled || c.reaped || c.state !== "completed") return false;
+    if (!g.children.every(reapableKind)) return false;
+    return this.withoutDescendants(g.owner, g);
   }
   /** Assignment waits retain reap safety, but final answers still finish a run. */
   private finishedRun(c: Child): boolean {
@@ -3243,6 +3483,58 @@ export class TuiNativeManager {
       }
     return false;
   }
+  /** The coordinator that owns this session stopped before its Goal finished: it was paused,
+   * blocked, cancelled, failed or died. Every attempt bound to the session must have stopped, so
+   * a resumed attempt that still runs keeps its workers. */
+  private async stoppedGoalOwner(owner: string): Promise<boolean> {
+    let stopped = false;
+    for (const group of this.groups.values())
+      for (const child of group.children) {
+        if (child.workerSessionId !== owner || !child.spec.assignedGoal || child.reaped) continue;
+        await this.observe(group, child, true);
+        if (this.goalDone(group, child) || !this.stoppedCoordinator(child)) return false;
+        stopped = true;
+      }
+    return stopped;
+  }
+  /** A coordinator that ended, or idles under a Goal that stopped before it finished, runs no
+   * more turns on its own. */
+  private stoppedCoordinator(child: Child): boolean {
+    if (["cancelled", "failed", "lost"].includes(child.state)) return true;
+    const stoppedGoal = ["paused", "blocked", "usage_limited", "budget_limited"];
+    return (
+      child.state === "waiting" &&
+      !child.observationError &&
+      stoppedGoal.includes(child.assignedGoalStatus ?? "")
+    );
+  }
+  /** Stops a running descendant's turn and its background jobs. */
+  private async abortDescendant(manifest: TuiWorkerManifest): Promise<void> {
+    const aborted = await callTuiWorker(
+      manifest,
+      { operation: "cancel" },
+      { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
+    );
+    if (!aborted.ok)
+      throw new Error(aborted.message || "Descendant cancellation was not confirmed");
+  }
+  /** Records the parent's cancellation once the worker is idle. An aborted turn takes a moment
+   * to unwind, so with retry the worker gets a short while to go idle. */
+  private async cancelIdleDescendant(manifest: TuiWorkerManifest, retry: boolean) {
+    const cancel = () =>
+      callTuiWorker(
+        manifest,
+        { operation: "cancel", idleOnly: true },
+        { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
+      );
+    if (!retry) return await cancel();
+    const deadline = Date.now() + GOAL_EXIT_TIMEOUT_MS;
+    for (;;) {
+      const result = await cancel();
+      if (result.ok || result.code !== "busy" || Date.now() >= deadline) return result;
+      await pause(GOAL_STOP_RETRY_MS);
+    }
+  }
   private async finishedGoalOwner(owner: string): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
@@ -3295,6 +3587,9 @@ export class TuiNativeManager {
   }
   private notifyTerminal(g: Group, c: Child): void {
     if (c.reaped || !this.finishedRun(c)) return;
+    // A coordinator whose Goal is still active only waits between turns. It reports progress
+    // itself, and its completion is sent once the Goal stops.
+    if (activeGoal(c)) return;
     if (c.spec?.verification?.length) {
       let manifest: TuiWorkerManifest | undefined;
       try {
@@ -3336,6 +3631,7 @@ export class TuiNativeManager {
           state: notificationState,
           ...(noticeSummary(c) ? { message: noticeSummary(c) } : {}),
           completion: true,
+          ...(this.reapsAfterExit(g, c) ? { auto_reap: true } : {}),
           through_sequence:
             Number(c.report?.match(/report-(\d+)-[a-f0-9]{16}\.json$/)?.[1]) || c.runSequence || 0,
         }) === true;
@@ -3355,7 +3651,7 @@ export class TuiNativeManager {
     cwd: string,
     signal?: AbortSignal,
     update?: (value: any) => void,
-    resume?: { child: Child; sessionFile: string; compact: boolean; message?: string },
+    resume?: ResumeFrom,
     assignedGoal?: ManagedGoalAssignment,
   ) {
     if (assignedGoal) validateManagedGoalAssignment(assignedGoal);
@@ -3447,7 +3743,7 @@ export class TuiNativeManager {
         attempt: resume ? this.nextTaskAttempt(owner, resume.child) : 1,
         ...(resume
           ? {
-              resumeSessionFile: resume.sessionFile,
+              ...(resume.sessionFile ? { resumeSessionFile: resume.sessionFile } : {}),
               compactBeforePrompt: resume.compact,
               resumeMessage: resume.message,
             }
@@ -3502,7 +3798,9 @@ export class TuiNativeManager {
           workerWorktreeContext(owner),
           resume?.child.childId,
           async (path, supervisors) => {
-            if (await this.worktreeReuseActivity(path, supervisors)) return true;
+            // Earlier attempts of a resumed task that can no longer run don't hold its worktree.
+            const exempt = [...supervisors, ...(resume?.stoppedAttempts ?? [])];
+            if (await this.worktreeReuseActivity(path, exempt)) return true;
             return new HeadlessForegroundManager(
               this.root,
               this.disposition,
@@ -3630,7 +3928,7 @@ export class TuiNativeManager {
         (c.reaped && !retained)
       )
         throw new Error("Managed Goal task/attempt changed");
-      if (!this.isCurrentTaskAttempt(owner, g, c, true))
+      if (!this.isCurrentTaskAttempt(owner, g, c, true, this.goalRecordsAttempt(g, c, entryId)))
         throw new Error("Managed Goal has a successor attempt");
       const m = this.manifest(c);
       if (!m?.assignedGoal || m.assignedGoal.entryId !== entryId)
@@ -3849,7 +4147,8 @@ export class TuiNativeManager {
     }
   }
   /** A finished worker has nothing left to run once its report is saved and its completion is
-   * delivered, so after a grace period for follow-ups its process ends. Its records stay:
+   * delivered, so after a grace period for follow-ups its process ends. A Goal coordinator does
+   * the same once its Goal is complete, paused or taken over by a newer attempt. Its records stay:
    * result still reads the saved report, prompt or resume starts a new attempt from its
    * session, and reap cleans up as usual. */
   private async exitFinishedWorker(g: Group, c: Child) {
@@ -3884,7 +4183,8 @@ export class TuiNativeManager {
       !c.exited &&
       !g.cancelled &&
       !g.reaping &&
-      !c.spec.assignedGoal &&
+      // A coordinator ends too once its Goal left it; the dead attempt is then reaped on its own.
+      (!c.spec.assignedGoal || this.goalLeftAttempt(g, c)) &&
       !c.spec.verification?.length &&
       !c.needsAttention &&
       !c.observationError &&
@@ -4689,7 +4989,7 @@ export class TuiNativeManager {
    * Read-only activity gate for provisioning; exemptions are authenticated
    * supervisor attachments.
    */
-  async worktreeReuseActivity(path: string, supervisors: WorktreeIdentity[]): Promise<boolean> {
+  async worktreeReuseActivity(path: string, supervisors: AttemptIdentity[]): Promise<boolean> {
     const fresh = new TuiNativeManager(this.root, this.disposition, () => false, this.groupLimit);
     if (fresh.inventoryErrors.length)
       throw new Error("Managed subagent activity inventory is unavailable");
@@ -4697,7 +4997,7 @@ export class TuiNativeManager {
   }
   private async inspectWorktreeActivity(
     targetPath: string,
-    supervisors: (WorktreeIdentity & { attempt?: number })[],
+    supervisors: AttemptIdentity[],
   ): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
@@ -4712,6 +5012,8 @@ export class TuiNativeManager {
         )
           continue;
         if (child.reaped === true && !active(child)) continue;
+        // An attempt that never started never used any checkout.
+        if (this.neverStarted(child)) continue;
         let manifest: TuiWorkerManifest | undefined;
         try {
           manifest = this.manifest(child);
@@ -4961,7 +5263,9 @@ export class TuiNativeManager {
   ): Promise<any | undefined> {
     const op = params.operation;
     if (!op) return;
-    if (op === "result" && !retainedReadLocked) {
+    // The retention sweep deletes a group only under its owner's lease. An active
+    // controller holds its own lease, so its result reads need no host-wide lock.
+    if (op === "result" && !retainedReadLocked && !this.holdsOwnLease(owner)) {
       return await new JobStore(this.root).withRetentionLock(async (assertOwned) => {
         await assertOwned();
         return await this.operation(params, owner, signal, true);
@@ -5034,29 +5338,33 @@ export class TuiNativeManager {
         if (params.task_id !== undefined)
           throw new Error("Descendant cancellation requires an exact child_id");
         await this.refresh(owner);
-        if (!(await this.finishedCoordinatorOwner(descendant.owner)))
-          throw new Error("Descendant cancellation requires its finished coordinator");
+        const finishedOwner = await this.finishedCoordinatorOwner(descendant.owner);
+        // Nothing collects the workers of a coordinator that stopped before its Goal finished,
+        // so the parent may stop them, running or not.
+        const stoppedOwner = !finishedOwner && (await this.stoppedGoalOwner(descendant.owner));
+        if (!finishedOwner && !stoppedOwner)
+          throw new Error(
+            "Descendant cancellation requires its finished coordinator or a stopped Goal",
+          );
         const target = descendant.children.find(
           (c) => c.childId === params.child_id || c.taskId === params.task_id,
         );
         if (!target)
           throw new Error("Descendant cancellation requires an exact child_id or task_id");
         await this.observe(descendant, target, true);
-        if (target.needsAttention || !this.finishedRun(target))
+        const idle = !target.needsAttention && this.finishedRun(target);
+        if (!idle && !stoppedOwner)
           throw new Error("Running or unfinished descendants cannot be cancelled by their parent");
         const manifest = this.manifest(target);
         if (!manifest) throw new Error("Descendant worker identity is unavailable");
-        const stopped = await callTuiWorker(
-          manifest,
-          { operation: "cancel", idleOnly: true },
-          { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
-        );
+        if (!idle) await this.abortDescendant(manifest);
+        const stopped = await this.cancelIdleDescendant(manifest, !idle);
         if (!stopped.ok)
           throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
         if ((stopped.data as any)?.parentCancelledIdle !== true)
           throw new Error("Idle descendant cancellation was not durably recorded");
         await this.observeDescendants(owner);
-        return response("Idle descendant cancellation accepted.", {
+        return response("Descendant cancellation accepted.", {
           operation: op,
           job_id: descendant.id,
           child_id: target.childId,
@@ -5176,6 +5484,7 @@ export class TuiNativeManager {
       return;
     }
     let retainedResult = false;
+    let checkpoint = false;
     let stale = false;
     // Selected result reads observe only their selected child, outside the
     // global refresh queue. An unrelated slow worker must not delay a result.
@@ -5222,13 +5531,12 @@ export class TuiNativeManager {
         } else {
           const snapshot = status.data as any;
           if (snapshot.active) this.notifyActivity(selected, child, snapshot.sequence);
-          if (
-            snapshot.active ||
-            snapshot.waitingOnJobs === true ||
-            (Number.isSafeInteger(snapshot.activeJobs) && snapshot.activeJobs > 0) ||
-            !snapshot.lastReport
-          )
+          if (snapshot.active || !snapshot.lastReport)
             return response("Result not ready. Use wait.", { operation: op, job_id: selected.id });
+          // A finished run whose background jobs still run left a checkpoint report.
+          checkpoint =
+            snapshot.waitingOnJobs === true ||
+            (Number.isSafeInteger(snapshot.activeJobs) && snapshot.activeJobs > 0);
           const reportPath = snapshot.lastReport;
           const artifactPath = (path: unknown, kind: string): path is string =>
             typeof path === "string" &&
@@ -5458,8 +5766,9 @@ export class TuiNativeManager {
       const dead = !m || c.reaped || (await this.tmux.inspect(m)).dead;
       if (dead) {
         // A finished worker that exited cleanly takes a prompt as a resume of its session.
-        if ((op !== "resume" && !(op === "prompt" && c.exited)) || !m)
+        if (op !== "resume" && !(op === "prompt" && c.exited))
           throw new Error("Worker is closed; use explicit operation=resume with task_id");
+        if (!m) return await this.relaunchUnstarted(owner, g, c, params, signal);
         if (
           await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
             () => true,
@@ -5482,27 +5791,17 @@ export class TuiNativeManager {
           ) as any;
           if (tombstone.workerEpoch !== m.workerEpoch)
             throw new Error("Old worker death is not verified");
+        } else {
+          // Its process is proven gone above, so its saved state is final.
+          this.workerGone(g, c);
+          this.save(g);
         }
-        if (this.resuming.has(c.taskId) || !this.isCurrentTaskAttempt(owner, g, c))
-          throw new Error("Task already has a successor attempt");
-        this.resuming.add(c.taskId);
-        try {
-          return await this.launch(
-            { ...c.spec, displayName: this.canonicalTitle(c), background: true },
-            owner,
-            c.spec.cwd,
-            signal,
-            undefined,
-            {
-              child: c,
-              sessionFile: m.sessionFile,
-              compact: params.compact ?? requiresCompaction,
-              message: params.message,
-            },
-          );
-        } finally {
-          this.resuming.delete(c.taskId);
-        }
+        return await this.launchSuccessor(owner, g, c, signal, {
+          child: c,
+          sessionFile: m.sessionFile,
+          compact: params.compact ?? requiresCompaction,
+          message: params.message,
+        });
       }
       if (op === "resume" && (params.compact === true || requiresCompaction)) {
         const compacted = await callTuiWorker(
@@ -5569,11 +5868,16 @@ export class TuiNativeManager {
         .filter((c) => c.worktreeCleanup)
         .map((c) => ({ child_id: c.childId, ...c.worktreeCleanup! }));
       const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
+      const kept = cleanup.flatMap((report) => report.retainedWorktrees ?? []);
       const result = response(
         this.text(g) +
           (retained.length
             ? `\nRetained parent-owned worktrees (borrower detached; ` +
               `original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
+            : "") +
+          (kept.length
+            ? `\nKept worktrees whose cleanup was refused. Review them by hand: ` +
+              kept.map((row) => row.path).join(", ")
             : ""),
         {
           operation: op,
@@ -5623,6 +5927,7 @@ export class TuiNativeManager {
         attempt: c.attempt,
         state: c.state,
         retained: retainedResult,
+        checkpoint,
         error: c.error,
         verification: c.verification,
         acceptedDelivery: c.acceptedDelivery,
@@ -5649,6 +5954,7 @@ export class TuiNativeManager {
         attempt: c.attempt,
         artifact: c.report,
         retained: retainedResult,
+        ...(checkpoint ? { checkpoint: true } : {}),
         failed: c.state === "failed" || verificationFailedForDelivery(c),
         ...(!active(c)
           ? {

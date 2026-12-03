@@ -10,7 +10,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
@@ -76,9 +76,30 @@ const scopeKeys = [
   "goalId",
 ] as const;
 const nonce = () => randomBytes(16).toString("hex");
+// Linux sun_path holds 108 bytes including the trailing NUL.
+const SOCKET_PATH_LIMIT = 107;
+const SOCKET_DIRECTORY_PREFIX = "pi-guidance-";
+const socketPathFor = (base: string) =>
+  join(base, `${SOCKET_DIRECTORY_PREFIX}XXXXXX`, "owner.sock");
+/** Directories that may hold the socket, in order of preference. */
+function socketBases(): string[] {
+  const bases = [tmpdir(), process.env.XDG_RUNTIME_DIR, "/tmp"];
+  return [...new Set(bases.filter((base): base is string => !!base && isAbsolute(base)))];
+}
+/** The first base whose socket path fits the Unix socket limit. */
+function socketBase(): string {
+  const bases = socketBases();
+  const fits = bases.find((base) => Buffer.byteLength(socketPathFor(base)) <= SOCKET_PATH_LIMIT);
+  if (fits) return fits;
+  throw new Error(
+    `Guidance socket path is too long in ${bases.join(", ")}.\n` +
+      "Set TMPDIR or XDG_RUNTIME_DIR to a shorter directory.",
+  );
+}
 function removeStaleSocketDirectory(directory: unknown) {
   if (typeof directory !== "string") return;
-  const ours = dirname(directory) === tmpdir() && basename(directory).startsWith("pi-guidance-");
+  const inBase = socketBases().includes(dirname(directory));
+  const ours = inBase && basename(directory).startsWith(SOCKET_DIRECTORY_PREFIX);
   if (ours) rmSync(directory, { recursive: true, force: true });
 }
 const canonical = (value: any): string =>
@@ -290,7 +311,7 @@ export class GuidanceBroker {
   async start(): Promise<void> {
     if (this.closed) throw new Error("Guidance owner closed during startup");
     if (owners.has(this.ownerSessionId)) throw new Error("Guidance owner already active");
-    this.socketDirectory = mkdtempSync(join(tmpdir(), "pi-guidance-"));
+    this.socketDirectory = mkdtempSync(join(socketBase(), SOCKET_DIRECTORY_PREFIX));
     chmodSync(this.socketDirectory, 0o700);
     this.recordSocketDirectory();
     this.server = createServer((socket) => {

@@ -45,6 +45,8 @@ export type QuietUpdate = {
   };
   /** Producer-confirmed background execution terminal state, not task delivery. */
   completion?: boolean;
+  /** The finished worker is reaped on its own after it exits; others need an explicit reap. */
+  auto_reap?: boolean;
   /** Owning-controller generated idle-decision request only, never model input. */
   admission_control?: {
     kind: "idle-decision" | "idle-decision-resolved";
@@ -190,13 +192,20 @@ const SETTLED_STATES = ["delivered", "consumed", "recorded"];
 // Wake message openings.
 const COMPLETION_PREFIX =
   "Background subagent finished. Its message is the worker's summary; read the full result " +
-  "only if you need more. A finished worker is reaped on its own a few minutes later.\n";
+  "only if you need more. ";
 const JOB_COMPLETION_PREFIX =
   "Background job finished. Inspect its output, then reap it when no longer needed.\n";
 const MIXED_COMPLETION_PREFIX =
   "Background work finished. Read each job’s output and reap it when no longer needed. " +
-  "Each subagent's message is its summary; read its full result only if you need more. " +
-  "Finished subagents are reaped on their own.\n";
+  "Each subagent's message is its summary; read its full result only if you need more. ";
+// How a completion's subagents get reaped. Only workers marked auto_reap go on their own.
+const AUTO_REAP_LINE = "A finished worker is reaped on its own a few minutes later.\n";
+const EXPLICIT_REAP_LINE =
+  "Reap it when follow-up is complete. A waiting worker still runs background jobs, so leave " +
+  "it until they end.\n";
+const MIXED_REAP_LINE =
+  "Workers marked auto_reap are reaped on their own. Reap the others when follow-up is " +
+  "complete, and leave a waiting worker until its background jobs end.\n";
 const PROGRESS_PREFIX = "Coordinator progress changed. Review the retained update.\n";
 /** Opening line of every wake message that contains watch alerts. */
 export const WATCH_ALERT_PREFIX =
@@ -412,10 +421,16 @@ function completionPrefix(updates: QuietUpdate[]): string {
   return prefix + (progress ? PROGRESS_PREFIX : "") + finishedPrefix(finished);
 }
 function finishedPrefix(updates: QuietUpdate[]): string {
-  const children = updates.some((u) => u.kind === "subagent"),
+  const children = updates.filter((u) => u.kind === "subagent"),
     jobs = updates.some((u) => u.kind === "job");
-  if (children && jobs) return MIXED_COMPLETION_PREFIX;
-  return children ? COMPLETION_PREFIX : JOB_COMPLETION_PREFIX;
+  if (!children.length) return JOB_COMPLETION_PREFIX;
+  return (jobs ? MIXED_COMPLETION_PREFIX : COMPLETION_PREFIX) + reapLine(children);
+}
+/** Tells the parent which finished subagents still need an explicit reap. */
+function reapLine(children: QuietUpdate[]): string {
+  const automatic = children.filter((u) => u.auto_reap === true).length;
+  if (automatic === children.length) return AUTO_REAP_LINE;
+  return automatic ? MIXED_REAP_LINE : EXPLICIT_REAP_LINE;
 }
 /** Size of a completion/watch wake: message content plus details. */
 function completionBatchBytes(updates: QuietUpdate[]): number {

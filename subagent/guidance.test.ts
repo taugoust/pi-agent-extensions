@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   GuidanceBroker,
   guidanceTarget,
@@ -606,4 +606,62 @@ test("a stale socket directory outside the guidance prefix is left alone", async
   const second = new GuidanceBroker("foreign", root);
   await second.close();
   assert.ok((await readdir(root)).length > 0);
+});
+
+/** Runs body with TMPDIR set to a directory whose socket path would pass the Unix limit. */
+async function withLongTmpdir(
+  runtimeDir: string | undefined,
+  body: (long: string) => Promise<void>,
+) {
+  const short = await mkdtemp(join(tmpdir(), "g-"));
+  const long = join(short, "x".repeat(100 - short.length));
+  await mkdir(long, { recursive: true });
+  const saved = { TMPDIR: process.env.TMPDIR, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
+  process.env.TMPDIR = long;
+  if (runtimeDir) process.env.XDG_RUNTIME_DIR = runtimeDir;
+  else delete process.env.XDG_RUNTIME_DIR;
+  try {
+    await body(long);
+  } finally {
+    for (const [key, value] of Object.entries(saved))
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    await rm(short, { recursive: true, force: true });
+  }
+}
+
+test("a long TMPDIR still gives the owner a socket it can listen on", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-long-"));
+  const runtimeDir = await mkdtemp(join(tmpdir(), "r-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(runtimeDir, { recursive: true, force: true }));
+  await withLongTmpdir(runtimeDir, async () => {
+    const broker = new GuidanceBroker("long-tmpdir", root);
+    try {
+      await broker.start();
+      const binding = broker.bind(identity(broker.ownerSessionId));
+      assert.ok(Buffer.byteLength(binding.socket) < 108);
+      assert.equal(dirname(dirname(binding.socket)), runtimeDir);
+    } finally {
+      await broker.close();
+    }
+  });
+});
+
+test("a crashed owner's socket directory in the fallback base is removed", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-crash-"));
+  const runtimeDir = await mkdtemp(join(tmpdir(), "r-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(runtimeDir, { recursive: true, force: true }));
+  await withLongTmpdir(runtimeDir, async () => {
+    const first = new GuidanceBroker("crashed-fallback", root);
+    const lockFile = (first as any).lockFile as string;
+    await first.close();
+    const leftover = await mkdtemp(join(runtimeDir, "pi-guidance-"));
+    const deadOwner = { pid: 2 ** 22 + 1, token: "gone", socketDirectory: leftover };
+    await writeFile(lockFile, JSON.stringify(deadOwner), { mode: 0o600 });
+    const second = new GuidanceBroker("crashed-fallback", root);
+    await second.close();
+    await assert.rejects(readdir(leftover), { code: "ENOENT" });
+  });
 });

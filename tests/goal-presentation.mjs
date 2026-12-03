@@ -217,30 +217,37 @@ for (const objective of [
             }
           }
           const snapshot = structuredClone(result);
-          assert.deepEqual(result.details.presentation, {
+          const { goal: summary, ...presentation } = result.details.presentation;
+          assert.deepEqual(presentation, {
             version: 1,
             tool: "goal_manage",
             action,
             objective,
           });
+          const live = action !== "pause" && action !== "clear";
+          if (live) assert.equal(summary.status, goal.status, "a status read shows the status");
+          const objectiveLines = objective.split("\n").length;
           for (const expanded of [false, true]) {
             const visible = text(
               f.tool.renderResult(result, { expanded, isPartial: false }, theme, context(args)),
             );
-            assert.equal(visible, `Objective: ${objective}`);
+            assert.ok(visible.startsWith(`Objective: ${objective}`));
+            const extra = visible.split("\n").length - objectiveLines;
+            assert.equal(extra, live ? 1 : 0, "a status read adds one progress line");
             for (const forbidden of [
               previous?.id,
               goal?.id,
               "Required tasks",
               "update_progress",
               "user_authorized",
+              '"revision"',
             ].filter(Boolean))
               assert.equal(visible.includes(forbidden), false);
+            assert.deepEqual(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))), {
+              text: visible,
+              isError: false,
+            });
           }
-          assert.deepEqual(normalizeGoalManageDisplay(JSON.parse(JSON.stringify(result))), {
-            text: `Objective: ${objective}`,
-            isError: false,
-          });
           assert.deepEqual(
             result,
             snapshot,
@@ -386,10 +393,12 @@ test("required task IDs and full control contract remain machine-facing only", a
   assert.ok(plain(result).includes(JSON.stringify(progress.steps)));
   assert.equal(JSON.parse(plain(result)).revision, f.runtime.activeGoal.revision);
   const snapshot = structuredClone(result);
-  assert.equal(
-    text(f.tool.renderResult(result, { expanded: true }, theme, context({ action: "status" }))),
-    "Objective: A concise outcome.",
+  const visible = text(
+    f.tool.renderResult(result, { expanded: true }, theme, context({ action: "status" })),
   );
+  assert.ok(visible.startsWith("Objective: A concise outcome."));
+  assert.ok(visible.includes("0 of 1"), "the user sees how many tasks are done");
+  assert.ok(!visible.includes(progress.steps[0].id), "task ids stay machine-facing");
   assert.deepEqual(result, snapshot);
 });
 
@@ -414,3 +423,48 @@ test(
     }
   },
 );
+
+test("saved goal results show the user a summary and keep JSON for the model", async () => {
+  const f = fixture();
+  const view = {
+    id: "saved-id",
+    objective: "Saved summary outcome",
+    status: "paused",
+    revision: 4,
+    policyRevision: 2,
+    child: null,
+    taskCount: 2,
+    completedTasks: 1,
+    tasks: [
+      { id: "task-one-id", text: "One", status: "completed" },
+      { id: "task-two-id", text: "Two", status: "pending" },
+    ],
+    observation: { error: "stale observation" },
+  };
+  const { tasks: _tasks, observation: _observation, ...brief } = view;
+  globalThis.__paeWorkflowsV1 = {
+    protocol: 1,
+    sessionId: "offline",
+    async manageSavedGoal(params) {
+      if (params.action === "list") return { scope: "saved", goals: [brief], next_offset: null };
+      return { scope: "saved", goal: view };
+    },
+  };
+  try {
+    for (const args of [
+      { scope: "saved", action: "status", goal_id: "saved-id" },
+      { scope: "saved", action: "list" },
+    ]) {
+      const result = await f.execute(args);
+      const payload = JSON.parse(plain(result));
+      assert.equal((payload.goal ?? payload.goals[0]).revision, 4, "the model keeps the JSON");
+      const visible = text(f.tool.renderResult(result, { expanded: true }, theme, context(args)));
+      assert.ok(visible.includes(view.objective), `${args.action} shows the objective`);
+      assert.ok(visible.includes("1 of 2"), `${args.action} shows tasks done`);
+      for (const machine of ['"revision"', "task-one-id", "stale observation", "{"])
+        assert.ok(!visible.includes(machine), `${args.action} hides ${machine}`);
+    }
+  } finally {
+    delete globalThis.__paeWorkflowsV1;
+  }
+});

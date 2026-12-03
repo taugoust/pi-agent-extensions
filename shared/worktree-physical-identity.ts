@@ -44,8 +44,21 @@ export function sameWorktreeBranchIdentity(
     (expected.branchFsType !== undefined && expected.branchFsType !== observed.branchFsType)
   )
     return false;
-  if (expected.branchIdentity === observed.branchIdentity) return true;
-  return expected.branchFsType === undefined && isNfsFileSystemType(observed.branchFsType);
+  // A legacy NFS fingerprint mixes the host's device number into the history digest. A
+  // mismatch can't tell a device change from changed history, so it is refused.
+  return expected.branchIdentity === observed.branchIdentity;
+}
+
+/** True when a legacy snapshot can't be compared with an NFS branch ref. */
+export function unverifiableLegacyNfsBranch(
+  expected: WorktreeBranchIdentity,
+  observed: WorktreeBranchIdentity,
+): boolean {
+  return (
+    expected.branchFsType === undefined &&
+    isNfsFileSystemType(observed.branchFsType) &&
+    expected.branchIdentity !== observed.branchIdentity
+  );
 }
 
 export function sameWorktreePhysicalIdentity(

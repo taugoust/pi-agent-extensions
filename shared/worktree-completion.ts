@@ -1,4 +1,7 @@
-import { sameWorktreeBranchIdentity } from "./worktree-physical-identity.ts";
+import {
+  sameWorktreeBranchIdentity,
+  unverifiableLegacyNfsBranch,
+} from "./worktree-physical-identity.ts";
 
 /** Explicit model-judged completion, not evidence of merge or permission to delete.
  * Host bindings must authenticate the owning session before invoking this API.
@@ -98,6 +101,11 @@ function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | 
     return (
       "Worktree contains remaining files or protected repository state" +
       formatRemainingPaths(s.remainingPaths)
+    );
+  if (s.branchOid && unverifiableLegacyNfsBranch(marker, s))
+    return (
+      "Branch history of this older NFS record can't be verified. " +
+      "Check the branch and remove the worktree by hand."
     );
   if (s.branchOid && !sameWorktreeBranchIdentity(marker, s))
     return "Branch reference history changed since completion";

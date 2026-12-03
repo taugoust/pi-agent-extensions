@@ -21,6 +21,7 @@ import {
   TuiWorkerTmux,
   tuiWorkerLaunchContract,
   processIdentity,
+  processIsAlive,
   launchGateShell,
 } from "./tui-worker-tmux.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
@@ -325,6 +326,203 @@ test("startup timeout retains a safe trust diagnosis rather than terminal secret
     assert.doesNotMatch(text, /private-credential/);
     assert.equal((await stat(join(root, "startup-failure.json"))).mode & 0o777, 0o600);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+/** The fields a status request needs, with the control socket in the given directory. */
+const STARTUP_EPOCH = "c".repeat(32);
+function startupManifest(directory: string): TuiWorkerManifest {
+  return {
+    protocol: 1,
+    ownerSessionId: "owner",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"1".repeat(24)}`,
+    childId: `subagent-child-${"2".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: STARTUP_EPOCH,
+    controlToken: "d".repeat(64),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+    execution: "tmux",
+  } as TuiWorkerManifest;
+}
+
+/** A worker control socket that answers status slowly, as a worker on a loaded host does. */
+async function slowStatusWorker(
+  directory: string,
+  options: { delayMs: number; readyForPrompts: boolean; listenAfterMs?: number },
+) {
+  const net = await import("node:net");
+  const manifest = startupManifest(directory);
+  let answered = 0;
+  const server = net.createServer((socket) => {
+    socket.once("data", (bytes) => {
+      const request = JSON.parse(String(bytes));
+      setTimeout(() => {
+        answered++;
+        const response = {
+          protocol: 1,
+          requestId: request.requestId,
+          workerEpoch: manifest.workerEpoch,
+          ok: true,
+          sequence: 1,
+          receipt: "applied",
+          data: { readyForPrompts: options.readyForPrompts },
+        };
+        if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);
+      }, options.delayMs);
+    });
+  });
+  const listen = () => new Promise<void>((done) => server.listen(manifest.controlSocket, done));
+  const started =
+    options.listenAfterMs === undefined ? listen() : sleep(options.listenAfterMs).then(listen);
+  if (options.listenAfterMs === undefined) await started;
+  return {
+    manifest,
+    answered: () => answered,
+    close: async () => {
+      await started;
+      await new Promise<void>((done) => server.close(() => done()));
+    },
+  };
+}
+
+function liveBackend(inspections: { count: number }) {
+  const backend = new TuiWorkerTmux();
+  const placement = { socketPath: "/fixture/tmux", paneId: "%42" };
+  (backend as any).inspect = async () => {
+    inspections.count++;
+    await sleep(200); // a slow tmux server
+    return { dead: false, placement, panePid: 42 };
+  };
+  (backend as any).run = async () => "";
+  return backend;
+}
+
+test("startup accepts a worker whose status answers slowly under load", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-slow-"));
+  const worker = await slowStatusWorker(root, { delayMs: 800, readyForPrompts: true });
+  try {
+    await liveBackend({ count: 0 }).waitReady(worker.manifest, 4000);
+    assert.ok(worker.answered() >= 1);
+    await assert.rejects(readFile(join(root, "startup-failure.json")), { code: "ENOENT" });
+  } finally {
+    await worker.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("startup gives a worker that reported ready more time to answer", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-reported-"));
+  const worker = await slowStatusWorker(root, {
+    delayMs: 0,
+    readyForPrompts: true,
+    listenAfterMs: 1500,
+  });
+  try {
+    const store = new TuiWorkerStore(root);
+    const state = store.readState();
+    state.events.push({
+      protocol: 1,
+      workerEpoch: STARTUP_EPOCH,
+      sequence: 1,
+      timestamp: new Date().toISOString(),
+      kind: "ready",
+      data: { pid: process.pid, sealed: false },
+    });
+    state.sequence = 1;
+    store.writeState(state);
+    await liveBackend({ count: 0 }).waitReady(worker.manifest, 300);
+    assert.equal(worker.answered(), 1);
+  } finally {
+    await worker.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("startup timeout says the worker never reported ready or answered", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-silent-"));
+  const inspections = { count: 0 };
+  try {
+    await assert.rejects(
+      liveBackend(inspections).waitReady(startupManifest(root), 600),
+      /no-ready-report/,
+    );
+    const diagnostic = JSON.parse(await readFile(join(root, "startup-failure.json"), "utf8"));
+    assert.equal(diagnostic.reason, "no-ready-report");
+    assert.ok(inspections.count >= 1, "a dead pane is still noticed while waiting");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("startup timeout says the worker answered but was never ready for prompts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-not-ready-"));
+  const worker = await slowStatusWorker(root, { delayMs: 0, readyForPrompts: false });
+  try {
+    await assert.rejects(
+      liveBackend({ count: 0 }).waitReady(worker.manifest, 600),
+      /not-ready-for-prompts/,
+    );
+    const diagnostic = JSON.parse(await readFile(join(root, "startup-failure.json"), "utf8"));
+    assert.equal(diagnostic.reason, "not-ready-for-prompts");
+  } finally {
+    await worker.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed startup stops the live worker process group and removes its pane", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-stop-"));
+  // A process group leader, like a tmux pane process, with a child of its own.
+  const child = spawn("sh", ["-c", "trap '' HUP; sleep 60 & wait"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const pid = child.pid!;
+  const exited = new Promise((done) => child.once("exit", done));
+  const token = await processIdentity(pid);
+  const backend = new TuiWorkerTmux();
+  const placement = {
+    socketPath: "/fixture/tmux",
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%42",
+    ownershipNonce: "nonce",
+  };
+  (backend as any).inspect = async () => ({
+    dead: !(await processIsAlive(pid, token)),
+    placement,
+    panePid: pid,
+  });
+  const commands: string[][] = [];
+  (backend as any).run = async (_socket: string, args: string[]) => {
+    commands.push(args);
+    return "";
+  };
+  try {
+    const manifest = {
+      groupId: `subagent-job-${"1".repeat(24)}`,
+      workerEpoch: "epoch",
+      controlSocket: join(root, "missing.sock"),
+      sessionFile: join(root, "session.jsonl"),
+      placement,
+      panePid: pid,
+      paneProcessToken: token,
+    } as TuiWorkerManifest;
+    await backend.stopFailedStartup(manifest, 2000);
+    await exited;
+    assert.equal(await processIsAlive(pid, token), false);
+    const kill = commands.find((args) => args[0] === "if-shell");
+    assert.ok(kill?.includes("kill-pane -t %42"));
+    assert.match(kill!.join(" "), /#\{pane_dead\}/, "only a dead owned pane is removed");
+  } finally {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -831,7 +1029,8 @@ test(
       await t.test("live pane with an empty PID remains malformed", async () => {
         const f = fixture(["owned-nonce|owned-group|0|"]);
         await assert.rejects(f.backend.inspect(liveManifest));
-        assert.equal(f.reads(), 1);
+        // A partial reply is read again a bounded number of times (#358), then fails.
+        assert.equal(f.reads(), 4);
         assert.equal(f.kills(), 0);
       });
       await t.test(
@@ -1398,4 +1597,53 @@ test("launch gate exits without running Pi when the parent is gone", async () =>
 test("launch gate still gives up at its ceiling", async () => {
   const result = await runGate({ maxPolls: 5, act: async () => undefined });
   assert.deepEqual(result, { code: 125, commandRan: false });
+});
+
+const PANE_GROUP = `subagent-job-${"1".repeat(24)}`;
+/** A backend whose pane identity reads come from the given replies, in order. */
+function paneReplies(replies: string[]) {
+  const backend = new TuiWorkerTmux();
+  const placement = {
+    socketPath: "/fixture/tmux",
+    serverEpoch: "1:2",
+    sessionId: "$1",
+    windowId: "@1",
+    paneId: "%42",
+    ownershipNonce: "nonce",
+  };
+  const manifest = {
+    groupId: PANE_GROUP,
+    placement,
+    panePid: 4242,
+  } as TuiWorkerManifest;
+  let reads = 0;
+  (backend as any).run = async () => replies[Math.min(reads++, replies.length - 1)];
+  const inspect = () => (backend as any).inspectPaneIdentity(manifest, placement);
+  return { inspect, reads: () => reads };
+}
+
+test("pane inspection retries a partial reply from a pane being torn down", async () => {
+  const full = `nonce|${PANE_GROUP}|0|4242\n`;
+  const pane = paneReplies([`nonce|${PANE_GROUP}||\n`, full]);
+  assert.deepEqual(await pane.inspect(), { dead: false, panePid: 4242, panePidAvailable: true });
+  assert.equal(pane.reads(), 2);
+});
+
+test("pane inspection fails after a bounded number of partial replies", async () => {
+  const pane = paneReplies([`nonce|${PANE_GROUP}\n`]);
+  await assert.rejects(pane.inspect(), /incomplete/);
+  assert.equal(pane.reads(), 4);
+});
+
+test("pane inspection never retries an ownership mismatch", async () => {
+  const full = `nonce|${PANE_GROUP}|0|4242\n`;
+  const nonce = paneReplies([`other|${PANE_GROUP}|0|4242\n`, full]);
+  await assert.rejects(nonce.inspect(), /nonce changed/);
+  assert.equal(nonce.reads(), 1);
+  const group = paneReplies([`nonce|other|0|4242\n`, full]);
+  await assert.rejects(group.inspect(), /group changed/);
+  assert.equal(group.reads(), 1);
+  const pid = paneReplies([`nonce|${PANE_GROUP}|0|4343\n`, full]);
+  await assert.rejects(pid.inspect(), /PID changed/);
+  assert.equal(pid.reads(), 1);
 });

@@ -155,13 +155,35 @@ export async function validatePlacement(tmux: string, expected: JobPlacement): P
     );
 }
 
+function helperAvailable(helper: readonly string[]): boolean {
+  try {
+    validateRuntimePath(helper[0]!, "python3", constants.X_OK);
+    for (const path of helper.slice(1)) validateRuntimePath(path, "terminal helper");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class TmuxBackend implements JobProcessBackend {
   constructor(
     private readonly store: JobStore,
     private readonly tmuxPath: string,
     private readonly nodePath: string,
     private readonly runnerPath: string,
+    // Prefix that releases the pane terminal before exec'ing the runner (see #254).
+    private readonly terminalHelper?: readonly string[],
   ) {}
+
+  /** The pane command. Without a usable helper the job runs without a controlling terminal. */
+  private runnerCommand(jobDir: string, shell: string): string {
+    const runner =
+      `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ` +
+      `${quote(shell)} 1048576`;
+    const helper = this.terminalHelper;
+    if (!helper?.length || !helperAvailable(helper)) return runner;
+    return `${helper.map(quote).join(" ")} ${runner}`;
+  }
 
   private async run(
     args: string[],
@@ -246,9 +268,7 @@ export class TmuxBackend implements JobProcessBackend {
     if (!options?.infrastructure) {
       const placement = options?.placement ?? (await resolveLocalPlacement(this.tmuxPath));
       await validatePlacement(this.tmuxPath, placement);
-      const runnerCommand =
-        `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ` +
-        `${quote(shell)} 1048576`;
+      const runnerCommand = this.runnerCommand(jobDir, shell);
       const intentPath = `${jobDir}/launch-intent.json`;
       const nonce = randomBytes(32).toString("hex");
       const ownerStart = (await processStartToken(process.pid)).replace("linux-proc:", "");
@@ -376,9 +396,7 @@ export class TmuxBackend implements JobProcessBackend {
       let exists = await this.sessionExists();
       if (!exists) await this.removeStaleSocket(assertOwned);
       const format = "#{window_id}|#{pane_id}|#{pane_pid}";
-      const command =
-        `${quote(this.nodePath)} ${quote(this.runnerPath)} ${quote(jobDir)} ` +
-        `${quote(shell)} 1048576`;
+      const command = this.runnerCommand(jobDir, shell);
       const ownershipToken = randomBytes(16).toString("hex");
       const args = exists
         ? [

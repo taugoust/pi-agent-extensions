@@ -169,10 +169,16 @@ untrusted project settings cannot grant their own trust. This prevents an unseen
 dialog from blocking `session_start` and control-socket creation. No credentials, permissions or
 global defaults change.
 
-Startup timeouts retain a private, epoch-bound `startup-failure.json` with a bounded reason
-classification, never raw terminal text. Observer/RPC failures are separate from the original
-task/launch error. A parallel sibling's launch/readiness failure still cancels the group, but
-cleanup must retain another child's authenticated settled report/outcome and terminal execution
+Startup asks the worker for status before it checks the pane, with per-call timeouts that grow from
+1 to 10 seconds, because a loaded worker answers slowly. A worker whose own state shows a `ready`
+event from a live process gets extra time to answer. Startup timeouts retain a private, epoch-bound
+`startup-failure.json` with a bounded reason that names the unmet condition (`no-ready-report`,
+`status-unanswered`, `not-ready-for-prompts` or `project-trust-prompt`), never raw terminal text. A
+launch that fails after its worker started stops that worker: it is asked to exit, then its pane's
+process group is signalled, then its dead pane is removed. A failed launch is never started later by
+observation, so its status and notice stay failed. Observer/RPC failures are separate from the
+original task/launch error. A parallel sibling's launch/readiness failure still cancels the group,
+but cleanup must retain another child's authenticated settled report/outcome and terminal execution
 result rather than replacing it with that sibling's timeout. This does not retry readiness by
 replaying any task. Missing sockets or panes remain insufficient proof of child-local cleanup; the
 existing reap safeguards still apply.

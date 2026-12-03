@@ -90,6 +90,11 @@ else
     mkdir -p "$out"
 
     ${copyExtensionCommands}
+    ${lib.optionalString hasBackgroundJobs ''
+      # The terminal helper runs on this python3, not whatever is on PATH.
+      printf '{"python3":"%s"}\n' ${lib.escapeShellArg "${pkgs.python3}/bin/python3"} \
+        > "$out/background-job/runtime-tools.json"
+    ''}
     ${lib.optionalString needsSharedRuntime ''
       cp -R ${self}/shared "$out/shared"
       chmod -R u+rwX "$out/shared"
