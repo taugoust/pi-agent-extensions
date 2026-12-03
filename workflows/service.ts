@@ -1390,7 +1390,12 @@ export function createWorkflowService(
       if (r.action === "goals.complete") {
         // The Work tab's Mark complete is the user's own override: no task
         // evidence, blockers, questions or PR conditions are required.
-        const { taskEvidence: _evidence, user_authorized: _authorized, ...request } = r;
+        const {
+          taskEvidence: _evidence,
+          user_authorized: _authorized,
+          checkedPrs: _checked,
+          ...request
+        } = r;
         r = { ...request, user_authorized: true, userOverride: true };
       }
       if (METADATA_GOAL_ACTIONS.includes(r.action)) {
@@ -1551,9 +1556,10 @@ export function createWorkflowService(
     let entry = create ? undefined : findDelegatedEntry(params.goal_id);
     if (!create && !entry) throw new Error("Saved Goal not found in this owner session");
     rejectIfChangedSinceSeen(params.action, entry);
-    if (entry?.status === "active" && (params.action === "pause" || params.action === "resume")) {
+    const lifecycle = ["pause", "resume", "complete"].includes(params.action);
+    if (entry?.status === "active" && lifecycle) {
       // A coordinator that stopped or died reads active until it is observed.
-      // Observe it now, so pause and resume act on its real state.
+      // Observe it now, so pause, resume and complete act on its real state.
       const seen = seenSavedRevisions.get(entry.id);
       await delegated.refresh();
       current();
@@ -1579,7 +1585,11 @@ export function createWorkflowService(
     toolMutation = fence;
     try {
       current();
-      const checkedPrs = create ? await checkedSavedPrs(params.prs ?? [], signal) : undefined;
+      const checkedPrs = create
+        ? await checkedSavedPrs(params.prs ?? [], signal)
+        : params.action === "complete"
+          ? await completionPrChecks(entry!, signal)
+          : undefined;
       current();
       fence.check();
       if (launch) {
@@ -1597,7 +1607,25 @@ export function createWorkflowService(
       if (toolMutation === fence) toolMutation = undefined;
     }
   }
-  function savedGoalCompletion(params: SavedGoalControl) {
+  /** The merge gate's checks for completing a saved goal with recorded PRs. */
+  async function completionPrChecks(entry: SavedEntry, signal?: AbortSignal) {
+    // An active goal is refused before its PRs matter, so don't wait on forge-pr.
+    if (!entry.prs?.length || entry.status === "active") return undefined;
+    try {
+      return await checkedSavedPrs(
+        entry.prs.map((pr) => pr.ref),
+        signal,
+        entry.prs,
+      );
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`Goal completion rejected: its PRs could not be checked.\n${reason}`);
+    }
+  }
+  function savedGoalCompletion(
+    params: SavedGoalControl,
+    checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] },
+  ) {
     const evidence = params.task_evidence;
     const taskEvidence =
       evidence === undefined
@@ -1608,16 +1636,23 @@ export function createWorkflowService(
               evidence: item.evidence,
             })),
           };
-    return { user_authorized: true, summary: params.summary, ...taskEvidence };
+    const prs = checkedPrs === undefined ? {} : { checkedPrs };
+    return { user_authorized: true, summary: params.summary, ...taskEvidence, ...prs };
   }
-  async function checkedSavedPrs(refs: string[], signal?: AbortSignal) {
+  async function checkedSavedPrs(refs: string[], signal?: AbortSignal, previous?: GoalPr[]) {
     const prs: GoalPr[] = [];
     const checks: GoalCheck[] = [];
     for (const input of refs) {
       signal?.throwIfAborted();
       const ref = parsePrRef(input).ref;
       const check = await checkPr(ref, true, signal);
-      prs.push(prFromCheck(ref, check));
+      prs.push(
+        prFromCheck(
+          ref,
+          check,
+          previous?.find((pr) => pr.ref === ref),
+        ),
+      );
       checks.push(gateResult(ref, check));
     }
     return { prs, checks };
@@ -1649,7 +1684,7 @@ export function createWorkflowService(
               : { removeTaskIds: params.remove_task_ids }),
           }
         : {};
-    const completion = params.action === "complete" ? savedGoalCompletion(params) : {};
+    const completion = params.action === "complete" ? savedGoalCompletion(params, checkedPrs) : {};
     return {
       action: action as any,
       requestId: params.request_id!,

@@ -312,6 +312,75 @@ test("saved create carries task status and checked PR metadata across reload", a
   );
 });
 
+/** Points forge-pr at a stub that prints this check result. */
+function stubForgePr(t, root, result) {
+  const forge = join(root, "forge-pr");
+  writeFileSync(forge, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(result)}'\n`);
+  chmodSync(forge, 0o700);
+  const previous = process.env.PI_FORGE_PR_BIN;
+  process.env.PI_FORGE_PR_BIN = forge;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_FORGE_PR_BIN;
+    else process.env.PI_FORGE_PR_BIN = previous;
+  });
+}
+
+test("parent completion of a saved goal requires its PRs merged with green CI", async (t) => {
+  const f = discoveryFixture(t, false);
+  const pr = { pr: "https://github.com/acme/demo/pull/7", title: "Feature", branch: "feat/x" };
+  stubForgePr(t, f.root, { ...pr, verdict: "pending", state: "open", ci: "pending" });
+  const control = (p) => f.service.manageSavedGoal({ scope: "saved", ...p }, f.ctx);
+  const created = await control({
+    action: "create",
+    objective: "Ship the feature as a PR",
+    steps: [{ text: "Open the PR", status: "completed" }],
+    prs: ["github.com/acme/demo#7"],
+    request_id: "create-pr-goal",
+  });
+  const complete = (requestId) =>
+    control({
+      action: "complete",
+      goal_id: created.goal.id,
+      summary: "The feature shipped in its PR.",
+      request_id: requestId,
+    });
+  await assert.rejects(complete("complete-unmerged"), /github\.com\/acme\/demo\/pull\/7/);
+  let status = await control({ action: "status", goal_id: created.goal.id });
+  assert.equal(status.goal.status, "paused");
+
+  stubForgePr(t, f.root, { ...pr, verdict: "ok", state: "merged", ci: "green" });
+  const done = await complete("complete-merged");
+  assert.equal(done.goal.status, "complete");
+  assert.equal(done.goal.prs[0].state, "merged");
+  assert.deepEqual(
+    done.goal.checks.map((check) => check.verdict),
+    ["ok"],
+  );
+});
+
+test("the user's Work-tab override completes a saved goal with an unmerged PR", async (t) => {
+  const f = discoveryFixture(t, false);
+  const pr = { pr: "https://github.com/acme/demo/pull/8" };
+  stubForgePr(t, f.root, { ...pr, verdict: "pending", state: "open", ci: "pending" });
+  const created = await f.service.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "create",
+      objective: "Ship another feature",
+      prs: ["github.com/acme/demo#8"],
+      request_id: "create-override-goal",
+    },
+    f.ctx,
+  );
+  const result = await f.send({
+    action: "goals.complete",
+    expectedGoalId: created.goal.id,
+    expectedEntryRevision: created.goal.revision,
+    summary: "The user marked it done.",
+  });
+  assert.equal(result.delegatedGoals.entries[0].status, "complete");
+});
+
 test("a reloaded registry keeps the saved draft and its checklist IDs", async (t) => {
   const f = discoveryFixture(t, false);
   const before = await f.service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
