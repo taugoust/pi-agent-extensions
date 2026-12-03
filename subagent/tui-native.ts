@@ -3101,11 +3101,13 @@ export class TuiNativeManager {
         "Worker has no manifest, and it can't be proven that it never started.\n" +
           "Start a new task instead.",
       );
+    // Prompts held for it while it was pending go out with the new attempt.
+    const messages = [...(c.heldPrompts ?? []), params.message].filter(Boolean);
     return await this.launchSuccessor(owner, g, c, signal, {
       child: c,
       sessionFile: c.resumeSessionFile,
       compact: params.compact === true && c.resumeSessionFile !== undefined,
-      message: params.message,
+      message: messages.length ? messages.join("\n\n") : undefined,
     });
   }
   private notifyActivity(g: Group, c: Child, sequence: number): void {
