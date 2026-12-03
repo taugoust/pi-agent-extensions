@@ -348,7 +348,13 @@ await scenario("saved goal through plain prompts", async () => {
   await settle(120);
 
   await say("Resume it.");
-  await waitFor("the saved goal to complete", () => saved()?.status === "complete", 480);
+  // The goals file is only written when the parent observes the coordinator, as list does.
+  const coordinatorState = () => groups().find((row) => row.child.childId === coordinator());
+  await waitFor(
+    "the resumed coordinator to finish",
+    () => coordinatorState()?.child.state === "completed",
+    480,
+  );
   check(file("saved.txt") === "saved", "saved.txt is written");
   await settle();
 
@@ -360,6 +366,7 @@ await scenario("saved goal through plain prompts", async () => {
     ),
     "the model listed saved goals",
   );
+  check(saved()?.status === "complete", `the saved goal is complete (${saved()?.status})`);
 
   await say("Reap the finished coordinator and every worker it left.");
   await settle();
