@@ -36,7 +36,7 @@ const PREVIOUS_TODO_DETAILS_VERSION = 2;
 const LEGACY_TODO_DETAILS_VERSION = 1;
 const NON_BLOCKED_STATUSES = ["pending", "in_progress", "completed"] as const;
 const RESUBMIT_GUIDANCE = "Fix the input and retry with the current goal identity and revision.";
-const MAX_OBJECTIVE_LENGTH = 320;
+const MAX_OBJECTIVE_LENGTH = 4000;
 const MAX_TOKEN_BUDGET = 1_000_000;
 const MAX_ID_LENGTH = 128;
 
@@ -193,7 +193,7 @@ function validateCreate(
   const validObjective =
     typeof objective === "string" && objective.trim() && objective.length <= MAX_OBJECTIVE_LENGTH;
   if (!validObjective) {
-    rejectProgress("create requires a concise objective (1–320 characters).");
+    rejectProgress("create requires an objective of 1–4000 characters.");
   }
   if (value.start !== undefined && typeof value.start !== "boolean") {
     rejectProgress("start must be boolean.");

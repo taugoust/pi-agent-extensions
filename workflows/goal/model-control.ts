@@ -55,7 +55,7 @@ const Parameters = Type.Object(
     offset: Type.Optional(
       Type.Integer({ minimum: 0, maximum: 1000, description: "Saved list paging." }),
     ),
-    objective: Type.Optional(Type.String({ minLength: 1, maxLength: 320 })),
+    objective: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
     steps: Type.Optional(ProgressParameters.properties.steps),
     prs: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
