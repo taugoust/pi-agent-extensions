@@ -11,7 +11,12 @@ import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
-import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
+import {
+  WorktreeReapError,
+  reapOwnedWorktrees,
+  type ReapIdentity,
+  type ReapReport,
+} from "../shared/worktree-reap.ts";
 import { guidanceRebinding, pendingGuidance } from "./guidance.ts";
 import { nativeResultReport } from "./result-report.ts";
 import {
@@ -449,6 +454,20 @@ const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
 };
+/** A refused cleanup's worktrees, kept rather than removed. Nothing is left blocked. */
+function keptAfterRefusal(report: ReapReport): ReapReport {
+  const kept = new Map<string, ReapIdentity & { reason: string }>();
+  for (const row of report.remainingWorktrees)
+    kept.set(row.path, { ...row, reason: "Kept after worktree cleanup was refused" });
+  for (const { requestedRoot: _root, ...row } of report.blocked) kept.set(row.path, row);
+  return {
+    ...report,
+    blocked: [],
+    remaining: [],
+    remainingWorktrees: [],
+    retainedWorktrees: [...kept.values()],
+  };
+}
 const outcomeState = (child: Child) => (child.lastOutcome as any)?.state;
 /** Longest report summary carried in a completion notice. */
 const NOTICE_SUMMARY_CHARS = 900;
@@ -2123,6 +2142,10 @@ export class TuiNativeManager {
     const cleanup =
       !superseded &&
       (c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true);
+    // A dead coordinator of a Goal that no longer runs in it is reaped even when its worktree
+    // cleanup is refused. Those worktrees are kept, never removed.
+    const keepRefused = cleanup && (await this.deadGoalAttempt(g, c));
+    const reconcile = () => this.reconcileWorktrees(g, c, options, keepRefused);
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
@@ -2132,10 +2155,10 @@ export class TuiNativeManager {
       if (manifest)
         await this.tmux.reap(manifest, undefined, {
           ...options,
-          ...(cleanup ? { beforeRemove: () => this.reconcileWorktrees(g, c, options) } : {}),
+          ...(cleanup ? { beforeRemove: reconcile } : {}),
         });
       else if (c.started) throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
-      else if (cleanup) await this.reconcileWorktrees(g, c, options);
+      else if (cleanup) await reconcile();
       // Audit only after all worker cleanup and ownership checks have succeeded.
       if (options.force && c.spec.verification?.length) {
         c.verificationBypasses ??= [];
@@ -2152,7 +2175,7 @@ export class TuiNativeManager {
     } else if (cleanup) {
       // A forced prior reap deliberately retained discoverable worktrees. A
       // later normal retry still reconciles them instead of silently succeeding.
-      await this.reconcileWorktrees(g, c, options);
+      await reconcile();
     }
     // Ordinary profiles release only the worker lease and retain the Git worktree.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
@@ -2186,6 +2209,7 @@ export class TuiNativeManager {
     g: Group,
     c: Child,
     options: { force?: true; reason?: string; allowFinishedWaiters?: true },
+    keepRefused = false,
   ) {
     const owners = new Set<string>();
     const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true);
@@ -2245,10 +2269,66 @@ export class TuiNativeManager {
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
-      throw error;
+      if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
+      c.worktreeCleanup = keptAfterRefusal(error.report);
+      this.save(g);
+      return c.worktreeCleanup;
     } finally {
       for (const release of leases.reverse()) release();
     }
+  }
+  /** A Goal coordinator attempt is reaped on its own once its process is provably gone and its
+   * Goal no longer runs in it. Reap keeps its session and report, so a later resume still
+   * works, and keeps its worktrees unless they were set to be removed on reap. */
+  private async goalAttemptReapsOnItsOwn(owner: string, g: Group): Promise<boolean> {
+    if (!g.background || g.reaping || this.reapReserved || g.children.length !== 1) return false;
+    const c = g.children[0];
+    if (!c.spec.assignedGoal || c.reaped || active(c)) return false;
+    if (!this.goalLeftAttempt(g, c) || !(await this.processGone(c))) return false;
+    return this.descendantsReaped(owner, g);
+  }
+  /** The Goal stopped, finished or was removed, or a newer recorded attempt took it over. A Goal
+   * action still in flight, or a store that can't be read, keeps the attempt. */
+  private goalLeftAttempt(group: Group, child: Child): boolean {
+    const entryId = child.spec.assignedGoal!.entryId;
+    try {
+      const store = delegatedGoalStore(group.owner);
+      const saved = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES) as any;
+      if (saved.sessionId !== group.owner) return false;
+      validateDelegatedGoals(saved.registry);
+      if (pendingGoalIntent(store.intentPath, entryId)) return false;
+      const entry = saved.registry.entries.find((item: any) => item.id === entryId);
+      if (!entry?.child || entry.child.taskId !== child.taskId) return true;
+      if (sameGoalChild(entry.child, group, child)) return entry.status !== "active";
+      // A later attempt the Goal never recorded stays, so it never supersedes the recorded one.
+      return entry.child.attempt > (child.attempt ?? 1);
+    } catch {
+      return false;
+    }
+  }
+  /** The worker's pane is dead, or its launch never let a Pi run. */
+  private async processGone(c: Child): Promise<boolean> {
+    try {
+      const m = this.manifest(c);
+      if (!m) return this.neverStarted(c);
+      return (await this.tmux.inspect(m)).dead;
+    } catch {
+      return false;
+    }
+  }
+  /** Every worker started from this group's sessions, at any depth, is reaped. */
+  private descendantsReaped(owner: string, g: Group): boolean {
+    try {
+      return this.descendantGroups(owner, [g]).every((group) =>
+        group.children.every((child) => child.reaped === true),
+      );
+    } catch {
+      return false;
+    }
+  }
+  /** A coordinator attempt whose process is gone, of a Goal that no longer runs in it. */
+  private async deadGoalAttempt(g: Group, c: Child): Promise<boolean> {
+    return !!c.spec.assignedGoal && this.goalLeftAttempt(g, c) && (await this.processGone(c));
   }
   private async reapStoppedDescendants(
     groups: Group[],
@@ -3215,7 +3295,8 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
-        if (this.reapsOnItsOwn(owner, g)) autoReap.push(g);
+        if (this.reapsOnItsOwn(owner, g) || (await this.goalAttemptReapsOnItsOwn(owner, g)))
+          autoReap.push(g);
       }
       if (
         [...this.groups.values()].some(
@@ -5683,11 +5764,16 @@ export class TuiNativeManager {
         .filter((c) => c.worktreeCleanup)
         .map((c) => ({ child_id: c.childId, ...c.worktreeCleanup! }));
       const retained = cleanup.flatMap((report) => report.retainedParentWorktrees ?? []);
+      const kept = cleanup.flatMap((report) => report.retainedWorktrees ?? []);
       const result = response(
         this.text(g) +
           (retained.length
             ? `\nRetained parent-owned worktrees (borrower detached; ` +
               `original owner remains responsible): ${retained.map((row) => row.path).join(", ")}`
+            : "") +
+          (kept.length
+            ? `\nKept worktrees whose cleanup was refused. Review them by hand: ` +
+              kept.map((row) => row.path).join(", ")
             : ""),
         {
           operation: op,

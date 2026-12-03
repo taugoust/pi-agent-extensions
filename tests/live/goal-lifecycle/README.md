@@ -71,3 +71,7 @@ record the parent's cancellation.
 `dead-worker-resume.mjs` runs a background worker in its own worktree and kills its Pi with SIGKILL
 after it finished. Resuming its task must start a new attempt in the same worktree that runs the
 follow-up. Both attempts then reap and leave no process behind.
+
+`paused-attempt-reap.mjs` pauses a Goal while its coordinator runs a long command. The paused
+coordinator exits, and its attempt must then be reaped on its own, keeping its session file and a
+readable report. Resuming the Goal must start a fresh attempt from that session and finish the work.

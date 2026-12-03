@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { TuiWorkerStore, atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
@@ -2238,6 +2239,160 @@ test("resume restarts an attempt that failed before writing its manifest", async
     await assert.rejects(manager.operation({ operation: "resume", task_id: child.taskId }, owner));
     assert.equal(launches.length, 1);
   } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a stopped Goal's dead coordinator attempt is reaped on its own", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-attempt-reap-"));
+  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "goals");
+  await mkdir(join(root, "goals"), { mode: 0o700 });
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const owner = "parent";
+  const entryId = "55555555-5555-4555-8555-555555555555";
+  const assignment = {
+    entryId,
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const taskId = `subagent-task-${"a".repeat(24)}`;
+  const attempt = (digit: string, number: number) => {
+    const directory = join(root, "workers", digit.repeat(24));
+    const store = new TuiWorkerStore(directory, true);
+    const manifest: any = {
+      protocol: 1,
+      ownerSessionId: owner,
+      taskId,
+      runtimeId: `runtime-${digit}`,
+      groupId: `subagent-job-${digit.repeat(24)}`,
+      childId: `subagent-child-${digit.repeat(24)}`,
+      attempt: number,
+      workerEpoch: digit.repeat(32),
+      controlToken: digit.repeat(64),
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+      launchMode: "none",
+      presentation: "background",
+      placement: {
+        socketPath: "/tmp/tmux",
+        serverEpoch: "1:2",
+        sessionId: "$1",
+        windowId: "@1",
+        paneId: `%${digit}`,
+        ownershipNonce: digit.repeat(64),
+      },
+      assignedGoal: assignment,
+      tools: assignment.goalTools,
+    };
+    store.writeManifest(manifest);
+    const header = JSON.stringify({ type: "session", id: `coordinator-${digit}` });
+    writeFileSync(manifest.sessionFile, header + "\n", { mode: 0o600 });
+    const report = store.report(1, { assistant: { stopReason: "stop", content: "paused" } });
+    const child: any = {
+      childId: manifest.childId,
+      taskId,
+      attempt: number,
+      directory,
+      state: "cancelled",
+      started: true,
+      reaped: false,
+      report,
+      spec: { task: "goal", cwd: root, assignedGoal: assignment },
+      operatorCapability: digit.repeat(64),
+      notifiedSequence: 0,
+    };
+    const group: any = {
+      version: 1,
+      id: manifest.groupId,
+      owner,
+      background: true,
+      cancelled: true,
+      mode: "single",
+      launchMode: "none",
+      caller: manifest.placement,
+      children: [child],
+    };
+    manager.groups.set(group.id, group);
+    return { group, child, manifest };
+  };
+  const saveGoal = (status: string, linked: any, intent = false) => {
+    const store = delegatedGoalStore(owner);
+    const entry = {
+      id: entryId,
+      revision: 1,
+      text: "goal",
+      status,
+      tasks: [],
+      child: { taskId, childId: linked.childId, jobId: linked.group.id, attempt: linked.number },
+      tokenBudget: null,
+      tokensUsed: 0,
+      automaticTurns: 0,
+      noProgressTurns: 0,
+      summary: null,
+      waiting: null,
+    };
+    const registry = { version: 1, revision: 1, entries: [entry] };
+    writeFileSync(store.path, JSON.stringify({ sessionId: owner, registry }), { mode: 0o600 });
+    if (intent) {
+      const pending = { requestId: "r", action: "goals.pause", entryId, expectedEntryRevision: 1 };
+      writeFileSync(store.intentPath, JSON.stringify({ sessionId: owner, intent: pending }), {
+        mode: 0o600,
+      });
+    } else rmSync(store.intentPath, { force: true });
+  };
+  const first = attempt("1", 1);
+  const dead = new Set<string>();
+  manager.tmux.inspect = async (m: any) => ({ dead: dead.has(m.childId) });
+  const reaped: string[] = [];
+  manager.tmux.reap = async (m: any) => {
+    reaped.push(m.childId);
+  };
+  const linked = { childId: first.child.childId, group: first.group, number: 1 };
+  try {
+    // An active Goal keeps its attempt, even when its process is gone.
+    saveGoal("active", linked);
+    dead.add(first.child.childId);
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, false);
+    // A paused Goal keeps an attempt whose process may still run, or while an action is in flight.
+    saveGoal("paused", linked);
+    dead.clear();
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, false);
+    dead.add(first.child.childId);
+    saveGoal("paused", linked, true);
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, false);
+    // Paused and gone: the attempt is reaped, and its report and session stay for resume.
+    saveGoal("paused", linked);
+    await manager.refresh(owner);
+    assert.equal(first.child.reaped, true);
+    assert.deepEqual(reaped, [first.child.childId]);
+    assert.ok(readFileSync(first.child.report, "utf8").length > 0);
+    assert.ok(existsSync(first.manifest.sessionFile));
+
+    // A newer recorded attempt took over the Goal, so the older one goes once it is gone.
+    const second = attempt("2", 2);
+    const third = attempt("3", 3);
+    second.child.state = "lost";
+    second.group.cancelled = false;
+    third.child.state = "waiting";
+    third.group.cancelled = false;
+    saveGoal("active", { childId: third.child.childId, group: third.group, number: 3 });
+    dead.add(second.child.childId);
+    await manager.refresh(owner);
+    assert.equal(second.child.reaped, true);
+    assert.equal(third.child.reaped, false, "the running attempt of an active Goal stays");
+  } finally {
+    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }

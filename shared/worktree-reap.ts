@@ -60,6 +60,8 @@ export type ReapReport = {
   remaining: string[];
   remainingWorktrees: ReapIdentity[];
   retainedParentWorktrees: ReapIdentity[];
+  /** Worktrees whose cleanup was refused and that were kept while their dead owner was reaped. */
+  retainedWorktrees?: (ReapIdentity & { reason: string })[];
   audited: boolean;
 };
 export class WorktreeReapError extends Error {
