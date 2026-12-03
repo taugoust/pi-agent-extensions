@@ -57,3 +57,8 @@ pause and resume, then reads the saved Goal's status. It must read complete.
 `finished-exit.mjs` checks that a finished background worker ends its process once its report is
 saved, then is reaped on its own. Its completion notice carries its summary, its report stays
 readable, a prompt starts a new attempt from its session, and no job or process is left behind.
+
+`goal-wait-notice.mjs` has a Goal coordinator start its own background job and wait on it with
+`goal_wait`. While it waits, the parent's session must get no "Background subagent finished" notice
+for it. The Goal then completes once the job ends. The coordinator's finished notice must then ask
+for an explicit reap rather than say it is reaped on its own, and the coordinator reaps.

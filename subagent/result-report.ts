@@ -10,6 +10,8 @@ export function nativeResultReport(
     attempt: number;
     state: string;
     retained?: boolean;
+    /** The run finished but its background jobs still run. */
+    checkpoint?: boolean;
     error?: string;
     verification?: any;
     acceptedDelivery?: boolean;
@@ -27,6 +29,11 @@ export function nativeResultReport(
       (typeof report?.error === "string" ? report.error : "(no visible terminal report)"),
   ];
   if (options.retained) lines.push("Worker status unavailable; retained result may be stale.");
+  if (options.checkpoint)
+    lines.push(
+      "Checkpoint report. The worker still waits on its background jobs, so this is not its " +
+        "final result.",
+    );
   if (options.error) lines.push(`Worker failed: ${scalar(options.error)}`);
   if (options.verificationWarning) lines.push(options.verificationWarning);
   if (options.diagnostics) {

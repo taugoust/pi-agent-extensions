@@ -1560,8 +1560,10 @@ test(
         activeJobs,
         assistant: { stopReason: "toolUse", content: [] },
       });
+      // The finished run left a checkpoint report while its job still runs.
       result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
-      assert.match(result.content[0].text, /not ready/i);
+      assert.equal(result.details.checkpoint, true);
+      assert.match(result.content[0].text, /Primary preserved summary/);
 
       activeJobs = 0;
       worker.consumeJobWake([{ kind: "job", id: pendingJobId }]);

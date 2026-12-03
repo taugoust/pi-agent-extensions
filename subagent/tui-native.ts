@@ -406,6 +406,15 @@ const worktreeCleanupResolved = (child: Child) => {
 };
 const finishedGoal = (child: Child) =>
   !!child.spec.assignedGoal && child.assignedGoalStatus === "complete";
+/** A coordinator whose Goal still runs, even if it only waits between turns. */
+const activeGoal = (child: Child) =>
+  !!child.spec?.assignedGoal && child.assignedGoalStatus === "active";
+/** A finished worker of this kind is reaped on its own once its process has ended. */
+const reapableKind = (child: Child) =>
+  !child.spec?.assignedGoal &&
+  !child.spec?.verification?.length &&
+  !child.cleanupWorktreeRequested &&
+  child.spec?.cleanupWorktreesOnReap !== true;
 const sameGoalChild = (linked: any, group: Group, child: Child) =>
   linked?.jobId === group.id &&
   linked.taskId === child.taskId &&
@@ -3133,21 +3142,24 @@ export class TuiNativeManager {
   private reapsOnItsOwn(owner: string, g: Group): boolean {
     if (!g.background || g.reaping || g.cancelled || this.reapReserved) return false;
     const done = g.children.every(
-      (c) =>
-        c.exited === true &&
-        c.state === "completed" &&
-        !c.reaped &&
-        !c.spec.assignedGoal &&
-        !c.spec.verification?.length &&
-        !c.cleanupWorktreeRequested &&
-        c.spec.cleanupWorktreesOnReap !== true,
+      (c) => c.exited === true && !c.reaped && c.state === "completed" && reapableKind(c),
     );
     if (!done) return false;
+    return this.withoutDescendants(owner, g);
+  }
+  private withoutDescendants(owner: string, g: Group): boolean {
     try {
       return this.descendantGroups(owner, [g], undefined, false, false).length === 0;
     } catch {
       return false;
     }
+  }
+  /** Whether a completion notice may say the worker is reaped on its own. Coordinators,
+   * workers with checks or cleanup, and waiting workers wait for an explicit reap. */
+  private reapsAfterExit(g: Group, c: Child): boolean {
+    if (!g.background || g.cancelled || c.reaped || c.state !== "completed") return false;
+    if (!g.children.every(reapableKind)) return false;
+    return this.withoutDescendants(g.owner, g);
   }
   /** Assignment waits retain reap safety, but final answers still finish a run. */
   private finishedRun(c: Child): boolean {
@@ -3253,6 +3265,9 @@ export class TuiNativeManager {
   }
   private notifyTerminal(g: Group, c: Child): void {
     if (c.reaped || !this.finishedRun(c)) return;
+    // A coordinator whose Goal is still active only waits between turns. It reports progress
+    // itself, and its completion is sent once the Goal stops.
+    if (activeGoal(c)) return;
     if (c.spec?.verification?.length) {
       let manifest: TuiWorkerManifest | undefined;
       try {
@@ -3294,6 +3309,7 @@ export class TuiNativeManager {
           state: notificationState,
           ...(noticeSummary(c) ? { message: noticeSummary(c) } : {}),
           completion: true,
+          ...(this.reapsAfterExit(g, c) ? { auto_reap: true } : {}),
           through_sequence:
             Number(c.report?.match(/report-(\d+)-[a-f0-9]{16}\.json$/)?.[1]) || c.runSequence || 0,
         }) === true;
@@ -5128,6 +5144,7 @@ export class TuiNativeManager {
       return;
     }
     let retainedResult = false;
+    let checkpoint = false;
     let stale = false;
     // Selected result reads observe only their selected child, outside the
     // global refresh queue. An unrelated slow worker must not delay a result.
@@ -5174,13 +5191,12 @@ export class TuiNativeManager {
         } else {
           const snapshot = status.data as any;
           if (snapshot.active) this.notifyActivity(selected, child, snapshot.sequence);
-          if (
-            snapshot.active ||
-            snapshot.waitingOnJobs === true ||
-            (Number.isSafeInteger(snapshot.activeJobs) && snapshot.activeJobs > 0) ||
-            !snapshot.lastReport
-          )
+          if (snapshot.active || !snapshot.lastReport)
             return response("Result not ready. Use wait.", { operation: op, job_id: selected.id });
+          // A finished run whose background jobs still run left a checkpoint report.
+          checkpoint =
+            snapshot.waitingOnJobs === true ||
+            (Number.isSafeInteger(snapshot.activeJobs) && snapshot.activeJobs > 0);
           const reportPath = snapshot.lastReport;
           const artifactPath = (path: unknown, kind: string): path is string =>
             typeof path === "string" &&
@@ -5572,6 +5588,7 @@ export class TuiNativeManager {
         attempt: c.attempt,
         state: c.state,
         retained: retainedResult,
+        checkpoint,
         error: c.error,
         verification: c.verification,
         acceptedDelivery: c.acceptedDelivery,
@@ -5598,6 +5615,7 @@ export class TuiNativeManager {
         attempt: c.attempt,
         artifact: c.report,
         retained: retainedResult,
+        ...(checkpoint ? { checkpoint: true } : {}),
         failed: c.state === "failed" || verificationFailedForDelivery(c),
         ...(!active(c)
           ? {

@@ -489,3 +489,69 @@ for (const failure of ["refused", "thrown"])
       await rm(root, { recursive: true, force: true });
     }
   });
+
+test("a coordinator waiting under an active Goal is not reported finished", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-wait-notice-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const updates: any[] = [];
+  manager.notify = (update: any) => {
+    updates.push(update);
+    return true;
+  };
+  // Every run here ended its turn normally.
+  manager.retainedArtifact = () => ({ assistant: { stopReason: "stop" } });
+  const worker = (name: string, spec: any, state = "completed") => ({
+    childId: `subagent-child-${name.repeat(24)}`,
+    taskId: `subagent-task-${name.repeat(24)}`,
+    attempt: 1,
+    directory: join(root, "workers", name.repeat(24)),
+    state,
+    report: `report-1-${name.repeat(16)}.json`,
+    spec: { task: "fixture", ...spec },
+  });
+  const groupOf = (child: any) => ({
+    id: `subagent-job-${child.childId.slice(-24)}`,
+    owner: "parent",
+    background: true,
+    children: [child],
+  });
+  try {
+    const coordinator: any = worker("a", { assignedGoal: { entryId: "goal" } }, "waiting");
+    coordinator.assignedGoalStatus = "active";
+    const coordinatorGroup = groupOf(coordinator);
+    manager.notifyTerminal(coordinatorGroup, coordinator);
+    assert.equal(updates.length, 0, "a goal_wait turn was reported as finished");
+    // Once the Goal stops, the coordinator's run is reported, and it needs an explicit reap.
+    coordinator.assignedGoalStatus = "blocked";
+    manager.notifyTerminal(coordinatorGroup, coordinator);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].completion, true);
+    assert.notEqual(updates[0].auto_reap, true);
+
+    const plain: any = worker("b", {});
+    manager.notifyTerminal(groupOf(plain), plain);
+    assert.equal(updates.length, 2);
+    assert.equal(updates[1].auto_reap, true, "a plain finished worker is reaped on its own");
+
+    const checked: any = worker("c", { verification: [{ command: "true" }] });
+    checked.verification = { status: "passed" };
+    manager.currentVerification = () => {};
+    manager.notifyTerminal(groupOf(checked), checked);
+    assert.equal(updates.length, 3);
+    assert.notEqual(updates[2].auto_reap, true, "a checked worker waits for an explicit reap");
+
+    // A worker that still waits on its background jobs is not reaped on its own either.
+    const waiting: any = worker("d", {}, "waiting");
+    manager.notifyTerminal(groupOf(waiting), waiting);
+    assert.equal(updates.length, 4);
+    assert.notEqual(updates[3].auto_reap, true);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
