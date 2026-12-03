@@ -127,6 +127,12 @@ export class ManagedGoalStopTimeoutError extends Error {
 
 /** How long a stopped coordinator gets to exit after it is asked to. */
 const GOAL_EXIT_TIMEOUT_MS = 10_000;
+/** How long a finished worker stays up for follow-ups before its process ends. */
+const FINISHED_WORKER_GRACE_MS = 5 * 60_000;
+function finishedWorkerGraceMs(): number {
+  const raw = Number(process.env.PI_SUBAGENT_FINISHED_EXIT_MS);
+  return Number.isSafeInteger(raw) && raw >= 0 ? raw : FINISHED_WORKER_GRACE_MS;
+}
 export async function waitForGoalStop(
   verify: () => Promise<void>,
   timeoutMs = GOAL_STOP_TIMEOUT_MS,
@@ -240,6 +246,12 @@ type Child = {
     | "skipped";
   operatorCapability: string;
   started: boolean;
+  /** The worker finished, its report is saved, and its process ended on request. */
+  /** The terminal token of the last exit attempt, so a refused exit isn't retried. */
+  exitAttempt?: string;
+  /** When the parent first saw this finished run, so it exits only after a grace period. */
+  finishedSince?: { token: string; at: number };
+  exited?: true;
   reaped?: boolean;
   cleanupWorktreeRequested?: boolean;
   worktreeCleanup?: ReapReport;
@@ -2596,6 +2608,8 @@ export class TuiNativeManager {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
+      // A finished worker that exited keeps its saved report and state; nothing is left to ask.
+      if (c.exited) return;
       const result = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 });
       if (!result.ok) {
         c.observationError = result.code;
@@ -2933,6 +2947,7 @@ export class TuiNativeManager {
             g.caller = caller;
         }
         for (const c of g.children) await this.observe(g, c);
+        for (const c of g.children) await this.exitFinishedWorker(g, c);
         if (
           !this.reapReserved &&
           !g.cancelled &&
@@ -3550,11 +3565,24 @@ export class TuiNativeManager {
     const { m } = this.goalManifest(owner, child, entryId, true);
     if ((await this.tmux.inspect(m)).dead) return;
     await this.verifyGoalStopped(owner, child, entryId);
+    await this.exitIdleWorker(m);
+  }
+  /** Ask an idle worker to end its process, then wait until its pane is gone. */
+  private async exitIdleWorker(m: TuiWorkerManifest) {
     const exited = await callTuiWorker(m, { operation: "exit" }, { timeoutMs: 5000 });
-    if (!exited.ok) throw new Error(exited.message || "Coordinator exit was refused");
+    if (!exited.ok) throw new Error(exited.message || "Worker exit was refused");
     await waitForGoalStop(async () => {
       if (!(await this.tmux.inspect(m)).dead) throw new ManagedGoalStopPendingError();
     }, GOAL_EXIT_TIMEOUT_MS);
+  }
+  /** A cancelled coordinator has nothing left to do, so its process ends too. Its records stay
+   * for resume and reap. A worker too old to exit keeps idling as before. */
+  private async exitCancelledCoordinator(m: TuiWorkerManifest) {
+    try {
+      await this.exitIdleWorker(m);
+    } catch (error) {
+      if (!/Unknown worker operation/.test(String(error))) throw error;
+    }
   }
   /** A resumed Goal runs again in this worker, so a stop's cancelled mark no longer applies. */
   goalResumed(owner: string, child: DelegatedGoalChild, entryId: string) {
@@ -3694,6 +3722,51 @@ export class TuiNativeManager {
       }
     }
   }
+  /** A finished worker has nothing left to run once its report is saved and its completion is
+   * delivered, so after a grace period for follow-ups its process ends. Its records stay:
+   * result still reads the saved report, prompt or resume starts a new attempt from its
+   * session, and reap cleans up as usual. */
+  private async exitFinishedWorker(g: Group, c: Child) {
+    if (!this.finishedWorkerCanExit(g, c)) return;
+    const token = terminalToken(c);
+    if (c.finishedSince?.token !== token) {
+      c.finishedSince = { token, at: Date.now() };
+      this.save(g);
+      return;
+    }
+    if (Date.now() - c.finishedSince.at < finishedWorkerGraceMs()) return;
+    let m: TuiWorkerManifest | undefined;
+    try {
+      m = this.manifest(c);
+    } catch {
+      return;
+    }
+    if (!m) return;
+    c.exitAttempt = terminalToken(c);
+    try {
+      if (!(await this.tmux.inspect(m)).dead) await this.exitIdleWorker(m);
+      c.exited = true;
+    } catch {
+      // A busy or older worker keeps running until reap, as before.
+    }
+    this.save(g);
+  }
+  private finishedWorkerCanExit(g: Group, c: Child): boolean {
+    return (
+      c.state === "completed" &&
+      !c.reaped &&
+      !c.exited &&
+      !g.cancelled &&
+      !g.reaping &&
+      !c.spec.assignedGoal &&
+      !c.spec.verification?.length &&
+      !c.needsAttention &&
+      !c.observationError &&
+      c.report !== undefined &&
+      c.terminalNotification === terminalToken(c) &&
+      c.exitAttempt !== terminalToken(c)
+    );
+  }
   private async cancelGroup(g: Group) {
     g.cancelled = true;
     delete g.cancelError;
@@ -3745,6 +3818,7 @@ export class TuiNativeManager {
         if (!stopped.ok)
           throw new Error(stopped.message || "Worker cancellation was not confirmed");
         if (goal) await this.settleCancelledGoal(g.owner, ref, c, goal);
+        if (c.spec.assignedGoal) await this.exitCancelledCoordinator(m);
         c.state = "cancelled";
         delete c.error;
         this.save(g);
@@ -5240,7 +5314,8 @@ export class TuiNativeManager {
         throw new Error("High-context continuation requires compaction");
       const dead = !m || c.reaped || (await this.tmux.inspect(m)).dead;
       if (dead) {
-        if (op !== "resume" || !m)
+        // A finished worker that exited cleanly takes a prompt as a resume of its session.
+        if ((op !== "resume" && !(op === "prompt" && c.exited)) || !m)
           throw new Error("Worker is closed; use explicit operation=resume with task_id");
         if (
           await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
