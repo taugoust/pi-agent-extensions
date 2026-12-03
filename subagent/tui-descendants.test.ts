@@ -1389,3 +1389,129 @@ test("a parent-completed Goal lets its stopped coordinator's workers be cleaned 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("parent cancels a running worker of a coordinator whose Goal stopped", async () => {
+  const f = await fixture();
+  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(f.root, "goals");
+  await mkdir(join(f.root, "goals"), { mode: 0o700 });
+  let childServer: TuiWorkerServer | undefined;
+  let coordinatorServer: TuiWorkerServer | undefined;
+  try {
+    const assignment = {
+      entryId: "33333333-3333-4333-8333-333333333333",
+      policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+      goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+    };
+    f.manifests[0].tools = assignment.goalTools;
+    f.manifests[0].assignedGoal = assignment;
+    f.stores[0].writeManifest(f.manifests[0]);
+    const coordinator = f.groups[0].children[0];
+    coordinator.spec.assignedGoal = assignment;
+    coordinator.reaped = false;
+    coordinator.state = "waiting";
+    f.manager.groups.set(f.groups[0].id, f.groups[0]);
+    atomicPrivateJson(join(f.root, "groups", `${f.groups[0].id}.json`), f.groups[0]);
+    let goalStatus = "active";
+    coordinatorServer = new TuiWorkerServer(f.stores[0], {
+      isIdle: () => true,
+      goalState: () => ({ entryId: assignment.entryId, status: goalStatus }),
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    await coordinatorServer.start();
+    coordinatorServer.settled({ assistant: { stopReason: "stop", content: "waiting" } });
+    // The coordinator's worker is mid-turn. Abort ends the turn.
+    let idle = false;
+    let aborts = 0;
+    childServer = new TuiWorkerServer(f.stores[1], {
+      isIdle: () => idle,
+      send() {},
+      abort() {
+        aborts++;
+        idle = true;
+      },
+      shutdown() {},
+    });
+    await childServer.start();
+    childServer.running(true);
+    f.groups[1].children[0].reaped = false;
+    f.groups[1].children[0].state = "running";
+    f.groups[1].children[0].report = undefined;
+    atomicPrivateJson(join(f.root, "groups", `${f.groups[1].id}.json`), f.groups[1]);
+    const cancel = () =>
+      f.manager.operation({ operation: "cancel", child_id: f.manifests[1].childId }, "session-0");
+
+    // A coordinator whose Goal still runs keeps its workers.
+    await assert.rejects(cancel());
+    assert.equal(aborts, 0);
+    assert.equal(childServer.state.active, true);
+
+    goalStatus = "blocked";
+    const cancelled = await cancel();
+    assert.equal(cancelled.details.child_id, f.manifests[1].childId);
+    assert.equal(aborts, 1);
+    assert.equal(childServer.state.active, false);
+    assert.equal(childServer.state.parentCancelledIdle, true);
+  } finally {
+    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
+    await childServer?.close();
+    await coordinatorServer?.close();
+    await f.close();
+  }
+});
+
+test("parent cancels a worker of a coordinator that died", async () => {
+  const f = await fixture();
+  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(f.root, "goals");
+  await mkdir(join(f.root, "goals"), { mode: 0o700 });
+  let childServer: TuiWorkerServer | undefined;
+  try {
+    const assignment = {
+      entryId: "44444444-4444-4444-8444-444444444444",
+      policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+      goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+    };
+    f.manifests[0].tools = assignment.goalTools;
+    f.manifests[0].assignedGoal = assignment;
+    f.stores[0].writeManifest(f.manifests[0]);
+    const coordinator = f.groups[0].children[0];
+    coordinator.spec.assignedGoal = assignment;
+    coordinator.reaped = false;
+    coordinator.state = "waiting";
+    f.manager.groups.set(f.groups[0].id, f.groups[0]);
+    atomicPrivateJson(join(f.root, "groups", `${f.groups[0].id}.json`), f.groups[0]);
+    // The coordinator's process is gone: nothing listens and its pane is dead.
+    f.manager.tmux.inspect = async (m: any) => ({ dead: m.childId === f.manifests[0].childId });
+    let idle = false;
+    childServer = new TuiWorkerServer(f.stores[1], {
+      isIdle: () => idle,
+      send() {},
+      abort() {
+        idle = true;
+      },
+      shutdown() {},
+    });
+    await childServer.start();
+    childServer.running(true);
+    f.groups[1].children[0].reaped = false;
+    f.groups[1].children[0].state = "running";
+    f.groups[1].children[0].report = undefined;
+    atomicPrivateJson(join(f.root, "groups", `${f.groups[1].id}.json`), f.groups[1]);
+    await f.manager.operation(
+      { operation: "cancel", child_id: f.manifests[1].childId },
+      "session-0",
+    );
+    assert.equal(childServer.state.active, false);
+    assert.equal(childServer.state.parentCancelledIdle, true);
+    assert.equal(f.manager.groups.get(f.groups[0].id).children[0].state, "lost");
+  } finally {
+    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
+    await childServer?.close();
+    await f.close();
+  }
+});

@@ -3213,6 +3213,58 @@ export class TuiNativeManager {
       }
     return false;
   }
+  /** The coordinator that owns this session stopped before its Goal finished: it was paused,
+   * blocked, cancelled, failed or died. Every attempt bound to the session must have stopped, so
+   * a resumed attempt that still runs keeps its workers. */
+  private async stoppedGoalOwner(owner: string): Promise<boolean> {
+    let stopped = false;
+    for (const group of this.groups.values())
+      for (const child of group.children) {
+        if (child.workerSessionId !== owner || !child.spec.assignedGoal || child.reaped) continue;
+        await this.observe(group, child, true);
+        if (this.goalDone(group, child) || !this.stoppedCoordinator(child)) return false;
+        stopped = true;
+      }
+    return stopped;
+  }
+  /** A coordinator that ended, or idles under a Goal that stopped before it finished, runs no
+   * more turns on its own. */
+  private stoppedCoordinator(child: Child): boolean {
+    if (["cancelled", "failed", "lost"].includes(child.state)) return true;
+    const stoppedGoal = ["paused", "blocked", "usage_limited", "budget_limited"];
+    return (
+      child.state === "waiting" &&
+      !child.observationError &&
+      stoppedGoal.includes(child.assignedGoalStatus ?? "")
+    );
+  }
+  /** Stops a running descendant's turn and its background jobs. */
+  private async abortDescendant(manifest: TuiWorkerManifest): Promise<void> {
+    const aborted = await callTuiWorker(
+      manifest,
+      { operation: "cancel" },
+      { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
+    );
+    if (!aborted.ok)
+      throw new Error(aborted.message || "Descendant cancellation was not confirmed");
+  }
+  /** Records the parent's cancellation once the worker is idle. An aborted turn takes a moment
+   * to unwind, so with retry the worker gets a short while to go idle. */
+  private async cancelIdleDescendant(manifest: TuiWorkerManifest, retry: boolean) {
+    const cancel = () =>
+      callTuiWorker(
+        manifest,
+        { operation: "cancel", idleOnly: true },
+        { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
+      );
+    if (!retry) return await cancel();
+    const deadline = Date.now() + GOAL_EXIT_TIMEOUT_MS;
+    for (;;) {
+      const result = await cancel();
+      if (result.ok || result.code !== "busy" || Date.now() >= deadline) return result;
+      await pause(GOAL_STOP_RETRY_MS);
+    }
+  }
   private async finishedGoalOwner(owner: string): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
@@ -5002,29 +5054,33 @@ export class TuiNativeManager {
         if (params.task_id !== undefined)
           throw new Error("Descendant cancellation requires an exact child_id");
         await this.refresh(owner);
-        if (!(await this.finishedCoordinatorOwner(descendant.owner)))
-          throw new Error("Descendant cancellation requires its finished coordinator");
+        const finishedOwner = await this.finishedCoordinatorOwner(descendant.owner);
+        // Nothing collects the workers of a coordinator that stopped before its Goal finished,
+        // so the parent may stop them, running or not.
+        const stoppedOwner = !finishedOwner && (await this.stoppedGoalOwner(descendant.owner));
+        if (!finishedOwner && !stoppedOwner)
+          throw new Error(
+            "Descendant cancellation requires its finished coordinator or a stopped Goal",
+          );
         const target = descendant.children.find(
           (c) => c.childId === params.child_id || c.taskId === params.task_id,
         );
         if (!target)
           throw new Error("Descendant cancellation requires an exact child_id or task_id");
         await this.observe(descendant, target, true);
-        if (target.needsAttention || !this.finishedRun(target))
+        const idle = !target.needsAttention && this.finishedRun(target);
+        if (!idle && !stoppedOwner)
           throw new Error("Running or unfinished descendants cannot be cancelled by their parent");
         const manifest = this.manifest(target);
         if (!manifest) throw new Error("Descendant worker identity is unavailable");
-        const stopped = await callTuiWorker(
-          manifest,
-          { operation: "cancel", idleOnly: true },
-          { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
-        );
+        if (!idle) await this.abortDescendant(manifest);
+        const stopped = await this.cancelIdleDescendant(manifest, !idle);
         if (!stopped.ok)
           throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
         if ((stopped.data as any)?.parentCancelledIdle !== true)
           throw new Error("Idle descendant cancellation was not durably recorded");
         await this.observeDescendants(owner);
-        return response("Idle descendant cancellation accepted.", {
+        return response("Descendant cancellation accepted.", {
           operation: op,
           job_id: descendant.id,
           child_id: target.childId,

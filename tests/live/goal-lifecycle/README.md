@@ -62,3 +62,8 @@ readable, a prompt starts a new attempt from its session, and no job or process 
 `goal_wait`. While it waits, the parent's session must get no "Background subagent finished" notice
 for it. The Goal then completes once the job ends. The coordinator's finished notice must then ask
 for an explicit reap rather than say it is reaped on its own, and the coordinator reaps.
+
+`stopped-coordinator-workers.mjs` lets a Goal coordinator start a long background worker, then stops
+the coordinator before its Goal is done, once by pausing the Goal and once with SIGKILL. Each time
+the parent cancels the worker by `child_id`. The worker's command must stop and the worker must
+record the parent's cancellation.
