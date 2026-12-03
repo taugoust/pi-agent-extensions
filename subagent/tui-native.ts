@@ -2887,8 +2887,11 @@ export class TuiNativeManager {
       try {
         if ((await this.tmux.inspect(m)).dead && active(c)) {
           // A worker that settled and saved its report before it ended finished its work.
-          // One that was still waiting can't be woken any more, so it is lost.
-          if (!this.settleFromRetained(g, c, true) || c.state === "waiting") {
+          // One that was still waiting can't be woken any more, so it is lost. A coordinator's
+          // goal decides whether it is done, so a stopped coordinator stays lost here.
+          const finished =
+            !c.spec.assignedGoal && this.settleFromRetained(g, c, true) && c.state !== "waiting";
+          if (!finished) {
             c.state = "lost";
             c.error = "Pi exited before reporting settlement";
           }

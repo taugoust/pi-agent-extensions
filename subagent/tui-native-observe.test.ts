@@ -2158,6 +2158,24 @@ test("a worker that settled before it ended counts as completed, not lost", asyn
     assert.equal(settled.state, "completed");
     assert.equal(settled.error, undefined);
     assert.equal(midTurn.state, "lost");
+    // A coordinator's goal decides whether it is done, so a stopped one stays lost.
+    const coordinator: any = worker("d", false);
+    coordinator.spec = { ...coordinator.spec, assignedGoal: { entryId: "goal-entry" } };
+    await mkdir(coordinator.directory, { recursive: true, mode: 0o700 });
+    atomicPrivateJson(join(coordinator.directory, "state.json"), {
+      version: 1,
+      sequence: 3,
+      active: false,
+      sealed: false,
+      phase: "settled",
+      receipts: {},
+      events: [],
+      lastReport: { file: "report-2.json" },
+    });
+    delete coordinator.active;
+    group.children.push(coordinator);
+    await manager.observe(group, coordinator);
+    assert.equal(coordinator.state, "lost");
   } finally {
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
