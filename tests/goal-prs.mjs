@@ -552,6 +552,27 @@ test("goal_complete waits for every PR to merge with green CI", async () => {
   f.dispose();
 });
 
+test("completing a paused current goal waits for its PRs too", async () => {
+  const f = fixture();
+  f.create();
+  forge(9, { verdict: "pending", state: "open", ci: "pending" });
+  await f.call("goal_pr", { pr: "github.com/o/r#9" });
+  const paused = { ...f.runtime.activeGoal, status: "paused" };
+  f.runtime.activeGoal = paused;
+  f.runtime.persistGoal(paused);
+  const args = { action: "complete", summary: "Verified the change and its tests" };
+  f.runtime.markGoalSeen();
+  await assert.rejects(f.call("goal_manage", args), /not merged with green CI yet/);
+  assert.equal(f.runtime.activeGoal.status, "paused");
+
+  forge(9, { verdict: "ok", state: "merged", ci: "green" });
+  f.runtime.markGoalSeen();
+  const result = await f.call("goal_manage", args);
+  assert.match(result.content[0].text, /^Goal complete:/);
+  f.runtime.clearCompletionStatusTimer();
+  f.dispose();
+});
+
 test("a waiting goal watches its open PRs and wakes on their events", async () => {
   const f = fixture();
   f.create();
