@@ -31,6 +31,10 @@ Stop a kept root with `node tests/live/goal-lifecycle/ctl.mjs ROOT stop`.
 `orphan-attempt.mjs` covers a Goal whose coordinator was killed, with a stopped later attempt the
 Goal never recorded, as failed resumes leave behind. Resume must launch a new attempt past it.
 
+`failed-resume.mjs` makes one resume fail after it launched a new coordinator, through a test-only
+seam. The failed attempt must leave no process, even after `subagent cancel`. The goal must then
+resume and pause normally, and every attempt must reap with no process left behind.
+
 `interface.mjs` tests the Goal interface the way a user meets it. The parent is a real haiku model
 (`E2E_PARENT_MODEL` defaults to `claude-bridge/claude-haiku-5-5` there) and gets plain prompts and
 `/goal` commands. It covers a current goal run to completion, `/goal pause` and `/goal resume`,
@@ -42,6 +46,6 @@ Scenarios are independent, so one failure does not stop the rest.
 `reap-after-complete.mjs` reaps a coordinator the moment it completes, once plainly and once after
 pause and resume, then reads the saved Goal's status. It must read complete.
 
-`finished-exit.mjs` checks that a finished background worker ends its process once its report
-is saved, then is reaped on its own. Its completion notice carries its summary, its report stays
+`finished-exit.mjs` checks that a finished background worker ends its process once its report is
+saved, then is reaped on its own. Its completion notice carries its summary, its report stays
 readable, a prompt starts a new attempt from its session, and no job or process is left behind.
