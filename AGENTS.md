@@ -39,6 +39,13 @@ agent extensions.
 - Implement timeouts for external processes
 - Handle errors gracefully — never throw from event handlers
 
+## User-Facing Text
+
+- Write messages, notices and errors as short plain sentences.
+- Do not use semicolons, colons or em dashes in prose. Split the clauses into sentences instead.
+- Do not write counts like `worker(s)`. Pick the singular or plural form.
+- Tests check behaviour, not exact message wording. Do not `assert.match` on prose.
+
 ## Issue Tracking
 
 - Track open work as GitHub issues (`gh issue`), not as files in the repository.

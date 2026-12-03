@@ -50,8 +50,6 @@ test("mixed live, stopped and failing workers are reported per child", async () 
   );
   const notice = modeDeliveryNotice(mergeModeDeliveries([result, undefined]))!;
   assert.equal(notice.level, "error");
-  assert.match(notice.text, /not applied to 2 of 5 worker\(s\)/);
-  assert.match(notice.text, /Applied to 1; skipped 2 stopped worker\(s\)/);
   assert.equal(modeDeliveryNotice({ applied: ["a"], stopped: ["b"], failed: [] })!.level, "info");
   assert.equal(modeDeliveryNotice({ applied: [], stopped: [], failed: [] }), undefined);
 });
