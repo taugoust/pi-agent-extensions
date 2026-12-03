@@ -576,6 +576,27 @@ test("a waiting goal watches its open PRs and wakes on their events", async () =
   f.dispose();
 });
 
+test("pushes and repeated CI results don't wake the goal", async () => {
+  const f = fixture();
+  f.create();
+  f.runtime.beginAgentRun(f.runtime.activeGoal.id, "manual");
+  forge(5, { verdict: "pending", state: "open" }, [
+    { event: "ci-green", pr: "u" },
+    { event: "ci-green", pr: "u" },
+    { event: "push", pr: "u" },
+    { event: "ci-failed", pr: "u" },
+  ]);
+  await f.call("goal_pr", { pr: "github.com/o/r#5" });
+  await f.call("goal_wait", { reason: "Waiting for CI" });
+  const prEvents = () => f.messages.filter(([message]) => message.customType === "goal-pr-event");
+  for (let i = 0; i < 50 && prEvents().length < 2; i++) await delay(20);
+  await delay(100);
+  const texts = prEvents().map(([message]) => message.content);
+  assert.equal(texts.length, 2, `only real changes wake the goal: ${texts.join(" | ")}`);
+  assert.equal(f.runtime.activeGoal.prs[0].ci, "failed");
+  f.dispose();
+});
+
 test("watchers stop when the goal stops waiting", async () => {
   const f = fixture();
   f.create();

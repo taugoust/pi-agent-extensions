@@ -173,9 +173,17 @@ export function applyPrEvent(pr: GoalPr, event: PrEvent): GoalPr | undefined {
   }
 }
 
-/** Events worth waking the goal for. `watching` and `error` are not. */
-export const isWakeEvent = (event: PrEvent) =>
-  event.event !== "watching" && event.event !== "error";
+/** Events that only refresh the stored PR. A push marks CI pending; the coordinator learns the
+ * outcome from the later ci-green or ci-failed. */
+const QUIET_EVENTS = new Set(["watching", "error", "push"]);
+
+/** Events worth waking the goal for: a review or comment, or a change to the PR's state or CI.
+ * A repeat of what is already stored (CI green again) does not wake it. */
+export function isWakeEvent(event: PrEvent, before?: GoalPr, after?: GoalPr): boolean {
+  if (QUIET_EVENTS.has(event.event)) return false;
+  if (!before || !after) return true;
+  return before.state !== after.state || before.ci !== after.ci;
+}
 
 /** One `forge-pr watch` process per open PR of a waiting goal. The goal runtime
  * calls `sync` whenever the goal changes, so watchers start and stop with the wait. */
