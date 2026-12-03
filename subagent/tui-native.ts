@@ -104,6 +104,37 @@ import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** How long a prompt or read waits for the shared refresh before going ahead without it. */
+const BOUNDED_REFRESH_MS = 10_000;
+/** These operations check their own target, so a slow refresh of other workers can't hold them. */
+const BOUNDED_REFRESH_OPS = new Set(["prompt", "status", "output", "list", "tasks"]);
+const STALE_VIEW_NOTE =
+  "\nOther workers' state may be out of date: a subagent operation is still running.";
+/** True when work settles within ms. The work keeps running either way. */
+export async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([work.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+/** Add the stale-view note to a tool response's text. */
+function withStaleNote<T extends { content: Array<{ type: string; text?: string }> }>(
+  result: T,
+  stale: boolean,
+): T {
+  if (!stale) return result;
+  const [first, ...rest] = result.content;
+  if (first?.type !== "text") return result;
+  return {
+    ...result,
+    content: [{ ...first, text: `${first.text ?? ""}${STALE_VIEW_NOTE}` }, ...rest],
+  };
+}
 // A cancelled model turn can take a while to unwind under load.
 const GOAL_STOP_TIMEOUT_MS = 30_000;
 const GOAL_STOP_RETRY_MS = 100;
@@ -5044,6 +5075,7 @@ export class TuiNativeManager {
       return;
     }
     let retainedResult = false;
+    let stale = false;
     // Selected result reads observe only their selected child, outside the
     // global refresh queue. An unrelated slow worker must not delay a result.
     if (op === "result" && selected) {
@@ -5157,21 +5189,28 @@ export class TuiNativeManager {
           this.currentVerification(child, manifest);
         }
       }
+    } else if (BOUNDED_REFRESH_OPS.has(op)) {
+      // A slow operation in the shared queue (a launch, a cancel) must not hold a prompt for
+      // hours. Go ahead with the last known state instead.
+      stale = !(await settlesWithin(this.refresh(owner), BOUNDED_REFRESH_MS));
     } else await this.refresh(owner);
     if (op === "list" || op === "tasks")
-      return response(
-        [
-          ...ownedGroups.slice(-(params.limit ?? 20)).map((g) => this.text(g)),
-          ...descendants
-            .filter((g) => g.children.some((c) => !c.reaped))
-            .map((g) => `Descendant: ${this.text(g)}`),
-        ].join("\n\n"),
-        {
-          operation: op,
-          groups: ownedGroups.map((g) => this.publicGroup(g)),
-          descendants: descendants.map((g) => this.publicGroup(g)),
-          ...(op === "tasks" ? { tasks: this.taskList(owner) } : {}),
-        },
+      return withStaleNote(
+        response(
+          [
+            ...ownedGroups.slice(-(params.limit ?? 20)).map((g) => this.text(g)),
+            ...descendants
+              .filter((g) => g.children.some((c) => !c.reaped))
+              .map((g) => `Descendant: ${this.text(g)}`),
+          ].join("\n\n"),
+          {
+            operation: op,
+            groups: ownedGroups.map((g) => this.publicGroup(g)),
+            descendants: descendants.map((g) => this.publicGroup(g)),
+            ...(op === "tasks" ? { tasks: this.taskList(owner) } : {}),
+          },
+        ),
+        stale,
       );
     if (op === "wait_any" || op === "wait_all") {
       const waited = await waitForGroupSnapshot(
@@ -5393,18 +5432,21 @@ export class TuiNativeManager {
           await this.refresh(owner);
         }
       }
-      return response(
-        this.text(g, params.wait_for_response === true) +
-          (result.receipt === "queued" ? "\nPrompt queued for delivery." : ""),
-        {
-          operation: op,
-          group: this.publicGroup(g),
-          job_id: g.id,
-          child_id: c.childId,
-          prompt_receipt: result.receipt,
-          prompt_request_id: result.requestId,
-          prompt_sequence: result.sequence,
-        },
+      return withStaleNote(
+        response(
+          this.text(g, params.wait_for_response === true) +
+            (result.receipt === "queued" ? "\nPrompt queued for delivery." : ""),
+          {
+            operation: op,
+            group: this.publicGroup(g),
+            job_id: g.id,
+            child_id: c.childId,
+            prompt_receipt: result.receipt,
+            prompt_request_id: result.requestId,
+            prompt_sequence: result.sequence,
+          },
+        ),
+        stale,
       );
     }
     if (op === "cancel") await this.serial(() => this.cancelGroup(g));
@@ -5525,10 +5567,13 @@ export class TuiNativeManager {
       this.evictRetainedGroups(owner);
       return result;
     }
-    return response(this.text(g, op === "output"), {
-      operation: op,
-      job_id: g.id,
-      group: this.publicGroup(g),
-    });
+    return withStaleNote(
+      response(this.text(g, op === "output"), {
+        operation: op,
+        job_id: g.id,
+        group: this.publicGroup(g),
+      }),
+      stale,
+    );
   }
 }

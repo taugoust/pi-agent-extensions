@@ -1202,3 +1202,28 @@ test("the group index watcher does not keep the process alive", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a status read doesn't wait for a stuck refresh of other workers", async () => {
+  const { root } = fixture();
+  try {
+    const record = retainedReport(root, group(root, 1));
+    persist(root, record);
+    const manager: any = new TuiNativeManager(
+      root,
+      () => "native",
+      () => false,
+      16,
+    );
+    manager.owner = record.owner;
+    manager.refresh = () => new Promise(() => {});
+    const started = Date.now();
+    const result = await manager.operation(
+      { operation: "status", job_id: record.id },
+      record.owner,
+    );
+    assert.ok(Date.now() - started < 15_000);
+    assert.match(result.content[0].text, /may be out of date/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
