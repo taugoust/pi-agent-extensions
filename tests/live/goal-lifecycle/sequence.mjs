@@ -176,7 +176,7 @@ check(
 );
 snapshot("04-resumed-after-cancel");
 
-// 5. Hard kill (loss), then resume.
+// 5. Hard kill (loss), cancel the dead coordinator, then resume.
 await waitFor(
   "the coordinator to be busy again",
   () =>
@@ -193,6 +193,11 @@ for (const pid of killed)
   } catch {}
 log(`killed coordinator processes ${killed.join(" ")}`);
 await sleep(5000);
+check(coordinatorPids(goalId).length === 0, "the killed coordinator is gone");
+r = await call("subagent", { operation: "cancel", job_id: coordinatorRow(goalId).group.id });
+check(r.ok, "cancel of a dead coordinator");
+check((await goalStatus(goalId))?.status === "paused", "goal is paused after dead cancel");
+check(coordinatorPids(goalId).length === 0, "dead cancel starts nothing");
 r = await call("goal_manage", { action: "resume", scope: "saved", goal_id: goalId });
 check(r.ok && json(r.body)?.goal?.status === "active", "resume after hard kill");
 coordinator = coordinatorRow(goalId);
