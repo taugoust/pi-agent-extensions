@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TuiNativeManager } from "./tui-native.ts";
+import { TuiNativeManager, heldPromptText } from "./tui-native.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -150,3 +150,59 @@ for (const kind of ["tui", "headless"] as const) {
     },
   );
 }
+
+test("a prompt to a pending worker is held and sent with its task", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-prompt-pending-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const now = new Date().toISOString();
+  const child = {
+    childId: `subagent-child-${"c".repeat(24)}`,
+    taskId: `subagent-task-${"a".repeat(24)}`,
+    attempt: 1,
+    directory: join(root, "worker"),
+    spec: { task: "queued task", cwd: root },
+    state: "pending",
+    started: false,
+    createdAt: now,
+    updatedAt: now,
+    notifiedSequence: 0,
+    operatorCapability: "f".repeat(64),
+  };
+  const group = {
+    id: `subagent-job-${"b".repeat(24)}`,
+    owner: "parent",
+    background: true,
+    mode: "parallel",
+    launchMode: "none",
+    createdAt: now,
+    children: [child],
+  };
+  manager.owner = "parent";
+  manager.groups.set(group.id, group);
+  manager.manifest = () => undefined;
+  manager.refresh = async () => {};
+  manager.save = () => {};
+  let launches = 0;
+  manager.launch = async () => {
+    launches++;
+    throw new Error("unexpected relaunch");
+  };
+  try {
+    const request = { operation: "prompt", child_id: child.childId, message: "Also say hi" };
+    const result = await manager.operation(request, "parent");
+    assert.equal(result.details.prompt_receipt, "held");
+    assert.deepEqual((child as any).heldPrompts, ["Also say hi"]);
+    assert.equal(launches, 0, "a held prompt never starts another attempt");
+    assert.match(heldPromptText(child as any), /Also say hi/);
+    await assert.rejects(manager.operation({ ...request, message: "  " }, "parent"));
+  } finally {
+    manager.groups.clear();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});

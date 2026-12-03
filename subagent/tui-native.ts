@@ -256,6 +256,8 @@ type RetainedWorkerProof = {
   directoryIno: string;
 };
 type Child = {
+  /** Parent prompts sent before the worker started, delivered with its task. */
+  heldPrompts?: string[];
   childId: string;
   taskId: string;
   attempt: number;
@@ -423,6 +425,13 @@ function pendingGoalIntent(path: string, entryId: string): boolean {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     return true;
   }
+}
+const MAX_HELD_PROMPTS = 8;
+/** Prompts the parent sent before the worker started, as part of its first message. */
+export function heldPromptText(c: { heldPrompts?: string[] }): string {
+  if (!c.heldPrompts?.length) return "";
+  const lines = c.heldPrompts.map((message) => `- ${message}`).join("\n");
+  return `\nThe parent added these instructions before you started:\n${lines}\n`;
 }
 /** The checkout a pending worker will launch in, resolved like a launched one. */
 function pendingCheckout(child: Child): string {
@@ -2932,6 +2941,28 @@ export class TuiNativeManager {
       this.save(g);
     }
   }
+  /** Keeps a prompt for a worker that hasn't started, to send with its task. */
+  private holdPrompt(g: Group, c: Child, message: string | undefined, stale: boolean) {
+    if (!message?.trim())
+      throw new Error("A prompt for a worker that hasn't started needs a message");
+    if ((c.heldPrompts?.length ?? 0) >= MAX_HELD_PROMPTS)
+      throw new Error("Too many prompts are waiting for this worker to start");
+    c.heldPrompts = [...(c.heldPrompts ?? []), message.slice(0, 64 * 1024)];
+    this.save(g);
+    return withStaleNote(
+      response(
+        this.text(g) + "\nThe worker hasn't started yet. It gets this prompt with its task.",
+        {
+          operation: "prompt",
+          group: this.publicGroup(g),
+          job_id: g.id,
+          child_id: c.childId,
+          prompt_receipt: "held",
+        },
+      ),
+      stale,
+    );
+  }
   private async startPrompt(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
     if (
       this.closed ||
@@ -2976,6 +3007,7 @@ export class TuiNativeManager {
         : c.spec.task;
     const prompt =
       `Task: ${task}\n\nAcceptance criteria: ${JSON.stringify(c.spec.acceptance ?? [])}\n` +
+      heldPromptText(c) +
       `Report useful findings with notify_parent and your outcome with task_outcome. ` +
       `A delivered outcome runs configured verification before completion; ` +
       `failures are reported back for correction. ` +
@@ -2988,6 +3020,7 @@ export class TuiNativeManager {
     );
     if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
     this.notifyActivity(g, c, accepted.sequence);
+    delete c.heldPrompts;
     c.started = true;
     c.state = "running";
     this.save(g);
@@ -5419,6 +5452,9 @@ export class TuiNativeManager {
       const requiresCompaction = c.requiresCompaction === true;
       if (op === "resume" && requiresCompaction && params.compact === false)
         throw new Error("High-context continuation requires compaction");
+      // A pending worker hasn't started yet. Its prompt goes out with its task.
+      if (op === "prompt" && c.state === "pending" && !m && !g.cancelled)
+        return this.holdPrompt(g, c, params.message, stale);
       const dead = !m || c.reaped || (await this.tmux.inspect(m)).dead;
       if (dead) {
         // A finished worker that exited cleanly takes a prompt as a resume of its session.
