@@ -27,7 +27,7 @@ fi
 cp -rL "$real_agent/extensions/." "$agent/extensions/"
 chmod -R u+w "$agent"
 # Extensions under test come from the source checkout.
-tested="workflows shared subagent subagent-finalizer progress questionnaire background-job"
+tested="workflows shared subagent subagent-finalizer progress questionnaire background-job permission-gate"
 for directory in $tested; do
   rm -rf "${agent:?}/extensions/$directory"
   mkdir -p "$agent/extensions/$directory"

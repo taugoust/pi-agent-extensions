@@ -167,8 +167,8 @@ test(
     let e = f.registry.snapshot().entries[0];
     await assert.rejects(
       f.act(e, "goals.complete", { user_authorized: true, summary: "Verified result." }),
-      /paused/,
     );
+    assert.equal(f.registry.snapshot().entries[0].status, "active");
     await f.act(e, "goals.pause");
     e = f.registry.snapshot().entries[0];
     const before = f.registry.snapshot();

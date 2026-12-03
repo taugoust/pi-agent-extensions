@@ -107,7 +107,14 @@ type Params = Static<typeof Parameters>;
 const text = (value: string) => [{ type: "text" as const, text: value }];
 
 /** Keep successful saved creation's paused state and next action explicit. */
+/** Told on start and resume, so the parent hands the work over instead of doing it too. */
+const COORDINATOR_OWNS_WORK =
+  "A coordinator now does this goal's work. Don't do that work yourself or check on it. " +
+  "You are told when it finishes or needs you.";
+
 function savedGoalOutput(action: string, result: any): string {
+  if (action === "start" || action === "resume")
+    return JSON.stringify({ ...result, message: COORDINATOR_OWNS_WORK });
   if (action !== "create") return JSON.stringify(result);
   const goalId = result.goal.id;
   const message =
@@ -297,6 +304,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
           "updates never resume a goal.",
         "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
           "summary. Don't resume it first.",
+        "A running saved goal belongs to its coordinator, which completes it. Don't pause or " +
+          "complete it yourself unless the user asks.",
       ],
       parameters: Parameters,
       renderCall(args, theme) {

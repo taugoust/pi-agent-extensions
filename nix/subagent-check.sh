@@ -36,6 +36,8 @@ sources=(
   shared/quiet-state.ts
   shared/idle-admission.ts
   shared/quiet-state.test.ts
+  shared/root-prompt-relay.ts
+  shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
   subagent/foreground-handoff.ts
@@ -73,6 +75,8 @@ compileSources=(
   subagent/dashboard.ts
   subagent/dashboard.test.ts
   shared/quiet-state.test.ts
+  shared/root-prompt-relay.ts
+  shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
   subagent/foreground-handoff.ts
@@ -138,6 +142,7 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
+node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
 cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
 node --test "$workdir/out/subagent/profiles.test.js"

@@ -22,6 +22,12 @@ import {
 import { applyBashCommandTransforms } from "../shared/bash-command-transform.js";
 import { workerInteractionsService } from "../shared/foreground-tasks.ts";
 import {
+  askRootPrompt,
+  isSubagentProcess,
+  startRootPromptRelay,
+  type RootPrompt,
+} from "../shared/root-prompt-relay.ts";
+import {
   SUBAGENT_PERMISSION_AUTHORITY_KEY,
   SUBAGENT_PERMISSION_SELECTION_KEY,
   createReloadableSubagentPermissionAuthority,
@@ -989,6 +995,49 @@ function abortableSelection(
   });
 }
 
+/** Name shown to the user when a subagent's prompt reaches the main session. */
+function subagentLabel(): string {
+  return process.env.PI_SUBAGENT_NAME || process.env.PI_SUBAGENT_ID || "a subagent";
+}
+
+/**
+ * A subagent's pane has nobody watching it, so its prompts go to the main session.
+ * Returns the choice, or undefined when the user declined, didn't answer in time, or the
+ * main session can't be reached.
+ */
+async function askMainSession(
+  title: string,
+  options: string[],
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const result = await askRootPrompt({ title, options, from: subagentLabel() }, signal);
+  return result.kind === "answered" ? result.choice : undefined;
+}
+
+/** Present one relayed prompt in the main session, one at a time. */
+function rootPromptPresenter(getContext: () => ExtensionContext | undefined) {
+  let queue: Promise<unknown> = Promise.resolve();
+  return (prompt: RootPrompt, signal: AbortSignal): Promise<string | undefined> => {
+    const show = async () => {
+      const ctx = getContext();
+      if (signal.aborted || !ctx) return undefined;
+      const title = `${safePromptText(prompt.from)} asks:\n\n${prompt.title}`;
+      const localSelect = (selectSignal: AbortSignal) =>
+        ctx.ui.select(title, prompt.options, { signal: selectSignal });
+      const remote = paseoRemoteSelect(title, prompt.options, localSelect, signal);
+      if (!remote && !ctx.hasUI) return undefined;
+      try {
+        return await abortableSelection(remote ?? localSelect(signal), signal);
+      } catch {
+        return undefined;
+      }
+    };
+    const shown = queue.then(show, show);
+    queue = shown.catch(() => undefined);
+    return shown;
+  };
+}
+
 async function resolveAgentSHPrompt(
   ctx: ExtensionContext,
   metadata: PromptMetadata,
@@ -1035,6 +1084,13 @@ async function resolveAgentSHPrompt(
                 : "authorization prompt failed",
         };
       }
+    }
+    if (isSubagentProcess()) {
+      const choice = await askMainSession(title, options, deadline.signal);
+      if (callerSignal?.aborted) return { kind: "cancel", reason: "caller aborted" };
+      if (choice === ALLOW_CHOICE) return { kind: "resolve", decision: "allow" };
+      if (choice === DENY_CHOICE) return { kind: "resolve", decision: "deny" };
+      return { kind: "cancel", reason: "no answer from the main session" };
     }
     if (!ctx.hasUI) return { kind: "cancel", reason: "no UI available" };
     const localSelect = (signal: AbortSignal) => ctx.ui.select(title, options, { signal });
@@ -1469,7 +1525,11 @@ export default function permissionGate(pi: ExtensionAPI) {
     },
   });
 
+  let promptContext: ExtensionContext | undefined;
+  startRootPromptRelay(rootPromptPresenter(() => promptContext));
+
   pi.on("session_start", async (_event, ctx) => {
+    promptContext = ctx;
     commandAuthority.active = true;
     commandReceipts.clear();
     sessionContext = ctx;
@@ -1529,6 +1589,7 @@ export default function permissionGate(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (event, ctx) => {
+    if (promptContext === ctx) promptContext = undefined;
     commandAuthority.active = false;
     commandReceipts.clear();
     if (inheritedGateClaim && event.reason !== "reload") inheritedGateClaim.promptMode = undefined;
@@ -1690,6 +1751,29 @@ export default function permissionGate(pi: ExtensionAPI) {
     }
 
     const labels = matched.map((match) => match.label).join(", ");
+    if (isSubagentProcess()) {
+      pi.events.emit("permission-gate:waiting");
+      let choice: string | undefined;
+      try {
+        const title =
+          `⚠️  Dangerous command detected (${safePromptText(labels)}):\n\n  ` +
+          `${safePromptText(command)}\n\nAllow?`;
+        choice = await askMainSession(title, ["Yes", "No"], ctx.signal);
+      } finally {
+        pi.events.emit("permission-gate:resolved");
+      }
+      if (choice !== "Yes")
+        return {
+          block: true,
+          reason:
+            `Dangerous command not run (${labels}).\n` +
+            "The user declined it or didn't answer in time.\n" +
+            "Use a safer command, or ask your parent if you really need it.",
+        };
+      authorizeBackgroundStart(event, command, ctx.cwd);
+      sealAuthorizedBashInput();
+      return undefined;
+    }
     if (!ctx.hasUI) {
       return {
         block: true,
