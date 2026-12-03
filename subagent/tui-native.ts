@@ -240,6 +240,10 @@ type Child = {
     | "skipped";
   operatorCapability: string;
   started: boolean;
+  /** The worker finished, its report is saved, and its process ended on request. */
+  /** The terminal token of the last exit attempt, so a refused exit isn't retried. */
+  exitAttempt?: string;
+  exited?: true;
   reaped?: boolean;
   cleanupWorktreeRequested?: boolean;
   worktreeCleanup?: ReapReport;
@@ -2596,6 +2600,8 @@ export class TuiNativeManager {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
+      // A finished worker that exited keeps its saved report and state; nothing is left to ask.
+      if (c.exited) return;
       const result = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 });
       if (!result.ok) {
         c.observationError = result.code;
@@ -2933,6 +2939,7 @@ export class TuiNativeManager {
             g.caller = caller;
         }
         for (const c of g.children) await this.observe(g, c);
+        for (const c of g.children) await this.exitFinishedWorker(g, c);
         if (
           !this.reapReserved &&
           !g.cancelled &&
@@ -3706,6 +3713,43 @@ export class TuiNativeManager {
         await pause(GOAL_STOP_RETRY_MS);
       }
     }
+  }
+  /** A finished worker has nothing left to run once its report is saved and its completion is
+   * delivered, so its process ends. Its records stay: result still reads the saved report,
+   * prompt or resume starts a new attempt from its session, and reap cleans up as usual. */
+  private async exitFinishedWorker(g: Group, c: Child) {
+    if (!this.finishedWorkerCanExit(g, c)) return;
+    let m: TuiWorkerManifest | undefined;
+    try {
+      m = this.manifest(c);
+    } catch {
+      return;
+    }
+    if (!m) return;
+    c.exitAttempt = terminalToken(c);
+    try {
+      if (!(await this.tmux.inspect(m)).dead) await this.exitIdleWorker(m);
+      c.exited = true;
+    } catch {
+      // A busy or older worker keeps running until reap, as before.
+    }
+    this.save(g);
+  }
+  private finishedWorkerCanExit(g: Group, c: Child): boolean {
+    return (
+      c.state === "completed" &&
+      !c.reaped &&
+      !c.exited &&
+      !g.cancelled &&
+      !g.reaping &&
+      !c.spec.assignedGoal &&
+      !c.spec.verification?.length &&
+      !c.needsAttention &&
+      !c.observationError &&
+      c.report !== undefined &&
+      c.terminalNotification === terminalToken(c) &&
+      c.exitAttempt !== terminalToken(c)
+    );
   }
   private async cancelGroup(g: Group) {
     g.cancelled = true;
@@ -5254,7 +5298,8 @@ export class TuiNativeManager {
         throw new Error("High-context continuation requires compaction");
       const dead = !m || c.reaped || (await this.tmux.inspect(m)).dead;
       if (dead) {
-        if (op !== "resume" || !m)
+        // A finished worker that exited cleanly takes a prompt as a resume of its session.
+        if ((op !== "resume" && !(op === "prompt" && c.exited)) || !m)
           throw new Error("Worker is closed; use explicit operation=resume with task_id");
         if (
           await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
