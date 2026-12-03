@@ -37,11 +37,21 @@ function pythonBytecode(path: string): boolean {
   return /(^|\/)__pycache__\/[^/]+\.py[co]$/.test(path);
 }
 
-/** True for a __pycache__ directory that holds only Python bytecode files. */
+/**
+ * True when a directory holds nothing but Python bytecode caches: __pycache__ directories with
+ * only .pyc or .pyo files, possibly nested in otherwise empty directories.
+ */
 async function onlyPythonBytecode(directory: string): Promise<boolean> {
-  if (!/(^|\/)__pycache__$/.test(directory)) return false;
+  const cache = /(^|\/)__pycache__$/.test(directory);
   const entries = await fs.readdir(directory, { withFileTypes: true });
-  return entries.every((entry) => entry.isFile() && /\.py[co]$/.test(entry.name));
+  if (!entries.length) return false;
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    if (cache && entry.isFile() && /\.py[co]$/.test(entry.name)) continue;
+    if (!cache && entry.isDirectory() && (await onlyPythonBytecode(path))) continue;
+    return false;
+  }
+  return true;
 }
 
 export async function worktreeHasActiveUsers(
@@ -541,6 +551,15 @@ export function ownedWorktreeCompletionHost(
 
 async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {
   await worktreeGit(["clean", "-fdX"], path, signal);
+  await removeUntrackedPythonBytecode(path, signal);
+}
+
+/** Delete untracked Python bytecode so it doesn't stop Git from removing the worktree. */
+async function removeUntrackedPythonBytecode(path: string, signal?: AbortSignal): Promise<void> {
+  const untracked = (await worktreeGit(["ls-files", "--others", "-z"], path, signal))
+    .split("\0")
+    .filter(pythonBytecode);
+  for (const file of untracked) await fs.rm(join(path, file), { force: true });
 }
 
 export function ownedWorktreeReapHost(
