@@ -28,6 +28,8 @@ const log = (line) => {
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A short grace period, so the test sees the worker stay up, then exit.
+process.env.PI_SUBAGENT_FINISHED_EXIT_MS ??= "20000";
 const root = execFileSync("bash", [join(here, "setup.sh"), source], { encoding: "utf8" }).trim();
 writeFileSync(join(evidence, "root"), root + "\n");
 log(`root ${root} source ${source}`);
@@ -122,6 +124,7 @@ await waitFor("the worker to finish", () => first()?.child.state === "completed"
 check(true, "worker completed");
 const firstChild = first().child.childId;
 const taskId = first().child.taskId;
+check(pidsOf(firstChild).length > 0, "the finished worker stays up for its grace period");
 await waitFor("the finished worker to exit", () => first()?.child.exited === true, 60);
 check(pidsOf(firstChild).length === 0, "the finished worker's process has ended");
 check(first().child.state === "completed", "it still counts as completed, not lost");

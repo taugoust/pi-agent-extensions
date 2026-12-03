@@ -127,6 +127,12 @@ export class ManagedGoalStopTimeoutError extends Error {
 
 /** How long a stopped coordinator gets to exit after it is asked to. */
 const GOAL_EXIT_TIMEOUT_MS = 10_000;
+/** How long a finished worker stays up for follow-ups before its process ends. */
+const FINISHED_WORKER_GRACE_MS = 5 * 60_000;
+function finishedWorkerGraceMs(): number {
+  const raw = Number(process.env.PI_SUBAGENT_FINISHED_EXIT_MS);
+  return Number.isSafeInteger(raw) && raw >= 0 ? raw : FINISHED_WORKER_GRACE_MS;
+}
 export async function waitForGoalStop(
   verify: () => Promise<void>,
   timeoutMs = GOAL_STOP_TIMEOUT_MS,
@@ -243,6 +249,8 @@ type Child = {
   /** The worker finished, its report is saved, and its process ended on request. */
   /** The terminal token of the last exit attempt, so a refused exit isn't retried. */
   exitAttempt?: string;
+  /** When the parent first saw this finished run, so it exits only after a grace period. */
+  finishedSince?: { token: string; at: number };
   exited?: true;
   reaped?: boolean;
   cleanupWorktreeRequested?: boolean;
@@ -3715,10 +3723,18 @@ export class TuiNativeManager {
     }
   }
   /** A finished worker has nothing left to run once its report is saved and its completion is
-   * delivered, so its process ends. Its records stay: result still reads the saved report,
-   * prompt or resume starts a new attempt from its session, and reap cleans up as usual. */
+   * delivered, so after a grace period for follow-ups its process ends. Its records stay:
+   * result still reads the saved report, prompt or resume starts a new attempt from its
+   * session, and reap cleans up as usual. */
   private async exitFinishedWorker(g: Group, c: Child) {
     if (!this.finishedWorkerCanExit(g, c)) return;
+    const token = terminalToken(c);
+    if (c.finishedSince?.token !== token) {
+      c.finishedSince = { token, at: Date.now() };
+      this.save(g);
+      return;
+    }
+    if (Date.now() - c.finishedSince.at < finishedWorkerGraceMs()) return;
     let m: TuiWorkerManifest | undefined;
     try {
       m = this.manifest(c);
