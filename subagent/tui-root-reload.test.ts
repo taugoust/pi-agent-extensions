@@ -155,7 +155,6 @@ for (const observed of ["journal only", "render only", "neither"]) {
 }
 
 for (const [phase, text] of [
-  ["refused while streaming", "Wait for the current response to finish before reloading."],
   ["refused while compacting", "Wait for compaction to finish before reloading."],
   ["failed", "Reload failed: deterministic failure"],
 ]) {
@@ -198,16 +197,47 @@ for (const stale of [streamingWarning, "Reload failed: prior request"]) {
 
 test("a visibly appended repeated warning is a fresh refusal", async () => {
   const fixture = reloadFixture();
+  let shown = `${streamingWarning}\nROOT_RELOAD_READY_PLACEHOLDER`;
   fixture.configure(
     (fixture) => {
       fixture.ready();
-      fixture.render(`${streamingWarning}\nROOT_RELOAD_READY_${fixture.request.nonce}`);
+      shown = `${streamingWarning}\nROOT_RELOAD_READY_${fixture.request.nonce}`;
+      fixture.render(shown);
     },
-    (fixture) => fixture.render(`${streamingWarning}\n${streamingWarning}`),
+    (fixture) => {
+      shown = `${shown}\n${streamingWarning}`;
+      fixture.render(shown);
+    },
   );
   const error = await failure(fixture);
   assert.equal(error.phase, "refused while streaming");
   assert.ok(fixture.io.now() < 30_000);
+});
+
+test("root reload tries again while a response is still streaming", async () => {
+  const fixture = reloadFixture();
+  let reloads = 0;
+  fixture.configure(ready, (fixture) => {
+    reloads += 1;
+    if (reloads === 1) fixture.render(`ROOT_RELOAD_READY\n${streamingWarning}`);
+    else fixture.complete();
+  });
+  await fixture.run();
+  assert.equal(fixture.files.get("result.epoch"), nextEpoch);
+  assert.equal(fixture.sent.filter((text) => text === "/reload").length, 2);
+});
+
+test("root reload stops once a response keeps streaming", async () => {
+  const fixture = reloadFixture();
+  let shown = "";
+  fixture.configure(ready, (fixture) => {
+    shown = `${shown}\n${streamingWarning}`;
+    fixture.render(shown);
+  });
+  const error = await failure(fixture);
+  assert.equal(error.phase, "refused while streaming");
+  assert.ok(fixture.io.now() < 30_000);
+  assert.equal(fixture.sent.filter((text) => text === "/reload").length, 4);
 });
 
 test("byte-identical old warning is not evidence that a command was refused again", async () => {
