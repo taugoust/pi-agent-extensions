@@ -1182,7 +1182,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       properties: {
         version: { type: "integer", const: 1 },
         state: { type: "string", enum: ["delivered", "partial", "blocked", "checkpointed"] },
-        summary: { type: "string", maxLength: 2000 },
+        summary: {
+          type: "string",
+          maxLength: 2000,
+          description: "What you did, in at most 2000 characters. Put notes and follow-ups here.",
+        },
         acceptance: {
           type: "array",
           maxItems: 16,
@@ -1208,7 +1212,14 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             required: ["path"],
           },
         },
-        remaining: { type: "array", maxItems: 16, items: { type: "string" } },
+        remaining: {
+          type: "array",
+          maxItems: 16,
+          items: { type: "string" },
+          description:
+            "Work in this task that is still unfinished. Must be empty when delivered. " +
+            "Optional follow-ups beyond the task belong in the summary.",
+        },
         next_action: { type: "string" },
         continuation: { type: "string", enum: ["routine", "needs_input"] },
       },

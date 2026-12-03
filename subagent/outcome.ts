@@ -114,7 +114,11 @@ function deliveredProblems(v: any): string[] {
     if (entry.status !== "passed") problems.push(`Not passed: ${JSON.stringify(entry.criterion)}.`);
     else if (!entry.evidence) problems.push(`No evidence for: ${JSON.stringify(entry.criterion)}.`);
   }
-  if (v.remaining.length) problems.push("Remaining work is listed. Report partial instead.");
+  if (v.remaining.length)
+    problems.push(
+      "remaining must be empty when delivered. Move notes and follow-ups into the summary, " +
+        "or report partial if task work is unfinished.",
+    );
   return problems;
 }
 
