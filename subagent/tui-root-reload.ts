@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 
+const MAX_STREAMING_RETRIES = 3;
 export interface ReloadIO {
   send(text: string): Promise<void>;
   capture(): Promise<string>;
@@ -71,6 +72,8 @@ export async function reloadRoot(
   let epoch = priorEpoch;
   let pane = "";
   let submittedPane = "";
+  // A goal wake can still be answering when the test reloads. Pi refuses that, so try again.
+  let streamingRetries = 0;
   const fail = (reason: string): never => {
     throw new RootReloadError(reason, { phase, request, events, epoch }, pane);
   };
@@ -123,8 +126,14 @@ export async function reloadRoot(
         if (pane.includes("Reloaded keybindings, extensions, skills, prompts, themes")) return;
       }
       const added = addedPaneLines(submittedPane, pane);
-      if (added.includes("Wait for the current response to finish before reloading."))
-        fail("refused while streaming");
+      if (added.includes("Wait for the current response to finish before reloading.")) {
+        if (streamingRetries >= MAX_STREAMING_RETRIES) fail("refused while streaming");
+        streamingRetries += 1;
+        for (let waited = 0; waited < 10; waited++) await io.pause();
+        submittedPane = await io.capture();
+        await io.send("/reload");
+        continue;
+      }
       if (added.includes("Wait for compaction to finish before reloading."))
         fail("refused while compacting");
       if (added.includes("Reload failed:")) fail("failed");
