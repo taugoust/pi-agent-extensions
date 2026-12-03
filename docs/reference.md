@@ -502,6 +502,10 @@ runner/controller identity handshake and a bounded, cancellation-aware launch ga
 caller-window split is explicitly rejected for lack of space, the backend may retile that same
 window and retry once; it never creates a hidden visible-job session or closes an unrelated pane.
 
+Cleanup holds the host-wide retention lock only for short sections around deleting each job, never
+across another session's slow work, and lock waiters killed while waiting leave no lasting lock
+candidates.
+
 </details>
 <details>
 <summary><strong>direnv</strong> - Refresh environment from <code>.envrc</code></summary>

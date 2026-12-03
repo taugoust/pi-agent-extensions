@@ -75,3 +75,9 @@ create, which never appears. After three checks the coordinator reports the goal
 `goal_blocked`. Once the saved goal reads blocked and the coordinator's process has ended, the
 parent completes it with task evidence. It must read complete, and the coordinator must reap with no
 process left behind.
+
+`tests/background-job-lock-stress.mjs` (#265) is not a model test. It runs many sessions as separate
+processes doing output, reap, expiry and slow session cleanup on one shared job store, while lock
+waiters are killed mid-wait, then reports lock timeouts and leftover lock candidates. Point it at a
+compiled background-job directory:
+`node tests/background-job-lock-stress.mjs OUT/background-job [seconds] [sessions]`.

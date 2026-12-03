@@ -1782,14 +1782,41 @@ export class BackgroundJobManager {
     const records: JobRecord[] = [];
     for (const id of await this.store.listIds()) {
       assertAvailable();
-      const metadata = await this.store.readMetadata(id);
-      if (metadata.sessionId !== sessionId) continue;
-      const record = await this.get(id);
-      if (record.metadata.sessionId !== sessionId)
-        throw new Error(`Background job ${id} changed owner during cleanup`);
-      records.push(record);
+      const record = await this.sessionRecord(id, sessionId);
+      if (record) records.push(record);
     }
     return records;
+  }
+
+  /** The job if it belongs to the session. Jobs removed meanwhile by others are skipped. */
+  private async sessionRecord(id: string, sessionId: string): Promise<JobRecord | undefined> {
+    let metadata: JobMetadata;
+    try {
+      metadata = await this.store.readMetadata(id);
+    } catch (error) {
+      // Removed meanwhile, or another session's job still being created. Creators hold
+      // their own session's lock, so a job without metadata is never this session's.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    if (metadata.sessionId !== sessionId) return undefined;
+    let record: JobRecord;
+    try {
+      record = await this.get(id);
+    } catch (error) {
+      if (await this.removedMeanwhile(id, error)) return undefined;
+      throw error;
+    }
+    if (record.metadata.sessionId !== sessionId)
+      throw new Error(`Background job ${id} changed owner during cleanup`);
+    return record;
+  }
+
+  private async removedMeanwhile(id: string, error: unknown): Promise<boolean> {
+    const missing =
+      error instanceof BackgroundJobNotFoundError ||
+      (error as NodeJS.ErrnoException)?.code === "ENOENT";
+    return missing && !(await this.store.exists(this.store.jobDir(id)));
   }
 
   /** Caller must reserve local creators, including watch recovery, throughout. */
@@ -1798,10 +1825,10 @@ export class BackgroundJobManager {
     preserve: (records: unknown) => Promise<void>,
     assertAvailable: () => void = () => {},
   ): Promise<void> {
+    // Only the session and per-job locks: the host-wide retention lock is held just
+    // around each removal, so one slow session cannot block every other session.
     return await this.store.withSessionLock(sessionId, () =>
-      this.store.withRetentionLock(() =>
-        this.reapSessionLocked(sessionId, preserve, assertAvailable),
-      ),
+      this.reapSessionLocked(sessionId, preserve, assertAvailable),
     );
   }
 
@@ -1928,7 +1955,11 @@ export class BackgroundJobManager {
     });
   }
 
-  /** Old controllers take State -> Legacy. New deletion never takes State while holding Legacy. */
+  /**
+   * Session -> Job. The host-wide retention lock is taken only inside removeRecord,
+   * never across reconciliation or tmux probes. Old controllers take State -> Legacy;
+   * new deletion never takes State while holding Legacy.
+   */
   private async withDestructiveLock<T>(
     id: string,
     operation: () => Promise<T>,
@@ -1936,14 +1967,12 @@ export class BackgroundJobManager {
   ): Promise<T> {
     const prior = await this.get(id, false);
     const acquire = () =>
-      this.store.withRetentionLock(() =>
-        this.store.withJobLock(id, async () => {
-          const current = await this.get(id, false);
-          if (current.metadata.sessionId !== prior.metadata.sessionId)
-            throw new Error(`Background job ${id} changed owner during cleanup`);
-          return await operation();
-        }),
-      );
+      this.store.withJobLock(id, async () => {
+        const current = await this.get(id, false);
+        if (current.metadata.sessionId !== prior.metadata.sessionId)
+          throw new Error(`Background job ${id} changed owner during cleanup`);
+        return await operation();
+      });
     // Manual deletion must not block unrelated starts in the same session.
     return reserveSession
       ? await this.store.withSessionLock(prior.metadata.sessionId ?? "", acquire)
@@ -1994,15 +2023,15 @@ export class BackgroundJobManager {
       JSON.stringify(intent.launch) === JSON.stringify(record.launch) &&
       JSON.stringify(intent.result) === JSON.stringify(record.result)
     ) {
-      await this.store.remove(id, {
-        metadata: record.metadata,
-        launch: record.launch,
-        result: record.result,
-      });
+      await this.removeRecord(record);
       return;
     }
     if (await this.commandProcess(id))
       throw new Error(`Background job ${id} command is still running; cancel it first`);
+    // Wait out an old controller working on this job, then recheck the owner it may change.
+    await this.withLegacyRetention(record, async () => {});
+    // Pane cleanup can be slow on a loaded tmux server, so it runs between the two short
+    // retention sections. New controllers stay out through the job lock held here.
     // A supervised adoption covered a job, not the pane: reaping leaves the pane and its shell.
     if (record.metadata.pane?.job)
       await releasePane(await resolveExecutable("tmux"), record.metadata.pane);
@@ -2014,10 +2043,36 @@ export class BackgroundJobManager {
     }
     // An adopted log's read lease goes before its job's state.
     if (record.metadata.observed) await this.endReadLease(id);
-    await this.store.remove(id, {
+    await this.removeRecord(record);
+  }
+
+  private async removeRecord(record: JobRecord): Promise<void> {
+    await this.withLegacyRetention(record, () => this.removeFiles(record));
+  }
+
+  private async removeFiles(record: JobRecord): Promise<void> {
+    await this.store.remove(record.metadata.id, {
       metadata: record.metadata,
       launch: record.launch,
       result: record.result,
+    });
+  }
+
+  /**
+   * Old controllers delete and transfer ownership under the host-wide retention lock, so
+   * reap still takes it, but only for short sections that recheck the owner an old
+   * controller may have changed meanwhile.
+   */
+  private async withLegacyRetention(
+    record: JobRecord,
+    destroy: () => Promise<void>,
+  ): Promise<void> {
+    const id = record.metadata.id;
+    await this.store.withRetentionLock(async () => {
+      const current = await this.get(id, false);
+      if (current.metadata.sessionId !== record.metadata.sessionId)
+        throw new Error(`Background job ${id} changed owner during cleanup`);
+      await destroy();
     });
   }
 

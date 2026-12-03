@@ -335,12 +335,13 @@ try {
     "PASS legacy retention excludes manual reap and expiry until release then completion",
   );
   {
+    // #265: preservation no longer holds the host-wide retention lock, so an old controller's
+    // deletion goes ahead meanwhile. The snapshot keeps the output and cleanup still completes.
     const { current, old, location } = await stores("preservation");
     const id = await fixture(current, location);
     const preserved = gate();
     const release = gate();
     let snapshot;
-    let legacyEntered = false;
     const manager = new BackgroundJobManager(current, backend());
     const cleanup = manager.reapSession("owner", async (payload) => {
       snapshot = payload;
@@ -348,28 +349,17 @@ try {
       await release.promise;
     });
     await preserved.promise;
-    const deletion = old.withRetentionLock(async () => {
-      legacyEntered = true;
-      assert.equal(snapshot.jobs[0].output, "retained output\n");
-      // The old API reports ENOENT when preservation already removed the job.
-      try {
-        await old.remove(id);
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
-    });
-    const manual = assert.rejects(manager.reap(id, "owner"), gone);
     try {
-      await pause(100);
-      assert.equal(legacyEntered, false);
+      assert.equal(snapshot.jobs[0].output, "retained output\n");
+      await old.withRetentionLock(() => old.remove(id));
+      assert.equal(await current.exists(current.jobDir(id)), false);
+      await assert.rejects(manager.reap(id, "owner"), gone);
     } finally {
       release.resolve();
     }
     await cleanup;
-    await deletion;
-    await manual;
-    assert.equal(legacyEntered, true);
-    console.log("PASS preservation excludes old and new deletion then both callers complete");
+    assert.deepEqual(await current.listIds(), []);
+    console.log("PASS slow preservation leaves old deletion free and both callers complete");
   }
   {
     const { current, location } = await stores("independent");

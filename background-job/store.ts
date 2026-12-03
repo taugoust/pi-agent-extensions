@@ -32,6 +32,10 @@ const MAX_START_RESERVATIONS = 128;
 const LOCK_WAIT_MS = 5_000;
 const LOCK_EMPTY_STALE_MS = 30_000;
 const RETIRED_LOCK_SWEEP_INTERVAL_MS = 60_000;
+const CANDIDATE_SWEEP_INTERVAL_MS = 60_000;
+// Waiters give up after LOCK_WAIT_MS; anything this old has no live waiter.
+const CANDIDATE_STALE_MS = 10 * 60_000;
+const LOCK_CANDIDATE_PATTERN = /^\.[A-Za-z0-9._-]*lock[A-Za-z0-9._-]*-candidate-([a-f0-9]{32})$/;
 const LOCK_OWNER_PATTERN = /^owner-[a-f0-9]{32}$/;
 const LOCK_RETIRED_PATTERN =
   /^\.(?:lock|retention-lock|runtime-lock|job-lock|session-lock|pane-lock)-retired-[a-f0-9]{32}$/;
@@ -56,6 +60,35 @@ type LockOwner = {
   token: string;
   createdAt: number;
 };
+
+function validLockOwner(value: unknown, token: string): value is LockOwner {
+  const owner = value as Partial<LockOwner> | undefined;
+  return (
+    !!owner &&
+    typeof owner.hostname === "string" &&
+    !!owner.hostname.trim() &&
+    typeof owner.machineId === "string" &&
+    !!owner.machineId.trim() &&
+    Number.isSafeInteger(owner.pid) &&
+    owner.pid! >= 1 &&
+    owner.token === token &&
+    typeof owner.startToken === "string" &&
+    !!owner.startToken &&
+    typeof owner.bootId === "string" &&
+    !!owner.bootId.trim() &&
+    typeof owner.pidNamespace === "string" &&
+    !!owner.pidNamespace.trim() &&
+    Number.isSafeInteger(owner.createdAt)
+  );
+}
+
+function parseJson(contents: string): unknown {
+  try {
+    return JSON.parse(contents);
+  } catch {
+    return undefined;
+  }
+}
 
 async function readMachineId(): Promise<string> {
   for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
@@ -83,6 +116,7 @@ type ReaderGate = {
 
 const activeReaders = new Map<string, ReaderGate>();
 const retiredLockSweeps = new Map<string, number>();
+const candidateSweeps = new Map<string, number>();
 
 type RemovalVerification = {
   metadata: JobMetadata;
@@ -999,6 +1033,7 @@ export class JobStore {
           ? ".pane-lock-retired-"
           : `${lockName}-retired-`;
     await this.sweepRetiredLockOwners(retiredPrefix, parent);
+    await this.sweepAbandonedCandidates(parent);
     const owner = await this.createLockOwner();
     const ownerName = `owner-${owner.token}`;
     const ownerPath = join(lock, ownerName);
@@ -1280,57 +1315,93 @@ export class JobStore {
     }
     if (names.length !== 1 || !LOCK_OWNER_PATTERN.test(names[0])) return;
     const ownerPath = join(lock, names[0]);
-    let owner: LockOwner;
     let contents: string;
     try {
       contents = await readFile(ownerPath, "utf8");
-      owner = JSON.parse(contents) as LockOwner;
     } catch {
       return;
     }
-    if (
-      !owner ||
-      typeof owner.hostname !== "string" ||
-      !owner.hostname.trim() ||
-      typeof owner.machineId !== "string" ||
-      !owner.machineId.trim() ||
-      !Number.isSafeInteger(owner.pid) ||
-      owner.pid < 1 ||
-      typeof owner.token !== "string" ||
-      owner.token !== names[0].slice("owner-".length) ||
-      typeof owner.startToken !== "string" ||
-      !owner.startToken ||
-      typeof owner.bootId !== "string" ||
-      !owner.bootId.trim() ||
-      typeof owner.pidNamespace !== "string" ||
-      !owner.pidNamespace.trim() ||
-      !Number.isSafeInteger(owner.createdAt)
-    )
-      return;
+    const token = names[0].slice("owner-".length);
+    if (!(await this.lockOwnerIsDead(contents, token))) return;
+    if ((await readFile(ownerPath, "utf8").catch(() => "")) !== contents) return;
+    await this.retireLockOwner(lock, names[0], retiredPrefix);
+  }
+
+  /** True only when the recorded owner provably ran on this host and has exited. */
+  private async lockOwnerIsDead(contents: string, token: string): Promise<boolean> {
+    let owner: LockOwner;
+    try {
+      owner = JSON.parse(contents) as LockOwner;
+    } catch {
+      return false;
+    }
+    if (!validLockOwner(owner, token)) return false;
     const machineId = await readMachineId();
-    if (!machineId || owner.machineId !== machineId) return;
-    if (owner.hostname !== hostname()) return;
+    if (!machineId || owner.machineId !== machineId) return false;
+    if (owner.hostname !== hostname()) return false;
     const bootId = await readFile("/proc/sys/kernel/random/boot_id", "utf8").catch(() => "");
-    if (!bootId.trim()) return;
-    let dead = owner.bootId !== bootId.trim();
-    if (!dead) {
-      const pidNamespace = await readlink("/proc/self/ns/pid").catch(() => "");
-      if (!pidNamespace || owner.pidNamespace !== pidNamespace) return;
+    if (!bootId.trim()) return false;
+    if (owner.bootId !== bootId.trim()) return true;
+    const pidNamespace = await readlink("/proc/self/ns/pid").catch(() => "");
+    if (!pidNamespace || owner.pidNamespace !== pidNamespace) return false;
+    try {
+      return (await processStartToken(owner.pid)) !== owner.startToken;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ESRCH") return false;
       try {
-        dead = (await processStartToken(owner.pid)) !== owner.startToken;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "ENOENT" || code === "ESRCH") {
-          try {
-            process.kill(owner.pid, 0);
-          } catch (probeError) {
-            dead = (probeError as NodeJS.ErrnoException).code === "ESRCH";
-          }
-        }
+        process.kill(owner.pid, 0);
+        return false;
+      } catch (probeError) {
+        return (probeError as NodeJS.ErrnoException).code === "ESRCH";
       }
     }
-    if (!dead || (await readFile(ownerPath, "utf8").catch(() => "")) !== contents) return;
-    await this.retireLockOwner(lock, names[0], retiredPrefix);
+  }
+
+  /**
+   * Remove lock candidates left by waiters that were killed while waiting.
+   * A live waiter gives up after LOCK_WAIT_MS, so only dead or very old ones go.
+   */
+  private async sweepAbandonedCandidates(directory: string): Promise<void> {
+    const now = Date.now();
+    if (now - (candidateSweeps.get(directory) ?? 0) < CANDIDATE_SWEEP_INTERVAL_MS) return;
+    candidateSweeps.set(directory, now);
+    const deadline = now + 1_000;
+    const names = await readdir(directory).catch(() => [] as string[]);
+    for (const name of names) {
+      if (Date.now() >= deadline) return;
+      const match = LOCK_CANDIDATE_PATTERN.exec(name);
+      if (!match) continue;
+      const path = join(directory, name);
+      if (await this.candidateAbandoned(path, match[1])) await this.removeCandidate(path);
+    }
+  }
+
+  private async candidateAbandoned(path: string, token: string): Promise<boolean> {
+    let info;
+    let entries: string[];
+    try {
+      info = await lstat(path);
+      if (!info.isDirectory()) return false;
+      entries = await readdir(path);
+    } catch {
+      return false;
+    }
+    const stale = Date.now() - info.mtimeMs > CANDIDATE_STALE_MS;
+    if (entries.length === 0) return stale;
+    if (entries.length !== 1 || entries[0] !== `owner-${token}`) return false;
+    const contents = await readFile(join(path, entries[0]), "utf8").catch(() => undefined);
+    if (contents === undefined) return false;
+    if (await this.lockOwnerIsDead(contents, token)) return true;
+    return stale && validLockOwner(parseJson(contents), token);
+  }
+
+  private async removeCandidate(path: string): Promise<void> {
+    try {
+      await rm(path, { recursive: true, force: true });
+    } catch {
+      /* Another sweeper or the waiter itself removed it first. */
+    }
   }
 
   async exists(path: string): Promise<boolean> {
