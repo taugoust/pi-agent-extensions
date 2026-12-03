@@ -1200,6 +1200,35 @@ export class BackgroundJobManager {
     return records.slice(0, limit);
   }
 
+  /** One session's non-infrastructure jobs, reconciled. Other sessions' jobs are not probed. */
+  async listSession(sessionId: string, limit = 50, signal?: AbortSignal): Promise<JobRecord[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+      throw new Error("List limit must be between 1 and 1000");
+    const owned: Array<{ id: string; createdAt: string }> = [];
+    for (const id of await this.store.listIds()) {
+      if (signal?.aborted) return [];
+      try {
+        const metadata = await this.store.readMetadata(id);
+        if (metadata.sessionId === sessionId && !metadata.infrastructure)
+          owned.push({ id, createdAt: metadata.createdAt });
+      } catch {
+        /* Unreadable records belong to no session here. */
+      }
+    }
+    owned.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const records: JobRecord[] = [];
+    for (const { id } of owned.slice(0, limit)) {
+      if (signal?.aborted) break;
+      try {
+        const record = await this.get(id);
+        if (record.metadata.sessionId === sessionId) records.push(record);
+      } catch {
+        /* Removed or unreadable jobs drop out, as in list(). */
+      }
+    }
+    return records;
+  }
+
   async listReadOnly(sessionId: string, limit = 50): Promise<JobRecord[]> {
     if (!sessionId || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
       throw new Error("Invalid read-only list scope or limit");
@@ -2087,19 +2116,37 @@ export class ReapReservation {
   private reserved = false;
   private operations = 0;
   private resolveIdle?: () => void;
+  private readonly interruptible = new Set<() => void>();
 
-  enter(): () => void {
+  get available(): boolean {
+    return !this.reserved;
+  }
+
+  /** An interrupt callback marks routine work (the poll) that cleanup may stop early. */
+  enter(interrupt?: () => void): () => void {
     if (this.reserved)
       throw new Error("Background job cleanup is reserved; new operations are unavailable");
     this.operations++;
+    if (interrupt) this.interruptible.add(interrupt);
     let released = false;
     return () => {
       if (!released) {
         released = true;
+        if (interrupt) this.interruptible.delete(interrupt);
         this.operations--;
         if (this.operations === 0) this.resolveIdle?.();
       }
     };
+  }
+
+  private interruptRoutineWork(): void {
+    for (const interrupt of [...this.interruptible]) {
+      try {
+        interrupt();
+      } catch {
+        /* Cleanup still waits for the operation to end. */
+      }
+    }
   }
 
   async prepare(
@@ -2120,6 +2167,7 @@ export class ReapReservation {
       }
     };
     try {
+      this.interruptRoutineWork();
       if (this.operations) {
         const timeout = new Promise<never>((_, reject) => {
           timer = setTimeout(

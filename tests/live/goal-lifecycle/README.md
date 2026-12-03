@@ -76,6 +76,13 @@ create, which never appears. After three checks the coordinator reports the goal
 parent completes it with task evidence. It must read complete, and the coordinator must reap with no
 process left behind.
 
+`reap-busy-poll.mjs` (#253) puts other sessions' finished, long-read jobs in the shared job store on
+a tmux server that accepts clients and never answers, so every probe of them waits for the tmux
+timeout. A haiku worker starts a background job, reads its output and finishes. Reaping it must
+succeed promptly while the job polls keep probing the hung server, and leave no worker process or
+job behind. On main the reap fails with "Background job operations did not finish before cleanup
+deadline".
+
 `tests/background-job-lock-stress.mjs` (#265) is not a model test. It runs many sessions as separate
 processes doing output, reap, expiry and slow session cleanup on one shared job store, while lock
 waiters are killed mid-wait, then reports lock timeouts and leftover lock candidates. Point it at a
