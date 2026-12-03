@@ -221,6 +221,18 @@ export function registerGoalParentNotifications(
       ? initialReport.identity
       : undefined;
   let reportSequence = 0;
+  // Reports this process already sent. Delivery is confirmed later, so without this a notice
+  // sent before the confirmation would carry the same report again.
+  const sentReports = new Set<string>();
+  const unsent = (candidate: CoordinatorReport | undefined) =>
+    candidate &&
+    !sentReports.has(reportState(candidate).key) &&
+    !hasDeliveredReport?.(reportState(candidate))
+      ? candidate
+      : undefined;
+  const markSent = (sent: CoordinatorReport | undefined, delivered: boolean) => {
+    if (sent && delivered) sentReports.add(reportState(sent).key);
+  };
   const handleResult = (event: ToolResultEvent) => {
     const capturedTasks = tasksBeforeCalls.get(event.toolCallId);
     tasksBeforeCalls.delete(event.toolCallId);
@@ -231,13 +243,12 @@ export function registerGoalParentNotifications(
     if (!notify) return;
     const branch = getBranch();
     const report = latestCoordinatorReport(branch);
-    const attachedReport =
-      report && !hasDeliveredReport?.(reportState(report)) ? report : undefined;
+    const attachedReport = unsent(report);
     const currentTasks = previousTasks ?? latestTaskState(branch) ?? getCurrentTasks?.();
     const explicitReport = latestExplicitReport(branch);
     const pr = registeredPr(event);
     if (pr) {
-      notify(
+      const prSent = notify(
         reportMessage(
           `Coordinator recorded PR ${pr}.${checklistContext(currentTasks)}`,
           attachedReport?.message ?? "",
@@ -247,6 +258,7 @@ export function registerGoalParentNotifications(
           ...(attachedReport ? [reportState(attachedReport)] : []),
         ],
       );
+      markSent(attachedReport, prSent);
       return;
     }
     const tasks = taskState(event);
@@ -267,10 +279,10 @@ export function registerGoalParentNotifications(
           [],
         );
         if (delivered) previousReport = explicitReport.identity;
+        markSent(explicitReport, delivered);
       }
-      const checklistReport =
-        report && !hasDeliveredReport?.(reportState(report)) ? report : undefined;
-      notify(
+      const checklistReport = unsent(report);
+      const checklistSent = notify(
         reportMessage(taskSummary(tasks), checklistReport?.message ?? ""),
         [
           { key: "coordinator-tasks", revision: fingerprint(tasks) },
@@ -278,6 +290,7 @@ export function registerGoalParentNotifications(
         ],
         wake,
       );
+      markSent(checklistReport, checklistSent);
       return;
     }
     if (event.toolName === "notify_parent") {
@@ -296,13 +309,14 @@ export function registerGoalParentNotifications(
           [],
         );
         if (delivered) previousReport = reportIdentity;
+        markSent({ identity: reportIdentity, message }, delivered);
       }
       return;
     }
     if (event.toolName === "goal_wait") {
       const details = event.details as { status?: unknown } | undefined;
       if (details?.status !== "waiting") return;
-      notify(
+      const waitSent = notify(
         reportMessage(
           `Coordinator is waiting.${checklistContext(currentTasks)}`,
           attachedReport?.message ?? "",
@@ -312,6 +326,7 @@ export function registerGoalParentNotifications(
           ...(attachedReport ? [reportState(attachedReport)] : []),
         ],
       );
+      markSent(attachedReport, waitSent);
     }
   };
   const removeToolResult = register(handleResult);
