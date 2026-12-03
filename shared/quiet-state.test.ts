@@ -1155,4 +1155,28 @@ assert.equal(
 );
 await durableReload.emit("session_shutdown", { reason: "exit" });
 
+// Completions that arrive close together share one wake instead of one each.
+entries = [];
+idle = true;
+pending = false;
+sessionName = `quiet-settle-${process.pid}`;
+const settle = fixture();
+const quietSettle = installQuietState(settle.pi, 20);
+await settle.emit("session_start");
+const finished = (n: number) => ({
+  kind: "subagent" as const,
+  id: `settle-${n}`,
+  state: "completed",
+  completion: true,
+  job_id: `group-settle-${n}`,
+  child_id: `child-settle-${n}`,
+});
+quietSettle.enqueue(ctx, finished(1));
+await pause(30);
+quietSettle.enqueue(ctx, finished(2));
+await pause(300);
+assert.equal(settle.messages.length, 1, "close completions must share one wake");
+assert.equal(settle.messages[0].message.details.updates.length, 2);
+await settle.emit("session_shutdown", { reason: "exit" });
+
 console.log("quiet-state remediation tests passed");
