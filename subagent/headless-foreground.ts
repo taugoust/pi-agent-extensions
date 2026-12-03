@@ -176,6 +176,15 @@ type Group = {
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
 const active = (c: Child) =>
   ["pending", "running", "waiting-input", "waiting-permission"].includes(c.status);
+/** The checkout a pending worker will launch in, resolved like a launched one. */
+function pendingCheckout(child: { spec: { cwd: string; worktreeInfo?: { path: string } } }) {
+  const intended = resolve(child.spec.worktreeInfo?.path ?? child.spec.cwd);
+  try {
+    return physicalPath(intended).path;
+  } catch {
+    return intended;
+  }
+}
 const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
@@ -2776,6 +2785,12 @@ export class HeadlessForegroundManager {
             `Managed foreground launch-time checkout identity changed ` +
               `for ${group.owner}/${group.id}/${child.childId}`,
           );
+        // A pending worker hasn't launched, so it has no recorded checkout yet. It only
+        // blocks a reap of the checkout it will launch in.
+        if (!manifest && child.status === "pending") {
+          if (pathWithin(targetPath, pendingCheckout(child))) return true;
+          continue;
+        }
         const activityCwd = child.activityCwd ?? manifest?.activityCwd;
         if (!activityCwd || !isAbsolute(activityCwd))
           throw new Error(

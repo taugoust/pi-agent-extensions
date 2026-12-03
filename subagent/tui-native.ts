@@ -424,6 +424,15 @@ function pendingGoalIntent(path: string, entryId: string): boolean {
     return true;
   }
 }
+/** The checkout a pending worker will launch in, resolved like a launched one. */
+function pendingCheckout(child: Child): string {
+  const intended = resolve(child.spec.worktreeInfo?.path ?? child.spec.cwd);
+  try {
+    return physicalPath(intended).path;
+  } catch {
+    return intended;
+  }
+}
 const pathWithin = (root: string, path: string) => {
   const part = relative(root, path);
   return !part || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
@@ -4700,6 +4709,12 @@ export class TuiNativeManager {
             `Managed worker launch-time checkout identity changed for ` +
               `${group.owner}/${group.id}/${child.childId}`,
           );
+        // A pending worker hasn't launched, so it has no recorded checkout yet. It only
+        // blocks a reap of the checkout it will launch in.
+        if (!manifest && child.state === "pending") {
+          if (pathWithin(targetPath, pendingCheckout(child))) return true;
+          continue;
+        }
         let activityCwd = child.activityCwd ?? manifest?.activityCwd;
         // Pre-activityCwd initial launches still have Pi's original physical cwd
         // in their private session header. Never reinterpret a lexical symlink,

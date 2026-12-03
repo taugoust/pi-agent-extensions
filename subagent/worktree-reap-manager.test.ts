@@ -358,6 +358,25 @@ test(
         false,
         "an unrelated active managed checkout does not block",
       );
+      // A pending worker has no launch record yet, so its intended checkout counts.
+      tracked.state = "pending";
+      tracked.activityCwd = undefined;
+      tracked.spec.cwd = unrelated;
+      delete tracked.spec.worktreeInfo;
+      assert.equal(
+        await manager.worktreeReapActivity(owner, checkout, justReaped),
+        false,
+        "a pending worker for another checkout does not block",
+      );
+      tracked.spec.cwd = checkout;
+      assert.equal(
+        await manager.worktreeReapActivity(owner, checkout, justReaped),
+        true,
+        "a pending worker for this checkout blocks it",
+      );
+      tracked.state = "running";
+      tracked.activityCwd = unrelated;
+      tracked.spec.cwd = unrelated;
       tracked.reaped = true;
       tracked.state = "completed";
       tracked.spec.cwd = join(root, "removed-worktree");
