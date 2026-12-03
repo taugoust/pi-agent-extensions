@@ -300,7 +300,7 @@ test("NFS reap intent survives a ref device change on retry", async () =>
     );
     assert.equal(report.removed.length, 3);
   }));
-test("legacy NFS reap retry accepts cross-host dev changes only", async () => {
+test("legacy NFS reap retry refuses a ref change it can't tell from history", async () => {
   await fixture(async (root, records) => {
     const request = req(records),
       target = records[1],
@@ -350,10 +350,12 @@ test("legacy NFS reap retry accepts cross-host dev changes only", async () => {
         checkoutIdentity: undefined,
       });
     }
-    const report = await withNfsStatfs(root, () =>
-      withBranchRefDev(refPath, 65, () => reapOwnedWorktrees(host, request)),
+    await withNfsStatfs(root, () =>
+      withBranchRefDev(refPath, 65, async () => {
+        await assert.rejects(reapOwnedWorktrees(host, request), /history changed/);
+        assert.ok(await fs.stat(target.path), "the worktree is kept");
+      }),
     );
-    assert.equal(report.removed.length, 3);
   });
   await fixture(async (_root, records) => {
     const request = req(records),
@@ -410,7 +412,7 @@ test("local reap refuses a legacy intent without branch history fingerprint", as
       assert.ok(await fs.stat(target.path));
     });
   }));
-test("legacy NFS reap intent without fingerprint accepts only exact OID", async () =>
+test("legacy NFS reap intent without fingerprint is refused", async () =>
   fixture(async (root, records) => {
     const request = req(records),
       target = records[1],
@@ -438,10 +440,12 @@ test("legacy NFS reap intent without fingerprint accepts only exact OID", async 
         checkoutIdentity: undefined,
       });
     }
-    const report = await withNfsStatfs(root, () =>
-      withBranchRefDev(refPath, 65, () => reapOwnedWorktrees(host, request)),
+    await withNfsStatfs(root, () =>
+      withBranchRefDev(refPath, 65, async () => {
+        await assert.rejects(reapOwnedWorktrees(host, request), /history changed/);
+        assert.ok(await fs.stat(target.path), "the worktree is kept");
+      }),
     );
-    assert.equal(report.removed.length, 3);
   }));
 test("NFS reap intent refuses advance then reset of its branch", async () =>
   fixture(async (root, records) => {

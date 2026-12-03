@@ -338,7 +338,7 @@ test("branch fingerprint uses loose ref filesystem type, not common-dir type", (
     assert.equal(result.phase, "marked");
     assert.ok(result.blockedReason);
   }));
-test("legacy NFS completion requires exact OID; local dev changes refuse", async () => {
+test("legacy NFS completion refuses a ref change it can't tell from history", async () => {
   await fixture(async (f) => {
     const refPath = join(f.commonDir, "refs", "heads", f.row.branch),
       [row] = await ownedWorktrees(owner),
@@ -354,7 +354,10 @@ test("legacy NFS completion requires exact OID; local dev changes refuse", async
     });
     await withNfsStatfs(f.root, () =>
       withBranchRefDev(refPath, refStat.dev + 1, async () => {
-        assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+        const result = await cleanup(f.host, task);
+        assert.equal(result.phase, "marked");
+        assert.ok(result.blockedReason);
+        assert.ok(await fs.stat(f.path), "the worktree is kept");
       }),
     );
   });
