@@ -1350,10 +1350,13 @@ export class TuiNativeManager {
     group: Group,
     child: Child,
     skipStopped = false,
+    recorded = false,
   ): boolean {
     let latest: { groupId: string; childId: string; attempt: number } | undefined;
     let ambiguous = false;
-    const skipStoppedLater = skipStopped && child.reaped !== true;
+    // A stopped later attempt never supersedes the attempt its Goal recorded, even once that
+    // recorded attempt is reaped. A reaped attempt the Goal no longer records stays stale.
+    const skipStoppedLater = skipStopped && (child.reaped !== true || recorded);
     const stopped = (retained: RetainedGroupIndex["children"][number]) =>
       retained.reaped === true || STOPPED_CHILD_STATES.has(retained.state ?? "pending");
     const skipped = (retained: RetainedGroupIndex["children"][number]) =>
@@ -2329,6 +2332,19 @@ export class TuiNativeManager {
       if (sameGoalChild(entry.child, group, child)) return entry.status !== "active";
       // A later attempt the Goal never recorded stays, so it never supersedes the recorded one.
       return entry.child.attempt > (child.attempt ?? 1);
+    } catch {
+      return false;
+    }
+  }
+  /** The Goal's saved record names exactly this attempt. A store that can't be read says no. */
+  private goalRecordsAttempt(group: Group, child: Child, entryId: string): boolean {
+    try {
+      const store = delegatedGoalStore(group.owner);
+      const saved = readPrivateJson(store.path, MAX_DELEGATED_GOALS_BYTES) as any;
+      if (saved.sessionId !== group.owner) return false;
+      validateDelegatedGoals(saved.registry);
+      const entry = saved.registry.entries.find((item: any) => item.id === entryId);
+      return !!entry?.child && sameGoalChild(entry.child, group, child);
     } catch {
       return false;
     }
@@ -3909,7 +3925,7 @@ export class TuiNativeManager {
         (c.reaped && !retained)
       )
         throw new Error("Managed Goal task/attempt changed");
-      if (!this.isCurrentTaskAttempt(owner, g, c, true))
+      if (!this.isCurrentTaskAttempt(owner, g, c, true, this.goalRecordsAttempt(g, c, entryId)))
         throw new Error("Managed Goal has a successor attempt");
       const m = this.manifest(c);
       if (!m?.assignedGoal || m.assignedGoal.entryId !== entryId)

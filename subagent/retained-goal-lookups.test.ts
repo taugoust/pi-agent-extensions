@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 
 const owner = "retained-goal-owner";
 const entryId = "11111111-1111-4111-8111-111111111111";
@@ -183,6 +184,41 @@ test("retained Goal lookup chooses the highest attempt and rejects a stale child
     await restored.verifyGoalStopped(owner, latest.child, entryId);
     await restored.stopGoal(owner, latest.child, entryId);
     assert.ok(prior.group.id !== latest.group.id);
+  } finally {
+    f.close();
+  }
+});
+
+test("a reaped recorded Goal attempt stays current past a later stopped attempt", async () => {
+  const f = fixture();
+  try {
+    // Attempt 1 is what the Goal recorded. It was paused, then reaped on its own.
+    const recorded = retainedGoal(f.root, 4, 1);
+    // Attempt 2 stopped without the Goal ever recording it, as a failed resume leaves it.
+    retainedGoal(f.root, 5, 2);
+    const entry = {
+      id: entryId,
+      revision: 1,
+      text: "goal",
+      status: "paused",
+      tasks: [],
+      child: recorded.child,
+      tokenBudget: null,
+      tokensUsed: 0,
+      automaticTurns: 0,
+      noProgressTurns: 0,
+      summary: null,
+      waiting: null,
+    };
+    const registry = { version: 1, revision: 1, entries: [entry] };
+    const path = delegatedGoalStore(owner).path;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, JSON.stringify({ sessionId: owner, registry }), { mode: 0o600 });
+    const restored = f.manager() as any;
+    restored.owner = owner;
+    const details = restored.goalDetails(owner, recorded.child, entryId);
+    assert.equal(details.attempt, 1);
+    assert.equal(details.sessionFile, recorded.sessionFile);
   } finally {
     f.close();
   }
