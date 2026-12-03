@@ -75,3 +75,13 @@ create, which never appears. After three checks the coordinator reports the goal
 `goal_blocked`. Once the saved goal reads blocked and the coordinator's process has ended, the
 parent completes it with task evidence. It must read complete, and the coordinator must reap with no
 process left behind.
+
+`goal-manage-view.mjs` creates a saved goal and a paused current goal on the scripted parent, then
+reads them with `goal_manage` status and list. After each call it captures the parent pane. The pane
+must show the objective and no raw JSON fields, while the model still gets the full JSON. No
+coordinator is started.
+
+`worker-commit.mjs` launches one haiku worker from the `worker` profile in the root's scratch repo,
+whose `origin` is a bare repo inside the root. The task asks it to add a file and deliver it on
+`main` of `origin`. The check reads Git, not the worker's wording. The work must be committed and
+pushed.
