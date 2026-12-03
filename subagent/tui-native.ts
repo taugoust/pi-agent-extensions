@@ -4128,7 +4128,8 @@ export class TuiNativeManager {
     }
   }
   /** A finished worker has nothing left to run once its report is saved and its completion is
-   * delivered, so after a grace period for follow-ups its process ends. Its records stay:
+   * delivered, so after a grace period for follow-ups its process ends. A Goal coordinator does
+   * the same once its Goal is complete, paused or taken over by a newer attempt. Its records stay:
    * result still reads the saved report, prompt or resume starts a new attempt from its
    * session, and reap cleans up as usual. */
   private async exitFinishedWorker(g: Group, c: Child) {
@@ -4163,7 +4164,8 @@ export class TuiNativeManager {
       !c.exited &&
       !g.cancelled &&
       !g.reaping &&
-      !c.spec.assignedGoal &&
+      // A coordinator ends too once its Goal left it; the dead attempt is then reaped on its own.
+      (!c.spec.assignedGoal || this.goalLeftAttempt(g, c)) &&
       !c.spec.verification?.length &&
       !c.needsAttention &&
       !c.observationError &&

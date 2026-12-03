@@ -56,6 +56,10 @@ exit within seconds and start at most one more turn.
 reap of an unrelated finished worker must work while it waits, and a prompt to it must be held and
 reach it with its task.
 
+`complete-attempt-reap.mjs` runs a small Goal to completion with a 20 second finished-worker grace
+period. The completed coordinator's process must end on its own, its attempt must be reaped without
+a reap call, and its report must stay readable.
+
 `reap-after-complete.mjs` reaps a coordinator the moment it completes, once plainly and once after
 pause and resume, then reads the saved Goal's status. It must read complete.
 
