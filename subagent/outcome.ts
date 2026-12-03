@@ -116,11 +116,23 @@ function clip(text: string, limit: number): string {
   return `${text.slice(0, end)}…`;
 }
 
+/** A plain path becomes an entry, and an optional hash that isn't a SHA-256 is dropped. */
+function normalizeArtifact(item: unknown): unknown {
+  if (typeof item === "string") return { path: item };
+  if (!item || typeof item !== "object") return item;
+  const artifact = item as { path?: unknown; sha256?: unknown };
+  if (artifact.sha256 === undefined) return artifact;
+  const hash = typeof artifact.sha256 === "string" ? artifact.sha256.trim().toLowerCase() : "";
+  if (/^[a-f0-9]{64}$/.test(hash)) return { ...artifact, sha256: hash };
+  const { sha256: _dropped, ...rest } = artifact;
+  return rest;
+}
+
 /**
  * Fix the two mistakes workers make most when reporting, instead of rejecting the report.
  * A delivered report whose criteria all passed may list follow-ups in remaining; they move
- * into the summary. A summary over the limit is shortened, and plain artifact paths become
- * artifact entries. Everything else is left as is.
+ * into the summary. A summary over the limit is shortened, and plain artifact paths and
+ * malformed hashes are fixed. Everything else is left as is.
  */
 export function normalizeOutcomeReport(value: any): any {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
@@ -139,10 +151,7 @@ export function normalizeOutcomeReport(value: any): any {
   }
   if (typeof report.summary === "string")
     report.summary = clip(report.summary.trim(), SUMMARY_LIMIT);
-  if (Array.isArray(report.artifacts))
-    report.artifacts = report.artifacts.map((item: unknown) =>
-      typeof item === "string" ? { path: item } : item,
-    );
+  if (Array.isArray(report.artifacts)) report.artifacts = report.artifacts.map(normalizeArtifact);
   return report;
 }
 
