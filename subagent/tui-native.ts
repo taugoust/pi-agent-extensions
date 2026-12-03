@@ -355,6 +355,18 @@ type RetainedGroupIndex = {
 };
 /** Child states whose execution has ended. */
 const STOPPED_CHILD_STATES = new Set<Child["state"]>(["completed", "failed", "cancelled", "lost"]);
+/** A worker attempt, as the worktree activity check identifies it. */
+type AttemptIdentity = WorktreeIdentity & { attempt?: number };
+/** What a new attempt of a task resumes from. Without a session file it starts the task
+ * afresh. */
+type ResumeFrom = {
+  child: Child;
+  sessionFile?: string;
+  compact: boolean;
+  message?: string;
+  /** Earlier attempts that can no longer run, so they don't hold the task's worktree. */
+  stoppedAttempts?: AttemptIdentity[];
+};
 type NativeOwnerLock = {
   owner: string;
   lock: string;
@@ -1259,6 +1271,17 @@ export class TuiNativeManager {
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENOENT";
     }
+  }
+  /** An attempt whose launch failed before any Pi could run: its worker directory was never
+   * made, or its launch gate was never released. */
+  private neverStarted(c: Child): boolean {
+    if (c.started || active(c)) return false;
+    try {
+      lstatSync(c.directory);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    return this.launchGateNotReleased(c);
   }
   private owned(owner: string, job: string): Group | undefined {
     const g = this.groups.get(job);
@@ -2894,22 +2917,98 @@ export class TuiNativeManager {
       );
       c.observationError = `Worker unavailable: ${String(error).slice(0, 300)}`;
       try {
-        if ((await this.tmux.inspect(m)).dead && active(c)) {
-          // A worker that settled and saved its report before it ended finished its work.
-          // One that was still waiting can't be woken any more, so it is lost. A coordinator's
-          // goal decides whether it is done, so a stopped coordinator stays lost here.
-          const finished =
-            !c.spec.assignedGoal && this.settleFromRetained(g, c, true) && c.state !== "waiting";
-          if (!finished) {
-            c.state = "lost";
-            c.error = "Pi exited before reporting settlement";
-          }
-        }
+        if ((await this.tmux.inspect(m)).dead) this.workerGone(g, c);
       } catch {
         /* Retain the causal error and the separate observation failure. */
       }
       // Parent/observer failure alone never marks a live TUI lost.
     }
+  }
+  /** The worker's process is provably gone, so its saved state is final and a failed
+   * observation no longer means it might still run. */
+  private workerGone(g: Group, c: Child): void {
+    if (active(c)) {
+      // A worker that settled and saved its report before it ended finished its work.
+      // One that was still waiting can't be woken any more, so it is lost. A coordinator's
+      // goal decides whether it is done, so a stopped coordinator stays lost here.
+      const finished =
+        !c.spec.assignedGoal && this.settleFromRetained(g, c, true) && c.state !== "waiting";
+      if (!finished) {
+        c.state = "lost";
+        c.error = "Pi exited before reporting settlement";
+      }
+    }
+    c.observationError = undefined;
+    // Like a finished worker that exited: a prompt or resume starts a new attempt.
+    // A coordinator's Goal decides how it resumes, so it is left as it is.
+    if (!c.spec.assignedGoal) c.exited = true;
+  }
+  /** Starts the next attempt of a task whose current attempt can no longer run. That attempt's
+   * worktree lease passes to the new one. */
+  private async launchSuccessor(
+    owner: string,
+    g: Group,
+    c: Child,
+    signal: AbortSignal | undefined,
+    resume: ResumeFrom,
+  ) {
+    if (this.resuming.has(c.taskId) || !this.isCurrentTaskAttempt(owner, g, c))
+      throw new Error("Task already has a successor attempt");
+    this.resuming.add(c.taskId);
+    try {
+      if (c.spec.worktree && !c.reaped) await releaseWorktree(owner, c.taskId, c.childId);
+      return await this.launch(
+        { ...c.spec, displayName: this.canonicalTitle(c), background: true },
+        owner,
+        c.spec.cwd,
+        signal,
+        undefined,
+        { ...resume, stoppedAttempts: this.stoppedAttempts(owner, c.taskId) },
+      );
+    } finally {
+      this.resuming.delete(c.taskId);
+    }
+  }
+  /** Attempts of a task that can no longer run: reaped, ended, or never started. */
+  private stoppedAttempts(owner: string, taskId: string): AttemptIdentity[] {
+    const rows: AttemptIdentity[] = [];
+    for (const group of this.groups.values()) {
+      if (group.owner !== owner) continue;
+      for (const child of group.children) {
+        if (child.taskId !== taskId || active(child)) continue;
+        if (!child.reaped && !child.exited && !this.neverStarted(child)) continue;
+        rows.push({
+          ownerSessionId: owner,
+          taskId,
+          childId: child.childId,
+          attempt: child.attempt,
+        });
+      }
+    }
+    return rows;
+  }
+  /**
+   * Resumes an attempt that failed before it wrote its manifest. Its launch gate was never
+   * released, so no Pi ran. It starts again from the session it resumed, or from its task.
+   */
+  private async relaunchUnstarted(
+    owner: string,
+    g: Group,
+    c: Child,
+    params: any,
+    signal?: AbortSignal,
+  ) {
+    if (!this.neverStarted(c))
+      throw new Error(
+        "Worker has no manifest, and it can't be proven that it never started.\n" +
+          "Start a new task instead.",
+      );
+    return await this.launchSuccessor(owner, g, c, signal, {
+      child: c,
+      sessionFile: c.resumeSessionFile,
+      compact: params.compact === true && c.resumeSessionFile !== undefined,
+      message: params.message,
+    });
   }
   private notifyActivity(g: Group, c: Child, sequence: number): void {
     // group/child IDs identify this worker attempt; task IDs may span attempts.
@@ -2971,9 +3070,8 @@ export class TuiNativeManager {
     const task = c.resumeSessionFile
       ? `Continue the retained session, not a new assignment. ` +
         `Latest parent instruction: ${c.resumeMessage ?? "Continue from the saved checkpoint."}`
-      : g.mode === "chain"
-        ? c.spec.task.replaceAll("{previous}", previous)
-        : c.spec.task;
+      : (g.mode === "chain" ? c.spec.task.replaceAll("{previous}", previous) : c.spec.task) +
+        (c.resumeMessage ? `\n\nLatest parent instruction: ${c.resumeMessage}` : "");
     const prompt =
       `Task: ${task}\n\nAcceptance criteria: ${JSON.stringify(c.spec.acceptance ?? [])}\n` +
       `Report useful findings with notify_parent and your outcome with task_outcome. ` +
@@ -3381,7 +3479,7 @@ export class TuiNativeManager {
     cwd: string,
     signal?: AbortSignal,
     update?: (value: any) => void,
-    resume?: { child: Child; sessionFile: string; compact: boolean; message?: string },
+    resume?: ResumeFrom,
     assignedGoal?: ManagedGoalAssignment,
   ) {
     if (assignedGoal) validateManagedGoalAssignment(assignedGoal);
@@ -3473,7 +3571,7 @@ export class TuiNativeManager {
         attempt: resume ? this.nextTaskAttempt(owner, resume.child) : 1,
         ...(resume
           ? {
-              resumeSessionFile: resume.sessionFile,
+              ...(resume.sessionFile ? { resumeSessionFile: resume.sessionFile } : {}),
               compactBeforePrompt: resume.compact,
               resumeMessage: resume.message,
             }
@@ -3528,7 +3626,9 @@ export class TuiNativeManager {
           workerWorktreeContext(owner),
           resume?.child.childId,
           async (path, supervisors) => {
-            if (await this.worktreeReuseActivity(path, supervisors)) return true;
+            // Earlier attempts of a resumed task that can no longer run don't hold its worktree.
+            const exempt = [...supervisors, ...(resume?.stoppedAttempts ?? [])];
+            if (await this.worktreeReuseActivity(path, exempt)) return true;
             return new HeadlessForegroundManager(
               this.root,
               this.disposition,
@@ -4715,7 +4815,7 @@ export class TuiNativeManager {
    * Read-only activity gate for provisioning; exemptions are authenticated
    * supervisor attachments.
    */
-  async worktreeReuseActivity(path: string, supervisors: WorktreeIdentity[]): Promise<boolean> {
+  async worktreeReuseActivity(path: string, supervisors: AttemptIdentity[]): Promise<boolean> {
     const fresh = new TuiNativeManager(this.root, this.disposition, () => false, this.groupLimit);
     if (fresh.inventoryErrors.length)
       throw new Error("Managed subagent activity inventory is unavailable");
@@ -4723,7 +4823,7 @@ export class TuiNativeManager {
   }
   private async inspectWorktreeActivity(
     targetPath: string,
-    supervisors: (WorktreeIdentity & { attempt?: number })[],
+    supervisors: AttemptIdentity[],
   ): Promise<boolean> {
     for (const group of this.groups.values())
       for (const child of group.children) {
@@ -4738,6 +4838,8 @@ export class TuiNativeManager {
         )
           continue;
         if (child.reaped === true && !active(child)) continue;
+        // An attempt that never started never used any checkout.
+        if (this.neverStarted(child)) continue;
         let manifest: TuiWorkerManifest | undefined;
         try {
           manifest = this.manifest(child);
@@ -5479,8 +5581,9 @@ export class TuiNativeManager {
       const dead = !m || c.reaped || (await this.tmux.inspect(m)).dead;
       if (dead) {
         // A finished worker that exited cleanly takes a prompt as a resume of its session.
-        if ((op !== "resume" && !(op === "prompt" && c.exited)) || !m)
+        if (op !== "resume" && !(op === "prompt" && c.exited))
           throw new Error("Worker is closed; use explicit operation=resume with task_id");
+        if (!m) return await this.relaunchUnstarted(owner, g, c, params, signal);
         if (
           await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
             () => true,
@@ -5503,27 +5606,17 @@ export class TuiNativeManager {
           ) as any;
           if (tombstone.workerEpoch !== m.workerEpoch)
             throw new Error("Old worker death is not verified");
+        } else {
+          // Its process is proven gone above, so its saved state is final.
+          this.workerGone(g, c);
+          this.save(g);
         }
-        if (this.resuming.has(c.taskId) || !this.isCurrentTaskAttempt(owner, g, c))
-          throw new Error("Task already has a successor attempt");
-        this.resuming.add(c.taskId);
-        try {
-          return await this.launch(
-            { ...c.spec, displayName: this.canonicalTitle(c), background: true },
-            owner,
-            c.spec.cwd,
-            signal,
-            undefined,
-            {
-              child: c,
-              sessionFile: m.sessionFile,
-              compact: params.compact ?? requiresCompaction,
-              message: params.message,
-            },
-          );
-        } finally {
-          this.resuming.delete(c.taskId);
-        }
+        return await this.launchSuccessor(owner, g, c, signal, {
+          child: c,
+          sessionFile: m.sessionFile,
+          compact: params.compact ?? requiresCompaction,
+          message: params.message,
+        });
       }
       if (op === "resume" && (params.compact === true || requiresCompaction)) {
         const compacted = await callTuiWorker(

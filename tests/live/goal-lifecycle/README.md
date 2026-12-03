@@ -67,3 +67,7 @@ for an explicit reap rather than say it is reaped on its own, and the coordinato
 the coordinator before its Goal is done, once by pausing the Goal and once with SIGKILL. Each time
 the parent cancels the worker by `child_id`. The worker's command must stop and the worker must
 record the parent's cancellation.
+
+`dead-worker-resume.mjs` runs a background worker in its own worktree and kills its Pi with SIGKILL
+after it finished. Resuming its task must start a new attempt in the same worktree that runs the
+follow-up. Both attempts then reap and leave no process behind.

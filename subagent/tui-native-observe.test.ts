@@ -2183,3 +2183,62 @@ test("a worker that settled before it ended counts as completed, not lost", asyn
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("resume restarts an attempt that failed before writing its manifest", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-unstarted-resume-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const owner = "parent";
+  const child: any = {
+    childId: `subagent-child-${"a".repeat(24)}`,
+    taskId: `subagent-task-${"b".repeat(24)}`,
+    attempt: 1,
+    directory: join(root, "workers", "c".repeat(24)),
+    state: "failed",
+    error: "Error: Invalid tmux server PID",
+    started: false,
+    reaped: false,
+    spec: { task: "unstarted task", cwd: root, acceptance: ["done"] },
+    operatorCapability: "d".repeat(64),
+    notifiedSequence: 0,
+  };
+  const group: any = {
+    id: `subagent-job-${"e".repeat(24)}`,
+    owner,
+    background: true,
+    mode: "single",
+    launchMode: "none",
+    children: [child],
+  };
+  manager.owner = owner;
+  manager.groups.set(group.id, group);
+  manager.refresh = async () => {};
+  const launches: any[] = [];
+  manager.launch = async (...args: any[]) => {
+    launches.push(args);
+    return { content: [{ type: "text", text: "started" }], details: { job_id: "next" } };
+  };
+  // The launch failed after making the worker directory, before any manifest or gate.
+  await mkdir(child.directory, { recursive: true, mode: 0o700 });
+  try {
+    await manager.operation({ operation: "resume", task_id: child.taskId }, owner);
+    assert.equal(launches.length, 1);
+    const [spec, launchOwner, , , , resume] = launches[0];
+    assert.equal(launchOwner, owner);
+    assert.equal(spec.task, "unstarted task");
+    assert.equal(resume.child, child);
+    assert.equal(resume.sessionFile, undefined, "no session existed to resume");
+
+    // A released launch gate means Pi may have run, so it is not restarted.
+    await writeFile(join(child.directory, "launch-ready"), "", { mode: 0o600 });
+    await assert.rejects(manager.operation({ operation: "resume", task_id: child.taskId }, owner));
+    assert.equal(launches.length, 1);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
