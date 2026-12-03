@@ -255,6 +255,23 @@ async function startParent(
   return { agentDir, cwd, log, stateRoot, events, errors, rpc, promptAndWait, close };
 }
 
+// A resumed worker sends its request shortly after the resume call returns.
+async function childRequestsAtLeast(instance, count) {
+  const children = async () =>
+    (await assertOffline(instance.log)).filter((row) => row.role === "child");
+  let rows = await children();
+  for (let waited = 0; rows.length < count && waited < 15_000; waited += 250) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    rows = await children();
+  }
+  return rows;
+}
+function lastToolResult(instance) {
+  const result = instance.events.findLast(
+    (event) => event.type === "message_end" && event.message?.role === "toolResult",
+  );
+  return JSON.stringify(result?.message?.content ?? null).slice(0, 2000);
+}
 async function dispatches(log) {
   try {
     return (await readFile(log, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
@@ -361,7 +378,7 @@ try {
       assert.notEqual(result?.message?.isError, true);
       assert.equal(proof.exactChildFencing, true);
       assert.equal(proof.verifiedStopped, true);
-      assert.equal(proof.sameManagedWorker, true);
+      assert.equal(proof.sameTask, true);
       assert.equal(proof.activationChanged, true);
       for (const sample of [proof.first, proof.resumed]) {
         const request = rows.filter(
@@ -381,7 +398,7 @@ try {
         );
       }
       console.log(
-        "PASS actual dedicated coordinator: Sol:high launch + retained managed-worker Resume " +
+        "PASS actual dedicated coordinator: Sol:high launch + same-task Resume in a new attempt " +
           "after profile edit; distinct Goal activation; exact task/child/attempt fencing; both " +
           "activations verified stopped",
       );
@@ -419,8 +436,8 @@ try {
       const record = (await taskRecords(instance.stateRoot))[0];
       await instance.rpc("prompt", { message: "/subagent-provider clear" });
       await instance.promptAndWait(`resume-task: ${record.taskId}`);
-      const resumed = await childRows();
-      assert.equal(resumed.length, 2);
+      const resumed = await childRequestsAtLeast(instance, 2);
+      assert.equal(resumed.length, 2, `resume result: ${lastToolResult(instance)}`);
       for (const row of resumed) {
         assert.equal(row.provider, "offline-routing-fixture");
         assert.equal(row.model, "gpt-6-luna");
@@ -447,7 +464,7 @@ try {
     },
   });
   await parent.promptAndWait("launch fixture profile");
-  let rows = await assertOffline(parent.log);
+  const rows = await assertOffline(parent.log);
   const childRequest = rows.find((row) => row.role === "child");
   assert(
     childRequest,
@@ -483,9 +500,8 @@ try {
     profile("offline-profile-fixture/changed-v2", "low", "PROFILE_SCOUT_INSTRUCTION_V2"),
   );
   await parent.promptAndWait(`resume-task: ${record.taskId}`);
-  rows = await assertOffline(parent.log);
-  const childRequests = rows.filter((row) => row.role === "child");
-  assert.equal(childRequests.length, 2);
+  const childRequests = await childRequestsAtLeast(parent, 2);
+  assert.equal(childRequests.length, 2, `resume result: ${lastToolResult(parent)}`);
   const resumed = childRequests[1];
   assert.equal(resumed.model, "scout-v1");
   assert.equal(resumed.reasoning, "high");
@@ -933,5 +949,9 @@ try {
   );
 } finally {
   if (parent) await parent.close();
-  await rm(root, { recursive: true, force: true });
+  // Workers can still write their last state while they exit, so retry the removal.
+  // A failed removal must not hide the error that ended the test.
+  await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch((error) =>
+    console.error(`Could not remove ${root}.\n${error.message}`),
+  );
 }

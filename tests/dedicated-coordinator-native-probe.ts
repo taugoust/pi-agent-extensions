@@ -99,7 +99,6 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       const paused = await executor.observe(entry);
       assert.equal(paused.status, "paused");
       assert.equal(paused.executionStopped, true);
-      const beforeResume = (await dispatchRows(entry.child.childId)).length;
       // This edit must affect NEW launches, never this retained coordinator.
       await writeFile(
         join(getAgentDir(), "agents", "coordinator.md"),
@@ -116,10 +115,13 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
         });
       }
       entry.child = await executor.resume(entry);
-      // The ordinary managed Goal path retains its stopped, live worker. Goal
-      // activation changes; task/child/attempt/worker authority must NOT change.
-      assert.deepEqual(entry.child, firstChild);
-      await dispatched(entry.child.childId, beforeResume + 1);
+      // Pause ends the coordinator, so resume runs the same task as a later attempt
+      // in a fresh worker. The task, model and spec stay; the goal activation changes.
+      assert.equal(entry.child.taskId, firstChild.taskId);
+      assert.equal(entry.child.model, firstChild.model);
+      assert.ok(entry.child.attempt > firstChild.attempt, "resume starts a later attempt");
+      assert.notEqual(entry.child.childId, firstChild.childId);
+      await dispatched(entry.child.childId);
       const active = await executor.observe(entry);
       assert.equal(active.goalId, paused.goalId);
       assert.notEqual(active.activationId, paused.activationId);
@@ -139,8 +141,8 @@ export function registerDedicatedCoordinatorProbe(pi: any, append: (row: any) =>
       await append({
         event: "dedicated_probe",
         first: { child: firstChild, spec: first.spec, dispatchIndex: 0 },
-        resumed: { child: entry.child, spec: resumed.spec, dispatchIndex: beforeResume },
-        sameManagedWorker: true,
+        resumed: { child: entry.child, spec: resumed.spec, dispatchIndex: 0 },
+        sameTask: true,
         activationChanged: true,
         exactChildFencing: true,
         verifiedStopped: true,
