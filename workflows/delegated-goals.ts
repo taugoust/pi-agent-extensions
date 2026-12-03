@@ -1192,7 +1192,10 @@ export class DelegatedGoalRegistry {
       throw new Error(
         r.userOverride === true
           ? "Pause the goal before marking it complete"
-          : "Parent completion requires a paused goal",
+          : entry.status === "active"
+            ? "The coordinator is still working on this goal and completes it itself.\n" +
+              "Wait for its completion notice. Pause the goal only if the user asks."
+            : "Parent completion requires a paused goal",
       );
     }
     if (r.user_authorized !== true) {

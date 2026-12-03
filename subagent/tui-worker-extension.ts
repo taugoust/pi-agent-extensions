@@ -1189,7 +1189,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           items: {
             type: "object",
             properties: {
-              criterion: { type: "string" },
+              criterion: {
+                type: "string",
+                description: "The assigned criterion's text, or its number (1 for the first).",
+              },
               status: { type: "string", enum: ["passed", "failed", "not_run"] },
               evidence: { type: "string" },
             },

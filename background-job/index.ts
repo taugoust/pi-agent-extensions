@@ -1480,7 +1480,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
         "wait for completion, retrieve output, or cancel work. Mixed batches and queued messages " +
         "may continue; users can chat immediately.",
       "Use background_job watch for log monitoring, not monitoring subagents. Read events, then " +
-        "acknowledge them with ack. unwatch stops monitoring, not the job.",
+        "acknowledge them with ack. unwatch stops monitoring, not the job. Don't watch a job " +
+        "only to learn that it finished, because its completion already wakes you.",
       "Background job completion notifies you automatically. Notifications, list, and status do " +
         "not retrieve output or start retention. For terminal native jobs, output starts/resets " +
         "a five-minute auto-reap timer; unread, active, and adopted jobs are excluded. New watch " +

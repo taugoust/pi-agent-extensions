@@ -328,7 +328,7 @@ test("accepted waits wake once for a changed report, not a reworded reason", asy
   }
 });
 
-test("actionable task changes wake; routine changes stay retained", async () => {
+test("only blocked steps wake; other step changes stay retained", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-tasks-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -353,7 +353,7 @@ test("actionable task changes wake; routine changes stay retained", async () => 
     assert.equal(notifications(server).length, 5);
     assert.deepEqual(
       notifications(server).map((item) => item.wake_parent === true),
-      [true, false, false, true, true],
+      [false, false, false, false, true],
     );
     assert.ok(notifications(server)[1].message.includes("Implement routing (in_progress)"));
     assert.ok(
@@ -364,7 +364,7 @@ test("actionable task changes wake; routine changes stay retained", async () => 
   }
 });
 
-test("checklist additions and removals wake the parent", async () => {
+test("checklist removals wake the parent, a first checklist does not", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-task-membership-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -386,7 +386,7 @@ test("checklist additions and removals wake the parent", async () => {
     onToolResult(toolResult("update_progress", {}, { steps: [] }));
     assert.deepEqual(
       notifications(server).map((item) => item.wake_parent === true),
-      [true, true],
+      [false, true],
     );
     assert.match(notifications(server)[1].message, /checklist changed/);
   } finally {

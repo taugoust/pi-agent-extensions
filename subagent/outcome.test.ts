@@ -38,31 +38,37 @@ assert.throws(
     assert.ok(error.message.includes("original criterion"));
     assert.ok(error.message.includes("second original criterion"));
     assert.ok(!error.message.includes("already matched criterion"));
-    assert.match(error.message, /verbatim|exact/i);
     return true;
   },
 );
 for (const status of ["failed", "not_run"])
-  assert.throws(
-    () =>
-      validateTaskOutcome(
-        {
-          ...complete,
-          acceptance: [{ criterion: "original criterion", status, evidence: "test.log" }],
-        },
-        ["original criterion"],
-      ),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.ok(!/verbatim|exact/i.test(error.message));
-      return true;
-    },
+  assert.throws(() =>
+    validateTaskOutcome(
+      {
+        ...complete,
+        acceptance: [{ criterion: "original criterion", status, evidence: "test.log" }],
+      },
+      ["original criterion"],
+    ),
   );
 assert.throws(
   () => validateTaskOutcome({ ...complete, remaining: ["unfinished"] }),
   /no remaining/,
 );
-assert.throws(() => validateTaskOutcome({ ...complete, acceptance: [] }), /requires evidence/);
+assert.throws(() => validateTaskOutcome({ ...complete, acceptance: [] }));
+// Reworded, numbered or loosely matching criteria count as the assigned ones.
+const passed = (criterion: string) => ({ criterion, status: "passed", evidence: "test.log" });
+const assignedTwo = ["`todo/task.py` exposes Task", "tests pass with exit 0"];
+const recorded = (acceptance: unknown[]) =>
+  validateTaskOutcome({ ...complete, acceptance }, assignedTwo).acceptance.map(
+    (entry) => entry.criterion,
+  );
+assert.deepEqual(recorded([passed("1"), passed("#2")]), assignedTwo);
+assert.deepEqual(recorded([passed("todo/task.py exposes task."), passed("2")]), assignedTwo);
+assert.deepEqual(recorded([passed("Task model is exposed"), passed("Suite passes")]), assignedTwo);
+assert.deepEqual(recorded([passed("2"), passed("Task is exposed")]), [...assignedTwo].reverse());
+assert.throws(() => recorded([passed("Task model is exposed")]), /tests pass with exit 0/);
+assert.throws(() => recorded([passed("1"), passed("1")]));
 assert.throws(() => validateTaskOutcome({ ...complete, state: "partial" }), /next_action/);
 assert.throws(() => validateTaskOutcome({ ...complete, extra: true }), /fields/);
 assert.throws(() => validateAcceptance([42]), /criterion/);

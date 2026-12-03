@@ -51,6 +51,73 @@ export function requireAcceptance(value: unknown): string[] {
 function unmatchedAcceptanceCriteria(acceptance: any[], expected: string[]): string[] {
   return expected.filter((criterion) => !acceptance.some((entry) => entry.criterion === criterion));
 }
+
+/** Compare criteria loosely: case, spacing, quote styles and trailing punctuation don't count. */
+function looseCriterion(text: string): string {
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201c\u201d`"']/g, "")
+    .replace(/[\u2010-\u2015]/g, "-")
+    .replace(/\s+/g, " ")
+    .replace(/[.;:,!\s]+$/, "")
+    .trim();
+}
+
+/** "2", "#2", "2." or "criterion 2" name the second assigned criterion. */
+function criterionNumber(text: string, count: number): number | undefined {
+  const match = /^\s*(?:criterion\s*)?#?(\d{1,2})\.?\s*$/i.exec(text);
+  if (!match) return undefined;
+  const index = Number(match[1]) - 1;
+  return index >= 0 && index < count ? index : undefined;
+}
+
+/**
+ * Point each reported entry at the assigned criterion it means, so a reworded or numbered
+ * criterion isn't rejected. Matches exact text, then a number, then loose text. When the
+ * leftover entries and leftover criteria are equal in count, they pair up in order.
+ */
+function alignAcceptance(acceptance: any[], expected: string[]): void {
+  if (!expected.length) return;
+  const taken = new Set<number>();
+  const pending: any[] = [];
+  const claim = (entry: any, index: number | undefined) => {
+    if (index === undefined || index < 0 || taken.has(index)) return false;
+    taken.add(index);
+    entry.criterion = expected[index];
+    return true;
+  };
+  for (const entry of acceptance)
+    if (!claim(entry, expected.indexOf(entry.criterion))) pending.push(entry);
+  const unresolved = pending.filter(
+    (entry) =>
+      !claim(entry, criterionNumber(entry.criterion, expected.length)) &&
+      !claim(
+        entry,
+        expected.findIndex(
+          (text, index) =>
+            !taken.has(index) && looseCriterion(text) === looseCriterion(entry.criterion),
+        ),
+      ),
+  );
+  const open = expected.map((_, index) => index).filter((index) => !taken.has(index));
+  // An entry that names a number keeps it, even when that number is already used.
+  const numbered = unresolved.some((entry) => /^\s*(?:criterion\s*)?#?\d/i.test(entry.criterion));
+  if (unresolved.length && unresolved.length === open.length && !numbered)
+    unresolved.forEach((entry, position) => claim(entry, open[position]));
+}
+/** Say exactly what keeps an outcome from counting as delivered. */
+function deliveredProblems(v: any): string[] {
+  const problems = ["Delivered needs every criterion passed with evidence and no remaining work."];
+  if (!v.acceptance.length) problems.push("No acceptance entries were given.");
+  for (const entry of v.acceptance) {
+    if (entry.status !== "passed") problems.push(`Not passed: ${JSON.stringify(entry.criterion)}.`);
+    else if (!entry.evidence) problems.push(`No evidence for: ${JSON.stringify(entry.criterion)}.`);
+  }
+  if (v.remaining.length) problems.push("Remaining work is listed. Report partial instead.");
+  return problems;
+}
+
 export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcome {
   if (
     !v ||
@@ -91,6 +158,7 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
       throw new Error("Invalid validation status");
     if (a.evidence !== undefined) str(a.evidence, 1000, "evidence");
   }
+  alignAcceptance(v.acceptance, expected);
   if (new Set(v.acceptance.map((a: any) => a.criterion)).size !== v.acceptance.length)
     throw new Error("Duplicate acceptance criteria");
   for (const a of v.artifacts) {
@@ -114,11 +182,9 @@ export function validateTaskOutcome(v: any, expected: string[] = []): TaskOutcom
         throw new Error(
           `Assigned acceptance criteria have no matching entry:\n${unmatched
             .map((criterion) => `- ${JSON.stringify(criterion)}`)
-            .join("\n")}\nUse each original criterion string exactly as assigned.`,
+            .join("\n")}\nAdd an entry for each, by its text or its number.`,
         );
-      throw new Error(
-        "Delivered requires evidence for all acceptance criteria and no remaining work.",
-      );
+      throw new Error(deliveredProblems(v).join("\n"));
     }
   }
   if (["partial", "blocked", "checkpointed"].includes(v.state) && !v.next_action)

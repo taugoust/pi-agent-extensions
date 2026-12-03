@@ -1,3 +1,4 @@
+import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -700,6 +701,8 @@ export class TuiWorkerTmux {
       }),
       // Use caller state roots, not values retained by the tmux server.
       ...stateEnvironment.forward,
+      // Lets this worker's prompts reach the main session instead of its unwatched pane.
+      ...rootPromptEnvironment(),
       ...routing,
       [TUI_WORKER_MANIFEST_ENV]: manifestPath,
       PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,

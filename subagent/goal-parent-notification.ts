@@ -147,18 +147,20 @@ function taskSummary(tasks: Array<[unknown, unknown, unknown]>): string {
   return clippedHead(`Coordinator checklist changed: ${summary}`, ACTION_BUDGET_BYTES);
 }
 
+/** Only checklist changes the parent may need to act on wake it. A first checklist and finished
+ * steps do not, because the coordinator keeps working and reports when the goal is done. */
 function taskChangeNeedsWake(
   previous: Array<[unknown, unknown, unknown]> | undefined,
   current: Array<[unknown, unknown, unknown]>,
 ): boolean {
-  if (!previous) return current.length > 0;
+  if (!previous) return false;
   const oldById = new Map(previous.map(([id, text, status]) => [String(id), [text, status]]));
   const newById = new Map(current.map(([id, text, status]) => [String(id), [text, status]]));
   if ([...oldById.keys()].some((id) => !newById.has(id))) return true;
   for (const [id, [text, status]] of newById) {
     const old = oldById.get(id);
     if (!old) return true;
-    if (old[1] !== status && (status === "completed" || status === "blocked")) return true;
+    if (old[1] !== status && status === "blocked") return true;
   }
   return false;
 }
