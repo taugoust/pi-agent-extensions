@@ -94,15 +94,17 @@ characters; contradictory summaries reject). Existing completed tasks are retain
 verified directly by the parent after stopping the coordinator, `taskEvidence:[{taskId,evidence}]`
 can atomically reconcile existing task IDs to completed; every unfinished task needs its own
 explicit evidence (maximum 1,000 UTF-8 bytes each, 48 KiB total request). This does not add/remove
-tasks or silently complete a checklist. Open blockers/pending questions reject completion. A linked
-child's exact stopped execution must be authoritatively verified; cached paused metadata is
-insufficient. Failed validation, stop proof or persistence leaves the checklist and lifecycle
-unchanged. The completion summary, evidence and parent provenance are retained in history; child
-identity and recorded usage remain historical, not rewritten as a worker-delivery claim. Terminal
-goals cannot be resurrected by old child observations. This is a metadata-only action, not
-permission to execute, answer a human or start a model turn. The existing authenticated bridge
-operator transport forwards this action without changing the snapshot/capability schema or requiring
-a new UI control.
+tasks or silently complete a checklist. Open blockers/pending questions reject completion. So do
+recorded PRs that are not all merged with green CI: the saved-goal service runs
+`forge-pr check --ci-green` for each and the registry refuses any other verdict; only the Work tab's
+user override skips this. A linked child's exact stopped execution must be authoritatively verified;
+cached paused metadata is insufficient. Failed validation, stop proof or persistence leaves the
+checklist and lifecycle unchanged. The completion summary, evidence and parent provenance are
+retained in history; child identity and recorded usage remain historical, not rewritten as a
+worker-delivery claim. Terminal goals cannot be resurrected by old child observations. This is a
+metadata-only action, not permission to execute, answer a human or start a model turn. The existing
+authenticated bridge operator transport forwards this action without changing the
+snapshot/capability schema or requiring a new UI control.
 
 ```json
 {
@@ -518,8 +520,9 @@ A goal records the pull or merge requests it produced with `goal_pr({ pr: "host/
 (or the PR URL; `remove: true` drops one). It uses `forge-pr` from the `git-forge` package.
 
 - **Merge gate:** `goal_complete` runs `forge-pr check --ci-green` for every recorded PR and refuses
-  to complete until all are merged with green CI. A PR closed without merging is reported as a
-  reason to call `goal_blocked`. Without `forge-pr`, a goal with PRs cannot complete.
+  to complete until all are merged with green CI. The parent's completion of a saved goal runs the
+  same gate; only the user's Work-tab override skips it. A PR closed without merging is reported as
+  a reason to call `goal_blocked`. Without `forge-pr`, a goal with PRs cannot complete.
 - **Waiting:** while the goal waits, the runtime runs one `forge-pr watch` per open PR. Reviews,
   comments, pushes, CI results, merges and closes wake the goal with a `goal-pr-event` message and
   update the stored PR state. Watchers stop when the wait ends and restart after a reload.

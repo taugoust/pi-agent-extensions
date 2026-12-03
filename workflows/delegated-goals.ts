@@ -138,6 +138,8 @@ export type DelegatedGoalRequest = {
   /** Set only by the Work tab service: the user marks the goal complete as an
    * override, regardless of open tasks, blockers, questions or PRs. */
   userOverride?: boolean;
+  /** Fresh merge-gate results for every recorded PR, run by the saved-goal service. */
+  checkedPrs?: { prs: GoalPr[]; checks: GoalCheck[] };
   /** Explicit parent verification for existing tasks; never an implicit blanket completion. */
   taskEvidence?: Array<{ taskId: string; evidence: string }>;
   taskEdits?: Array<{ id?: string; text?: string; before_task_id?: string | null }>;
@@ -259,7 +261,7 @@ const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.limits", ["tokenBudget", "continuationLimits"]],
   ["goals.add_task", ["text"]],
   ["goals.tasks", ["taskEdits", "removeTaskIds"]],
-  ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride"]],
+  ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
   ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
   ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
 ]);
@@ -710,6 +712,39 @@ function verifiedTaskEvidence(
     );
   }
   return verified;
+}
+
+/** The merge gate of parent completion: every PR the goal recorded is merged with green CI.
+ * The saved-goal service runs the checks. This reads their verdicts and keeps the results. */
+function applyMergeGate(entry: DelegatedGoalEntry, checked: DelegatedGoalRequest["checkedPrs"]) {
+  if (!entry.prs?.length) return;
+  if (!checked) throw new Error("Goal completion rejected: its PRs were not checked.");
+  const wellFormed =
+    Array.isArray(checked.prs) &&
+    Array.isArray(checked.checks) &&
+    checked.prs.length === checked.checks.length &&
+    normalizeGoalPrs(checked.prs)?.length === checked.prs.length &&
+    normalizeGoalChecks(checked.checks)?.length === checked.checks.length;
+  const refs = new Set(wellFormed ? checked.prs.map((pr) => pr.ref) : []);
+  const coversEveryPr = refs.size === entry.prs.length && entry.prs.every((pr) => refs.has(pr.ref));
+  if (!wellFormed || !coversEveryPr) {
+    throw new Error("Goal completion rejected: its PR checks don't match its recorded PRs.");
+  }
+  const unmerged = checked.prs.flatMap((pr, index) => {
+    const check = checked.checks[index];
+    return check.verdict === "ok" ? [] : [`${pr.url}: ${check.detail ?? check.verdict}`];
+  });
+  if (unmerged.length) {
+    throw new Error(
+      [
+        "Goal completion rejected: its PRs aren't merged with green CI.",
+        ...unmerged,
+        "Only the user can override this, from the Work tab.",
+      ].join("\n"),
+    );
+  }
+  entry.prs = copy(checked.prs);
+  entry.checks = copy(checked.checks);
 }
 
 type IntentJournal = {
@@ -1212,6 +1247,7 @@ export class DelegatedGoalRegistry {
               .map((task) => [task.id, "Marked complete by the user."] as const),
           )
         : verifiedTaskEvidence(entry, r);
+    if (r.userOverride !== true) applyMergeGate(entry, r.checkedPrs);
     if (entry.child) {
       if (!this.executor.verifyStopped) {
         throw new Error("Cannot complete until exact owned child stop is verified");
