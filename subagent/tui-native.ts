@@ -2569,6 +2569,49 @@ export class TuiNativeManager {
       /* The next observation retries. */
     }
   }
+  /**
+   * Applies the settlement a worker saved before it ended. Returns false when it saved none.
+   * With requireIdle it also returns false for a worker that ended in the middle of a turn.
+   */
+  private settleFromRetained(g: Group, c: Child, requireIdle = false): boolean {
+    const state = new TuiWorkerStore(c.directory).readState();
+    if (!state.lastReport || (requireIdle && state.active)) return false;
+    const report = this.retainedArtifact(c, state.lastReport, "report");
+    c.report = state.lastReport;
+    c.error =
+      typeof report.error === "string"
+        ? report.error.slice(0, 2000)
+        : report.wakeStopReason
+          ? `Notification wake ended with ${report.wakeStopReason}`
+          : undefined;
+    c.lastOutcome = state.lastOutcome
+      ? this.retainedArtifact(c, state.lastOutcome, "outcome")
+      : undefined;
+    c.reportOutcome = state.reportOutcome
+      ? taskOutcome(
+          this.retainedArtifact(c, state.reportOutcome, "outcome"),
+          c.spec.acceptance ?? [],
+        )
+      : c.lastOutcome;
+    if (c.spec.verification?.length) {
+      c.verification = this.retainedVerification(g, c);
+      if (verificationFailedForDelivery(c))
+        c.error =
+          `Runtime verification ${(c.verification as any)?.status}; ` + `accepted delivery blocked`;
+    }
+    c.state =
+      c.error || report.assistant?.stopReason === "error"
+        ? "failed"
+        : report.assistant?.stopReason === "aborted" || g.cancelled
+          ? "cancelled"
+          : state.waitingReport ||
+              state.waitingJobIds?.length ||
+              unfinishedAssignment(c) ||
+              (c.spec.verification?.length && (c.verification as any)?.status === "checking")
+            ? "waiting"
+            : "completed";
+    return true;
+  }
   private async observe(g: Group, c: Child, observationOnly = false): Promise<void> {
     // Revoke cached acceptance BEFORE awaiting any observation. A disconnect,
     // non-ok response or missing manifest must never leave a prior pass current.
@@ -2607,49 +2650,9 @@ export class TuiNativeManager {
           throw new Error("Reap tombstone identity mismatch");
         c.reaped = true;
         // The report remains independently retained after pane cleanup.
-        if (active(c)) {
-          const state = new TuiWorkerStore(c.directory).readState();
-          if (state.lastReport) {
-            const report = this.retainedArtifact(c, state.lastReport, "report");
-            c.report = state.lastReport;
-            c.error =
-              typeof report.error === "string"
-                ? report.error.slice(0, 2000)
-                : report.wakeStopReason
-                  ? `Notification wake ended with ${report.wakeStopReason}`
-                  : undefined;
-            c.lastOutcome = state.lastOutcome
-              ? this.retainedArtifact(c, state.lastOutcome, "outcome")
-              : undefined;
-            c.reportOutcome = state.reportOutcome
-              ? taskOutcome(
-                  this.retainedArtifact(c, state.reportOutcome, "outcome"),
-                  c.spec.acceptance ?? [],
-                )
-              : c.lastOutcome;
-            if (c.spec.verification?.length) {
-              c.verification = this.retainedVerification(g, c);
-              if (verificationFailedForDelivery(c))
-                c.error =
-                  `Runtime verification ${(c.verification as any)?.status}; ` +
-                  `accepted delivery blocked`;
-            }
-            c.state =
-              c.error || report.assistant?.stopReason === "error"
-                ? "failed"
-                : report.assistant?.stopReason === "aborted" || g.cancelled
-                  ? "cancelled"
-                  : state.waitingReport ||
-                      state.waitingJobIds?.length ||
-                      unfinishedAssignment(c) ||
-                      (c.spec.verification?.length &&
-                        (c.verification as any)?.status === "checking")
-                    ? "waiting"
-                    : "completed";
-          } else {
-            c.state = "lost";
-            c.error = "Reaped worker has no retained settlement";
-          }
+        if (active(c) && !this.settleFromRetained(g, c)) {
+          c.state = "lost";
+          c.error = "Reaped worker has no retained settlement";
         }
         return;
       } catch (error) {
@@ -2883,8 +2886,15 @@ export class TuiNativeManager {
       c.observationError = `Worker unavailable: ${String(error).slice(0, 300)}`;
       try {
         if ((await this.tmux.inspect(m)).dead && active(c)) {
-          c.state = "lost";
-          c.error = "Pi exited before reporting settlement";
+          // A worker that settled and saved its report before it ended finished its work.
+          // One that was still waiting can't be woken any more, so it is lost. A coordinator's
+          // goal decides whether it is done, so a stopped coordinator stays lost here.
+          const finished =
+            !c.spec.assignedGoal && this.settleFromRetained(g, c, true) && c.state !== "waiting";
+          if (!finished) {
+            c.state = "lost";
+            c.error = "Pi exited before reporting settlement";
+          }
         }
       } catch {
         /* Retain the causal error and the separate observation failure. */

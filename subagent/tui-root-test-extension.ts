@@ -141,7 +141,11 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.equal(value.details.group.status, "completed", JSON.stringify(value));
     return value.details.group;
   };
-  const auditGoalReportFreshness = async (manifest: TuiWorkerManifest, managedWaits: number) => {
+  const auditGoalReportFreshness = async (
+    manifest: TuiWorkerManifest,
+    managedWaits: number,
+    waitUpdates: unknown[] = [],
+  ) => {
     const childEntries = (await readFile(manifest.sessionFile, "utf8"))
       .split("\n")
       .filter(Boolean)
@@ -194,6 +198,7 @@ export default function rootTest(pi: ExtensionAPI) {
       deliveredReportStateKeys: [...deliveryCounts.keys()].sort(),
       deliveryCounts: Object.fromEntries(deliveryCounts),
       managedWaits,
+      waitUpdates,
     });
     assert.ok(
       reportStateKeys.size >= 2,
@@ -2166,7 +2171,16 @@ export default function rootTest(pi: ExtensionAPI) {
     const managedWaits = notifications
       .flatMap((entry) => entry.details.updates)
       .filter(isManagedGoalWait);
-    const reportFreshness = await auditGoalReportFreshness(manifest, managedWaits.length);
+    const waitUpdates = managedWaits.map((update: any) => ({
+      id: update.id,
+      child: update.child_id,
+      message: String(update.message).slice(0, 160),
+    }));
+    const reportFreshness = await auditGoalReportFreshness(
+      manifest,
+      managedWaits.length,
+      waitUpdates,
+    );
     assert.ok(
       entries.some(
         (entry) => entry.type === "custom" && entry.customType === "harness-state-receipt",

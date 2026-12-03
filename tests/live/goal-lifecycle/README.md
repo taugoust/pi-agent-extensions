@@ -43,6 +43,10 @@ listed, reaped, updated and deleted by plain request. Checks read files and sess
 model's wording. It also checks that every model turn in every session was the parent model.
 Scenarios are independent, so one failure does not stop the rest.
 
+`parent-away.mjs` stops the parent Pi while a background worker runs. The worker settles and saves
+its report, then its own process ends. When the parent comes back on the same session, the worker
+must count as completed with a readable report, not lost.
+
 `quit-during-goal.mjs` starts a current goal on the scripted parent, which never finishes it, so the
 goal keeps starting turns. It then sends SIGHUP, as when the terminal or tmux goes away. Pi must
 exit within seconds and start at most one more turn.
