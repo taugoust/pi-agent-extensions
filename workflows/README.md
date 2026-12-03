@@ -144,7 +144,9 @@ its intent is cleared only after successful journal cleanup. Generic failures, f
 uncertain delivery remain fenced to their affected goals. Unrelated goals can continue lifecycle
 operations and observation without replacing another goal's intent. An interrupted Pause is
 reconciled by authoritative observation: a proven stopped child updates the saved entry before its
-intent is cleared, while a proven active child permits retrying that Pause. Pause waits for exact
+intent is cleared, while a proven active child permits retrying that Pause. A child that can't be
+observed but whose exact stop is proven settles the Pause as paused. Otherwise the refusal names why
+its stop isn't proven and the coordinator job to cancel before pausing again. Pause waits for exact
 stop proof with a bounded deadline. These paths never automatically relaunch or retry execution. The
 service does not silently retry a failed launch or cancel active children when disposed/cleared.
 Paused linked edits are metadata-only and never launch, prompt or journal a child mutation. New

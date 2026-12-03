@@ -1052,6 +1052,58 @@ test("pending pause retries an active Goal parked in a durable wait", async () =
   assert.deepEqual(journal.at(-1), null);
 });
 
+test("a stuck pause names why stop isn't proven and settles once it is", async () => {
+  const f = fixture();
+  await f.create("stuck pause");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  const journal: unknown[] = [];
+  let pauses = 0;
+  let stopProof: Error | null = new Error("Worker pane ownership changed");
+  f.executor.observe = async () => {
+    throw new Error("connect ECONNREFUSED control.sock");
+  };
+  f.executor.pause = async () => {
+    pauses++;
+  };
+  f.executor.verifyStopped = async () => {
+    if (stopProof) throw stopProof;
+  };
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, state, {
+    initial: {
+      requestId: "timed-out-pause",
+      action: "goals.pause",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+    },
+    save(intents) {
+      journal.push(intents);
+    },
+  });
+  const pause = (requestId: string) =>
+    restored.mutate("parent", {
+      action: "goals.pause",
+      requestId,
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+  // Unproven: the error carries both causes and the coordinator to cancel.
+  const stuck = await pause("while-unproven").catch((error) => error as Error);
+  assert.ok(stuck instanceof Error);
+  assert.match(stuck.message, /ECONNREFUSED/);
+  assert.match(stuck.message, /Worker pane ownership changed/);
+  assert.ok(stuck.message.includes(entry.child!.jobId));
+  assert.ok(restored.blockedReason(entry.id));
+  // Once the coordinator is gone, its stop is proven although it still can't be observed.
+  stopProof = null;
+  const result = await pause("after-cancel");
+  assert.equal(result.entries[0].status, "paused");
+  assert.equal(restored.blockedReason(entry.id), null);
+  assert.deepEqual(journal.at(-1), null);
+  assert.equal(pauses, 0, "a proven stop needs no second pause delivery");
+});
+
 test("the parent completes a blocked saved goal once its child is stopped", async () => {
   const f = fixture();
   await f.create("blocked by a provider error");

@@ -23,6 +23,7 @@ checkout. Claude auth is read from the real Claude config and never copied.
 | `E2E_AGENT_SOURCE`      | `$PI_CODING_AGENT_DIR` or `~/.pi/agent` | Agent dir to copy                                          |
 | `E2E_CLAUDE_CONFIG_DIR` | `~/.claude`                             | Claude config for claude-bridge auth                       |
 | `E2E_RESUME_DELAY_MS`   | `3000`                                  | Test-only delay before resume observes, like a slow parent |
+| `E2E_STOP_HANG`         | unset                                   | `1`: Goal stops hang while `ROOT/stop-hangs` exists        |
 | `E2E_EVIDENCE_DIR`      | `$TMPDIR/pae-goal-lifecycle`            | Where logs and snapshots go                                |
 | `E2E_PARENT_MODEL`      | `e2e/driver` (scripted)                 | A real parent model as `provider/model` instead            |
 
@@ -61,6 +62,13 @@ pause and resume, then reads the saved Goal's status. It must read complete.
 `finished-exit.mjs` checks that a finished background worker ends its process once its report is
 saved, then is reaped on its own. Its completion notice carries its summary, its report stays
 readable, a prompt starts a new attempt from its session, and no job or process is left behind.
+
+`stuck-pause.mjs` makes a Goal pause time out through a test-only seam (`stop-hang-seam.mjs`): while
+`ROOT/stop-hangs` exists, the coordinator's stop never confirms. A second pause must be refused with
+the reason the stop isn't proven and the coordinator job to cancel. The test cancels that job, then
+the pause must succeed with no intent left, and the goal must resume, pause and reap with no process
+left behind. Checks of the refusal's content are recorded and the run goes on, so a run on an older
+checkout reports every gap.
 
 `blocked-complete.mjs` gives the coordinator a real external blocker: a file only the user can
 create, which never appears. After three checks the coordinator reports the goal blocked with
