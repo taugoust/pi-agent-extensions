@@ -201,6 +201,44 @@ module lifecycle {
   action goalFocus = any { coordinatorLaunch, prepareMove, coordinatorMove, goalRunMove }
   action goalFocusCrash = any { parentCrash, parentRestart, goalFocus }
 
+  // The attempts adapter replays one real worker per step, so its traces must be short and
+  // deep. The simulator picks uniformly among enabled moves, and in attemptStep a parent crash
+  // is almost always enabled: it uses up every epoch early and the parent stays down. This step
+  // acts only on the latest attempt of t3, the one task the attempt steps can launch. The parent
+  // crashes at most once, while the second attempt idles. Only the first attempt's worker
+  // crashes, and only after it was prompted again, so a trace still reaches prompts and resume.
+  // A run raises one request at a time, because a scripted turn blocks on its first one. Moves
+  // the headless harness has no counterpart for are left out: abandon and launch failure (a
+  // launch records and starts in one call), idle decisions (headless workers have no pane
+  // input), verification gates, and tree edits.
+  action attemptStepFocus = {
+    nondet a = Set(("t3", latest(s, "t3"))).oneOf()
+    nondet o = OUTCOMES.oneOf()
+    nondet k = Set("guidance", "question").oneOf()
+    any {
+      move("parentCrash", s.up and s.epoch == 1 and a._2 == 2 and phaseOf(s, a) == Idle,
+        s.with("up", false)),
+      move("parentRestart", not(s.up) and s.epoch < MAX_EPOCH,
+        s.with("up", true).with("epoch", s.epoch + 1)),
+      move("workerCrash", canCrash(s, a) and a._2 == 1 and att(s, a).runNo >= 2, doCrash(s, a)),
+      move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
+      move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")),
+      move("commit", canCommit(s, a), doCommit(s, a)),
+      move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
+      move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
+      move("settle", canSettleWith(s, a), doSettle(s, a, o)),
+      move("prompt", canPrompt(s, a), doPrompt(s, a)),
+      move("cancel", canCancel(s, a), doCancel(s, a)),
+      move("requestExit", canRequestExit(s, a), doRequestExit(s, a)),
+      move("seal", canSeal(s, a), doSeal(s, a)),
+      move("observeDeath", canObserveDeath(s, a), doObserveDeath(s, a)),
+      move("reap", canReapBy(s, a), doReap(s, a)),
+      move("notify", canNotify(s, a), doNotify(s, a)),
+      move("request", canRequest(s, a, k) and requestsOf(s, a) == Set(), doRequest(s, a, k)),
+      move("reply", canReply(s, a, k), doReply(s, a, k)),
+    }
+  }
+
   // The same without crashes, for longer traces that reach deeper states.
   action prEvents = any { ciGreen, mergePr, closePr }
   action treeStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }

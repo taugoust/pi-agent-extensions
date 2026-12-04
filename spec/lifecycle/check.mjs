@@ -188,7 +188,9 @@ for (const mutation of mutations) {
       );
       caught = result.status === 0 ? "missed" : "caught";
     } else {
-      caught = simulate(mutation.invariant, copy) === "violated" ? "caught" : "missed";
+      const step = mutation.step ?? "step";
+      caught =
+        simulate(mutation.invariant, copy, samples, step) === "violated" ? "caught" : "missed";
     }
     record("mutation", mutation.name, "caught", caught);
   } finally {
