@@ -35,6 +35,11 @@
     "issue": "#367"
   },
   {
+    "adapter": "goals",
+    "rule": "start-blocked-after-parent-crash",
+    "issue": "#367"
+  },
+  {
     "adapter": "jobs",
     "rule": "completion-not-marked-notified",
     "issue": "#373"
@@ -50,6 +55,11 @@
     "issue": "#378"
   },
   {
+    "adapter": "jobs",
+    "rule": "seal-refused-by-idle-watch-runner",
+    "bug": "A worker's idle watch runner blocks its prepare_reap"
+  },
+  {
     "adapter": "attempts",
     "rule": "crashed-headless-worker-not-reapable",
     "issue": "#370"
@@ -63,5 +73,10 @@
     "adapter": "attempts",
     "rule": "prompted-run-completion-not-notified",
     "issue": "#379"
+  },
+  {
+    "adapter": "attempts",
+    "rule": "crashed-run-not-lost",
+    "issue": "#380"
   }
 ]

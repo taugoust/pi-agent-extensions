@@ -67,7 +67,7 @@ it is.
 | prompt        | Idle                                   | Running      | owner can act, current, no open request, not a coordinator                                                             |
 | cancel        | Running, or Idle with an idle decision | Idle         | controllable                                                                                                           |
 | request exit  | Idle                                   | Stopping     | no open request                                                                                                        |
-| seal          | Stopping                               | process gone | every child stopped. Ends its jobs                                                                                     |
+| seal          | Stopping                               | process gone | every child stopped, none of its jobs or watches still going                                                           |
 | crash         | any live phase                         | process gone | always possible                                                                                                        |
 | observe death | Starting to Stopping                   | Stopped      | process gone, controllable. Ends jobs and requests                                                                     |
 | reap          | Stopped                                | Reaped       | children reaped, Goal left it, controllable. Kills leftover jobs, drains their watches, detaches from trees            |
@@ -193,8 +193,7 @@ All runs use a fixed seed, so a failure reproduces.
 
 `diff/` replays model traces against the real harness. Quint generates random traces with `--mbt`,
 which records each move and the values it picked. An adapter per area performs the same moves on the
-real code, compares the real state with the model after every step, and stops a trace at its first
-mismatch.
+real code and compares the real state with the model after every step.
 
 | Adapter     | Real code it drives                                           |
 | ----------- | ------------------------------------------------------------- |
@@ -204,17 +203,50 @@ mismatch.
 | `attempts`  | a real subagent manager with the test provider                |
 
 A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
-issue that explains it. An unlisted rule fails the run, and so does a listed rule that no trace hits
+issue that explains it, or with `bug` for a bug that has no issue yet, or with `design` for a
+deliberate difference. An unlisted rule fails the run, and so does a listed rule that no trace hits
 any more, which usually means the code was fixed.
+
+A trace goes on past a listed mismatch, so a frequent known bug doesn't hide what comes after it.
+The adapter resyncs the part that diverged or masks it for the rest of the trace, and keeps
+comparing everything else. An unlisted mismatch still ends the trace. The report says, per rule, how
+many traces hit it and how many steps were replayed after it.
 
 Random traces are shallow, so each adapter uses a focused step from `lifecycle.qnt`, such as
 `goalFocus` or `jobStepCalm`. Those leave out moves the adapter can't replay and spend the trace on
-the part under test.
+the part under test. Each adapter also replays witness traces. `quint run --invariant w_...` stops
+at the first run that violates the witness, so those traces end in a rare state, such as a launch
+intent that outlived a parent restart. The scenarios add deep stories.
+
+Some checks look past the model state. The worktrees adapter gives a second Pi session a worktree
+under the same task and child ids as `t1`, which nothing may touch, and checks that no record lock
+outlives its holder. The jobs adapter counts the completions each job delivered.
 
 ```sh
 nix run .#spec -- lifecycle --diff
 nix develop .#quint --command node spec/lifecycle/diff/run.mjs --adapters goals
+nix develop .#quint --command node spec/lifecycle/diff/run.mjs --long
 ```
+
+`--long` replays ten times the traces, twice as long, from a fresh random seed. It prints the seed
+first, so a failure replays with `--long --seed HEX`. With another seed a listed rule may not come
+up, so a stale rule is only a warning there.
+
+`diff/planted.json` lists realistic bugs to plant in the real code, one at a time.
+`nix run .#spec -- lifecycle --sensitivity` counts how many of them the differential tests catch. A
+bug they can't catch says why in `missed`.
+
+The `--long` run found two more differences. A worker refuses to seal while one of its jobs or
+watches is still going (`background-job/manager.ts` `reapSessionLocked` and
+`background-job/index.ts` `prepareReap`). The model used to end them at seal instead, so its seal
+now waits for them. A worker that crashes in a run after its first one shows the earlier run's
+result instead of lost (#380). The `w_laterRunLost` witness reaches it in every default run.
+
+Before this round the tests caught 8 of the first 19 bugs. They now catch 17 of 18. The one they
+miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a
+receipt for each delivered completion in the session and drops a second copy
+(`shared/quiet-state.ts:1765`), so the agent still sees the completion once. Catching it would mean
+counting the poll's enqueue calls instead of what reaches the agent.
 
 ## Running it by hand
 
@@ -263,5 +295,3 @@ preparation finishes only for a still pending attempt.
 - One Goal, one coordinator chain and one PR. A session's own Goal is the same machine without a
   coordinator, so it isn't modelled apart.
 - Delivery is modelled as one step. The code must make it durable and acknowledged.
-- The model isn't yet replayed against the code. Once the refactor has a pure lifecycle core, replay
-  traces from this model against it, the way `tests/quint` does for `NativeTaskStore`.

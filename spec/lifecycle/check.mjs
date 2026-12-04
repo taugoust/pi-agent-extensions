@@ -67,6 +67,7 @@ const SAFETY = [
 const WITNESSES = [
   ["w_resumedWorker", "attemptStepCalm"],
   ["w_crashReaped", "attemptStep"],
+  ["w_laterRunLost", "attemptStepCancelCrash"],
   ["w_noEffect", "attemptStepCalm"],
   ["w_acceptedDelivery", "attemptStepCalm"],
   ["w_notified", "attemptStepCalm"],
@@ -75,10 +76,14 @@ const WITNESSES = [
   ["w_rolledBack", "treeStep"],
   ["w_takeOver", "treeStep"],
   ["w_reconciled", "goalFocusCrash"],
+  ["w_launchAcrossRestart", "goalFocusCrash"],
+  ["w_noEffectResumeReconciled", "goalFocus"],
   ["w_secondCoordinator", "goalFocus"],
   ["w_watchDrained", "jobStepCalm"],
   ["w_jobNotified", "jobStepCalm"],
   ["w_workerJobReaped", "jobStepCalm"],
+  ["w_workerCancelEndsJob", "jobStepCalm"],
+  ["w_cancelledWatchDone", "jobStepCalm"],
   ["w_userComplete", "step"],
   ["w_cleared", "step"],
 ];
