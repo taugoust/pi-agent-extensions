@@ -4,9 +4,10 @@ Each directory here is a Quint model of one part of the harness. A model describ
 should behave. It is checked on its own, and its differential tests replay model traces against the
 real code to find where the two disagree.
 
-| Model                            | What it covers                                                                    |
-| -------------------------------- | --------------------------------------------------------------------------------- |
-| [lifecycle](lifecycle/README.md) | Subagent attempts, the saved Goal, worktrees, background jobs and worker requests |
+| Model                                  | What it covers                                                                    |
+| -------------------------------------- | --------------------------------------------------------------------------------- |
+| [lifecycle](lifecycle/README.md)       | Subagent attempts, the saved Goal, worktrees, background jobs and worker requests |
+| [verification](verification/README.md) | Runtime verification gates, their jobs, accepted delivery and reap                |
 
 ## Running them
 
