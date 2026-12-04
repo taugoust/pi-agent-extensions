@@ -5,8 +5,9 @@
 // variable) and the model state after the move. Adapters replay those steps against the real
 // code.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -73,47 +74,103 @@ function files(dir, result, what) {
     .filter((name) => name.endsWith(".itf.json"))
     .sort()
     .map((name) => join(dir, name));
-  if (found.length === 0)
-    throw new Error(`quint produced no ${what}:\n${result.stdout}\n${result.stderr}`);
+  if (found.length === 0) throw new Error(`quint produced no ${what}:\n${result.output}`);
   return found;
 }
 
+// Quint takes a few seconds to start, so every adapter's traces are generated at once, a few
+// processes at a time.
+const QUINT_JOBS = Math.max(1, Math.min(8, availableParallelism() - 1));
+let running = 0;
+const waiting = [];
+async function quint(args) {
+  if (running >= QUINT_JOBS) await new Promise((resolve) => waiting.push(resolve));
+  running++;
+  try {
+    return await new Promise((resolve) => {
+      const child = spawn("quint", args, { cwd: modelDir, stdio: ["ignore", "pipe", "pipe"] });
+      let output = "";
+      for (const stream of [child.stdout, child.stderr])
+        stream.on("data", (chunk) => (output = `${output}${chunk}`.slice(-8192)));
+      child.on("close", (status) => resolve({ status, output }));
+    });
+  } finally {
+    running--;
+    waiting.shift()?.();
+  }
+}
+
 // One trace per scenario test. Steps a scenario expects to be refused have the move "refused".
-export function generateScenarios({ dir }) {
+export async function generateScenarios({ dir }) {
   mkdirSync(dir, { recursive: true });
-  const result = spawnSync(
-    "quint",
-    ["test", "scenarios.qnt", "--backend", "rust", "--out-itf", join(dir, "{test}_{seq}.itf.json")],
-    { cwd: modelDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
+  const out = join(dir, "{test}_{seq}.itf.json");
+  const result = await quint(["test", "scenarios.qnt", "--backend", "rust", "--out-itf", out]);
   return files(dir, result, "scenario traces");
 }
 
-// Random traces from the model. `step` selects a focused step action, for example `hubStep`.
-export function generate({ dir, traces = 50, maxSteps = 40, seed = "0x5eed", step = "step" }) {
+// One trace that reaches the rare state a witness invariant describes. A witness must be
+// violated, so Quint stops at the first state that violates it and writes the trace up to there.
+// Resolves to undefined when no sample reached it.
+export async function generateWitness({
+  dir,
+  invariant,
+  step = "step",
+  seed = "0x5eed",
+  maxSteps = 40,
+  samples = 20000,
+}) {
   mkdirSync(dir, { recursive: true });
-  const result = spawnSync(
-    "quint",
-    [
-      "run",
-      "delivery.qnt",
-      "--mbt",
-      "--step",
-      step,
-      "--max-samples",
-      String(traces),
-      "--n-traces",
-      String(traces),
-      "--max-steps",
-      String(maxSteps),
-      "--seed",
-      seed,
-      "--backend",
-      "rust",
-      "--out-itf",
-      join(dir, "trace{seq}.itf.json"),
-    ],
-    { cwd: modelDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
+  const file = join(dir, `${invariant}-${seed}.itf.json`);
+  const result = await quint([
+    "run",
+    "delivery.qnt",
+    "--mbt",
+    "--step",
+    step,
+    "--invariant",
+    invariant,
+    "--max-samples",
+    String(samples),
+    "--max-steps",
+    String(maxSteps),
+    "--seed",
+    seed,
+    "--backend",
+    "rust",
+    "--out-itf",
+    file,
+  ]);
+  const reached = /\[violation\]/.test(result.output);
+  return reached && existsSync(file) ? file : undefined;
+}
+
+// Random traces from the model. `step` selects a focused step action, for example `hubStep`.
+export async function generate({
+  dir,
+  traces = 50,
+  maxSteps = 40,
+  seed = "0x5eed",
+  step = "step",
+}) {
+  mkdirSync(dir, { recursive: true });
+  const result = await quint([
+    "run",
+    "delivery.qnt",
+    "--mbt",
+    "--step",
+    step,
+    "--max-samples",
+    String(traces),
+    "--n-traces",
+    String(traces),
+    "--max-steps",
+    String(maxSteps),
+    "--seed",
+    seed,
+    "--backend",
+    "rust",
+    "--out-itf",
+    join(dir, "trace{seq}.itf.json"),
+  ]);
   return files(dir, result, "traces");
 }

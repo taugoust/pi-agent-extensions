@@ -1,82 +1,148 @@
 [
   {
     "adapter": "hub",
-    "rule": "settle:pending",
+    "rule": "settle:branch-restore",
     "bug": "branch-scoped restore",
     "why": "agent_settled restores from getBranch() alone, so open wakes on another branch vanish",
     "issue": "#398"
   },
   {
     "adapter": "hub",
-    "rule": "restart:pending",
+    "rule": "restart:branch-restore",
     "bug": "branch-scoped restore",
     "why": "a restart restores from getBranch() alone, so open wakes on another branch vanish",
     "issue": "#398"
   },
   {
     "adapter": "hub",
-    "rule": "offer:pending",
+    "rule": "release:branch-restore",
+    "bug": "branch-scoped restore",
+    "why": "a finished compaction restores from getBranch() alone and drops other branches' wakes",
+    "issue": "#398"
+  },
+  {
+    "adapter": "hub",
+    "rule": "reload:branch-restore",
+    "bug": "branch-scoped restore",
+    "why": "a reload restores from getBranch() alone, so open wakes on another branch vanish",
+    "issue": "#398"
+  },
+  {
+    "adapter": "hub",
+    "rule": "offer:branch-restore",
     "issue": "#373",
     "why": "a completion settled on another branch is queued again when its producer offers it"
   },
   {
     "adapter": "hub",
-    "rule": "crash:ledger.c1",
+    "rule": "crash:delivered-unsent",
     "issue": "#373",
     "why": "a completion is marked delivered when Pi accepts it, so a crash loses it"
   },
   {
     "adapter": "hub",
-    "rule": "restart:ledger.n1",
+    "rule": "restart:uncertain-dispatch",
     "design": "uncertain dispatch waits for the operator",
     "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
   },
   {
     "adapter": "hub",
-    "rule": "escalateAbort:recs.r1",
+    "rule": "escalateAbort:link-kept",
     "bug": "escalation link survives abort",
     "why": "an aborted escalate leaves forwarded set on a record that waits again",
     "issue": "#399"
   },
   {
     "adapter": "hub",
-    "rule": "reply:out",
+    "rule": "reply:retry-refused",
     "bug": "reply retry refused after reload",
-    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact reply retry",
+    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact retry after reload",
     "issue": "#399"
   },
   {
     "adapter": "hub",
-    "rule": "rebind:rebind-reissues-token",
+    "rule": "rebind:token-reissued",
     "bug": "rebind strands token",
     "why": "a second rebind in one owner epoch issues a new token and drops the first",
     "issue": "#399"
   },
   {
     "adapter": "hub-trunk",
-    "rule": "crash:ledger.c1",
+    "rule": "crash:delivered-unsent",
     "issue": "#373",
     "why": "a completion is marked delivered when Pi accepts it, so a crash loses it"
   },
   {
+    "adapter": "hub-trunk",
+    "rule": "restart:uncertain-dispatch",
+    "design": "uncertain dispatch waits for the operator",
+    "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
+  },
+  {
     "adapter": "broker",
-    "rule": "rebind:rebind-reissues-token",
+    "rule": "rebind:token-reissued",
     "bug": "rebind strands token",
     "why": "a second rebind in one owner epoch issues a new token and drops the first",
     "issue": "#399"
   },
   {
-    "adapter": "guidance",
-    "rule": "rebind:rebind-reissues-token",
-    "bug": "rebind strands token",
-    "why": "a second rebind in one owner epoch issues a new token and drops the first",
+    "adapter": "broker",
+    "rule": "escalateAbort:link-kept",
+    "bug": "escalation link survives abort",
+    "why": "an aborted escalate leaves forwarded set on a record that waits again",
     "issue": "#399"
   },
   {
-    "adapter": "guidance",
-    "rule": "reply:out",
+    "adapter": "broker",
+    "rule": "reply:retry-refused",
     "bug": "reply retry refused after reload",
-    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact reply retry",
+    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact retry after reload",
     "issue": "#399"
+  },
+  {
+    "adapter": "broker-steady",
+    "rule": "reply:retry-refused",
+    "bug": "reply retry refused after reload",
+    "why": "the same after a restart. Rare with the default seed, since this step has no reload",
+    "issue": "#399",
+    "optional": true
+  },
+  {
+    "adapter": "guidance",
+    "rule": "rebind:token-reissued",
+    "bug": "rebind strands token",
+    "why": "a second rebind in one owner epoch issues a new token and drops the first",
+    "issue": "#399"
+  },
+  {
+    "adapter": "guidance",
+    "rule": "reply:retry-refused",
+    "bug": "reply retry refused after reload",
+    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact retry after reload",
+    "issue": "#399"
+  },
+  {
+    "adapter": "guidance",
+    "rule": "escalateAbort:link-kept",
+    "bug": "escalation link survives abort",
+    "why": "the same. Rare here, since the default guidance traces seldom abort an escalation",
+    "issue": "#399",
+    "optional": true
+  },
+  {
+    "adapter": "guidance",
+    "rule": "reload:branch-restore",
+    "bug": "branch-scoped restore",
+    "why": "a reload restores from getBranch() alone, so an ended request's wake stays queued",
+    "issue": "#398",
+    "optional": true
+  },
+  {
+    "adapter": "guidance",
+    "rule": "restart:branch-restore",
+    "bug": "branch-scoped restore",
+    "why": "a restart restores from getBranch() alone, so an ended request's wake stays queued",
+    "issue": "#398",
+    "optional": true
   }
 ]
