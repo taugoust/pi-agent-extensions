@@ -145,14 +145,14 @@ module lifecycle {
   // Focused steps for differential testing (diff/). Each leaves out the moves its adapter
   // can't replay, so its traces spend their length on the part under test.
   action treeStep = any { environment, launch, attemptMove, goalMove, treeMove }
-  action goalStep = any { environment, launch, attemptMove, goalMove }
+  action goalStep = any { environment, launch, attemptMove, goalMove, treeMove }
   action jobStep = any { parentCrash, parentRestart, workerCrash, launch, attemptMove, jobMove }
   action attemptStep = any { parentCrash, parentRestart, workerCrash, launch, attemptMove }
 
   // The same without crashes, for longer traces that reach deeper states.
   action prEvents = any { ciGreen, mergePr, closePr }
   action treeStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
-  action goalStepCalm = any { prEvents, launch, attemptMove, goalMove }
+  action goalStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
   action jobStepCalm = any { launch, attemptMove, jobMove }
   action attemptStepCalm = any { launch, attemptMove }
 
