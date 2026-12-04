@@ -123,6 +123,14 @@
   },
   {
     "adapter": "guidance",
+    "rule": "escalateAbort:link-kept",
+    "bug": "escalation link survives abort",
+    "why": "the same. Rare here, since the default guidance traces seldom abort an escalation",
+    "issue": "#399",
+    "optional": true
+  },
+  {
+    "adapter": "guidance",
     "rule": "reload:branch-restore",
     "bug": "branch-scoped restore",
     "why": "a reload restores from getBranch() alone, so an ended request's wake stays queued",
