@@ -22,6 +22,12 @@ module hub {
     else s2
   }
 
+  // The receipt write for a new completion fails. The hub refuses the wake and the producer
+  // keeps it to offer again. Nothing is queued, so nothing can wake the agent for it yet.
+  pure def canOfferFails(s: S): bool = s.up and lastReceipt(s, "c1") == RNone
+
+  pure def doOfferFails(s: S): S = s.with("out", "refused")
+
   // An RPC child asks for a decision. The notice entry and the queued receipt are written in
   // one step. The child sends each notice once.
   pure def canNotice(s: S): bool = s.up and not(s.noticeSent)

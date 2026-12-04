@@ -21,15 +21,15 @@
     "find": "receipt.state === \"queued\" || receipt.state === \"dispatching\";",
     "replace": "receipt.state === \"queued\";",
     "adapters": ["hub", "hub-trunk"],
-    "why": "A notice that was on its way when Pi crashed is forgotten after the restart."
+    "why": "A guidance wake in flight across a reload is never settled, so its receipt stays open."
   },
   {
-    "id": "consumed-wake-requeued",
+    "id": "delivered-wake-requeued",
     "file": "shared/quiet-state.ts",
     "find": " || receipt.state === \"delivered\" || receipt.state === \"consumed\")\n",
-    "replace": " || receipt.state === \"delivered\")\n",
-    "adapters": ["hub", "hub-trunk"],
-    "why": "A completion whose result was read wakes the agent again when offered once more."
+    "replace": " || receipt.state === \"consumed\")\n",
+    "adapters": ["guidance", "broker-steady"],
+    "why": "A guidance wake the agent already got is sent again while its request still waits."
   },
   {
     "id": "notice-not-queued",
@@ -64,12 +64,20 @@
     "why": "A finished subagent's message starts no turn, so the idle coordinator never reacts."
   },
   {
+    "id": "receipt-failure-swallowed",
+    "file": "shared/quiet-state.ts",
+    "find": "\"queued\")) {\n      schedule(hub, delayMs);\n      return false;",
+    "replace": "\"queued\")) {\n      schedule(hub, delayMs);\n      return true;",
+    "adapters": ["hub-trunk"],
+    "why": "A completion whose receipt write failed counts as accepted, so it is never resent."
+  },
+  {
     "id": "retired-wake-not-persisted",
     "file": "shared/quiet-state.ts",
     "find": "    if (appendReceipt(hub, item, \"consumed\")) hub.pending.delete(key);",
     "replace": "    hub.pending.delete(key);",
     "adapters": ["guidance", "broker-steady"],
-    "why": "The wake of a cancelled request is dropped in memory only, so a restart resends it."
+    "why": "The wake of an ended request is retired in memory only, so the log keeps it open."
   },
   {
     "id": "human-question-woken",
@@ -93,7 +101,7 @@
     "find": "old waiter cannot be recovered\";\n          record.revision++;",
     "replace": "old waiter cannot be recovered\";",
     "adapters": ["broker"],
-    "why": "After a restart a lost request keeps its revision, so a stale reply looks current."
+    "why": "After a restart a lost request keeps its revision, so the fence doesn't mark it ended."
   },
   {
     "id": "drop-reads-as-cancel",
@@ -109,7 +117,7 @@
     "find": "    record.reason = reason;\n    record.revision++;\n",
     "replace": "    record.reason = reason;\n",
     "adapters": ["broker", "broker-steady"],
-    "why": "A cancelled request keeps its revision, so a reply for it is not fenced off."
+    "why": "A cancelled request keeps its revision, so the revision fence doesn't mark it ended."
   },
   {
     "id": "escalation-outlives-worker",

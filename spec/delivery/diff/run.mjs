@@ -2,30 +2,43 @@
 // Differential testing: replay model traces against the real harness and report mismatches.
 //
 //   node spec/delivery/diff/run.mjs [--adapters a,b] [--traces N] [--steps N] [--seed HEX]
-//                                    [--out DIR] [--traces-dir DIR]
+//                                    [--long] [--out DIR] [--traces-dir DIR] [--sandbox]
 //
-// Each adapter (diff/<name>.mjs) exports:
+// Each adapter (diff/<name>.mjs, built by lib/driver.mjs) exports:
 //   name        string
 //   step        the focused model step action its traces come from (default "step")
 //   traces, maxSteps  optional budget for its traces
 //   scenarios   true to also replay one trace per scenario test (deep, deterministic stories)
+//   witnesses   optional list of witness invariants. Quint writes a trace that violates each
+//               one, so the trace reaches that rare state. They are replayed too
 //   sandbox     false if it needs tmux or a Pi binary; --sandbox skips it (the nix build sandbox)
 //   setup()     optional, returns a context shared by all its traces
-//   replay(steps, context)  returns { mismatches: [{ rule, step, move, detail }], covered: [move] }
+//   replay(steps, context)  returns { mismatches: [{ rule, step, move, detail, known,
+//               replayedAfter }], covered: [move], stopped }. `stopped` names the move a
+//               known mismatch made impossible to replay
 //   teardown(context)       optional
 //
 // A mismatch is a place where the real harness does something the model doesn't allow, or
 // refuses something the model allows. Every rule must be listed in expected.json with the issue,
 // the confirmed bug that is not filed yet (`bug`) or the design change (`design`) that explains
-// it. An unlisted rule fails the run. So does a listed rule that no trace hit any more, which
-// usually means the code was fixed and the entry can go.
+// it. An unlisted rule fails the run, and so does a rule listed with "unexplained": true. So does
+// a listed rule that no trace hit any more, which usually means the code was fixed and the entry
+// can go, unless the entry is "optional": a state the default traces rarely reach, which need not
+// come up in every run. A trace goes on after a known mismatch, so one frequent bug doesn't hide
+// the rest of the trace.
+//
+// --long replays 10 times the traces, each half as long again, and more witness traces, from a
+// fresh random seed. It prints the seed, so `--seed` replays a failure. A random seed may miss
+// a known rule, so with --long or a non-default --seed a stale rule is only a warning.
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generate, generateScenarios, steps } from "./trace.mjs";
+import { generate, generateScenarios, generateWitness, steps } from "./trace.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_SEED = "0x5eed";
 
 function option(name, fallback) {
   const index = process.argv.indexOf(name);
@@ -37,49 +50,105 @@ const ALL = readdirSync(here)
   .filter((file) => file.endsWith(".mjs") && !["run.mjs", "trace.mjs"].includes(file))
   .map((file) => file.slice(0, -".mjs".length))
   .sort();
+const long = process.argv.includes("--long");
 const adapters = option("--adapters", ALL.join(",")).split(",").filter(Boolean);
 const traceCount = Number(option("--traces", "40"));
 const maxSteps = Number(option("--steps", "40"));
-const seed = option("--seed", "0x5eed");
+const randomSeed = `0x${randomBytes(4).toString("hex")}`;
+const seed = option("--seed", long ? randomSeed : DEFAULT_SEED);
+// With another seed a known rule may simply not come up. Then stale is only a warning.
+const strictStale = !long && seed === DEFAULT_SEED;
 const outDir = option("--out", undefined);
 const tracesRoot = option("--traces-dir", mkdtempSync(join(tmpdir(), "delivery-traces-")));
 const sandbox = process.argv.includes("--sandbox");
+// Witness traces per witness invariant, each from its own seed.
+const witnessSeeds = long ? 5 : 1;
 
+console.log(`seed ${seed}${long ? " (--long)" : ""}`);
 const expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"));
-const report = { seed, traces: traceCount, steps: maxSteps, adapters: {} };
+const report = { seed, long, traces: traceCount, steps: maxSteps, adapters: {} };
 let failed = false;
 
+// A seed for the n-th witness trace, derived from the run's seed so a run replays exactly.
+const witnessSeed = (n) => `0x${((Number(seed) + 7919 * (n + 1)) >>> 0).toString(16)}`;
+
+async function witnessTraces(adapter, name) {
+  const jobs = [];
+  let n = 0;
+  for (const invariant of adapter.witnesses ?? [])
+    for (let k = 0; k < witnessSeeds; k++) jobs.push({ invariant, seed: witnessSeed(n++) });
+  const files = await Promise.all(
+    jobs.map(async ({ invariant, seed: witness }) => {
+      const file = await generateWitness({
+        dir: join(tracesRoot, `${name}-witnesses`),
+        invariant,
+        step: adapter.step ?? "step",
+        seed: witness,
+      });
+      if (!file) console.log(`  no trace for witness ${invariant} (seed ${witness})`);
+      return file;
+    }),
+  );
+  return files.filter(Boolean);
+}
+
+// Every trace an adapter replays: random ones, witness traces and scenario traces.
+async function tracesFor(adapter, name) {
+  // An adapter may ask for its own budget. The command line wins when it sets one.
+  let traces = process.argv.includes("--traces") ? traceCount : (adapter.traces ?? traceCount);
+  let steps_ = process.argv.includes("--steps") ? maxSteps : (adapter.maxSteps ?? maxSteps);
+  if (long) {
+    traces *= 10;
+    steps_ = Math.round(steps_ * 1.5);
+  }
+  const [random, witnessed, scenarios] = await Promise.all([
+    generate({ dir: join(tracesRoot, name), traces, maxSteps: steps_, seed, step: adapter.step }),
+    witnessTraces(adapter, name),
+    adapter.scenarios ? generateScenarios({ dir: join(tracesRoot, `${name}-scenarios`) }) : [],
+  ]);
+  return { files: [...random, ...witnessed, ...scenarios], witnessed: witnessed.length };
+}
+
+// Quint writes every adapter's traces while the first adapters replay.
+const loaded = [];
 for (const name of adapters) {
   const adapter = await import(join(here, `${name}.mjs`));
-  if (sandbox && adapter.sandbox === false) {
+  const skip = sandbox && adapter.sandbox === false;
+  const traces = skip ? undefined : tracesFor(adapter, name);
+  traces?.catch(() => {});
+  loaded.push({ name, adapter, skip, traces });
+}
+
+for (const { name, adapter, skip, traces } of loaded) {
+  if (skip) {
     console.log(`== ${name}: skipped in the sandbox (needs tmux or Pi)`);
     report.adapters[name] = { skipped: "sandbox" };
     continue;
   }
-  // An adapter may ask for its own budget. The command line wins when it sets one.
-  const traces = process.argv.includes("--traces") ? traceCount : (adapter.traces ?? traceCount);
-  const steps_ = process.argv.includes("--steps") ? maxSteps : (adapter.maxSteps ?? maxSteps);
-  const files = generate({
-    dir: join(tracesRoot, name),
-    traces,
-    maxSteps: steps_,
-    seed,
-    step: adapter.step ?? "step",
-  });
-  if (adapter.scenarios)
-    files.push(...generateScenarios({ dir: join(tracesRoot, `${name}-scenarios`) }));
+  const { files, witnessed } = await traces;
+  const started = Date.now();
   const context = adapter.setup ? await adapter.setup() : undefined;
   const seen = new Map();
   const covered = new Set();
   let replayed = 0;
+  // Traces that ended because a known mismatch made a later move impossible to replay.
+  let stopped = 0;
   try {
     for (const file of files) {
       const result = await adapter.replay(steps(file), context);
       replayed++;
+      if (result.stopped) stopped++;
       for (const move of result.covered ?? []) covered.add(move);
+      const hit = new Set();
       for (const mismatch of result.mismatches ?? []) {
-        const entry = seen.get(mismatch.rule) ?? { count: 0, example: { file, ...mismatch } };
-        entry.count++;
+        const entry = seen.get(mismatch.rule) ?? {
+          count: 0,
+          replayedAfter: 0,
+          example: { file, ...mismatch },
+        };
+        if (!hit.has(mismatch.rule)) entry.count++;
+        hit.add(mismatch.rule);
+        entry.replayedAfter += mismatch.replayedAfter ?? 0;
         seen.set(mismatch.rule, entry);
       }
     }
@@ -87,24 +156,43 @@ for (const name of adapters) {
     if (adapter.teardown) await adapter.teardown(context);
   }
   const known = expected.filter((entry) => entry.adapter === name);
-  const unexpected = [...seen.keys()].filter((rule) => !known.some((entry) => entry.rule === rule));
-  const stale = known.filter((entry) => !seen.has(entry.rule)).map((entry) => entry.rule);
+  // A listed rule without an explanation still fails, so it can't hide a new bug.
+  const unexpected = [...seen.keys()].filter(
+    (rule) => !known.some((entry) => entry.rule === rule && !entry.unexplained),
+  );
+  // An optional rule is one the default traces rarely reach. It need not come up in every run.
+  const stale = known
+    .filter((entry) => !entry.optional && !seen.has(entry.rule))
+    .map((entry) => entry.rule);
   report.adapters[name] = {
     replayed,
+    witnesses: witnessed,
+    stopped,
     covered: [...covered].sort(),
     mismatches: Object.fromEntries(seen),
     unexpected,
-    stale,
+    stale: strictStale ? stale : [],
+    ...(strictStale ? {} : { notSeen: stale }),
   };
-  console.log(`== ${name}: ${replayed} traces, ${covered.size} moves covered`);
+  console.log(
+    `== ${name}: ${replayed} traces (${witnessed} from witnesses), ` +
+      `${covered.size} moves covered, ${stopped} stopped by a known mismatch, ` +
+      `${Math.round((Date.now() - started) / 1000)}s replaying`,
+  );
   for (const [rule, entry] of seen) {
     const why = known.find((k) => k.rule === rule);
-    const label = why ? `expected (${why.issue ?? why.bug ?? why.design})` : "UNEXPECTED";
-    console.log(`  ${label} ${rule}: ${entry.count} traces`);
+    const label =
+      why && !why.unexplained ? `expected (${why.issue ?? why.bug ?? why.design})` : "UNEXPECTED";
+    console.log(
+      `  ${label} ${rule}: ${entry.count} traces, ${entry.replayedAfter} steps replayed after it`,
+    );
     if (!why) console.log(`    ${JSON.stringify(entry.example).slice(0, 600)}`);
   }
-  for (const rule of stale) console.log(`  STALE expected rule no longer seen: ${rule}`);
-  if (unexpected.length || stale.length) failed = true;
+  for (const rule of stale) {
+    if (strictStale) console.log(`  STALE expected rule no longer seen: ${rule}`);
+    else console.log(`  warning: expected rule not seen with this seed: ${rule}`);
+  }
+  if (unexpected.length || (strictStale && stale.length)) failed = true;
 }
 
 if (outDir) {

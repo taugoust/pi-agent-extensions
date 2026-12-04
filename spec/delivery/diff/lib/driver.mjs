@@ -2,18 +2,25 @@
 //
 // Real code driven:
 //   shared/quiet-state.ts      the hub, installed on a fake Pi (appendEntry, sendMessage, a session
-//                              tree with two branches, message_end, agent_settled, reloads)
+//                              tree with two branches, message_end, agent_settled, reloads, UI
+//                              prompts, compaction and the /harness-state command)
 //   subagent/guidance.ts       two GuidanceBrokers over real Unix sockets: C owns the worker, R is
 //                              C's parent. The worker uses the real requestGuidance client
 //   subagent/guidance-binding.ts  the worker's binding in process.env and rebindGuidance
 //
 // What is faked, and why:
-//   - Timers and Date.now. The hub's timers fire only when the model dispatches, and the clock
-//     jumps past pacing and settle windows without firing anything. Socket I/O stays real.
+//   - Timers and Date.now. The hub's timers fire when the model dispatches, and the clock
+//     jumps past pacing and settle windows. Socket I/O stays real. While the model forbids a
+//     send, the driver fires every hub timer anyway (the probe), and nothing may go out.
+//   - A failed receipt write. appendEntry throws for one receipt (offerFails).
 //   - Pi. sendMessage puts the message in a volatile queue. "persist" moves it into the current
 //     branch and emits message_end. A crash drops the queue.
 //   - A crash of C. The broker stops without writing its journal, its sockets die without a
 //     cancel frame, and its hub disappears from globalThis like a new process.
+//
+// Compared after every step besides the model's projection: every wake message starts a turn,
+// no wake goes out for anything the model doesn't know, and each broker's memory matches its
+// journal.
 import "./loader.mjs";
 import net from "node:net";
 import { syncBuiltinESMExports } from "node:module";
@@ -170,6 +177,10 @@ function guidanceUpdate(record) {
 }
 
 // ---------------------------------------------------------------- One trace's world
+// The model's hold stands for every gate that only delays a wake. Each trace uses one of them:
+// a Goal wake hold, an open UI prompt or a compaction. A gate that ends with the process is
+// opened again after a restart or reload, as if the prompt or compaction started anew.
+const GATES = ["hold", "ui", "compact"];
 let serial = 0;
 function newWorld() {
   serial++;
@@ -191,6 +202,14 @@ function newWorld() {
     modelToToken: new Map(),
     inflight: new Map(),
     escalation: undefined,
+    gate: GATES[serial % GATES.length],
+    commands: new Map(),
+    // Wakes and fields a known mismatch broke. They are not compared again in this trace.
+    masks: new Set(),
+    // The branches that were current at some point. Only then can a branch-scoped read differ.
+    visited: new Set(["X"]),
+    // Known mismatches found while applying a move, for example a resynced token.
+    notes: [],
   };
   world.ctx = {
     hasUI: false,
@@ -213,9 +232,13 @@ function makePi(world) {
     on(name, fn) {
       handlers.set(name, [...(handlers.get(name) ?? []), fn]);
     },
-    registerCommand() {},
+    registerCommand(name, spec) {
+      world.commands.set(name, spec.handler);
+    },
     registerTool() {},
     appendEntry(customType, data) {
+      if (world.failReceipt && customType === "harness-state-receipt")
+        throw new Error("Session log write failed");
       world.entries.push({
         branch: world.cur,
         entry: { type: "custom", customType, data: structuredClone(data) },
@@ -296,7 +319,7 @@ async function setupWorld() {
   process.env[GUIDANCE_ENV] = JSON.stringify(launch);
   world.tokenToModel.set(launch.token, 1);
   world.modelToToken.set(1, launch.token);
-  world.unhold = holdWakes(world.session, () => world.held);
+  world.unhold = holdWakes(world.session, () => world.held && world.gate === "hold");
   return world;
 }
 
@@ -364,15 +387,40 @@ function cRecord(world, r) {
   return world.C?.list().find((record) => record.requestId === world.requestIds[r]);
 }
 
+// Fires one hub timer until Pi gets a message. Returns the messages it sent.
 async function fireTimer(world, field) {
+  const before = world.queue.length;
   clock += 60_000;
   world.quiet.reconcile(world.ctx);
-  for (let i = 0; i < 30 && world.queue.length === 0; i++) {
+  for (let i = 0; i < 30 && world.queue.length === before; i++) {
     const handle = hubOf(world)?.[field];
     if (!handle) break;
     await fire(handle);
   }
-  return world.queue.length > 0;
+  return world.queue.slice(before);
+}
+
+// The model dispatched `ready`. A wake message must reach Pi and start a turn.
+async function dispatch(world, field, ready, notSent) {
+  const sent = await fireTimer(world, field);
+  if (!sent.length) {
+    // A known mismatch already broke one of these wakes. What follows is its consequence.
+    if (ready.some((k) => world.masks.has(k))) return { stop: true };
+    return { rule: notSent };
+  }
+  if (sent.some(({ options }) => options?.triggerTurn !== true)) return { rule: "no-turn" };
+  return {};
+}
+
+async function gateOn(world) {
+  if (world.gate === "ui") await emit(world, "ui_prompt_start");
+  if (world.gate === "compact") await emit(world, "session_before_compact");
+}
+
+async function gateOff(world) {
+  if (world.gate === "hold") releaseHeldWakes(world.session);
+  if (world.gate === "ui") await emit(world, "ui_prompt_end");
+  if (world.gate === "compact") await emit(world, "session_compact");
 }
 
 function startRequest(world, r) {
@@ -401,7 +449,19 @@ function startRequest(world, r) {
   );
 }
 
-// Returns { out } for calls that can be refused, or a mismatch rule.
+// The operator's recovery for a guidance dispatch the hub can't confirm.
+async function retryUncertain(world, k) {
+  const hub = hubOf(world);
+  const item = [...(hub?.pending.values() ?? [])].find((i) => wakeOf(world, i.data) === k);
+  const handler = world.commands.get("harness-state");
+  if (!item || !handler) return false;
+  await handler(`retry-guidance ${item.key}`, world.ctx);
+  await settleWorld(world);
+  return true;
+}
+
+// Returns { out } for calls that can be refused, a mismatch rule, or { stop } when a known
+// mismatch made the move impossible to replay.
 async function apply(world, step) {
   const { move, arg } = step;
   switch (move) {
@@ -411,6 +471,19 @@ async function apply(world, step) {
     case "offer":
       world.quiet.enqueue(world.ctx, structuredClone(COMPLETION));
       return {};
+    case "offerFails": {
+      // The receipt write fails. The producer learns it from the return value.
+      world.failReceipt = true;
+      let accepted;
+      try {
+        accepted = world.quiet.enqueue(world.ctx, structuredClone(COMPLETION));
+      } finally {
+        world.failReceipt = false;
+      }
+      // Time passes before the producer offers again, past the hub's longest backoff.
+      clock += 301_000;
+      return { out: accepted ? "ok" : "refused" };
+    }
     case "notice": {
       const result = notifyParent(world.session, RPC_CHILD, "tool-call-1", {
         message: "Pick a database.",
@@ -423,10 +496,11 @@ async function apply(world, step) {
       world.quiet.consumeCompletion(world.ctx, JOB, WORKER_CHILD, TERMINAL, 1);
       return {};
     case "dispatchCompletions":
-      return (await fireTimer(world, "completionTimer")) ? {} : { rule: "completion-not-sent" };
+      return dispatch(world, "completionTimer", step.state.inPi, "completion-not-sent");
     case "dispatchGuidance":
-      return (await fireTimer(world, "timer")) ? {} : { rule: "guidance-not-sent" };
+      return dispatch(world, "timer", step.state.inPi, "guidance-not-sent");
     case "persist": {
+      if (!world.queue.length) return world.masks.size ? { stop: true } : { rule: "pi-empty" };
       const { message } = world.queue.shift();
       world.entries.push({
         branch: world.cur,
@@ -454,13 +528,15 @@ async function apply(world, step) {
       return {};
     case "navigate":
       world.cur = otherBranch(world.cur);
+      world.visited.add(world.cur);
       return {};
     case "hold":
       world.held = true;
+      await gateOn(world);
       return {};
     case "release":
       world.held = false;
-      releaseHeldWakes(world.session);
+      await gateOff(world);
       return {};
     case "crash":
       world.queue = [];
@@ -478,6 +554,7 @@ async function apply(world, step) {
       await startC(world);
       world.quiet.setGuidanceSource(() => world.C?.pendingNotifications().map(guidanceUpdate));
       await emit(world, "session_start", { reason: "startup" });
+      if (world.held) await gateOn(world);
       world.up = true;
       return {};
     case "reload":
@@ -489,6 +566,7 @@ async function apply(world, step) {
       await startBrokerOnly(world);
       world.quiet.setGuidanceSource(() => world.C?.pendingNotifications().map(guidanceUpdate));
       await emit(world, "session_start", { reason: "reload" });
+      if (world.held) await gateOn(world);
       return {};
     case "request":
       startRequest(world, arg.r);
@@ -550,7 +628,9 @@ async function apply(world, step) {
       if (!next) return { rule: "rebind-refused" };
       const t = step.state.lastTok;
       const known = world.modelToToken.get(t);
-      if (known && known !== next.token) return { rule: "rebind-reissues-token" };
+      // #399. A second rebind in one owner epoch drops the first token. From here on the model's
+      // token stands for the newest one, which is what the worker can still use.
+      if (known && known !== next.token) world.notes.push("token-reissued");
       world.modelToToken.set(t, next.token);
       world.tokenToModel.set(next.token, t);
       world.inflight.set(t, next);
@@ -564,11 +644,21 @@ async function apply(world, step) {
   }
 }
 
+// After a move: let sockets and timers settle, then let the hub catch up with the broker.
+async function settleWorld(world) {
+  await quiesce(world);
+  if (world.up && world.quiet) {
+    world.quiet.reconcile(world.ctx);
+    await flush();
+  }
+}
+
 // ---------------------------------------------------------------- Projections
-function lastReceiptModel(s, k) {
+function lastReceiptModel(s, k, branch) {
   let st = "RNone";
   for (const e of s.log)
-    if (e.body.tag === "EReceipt" && e.body.value.key === k) st = e.body.value.st;
+    if (e.body.tag === "EReceipt" && e.body.value.key === k && (!branch || e.branch === branch))
+      st = e.body.value.st;
   return st;
 }
 function messageCountModel(s, k) {
@@ -577,29 +667,30 @@ function messageCountModel(s, k) {
 function waitName(w) {
   return typeof w === "string" ? w : `${w.tag}:${w.value}`;
 }
+const OPEN = ["RQueued", "RDispatching"];
 
+// The model state, flat, one field per thing compared.
 function modelView(s) {
-  const ledger = Object.fromEntries(WAKES.map((k) => [k, lastReceiptModel(s, k)]));
-  const recs = Object.fromEntries(
-    ["r1", "r2"].map((r) => {
-      const x = s.recs[r];
-      return [r, x.status === "RecNone" ? "RecNone" : `${x.status}/${x.rev}/${x.reply}/${x.fwd}`];
-    }),
-  );
-  return {
-    pending: s.up
-      ? WAKES.filter((k) => ["RQueued", "RDispatching"].includes(ledger[k])).sort()
-      : null,
-    ledger,
-    wakes: Object.fromEntries(
-      WAKES.map((k) => [k, messageCountModel(s, k) + (s.inPi.includes(k) ? 1 : 0)]),
-    ),
-    inPi: [...s.inPi].sort(),
-    recs,
-    ups: { u1: s.ups.u1.status, u2: s.ups.u2.status },
-    waits: { r1: waitName(s.waits.r1), r2: waitName(s.waits.r2) },
-    tokens: [...s.tokens].sort(),
-  };
+  const view = { tokens: [...s.tokens].sort(), journal: "same", extra: [] };
+  for (const r of ["r1", "r2"]) {
+    const x = s.recs[r];
+    const none = x.status === "RecNone";
+    view[`waits.${r}`] = waitName(s.waits[r]);
+    view[`recs.${r}`] = none ? "RecNone" : `${x.status}/${x.rev}/${x.reply}`;
+    view[`fwd.${r}`] = none ? false : x.fwd;
+  }
+  for (const u of ["u1", "u2"]) {
+    const x = s.ups[u];
+    view[`ups.${u}`] = x.status === "RecNone" ? "RecNone" : `${x.status}/${x.rev}`;
+  }
+  for (const k of WAKES) {
+    const st = lastReceiptModel(s, k);
+    view[`ledger.${k}`] = st;
+    view[`pending.${k}`] = s.up ? OPEN.includes(st) : null;
+    view[`wakes.${k}`] = messageCountModel(s, k) + (s.inPi.includes(k) ? 1 : 0);
+    view[`inPi.${k}`] = s.inPi.includes(k);
+  }
+  return view;
 }
 
 function wakeOf(world, update) {
@@ -610,13 +701,30 @@ function wakeOf(world, update) {
   return undefined;
 }
 
-function journal(world) {
+function journal(world, which) {
   try {
-    const owner = readdirSync(join(world.dir, "c"))[0];
-    return JSON.parse(readFileSync(join(world.dir, "c", owner, "guidance.json"), "utf8")).records;
+    const dir = join(world.dir, which);
+    const owner = readdirSync(dir)[0];
+    return JSON.parse(readFileSync(join(dir, owner, "guidance.json"), "utf8")).records;
   } catch {
     return [];
   }
+}
+
+// What a broker holds in memory matches its journal once the I/O settled.
+function journalsAgree(world) {
+  const brief = (records) =>
+    JSON.stringify(
+      records.map((r) => [
+        r.requestId,
+        r.status,
+        r.revision,
+        r.forwarded?.requestId ?? null,
+        r.receipt?.replyId ?? null,
+      ]),
+    );
+  const c = !world.C || brief(world.C.list()) === brief(journal(world, "c"));
+  return c && brief(world.R.list()) === brief(journal(world, "r"));
 }
 
 function replyName(id) {
@@ -633,18 +741,23 @@ function answerName(answer) {
   return text.startsWith("answer-") ? text.slice("answer-".length) : `?${text}`;
 }
 
+// The real harness in the shape of modelView.
 function realView(world) {
   const ledger = Object.fromEntries(WAKES.map((k) => [k, "RNone"]));
   const persisted = Object.fromEntries(WAKES.map((k) => [k, 0]));
+  // Wakes for anything the model doesn't know, by key. The model has none.
+  const extra = new Set();
   for (const { entry } of world.entries) {
     if (entry.type === "custom" && entry.customType === "harness-state-receipt") {
       const k = wakeOf(world, entry.data?.update);
       if (k) ledger[k] = RECEIPT_STATE[entry.data.state] ?? `?${entry.data.state}`;
+      else extra.add(`receipt:${entry.data?.key}`);
     }
     if (entry.type === "custom_message" && entry.customType === "harness-state")
       for (const update of entry.details?.updates ?? []) {
         const k = wakeOf(world, update);
         if (k) persisted[k]++;
+        else extra.add(`message:${update.id}`);
       }
   }
   const queued = new Set();
@@ -652,147 +765,268 @@ function realView(world) {
     for (const update of message.details?.updates ?? []) {
       const k = wakeOf(world, update);
       if (k) queued.add(k);
+      else extra.add(`queued:${update.id}`);
     }
   // The real hub writes "delivered" for a completion as soon as Pi accepts it (#373). While the
   // message is still in Pi's queue that is the model's Dispatching. Once Pi lost it, it is not.
   const sentEarly = ledger.c1 === "RDelivered" && queued.has("c1") && persisted.c1 === 0;
   if (sentEarly) ledger.c1 = "RDispatching";
   const hub = hubOf(world);
-  const open = [...(hub?.pending.values() ?? [])].map((item) => wakeOf(world, item.data));
-  if (sentEarly) open.push("c1");
-  const pending = world.up ? [...new Set(open)].filter(Boolean).sort() : null;
-  const records = journal(world);
-  const recs = Object.fromEntries(
-    ["r1", "r2"].map((r) => {
-      const x = records.find((record) => record.requestId === world.requestIds[r]);
-      return [
-        r,
-        x
-          ? `${STATUS[x.status]}/${x.revision}/${replyName(x.receipt?.replyId)}/${!!x.forwarded}`
-          : "RecNone",
-      ];
-    }),
-  );
-  const ups = Object.fromEntries(
-    ["u1", "u2"].map((u) => {
-      const link = records.find(
-        (record) => record.requestId === world.requestIds[u === "u1" ? "r1" : "r2"],
-      )?.forwarded?.requestId;
-      const x = link && world.R.list().find((record) => record.requestId === link);
-      return [u, x ? STATUS[x.status] : "RecNone"];
-    }),
-  );
-  const waits = Object.fromEntries(
-    ["r1", "r2"].map((r) => {
-      const w = world.waits[r];
-      return [r, w.state === "GotAnswer" ? `GotAnswer:${answerName(w.answer)}` : w.state];
-    }),
-  );
-  const tokens = world.C
+  const open = new Set([...(hub?.pending.values() ?? [])].map((item) => wakeOf(world, item.data)));
+  if (sentEarly) open.add("c1");
+  const records = journal(world, "c");
+  const view = { extra: [...extra].sort(), journal: journalsAgree(world) ? "same" : "behind" };
+  for (const r of ["r1", "r2"]) {
+    const x = records.find((record) => record.requestId === world.requestIds[r]);
+    const reply = replyName(x?.receipt?.replyId);
+    view[`recs.${r}`] = x ? `${STATUS[x.status]}/${x.revision}/${reply}` : "RecNone";
+    view[`fwd.${r}`] = !!x?.forwarded;
+    const w = world.waits[r];
+    view[`waits.${r}`] = w.state === "GotAnswer" ? `GotAnswer:${answerName(w.answer)}` : w.state;
+  }
+  for (const u of ["u1", "u2"]) {
+    const request = world.requestIds[u === "u1" ? "r1" : "r2"];
+    const link = records.find((record) => record.requestId === request)?.forwarded?.requestId;
+    const x = link && world.R.list().find((record) => record.requestId === link);
+    view[`ups.${u}`] = x ? `${STATUS[x.status]}/${x.revision}` : "RecNone";
+  }
+  view.tokens = world.C
     ? [...world.C.bindings.entries()]
         .filter(([, b]) => b.scope.taskId === WORKER_TASK && b.scope.attempt === 1)
         .map(([token]) => world.tokenToModel.get(token) ?? "?")
         .sort()
     : [];
-  return {
-    pending,
-    ledger,
-    wakes: Object.fromEntries(WAKES.map((k) => [k, persisted[k] + (queued.has(k) ? 1 : 0)])),
-    inPi: [...queued].sort(),
-    recs,
-    ups,
-    waits,
-    tokens,
-  };
+  for (const k of WAKES) {
+    view[`ledger.${k}`] = ledger[k];
+    view[`pending.${k}`] = world.up ? open.has(k) : null;
+    view[`wakes.${k}`] = persisted[k] + (queued.has(k) ? 1 : 0);
+    view[`inPi.${k}`] = queued.has(k);
+  }
+  return view;
 }
 
-// The first field that differs, in a fixed order, names the mismatch.
+// The order fields are compared in. The first unexplained one names the mismatch.
+const WAKE_FIELDS = ["pending", "ledger", "wakes", "inPi"];
 const FIELDS = [
   "waits.r1",
   "waits.r2",
   "recs.r1",
   "recs.r2",
+  "fwd.r1",
+  "fwd.r2",
   "ups.u1",
   "ups.u2",
   "tokens",
-  "pending",
-  "ledger.c1",
-  "ledger.g1",
-  "ledger.n1",
-  "wakes.c1",
-  "wakes.g1",
-  "wakes.n1",
-  "inPi",
+  "journal",
+  ...WAKE_FIELDS.flatMap((field) => WAKES.map((k) => `${field}.${k}`)),
+  "extra",
 ];
-function pick(view, field) {
-  return field.split(".").reduce((value, key) => value?.[key], view);
+function wakeOfField(field) {
+  const [kind, k] = field.split(".");
+  return WAKE_FIELDS.includes(kind) ? k : undefined;
 }
-function differences(model, real) {
-  return FIELDS.filter((f) => JSON.stringify(pick(model, f)) !== JSON.stringify(pick(real, f))).map(
-    (f) => ({ field: f, model: pick(model, f), real: pick(real, f) }),
+function masked(world, field) {
+  return world.masks.has(field) || world.masks.has(wakeOfField(field));
+}
+function differences(world, model, real) {
+  return FIELDS.filter((f) => !masked(world, f))
+    .filter((f) => JSON.stringify(model[f]) !== JSON.stringify(real[f]))
+    .map((f) => ({ field: f, model: model[f], real: real[f] }));
+}
+
+// ---------------------------------------------------------------- Known bugs
+// Each known bug has its own rule name, and it is recognised only in the situation it explains.
+// Another bug in the same field is a new rule.
+
+// #398. The hub restores from the branch that was current at its last restore. That can only
+// matter for a wake whose receipts on one branch say something else than the whole session.
+const BRANCHES = ["X", "Y"];
+function branchesDisagree(world, step, k) {
+  if (world.visited.size < 2) return false;
+  return [step.before, step.state].some(
+    (s) => s && BRANCHES.some((b) => lastReceiptModel(s, k, b) !== lastReceiptModel(s, k)),
   );
 }
 
+// The known bug behind the differences of one wake, or undefined.
+function wakeTag(world, step, k, diffs, real) {
+  const only = (field) => diffs.length === 1 && diffs[0].field === field;
+  // #373. The completion was marked delivered when Pi took it, and Pi lost it.
+  if (k === "c1" && only("ledger.c1") && diffs[0].real === "RDelivered" && real["wakes.c1"] === 0)
+    return { tag: "delivered-unsent", mask: [k] };
+  if (branchesDisagree(world, step, k)) return { tag: "branch-restore", mask: [k] };
+  // Design. A guidance dispatch lost in a crash stays uncertain until the operator retries it.
+  const uncertain =
+    step.move === "restart" &&
+    only(`ledger.${k}`) &&
+    diffs[0].model === "RQueued" &&
+    diffs[0].real === "RDispatching" &&
+    real[`pending.${k}`] === true;
+  if (uncertain) return { tag: "uncertain-dispatch", resync: k };
+  return undefined;
+}
+
+function otherTag(step, diff) {
+  // #399. An aborted escalation keeps its link.
+  if (diff.field.startsWith("fwd.") && diff.model === false && diff.real === true)
+    return { tag: "link-kept", mask: [diff.field] };
+  // #399. An exact reply retry is refused after the owner reloaded.
+  if (diff.field === "out" && step.move === "reply") {
+    const x = step.before.recs[step.arg.r];
+    const retry =
+      diff.model === "ok" &&
+      diff.real === "refused" &&
+      x.status === "Answered" &&
+      x.reply === step.arg.id &&
+      x.epoch < step.before.epoch;
+    if (retry) return { tag: "retry-refused" };
+  }
+  return undefined;
+}
+
+// Groups the differences by wake and names each group: by its known bug, or by its first field.
+function classify(world, step, diffs, real) {
+  const groups = new Map();
+  for (const diff of diffs) {
+    const unit = wakeOfField(diff.field) ?? diff.field;
+    groups.set(unit, [...(groups.get(unit) ?? []), diff]);
+  }
+  return [...groups].map(([unit, list]) => {
+    const k = wakeOfField(list[0].field);
+    const known = k ? wakeTag(world, step, k, list, real) : otherTag(step, list[0]);
+    const rule = `${step.move}:${known?.tag ?? list[0].field}`;
+    return { rule, detail: list, order: FIELDS.indexOf(list[0].field), unit, ...known };
+  });
+}
+
+// Compares the real state with the model after a step. The operator's recovery runs for a
+// known uncertain dispatch, and then everything is compared again.
+async function compare(world, step, result) {
+  const model = modelView(step.state);
+  if (result.call) result.out = world.waits[step.arg.r].state === "GotError" ? "refused" : "ok";
+  const diffsOf = () => {
+    const diffs = differences(world, model, realView(world));
+    if (result.out !== undefined && result.out !== step.state.out)
+      diffs.unshift({ field: "out", model: step.state.out, real: result.out });
+    return diffs;
+  };
+  const found = classify(world, step, diffsOf(), realView(world));
+  const resynced = [];
+  for (const entry of found.filter((item) => item.resync))
+    if (await retryUncertain(world, entry.resync)) resynced.push(entry);
+  if (!resynced.length) return found;
+  const again = classify(world, step, diffsOf(), realView(world));
+  // The recovery did not help, so the difference is not the known one.
+  for (const entry of again) if (entry.resync) entry.rule = `${step.move}:${entry.detail[0].field}`;
+  return [...resynced, ...again];
+}
+
+// May the model send a wake now? If it may not, firing the hub's timers must send nothing.
+function modelMaySend(s) {
+  const open = (k) => lastReceiptModel(s, k) === "RQueued";
+  return s.up && s.idle && s.inPi.length === 0 && !s.held && WAKES.some(open);
+}
+
+// Fires every hub timer while the model forbids a send. A wake that goes out anyway is a send
+// the model doesn't allow: to a busy agent, past a hold, or with a message already in Pi.
+async function probe(world, step) {
+  if (!world.up || !world.quiet || modelMaySend(step.state)) return undefined;
+  const hub = hubOf(world);
+  // A wake a known bug left pending would go out, as that bug's consequence.
+  const pending = [...(hub?.pending.values() ?? [])].map((item) => wakeOf(world, item.data));
+  if (pending.some((k) => world.masks.has(k))) return undefined;
+  const before = world.queue.length;
+  clock += 60_000;
+  for (const field of ["completionTimer", "timer"])
+    for (let i = 0; i < 5 && world.queue.length === before; i++) {
+      const handle = hubOf(world)?.[field];
+      if (!handle) break;
+      await fire(handle);
+    }
+  await flush();
+  if (world.queue.length === before) return undefined;
+  const sent = world.queue.slice(before).flatMap(({ message }) => message.details?.updates ?? []);
+  return { rule: `${step.move}:sent-while-blocked`, detail: sent.map((u) => wakeOf(world, u)) };
+}
+
 // ---------------------------------------------------------------- Adapter
+const expected = JSON.parse(readFileSync(new URL("../expected.json", import.meta.url), "utf8"));
+
+// Replays one trace. A mismatch of a known rule does not end the trace: the wake or field it
+// broke is masked, or the operator's recovery brings the real state back, and everything else
+// is still compared. Any other mismatch ends the trace.
+async function replayTrace(steps, known) {
+  installClock();
+  const world = await setupWorld();
+  const covered = new Set();
+  const mismatches = [];
+  let last = 0;
+  let stopped;
+  try {
+    for (const step of steps) {
+      let result;
+      try {
+        result = await apply(world, step);
+      } catch (error) {
+        result = { rule: `${step.move}-threw`, error: String(error) };
+      }
+      await settleWorld(world);
+      covered.add(step.move);
+      last = step.index;
+      if (result.stop) {
+        stopped = step.move;
+        break;
+      }
+      const found = world.notes.splice(0).map((note) => ({ rule: `${step.move}:${note}` }));
+      if (result.rule)
+        found.push({ rule: `${step.move}:${result.rule}`, detail: result.error, hard: true });
+      else found.push(...(await compare(world, step, result)));
+      const unknown = found
+        .filter((item) => item.hard || !known.has(item.rule))
+        .sort((a, b) => (a.order ?? -1) - (b.order ?? -1));
+      for (const item of found) {
+        const isKnown = !unknown.includes(item);
+        if (!isKnown && item !== unknown[0]) continue;
+        mismatches.push({
+          rule: item.rule,
+          step: step.index,
+          move: step.move,
+          detail: item.detail,
+          known: isKnown,
+        });
+        if (isKnown) for (const field of item.mask ?? []) world.masks.add(field);
+      }
+      if (unknown.length) break;
+      const blocked = await probe(world, step);
+      if (blocked) {
+        mismatches.push({ ...blocked, step: step.index, move: step.move, known: false });
+        break;
+      }
+    }
+  } finally {
+    await teardownWorld(world);
+    removeClock();
+  }
+  for (const mismatch of mismatches)
+    if (mismatch.known) mismatch.replayedAfter = last - mismatch.step;
+  return { mismatches, covered: [...covered], stopped };
+}
+
 export function adapter(name, step, options = {}) {
+  const known = new Set(
+    expected
+      .filter((entry) => entry.adapter === name && !entry.unexplained)
+      .map((entry) => entry.rule),
+  );
   return {
     name,
     step,
     scenarios: options.scenarios ?? false,
     traces: options.traces,
     maxSteps: options.maxSteps,
+    witnesses: options.witnesses ?? [],
     sandbox: true,
-    async replay(steps) {
-      installClock();
-      const world = await setupWorld();
-      const covered = new Set();
-      const mismatches = [];
-      try {
-        for (const step of steps) {
-          let result;
-          try {
-            result = await apply(world, step);
-          } catch (error) {
-            result = { rule: `${step.move}-threw`, error: String(error) };
-          }
-          await quiesce(world);
-          if (world.up && world.quiet) {
-            world.quiet.reconcile(world.ctx);
-            await flush();
-          }
-          covered.add(step.move);
-          if (result.rule) {
-            mismatches.push({
-              rule: `${step.move}:${result.rule}`,
-              step: step.index,
-              move: step.move,
-              detail: result.error ?? result.rule,
-            });
-            break;
-          }
-          const model = modelView(step.state);
-          const real = realView(world);
-          if (result.call)
-            result.out = world.waits[step.arg.r].state === "GotError" ? "refused" : "ok";
-          const diff = differences(model, real);
-          if (result.out !== undefined && result.out !== step.state.out)
-            diff.unshift({ field: "out", model: step.state.out, real: result.out });
-          if (diff.length) {
-            mismatches.push({
-              rule: `${step.move}:${diff[0].field}`,
-              step: step.index,
-              move: step.move,
-              detail: diff,
-            });
-            break;
-          }
-        }
-      } finally {
-        await teardownWorld(world);
-        removeClock();
-      }
-      return { mismatches, covered: [...covered] };
-    },
+    replay: (steps) => replayTrace(steps, known),
     async teardown() {
       rmSync(agentDir, { recursive: true, force: true });
     },

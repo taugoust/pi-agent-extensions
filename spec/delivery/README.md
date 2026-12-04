@@ -67,6 +67,7 @@ die and the worker can give up.
 | Move                | Guard                                             | Effect                                                          |
 | ------------------- | ------------------------------------------------- | --------------------------------------------------------------- |
 | offer               | up                                                | Queued if the hub never saw `c1`, else a duplicate              |
+| offerFails          | up, the hub never saw `c1`                        | the receipt write fails. Refused, the producer offers again     |
 | notice              | up, not sent yet                                  | the notice entry and Queued in one step                         |
 | consume             | up                                                | Consumed                                                        |
 | dispatchCompletions | up, idle, Pi holds nothing, not held, `c1` Queued | Dispatching, the message goes to Pi                             |
@@ -149,14 +150,14 @@ with every accepted wake settled, no worker waiting and no record pending.
 **Witnesses.** Each `w_` invariant must be violated by some run, with the focused step for its area.
 That proves the state is reachable.
 
-**Scenarios.** `quint test scenarios.qnt` walks 21 stories move by move. A refused guard fails the
+**Scenarios.** `quint test scenarios.qnt` walks 22 stories move by move. A refused guard fails the
 run.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard in a copy of the model. The named
 invariant or scenario must then fail.
 
-**Results** with the fixed seed `0x5eed`, 2000 samples of 40 steps: 7 modules typecheck, 21
-scenarios pass, safety holds, `recoverable` holds on 500 samples, 19 of 19 witnesses are reached and
+**Results** with the fixed seed `0x5eed`, 2000 samples of 40 steps: 7 modules typecheck, 22
+scenarios pass, safety holds, `recoverable` holds on 500 samples, 26 of 26 witnesses are reached and
 14 of 14 mutations are caught.
 
 Apalache is off by default (`--apalache 0`). The session log is a list, and a depth 3 run of
@@ -165,37 +166,61 @@ Apalache is off by default (`--apalache 0`). The session log is a list, and a de
 ## Differential test
 
 `node --no-warnings spec/delivery/diff/run.mjs` generates traces with `quint run --mbt`, replays
-them against the real code, and compares a projection of the real state with the model after every
-step. A trace stops at its first mismatch. Each mismatch has a rule name, `<move>:<field>`.
-`diff/expected.json` explains every rule. An unexplained rule fails the run, and so does a listed
-rule that no trace hits any more.
+them against the real code, and compares the real state with the model after every step. Each
+mismatch has a rule name. `diff/expected.json` explains every rule. An unexplained rule fails the
+run, and so does a listed rule that no trace hits any more.
 
 Real code driven:
 
-- `shared/quiet-state.ts` through `installQuietState`, `notifyParent`, `holdWakes` and
-  `releaseHeldWakes`, on a fake Pi. The fake has `appendEntry`, a volatile `sendMessage` queue, a
-  session tree with two branches (`getBranch`, `getEntries`), and the events `session_start`,
-  `agent_settled`, `message_end` and `session_shutdown`.
+- `shared/quiet-state.ts` through `installQuietState`, `notifyParent`, `holdWakes`,
+  `releaseHeldWakes` and the `/harness-state` command, on a fake Pi. The fake has `appendEntry`, a
+  volatile `sendMessage` queue, a session tree with two branches (`getBranch`, `getEntries`), and
+  the events `session_start`, `agent_settled`, `message_end`, `session_shutdown`, the UI prompt
+  events and the compaction events.
 - `subagent/guidance.ts`: two `GuidanceBroker`s over real Unix sockets, C with R as its upstream.
   The worker uses the real `requestGuidance` client, `guidanceRebinding` and `handleTarget`.
 - `subagent/guidance-binding.ts`: the worker's binding in `process.env` and `rebindGuidance`.
 
 What is faked:
 
-- Timers and `Date.now`. The hub's guidance and completion timers fire only when the model
-  dispatches. The clock jumps past pacing and settle windows without firing anything else.
+- Timers and `Date.now`. The hub's guidance and completion timers fire when the model dispatches.
+  The clock jumps past pacing and settle windows.
+- A failed receipt write. `appendEntry` throws for the receipt of one offer (`offerFails`).
 - A crash of C. The broker stops without writing its journal, its sockets die without a cancel
   frame, and its hub disappears from `globalThis` like a new process. A reload runs the real
   `session_shutdown` and `close()`.
 - The broker notification wiring of `subagent/index.ts` (`guidanceUpdate`) is copied, because it is
   a closure inside the extension.
 
-Projection, compared after every step: the hub's pending wakes, the last receipt of each wake over
-the whole session, how many messages carry each wake, what Pi holds, C's journal records (status,
-revision, reply ID, link), R's records, what the worker saw, and the tokens C accepts for the
-worker. One normalisation applies. The real hub writes `delivered` for a completion as soon as Pi
-accepts it (#373). While the message is still in Pi's queue the projection reads that as
-`Dispatching`, so the trace goes on. If Pi then loses the message, the mismatch shows.
+Compared after every step:
+
+- The hub's pending wakes, the last receipt of each wake over the whole session, how many messages
+  carry each wake, and what Pi holds. One normalisation applies. The real hub writes `delivered` for
+  a completion as soon as Pi accepts it (#373). While the message is still in Pi's queue the
+  projection reads that as `Dispatching`, so the trace goes on.
+- C's journal records (status, revision, reply ID, link), R's records (status, revision), what the
+  worker saw, and the tokens C accepts for the worker.
+- Each broker's records in memory match its journal on disk.
+- No receipt or wake message names anything the model doesn't know.
+- Every wake message starts a turn (`triggerTurn`).
+- The probe. While the model forbids a send (busy, held, Pi holds a message, nothing queued), the
+  driver fires every hub timer anyway. Nothing may go out.
+
+The model's hold stands for every gate that only delays a wake. Each trace uses one of three: a Goal
+wake hold, an open UI prompt, or a compaction. A UI prompt or compaction open across a restart or
+reload is opened again after it.
+
+A known bug has its own rule name, `<move>:<bug>`, and it is recognised only in the situation it
+explains. Any other difference is named `<move>:<field>`, so a new bug in the same field still fails
+the run. A trace goes on after a known mismatch. The wake or field it broke is masked for the rest
+of the trace, and everything else is still compared. The uncertain dispatch after a restart is
+resolved the way an operator would, with `/harness-state retry-guidance`, and then compared in full.
+The report says per rule how many traces hit it and how many steps were replayed after it.
+
+Besides random traces, each adapter replays witness traces. Quint writes a trace that violates a
+witness, so it ends in the rare state the witness names. `--long` replays 10 times the traces, each
+half as long again, and 5 witness traces per witness, from a random seed it prints. `--seed` replays
+that run. With `--long` or another seed a known rule that no trace hit is only a warning.
 
 | Adapter         | Step               | What its traces cover                                                |
 | --------------- | ------------------ | -------------------------------------------------------------------- |
@@ -207,21 +232,30 @@ accepts it (#373). While the message is still in Pi's queue the projection reads
 
 Every move of the model is covered by at least one adapter.
 
-| Rule                           | Adapters              | Explanation                                             |
-| ------------------------------ | --------------------- | ------------------------------------------------------- |
-| `settle:pending`               | hub                   | branch-scoped restore (bug 1)                           |
-| `restart:pending`              | hub                   | branch-scoped restore (bug 1)                           |
-| `offer:pending`                | hub                   | #373. A settled completion is queued again on Y         |
-| `crash:ledger.c1`              | hub, hub-trunk        | #373. Delivered before Pi persisted it, then lost       |
-| `restart:ledger.n1`            | hub                   | design. A lost guidance dispatch waits for the operator |
-| `rebind:rebind-reissues-token` | hub, broker, guidance | bug 2                                                   |
-| `reply:out`                    | hub, guidance         | bug 3                                                   |
-| `escalateAbort:recs.r1`        | hub                   | bug 4                                                   |
+| Rule                         | Adapters              | Explanation                                             |
+| ---------------------------- | --------------------- | ------------------------------------------------------- |
+| `settle:branch-restore`      | hub                   | #398. Restore after a turn reads one branch             |
+| `restart:branch-restore`     | hub                   | #398. Restore after a restart reads one branch          |
+| `reload:branch-restore`      | hub                   | #398. Restore after a reload reads one branch           |
+| `release:branch-restore`     | hub                   | #398. Restore after a compaction reads one branch       |
+| `offer:branch-restore`       | hub                   | #373. A settled completion is queued again on Y         |
+| `crash:delivered-unsent`     | hub, hub-trunk        | #373. Delivered before Pi persisted it, then lost       |
+| `restart:uncertain-dispatch` | hub, hub-trunk        | design. A lost guidance dispatch waits for the operator |
+| `rebind:token-reissued`      | hub, broker, guidance | #399. A second rebind drops the first token             |
+| `reply:retry-refused`        | hub, broker, guidance | #399. An exact reply retry is refused after a reload    |
+| `escalateAbort:link-kept`    | hub, broker           | #399. An aborted escalation keeps its link              |
+
+**Sensitivity.** `diff/planted.json` lists realistic bugs.
+`nix run .#spec -- delivery --sensitivity` plants each in a copy of the repository and counts the
+ones the differential test catches. A bug it can't catch says why in `missed`. With the fixed seed
+the differential test catches 19 of the 19 planted bugs. Before the probe, the turn check, the extra
+wake and journal checks, the failed receipt write, the witness traces and the known-bug rule names
+it caught 12.
 
 ## Bugs this model exposed
 
 Each was confirmed in the code with a concrete interleaving, and each shows in the differential
-test. None is filed yet.
+test. Bug 1 is #398, bugs 2 to 4 are #399.
 
 1. **Branch moves drop open wakes and repeat guidance wakes.** `restore` reads receipts, messages
    and retained notices from `getBranch()` alone (`shared/quiet-state.ts:668-669`, `:687-713`,
@@ -232,8 +266,11 @@ test. None is filed yet.
    resends it. It comes back only if the user returns to X. A notice from an RPC child is lost the
    same way, and its window is wider, since guidance wakes are paced 30 s apart. A broker guidance
    wake delivered on X is queued and sent again on Y, because reconcile finds no receipt for a
-   request that still waits (`:1087-1103`). The model reads the whole session, so a wake is open or
-   settled on every branch at once. Related to #373, which covers job completions.
+   request that still waits (`:1087-1103`). Every restore has the same problem: after a turn, a
+   restart, a reload (`:1835`, `:1878-1884`) and the end of a compaction (`:1828`, `:1863`). A
+   request that ends while its wake is queued on the other branch leaves that wake queued in the
+   log, since only a pending wake is retired (`:1057-1062`). The model reads the whole session, so a
+   wake is open or settled on every branch at once. Related to #373, which covers job completions.
 2. **Overlapping rebinds strand the worker's token.** Every rebind calls `bind()`, which drops every
    binding of the task and cancels its pending requests (`subagent/guidance.ts:206-211`,
    `:404-413`). The worker takes any binding for itself in any order
@@ -249,7 +286,8 @@ test. None is filed yet.
    old owner epoch (`subagent/guidance.ts:173-178`) and `locate` refuses it (`:543`), so the
    idempotent path for a repeated reply (`:569-581`) is never reached. C replies, the worker gets
    the answer, Pi reloads, and the same reply with the same reply ID fails with "Stale or foreign
-   guidance identity" although the record holds exactly that receipt. Low.
+   guidance identity" although the record holds exactly that receipt. A restart after a crash does
+   the same. Low.
 4. **An aborted escalation leaves its link.** `forward` persists `forwarded` before the upstream
    call (`subagent/guidance.ts:631-635`) and never clears it (`:653`). When the escalate call is
    aborted, R's record is cancelled but C's record still names it, so `guidance list` shows an
@@ -257,8 +295,8 @@ test. None is filed yet.
 
 Confirmed and already filed: #373. A completion is marked delivered when Pi accepts it
 (`shared/quiet-state.ts:1465-1490`). A crash before Pi persists the message loses it for good
-(`crash:ledger.c1`). A completion settled on one branch is accepted and queued again on another
-(`offer:pending`).
+(`crash:delivered-unsent`). A completion settled on one branch is accepted and queued again on
+another (`offer:branch-restore`).
 
 A design difference, not counted as a bug: the hub never resends a guidance dispatch it can't
 confirm (`shared/quiet-state.ts:1122`, `:1285-1302`). After a restart Pi's queue is provably gone,
@@ -289,9 +327,11 @@ node --no-warnings diff/run.mjs --adapters hub-trunk --traces 20
 
 - Random simulation is not a proof. It checks what it reaches.
 - The model has no time. Pacing, settle windows, the ack timeout and backoff are left out.
-- Receipt writes never fail in the model. The code's fallbacks for failed writes are not checked.
-- Wake admission, compaction, UI prompts, the disable switch, watch alerts, progress notices and
-  idle-decision controls are left out. A hold stands for every gate that only delays a wake.
+- Only the receipt write of a new completion fails in the model (`offerFails`). The code's other
+  fallbacks for failed writes are not checked.
+- Wake admission, the disable switch, watch alerts, progress notices and idle-decision controls are
+  left out. A hold stands for every gate that only delays a wake. The differential test drives three
+  of them: a Goal wake hold, a UI prompt and a compaction.
 - One wake of each kind, two requests, one escalation per request, one worker attempt that can ask.
   R and the worker never crash. A second Pi on the same session is not modelled.
 - An escalation answer settles C's record in the same step as R's reply. A crash in between is not
