@@ -62,23 +62,25 @@ const SAFETY = [
   "watchesDrained",
 ];
 
-// Witnesses that random runs reach. Deeper states are reached by the scenario tests.
+// Witnesses that random runs reach, each with the focused step for its area. Deeper states are
+// reached by the scenario tests.
 const WITNESSES = [
-  "w_resumedWorker",
-  "w_crashReaped",
-  "w_noEffect",
-  "w_acceptedDelivery",
-  "w_notified",
-  "w_forgotten",
-  "w_rolledBack",
-  "w_takeOver",
-  "w_reconciled",
-  "w_watchDrained",
-  "w_jobNotified",
-  "w_workerJobReaped",
-
-  "w_userComplete",
-  "w_cleared",
+  ["w_resumedWorker", "attemptStepCalm"],
+  ["w_crashReaped", "attemptStep"],
+  ["w_noEffect", "attemptStepCalm"],
+  ["w_acceptedDelivery", "attemptStepCalm"],
+  ["w_notified", "attemptStepCalm"],
+  ["w_requestAnswered", "attemptStepCalm"],
+  ["w_forgotten", "treeStepCalm"],
+  ["w_rolledBack", "treeStep"],
+  ["w_takeOver", "treeStep"],
+  ["w_reconciled", "goalFocusCrash"],
+  ["w_secondCoordinator", "goalFocus"],
+  ["w_watchDrained", "jobStepCalm"],
+  ["w_jobNotified", "jobStepCalm"],
+  ["w_workerJobReaped", "jobStepCalm"],
+  ["w_userComplete", "step"],
+  ["w_cleared", "step"],
 ];
 
 function quint(args, cwd = here) {
@@ -86,11 +88,13 @@ function quint(args, cwd = here) {
   return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
-function simulate(invariant, cwd = here, sampleCount = samples) {
+function simulate(invariant, cwd = here, sampleCount = samples, step = "step") {
   const result = quint(
     [
       "run",
       "lifecycle.qnt",
+      "--step",
+      step,
       "--invariant",
       invariant,
       "--max-steps",
@@ -160,7 +164,8 @@ if (apalacheDepth !== "0") {
     : result.output.slice(-2000);
   record("apalache", `safety to depth ${apalacheDepth}`, "holds", verdict);
 }
-for (const witness of WITNESSES) record("witness", witness, "violated", simulate(witness));
+for (const [witness, step] of WITNESSES)
+  record("witness", witness, "violated", simulate(witness, here, samples, step));
 
 const mutations = JSON.parse(readFileSync(join(here, "mutations.json"), "utf8"));
 for (const mutation of mutations) {
