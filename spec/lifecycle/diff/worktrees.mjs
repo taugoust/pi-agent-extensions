@@ -35,6 +35,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const name = "worktrees";
 export const step = "treeStep";
+export const scenarios = true;
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const AGENT_ENV = "PI_LIFECYCLE_DIFF_AGENT_DIR";

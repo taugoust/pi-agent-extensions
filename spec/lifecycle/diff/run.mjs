@@ -8,6 +8,7 @@
 //   name        string
 //   step        the focused model step action its traces come from (default "step")
 //   traces, maxSteps  optional budget for its traces
+//   scenarios   true to also replay one trace per scenario test (deep, deterministic stories)
 //   setup()     optional, returns a context shared by all its traces
 //   replay(steps, context)  returns { mismatches: [{ rule, step, move, detail }], covered: [move] }
 //   teardown(context)       optional
@@ -20,7 +21,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generate, steps } from "./trace.mjs";
+import { generate, generateScenarios, steps } from "./trace.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -53,6 +54,8 @@ for (const name of adapters) {
     seed,
     step: adapter.step ?? "step",
   });
+  if (adapter.scenarios)
+    files.push(...generateScenarios({ dir: join(tracesRoot, `${name}-scenarios`) }));
   const context = adapter.setup ? await adapter.setup() : undefined;
   const seen = new Map();
   const covered = new Set();
