@@ -1,0 +1,121 @@
+[
+  {
+    "name": "read receipts from the current branch only",
+    "file": "state.qnt",
+    "find": ["    | EReceipt(x) => if (x.key == k) x.st else acc"],
+    "replace": ["    | EReceipt(x) => if (x.key == k and e.branch == s.cur) x.st else acc"],
+    "invariant": "atMostOnce",
+    "step": "hubStep"
+  },
+  {
+    "name": "mark a completion delivered when Pi accepts it",
+    "file": "hub.qnt",
+    "find": [
+      "    addReceipt(s, \"c1\", RDispatching).with(\"inPi\", Set(\"c1\")).with(\"out\", \"ok\")"
+    ],
+    "replace": [
+      "    addReceipt(s, \"c1\", RDelivered).with(\"inPi\", Set(\"c1\")).with(\"out\", \"ok\")"
+    ],
+    "invariant": "deliveredHasMessage",
+    "step": "hubTrunkStep"
+  },
+  {
+    "name": "restart without requeueing what Pi lost",
+    "file": "process.qnt",
+    "find": ["    requeueLost(failPending(started)).with(\"out\", \"ok\")"],
+    "replace": ["    failPending(started).with(\"out\", \"ok\")"],
+    "invariant": "dispatchingInFlight",
+    "step": "hubTrunkStep"
+  },
+  {
+    "name": "dispatch while Pi still holds a message",
+    "file": "hub.qnt",
+    "find": ["  pure def canSend(s: S): bool = and { s.up, s.idle, s.inPi == Set(), not(s.held) }"],
+    "replace": ["  pure def canSend(s: S): bool = and { s.up, s.idle, not(s.held) }"],
+    "invariant": "dispatchingInFlight",
+    "step": "hubTrunkStep"
+  },
+  {
+    "name": "dispatch a held wake",
+    "file": "hub.qnt",
+    "find": ["  pure def canSend(s: S): bool = and { s.up, s.idle, s.inPi == Set(), not(s.held) }"],
+    "replace": ["  pure def canSend(s: S): bool = and { s.up, s.idle, s.inPi == Set() }"],
+    "test": "heldWakeWaitsTest"
+  },
+  {
+    "name": "queue a settled completion again",
+    "file": "hub.qnt",
+    "find": ["    if (lastReceipt(s, \"c1\") == RNone)"],
+    "replace": ["    if (not(open(lastReceipt(s, \"c1\"))))"],
+    "invariant": "settledStaysSettled",
+    "step": "hubTrunkStep"
+  },
+  {
+    "name": "reload drops Pi's queue",
+    "file": "process.qnt",
+    "find": ["    failPending(s)", "      .with(\"epoch\", s.epoch + 1)"],
+    "replace": [
+      "    failPending(s)",
+      "      .with(\"inPi\", Set())",
+      "      .with(\"epoch\", s.epoch + 1)"
+    ],
+    "invariant": "dispatchingInFlight",
+    "step": "hubTrunkStep"
+  },
+  {
+    "name": "keep the wake of an ended request",
+    "file": "state.qnt",
+    "find": ["      else if (not(live(s, \"r1\")) and open(st)) addReceipt(s, \"g1\", RConsumed)"],
+    "replace": ["      else if (false) addReceipt(s, \"g1\", RConsumed)"],
+    "invariant": "queuedRequestIsLive",
+    "step": "guidanceStep"
+  },
+  {
+    "name": "accept a reply to a record that is no longer live",
+    "file": "broker.qnt",
+    "find": ["  pure def replyAccepted(s: S, r: str): bool = and { not(isHuman(r)), live(s, r) }"],
+    "replace": ["  pure def replyAccepted(s: S, r: str): bool = and { not(isHuman(r)), s.up }"],
+    "test": "replyIsIdempotentTest"
+  },
+  {
+    "name": "let a model answer a human question",
+    "file": "broker.qnt",
+    "find": ["  pure def replyAccepted(s: S, r: str): bool = and { not(isHuman(r)), live(s, r) }"],
+    "replace": ["  pure def replyAccepted(s: S, r: str): bool = live(s, r)"],
+    "test": "humanQuestionGoesUpTest"
+  },
+  {
+    "name": "every rebind issues a new token",
+    "file": "broker.qnt",
+    "find": ["    if (s.tokEpoch.get(s.lastTok) == s.epoch)"],
+    "replace": ["    if (false)"],
+    "test": "overlappingRebindsKeepWorkerReachableTest"
+  },
+  {
+    "name": "an aborted escalation keeps its link",
+    "file": "broker.qnt",
+    "find": [
+      "    setRec(setUp(s, \"u1\", endRec(upRec(s, \"u1\"), Cancelled)), \"r1\",",
+      "      rec(s, \"r1\").with(\"fwd\", false)).with(\"out\", \"ok\")"
+    ],
+    "replace": ["    setUp(s, \"u1\", endRec(upRec(s, \"u1\"), Cancelled)).with(\"out\", \"ok\")"],
+    "invariant": "forwardConsistent",
+    "step": "brokerStep"
+  },
+  {
+    "name": "a crash leaves the worker waiting",
+    "file": "process.qnt",
+    "find": ["      .with(\"inPi\", Set())", "      .with(\"waits\", waitsAfter)"],
+    "replace": ["      .with(\"inPi\", Set())"],
+    "invariant": "waitingIsLive",
+    "step": "brokerStep"
+  },
+  {
+    "name": "restart keeps old records pending",
+    "file": "process.qnt",
+    "find": ["    requeueLost(failPending(started)).with(\"out\", \"ok\")"],
+    "replace": ["    requeueLost(started).with(\"out\", \"ok\")"],
+    "invariant": "pendingIsCurrent",
+    "step": "brokerStep"
+  }
+]
