@@ -2,46 +2,46 @@
   {
     "adapter": "worker",
     "rule": "pass-after-stop",
-    "issue": "unfiled: a stop during the last gate's cleanup still ends in a pass (README bug 1)"
+    "issue": "#381"
   },
   {
     "adapter": "worker",
     "rule": "new-turn-drops-open-dispatch",
-    "issue": "unfiled: a new turn drops open gate dispatches (README bug 2)"
+    "issue": "#382"
   },
   {
     "adapter": "worker",
     "rule": "new-run-drops-open-dispatch",
-    "issue": "unfiled: a new verification run drops open gate dispatches (README bug 2)"
+    "issue": "#382"
   },
   {
     "adapter": "worker",
     "rule": "unlaunched-intent-never-resolves",
-    "issue": "unfiled: an intent whose job never launched blocks reap forever (README bug 3)"
+    "issue": "#383"
   },
   {
     "adapter": "worker",
     "rule": "reaped-job-never-resolves",
-    "issue": "unfiled: a crash after the gate job's reap blocks reap forever (README bug 4)"
+    "issue": "#383"
   },
   {
     "adapter": "worker",
     "rule": "accepted-ignores-idle-decision",
-    "issue": "unfiled: interactions survey 8.7 (README bug 5)"
+    "issue": "#385"
   },
   {
     "adapter": "worker",
     "rule": "recovery-leaves-run-checking",
-    "issue": "unfiled: recovery leaves an undispatched gate run checking (README bug 6, cosmetic)"
+    "issue": "#385"
   },
   {
     "adapter": "pass",
     "rule": "new-turn-drops-open-dispatch",
-    "issue": "unfiled: a new turn drops open gate dispatches (README bug 2)"
+    "issue": "#382"
   },
   {
     "adapter": "pass",
     "rule": "new-run-drops-open-dispatch",
-    "issue": "unfiled: a new verification run drops open gate dispatches (README bug 2)"
+    "issue": "#382"
   }
 ]
