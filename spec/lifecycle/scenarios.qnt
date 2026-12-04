@@ -90,6 +90,9 @@ module scenarios {
       .then(move("goalProgress", canProgress(s), doProgress(s)))
       .then(refused(canComplete(s)))
       .then(refused(canRemoveStart(s, "w1")))
+      .then(move("request", canRequest(s, b1, "guidance"), doRequest(s, b1, "guidance")))
+      .then(refused(canSettleWith(s, b1)))
+      .then(move("reply", canReply(s, b1, "guidance"), doReply(s, b1, "guidance")))
       .then(move("settle", canSettleWith(s, b1), doSettle(s, b1, Delivered)))
       .then(move("notify", canNotify(s, b1), doNotify(s, b1)))
       .then(move("requestExit", canRequestExit(s, b1), doRequestExit(s, b1)))
@@ -114,8 +117,14 @@ module scenarios {
       .then(move("observeDeath", canObserveDeath(s, b1), doObserveDeath(s, b1)))
       .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
       .then(refused(canReapBy(s, c1)))
-      .then(move("reap", canReapBy(s, b1), doReap(s, b1)))
       .expect(phaseOf(s, c1) == Stopped and goalHolds(s, c1) and safety)
+      .then(move("goalPause", canPause(s), doPause(s)))
+      .then(move("goalClear", canClear(s), doClear(s)))
+      // The Goal left it, but its child isn't reaped yet.
+      .then(refused(canReapBy(s, c1)))
+      .then(move("reap", canReapBy(s, b1), doReap(s, b1)))
+      .then(move("reap", canReapBy(s, c1), doReap(s, c1)))
+      .expect(phaseOf(s, c1) == Reaped and phaseOf(s, b1) == Reaped and safety)
 
   // ---------------------------------------------------------------- Bugs found while modelling
   // #364: commits made after the PR's head stay on the branch when the PR merges.

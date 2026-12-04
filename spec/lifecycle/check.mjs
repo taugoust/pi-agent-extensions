@@ -73,7 +73,7 @@ const WITNESSES = [
   "w_watchDrained",
   "w_jobNotified",
   "w_workerJobReaped",
-  "w_requestAnswered",
+
   "w_userComplete",
   "w_cleared",
 ];
