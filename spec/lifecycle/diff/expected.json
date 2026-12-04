@@ -5,5 +5,16 @@
   { "adapter": "worktrees", "rule": "borrow-refused", "issue": "#376" },
   { "adapter": "worktrees", "rule": "remove-refused-in-use", "issue": "#377" },
   { "adapter": "worktrees", "rule": "remove-refused-branch-advanced", "issue": "#377" },
-  { "adapter": "goals", "rule": "start-blocked-after-failed-launch", "issue": "#367" }
+  { "adapter": "goals", "rule": "start-blocked-after-failed-launch", "issue": "#367" },
+  { "adapter": "attempts", "rule": "crashed-headless-worker-not-reapable", "issue": "#370" },
+  {
+    "adapter": "attempts",
+    "rule": "headless-worker-exits-when-parent-dies",
+    "unexplained": "Owner watch seals the worker when its parent dies. tui-worker-extension:792"
+  },
+  {
+    "adapter": "attempts",
+    "rule": "prompted-run-completion-not-notified",
+    "unexplained": "Prompt completions are only pushed after a guidance yield. headless:1537"
+  }
 ]
