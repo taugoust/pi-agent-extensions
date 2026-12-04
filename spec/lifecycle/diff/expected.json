@@ -57,7 +57,7 @@
   {
     "adapter": "jobs",
     "rule": "seal-refused-by-idle-watch-runner",
-    "bug": "A worker's idle watch runner blocks its prepare_reap"
+    "issue": "#409"
   },
   {
     "adapter": "attempts",
