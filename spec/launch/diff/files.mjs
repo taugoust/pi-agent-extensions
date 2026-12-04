@@ -6,21 +6,30 @@
 //   claim          TaskNameStore.claim for the attempt that takes the name. It must accept
 //   manifest       TuiWorkerStore.writeManifest, which validates it
 //   a Failed attempt   TuiNativeManager.neverStarted, the proof that it did nothing
-//   begin          the resume path's choice of session for the successor
-//                  (relaunchUnstarted without a manifest, launchSuccessor with one)
+//   begin          the resume path's choice of session for the successor. Without a
+//                  manifest the real relaunchUnstarted decides, with launchSuccessor stubbed.
+//                  With one it is the manifest's session, as in the operation's dead branch
+//   every step     the task name record names the attempt the model says
 // Processes, receipts and the order of the launcher's own writes are covered by tui.mjs.
+//
+// After a known mismatch the trace goes on. The diverged field of that attempt is masked for
+// the rest of the trace, and a successor of an attempt with a masked field starts the way the
+// model says, since the real decision about it already diverged.
 import {
   appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Outcome } from "./outcome.mjs";
 
 export const name = "files";
 export const scenarios = true;
@@ -39,7 +48,10 @@ export async function setup() {
   const { TuiNativeManager } = await import(join(repo, "subagent/tui-native.ts"));
   const { TuiWorkerStore } = await import(join(repo, "subagent/tui-worker-store.ts"));
   const { TaskNameStore } = await import(join(repo, "subagent/task-name-store.ts"));
-  real = { manager: Object.create(TuiNativeManager.prototype), TuiWorkerStore, TaskNameStore };
+  const manager = Object.create(TuiNativeManager.prototype);
+  // relaunchUnstarted ends in launchSuccessor. Return what it was asked to resume.
+  manager.launchSuccessor = async (_owner, _group, _child, _signal, resume) => resume;
+  real = { manager, TuiWorkerStore, TaskNameStore };
   return { scratch: mkdtempSync(join(tmpdir(), "lf-")) };
 }
 
@@ -145,73 +157,97 @@ class Trace {
 
   // The dead worker branch of the prompt/resume operation: which session the successor
   // resumes. The model only begins once the old worker is gone, so it is dead here.
-  successor(p, a) {
+  async successor(p, a) {
     const c = this.child(p, a);
     const manifest = real.manager.manifest(c);
-    if (!manifest) {
-      if (!real.manager.neverStarted(c)) return { refused: true };
-      return { sessionFile: c.resumeSessionFile };
+    if (manifest) return { sessionFile: manifest.sessionFile };
+    const group = { id: `subagent-job-${hex(p)}`, owner: OWNER, children: [c] };
+    try {
+      const resume = await real.manager.relaunchUnstarted(OWNER, group, c, {});
+      return { sessionFile: resume.sessionFile };
+    } catch (error) {
+      return { refused: String(error.message ?? error) };
     }
-    return { sessionFile: manifest.sessionFile };
+  }
+
+  // The attempt the task name record names, 0 for none.
+  nameHolder() {
+    const dir = join(this.root, "task-names");
+    if (!existsSync(dir)) return 0;
+    const records = readdirSync(dir).filter((file) => /^[a-f0-9]{64}\.json$/.test(file));
+    if (records.length === 0) return 0;
+    return JSON.parse(readFileSync(join(dir, records[0]), "utf8")).attempt;
   }
 }
 
-export async function replay(steps, ctx) {
+// The session a successor starts from, the way the model chose it.
+const modelSession = (trace, a) =>
+  a.source > 0 ? join(trace.dir(a.source), "session.jsonl") : undefined;
+
+// Begin: the real choice of session for the successor must be the model's.
+async function begin(trace, step, outcome) {
+  const n = step.arg;
+  const a = step.state.atts[n];
+  if (n === 1) return true;
+  const previous = step.before.atts[n - 1];
+  if (outcome.masked.has(n - 1)) {
+    trace.child(n, a).resumeSessionFile = modelSession(trace, a);
+    return true;
+  }
+  const resume = await trace.successor(n - 1, previous);
+  if (resume.refused) {
+    if (!outcome.report(step, "begin-refused", resume, n - 1, "begin")) return false;
+    trace.child(n, a).resumeSessionFile = modelSession(trace, a);
+    return true;
+  }
+  const source = resume.sessionFile ? Number.parseInt(resume.sessionFile.split("/").at(-2), 16) : 0;
+  const prompt = resume.sessionFile ? "PromptContinue" : "PromptTask";
+  trace.child(n, a).resumeSessionFile = resume.sessionFile;
+  if (prompt === a.prompt && source === a.source) return true;
+  const detail = { model: [a.prompt, a.source], real: [prompt, source] };
+  if (!outcome.report(step, "successor-after-begin", detail, n - 1, "begin")) return false;
+  trace.child(n, a).resumeSessionFile = modelSession(trace, a);
+  return true;
+}
+
+// Every other step: the files, the name record and the no-effect proofs.
+async function compare(trace, step, outcome) {
+  const { state } = step;
+  for (const [key, a] of Object.entries(state.atts)) {
+    const n = Number(key);
+    try {
+      await trace.sync(n, a, state);
+    } catch (error) {
+      const detail = { attempt: n, error: String(error).slice(0, 300) };
+      if (!outcome.report(step, "claim-refused", detail, n, "name")) return false;
+      trace.name = state.name;
+    }
+    if (a.rec !== "RecFailed" || outcome.isMasked(n, "noEffect")) continue;
+    if (trace.neverStarted(n, a) === a.noEffect) continue;
+    // B1 is about attempts with a manifest. Any other divergence must not hide behind it.
+    const rule = `noEffect-after-${step.move}${a.manifest ? "" : "-no-manifest"}`;
+    if (!outcome.report(step, rule, { attempt: n, model: a.noEffect }, n, "noEffect")) return false;
+  }
+  const holder = trace.nameHolder();
+  if (holder === state.name || outcome.isMasked(0, "name")) return true;
+  const detail = { model: state.name, real: holder };
+  return outcome.report(step, `name-after-${step.move}`, detail, 0, "name");
+}
+
+export async function replay(steps, ctx, { known = () => false } = {}) {
   const trace = new Trace(ctx);
   const covered = new Set();
-  const mismatches = [];
-  const fail = (step, rule, detail) =>
-    mismatches.push({ rule, step: step.index, move: step.move, detail });
+  const outcome = new Outcome(known);
   try {
     for (const step of steps.slice(1)) {
       if (step.move === "refused") continue;
       covered.add(step.move);
-      const { state, before } = step;
-      if (step.move === "begin") {
-        const n = step.arg;
-        const a = state.atts[n];
-        let resume = {};
-        if (n > 1) {
-          resume = trace.successor(n - 1, before.atts[n - 1]);
-          if (resume.refused) {
-            fail(step, "begin-refused", {});
-            break;
-          }
-        }
-        const source = resume.sessionFile
-          ? Number.parseInt(resume.sessionFile.split("/").at(-2), 16)
-          : 0;
-        const prompt = resume.sessionFile ? "PromptContinue" : "PromptTask";
-        trace.child(n, a).resumeSessionFile = resume.sessionFile;
-        if (prompt !== a.prompt || source !== a.source) {
-          fail(step, "successor-after-begin", {
-            model: [a.prompt, a.source],
-            real: [prompt, source],
-          });
-          break;
-        }
-      }
-      let mismatch;
-      for (const [key, a] of Object.entries(state.atts)) {
-        const n = Number(key);
-        try {
-          await trace.sync(n, a, state);
-        } catch (error) {
-          mismatch = ["claim-refused", { attempt: n, error: String(error).slice(0, 300) }];
-          break;
-        }
-        if (a.rec === "RecFailed" && trace.neverStarted(n, a) !== a.noEffect) {
-          mismatch = [`noEffect-after-${step.move}`, { attempt: n, model: a.noEffect }];
-          break;
-        }
-      }
-      if (mismatch) {
-        fail(step, ...mismatch);
-        break;
-      }
+      if (step.move === "begin" && !(await begin(trace, step, outcome))) break;
+      if (!(await compare(trace, step, outcome))) break;
+      outcome.stepDone();
     }
   } finally {
     rmSync(trace.root, { recursive: true, force: true });
   }
-  return { mismatches, covered: [...covered] };
+  return { mismatches: outcome.mismatches, covered: [...covered], continued: outcome.continued };
 }

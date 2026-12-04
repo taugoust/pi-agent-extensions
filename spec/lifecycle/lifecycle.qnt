@@ -239,6 +239,47 @@ module lifecycle {
     }
   }
 
+  // Runs that wait on a request until a cancel ends them: attemptStepFocus without replies,
+  // crashes or exits. With a request open, only a cancel can move the attempt on.
+  action attemptStepCancel = {
+    nondet a = Set(("t3", latest(s, "t3"))).oneOf()
+    nondet o = OUTCOMES.oneOf()
+    nondet k = Set("guidance", "question").oneOf()
+    any {
+      move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
+      move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")),
+      move("commit", canCommit(s, a), doCommit(s, a)),
+      move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
+      move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
+      move("settle", canSettleWith(s, a), doSettle(s, a, o)),
+      move("prompt", canPrompt(s, a), doPrompt(s, a)),
+      move("cancel", canCancel(s, a), doCancel(s, a)),
+      move("notify", canNotify(s, a), doNotify(s, a)),
+      move("request", canRequest(s, a, k) and requestsOf(s, a) == Set(), doRequest(s, a, k)),
+    }
+  }
+
+  // A run ended by a cancel, then a prompted run cut short by a crash. No settle, so only a
+  // cancel ends a run, and only the first run raises requests, so the crash can come right
+  // after the prompt. The crashed run must show as lost, not as the cancelled one (#380).
+  action attemptStepCancelCrash = {
+    nondet a = Set(("t3", latest(s, "t3"))).oneOf()
+    nondet k = Set("guidance", "question").oneOf()
+    any {
+      move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
+      move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")),
+      move("commit", canCommit(s, a), doCommit(s, a)),
+      move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
+      move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
+      move("prompt", canPrompt(s, a), doPrompt(s, a)),
+      move("cancel", canCancel(s, a), doCancel(s, a)),
+      move("request", canRequest(s, a, k) and att(s, a).runNo == 1 and requestsOf(s, a) == Set(),
+        doRequest(s, a, k)),
+      move("workerCrash", canCrash(s, a) and att(s, a).runNo >= 2, doCrash(s, a)),
+      move("observeDeath", canObserveDeath(s, a), doObserveDeath(s, a)),
+    }
+  }
+
   // The same without crashes, for longer traces that reach deeper states.
   action prEvents = any { ciGreen, mergePr, closePr }
   action treeStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
@@ -353,6 +394,9 @@ module lifecycle {
   val w_secondCoordinator = not(phaseOf(s, ("t1", 2)) == Running and s.goal.recorded == 2)
   val w_borrowerRunning = not(phaseOf(s, ("t2", 1)) == Running)
   val w_resumedWorker = not(phaseOf(s, ("t3", 2)) == Running)
+  // A run after the first one cut short by a crash. The worker settled an earlier run.
+  val w_laterRunLost =
+    not(s.attempts.keys().exists(a => att(s, a).outcome == Lost and att(s, a).runNo >= 2))
   val w_crashReaped =
     not(s.attempts.keys().exists(a => phaseOf(s, a) == Reaped and not(att(s, a).sealed)))
   val w_sealedReaped =
@@ -368,11 +412,25 @@ module lifecycle {
   val w_rolledBack = not(last == "rollback")
   val w_takeOver = not(last == "takeOver")
   val w_reconciled = not(last == "goalReconcile")
+  // A resume that never started its coordinator was reconciled.
+  val w_noEffectResumeReconciled = not(last == "goalReconcile" and s.goal.recorded > 0
+    and att(s, ("t1", latest(s, "t1"))).outcome == NoEffect)
+  // A launch intent outlived a parent restart while its coordinator runs.
+  val w_launchAcrossRestart = not(match s.goal.intent {
+    | NoIntent => false
+    | LaunchIntent(n) => s.up and s.goal.intentEpoch < s.epoch and att(s, ("t1", n)).proc
+  })
   val w_watchDrained = not(JOBS.exists(j =>
     s.watches.get(j).phase == WatchDone and s.watches.get(j).scanned >= 2))
   val w_jobNotified = not(JOBS.exists(j => job(s, j).notified))
   val w_workerJobReaped =
     not(JOBS.exists(j => job(s, j).phase == JobReaped and job(s, j).owner != Root))
+  // A worker was cancelled while it owned a job that the cancel ended.
+  val w_workerCancelEndsJob = not(last == "cancel" and JOBS.exists(j =>
+    job(s, j).phase == JobCancelled and job(s, j).owner != Root))
+  // A watch on a cancelled job finished.
+  val w_cancelledWatchDone = not(JOBS.exists(j =>
+    job(s, j).phase == JobCancelled and s.watches.get(j).phase == WatchDone))
   val w_requestAnswered = not(last == "reply")
   val w_goalWoke = not(last == "goalWake")
   val w_resumedLive = not(last == "goalResumeLive")

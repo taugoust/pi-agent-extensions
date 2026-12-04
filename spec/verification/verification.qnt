@@ -54,7 +54,10 @@ module verification {
 
   action reapMove = {
     nondet force = Set(true, false).oneOf()
-    move("prepareReap", canReap(s, force), doReap(s, force))
+    any {
+      move("prepareReap", canReap(s, force), doReap(s, force)),
+      move("reapCheck", canReapCheck(s), doReapCheck(s)),
+    }
   }
 
   // ---------------------------------------------------------------- Crashes and environment
@@ -96,6 +99,26 @@ module verification {
       gateMove,
       reapMove,
     }
+  }
+
+  // A running worker verifies while it keeps editing. Edits land while a gate waits for its
+  // reap, so the tree changes between two gates.
+  action editStep = {
+    nondet c = CLAIMS.oneOf()
+    any {
+      move("outcome", canOutcome(s, c), doOutcome(s, c)),
+      move("edit", canEdit(s) and s.flight and lastRun(s).disp == DPending, doEdit(s)),
+      move("settle", canSettle(s), doSettle(s)),
+      gateMove,
+    }
+  }
+
+  // Like editStep, without settling and partial claims, for the witness of a tree that
+  // changed between two passing gates.
+  action bytesStep = any {
+    move("outcome", canOutcome(s, CDelivered), doOutcome(s, CDelivered)),
+    move("edit", canEdit(s) and s.flight and lastRun(s).disp == DPending, doEdit(s)),
+    gateMove,
   }
 
   // A settled worker verified on request, then reaped.
@@ -211,4 +234,24 @@ module verification {
   val w_sealed = not(s.phase == PSealed and s.configured and not(s.forced))
   val w_forced = not(s.phase == PSealed and s.forced)
   val w_crashOpen = not(not(s.up) and unresolved(s))
+  val w_settleDeferred = not(s.settleWaiting)
+  // A settle deferred by a flight lands when the flight ends.
+  val w_deferredSettleLands = not(s.phase == PSettled and not(s.flight)
+    and Set("gateReap", "startFail", "gateReapFail").contains(last))
+  // A normal reap ran verification and sealed on its pass.
+  val w_reapVerified = not(s.phase == PSealed and last == "gateReap")
+  // Two gates passed, each on its own bytes, because the tree changed between them.
+  val w_mixedBytes = not(s.rec.status == VStale and nruns(s) == NG
+    and s.rec.runs.indices().forall(i => s.rec.runs[i].st == RPassed))
+  val w_restartFullRecord = not(last == "restart" and nruns(s) == NG)
+  // A run that ended with its job kept, then a restart. Recovery cleans the job up and turns
+  // the record interrupted.
+  val w_recoverEndedRun = not(last == "recover" and not(unresolved(s))
+    and Set(VUnavailable, VTimedOut, VCancelled).contains(s.restartedFrom)
+    and s.rec.runs.indices().exists(i => s.rec.runs[i].disp == DCleaned
+      and s.rec.runs[i].st == RInterrupted))
+  // The gate job exits after the run was asked to stop. The run is cancelled, not passed.
+  val w_stopSeenAtExit = not(last == "jobExit" and lastRun(s).st == RCancelled)
+  val w_recoverDeferredOpen =
+    not(last == "recoverDeferred" and unresolved(s) and s.phase == PSettled)
 }

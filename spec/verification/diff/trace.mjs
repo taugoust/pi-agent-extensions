@@ -4,7 +4,7 @@
 // ITF trace into plain steps: the move name, the values the model picked for it, and the model
 // state before and after the move. Adapters replay those steps against the real code.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,55 +71,101 @@ export function steps(file) {
   }));
 }
 
-// Random traces from the model. `step` selects a focused step action, for example `calmStep`.
-export function generate({ dir, traces = 50, maxSteps = 40, seed = "0x5eed", step = "step" }) {
-  mkdirSync(dir, { recursive: true });
-  const result = spawnSync(
-    "quint",
-    [
-      "run",
-      "verification.qnt",
-      "--mbt",
-      "--step",
-      step,
-      "--max-samples",
-      String(traces),
-      "--n-traces",
-      String(traces),
-      "--max-steps",
-      String(maxSteps),
-      "--seed",
-      seed,
-      "--backend",
-      "rust",
-      "--out-itf",
-      join(dir, "trace{seq}.itf.json"),
-    ],
-    { cwd: modelDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  const files = readdirSync(dir)
+function quint(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("quint", args, { cwd: modelDir });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, output }));
+  });
+}
+
+function itfFiles(dir) {
+  return readdirSync(dir)
     .filter((name) => name.endsWith(".itf.json"))
     .sort()
     .map((name) => join(dir, name));
-  if (files.length === 0)
-    throw new Error(`quint produced no traces:\n${result.stdout}\n${result.stderr}`);
+}
+
+// Random traces from the model. `step` selects a focused step action, for example `calmStep`.
+export async function generate({
+  dir,
+  traces = 50,
+  maxSteps = 40,
+  seed = "0x5eed",
+  step = "step",
+}) {
+  mkdirSync(dir, { recursive: true });
+  const result = await quint([
+    "run",
+    "verification.qnt",
+    "--mbt",
+    "--step",
+    step,
+    "--max-samples",
+    String(traces),
+    "--n-traces",
+    String(traces),
+    "--max-steps",
+    String(maxSteps),
+    "--seed",
+    seed,
+    "--backend",
+    "rust",
+    "--out-itf",
+    join(dir, "trace{seq}.itf.json"),
+  ]);
+  const files = itfFiles(dir);
+  if (files.length === 0) throw new Error(`quint produced no traces:\n${result.output}`);
   return files;
+}
+
+// A trace that reaches the state a witness rules out. A witness is an invariant that must be
+// violated, so Quint stops at the first state that violates it and writes the trace there.
+// `reached` says whether a sample got there.
+export async function generateWitness({ dir, invariant, step = "step", maxSteps = 40, seed }) {
+  mkdirSync(dir, { recursive: true });
+  const result = await quint([
+    "run",
+    "verification.qnt",
+    "--mbt",
+    "--step",
+    step,
+    "--invariant",
+    invariant,
+    "--max-samples",
+    "20000",
+    // Many witnesses generate at once, so each takes one thread.
+    "--n-threads",
+    "1",
+    "--max-steps",
+    String(maxSteps),
+    "--seed",
+    seed,
+    "--backend",
+    "rust",
+    "--out-itf",
+    join(dir, "trace{seq}.itf.json"),
+  ]);
+  const reached = result.output.includes("[violation]");
+  return { files: reached ? itfFiles(dir) : [], reached };
 }
 
 // One trace per scenario test. Scenario moves take no nondeterministic picks, so an adapter must
 // read what changed from the states before and after each step.
-export function generateScenarios({ dir }) {
+export async function generateScenarios({ dir }) {
   mkdirSync(dir, { recursive: true });
-  const result = spawnSync(
-    "quint",
-    ["test", "scenarios.qnt", "--backend", "rust", "--out-itf", join(dir, "{test}_{seq}.itf.json")],
-    { cwd: modelDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  const files = readdirSync(dir)
-    .filter((name) => name.endsWith(".itf.json"))
-    .sort()
-    .map((name) => join(dir, name));
-  if (files.length === 0)
-    throw new Error(`quint produced no scenario traces:\n${result.stdout}\n${result.stderr}`);
+  const result = await quint([
+    "test",
+    "scenarios.qnt",
+    "--backend",
+    "rust",
+    "--out-itf",
+    join(dir, "{test}_{seq}.itf.json"),
+  ]);
+  const files = itfFiles(dir);
+  if (files.length === 0) throw new Error(`quint produced no scenario traces:\n${result.output}`);
   return files;
 }

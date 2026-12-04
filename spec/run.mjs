@@ -7,6 +7,8 @@
 //   nix run .#spec -- --diff            differential tests only (model traces vs real code)
 //   nix run .#spec -- --sandbox         skip differential adapters that need tmux or Pi
 //   nix run .#spec -- --out DIR         keep each suite's report in DIR/<model>/
+//   nix run .#spec -- --long            many more, longer differential traces with a fresh seed
+//   nix run .#spec -- --sensitivity     plant known bugs in the real code and count the caught ones
 //
 // A model is a directory spec/<name>/ with a check.mjs. Its differential tests, if any, are
 // spec/<name>/diff/run.mjs. Each suite prints its own results. The summary at the end lists
@@ -28,6 +30,8 @@ const outDir = option("--out");
 const onlyModel = flag("--model");
 const onlyDiff = flag("--diff");
 const sandbox = flag("--sandbox");
+const long = flag("--long");
+const sensitivity = flag("--sensitivity");
 const valued = new Set([outDir].filter(Boolean));
 const requested = args.filter((arg) => !arg.startsWith("--") && !valued.has(arg));
 
@@ -51,13 +55,30 @@ function run(label, script, extra) {
 }
 
 const results = [];
-for (const name of selected) {
+if (sensitivity) {
+  // Planted bugs only: each one runs the differential tests again, so this is the slow mode.
+  const script = join(here, "lib", "sensitivity.mjs");
+  for (const name of selected)
+    if (existsSync(join(here, name, "diff", "planted.json")))
+      results.push(
+        run(`${name}: sensitivity`, script, [
+          name,
+          ...(outDir ? ["--out", join(outDir, name)] : []),
+          ...(sandbox ? ["--sandbox"] : []),
+        ]),
+      );
+}
+for (const name of sensitivity ? [] : selected) {
   const report = outDir ? ["--out", join(outDir, name)] : [];
   if (!onlyDiff) results.push(run(`${name}: model`, join(here, name, "check.mjs"), report));
   const diff = join(here, name, "diff", "run.mjs");
   if (!onlyModel && existsSync(diff))
     results.push(
-      run(`${name}: differential`, diff, [...report, ...(sandbox ? ["--sandbox"] : [])]),
+      run(`${name}: differential`, diff, [
+        ...report,
+        ...(sandbox ? ["--sandbox"] : []),
+        ...(long ? ["--long"] : []),
+      ]),
     );
 }
 

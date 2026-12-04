@@ -25,6 +25,11 @@
 // After each Goal move and each restart the adapter compares a projection of the registry
 // entry with the model's Goal. Status compares by class (none, active, stopped, complete,
 // cleared), since the registry learns why a coordinator stopped only by observation.
+//
+// After a mismatch listed in expected.json the trace goes on. The model's launch intent is the
+// truth: the adapter rewrites the registry's intent journal to match it and loads the registry
+// again, as an operator who reconciled the Goal by hand would. A refused user action is then
+// retried once. Any other mismatch ends the trace.
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,6 +66,15 @@ export const step = "goalFocus";
 // Enough walks that the launch failures and resumes show up on every run.
 export const traces = 150;
 export const maxSteps = 50;
+// Rare states, reached on purpose. The crash witnesses use goalFocusCrash: a parent crash while
+// a launch is in flight, and a launch intent that outlives a restart while its coordinator runs.
+export const witnesses = [
+  { invariant: "w_reconciled", step: "goalFocusCrash", traces: 3 },
+  { invariant: "w_launchAcrossRestart", step: "goalFocusCrash", traces: 3 },
+  { invariant: "w_noEffectResumeReconciled", traces: 2 },
+  { invariant: "w_secondCoordinator", traces: 2 },
+  { invariant: "w_resumedLive", traces: 2 },
+];
 
 const SESSION = "lifecycle-diff-goals";
 const STATUS = {
@@ -134,6 +148,8 @@ class Replay {
     this.needsRefresh = false;
     this.mismatches = [];
     this.covered = new Set();
+    // Whether the last mismatch was a refused move, which a resync may retry.
+    this.refusedMove = false;
     this.executor = this.makeExecutor();
     this.load();
   }
@@ -292,9 +308,22 @@ class Replay {
     return true;
   }
 
-  mismatch(stepInfo, rule, detail) {
+  mismatch(stepInfo, rule, detail, refusedMove = false) {
     this.mismatches.push({ rule, step: stepInfo.index, move: stepInfo.move, detail });
+    this.refusedMove = refusedMove;
     return false;
+  }
+
+  // Makes the registry's launch intent the model's again: no intent when the model has none.
+  // Returns false when that can't be done, because a launch call is still in flight.
+  resync(stepInfo) {
+    if (this.inflightHere()) return false;
+    if (stepInfo.state.goal.intent !== "NoIntent" && !this.refusedMove) return false;
+    this.store.saveIntent(null);
+    this.load();
+    this.inflight = null;
+    this.intentCause = null;
+    return true;
   }
 
   // A user action the model allows. A refusal is a mismatch.
@@ -308,10 +337,12 @@ class Replay {
       const rule = blocked
         ? `${stepInfo.move}-blocked-after-${this.intentCause}`
         : `${stepInfo.move}-refused`;
-      return this.mismatch(stepInfo, rule, {
-        error: message.split("\n")[0],
-        pending: this.pendingAction(),
-      });
+      return this.mismatch(
+        stepInfo,
+        rule,
+        { error: message.split("\n")[0], pending: this.pendingAction() },
+        true,
+      );
     }
   }
 
@@ -343,10 +374,12 @@ class Replay {
       const rule = blocked
         ? `${kind}-blocked-after-${this.intentCause}`
         : `${stepInfo.move}-refused`;
-      return this.mismatch(stepInfo, rule, {
-        error: message.split("\n")[0],
-        pending: this.pendingAction(),
-      });
+      return this.mismatch(
+        stepInfo,
+        rule,
+        { error: message.split("\n")[0], pending: this.pendingAction() },
+        true,
+      );
     }
     this.intentCause = "in-flight-launch";
     return this.compare(stepInfo, { probe: false });
@@ -370,7 +403,9 @@ class Replay {
         error: errorText(result.error).split("\n")[0],
       });
     }
-    this.intentCause = how === "failed" ? "failed-launch" : null;
+    // Why an intent could still be pending after this launch. None after a commit.
+    const causes = { failed: "failed-launch", "no-effect": "no-effect-launch" };
+    this.intentCause = causes[how] ?? null;
     return true;
   }
 
@@ -524,14 +559,22 @@ class Replay {
   }
 }
 
-export async function replay(steps) {
+export async function replay(steps, _context, options = {}) {
+  const known = options.known ?? new Set();
   const run = new Replay();
+  let lastStep = 0;
   try {
     for (const stepInfo of steps.slice(1)) {
-      if (!(await run.step(stepInfo))) break;
+      lastStep = stepInfo.index;
+      if (await run.step(stepInfo)) continue;
+      const rule = run.mismatches.at(-1).rule;
+      if (!known.has(rule) || !run.resync(stepInfo)) break;
+      // A refused move runs again on the resynced registry. Otherwise compare again.
+      const again = run.refusedMove ? await run.step(stepInfo) : await run.compare(stepInfo);
+      if (!again) break;
     }
   } finally {
     run.dispose();
   }
-  return { mismatches: run.mismatches, covered: [...run.covered] };
+  return { mismatches: run.mismatches, covered: [...run.covered], lastStep };
 }

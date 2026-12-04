@@ -24,15 +24,24 @@ module moves {
     { st: RChecking, disp: DIntent, before: s.ws, after: -1, evidence: false }
 
   // A run finishes. A run that was asked to stop never passes, even if its last gate
-  // passed before the stop was seen. Only a clean pass mints the receipt.
+  // passed before the stop was seen. Only a clean pass mints the receipt. A deferred settle
+  // lands now. A waiting reap seals only on a clean pass of a settled worker with nothing
+  // pending.
   pure def finish(s: S): S = {
     val found = finalStatus(s)
     val status = if (s.aborted and found == VPassed) VCancelled else found
     val mint = status == VPassed and allCleaned(s)
+    val seal = s.reapWaiting and s.phase == PSettled and not(s.idleAsk) and mint
+    val phase = if (seal) PSealed else if (s.settleWaiting) PSettled else s.phase
     s.with("rec", s.rec.with("status", status))
       .with("flight", false)
       .with("aborted", false)
       .with("receipt", if (mint) { live: true, inc: s.inc, no: s.rec.no } else s.receipt)
+      .with("phase", phase)
+      .with("settleWaiting", false)
+      .with("reapWaiting", false)
+      .with("forced", if (seal) false else s.forced)
+      .with("sealPass", if (seal) mint else s.sealPass)
   }
 
   // After a gate is cleaned: dispatch the next gate, or stop the run there.
@@ -71,13 +80,17 @@ module moves {
       .with("rec", if (s.flight) s.rec else resetRec(s))
       .with("receipt", if (s.flight) s.receipt else NO_RECEIPT)
 
-  pure def canEdit(s: S): bool = s.up and s.phase == PRunning and s.ws < MAX_WS
+  pure def canEdit(s: S): bool =
+    s.up and s.phase == PRunning and not(s.settleWaiting) and s.ws < MAX_WS
 
   pure def doEdit(s: S): S = s.with("ws", s.ws + 1)
 
-  pure def canSettle(s: S): bool = s.up and s.phase == PRunning and not(s.flight)
+  // The turn ends. While a flight runs, for example one the parent started on a running
+  // worker, the worker settles only when the flight ends.
+  pure def canSettle(s: S): bool = s.up and s.phase == PRunning and not(s.settleWaiting)
 
-  pure def doSettle(s: S): S = s.with("phase", PSettled)
+  pure def doSettle(s: S): S =
+    if (s.flight) s.with("settleWaiting", true) else s.with("phase", PSettled)
 
   // ---------------------------------------------------------------- Verification start
   // The verify tool, the parent's verify operation, or a delivered outcome. An open dispatch
@@ -176,7 +189,8 @@ module moves {
 
   pure def doAsk(s: S): S = s.with("idleAsk", true)
 
-  pure def canAnswer(s: S): bool = s.up and s.idleAsk
+  // The parent's answer is queued behind a waiting reap, so it lands after the reap.
+  pure def canAnswer(s: S): bool = s.up and s.idleAsk and not(s.reapWaiting)
 
   pure def doAnswer(s: S): S = s.with("idleAsk", false)
 
@@ -194,6 +208,22 @@ module moves {
   pure def doReap(s: S, force: bool): S =
     s.with("phase", PSealed).with("forced", force).with("sealPass", readStatus(s) == VPassed)
 
+  // prepare_reap without force and without a current pass runs verification first. The
+  // reap waits for the flight and seals on a clean pass (finish). Any other end refuses it.
+  pure def canReapCheck(s: S): bool = and {
+    s.up,
+    s.configured,
+    s.phase == PSettled,
+    not(s.idleAsk),
+    not(s.flight),
+    not(s.recovering),
+    not(unresolved(s)),
+    readStatus(s) != VPassed,
+    s.rec.no < MAX_REC,
+  }
+
+  pure def doReapCheck(s: S): S = startFlight(s).with("reapWaiting", true)
+
   // ---------------------------------------------------------------- Crashes and restart
   pure def canCrash(s: S): bool = s.up
 
@@ -204,6 +234,8 @@ module moves {
       .with("idleAsk", false)
       .with("receipt", NO_RECEIPT)
       .with("recovering", false)
+      .with("settleWaiting", false)
+      .with("reapWaiting", false)
 
   // The worker dies after it recorded the run but before it persisted the intent.
   pure def canCrashEarly(s: S): bool = startPending(s) and nruns(s) == 1
@@ -232,6 +264,7 @@ module moves {
       .with("inc", s.inc + 1)
       .with("rec", s.rec.with("status", restartStatus(s.rec.status)))
       .with("recovering", true)
+      .with("restartedFrom", s.rec.status)
 
   // Recovery resolves each open dispatch against the supervisor. It never replays a command.
   // A job that was never launched leaves nothing to clean. A live or finished job is stopped,

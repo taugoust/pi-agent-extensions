@@ -57,6 +57,17 @@ module scenarios {
       .then(refused(canDispatchCompletions(s)))
       .expect(wakes(s, "c1") == 1 and safety and recoverable)
 
+  // A receipt write fails. The hub refuses the completion, so its producer keeps it and offers
+  // it again later. It is delivered once.
+  run offerFailsThenRetriedTest =
+    init
+      .then(move("offerFails", canOfferFails(s), doOfferFails(s)))
+      .expect(s.out == "refused" and lastReceipt(s, "c1") == RNone and s.offered == Set())
+      .then(offer)
+      .then(sendCompletions)
+      .then(persist)
+      .expect(lastReceipt(s, "c1") == RDelivered and wakes(s, "c1") == 1 and safety)
+
   // #373. Pi dies after it accepted the completion but before it persisted it. The receipt
   // still says dispatching, so the restarted hub sends it again, and the agent sees it once.
   run completionLostInCrashIsResentTest =

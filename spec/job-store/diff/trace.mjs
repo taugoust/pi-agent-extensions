@@ -4,8 +4,8 @@
 // ITF trace into plain steps: the move name, the values the model picked for it, and the model
 // state after the move. Adapters replay those steps against the real harness.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -88,6 +88,50 @@ export function generateScenarios({ dir }) {
   if (files.length === 0)
     throw new Error(`quint produced no scenario traces:\n${result.stdout}\n${result.stderr}`);
   return files;
+}
+
+// One trace that reaches the rare state a witness invariant describes. A witness must be violated,
+// so Quint stops at the first state that violates it and writes the trace up to there. Resolves
+// to undefined when no sample reached it. Asynchronous, so several run at once.
+export function generateWitness({
+  dir,
+  invariant,
+  step = "step",
+  seed = "0x5eed",
+  maxSteps = 40,
+  samples = 20000,
+}) {
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${invariant}-${seed}.itf.json`);
+  const args = [
+    "run",
+    "jobstore.qnt",
+    "--mbt",
+    "--step",
+    step,
+    "--invariant",
+    invariant,
+    "--max-samples",
+    String(samples),
+    "--max-steps",
+    String(maxSteps),
+    "--seed",
+    seed,
+    "--backend",
+    "rust",
+    "--out-itf",
+    file,
+  ];
+  return new Promise((resolve) => {
+    const child = spawn("quint", args, { cwd: modelDir, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    for (const stream of [child.stdout, child.stderr])
+      stream.on("data", (chunk) => (output = `${output}${chunk}`.slice(-4096)));
+    child.on("close", () => {
+      const reached = /\[violation\]/.test(output);
+      resolve(reached && existsSync(file) ? file : undefined);
+    });
+  });
 }
 
 // Random traces from the model. `step` selects a focused step action, for example `goalStep`.

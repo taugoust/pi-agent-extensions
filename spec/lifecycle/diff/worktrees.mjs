@@ -25,6 +25,16 @@
 //
 // The real code never runs a worker, so worker activity and the subagent inventory are read from
 // the model state. A process exists exactly when the model says the attempt has one.
+//
+// A second Pi session owns a worktree of its own, in another repository, under the same task
+// and child ids as t1's first attempt. Nothing in the trace may touch it, so code that matches
+// a record by task and child alone, without its owner session, shows up as a changed record.
+//
+// After a mismatch listed in expected.json the trace goes on. A stale lock is removed, as an
+// operator would after review, and the move is retried. A record the model forgot is deleted.
+// A refused borrow leaves only that borrower's attachment out of the comparison. Any other
+// known mismatch masks its tree: the rest of the trace skips the moves, comparisons and probes
+// of that tree and keeps checking the other one.
 import { registerHooks } from "node:module";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -36,12 +46,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const name = "worktrees";
 export const step = "treeStep";
 export const scenarios = true;
+// Rare states, reached on purpose: a stale lock taken over, a rolled back preparation and a
+// forgotten record. The scenarios reach borrowing and branch deletion, which sampling rarely
+// does.
+export const witnesses = [
+  ["w_takeOver", "treeStep"],
+  ["w_rolledBack", "treeStep"],
+  ["w_forgotten", "treeStepCalm"],
+].map(([invariant, step]) => ({ invariant, step, traces: 2 }));
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const AGENT_ENV = "PI_LIFECYCLE_DIFF_AGENT_DIR";
 
 // ---------------------------------------------------------------- Static shape
 const ROOT = "lifecycle-root-session";
+// Another Pi session with its own worktree, under the same task and child ids as t1#1.
+const OTHER = "lifecycle-other-session";
 // Every attempt of t1 resumes the same worker session, so t2 has one owner session.
 const T1_SESSION = "lifecycle-t1-session";
 const TASK_INDEX = { t1: 1, t2: 2, t3: 3 };
@@ -179,6 +199,9 @@ async function exists(path) {
   }
 }
 
+const log = (...args) => {
+  if (process.env.LIFECYCLE_DIFF_VERBOSE === "1") console.error("[worktrees]", ...args);
+};
 const message = (error) => (error instanceof Error ? error.message : String(error));
 const short = (text) => String(text).replace(/\s+/g, " ").slice(0, 300);
 
@@ -211,6 +234,10 @@ class World {
     this.edits = 0;
     this.prHead = undefined;
     this.mergedOid = undefined;
+    // The other session's record as it was created. It must never change.
+    this.foreign = undefined;
+    // Attempts whose refused borrow is known. Their attachment isn't compared.
+    this.unattached = new Set();
   }
 
   static async create(context) {
@@ -233,7 +260,37 @@ class World {
     git(["push", "-q", "origin", "main"], world.repo);
     world.repo = await fs.realpath(world.repo);
     process.env[AGENT_ENV] = world.agent;
+    await world.createForeign();
     return world;
+  }
+
+  // The other session's worktree, created through the real provisioning call.
+  async createForeign() {
+    const other = join(this.root, "other");
+    await fs.mkdir(other);
+    git(["init", "-q", "-b", "main"], other);
+    git(["config", "user.email", "fixture@example.invalid"], other);
+    git(["config", "user.name", "Fixture"], other);
+    await fs.writeFile(join(other, "tracked"), "other\n");
+    git(["add", "."], other);
+    git(["commit", "-q", "-m", "other"], other);
+    const child = {
+      taskId: taskId("t1"),
+      childId: childId("t1", 1),
+      spec: { task: "Foreign session task", cwd: await fs.realpath(other), worktree: true },
+    };
+    await this.provision([child], OTHER, false, undefined, undefined, async () => false);
+    this.foreign = await this.foreignRecord();
+  }
+
+  async foreignRecord() {
+    const rows = await this.m.worktrees.ownedWorktrees(OTHER);
+    return rows.find((row) => row.taskId === taskId("t1"));
+  }
+
+  recordPath(owner, task) {
+    const digest = createHash("sha256").update(`${owner}\0${task}`).digest("hex");
+    return join(this.registry(), `${digest}.json`);
   }
 
   async dispose() {
@@ -383,6 +440,29 @@ const workTree = (st) =>
         ),
       ));
 const fail = (rule, detail) => ({ rule, detail: short(detail) });
+
+// The tree a move works on, or undefined for a move that touches every tree.
+function moveTree(st) {
+  switch (st.move) {
+    case "launch":
+      return treeOf(unkey(newAttempt(st))[0]);
+    case "abandon":
+    case "reap":
+      return treeOf(unkey(pickAttempt(st))[0]);
+    case "edit":
+    case "commitWork":
+      return workTree(st);
+    case "openPr":
+    case "pushPr":
+    case "mergePr":
+      return "w1";
+    case "parentCrash":
+    case "parentRestart":
+      return undefined;
+    default:
+      return pickTree(st);
+  }
+}
 
 const MOVES = {
   async launch(world, st) {
@@ -663,10 +743,14 @@ async function compareTree(world, st, w) {
     if (r.record) return fail("record-before-tree", at(`model ${m.phase}, real record exists`));
     return;
   }
+  if (m.phase === "Forgotten") {
+    if (r.record) return fail("registry-record-not-forgotten", at("real record still exists"));
+    return;
+  }
   if (!r.record) return fail("registry-record-missing", at(`model ${m.phase}, no real record`));
   if (r.completed !== m.completed)
     return fail("completion-mismatch", at(`model completed ${m.completed}, real ${r.completed}`));
-  const attached = attachedKeys(m);
+  const attached = attachedKeys(m).filter((k) => !world.unattached.has(k));
   if (JSON.stringify(attached) !== JSON.stringify(r.attached)) {
     const extra = r.attached.filter((k) => !attached.includes(k));
     return fail(
@@ -696,11 +780,19 @@ async function compareTree(world, st, w) {
     return fail("dirty-mismatch", at(`model dirty ${m.dirty}, real ${r.dirty}`));
 }
 
-async function compare(world, st) {
+async function compare(world, st, masked) {
   for (const w of TREES) {
+    if (masked.has(w)) continue;
     const mismatch = await compareTree(world, st, w);
-    if (mismatch) return mismatch;
+    if (mismatch) return { ...mismatch, tree: w };
   }
+  const foreign = await world.foreignRecord();
+  const present = foreign && (await exists(foreign.path));
+  if (!present || JSON.stringify(foreign) !== JSON.stringify(world.foreign))
+    return fail(
+      "foreign-record-changed",
+      `the other session's record changed: released ${foreign?.released}, present ${present}`,
+    );
 }
 
 // ---------------------------------------------------------------- Probes
@@ -708,10 +800,11 @@ async function compare(world, st) {
 // guard inside workflows/service.ts:1005-1012, which is a closure the adapter can't call. The
 // reap probe runs the real guarded reap. A refused reap writes nothing, and one that removes the
 // tree is a mismatch that ends the trace.
-async function probe(world, st) {
+async function probe(world, st, masked) {
   const s = st.state;
   const found = [];
   for (const w of TREES) {
+    if (masked.has(w)) continue;
     const m = s.trees[w];
     if (m.phase !== "Ready" || !s.up || !lockFree(m) || canRemoveStart(s, w)) continue;
     const record = await world.record(w);
@@ -731,6 +824,7 @@ async function probe(world, st) {
       });
     }
     const reason = await remove(world, s, w);
+    log(`probe ${w} at step ${st.index}: ${reason ? short(reason) : "removed"}`);
     if (!reason) {
       found.push({
         mutating: true,
@@ -746,34 +840,98 @@ async function probe(world, st) {
 }
 
 // ---------------------------------------------------------------- Replay
-export async function replay(steps, context) {
+// Resyncs for known mismatches. Each brings the real state back in line with the model and
+// returns true to retry the move. Rules without one mask their tree.
+const RESYNC = {
+  async "borrow-refused"(world, _w, st) {
+    world.unattached.add(newAttempt(st));
+    return false;
+  },
+  async "stale-lock-blocks"(world, w) {
+    await fs.rm(world.lockPath(ROOT, taskId(creatorTask(w))), { recursive: true, force: true });
+    return true;
+  },
+  async "registry-record-not-forgotten"(world, w) {
+    await fs.rm(world.recordPath(ROOT, taskId(creatorTask(w))), { force: true });
+    return false;
+  },
+};
+
+// Runs one move and compares. Returns the first mismatch, with the tree it concerns.
+async function runStep(world, st, masked) {
+  const w = moveTree(st);
+  const leaked = await leakedLock(world, st.before, masked);
+  if (leaked) return leaked;
+  const refused = await MOVES[st.move](world, st);
+  // A lock the model doesn't hold isn't stale. Something leaked it.
+  if (refused?.rule === "stale-lock-blocks" && w && lockFree(st.before.trees[w]))
+    return { ...refused, rule: "lock-leaked", tree: w, byMove: true };
+  if (refused) return { ...refused, tree: w, byMove: true };
+  return await compare(world, st, masked);
+}
+
+// A record lock that exists while the model holds none. Checked before each move and after
+// each probe, so the next move doesn't run into it first.
+async function leakedLock(world, s, masked) {
+  for (const w of TREES) {
+    if (masked.has(w) || !lockFree(s.trees[w])) continue;
+    if (await exists(world.lockPath(ROOT, taskId(creatorTask(w)))))
+      return {
+        ...fail("lock-leaked", `${w}: the record lock exists while nothing holds it`),
+        tree: w,
+      };
+  }
+}
+
+export async function replay(steps, context, options = {}) {
+  const known = options.known ?? new Set();
   const world = await World.create(context);
   const mismatches = [];
   const covered = new Set();
   const probed = new Set();
+  const masked = new Set();
+  let lastStep = 0;
   try {
     for (const st of steps.slice(1)) {
       const move = MOVES[st.move];
       if (!move) continue;
+      const w = moveTree(st);
+      if (w && masked.has(w)) continue;
       covered.add(st.move);
+      lastStep = st.index;
       const at = { step: st.index, move: st.move };
-      const refused = await move(world, st);
-      const mismatch = refused ?? (await compare(world, st));
-      if (mismatch) {
-        mismatches.push({ ...mismatch, ...at });
-        break;
-      }
+      let mismatch = await runStep(world, st, masked);
+      // A known mismatch: resync or mask, then go on. A resynced move is retried once.
       let stop = false;
-      for (const found of await probe(world, st)) {
+      for (let round = 0; mismatch && !stop; round++) {
+        const { tree, byMove, ...rest } = mismatch;
+        mismatches.push({ ...rest, ...at });
+        if (!known.has(mismatch.rule) || !tree || round > 1) {
+          stop = true;
+          break;
+        }
+        const resync = RESYNC[mismatch.rule];
+        const retry = resync ? await resync(world, tree, st) : false;
+        if (!resync) masked.add(tree);
+        if (retry && byMove) mismatch = await runStep(world, st, masked);
+        else mismatch = await compare(world, st, masked);
+      }
+      if (stop) break;
+      for (const found of await probe(world, st, masked)) {
         if (!probed.has(found.rule))
           mismatches.push({ rule: found.rule, ...at, detail: found.detail });
         probed.add(found.rule);
         stop ||= found.mutating;
+      }
+      const leaked = await leakedLock(world, st.state, masked);
+      if (leaked) {
+        mismatches.push({ rule: leaked.rule, ...at, detail: leaked.detail });
+        stop = true;
       }
       if (stop) break;
     }
   } finally {
     await world.dispose();
   }
-  return { mismatches, covered: [...covered] };
+  return { mismatches, covered: [...covered], lastStep };
 }

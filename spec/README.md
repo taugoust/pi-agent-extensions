@@ -8,6 +8,9 @@ real code to find where the two disagree.
 | -------------------------------------- | --------------------------------------------------------------------------------- |
 | [lifecycle](lifecycle/README.md)       | Subagent attempts, the saved Goal, worktrees, background jobs and worker requests |
 | [verification](verification/README.md) | Runtime verification gates, their jobs, accepted delivery and reap                |
+| [launch](launch/README.md)             | The worker launch commit: lock, intent, gate, manifest and name claim             |
+| [job-store](job-store/README.md)       | The background-job store across Pi processes: locks, results and removal          |
+| [delivery](delivery/README.md)         | Quiet-state wake delivery and the guidance brokers                                |
 
 ## Running them
 
@@ -28,6 +31,23 @@ nix run .#spec -- --diff               # differential tests only
 
 `nix flake check` runs the same suites as separate checks, `spec-<model>` and `spec-<model>-diff`.
 In the nix sandbox the differential tests that need tmux or a Pi binary are skipped.
+
+## Testing more deeply
+
+The default differential run is sized for `nix flake check`. Two slower modes look harder:
+
+```sh
+nix run .#spec -- --long               # many more and longer traces, with a fresh random seed
+nix run .#spec -- --sensitivity        # plant known bugs in the real code and count the caught ones
+```
+
+`--long` prints its seed. Rerun a failure with `node spec/<model>/diff/run.mjs --seed <seed>`.
+
+`--sensitivity` measures the differential tests themselves. Each model lists realistic bugs in
+`diff/planted.json`. Each one is planted in a copy of the working tree and the differential tests
+run there. A bug counts as caught when they report an unexpected mismatch. A bug they miss fails the
+run unless its entry says why with `"missed"`, so every blind spot is written down. See
+`lib/sensitivity.mjs` for the format.
 
 ## What a failure means
 
