@@ -3,13 +3,15 @@
     "adapter": "hub",
     "rule": "settle:pending",
     "bug": "branch-scoped restore",
-    "why": "agent_settled restores from getBranch() alone, so open wakes on another branch vanish"
+    "why": "agent_settled restores from getBranch() alone, so open wakes on another branch vanish",
+    "issue": "#398"
   },
   {
     "adapter": "hub",
     "rule": "restart:pending",
     "bug": "branch-scoped restore",
-    "why": "a restart restores from getBranch() alone, so open wakes on another branch vanish"
+    "why": "a restart restores from getBranch() alone, so open wakes on another branch vanish",
+    "issue": "#398"
   },
   {
     "adapter": "hub",
@@ -33,19 +35,22 @@
     "adapter": "hub",
     "rule": "escalateAbort:recs.r1",
     "bug": "escalation link survives abort",
-    "why": "an aborted escalate leaves forwarded set on a record that waits again"
+    "why": "an aborted escalate leaves forwarded set on a record that waits again",
+    "issue": "#399"
   },
   {
     "adapter": "hub",
     "rule": "reply:out",
     "bug": "reply retry refused after reload",
-    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact reply retry"
+    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact reply retry",
+    "issue": "#399"
   },
   {
     "adapter": "hub",
     "rule": "rebind:rebind-reissues-token",
     "bug": "rebind strands token",
-    "why": "a second rebind in one owner epoch issues a new token and drops the first"
+    "why": "a second rebind in one owner epoch issues a new token and drops the first",
+    "issue": "#399"
   },
   {
     "adapter": "hub-trunk",
@@ -57,18 +62,21 @@
     "adapter": "broker",
     "rule": "rebind:rebind-reissues-token",
     "bug": "rebind strands token",
-    "why": "a second rebind in one owner epoch issues a new token and drops the first"
+    "why": "a second rebind in one owner epoch issues a new token and drops the first",
+    "issue": "#399"
   },
   {
     "adapter": "guidance",
     "rule": "rebind:rebind-reissues-token",
     "bug": "rebind strands token",
-    "why": "a second rebind in one owner epoch issues a new token and drops the first"
+    "why": "a second rebind in one owner epoch issues a new token and drops the first",
+    "issue": "#399"
   },
   {
     "adapter": "guidance",
     "rule": "reply:out",
     "bug": "reply retry refused after reload",
-    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact reply retry"
+    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact reply retry",
+    "issue": "#399"
   }
 ]
