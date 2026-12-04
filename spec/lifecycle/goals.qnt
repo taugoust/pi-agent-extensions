@@ -52,7 +52,8 @@ module goals {
   }
 
   pure def doWriteIntent(s: S): S =
-    setGoal(s, s.goal.with("intent", LaunchIntent(latest(s, "t1") + 1)))
+    setGoal(s, s.goal.with("intent", LaunchIntent(latest(s, "t1") + 1))
+      .with("intentEpoch", s.epoch))
 
   // The launched coordinator took its first prompt, so the Goal runs there now.
   pure def canCommitLaunch(s: S): bool = match s.goal.intent {
@@ -66,12 +67,14 @@ module goals {
         .with("activation", s.goal.activation + 1).with("intent", NoIntent).with("waiting", false))
   }
 
-  // An intent whose attempt never started, or is proven stopped, is cleared. The Goal stays
-  // where it was, so Start or Resume can be tried again.
+  // An intent whose attempt is proven stopped is cleared. So is one whose attempt was never
+  // created, once the epoch that wrote it is gone and so can't still be launching it. The Goal
+  // stays where it was, so Start or Resume can be tried again.
   pure def canReconcile(s: S): bool = match s.goal.intent {
     | NoIntent => false
     | LaunchIntent(n) =>
-      s.up and (not(known(s, ("t1", n))) or isStopped(s, ("t1", n)))
+      s.up and (isStopped(s, ("t1", n))
+        or (not(known(s, ("t1", n))) and s.goal.intentEpoch < s.epoch))
   }
 
   pure def doReconcile(s: S): S = setGoal(s, s.goal.with("intent", NoIntent))

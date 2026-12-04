@@ -155,6 +155,52 @@ module lifecycle {
   action jobStep = any { parentCrash, parentRestart, workerCrash, workerSteps, jobMove }
   action attemptStep = any { parentCrash, parentRestart, workerCrash, workerSteps }
 
+  // A Goal-focused step: only the coordinator task, no clear or user complete, so traces spend
+  // their length on launches, resumes, failures and completion.
+  action coordinatorLaunch = move("launch", canLaunch(s, "t1", Root), doLaunch(s, "t1", Root))
+
+  action coordinatorMove = {
+    nondet n = 1.to(MAX_ATTEMPT).oneOf()
+    nondet o = OUTCOMES.oneOf()
+    val a = ("t1", n)
+    any {
+      move("commit", canCommit(s, a), doCommit(s, a)),
+      move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
+      move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
+      move("launchFail", canLaunchFail(s, a), doLaunchFail(s, a)),
+      move("abandon", canAbandon(s, a), doAbandon(s, a)),
+      move("settle", canSettleWith(s, a), doSettle(s, a, o)),
+      move("requestExit", canRequestExit(s, a), doRequestExit(s, a)),
+      move("seal", canSeal(s, a), doSeal(s, a)),
+      move("observeDeath", canObserveDeath(s, a), doObserveDeath(s, a)),
+      move("reap", canReapBy(s, a), doReap(s, a)),
+      move("workerCrash", canCrash(s, a), doCrash(s, a)),
+    }
+  }
+
+  action goalRunMove = {
+    nondet p = PRS.oneOf()
+    any {
+      move("goalCreate", canCreate(s), doCreate(s)),
+      move("goalStart", canStart(s), doWriteIntent(s)),
+      move("goalResume", canResume(s), doWriteIntent(s)),
+      move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)),
+      move("goalReconcile", canReconcile(s), doReconcile(s)),
+      move("goalResumeLive", canResumeLive(s), doResumeLive(s)),
+      move("goalPause", canPause(s), doPause(s)),
+      move("goalLimit", canLimit(s), doLimit(s)),
+      move("goalProgress", canProgress(s), doProgress(s)),
+      move("goalWait", canWait(s), doWait(s)),
+      move("goalWake", canWake(s), doWake(s)),
+      move("goalBlock", canBlock(s), doBlock(s)),
+      move("goalComplete", canComplete(s), doComplete(s)),
+      move("goalRecordPr", canRecordPr(s, p), doRecordPr(s, p)),
+    }
+  }
+
+  action goalFocus = any { coordinatorLaunch, prepareMove, coordinatorMove, goalRunMove }
+  action goalFocusCrash = any { parentCrash, parentRestart, goalFocus }
+
   // The same without crashes, for longer traces that reach deeper states.
   action prEvents = any { ciGreen, mergePr, closePr }
   action treeStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
