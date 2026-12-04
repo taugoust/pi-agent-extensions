@@ -145,16 +145,22 @@ module lifecycle {
   // Focused steps for differential testing (diff/). Each leaves out the moves its adapter
   // can't replay, so its traces spend their length on the part under test.
   action treeStep = any { environment, launch, attemptMove, goalMove, treeMove }
-  action goalStep = any { environment, launch, attemptMove, goalMove }
-  action jobStep = any { parentCrash, parentRestart, workerCrash, launch, attemptMove, jobMove }
-  action attemptStep = any { parentCrash, parentRestart, workerCrash, launch, attemptMove }
+  action goalStep = any { environment, launch, attemptMove, goalMove, treeMove }
+  // A launched worker needs its tree prepared before it can start.
+  action prepareMove = {
+    nondet w = TREES.oneOf()
+    move("prepareDone", canPrepareDone(s, w), doPrepareDone(s, w))
+  }
+  action workerSteps = any { launch, prepareMove, attemptMove }
+  action jobStep = any { parentCrash, parentRestart, workerCrash, workerSteps, jobMove }
+  action attemptStep = any { parentCrash, parentRestart, workerCrash, workerSteps }
 
   // The same without crashes, for longer traces that reach deeper states.
   action prEvents = any { ciGreen, mergePr, closePr }
   action treeStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
-  action goalStepCalm = any { prEvents, launch, attemptMove, goalMove }
-  action jobStepCalm = any { launch, attemptMove, jobMove }
-  action attemptStepCalm = any { launch, attemptMove }
+  action goalStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
+  action jobStepCalm = any { workerSteps, jobMove }
+  action attemptStepCalm = any { workerSteps }
 
   // ================================================================ Safety
   // Attempts ---------------------------------------------------------------
