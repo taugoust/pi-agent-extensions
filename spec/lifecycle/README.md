@@ -236,6 +236,12 @@ up, so a stale rule is only a warning there.
 `nix run .#spec -- lifecycle --sensitivity` counts how many of them the differential tests catch. A
 bug they can't catch says why in `missed`.
 
+Before this round the tests caught 8 of the first 19 bugs. They now catch 17 of 18. The one they
+miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a
+receipt for each delivered completion in the session and drops a second copy
+(`shared/quiet-state.ts:1765`), so the agent still sees the completion once. Catching it would mean
+counting the poll's enqueue calls instead of what reaches the agent.
+
 ## Running it by hand
 
 ```sh
