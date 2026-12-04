@@ -1,0 +1,942 @@
+// Differential adapter for background jobs and their watches.
+//
+// Replays the job part of model traces against the real background-job extension:
+//   - jobs run for real in tmux panes, launched by the real runner (runner.mjs) from a private
+//     caller tmux server. Each job is `cat FIFO`, so jobOutput writes one line into the FIFO and
+//     jobFinish closes it, which ends the job with exit code 0.
+//   - start, cancel, reap and watch go through the real background_job tool of the owner's
+//     session (index.ts). Each owner session (the root session, or one session per worker
+//     attempt) gets its own instance of the extension, as each Pi process has one.
+//   - jobNotify runs the extension's real poll (deliverTerminal, then quiet-state enqueue and
+//     delivery) and then reads the job's durable `notified` marker.
+//   - worker cleanup uses the worker session's real local job controller: cancel of an attempt
+//     calls cancelOwnedActiveJobs (as the worker's cancel does), and seal calls prepareReap
+//     (as the worker's prepare_reap does). Nothing in the harness cleans up after a worker that
+//     died, so observeDeath drives nothing and only compares. Reap of an attempt runs one poll
+//     of the attempt's watches, since its watch runner service outlives it.
+//   - scan and watchDone run one poll of the real watch runner (scanWatch from watch-runner.mjs)
+//     on the watch's record. The watch runner service itself is not launched: its
+//     infrastructure job gets a stand-in pane, so scans happen only when the model scans.
+//
+// Everything runs in a fresh state dir, agent dir and tmux server per trace. The TypeScript
+// sources are compiled once with tsc into a temporary directory, like the background-job check.
+//
+// Traces come from jobStepCalm. In jobStep, parent crashes and restarts take most steps and
+// leave few job moves. The scenarios add the deep worker stories, such as a crashed worker
+// that owns a running job.
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { attemptKey } from "./trace.mjs";
+
+export const name = "jobs";
+export const step = "jobStepCalm";
+// The scenarios reach worker-owned jobs, which random traces rarely do.
+export const scenarios = true;
+// Jobs run in real tmux panes.
+export const sandbox = false;
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = join(here, "..", "..", "..");
+const JOBS = ["j1", "j2"];
+const LOCAL_JOB_CONTROLLER_KEY = "__paeLocalJobControllerV1";
+const QUIET_STATE_KEY = "__paeQuietHarnessStateV2";
+const POLL_MS = 2000;
+// Moves that drive or check real job code.
+const RELEVANT = new Set([
+  "jobStart",
+  "jobOutput",
+  "jobFinish",
+  "jobCancel",
+  "jobNotify",
+  "jobReap",
+  "watch",
+  "scan",
+  "watchDone",
+  "cancel",
+  "seal",
+  "observeDeath",
+  "reap",
+  "workerCrash",
+  "parentCrash",
+  "parentRestart",
+]);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+
+async function waitFor(predicate, timeoutMs, intervalMs = 25) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await predicate();
+    if (value) return value;
+    if (Date.now() >= deadline) return value;
+    await sleep(intervalMs);
+  }
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { encoding: "utf8", ...options });
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw new Error(`${command} ${args.join(" ")} failed:\n${result.stdout}\n${result.stderr}`);
+  return result.stdout;
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function ownerKey(owner) {
+  return owner === "Root" ? "Root" : attemptKey(owner.value);
+}
+
+// ------------------------------------------------------------------ Setup
+
+/** Compile the extension like nix/background-job-check.sh and load its modules. */
+async function build(root) {
+  const out = join(root, "out");
+  const tsc = spawnSync(
+    "tsc",
+    [
+      "--rewriteRelativeImportExtensions",
+      "--noCheck",
+      "--skipLibCheck",
+      "--module",
+      "nodenext",
+      "--moduleResolution",
+      "nodenext",
+      "--target",
+      "es2022",
+      "--rootDir",
+      repo,
+      "--outDir",
+      out,
+      ...["index.ts", "manager.ts", "store.ts", "watch.ts", "tmux.ts"].map((file) =>
+        join(repo, "background-job", file),
+      ),
+    ],
+    { cwd: repo, encoding: "utf8" },
+  );
+  if (tsc.error) throw new Error(`tsc is required (nix develop .#quint): ${tsc.error.message}`);
+  if (tsc.status !== 0) throw new Error(`tsc failed:\n${tsc.stdout}\n${tsc.stderr}`);
+  const jobDir = join(repo, "background-job");
+  for (const file of fs.readdirSync(jobDir))
+    if (/\.(mjs|py)$/.test(file) && !/\.test\./.test(file))
+      fs.copyFileSync(join(jobDir, file), join(out, "background-job", file));
+  const defaults = join(out, "shared", "extension-defaults.js");
+  if (fs.existsSync(defaults)) {
+    const text = fs.readFileSync(defaults, "utf8");
+    fs.writeFileSync(
+      defaults,
+      text.replace(
+        'from "./extension-config-manifest.json"',
+        'from "./extension-config-manifest.json" with { type: "json" }',
+      ),
+    );
+  }
+  const fixtures = join(repo, "nix", "background-job-check");
+  for (const [pkg, fixture] of [
+    ["@sinclair/typebox", "typebox.mjs"],
+    ["@mariozechner/pi-coding-agent", "coding-agent.mjs"],
+    ["@mariozechner/pi-tui", "tui.mjs"],
+    ["@earendil-works/pi-coding-agent", "earendil-coding-agent.mjs"],
+  ]) {
+    const dir = join(out, "node_modules", pkg);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: pkg, type: "module", main: "./index.js" }),
+    );
+    fs.copyFileSync(join(fixtures, fixture), join(dir, "index.js"));
+  }
+  const load = (file) => import(pathToFileURL(join(out, "background-job", file)).href);
+  return {
+    out,
+    runner: join(out, "background-job", "runner.mjs"),
+    index: await load("index.js"),
+    manager: await load("manager.js"),
+    store: await load("store.js"),
+    tmux: await load("tmux.js"),
+    watchRunner: await load("watch-runner.mjs"),
+  };
+}
+
+/**
+ * The watch runner service is an infrastructure job. Give it a stand-in pane instead of a real
+ * runner, so watches are scanned only when the model scans. Every other job runs for real.
+ */
+function standInInfrastructure(modules) {
+  const proto = modules.tmux.TmuxBackend.prototype;
+  if (proto.__standIn) return;
+  const fake = new Set();
+  const original = {};
+  for (const key of ["launch", "paneState", "capture", "signal", "kill", "requestKill", "reap"])
+    original[key] = proto[key];
+  const cancelled = async (backend, id) => {
+    await backend.store
+      .publishResult(id, {
+        schemaVersion: 1,
+        status: "cancelled",
+        exitCode: null,
+        signal: "SIGTERM",
+        finishedAt: new Date().toISOString(),
+        reason: "stand-in watch runner stopped",
+      })
+      .catch(() => false);
+  };
+  proto.launch = async function (id, cwd, jobDir, shell, options) {
+    if (!options?.infrastructure)
+      return original.launch.call(this, id, cwd, jobDir, shell, options);
+    fake.add(id);
+    return {
+      schemaVersion: 1,
+      windowId: "@0",
+      paneId: "%0",
+      panePid: process.pid,
+      paneStartToken: await modules.tmux.processStartToken(process.pid),
+      launchedAt: new Date().toISOString(),
+    };
+  };
+  proto.paneState = async function (id, launch) {
+    if (fake.has(id)) return { exists: true, dead: false };
+    return original.paneState.call(this, id, launch);
+  };
+  proto.capture = async function (id, launch) {
+    if (fake.has(id)) return "";
+    return original.capture.call(this, id, launch);
+  };
+  for (const key of ["signal", "kill", "requestKill"])
+    proto[key] = async function (id, launch, ...rest) {
+      if (fake.has(id)) return await cancelled(this, id);
+      return original[key]?.call(this, id, launch, ...rest);
+    };
+  proto.reap = async function (id, launch) {
+    if (fake.has(id)) return;
+    return original.reap.call(this, id, launch);
+  };
+  proto.__standIn = true;
+}
+
+export async function setup() {
+  const root = fs.mkdtempSync(join(tmpdir(), "lj-"));
+  const tmux = spawnSync("tmux", ["-V"], { encoding: "utf8" });
+  if (tmux.error || tmux.status !== 0) throw new Error("tmux is required on PATH");
+  const savedEnv = { ...process.env };
+  // Native mode only: no AgentSH, no worker manifest, no real agent dir or tmux server.
+  for (const key of Object.keys(process.env))
+    if (/^(AGENTSH_|PI_|PAE_|PASEO_|TMUX)/.test(key)) delete process.env[key];
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent-unused");
+  const modules = await build(root);
+  standInInfrastructure(modules);
+  return { root, modules, savedEnv, traceNo: 0 };
+}
+
+export async function teardown(context) {
+  if (!context) return;
+  for (const key of Object.keys(process.env)) delete process.env[key];
+  Object.assign(process.env, context.savedEnv);
+  fs.rmSync(context.root, { recursive: true, force: true, maxRetries: 3 });
+}
+
+// ------------------------------------------------------------------ One trace
+
+function runtimeRoot(stateRoot) {
+  // Same as background-job/index.ts runtimeRoot, so this trace's manager shares its runtime.
+  const key = createHash("sha256").update(stateRoot).digest("hex").slice(0, 16);
+  return join(process.env.XDG_RUNTIME_DIR, `pi-bg-${process.getuid()}-${key}`);
+}
+
+function newTrace(context) {
+  const { modules } = context;
+  const dir = join(context.root, `t${++context.traceNo}`);
+  const agentDir = join(dir, "agent");
+  const work = join(dir, "work");
+  fs.mkdirSync(work, { recursive: true });
+  fs.mkdirSync(agentDir, { recursive: true });
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.XDG_RUNTIME_DIR = dir;
+  const callerSocket = join(dir, "c.sock");
+  const pane = run("tmux", [
+    "-S",
+    callerSocket,
+    "-f",
+    "/dev/null",
+    "new-session",
+    "-d",
+    "-x",
+    "400",
+    "-y",
+    "200",
+    "-s",
+    "caller",
+    "-P",
+    "-F",
+    "#{pane_id}",
+    "sleep 86400",
+  ]).trim();
+  process.env.TMUX = `${callerSocket},0,0`;
+  process.env.TMUX_PANE = pane;
+  const stateRoot = join(agentDir, "state", "background-jobs-v1");
+  const store = new modules.store.JobStore(stateRoot, runtimeRoot(stateRoot));
+  const manager = new modules.manager.BackgroundJobManager(
+    store,
+    new modules.tmux.TmuxBackend(store, "tmux", process.execPath, modules.runner),
+  );
+  const tag = randomBytes(4).toString("hex");
+  return {
+    context,
+    modules,
+    dir,
+    work,
+    callerSocket,
+    stateRoot,
+    store,
+    manager,
+    rootSession: `root-${tag}`,
+    tag,
+    sessions: new Map(), // owner key -> session id
+    entries: new Map(), // session id -> session branch entries
+    instances: new Map(), // owner key -> live extension instance
+    dead: [], // instances of crashed or exited processes
+    messages: [], // { sessionId, message }
+    jobs: new Map(), // model job -> { id, owner, fifo, writer, lines }
+    watches: new Map(), // model job -> { id, sessionId }
+    clock: Date.now(),
+  };
+}
+
+function sessionFor(t, key) {
+  if (key === "Root") return t.rootSession;
+  let id = t.sessions.get(key);
+  if (!id) {
+    id = `worker-${key.replace("#", "-")}-${t.tag}`;
+    t.sessions.set(key, id);
+  }
+  return id;
+}
+
+/** One Pi process's instance of the extension, with its session started. */
+async function startInstance(t, key) {
+  const sessionId = sessionFor(t, key);
+  if (!t.entries.has(sessionId)) t.entries.set(sessionId, []);
+  const entries = t.entries.get(sessionId);
+  const handlers = new Map();
+  const inst = { key, sessionId, alive: true, statusCount: 0, handlers };
+  const base = {
+    registerTool(tool) {
+      inst.tool = tool;
+    },
+    registerCommand() {},
+    on(name, handler) {
+      handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    },
+    appendEntry(customType, data) {
+      if (!inst.alive) throw new Error("Pi process is gone");
+      entries.push({ type: "custom", customType, data });
+    },
+    sendMessage(message, options) {
+      if (!inst.alive) throw new Error("Pi process is gone");
+      t.messages.push({ sessionId, message, options });
+      entries.push({ type: "custom_message", ...message });
+    },
+  };
+  const pi = new Proxy(base, {
+    get: (target, prop) =>
+      prop in target || prop === "then" || typeof prop === "symbol"
+        ? target[prop]
+        : () => undefined,
+  });
+  const ui = new Proxy(
+    {
+      setStatus(statusKey) {
+        if (statusKey === "background-jobs") inst.statusCount++;
+      },
+      theme: { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text },
+    },
+    {
+      get: (target, prop) =>
+        prop in target || prop === "then" || typeof prop === "symbol"
+          ? target[prop]
+          : () => undefined,
+    },
+  );
+  inst.ctx = {
+    cwd: t.work,
+    hasUI: true,
+    ui,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    sessionManager: {
+      getSessionId: () => sessionId,
+      getBranch: () => entries,
+      getEntries: () => entries,
+      getSessionFile: () => undefined,
+    },
+  };
+  t.modules.index.default(pi);
+  // Capture the poll timer, so polls run only when a step asks for one.
+  const realSetInterval = globalThis.setInterval;
+  globalThis.setInterval = (callback, ms, ...rest) => {
+    if (ms !== POLL_MS) return realSetInterval(callback, ms, ...rest);
+    inst.poll = callback;
+    return { unref() {}, ref() {}, hasRef: () => false };
+  };
+  const before = inst.statusCount;
+  try {
+    for (const handler of handlers.get("session_start") ?? [])
+      await handler({ type: "session_start", reason: "startup" }, inst.ctx);
+  } finally {
+    globalThis.setInterval = realSetInterval;
+  }
+  inst.controller = globalThis[LOCAL_JOB_CONTROLLER_KEY];
+  if (!inst.poll || inst.controller?.sessionId !== sessionId)
+    throw new Error("background-job extension did not start its session");
+  // session_start reports status once, then its first poll reports again when it ends.
+  await waitFor(() => inst.statusCount >= before + 2, 15_000);
+  t.instances.set(key, inst);
+  return inst;
+}
+
+async function instanceFor(t, key) {
+  return t.instances.get(key) ?? (await startInstance(t, key));
+}
+
+/** One poll of the extension, awaited through the status it reports when it ends. */
+async function pollOnce(inst) {
+  const before = inst.statusCount;
+  inst.poll();
+  if (!(await waitFor(() => inst.statusCount > before, 15_000)))
+    throw new Error("background-job poll did not finish");
+}
+
+/** The process is gone: no more tool calls or deliveries, and its in-memory state is lost. */
+function killInstance(t, key) {
+  const inst = t.instances.get(key);
+  if (!inst) return;
+  inst.alive = false;
+  t.instances.delete(key);
+  t.dead.push(inst);
+  const hubs = globalThis[QUIET_STATE_KEY];
+  const hub = hubs?.get(inst.sessionId);
+  if (hub) {
+    for (const value of Object.values(hub))
+      if (value && typeof value === "object" && typeof value.hasRef === "function")
+        clearTimeout(value);
+    hubs.delete(inst.sessionId);
+  }
+  if (globalThis[LOCAL_JOB_CONTROLLER_KEY] === inst.controller)
+    delete globalThis[LOCAL_JOB_CONTROLLER_KEY];
+}
+
+async function tool(inst, params) {
+  const callId = `diff-${randomBytes(6).toString("hex")}`;
+  const result = await inst.tool.execute(callId, params, undefined, undefined, inst.ctx);
+  if (result?.isError) {
+    const text = result.content?.map((part) => part.text).join("\n") ?? "";
+    throw new Error(text || `background_job ${params.action} failed`);
+  }
+  return result?.details ?? {};
+}
+
+async function endTrace(t) {
+  // Job runners outlive their tmux server, so stop every job that still runs.
+  for (const job of t.jobs.values()) {
+    closeWriter(job);
+    if (!fs.existsSync(jobPath(t, job.id, "metadata.json"))) continue;
+    if (fs.existsSync(jobPath(t, job.id, "result.json"))) continue;
+    await t.manager.cancel(job.id).catch(() => undefined);
+  }
+  for (const key of [...t.instances.keys()]) killInstance(t, key);
+  for (const socket of [t.callerSocket, join(runtimeRoot(t.stateRoot), "tmux.sock")])
+    spawnSync("tmux", ["-S", socket, "kill-server"], { encoding: "utf8" });
+  await sleep(50);
+  fs.rmSync(t.dir, { recursive: true, force: true, maxRetries: 3 });
+}
+
+// ------------------------------------------------------------------ Job processes
+
+function jobPath(t, id, file) {
+  return t.store.path(id, file);
+}
+
+// The lines the job's command wrote. The runner adds its own diagnostics to the log, for
+// example "background-job runner failed: launch was cancelled" when a cancel beats the
+// command's start. The model doesn't track those.
+function outputLines(t, id) {
+  try {
+    const text = fs.readFileSync(jobPath(t, id, "output.log"), "utf8");
+    return text.split("\n").filter((line) => /^line-[0-9]+$/.test(line)).length;
+  } catch (error) {
+    if (error.code === "ENOENT") return 0;
+    throw error;
+  }
+}
+
+function outputText(t, id) {
+  try {
+    return fs.readFileSync(jobPath(t, id, "output.log"), "utf8").slice(-300);
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+/** The log the runner published matches its position record, so a watch can read it. */
+function outputSettled(t, id) {
+  try {
+    const stat = fs.statSync(jobPath(t, id, "output.log"));
+    return Boolean(
+      t.modules.watchRunner.readJobOutputPosition(jobPath(t, id, "output-position.json"), stat),
+    );
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/** Open the FIFO for writing once the job's `cat` reads it. */
+async function writer(job) {
+  if (job.writer !== undefined) return job.writer;
+  const fd = await waitFor(() => {
+    try {
+      return fs.openSync(job.fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+    } catch (error) {
+      if (error.code === "ENXIO") return undefined;
+      throw error;
+    }
+  }, 15_000);
+  if (fd === undefined) throw new Error("job command never opened its input");
+  job.writer = fd;
+  return fd;
+}
+
+function closeWriter(job) {
+  if (job.writer === undefined) return;
+  try {
+    fs.closeSync(job.writer);
+  } catch {}
+  job.writer = undefined;
+}
+
+// ------------------------------------------------------------------ Real state
+
+function watchFile(t, watch) {
+  const hash = createHash("sha256").update(watch.sessionId).digest("hex").slice(0, 32);
+  return join(t.stateRoot, "watches", hash, `${watch.id}.json`);
+}
+
+/** One poll of the real watch runner over one watch record. */
+function scan(t, j) {
+  const watch = t.watches.get(j);
+  if (!watch) return;
+  t.clock += 1_000_000;
+  t.modules.watchRunner.scanWatch(watchFile(t, watch), t.clock);
+}
+
+function realState(t) {
+  const jobs = {};
+  for (const j of JOBS) {
+    const job = t.jobs.get(j);
+    if (!job) {
+      jobs[j] = { phase: "none" };
+      continue;
+    }
+    if (!fs.existsSync(jobPath(t, job.id, "metadata.json"))) {
+      jobs[j] = { phase: "reaped" };
+      continue;
+    }
+    const result = readJson(jobPath(t, job.id, "result.json"));
+    jobs[j] = {
+      phase: result?.status ?? "running",
+      log: outputLines(t, job.id),
+      text: outputText(t, job.id),
+      notified: fs.existsSync(jobPath(t, job.id, "notified")),
+    };
+  }
+  const watches = {};
+  for (const j of JOBS) {
+    const watch = t.watches.get(j);
+    if (!watch) {
+      watches[j] = { phase: "none" };
+      continue;
+    }
+    const w = t.modules.watchRunner.readWatch(watchFile(t, watch));
+    watches[j] = {
+      phase: w.status,
+      scanned: w.events.filter((event) => event.kind === "match").length,
+      terminal: w.events.some((event) => event.kind === "terminal"),
+    };
+  }
+  return { jobs, watches };
+}
+
+// Model queries the comparison needs (queries.qnt).
+function modelAttempt(s, key) {
+  return s.attempts[key];
+}
+function ownerGone(s, owner) {
+  if (owner === "Root") return false;
+  const a = modelAttempt(s, attemptKey(owner.value));
+  if (!a) return true;
+  const live = ["Pending", "Starting", "Running", "Idle", "Stopping"].includes(a.phase);
+  return !live || !a.proc;
+}
+const terminal = (phase) => ["JobFinished", "JobCancelled", "JobReaped"].includes(phase);
+const REAL_PHASE = { JobRunning: "running", JobFinished: "completed", JobCancelled: "cancelled" };
+
+function jobRule(move, model, real) {
+  if (model.phase === "JobCancelled" && real.phase === "running") {
+    if (move === "observeDeath") return "worker-death-leaves-job-running";
+    if (move === "cancel") return "worker-cancel-leaves-job-running";
+    if (move === "seal") return "worker-seal-leaves-job-running";
+    if (move === "reap") return "worker-reap-leaves-job-running";
+  }
+  if (real.phase === "reaped") return "job-reaped-early";
+  return "job-state-diverged";
+}
+
+function watchRule(move, model, real) {
+  if (model.phase === "WatchDone" && real.phase === "running") {
+    if (move === "jobReap") return "watch-never-completes-after-reap";
+    if (move === "reap") return "watch-not-drained-on-worker-reap";
+    if (move === "watchDone") return "watch-not-completed-when-drained";
+  }
+  if (model.phase === "Watching" && real.phase === "completed") return "watch-completed-early";
+  return "watch-state-diverged";
+}
+
+/** The first difference between the model state and the real state, or undefined. */
+function compare(step, real) {
+  const s = step.state;
+  for (const j of JOBS) {
+    const m = s.jobs[j];
+    const r = real.jobs[j];
+    const detail = { job: j, model: m, real: r };
+    if (m.phase === "NoJob") {
+      if (r.phase !== "none") return { rule: "job-state-diverged", detail };
+      continue;
+    }
+    if (m.phase === "JobReaped") {
+      if (r.phase !== "reaped") return { rule: "job-not-reaped", detail };
+      continue;
+    }
+    if (r.phase === "reaped") {
+      // A seal reaps the worker's finished jobs at once. The model reaps them later, but it
+      // already allows that: the job ended and its owner is gone.
+      if (terminal(m.phase) && ownerGone(s, m.owner)) continue;
+      return { rule: jobRule(step.move, m, r), detail };
+    }
+    if (REAL_PHASE[m.phase] !== r.phase) return { rule: jobRule(step.move, m, r), detail };
+    if (m.log !== r.log)
+      return { rule: "job-output-diverged", detail: { ...detail, text: r.text } };
+    if (m.notified && !r.notified)
+      return {
+        rule: step.move === "jobNotify" ? "completion-not-marked-notified" : "notified-lost",
+        detail,
+      };
+    // The cancel tool reports the cancelled job to its caller and marks it notified. That
+    // counts as the notification, so only a running job must not be marked.
+    if (r.notified && m.phase === "JobRunning") return { rule: "notified-before-terminal", detail };
+  }
+  for (const j of JOBS) {
+    const m = s.watches[j];
+    const r = real.watches[j];
+    const job = s.jobs[j];
+    const detail = { job: j, model: m, real: r, modelJob: job, realJob: real.jobs[j] };
+    if (m.phase === "NoWatch") {
+      if (r.phase !== "none") return { rule: "watch-state-diverged", detail };
+      continue;
+    }
+    if (r.phase === "none") return { rule: "watch-state-diverged", detail };
+    if (m.phase === "Watching") {
+      // The runner reads the whole backlog in one poll, where the model reads one line per
+      // scan. Reading ahead is fine, and so is completing early once nothing is left to read.
+      if (r.scanned < m.scanned || r.scanned > job.log)
+        return { rule: "watch-scan-diverged", detail };
+      if (r.phase === "running") continue;
+      if (r.phase === "completed" && terminal(job.phase) && r.scanned === job.log) continue;
+      return { rule: watchRule(step.move, m, r), detail };
+    }
+    if (r.phase !== "completed") return { rule: watchRule(step.move, m, r), detail };
+    if (r.scanned !== m.scanned) return { rule: "watch-scan-diverged", detail };
+  }
+  return undefined;
+}
+
+// ------------------------------------------------------------------ Moves
+
+class Refused extends Error {
+  constructor(rule, detail) {
+    super(rule);
+    this.rule = rule;
+    this.detail = detail;
+  }
+}
+
+async function refuse(rule, operation, detail = {}) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof Refused) throw error;
+    throw new Refused(rule, {
+      ...detail,
+      error: String(error?.message ?? error).slice(0, 400),
+    });
+  }
+}
+
+const moves = {
+  async parentCrash(t) {
+    killInstance(t, "Root");
+  },
+
+  async parentRestart(t) {
+    await startInstance(t, "Root");
+  },
+
+  async workerCrash(t, step) {
+    killInstance(t, attemptKey(step.picks.a));
+  },
+
+  // The worker's cancel ends its run and cancels the jobs it owns (tui-worker-server.ts cancel).
+  async cancel(t, step) {
+    const key = attemptKey(step.picks.a);
+    const inst = t.instances.get(key);
+    if (!inst) return;
+    await refuse("real-refused-worker-cancel", () => inst.controller.cancelOwnedActiveJobs());
+  },
+
+  // The worker's prepare_reap: its local controller cleans up its jobs, then it exits.
+  async seal(t, step) {
+    const key = attemptKey(step.picks.a);
+    const inst = t.instances.get(key);
+    if (!inst) return;
+    try {
+      await inst.controller.prepareReap(async () => {});
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      const rule = /active watches/.test(message)
+        ? "seal-refused-by-active-watch"
+        : /active\/starting/.test(message)
+          ? "seal-refused-by-running-job"
+          : "real-refused-seal";
+      throw new Refused(rule, { attempt: key, error: message.slice(0, 400) });
+    }
+    killInstance(t, key);
+  },
+
+  // Nothing in the harness acts on a worker's death. Compare only.
+  async observeDeath() {},
+
+  // Reaping a worker: its watches keep being polled by its runner service, which outlives it.
+  async reap(t, step) {
+    const key = attemptKey(step.picks.a);
+    for (const j of JOBS) {
+      const job = t.jobs.get(j);
+      if (job && job.owner === key) scan(t, j);
+    }
+  },
+
+  async jobStart(t, step) {
+    const j = step.picks.j;
+    const key = ownerKey(step.picks.o);
+    const inst = await instanceFor(t, key);
+    const fifo = join(t.dir, `${j}.fifo`);
+    run("mkfifo", ["-m", "600", fifo]);
+    const details = await refuse("real-refused-job-start", () =>
+      tool(inst, { action: "start", command: `cat ${quote(fifo)}`, name: `model ${j}` }),
+    );
+    t.jobs.set(j, { id: details.job_id, owner: key, fifo, lines: 0 });
+    if (details.status !== "running" && details.status !== "starting")
+      throw new Refused("job-start-not-running", { job: j, status: details.status });
+  },
+
+  async jobOutput(t, step) {
+    const job = t.jobs.get(step.picks.j);
+    const fd = await writer(job);
+    job.lines++;
+    fs.writeSync(fd, `line-${job.lines}\n`);
+    const settled = await waitFor(
+      () => outputLines(t, job.id) === job.lines && outputSettled(t, job.id),
+      10_000,
+    );
+    if (!settled)
+      throw new Refused("job-output-diverged", {
+        job: step.picks.j,
+        written: job.lines,
+        logged: outputLines(t, job.id),
+      });
+  },
+
+  async jobFinish(t, step) {
+    const job = t.jobs.get(step.picks.j);
+    await writer(job);
+    closeWriter(job);
+    const result = await waitFor(() => readJson(jobPath(t, job.id, "result.json")), 15_000);
+    if (!result) throw new Refused("job-finish-not-published", { job: step.picks.j });
+  },
+
+  async jobCancel(t, step) {
+    const job = t.jobs.get(step.picks.j);
+    const inst = t.instances.get(job.owner);
+    await refuse("real-refused-job-cancel", () => tool(inst, { action: "cancel", job_id: job.id }));
+    closeWriter(job);
+  },
+
+  // The real delivery: the poll's deliverTerminal enqueues the completion and quiet-state sends
+  // it. The model's notified flag is the job's durable notified marker.
+  async jobNotify(t, step) {
+    const j = step.picks.j;
+    const job = t.jobs.get(j);
+    const inst = t.instances.get(job.owner);
+    if (fs.existsSync(jobPath(t, job.id, "notified"))) return;
+    const delivered = () =>
+      t.messages.filter(
+        (m) =>
+          m.sessionId === inst.sessionId &&
+          m.message.details?.updates?.some((u) => u.kind === "job" && u.id === job.id),
+      ).length;
+    const before = delivered();
+    await pollOnce(inst);
+    await waitFor(
+      () => delivered() > before || fs.existsSync(jobPath(t, job.id, "notified")),
+      12_000,
+      50,
+    );
+    if (fs.existsSync(jobPath(t, job.id, "notified"))) return;
+    throw new Refused(
+      delivered() > before ? "completion-not-marked-notified" : "completion-not-delivered",
+      { job: j, deliveries: delivered(), notifiedMarker: false },
+    );
+  },
+
+  async jobReap(t, step) {
+    const j = step.picks.j;
+    const job = t.jobs.get(j);
+    if (fs.existsSync(jobPath(t, job.id, "metadata.json"))) {
+      const inst = t.instances.get(job.owner);
+      const ownerCanAct = inst && step.before && canAct(step.before, job.owner);
+      // The owner reaps through its tool. A job whose owner is gone has no owner session to
+      // reap it, so it goes through the manager directly, as host-wide expiry does.
+      await refuse("real-refused-job-reap", () =>
+        ownerCanAct ? tool(inst, { action: "reap", job_id: job.id }) : t.manager.reap(job.id),
+      );
+    }
+    // The next runner poll after the reap.
+    scan(t, j);
+  },
+
+  async watch(t, step) {
+    const j = step.picks.j;
+    const job = t.jobs.get(j);
+    const inst = t.instances.get(job.owner);
+    const details = await refuse("real-refused-watch", () =>
+      tool(inst, {
+        action: "watch",
+        job_id: job.id,
+        patterns: [{ name: "line", match: "line-" }],
+        from: "start",
+        poll_ms: 250,
+      }),
+    );
+    t.watches.set(j, { id: details.watch_id, sessionId: inst.sessionId });
+  },
+
+  async scan(t, step) {
+    scan(t, step.picks.j);
+  },
+
+  async watchDone(t, step) {
+    scan(t, step.picks.j);
+  },
+};
+
+function canAct(s, key) {
+  if (key === "Root") return s.up;
+  const a = modelAttempt(s, key);
+  return Boolean(a && a.phase === "Running" && a.proc);
+}
+
+/**
+ * Scenario steps carry no picks. Read the job or attempt a move changed from the states before
+ * and after it.
+ */
+function withPicks(step) {
+  if (Object.keys(step.picks).length || !step.before) return step;
+  const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+  const picks = {};
+  const j = JOBS.find(
+    (job) =>
+      changed(step.before.jobs[job], step.state.jobs[job]) ||
+      changed(step.before.watches[job], step.state.watches[job]),
+  );
+  if (j) {
+    picks.j = j;
+    picks.o = step.state.jobs[j].owner;
+  }
+  const requests = (s, key) =>
+    s.requests
+      .filter((r) => r.attempt === key)
+      .map((r) => r.kind)
+      .sort();
+  // Cancelling an idle worker may change only its open requests.
+  const a = Object.keys(step.state.attempts).find(
+    (key) =>
+      changed(step.before.attempts[key], step.state.attempts[key]) ||
+      changed(requests(step.before, key), requests(step.state, key)),
+  );
+  if (a) {
+    const at = a.lastIndexOf("#");
+    picks.a = [a.slice(0, at), Number(a.slice(at + 1))];
+  }
+  return { ...step, picks };
+}
+
+export async function replay(steps, context) {
+  const t = newTrace(context);
+  const mismatches = [];
+  const covered = new Set();
+  try {
+    await startInstance(t, "Root");
+    for (const raw of steps.slice(1)) {
+      const handler = moves[raw.move];
+      if (!handler) continue;
+      const step = withPicks(raw);
+      covered.add(step.move);
+      try {
+        await handler(t, step);
+      } catch (error) {
+        if (!(error instanceof Refused)) throw error;
+        mismatches.push({
+          rule: error.rule,
+          step: step.index,
+          move: step.move,
+          detail: error.detail,
+        });
+        break;
+      }
+      const diff = compare(step, realState(t));
+      if (diff) {
+        mismatches.push({
+          rule: diff.rule,
+          step: step.index,
+          move: step.move,
+          detail: diff.detail,
+        });
+        break;
+      }
+    }
+  } finally {
+    await endTrace(t);
+  }
+  return { mismatches, covered: [...covered].filter((move) => RELEVANT.has(move)) };
+}
