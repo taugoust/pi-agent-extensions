@@ -1,0 +1,146 @@
+[
+  {
+    "id": "held-timer-sends",
+    "file": "shared/quiet-state.ts",
+    "find": "    wakesHeld(hub) ||\n    !hub.pi ||",
+    "replace": "    !hub.pi ||",
+    "adapters": ["hub-trunk"],
+    "why": "A completion timer armed before a Goal paused still wakes the paused coordinator."
+  },
+  {
+    "id": "guidance-acked-without-message",
+    "file": "shared/quiet-state.ts",
+    "find": " === \"dispatching\" && hasDeliveryMessage(hub, item)) {",
+    "replace": " === \"dispatching\") {",
+    "adapters": ["hub-trunk", "guidance"],
+    "why": "Guidance counts as delivered once sent, so a crash before Pi saves it loses it."
+  },
+  {
+    "id": "restart-forgets-dispatching",
+    "file": "shared/quiet-state.ts",
+    "find": "receipt.state === \"queued\" || receipt.state === \"dispatching\";",
+    "replace": "receipt.state === \"queued\";",
+    "adapters": ["hub", "hub-trunk"],
+    "why": "A notice that was on its way when Pi crashed is forgotten after the restart."
+  },
+  {
+    "id": "consumed-wake-requeued",
+    "file": "shared/quiet-state.ts",
+    "find": " || receipt.state === \"delivered\" || receipt.state === \"consumed\")\n",
+    "replace": " || receipt.state === \"delivered\")\n",
+    "adapters": ["hub", "hub-trunk"],
+    "why": "A completion whose result was read wakes the agent again when offered once more."
+  },
+  {
+    "id": "notice-not-queued",
+    "file": "shared/quiet-state.ts",
+    "find": "throw new Error(RECEIPT_NOT_PERSISTED);\n    hub.pending.set(item.key, item);",
+    "replace": "throw new Error(RECEIPT_NOT_PERSISTED);",
+    "adapters": ["hub-trunk"],
+    "why": "A child's question is saved but not queued, so the parent hears of it a turn late."
+  },
+  {
+    "id": "ack-matches-wrong-id",
+    "file": "shared/quiet-state.ts",
+    "find": "        keyOf(u) === item.key &&\n",
+    "replace": "        u.id === item.key &&\n",
+    "adapters": ["hub-trunk", "guidance"],
+    "why": "Sent guidance is never acknowledged by its saved message, so it waits for the operator."
+  },
+  {
+    "id": "restore-first-receipt-wins",
+    "file": "shared/quiet-state.ts",
+    "find": "receipts.set(receipt.key, receipt);",
+    "replace": "receipts.set(receipt.key, hub.receipts.get(receipt.key) ?? receipt);",
+    "adapters": ["hub", "hub-trunk"],
+    "why": "After a turn the hub reads the oldest receipt, so a delivered wake is sent again."
+  },
+  {
+    "id": "completion-no-turn",
+    "file": "shared/quiet-state.ts",
+    "find": "{ deliverAs: \"followUp\", triggerTurn: true },\n    );\n  } catch {",
+    "replace": "{ deliverAs: \"followUp\", triggerTurn: false },\n    );\n  } catch {",
+    "adapters": ["hub-trunk"],
+    "why": "A finished subagent's message starts no turn, so the idle coordinator never reacts."
+  },
+  {
+    "id": "retired-wake-not-persisted",
+    "file": "shared/quiet-state.ts",
+    "find": "    if (appendReceipt(hub, item, \"consumed\")) hub.pending.delete(key);",
+    "replace": "    hub.pending.delete(key);",
+    "adapters": ["guidance", "broker-steady"],
+    "why": "The wake of a cancelled request is dropped in memory only, so a restart resends it."
+  },
+  {
+    "id": "human-question-woken",
+    "file": "subagent/guidance.ts",
+    "find": "!(record.input.kind === \"human\" && this.upstream),",
+    "replace": "true,",
+    "adapters": ["guidance", "broker-steady"],
+    "why": "A human question that went up also wakes the coordinator, which can't answer it."
+  },
+  {
+    "id": "reload-cancels-instead",
+    "file": "subagent/guidance.ts",
+    "find": "\"Owner runtime closed\", \"unavailable\"",
+    "replace": "\"Owner runtime closed\", \"cancelled\"",
+    "adapters": ["broker"],
+    "why": "After a reload the request reads as cancelled by the worker, not as lost."
+  },
+  {
+    "id": "restart-keeps-revision",
+    "file": "subagent/guidance.ts",
+    "find": "old waiter cannot be recovered\";\n          record.revision++;",
+    "replace": "old waiter cannot be recovered\";",
+    "adapters": ["broker"],
+    "why": "After a restart a lost request keeps its revision, so a stale reply looks current."
+  },
+  {
+    "id": "drop-reads-as-cancel",
+    "file": "subagent/guidance.ts",
+    "find": "\"Worker disconnected or cancelled\", \"unavailable\"",
+    "replace": "\"Worker disconnected or cancelled\", \"cancelled\"",
+    "adapters": ["broker", "broker-steady"],
+    "why": "A worker whose connection died shows as having cancelled on purpose."
+  },
+  {
+    "id": "cancel-keeps-revision",
+    "file": "subagent/guidance.ts",
+    "find": "    record.reason = reason;\n    record.revision++;\n",
+    "replace": "    record.reason = reason;\n",
+    "adapters": ["broker", "broker-steady"],
+    "why": "A cancelled request keeps its revision, so a reply for it is not fenced off."
+  },
+  {
+    "id": "escalation-outlives-worker",
+    "file": "subagent/guidance.ts",
+    "find": "signal ? AbortSignal.any([signal, waiterSignal]) : waiterSignal,",
+    "replace": "signal ?? waiterSignal,",
+    "adapters": ["broker", "broker-steady"],
+    "why": "When the worker gives up, its escalated copy stays pending at the parent."
+  },
+  {
+    "id": "cancel-without-frame",
+    "file": "subagent/guidance.ts",
+    "find": "socket.end(JSON.stringify({ cancel: requestId }) + \"\\n\");",
+    "replace": "socket.end();",
+    "adapters": ["broker", "broker-steady"],
+    "why": "A worker that cancels on purpose is recorded as a lost connection."
+  },
+  {
+    "id": "replace-keeps-old-token",
+    "file": "subagent/guidance.ts",
+    "find": "        this.bindings.delete(token);\n",
+    "replace": "",
+    "adapters": ["broker", "broker-steady"],
+    "why": "A replaced worker attempt can still ask its coordinator with its old token."
+  },
+  {
+    "id": "rebind-rejects-worker",
+    "file": "subagent/guidance-binding.ts",
+    "find": "const keys = [\"ownerSessionId\", \"taskId\",",
+    "replace": "const keys = [\"ownerSessionId\", \"ownerRuntimeEpoch\", \"taskId\",",
+    "adapters": ["broker"],
+    "why": "A worker refuses every fresh binding after its coordinator restarts."
+  }
+]
