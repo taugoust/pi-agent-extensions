@@ -118,6 +118,13 @@ module scenarios {
       .then(confirm(1))
       .expect(att(s, 1).started and att(s, 1).pane == PaneDead and clean(s))
 
+  // A restarted parent sends the prompt, the worker dispatches it, and that parent dies too.
+  // The next one gives up on the launch. The dispatch receipt still makes it started.
+  run giveUpAfterDispatchTest =
+    bootedTest.then(crash).then(restart).then(prompt(1)).then(dispatch(1)).then(crash)
+      .then(restart).then(failLaunch(1)).then(stopFailed(1))
+      .expect(att(s, 1).started and not(att(s, 1).noEffect) and safety)
+
   // The parent dies after it sent the first prompt, before the worker dispatched it. The
   // worker dispatches it anyway. The next parent's resend is the same receipt, and the
   // dispatch receipt makes the attempt started.

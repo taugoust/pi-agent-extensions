@@ -700,6 +700,7 @@ class Trace {
 //   noEffect  B1 is about attempts with a manifest
 //   started   L2 is a start saved on a queued prompt. B3 is a start a later parent confirms
 //   rec       the same two, and B3's running record for a dispatched, unconfirmed prompt
+//   B3 also loses the start when a later parent gives up on a dispatched, unconfirmed launch
 function ruleOf(diff, step, label) {
   const rule = `${diff.field}-after-${label}`;
   const a = step.state.atts[diff.attempt];
@@ -713,7 +714,15 @@ function ruleOf(diff, step, label) {
     return "rec-running-before-confirm";
   const later = a.epoch < step.state.epoch;
   if (label === "confirm" && !later) return `${rule}-same-parent`;
+  if (label === "stopFailed" && diff.field === "started") return lostStart(diff, a, later, rule);
   return rule;
+}
+
+// B3 at stopFailed: the prompt was dispatched, no parent confirmed it, and the parent that
+// gives up is a later one, so nothing read the dispatch receipt.
+function lostStart(diff, a, later, rule) {
+  const lost = diff.model === true && diff.real === false && a.dispatched && later;
+  return lost ? rule : `${rule}-other`;
 }
 
 function alive(pid) {

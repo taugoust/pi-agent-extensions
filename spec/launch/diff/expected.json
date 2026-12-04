@@ -43,6 +43,12 @@
   },
   {
     "adapter": "tui",
+    "rule": "started-after-stopFailed",
+    "why": "A later parent gives up on a dispatched launch without reading its dispatch receipt",
+    "issue": "#389"
+  },
+  {
+    "adapter": "tui",
     "rule": "started-before-dispatch",
     "why": "startPrompt saves started on the queued receipt, before the worker dispatched it",
     "issue": "#389"
