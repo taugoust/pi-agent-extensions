@@ -87,6 +87,8 @@ module scenarios {
       .then(move("releaseGate", canReleaseGate(s, b1), doReleaseGate(s, b1)))
       .then(move("firstPrompt", canFirstPrompt(s, b1), doFirstPrompt(s, b1)))
       .expect(tree(s, "w1").attached == Set(c1, b1))
+      // A task never gets a second worker while its first is live.
+      .then(refused(canLaunch(s, "t2", ByAttempt(c1))))
       .then(move("goalProgress", canProgress(s), doProgress(s)))
       .then(refused(canComplete(s)))
       .then(refused(canRemoveStart(s, "w1")))
