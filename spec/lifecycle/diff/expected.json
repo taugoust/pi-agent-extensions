@@ -1,1 +1,1 @@
-[]
+[{ "adapter": "goals", "rule": "start-blocked-after-failed-launch", "issue": "#367" }]
