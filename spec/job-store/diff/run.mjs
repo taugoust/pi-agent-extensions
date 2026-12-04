@@ -14,7 +14,8 @@
 //   sandbox     false if it needs tmux or a Pi binary; --sandbox skips it (the nix build sandbox)
 //   setup()     optional, returns a context shared by all its traces
 //   replay(steps, context)  returns { mismatches: [{ rule, step, move, detail, known,
-//               replayedAfter }], covered: [move] }
+//               replayedAfter }], covered: [move], cut } where cut says why the trace had to
+//               end early, at a move the test can't reproduce
 //   teardown(context)       optional
 //
 // A mismatch is a place where the real harness does something the model doesn't allow, or
@@ -22,8 +23,8 @@
 // or design change that explains it. An unlisted rule fails the run, and so does a rule listed
 // with "unexplained": true. So does a listed rule that no trace hit any more, which usually
 // means the code was fixed and the entry can go, unless the entry is "optional": a race the
-// test can't steer, which need not come up in every run. A trace goes on after a known mismatch, so
-// one frequent bug doesn't hide the rest of the trace.
+// test can't steer, or a known bug the default seed doesn't reach with this adapter. A trace
+// goes on after a known mismatch, so one frequent bug doesn't hide the rest of the trace.
 //
 // --long replays 10 times the traces, each half as long again, and more witness traces, from a
 // fresh random seed. It prints the seed, so `--seed` replays a failure. A random seed may miss
@@ -128,12 +129,14 @@ for (const name of adapters) {
   const context = adapter.setup ? await adapter.setup() : undefined;
   const seen = new Map();
   const covered = new Set();
+  const cuts = new Map();
   let replayed = 0;
   try {
     for (const file of files) {
       const result = await adapter.replay(steps(file), context);
       replayed++;
       for (const move of result.covered ?? []) covered.add(move);
+      if (result.cut) cuts.set(result.cut, (cuts.get(result.cut) ?? 0) + 1);
       const hit = new Set();
       for (const mismatch of result.mismatches ?? []) {
         const entry = seen.get(mismatch.rule) ?? {
@@ -155,13 +158,15 @@ for (const name of adapters) {
   const unexpected = [...seen.keys()].filter(
     (rule) => !known.some((entry) => entry.rule === rule && !entry.unexplained),
   );
-  // An optional rule is a race the test can't steer. It need not come up in every run.
+  // An optional rule need not come up in every run: a race the test can't steer, or a known bug
+  // that only other seeds reach with this adapter.
   const stale = known
     .filter((entry) => !entry.optional && !seen.has(entry.rule))
     .map((entry) => entry.rule);
   report.adapters[name] = {
     replayed,
     witnesses: witnessed.length,
+    cut: Object.fromEntries(cuts),
     covered: [...covered].sort(),
     mismatches: Object.fromEntries(seen),
     unexpected,
@@ -181,6 +186,7 @@ for (const name of adapters) {
     );
     if (!why) console.log(`    ${JSON.stringify(entry.example).slice(0, 600)}`);
   }
+  for (const [why, count] of cuts) console.log(`  ${count} traces cut short: ${why}`);
   for (const rule of stale) {
     if (strictStale) console.log(`  STALE expected rule no longer seen: ${rule}`);
     else console.log(`  warning: expected rule not seen with this seed: ${rule}`);

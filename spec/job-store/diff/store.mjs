@@ -175,6 +175,16 @@ const MASKS = {
   "pane-failed-launch": ["pane"],
 };
 
+const ENVIRONMENT = new Set([
+  "crash",
+  "restart",
+  "runnerCrash",
+  "cmdExit",
+  "runnerPublish",
+  "graceElapse",
+  "receiptExpire",
+]);
+
 const BEGIN = new Set([
   "startBegin",
   "readBegin",
@@ -443,6 +453,8 @@ class Run {
     // finished at once) can run in any idle process.
     const idle = PROCS.find((q) => before.procs[q].up && before.procs[q].op.kind === "idle");
     const p = st.picks.p ?? changedProc ?? (BEGIN.has(move) ? idle : undefined);
+    // The process whose operation moved. Environment moves pick a process they don't use.
+    this.mover = ENVIRONMENT.has(move) ? undefined : p;
     const op = p
       ? after.procs[p].op.kind !== "idle"
         ? after.procs[p].op
@@ -467,6 +479,14 @@ class Run {
       case "runnerPublish":
         return void (await this.release(id));
       case "graceElapse": {
+        // Time passes by rewriting createdAt. A reader that already read metadata.json keeps
+        // the old createdAt, while in real time it would see the grace pass. If that reader's
+        // next move then differs, the test can't tell a bug from its own clock (see replay).
+        for (const q of PROCS) {
+          const op = before.procs[q].op;
+          if (op.kind === "read" && op.job === j && op.stage === "meta")
+            this.staleGrace = { ...this.staleGrace, [q]: true };
+        }
         const path = join(this.jobsRoot, id, "metadata.json");
         writeJson(path, {
           ...readJson(path),
@@ -764,6 +784,7 @@ export function setup() {
 export async function replay(steps, context = {}) {
   const known = context.known ?? new Set();
   const run = new Run(context.tmux);
+  let cut;
   const mismatches = [];
   const covered = new Set();
   try {
@@ -772,9 +793,19 @@ export async function replay(steps, context = {}) {
       if (st.move === "refused" || same(st.before, st.state)) continue;
       const outcome = await run.apply(st);
       if (outcome?.skip) continue;
+      if (outcome?.cut) {
+        cut = outcome.cut;
+        break;
+      }
       covered.add(st.move);
       for (const mismatch of mismatches) mismatch.replayedAfter++;
       let diffs = outcome?.mismatch ? [outcome.mismatch] : await run.compare(st);
+      const staleGrace = run.staleGrace?.[run.mover];
+      if (run.staleGrace && run.mover) delete run.staleGrace[run.mover];
+      if (diffs.length && staleGrace) {
+        cut = "the grace passed while a reader held the job's metadata";
+        break;
+      }
       if (diffs.length === 0) diffs = await run.probeLocks(st.state);
       if (diffs.length === 0) continue;
       const rule = (diff) => `${diff.field}@${st.move}`;
@@ -794,5 +825,5 @@ export async function replay(steps, context = {}) {
   } finally {
     await run.close();
   }
-  return { mismatches, covered: [...covered] };
+  return { mismatches, covered: [...covered], ...(cut ? { cut } : {}) };
 }
