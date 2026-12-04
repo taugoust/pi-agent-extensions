@@ -227,7 +227,7 @@ quint verify lifecycle.qnt --invariant safety --max-steps 6
 
 `quint verify` uses Apalache for a bounded check of every path up to the given depth. The nixpkgs
 `quint` package bundles Apalache. Every safety rule holds on every path up to 5 steps. That run
-takes about 10 minutes, so the nix check runs a shallower bound.
+takes about 10 minutes, so `check.mjs` and the nix check run depth 3, about 2 minutes.
 
 ## Bugs this model exposed
 

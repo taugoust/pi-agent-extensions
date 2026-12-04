@@ -5,7 +5,8 @@
 //
 // 1. Typechecks every module.
 // 2. Runs the scenario tests.
-// 3. Simulates random runs against the safety invariants and the recovery check.
+// 3. Simulates random runs against the safety invariants and the recovery check, and runs
+//    a bounded Apalache check of every path to a small depth (--apalache, default 3).
 // 4. Expects each witness invariant to be violated, which proves its state is reachable.
 // 5. Breaks one guard at a time (mutations.json) and expects the named check to fail.
 import { spawnSync } from "node:child_process";
@@ -141,6 +142,24 @@ record(
   "holds",
   simulate("recoverable", here, String(Math.ceil(samples / 4))),
 );
+
+// Apalache checks every path up to the depth, not a random sample.
+if (apalacheDepth !== "0") {
+  const result = quint([
+    "verify",
+    "lifecycle.qnt",
+    "--invariant",
+    "safety",
+    "--max-steps",
+    apalacheDepth,
+    "--verbosity",
+    "1",
+  ]);
+  const verdict = result.output.includes("[ok] No violation")
+    ? "holds"
+    : result.output.slice(-2000);
+  record("apalache", `safety to depth ${apalacheDepth}`, "holds", verdict);
+}
 for (const witness of WITNESSES) record("witness", witness, "violated", simulate(witness));
 
 const mutations = JSON.parse(readFileSync(join(here, "mutations.json"), "utf8"));
