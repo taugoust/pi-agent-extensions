@@ -425,10 +425,14 @@ class Trace {
     else if (!step.before.atts[n].booted)
       settled = await expectPoint({ action: "observe", group: groupId(n) }, "idle");
     if (settled) return settled;
-    if (this.group(n)?.children[0].state !== "launching") return;
-    // The adapter gives up for it at stopFailed, so the trace can go on.
+    const state = this.group(n)?.children[0].state;
+    if (state !== "launching" && !(mine && state === "running")) return;
+    // The adapter gives up for it at stopFailed, so the trace can go on. A paused resend
+    // that finished went on with the launch instead, so its record and `started` differ
+    // because of the same refusal.
     this.givenUp.add(n);
-    return { rule: "fail-refused-after-restart", detail: { state: "launching" } };
+    const mask = state === "running" ? ["rec", "started"] : [];
+    return { rule: "fail-refused-after-restart", detail: { state }, mask };
   }
 
   // Before the worker is ready, the real startup wait must not let the first prompt out.
@@ -669,6 +673,7 @@ class Trace {
       acted = { rule: `${step.move}-threw`, detail: { error: String(error).slice(0, 600) } };
     }
     if (acted && !outcome.report(step, acted.rule, acted.detail)) return false;
+    for (const field of acted?.mask ?? []) outcome.mask(step.arg, field);
     if (!(await this.compare(step, step.move, outcome))) return false;
     return this.tick(step, outcome);
   }
