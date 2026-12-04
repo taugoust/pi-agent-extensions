@@ -35,6 +35,11 @@
     "issue": "#367"
   },
   {
+    "adapter": "goals",
+    "rule": "start-blocked-after-parent-crash",
+    "issue": "#367"
+  },
+  {
     "adapter": "jobs",
     "rule": "completion-not-marked-notified",
     "issue": "#373"

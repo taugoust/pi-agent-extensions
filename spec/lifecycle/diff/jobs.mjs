@@ -23,7 +23,17 @@
 //
 // Traces come from jobStepCalm. In jobStep, parent crashes and restarts take most steps and
 // leave few job moves. The scenarios add the deep worker stories, such as a crashed worker
-// that owns a running job.
+// that owns a running job. Witness traces add drained watches, notified and reaped worker jobs,
+// cancelled workers that own jobs, and finished watches on cancelled jobs.
+//
+// Besides the job and watch states, the adapter counts the completions each job delivered to
+// any session, including the cancel tool's own result. A job's completion reaches its owner at
+// most once.
+//
+// After a mismatch listed in expected.json the trace goes on with that part masked: a
+// notification rule masks the job's notified flag and its deliveries, a watch rule masks the
+// watch, and any other rule masks the job and its watch. The rest of the trace skips the moves
+// of a masked job and keeps comparing everything else.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -36,8 +46,17 @@ export const name = "jobs";
 export const step = "jobStepCalm";
 // The scenarios reach worker-owned jobs, which random traces rarely do.
 export const scenarios = true;
+export const witnesses = [
+  "w_watchDrained",
+  "w_jobNotified",
+  "w_workerJobReaped",
+  "w_workerCancelEndsJob",
+  "w_cancelledWatchDone",
+].map((invariant) => ({ invariant, traces: 1 }));
 // Jobs run in real tmux panes.
 export const sandbox = false;
+// Traces go on past known mismatches now, so fewer of them reach as deep as before.
+export const traces = 25;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
@@ -551,11 +570,12 @@ function realState(t) {
       continue;
     }
     if (!fs.existsSync(jobPath(t, job.id, "metadata.json"))) {
-      jobs[j] = { phase: "reaped" };
+      jobs[j] = { phase: "reaped", deliveries: deliveries(t, job) };
       continue;
     }
     const result = readJson(jobPath(t, job.id, "result.json"));
     jobs[j] = {
+      deliveries: deliveries(t, job),
       phase: result?.status ?? "running",
       log: outputLines(t, job.id),
       text: outputText(t, job.id),
@@ -577,6 +597,15 @@ function realState(t) {
     };
   }
   return { jobs, watches };
+}
+
+/** How many completions of this job reached any session, counting a cancel tool's result. */
+function deliveries(t, job) {
+  let count = job.reported ? 1 : 0;
+  for (const { message } of t.messages)
+    for (const update of message.details?.updates ?? [])
+      if (update.kind === "job" && update.id === job.id) count++;
+  return count;
 }
 
 // Model queries the comparison needs (queries.qnt).
@@ -614,13 +643,18 @@ function watchRule(move, model, real) {
   return "watch-state-diverged";
 }
 
+const NO_MASKS = { jobs: new Set(), notified: new Set(), watches: new Set() };
+
 /** The first difference between the model state and the real state, or undefined. */
-function compare(step, real) {
+function compare(step, real, masks = NO_MASKS) {
   const s = step.state;
   for (const j of JOBS) {
+    if (masks.jobs.has(j)) continue;
     const m = s.jobs[j];
     const r = real.jobs[j];
     const detail = { job: j, model: m, real: r };
+    if (!masks.notified.has(j) && r.deliveries > 1)
+      return { rule: "completion-delivered-twice", detail };
     if (m.phase === "NoJob") {
       if (r.phase !== "none") return { rule: "job-state-diverged", detail };
       continue;
@@ -638,6 +672,7 @@ function compare(step, real) {
     if (REAL_PHASE[m.phase] !== r.phase) return { rule: jobRule(step.move, m, r), detail };
     if (m.log !== r.log)
       return { rule: "job-output-diverged", detail: { ...detail, text: r.text } };
+    if (masks.notified.has(j)) continue;
     if (m.notified && !r.notified)
       return {
         rule: step.move === "jobNotify" ? "completion-not-marked-notified" : "notified-lost",
@@ -648,6 +683,7 @@ function compare(step, real) {
     if (r.notified && m.phase === "JobRunning") return { rule: "notified-before-terminal", detail };
   }
   for (const j of JOBS) {
+    if (masks.jobs.has(j) || masks.watches.has(j)) continue;
     const m = s.watches[j];
     const r = real.watches[j];
     const job = s.jobs[j];
@@ -789,6 +825,8 @@ const moves = {
     const job = t.jobs.get(step.picks.j);
     const inst = t.instances.get(job.owner);
     await refuse("real-refused-job-cancel", () => tool(inst, { action: "cancel", job_id: job.id }));
+    // The tool result reports the cancelled job to its caller. That is its one completion.
+    job.reported = true;
     closeWriter(job);
   },
 
@@ -798,7 +836,6 @@ const moves = {
     const j = step.picks.j;
     const job = t.jobs.get(j);
     const inst = t.instances.get(job.owner);
-    if (fs.existsSync(jobPath(t, job.id, "notified"))) return;
     const delivered = () =>
       t.messages.filter(
         (m) =>
@@ -806,15 +843,24 @@ const moves = {
           m.message.details?.updates?.some((u) => u.kind === "job" && u.id === job.id),
       ).length;
     const before = delivered();
+    // A job the cancel tool already reported is marked. The poll still runs, as a real Pi's
+    // would, and must not deliver it again. The comparison counts the deliveries.
+    if (fs.existsSync(jobPath(t, job.id, "notified"))) {
+      await pollOnce(inst);
+      await waitFor(() => delivered() > before, 1_000, 50);
+      return;
+    }
     await pollOnce(inst);
+    // A completion delivered before won't come again, so only the marker can still appear.
     await waitFor(
       () => delivered() > before || fs.existsSync(jobPath(t, job.id, "notified")),
-      12_000,
+      before > 0 ? 1_000 : 12_000,
       50,
     );
     if (fs.existsSync(jobPath(t, job.id, "notified"))) return;
+    // A completion an earlier poll already delivered counts as delivered.
     throw new Refused(
-      delivered() > before ? "completion-not-marked-notified" : "completion-not-delivered",
+      delivered() > 0 ? "completion-not-marked-notified" : "completion-not-delivered",
       { job: j, deliveries: delivered(), notifiedMarker: false },
     );
   },
@@ -901,42 +947,63 @@ function withPicks(step) {
   return { ...step, picks };
 }
 
-export async function replay(steps, context) {
+// Masks the part of the state a known mismatch is about. Returns false when it names no job.
+function mask(masks, mismatch) {
+  const j = mismatch.detail?.job;
+  if (!JOBS.includes(j)) return false;
+  if (/notified|completion/.test(mismatch.rule)) masks.notified.add(j);
+  else if (mismatch.rule.startsWith("watch-")) masks.watches.add(j);
+  else masks.jobs.add(j);
+  return true;
+}
+
+export async function replay(steps, context, options = {}) {
+  const known = options.known ?? new Set();
+  const masks = { jobs: new Set(), notified: new Set(), watches: new Set() };
   const t = newTrace(context);
   const mismatches = [];
   const covered = new Set();
+  let lastStep = 0;
   try {
     await startInstance(t, "Root");
     for (const raw of steps.slice(1)) {
       const handler = moves[raw.move];
       if (!handler) continue;
       const step = withPicks(raw);
+      if (step.picks.j && masks.jobs.has(step.picks.j)) continue;
       covered.add(step.move);
+      lastStep = step.index;
+      const at = { step: step.index, move: step.move };
+      let mismatch;
       try {
         await handler(t, step);
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
-        mismatches.push({
-          rule: error.rule,
-          step: step.index,
-          move: step.move,
-          detail: error.detail,
-        });
-        break;
+        mismatch = { rule: error.rule, detail: error.detail };
       }
-      const diff = compare(step, realState(t));
-      if (diff) {
-        mismatches.push({
-          rule: diff.rule,
-          step: step.index,
-          move: step.move,
-          detail: diff.detail,
-        });
-        break;
+      // A known mismatch masks what it is about, then the comparison runs on the rest.
+      if (mismatch) {
+        mismatches.push({ ...mismatch, ...at });
+        if (!known.has(mismatch.rule) || !mask(masks, mismatch)) break;
       }
+      let diff = compare(step, realState(t), masks);
+      let stop = false;
+      for (let round = 0; diff; round++) {
+        mismatches.push({ rule: diff.rule, ...at, detail: diff.detail });
+        if (!known.has(diff.rule) || round > 3 || !mask(masks, diff)) {
+          stop = true;
+          break;
+        }
+        diff = compare(step, realState(t), masks);
+      }
+      if (stop) break;
     }
   } finally {
     await endTrace(t);
   }
-  return { mismatches, covered: [...covered].filter((move) => RELEVANT.has(move)) };
+  return {
+    mismatches,
+    covered: [...covered].filter((move) => RELEVANT.has(move)),
+    lastStep,
+  };
 }

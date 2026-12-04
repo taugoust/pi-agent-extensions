@@ -1,0 +1,146 @@
+[
+  {
+    "id": "identity-ignores-owner",
+    "file": "shared/subagent-worktrees.ts",
+    "find": "  a.ownerSessionId === b.ownerSessionId &&\n",
+    "replace": "",
+    "adapters": ["worktrees"],
+    "why": "Releasing a worker also releases another session's tree with the same ids."
+  },
+  {
+    "id": "borrower-release-frees-creator",
+    "file": "shared/subagent-worktrees.ts",
+    "find": "...(sameWorktreeIdentity(record, identity) ? { released: true } : {}),",
+    "replace": "released: true,",
+    "adapters": ["worktrees"],
+    "why": "Reaping a reviewer releases the tree's creator, so its tree can go under it."
+  },
+  {
+    "id": "lock-kept-after-error",
+    "file": "shared/subagent-worktrees.ts",
+    "find": "return await action();\n      } finally {\n        await fs.rmdir(lock);",
+    "replace": "const v = await action();\nawait fs.rmdir(lock);\nreturn v;\n} finally {",
+    "adapters": ["worktrees"],
+    "why": "A refused tree operation keeps its lock, so every later change of that tree fails."
+  },
+  {
+    "id": "resume-refused-after-reviewer",
+    "file": "shared/subagent-worktrees.ts",
+    "find": "record.borrowers?.some((b) => !b.released)",
+    "replace": "!!record.borrowers?.length",
+    "adapters": ["worktrees"],
+    "why": "Once a reviewer borrowed a tree, its creator can never resume in it."
+  },
+  {
+    "id": "resume-not-reattached",
+    "file": "shared/subagent-worktrees.ts",
+    "find": "childId: child.childId, released: false",
+    "replace": "childId: child.childId",
+    "adapters": ["worktrees"],
+    "why": "A resumed worker's tree stays released, so cleanup may remove it under the worker."
+  },
+  {
+    "id": "start-no-effect-keeps-intent",
+    "file": "workflows/delegated-goals.ts",
+    "find": "if (isDelegatedGoalNoEffectError(error)) {",
+    "replace": "if (isDelegatedGoalNoEffectError(error) && r.action === \"goals.resume\") {",
+    "adapters": ["goals"],
+    "why": "A Start that never started its coordinator blocks the Goal for good."
+  },
+  {
+    "id": "launch-intent-not-journaled",
+    "file": "workflows/delegated-goals.ts",
+    "find": "this.journal.save(copy([...pending.values()]));",
+    "replace": "",
+    "adapters": ["goals"],
+    "why": "A crash during a Goal launch forgets it, so a second coordinator can start."
+  },
+  {
+    "id": "intents-not-restored",
+    "file": "workflows/delegated-goals.ts",
+    "find": "journal.initial ?? []",
+    "replace": "[]",
+    "adapters": ["goals"],
+    "why": "A restarted Pi forgets the launch it was doing, so a Goal can run two coordinators."
+  },
+  {
+    "id": "observation-drops-status",
+    "file": "workflows/delegated-goals.ts",
+    "find": "entry.status;\n    applyObservedFields(entry, observed, OBSERVED_FIELDS);",
+    "replace": "entry.status;\n    applyObservedFields(entry, observed, PAUSE_OBSERVED_FIELDS);",
+    "adapters": ["goals"],
+    "why": "The Work tab shows a Goal as active after its coordinator blocked or completed it."
+  },
+  {
+    "id": "completion-redelivered",
+    "file": "background-job/index.ts",
+    "find": "if (await service.store.isNotified(id)) return;",
+    "replace": "",
+    "adapters": ["jobs"],
+    "why": "A job's completion reaches the agent again after it was reported."
+  },
+  {
+    "id": "watch-misses-last-byte",
+    "file": "background-job/watch-runner.mjs",
+    "find": "Math.max(0, start + s.size - w.offset)",
+    "replace": "Math.max(0, start + s.size - w.offset - 1)",
+    "adapters": ["jobs"],
+    "why": "A watch misses a match on the newest line until more output arrives."
+  },
+  {
+    "id": "watch-ignores-cancelled-job",
+    "file": "background-job/watch-runner.mjs",
+    "find": "\"failed\", \"cancelled\", \"lost\"].includes(r.status)",
+    "replace": "\"failed\", \"lost\"].includes(r.status)",
+    "adapters": ["jobs"],
+    "why": "A watch on a cancelled job never completes, so its wake never comes."
+  },
+  {
+    "id": "worker-cancel-skips-running-jobs",
+    "file": "shared/background-job.ts",
+    "find": "(record.status === \"running\" || record.status === \"starting\")",
+    "replace": "record.status === \"starting\"",
+    "adapters": ["jobs"],
+    "why": "Cancelling a worker leaves its running jobs behind with no owner."
+  },
+  {
+    "id": "resume-reuses-attempt-number",
+    "file": "subagent/headless-foreground.ts",
+    "find": "attempt: child.attempt + 1,",
+    "replace": "attempt: child.attempt,",
+    "adapters": ["attempts"],
+    "why": "A resumed task reuses the attempt number, so the results of two runs mix."
+  },
+  {
+    "id": "prompt-keeps-cancelled-flag",
+    "file": "subagent/headless-foreground.ts",
+    "find": "cancelled = false;\n        child.status = \"running\";\n        child.workerAlive",
+    "replace": "cancelled;\n        child.status = \"running\";\n        child.workerAlive",
+    "adapters": ["attempts"],
+    "why": "After one cancel, every later run of the worker is reported as cancelled."
+  },
+  {
+    "id": "death-leaves-worker-alive",
+    "file": "subagent/headless-foreground.ts",
+    "find": "settlement\";\n        }\n        child.workerAlive = false;",
+    "replace": "settlement\";\n        }",
+    "adapters": ["attempts"],
+    "why": "A crashed worker keeps showing as alive, so the task can't be resumed."
+  },
+  {
+    "id": "death-discards-report",
+    "file": "subagent/headless-foreground.ts",
+    "find": ": reportPath\n                    ? \"completed\"\n                    : \"lost\";",
+    "replace": ": \"lost\";",
+    "adapters": ["attempts"],
+    "why": "A worker that delivered and then exited is reported as lost."
+  },
+  {
+    "id": "cancelled-guidance-stays-pending",
+    "file": "subagent/guidance.ts",
+    "find": "this.cancel(frame.cancel, \"Worker explicitly cancelled guidance\", \"cancelled\");",
+    "replace": "this.waiters.delete(frame.cancel);",
+    "adapters": ["attempts"],
+    "why": "A cancelled run's guidance request stays open, so the user answers it for nothing."
+  }
+]

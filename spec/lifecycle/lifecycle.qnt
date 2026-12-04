@@ -239,6 +239,26 @@ module lifecycle {
     }
   }
 
+  // Runs that wait on a request until a cancel ends them: attemptStepFocus without replies,
+  // crashes or exits. With a request open, only a cancel can move the attempt on.
+  action attemptStepCancel = {
+    nondet a = Set(("t3", latest(s, "t3"))).oneOf()
+    nondet o = OUTCOMES.oneOf()
+    nondet k = Set("guidance", "question").oneOf()
+    any {
+      move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
+      move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")),
+      move("commit", canCommit(s, a), doCommit(s, a)),
+      move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
+      move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
+      move("settle", canSettleWith(s, a), doSettle(s, a, o)),
+      move("prompt", canPrompt(s, a), doPrompt(s, a)),
+      move("cancel", canCancel(s, a), doCancel(s, a)),
+      move("notify", canNotify(s, a), doNotify(s, a)),
+      move("request", canRequest(s, a, k) and requestsOf(s, a) == Set(), doRequest(s, a, k)),
+    }
+  }
+
   // The same without crashes, for longer traces that reach deeper states.
   action prEvents = any { ciGreen, mergePr, closePr }
   action treeStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
@@ -368,11 +388,25 @@ module lifecycle {
   val w_rolledBack = not(last == "rollback")
   val w_takeOver = not(last == "takeOver")
   val w_reconciled = not(last == "goalReconcile")
+  // A resume that never started its coordinator was reconciled.
+  val w_noEffectResumeReconciled = not(last == "goalReconcile" and s.goal.recorded > 0
+    and att(s, ("t1", latest(s, "t1"))).outcome == NoEffect)
+  // A launch intent outlived a parent restart while its coordinator runs.
+  val w_launchAcrossRestart = not(match s.goal.intent {
+    | NoIntent => false
+    | LaunchIntent(n) => s.up and s.goal.intentEpoch < s.epoch and att(s, ("t1", n)).proc
+  })
   val w_watchDrained = not(JOBS.exists(j =>
     s.watches.get(j).phase == WatchDone and s.watches.get(j).scanned >= 2))
   val w_jobNotified = not(JOBS.exists(j => job(s, j).notified))
   val w_workerJobReaped =
     not(JOBS.exists(j => job(s, j).phase == JobReaped and job(s, j).owner != Root))
+  // A worker was cancelled while it owned a job that the cancel ended.
+  val w_workerCancelEndsJob = not(last == "cancel" and JOBS.exists(j =>
+    job(s, j).phase == JobCancelled and job(s, j).owner != Root))
+  // A watch on a cancelled job finished.
+  val w_cancelledWatchDone = not(JOBS.exists(j =>
+    job(s, j).phase == JobCancelled and s.watches.get(j).phase == WatchDone))
   val w_requestAnswered = not(last == "reply")
   val w_goalWoke = not(last == "goalWake")
   val w_resumedLive = not(last == "goalResumeLive")

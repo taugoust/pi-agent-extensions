@@ -29,8 +29,13 @@
 //   parentRestart         a new parent process on the same state root
 //
 // After each step the adapter compares the real child with the model's attempt: whether its
-// process exists, its status against the phase and outcome, its reaped flag and its attempt
-// number. The first mismatch ends the trace.
+// process exists, its status against the phase and outcome, its reaped flag, its attempt
+// number and its open requests.
+//
+// After a mismatch listed in expected.json the trace goes on. A missed completion masks the
+// notifications of that attempt. Any other known mismatch masks the attempt: the rest of the
+// trace skips its moves and comparisons, and keeps checking later attempts of the task. An
+// unknown mismatch ends the trace.
 import {
   Driver,
   killAllWorkers,
@@ -48,6 +53,13 @@ export const step = "attemptStepFocus";
 // Each trace runs real Pi workers, so the budget is small. expected.json matches this budget.
 export const traces = 10;
 export const maxSteps = 20;
+// Rare states, one trace each: a crashed worker reaped and a resumed worker.
+export const witnesses = ["w_crashReaped", "w_resumedWorker"].map((invariant) => ({
+  invariant,
+  traces: 1,
+}));
+// A run where a cancel ends an open request.
+export const focused = [{ step: "attemptStepCancel", traces: 1, maxSteps: 20 }];
 // It needs a Pi binary: LIFECYCLE_DIFF_PI, PI_TUI_TEST_PI or `nix build .#pi`.
 export const sandbox = false;
 
@@ -87,8 +99,17 @@ class Mismatch extends Error {
     super(`${rule}: ${detail}`);
     this.rule = rule;
     this.detail = detail;
+    // The model attempt number the mismatch is about, when it is about one.
+    this.n = undefined;
   }
 }
+
+// Known rules that only mask an attempt's notifications.
+const NOTIFY_RULES = new Set([
+  "completion-not-notified",
+  "prompted-run-completion-not-notified",
+  "completion-lost-across-parent-restart",
+]);
 
 async function waitFor(predicate, timeoutMs, interval = 100) {
   const deadline = Date.now() + timeoutMs;
@@ -114,6 +135,14 @@ class Trace {
     // What every parent so far received. A crashed parent's results stay received.
     this.flights = {};
     this.notifications = new Map();
+    // Attempt numbers whose moves and comparisons are masked, and those whose notifications are.
+    this.masked = new Set();
+    this.notifyMasked = new Set();
+  }
+
+  // The attempt number a step acts on, if any.
+  stepAttempt(step) {
+    return step.picks.a?.[1];
   }
 
   startDriver() {
@@ -182,6 +211,15 @@ class Trace {
 
   // ---------------------------------------------------------------- Moves
   async apply(step) {
+    try {
+      return await this.applyMove(step);
+    } catch (error) {
+      if (error instanceof Mismatch) error.n ??= this.stepAttempt(step);
+      throw error;
+    }
+  }
+
+  async applyMove(step) {
     const { move, picks, state } = step;
     const a = picks.a;
     const n = a?.[1];
@@ -257,6 +295,7 @@ class Trace {
         return;
       }
       case "notify": {
+        if (this.notifyMasked.has(n)) return;
         const count = (this.notifies.get(n) ?? 0) + 1;
         this.notifies.set(n, count);
         const got = await waitFor(async () => (await this.completions(n)) >= count, 3_000);
@@ -364,38 +403,49 @@ class Trace {
 
   // ---------------------------------------------------------------- Projection
   async compare(step) {
-    const { move, state } = step;
-    for (const [key, attempt] of Object.entries(state.attempts)) {
+    for (const key of Object.keys(step.state.attempts)) {
       const n = Number(key.split("#")[1]);
-      const real = this.real.get(n);
-      if (!real) continue;
-      // Ground truth first: does the worker process exist?
-      let alive = workerAlive(real.directory);
-      if (alive && !attempt.proc)
-        alive = await waitFor(() => !workerAlive(real.directory), 5_000).then((gone) => !gone);
-      if (!alive && attempt.proc) {
-        // Give a just-started process a moment, then believe /proc.
-        await pause(200);
-        alive = workerAlive(real.directory);
+      if (this.masked.has(n)) continue;
+      try {
+        await this.compareAttempt(step, key, n);
+      } catch (error) {
+        if (error instanceof Mismatch) error.n ??= n;
+        throw error;
       }
-      if (attempt.proc && !alive) {
-        if (this.parentCrashed && !state.up)
-          throw new Mismatch(
-            "headless-worker-exits-when-parent-dies",
-            `${key} ${attempt.phase} lost its process with the parent`,
-          );
-        throw new Mismatch("worker-died-unexpectedly", `${key} ${attempt.phase} after ${move}`);
-      }
-      if (!attempt.proc && alive)
-        throw new Mismatch("worker-outlives-model", `${key} ${attempt.phase} after ${move}`);
-      if (!this.parentUp) continue;
-      const child = await this.childOf(n);
-      if (!child) throw new Mismatch("attempt-record-missing", key);
-      if (child.attempt !== n)
-        throw new Mismatch("attempt-number-differs", `${key} is real attempt ${child.attempt}`);
-      this.comparePhase(key, attempt, child, move);
-      await this.compareRequests(key, real, state, move);
     }
+  }
+
+  async compareAttempt(step, key, n) {
+    const { move, state } = step;
+    const attempt = state.attempts[key];
+    const real = this.real.get(n);
+    if (!real) return;
+    // Ground truth first: does the worker process exist?
+    let alive = workerAlive(real.directory);
+    if (alive && !attempt.proc)
+      alive = await waitFor(() => !workerAlive(real.directory), 5_000).then((gone) => !gone);
+    if (!alive && attempt.proc) {
+      // Give a just-started process a moment, then believe /proc.
+      await pause(200);
+      alive = workerAlive(real.directory);
+    }
+    if (attempt.proc && !alive) {
+      if (this.parentCrashed && !state.up)
+        throw new Mismatch(
+          "headless-worker-exits-when-parent-dies",
+          `${key} ${attempt.phase} lost its process with the parent`,
+        );
+      throw new Mismatch("worker-died-unexpectedly", `${key} ${attempt.phase} after ${move}`);
+    }
+    if (!attempt.proc && alive)
+      throw new Mismatch("worker-outlives-model", `${key} ${attempt.phase} after ${move}`);
+    if (!this.parentUp) return;
+    const child = await this.childOf(n);
+    if (!child) throw new Mismatch("attempt-record-missing", key);
+    if (child.attempt !== n)
+      throw new Mismatch("attempt-number-differs", `${key} is real attempt ${child.attempt}`);
+    this.comparePhase(key, attempt, child, move);
+    await this.compareRequests(key, real, state, move);
   }
 
   // Open requests: the model's against the parent broker's pending records for the child.
@@ -477,36 +527,54 @@ class Trace {
 }
 
 // ---------------------------------------------------------------- Contract
-export async function replay(steps, context) {
+export async function replay(steps, context, options = {}) {
+  const known = options.known ?? new Set();
   const trace = new Trace(context);
   const covered = [];
   const mismatches = [];
+  let lastStep = 0;
   try {
     for (const step of steps) {
+      const n = trace.stepAttempt(step);
+      if (n !== undefined && trace.masked.has(n)) continue;
       log(`step ${step.index} ${step.move}`, JSON.stringify(step.picks));
-      try {
-        await trace.apply(step);
-        await trace.compare(step);
-        covered.push(step.move);
-      } catch (error) {
-        // Anything but a mismatch is an adapter failure. Say where it happened.
-        if (!(error instanceof Mismatch)) {
-          error.message = `step ${step.index} ${step.move}: ${error.message}`;
-          throw error;
+      lastStep = step.index;
+      covered.push(step.move);
+      let stop = false;
+      // Apply, then compare. A known mismatch masks its part and the comparison runs again.
+      for (let round = 0, applied = false; round < 4; round++) {
+        try {
+          if (!applied) {
+            applied = true;
+            await trace.apply(step);
+          }
+          await trace.compare(step);
+          break;
+        } catch (error) {
+          // Anything but a mismatch is an adapter failure. Say where it happened.
+          if (!(error instanceof Mismatch)) {
+            error.message = `step ${step.index} ${step.move}: ${error.message}`;
+            throw error;
+          }
+          mismatches.push({
+            rule: error.rule,
+            step: step.index,
+            move: step.move,
+            detail: error.detail,
+          });
+          log("mismatch", error.rule, error.detail);
+          if (!known.has(error.rule) || error.n === undefined) {
+            stop = true;
+            break;
+          }
+          if (NOTIFY_RULES.has(error.rule)) trace.notifyMasked.add(error.n);
+          else trace.masked.add(error.n);
         }
-        covered.push(step.move);
-        mismatches.push({
-          rule: error.rule,
-          step: step.index,
-          move: step.move,
-          detail: error.detail,
-        });
-        log("mismatch", error.rule, error.detail);
-        break;
       }
+      if (stop) break;
     }
   } finally {
     await trace.close();
   }
-  return { mismatches, covered: [...new Set(covered)] };
+  return { mismatches, covered: [...new Set(covered)], lastStep };
 }
