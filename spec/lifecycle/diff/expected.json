@@ -55,6 +55,11 @@
     "issue": "#378"
   },
   {
+    "adapter": "jobs",
+    "rule": "seal-refused-by-idle-watch-runner",
+    "bug": "A worker's idle watch runner blocks its prepare_reap"
+  },
+  {
     "adapter": "attempts",
     "rule": "crashed-headless-worker-not-reapable",
     "issue": "#370"

@@ -760,12 +760,16 @@ const moves = {
       await inst.controller.prepareReap(async () => {});
     } catch (error) {
       const message = String(error?.message ?? error);
-      const rule = /active watches/.test(message)
-        ? "seal-refused-by-active-watch"
-        : /active\/starting/.test(message)
-          ? "seal-refused-by-running-job"
-          : "real-refused-seal";
-      throw new Refused(rule, { attempt: key, error: message.slice(0, 400) });
+      const runners = idleRunnersBlocking(t, inst, message);
+      if (!runners.length) throw sealRefusal(key, message);
+      // The worker's own watch runner outlives its last watch by 15 seconds
+      // (watch-runner.mjs serveWatches) and blocks the seal meanwhile. A known rule lets the
+      // runner exit as it would, then seals again.
+      const detail = { attempt: key, error: message.slice(0, 400) };
+      if (!t.known.has(IDLE_RUNNER_RULE)) throw new Refused(IDLE_RUNNER_RULE, detail);
+      t.noted.push({ rule: IDLE_RUNNER_RULE, detail });
+      await finishRunners(t, runners);
+      await refuseSeal(key, () => inst.controller.prepareReap(async () => {}));
     }
     killInstance(t, key);
   },
@@ -906,6 +910,57 @@ const moves = {
   },
 };
 
+const IDLE_RUNNER_RULE = "seal-refused-by-idle-watch-runner";
+
+function sealRefusal(key, message) {
+  const rule = /active watches/.test(message)
+    ? "seal-refused-by-active-watch"
+    : /active\/starting/.test(message)
+      ? "seal-refused-by-running-job"
+      : "real-refused-seal";
+  return new Refused(rule, { attempt: key, error: message.slice(0, 400) });
+}
+
+async function refuseSeal(key, operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    throw sealRefusal(key, String(error?.message ?? error));
+  }
+}
+
+/**
+ * The jobs a refused seal names, when every one is the session's own watch runner service and
+ * none of the session's watches still runs. Otherwise an empty list.
+ */
+function idleRunnersBlocking(t, inst, message) {
+  if (!/active\/starting/.test(message)) return [];
+  const ids = message.match(/job-[0-9a-f]{24}/g) ?? [];
+  const runners = ids.map((id) => readJson(jobPath(t, id, "metadata.json")));
+  const isRunner = (metadata) =>
+    metadata?.infrastructure === true &&
+    metadata.sessionId === inst.sessionId &&
+    metadata.name === "Persistent log watch service";
+  if (!ids.length || !runners.every(isRunner)) return [];
+  const watching = [...t.watches.values()].some(
+    (watch) =>
+      watch.sessionId === inst.sessionId &&
+      t.modules.watchRunner.readWatch(watchFile(t, watch)).status === "running",
+  );
+  return watching ? [] : ids;
+}
+
+/** The runner exits once it idled long enough, and its job completes. */
+async function finishRunners(t, ids) {
+  for (const id of ids)
+    await t.store.publishResult(id, {
+      schemaVersion: 1,
+      status: "completed",
+      exitCode: 0,
+      finishedAt: new Date().toISOString(),
+    });
+}
+
 function canAct(s, key) {
   if (key === "Root") return s.up;
   const a = modelAttempt(s, key);
@@ -961,6 +1016,9 @@ export async function replay(steps, context, options = {}) {
   const known = options.known ?? new Set();
   const masks = { jobs: new Set(), notified: new Set(), watches: new Set() };
   const t = newTrace(context);
+  // Known mismatches a move noted and resynced on its own.
+  t.known = known;
+  t.noted = [];
   const mismatches = [];
   const covered = new Set();
   let lastStep = 0;
@@ -981,6 +1039,7 @@ export async function replay(steps, context, options = {}) {
         if (!(error instanceof Refused)) throw error;
         mismatch = { rule: error.rule, detail: error.detail };
       }
+      for (const noted of t.noted.splice(0)) mismatches.push({ ...noted, ...at });
       // A known mismatch masks what it is about, then the comparison runs on the rest.
       if (mismatch) {
         mismatches.push({ ...mismatch, ...at });

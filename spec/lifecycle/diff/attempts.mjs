@@ -337,6 +337,7 @@ class Trace {
         try {
           await this.driver.request("answer", { childId: real.childId });
         } catch (error) {
+          if (this.requestEndedWithWorker(step, error.message)) return;
           throw new Mismatch("reply-refused", error.message);
         }
         return;
@@ -376,9 +377,31 @@ class Trace {
     }
   }
 
+  // A dead worker's request ends when its connection drops, before the manager observes the
+  // death that ends it in the model (see compareRequests). A reply in between finds nothing.
+  requestEndedWithWorker(step, text) {
+    const key = `t3#${step.picks.a[1]}`;
+    const gone = step.before?.attempts[key]?.proc === false;
+    return gone && /No pending guidance request/.test(text);
+  }
+
+  // A parent's launch or resume is one foreground tool call. It makes its next call only after
+  // that one returned, and the manager holds the task's resume lock until then. The call
+  // returns a moment after its run ends, so let it before resuming again. A crashed parent's
+  // calls never return, and the new parent holds no lock for them.
+  async previousCallsReturned(previous) {
+    const open = (real) => !real.restarted && this.flights[real.flight]?.state === "pending";
+    const pending = () => previous.some(([, real]) => open(real));
+    await waitFor(async () => {
+      await this.snapshot();
+      return !pending();
+    }, 10_000);
+  }
+
   async commit(n) {
     const previous = [...this.real.entries()].filter(([m]) => m < n).sort((x, y) => y[0] - x[0]);
     const key = `attempt-${n}`;
+    if (previous.length && this.parentUp) await this.previousCallsReturned(previous);
     let started;
     try {
       started = previous.length
@@ -447,12 +470,21 @@ class Trace {
     if (!attempt.proc && alive)
       throw new Mismatch("worker-outlives-model", `${key} ${attempt.phase} after ${move}`);
     if (!this.parentUp) return;
-    const child = await this.childOf(n);
+    let child = await this.childOf(n);
     if (!child) throw new Mismatch("attempt-record-missing", key);
+    if (attempt.phase === "Running" && attempt.proc && !ACTIVE.includes(child.status))
+      child = await this.freshRunningView(n, child);
     if (child.attempt !== n)
       throw new Mismatch("attempt-number-differs", `${key} is real attempt ${child.attempt}`);
     this.comparePhase(key, attempt, child, move);
     await this.compareRequests(key, real, state, move);
+  }
+
+  // A refresh between a prompt and the start of its turn still reads the last run's report, so
+  // the parent may briefly see a prompted run as settled. The next refresh shows it active.
+  async freshRunningView(n, child) {
+    const fresh = await this.settleOn(n, (c) => ACTIVE.includes(c.status), 3_000);
+    return fresh ?? child;
   }
 
   // Open requests: the model's against the parent broker's pending records for the child.

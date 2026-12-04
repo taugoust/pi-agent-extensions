@@ -319,6 +319,26 @@ module scenarios {
       .then(move("jobReap", canJobReap(s, "j2"), doJobReap(s, "j2")))
       .expect(s.watches.get("j2") == { phase: WatchDone, scanned: 3 })
 
+  // A worker whose watch is done seals at once. Its watch runner must not hold the seal up.
+  run finishedWatchLetsTheWorkerSealTest =
+    init
+      .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+      .then(move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")))
+      .then(move("commit", canCommit(s, p1), doCommit(s, p1)))
+      .then(move("releaseGate", canReleaseGate(s, p1), doReleaseGate(s, p1)))
+      .then(move("firstPrompt", canFirstPrompt(s, p1), doFirstPrompt(s, p1)))
+      .then(move("jobStart", canJobStart(s, "j1", ByAttempt(p1)),
+        doJobStart(s, "j1", ByAttempt(p1))))
+      .then(move("watch", canWatch(s, "j1"), doWatch(s, "j1")))
+      .then(move("jobOutput", canJobOutput(s, "j1"), doJobOutput(s, "j1")))
+      .then(move("jobFinish", canJobFinish(s, "j1"), doJobFinish(s, "j1")))
+      .then(move("scan", canScan(s, "j1"), doScan(s, "j1")))
+      .then(move("watchDone", canWatchDone(s, "j1"), doWatchDone(s, "j1")))
+      .then(move("cancel", canCancel(s, p1), doCancel(s, p1)))
+      .then(move("requestExit", canRequestExit(s, p1), doRequestExit(s, p1)))
+      .then(move("seal", canSeal(s, p1), doSeal(s, p1)))
+      .expect(att(s, p1).sealed and not(att(s, p1).proc) and safety)
+
   // #375: an idle decision blocks prompts and exit until the owner answers, and cancelling
   // the worker ends it instead of leaving it stuck.
   run idleDecisionIsCancelledTest =
