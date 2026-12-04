@@ -1,0 +1,121 @@
+[
+  {
+    "name": "take a lock over from a live holder",
+    "file": "ops.qnt",
+    "find": ["    holderDead(x, holderOf(x, l)),"],
+    "replace": ["    true,"],
+    "invariant": "locksOwned"
+  },
+  {
+    "name": "finish an operation without giving its locks back",
+    "file": "ops.qnt",
+    "find": ["    setOp(x1, p, IDLE)", "  }"],
+    "replace": ["    setOp(x, p, IDLE)", "  }"],
+    "invariant": "noLeakedLocks"
+  },
+  {
+    "name": "a restarted process is the same incarnation",
+    "file": "ops.qnt",
+    "find": ["    setProc(x, p, proc(x, p).with(\"up\", true).with(\"inc\", proc(x, p).inc + 1)"],
+    "replace": ["    setProc(x, p, proc(x, p).with(\"up\", true)"],
+    "invariant": "noLeakedLocks"
+  },
+  {
+    "name": "start without the limit",
+    "file": "ops.qnt",
+    "find": ["    if (activeJobs(x) >= LIMIT) finish(x, p).with(\"refused\", x.refused + 1)"],
+    "replace": ["    if (false) finish(x, p).with(\"refused\", x.refused + 1)"],
+    "invariant": "limitHolds"
+  },
+  {
+    "name": "cleanup deletes a directory that still exists",
+    "file": "ops.qnt",
+    "find": ["    val keep = r.dir == DirLive or r.dir == DirNone"],
+    "replace": ["    val keep = r.dir == DirNone or r.intent == NoIntent"],
+    "invariant": "noLiveDelete"
+  },
+  {
+    "name": "cleanup keeps the tombstone",
+    "file": "ops.qnt",
+    "find": ["    val dir = if (keep) r.dir else DirGone"],
+    "replace": ["    val dir = r.dir"],
+    "invariant": "recoverable"
+  },
+  {
+    "name": "reap a job without a result",
+    "file": "ops.qnt",
+    "find": ["      visible(x1, j),", "      terminal(r.result),"],
+    "replace": ["      visible(x1, j),"],
+    "invariant": "removalAuthorized"
+  },
+  {
+    "name": "rename before writing the intent",
+    "file": "ops.qnt",
+    "find": ["      stage(setJob(x, j, r.with(\"intent\", Pending)), p, \"intent\")"],
+    "replace": ["      stage(setJob(x, j, r.with(\"dir\", DirTomb)), p, \"tomb\")"],
+    "invariant": "tombHasIntent"
+  },
+  {
+    "name": "reap closes only a pane recorded in launch.json",
+    "file": "ops.qnt",
+    "find": ["      val closePane = not(fast)"],
+    "replace": ["      val closePane = not(fast) and r.launch"],
+    "test": "starterCrashPaneTest"
+  },
+  {
+    "name": "a read returns the half-read record of a job reaped meanwhile",
+    "file": "ops.qnt",
+    "find": ["    if (r.dir != DirLive) finish(recordView(x, p, j, VGone, o.seen), p)"],
+    "replace": [
+      "    if (r.dir != DirLive) finish(recordView(x, p, j, VStatus(\"starting\"), o.seen), p)"
+    ],
+    "test": "tornReadTest"
+  },
+  {
+    "name": "a read reports its own guess instead of the published result",
+    "file": "ops.qnt",
+    "find": ["      finish(recordView(x1, p, j, job(x1, j).result.statusView(), o.seen), p)"],
+    "replace": ["      finish(recordView(x1, p, j, VStatus(\"lost\"), o.seen), p)"],
+    "test": "readerReportsDurableTest"
+  },
+  {
+    "name": "a cancel request relabels a natural exit",
+    "file": "ops.qnt",
+    "find": ["    if (r.cancel and not(r.naturalExit)) \"cancelled\""],
+    "replace": ["    if (r.cancel) \"cancelled\""],
+    "invariant": "naturalExitKept"
+  },
+  {
+    "name": "output marks an unfinished job",
+    "file": "ops.qnt",
+    "find": [
+      "      if (terminal(r.result))",
+      "        finish(setJob(x1, j, r",
+      "          .with(\"notified\", true)"
+    ],
+    "replace": [
+      "      if (true)",
+      "        finish(setJob(x1, j, r",
+      "          .with(\"notified\", true)"
+    ],
+    "invariant": "marksFollowResult"
+  },
+  {
+    "name": "a runner ignores its dead starter",
+    "file": "ops.qnt",
+    "find": ["      if (job(acc, j).runner == RGate and job(acc, j).owner == mine) {"],
+    "replace": ["      if (false) {"],
+    "invariant": "recoverable"
+  },
+  {
+    "name": "cancel publishes over a natural result",
+    "file": "ops.qnt",
+    "find": ["    if (terminal(r.result)) finish(x, p)", "    else if (isExited(r.runner))"],
+    "replace": [
+      "    if (terminal(r.result))",
+      "      finish(setJob(x, j, r.with(\"result\", Done(\"cancelled\"))), p)",
+      "    else if (isExited(r.runner))"
+    ],
+    "invariant": "resultNeverChanges"
+  }
+]

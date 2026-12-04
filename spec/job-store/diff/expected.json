@@ -1,0 +1,32 @@
+[
+  {
+    "adapter": "store",
+    "rule": "view@readProbe",
+    "issue": "unfiled: torn read, get returns the half-read record of a job reaped meanwhile",
+    "explanation": "manager.get keeps inspect's record when only the removal intent is left"
+  },
+  {
+    "adapter": "store",
+    "rule": "pane@reapCheck",
+    "issue": "unfiled: a pane without launch.json is never closed",
+    "explanation": "reapLocked calls backend.reap only through launch.json (manager.ts:2069)"
+  },
+  {
+    "adapter": "store",
+    "rule": "result@runnerPublish",
+    "issue": "unfiled: B6, a cancel request after the command exited relabels it cancelled",
+    "explanation": "the runner reads cancel-requested in its close handler (runner.mjs:420-433)"
+  },
+  {
+    "adapter": "store-calm",
+    "rule": "result@runnerPublish",
+    "issue": "unfiled: B6, a cancel request after the command exited relabels it cancelled",
+    "explanation": "the runner reads cancel-requested in its close handler (runner.mjs:420-433)"
+  },
+  {
+    "adapter": "store-calm",
+    "rule": "result@cancelKill",
+    "issue": "unfiled: B6, a cancel request after the command exited relabels it cancelled",
+    "explanation": "cancel lets the exited runner publish, and it reads the marker"
+  }
+]
