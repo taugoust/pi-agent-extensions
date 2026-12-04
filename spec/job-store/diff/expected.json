@@ -1,31 +1,31 @@
 [
   {
     "adapter": "store",
-    "rule": "view@readProbe",
+    "rule": "view-torn@readProbe",
     "issue": "#393",
     "explanation": "manager.get keeps inspect's record when only the removal intent is left"
   },
   {
     "adapter": "store",
-    "rule": "pane@reapCheck",
+    "rule": "pane-unlaunched@reapCheck",
     "issue": "#394",
     "explanation": "reapLocked calls backend.reap only through launch.json (manager.ts:2069)"
   },
   {
     "adapter": "store",
-    "rule": "result@runnerPublish",
+    "rule": "result-cancel-after-exit@runnerPublish",
     "issue": "#395",
     "explanation": "the runner reads cancel-requested in its close handler (runner.mjs:420-433)"
   },
   {
     "adapter": "store-calm",
-    "rule": "result@runnerPublish",
+    "rule": "result-cancel-after-exit@runnerPublish",
     "issue": "#395",
     "explanation": "the runner reads cancel-requested in its close handler (runner.mjs:420-433)"
   },
   {
     "adapter": "store-calm",
-    "rule": "result@cancelKill",
+    "rule": "result-cancel-after-exit@cancelKill",
     "issue": "#395",
     "explanation": "cancel lets the exited runner publish, and it reads the marker"
   }

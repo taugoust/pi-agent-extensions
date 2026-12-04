@@ -185,6 +185,13 @@ const manager = new BackgroundJobManager(store, backend);
 
 const view = (record) => ({ status: record.status, result: record.result?.status });
 
+// Like store.ts withOwnedLockAt.
+function retiredPrefix(lockName) {
+  for (const kind of [".session-lock-", ".job-lock-", ".pane-lock-"])
+    if (lockName.startsWith(kind)) return `${kind}retired-`;
+  return `${lockName}-retired-`;
+}
+
 async function run(op, args) {
   switch (op) {
     case "start":
@@ -206,6 +213,9 @@ async function run(op, args) {
         : await manager.reap(args.id);
     case "cleanup":
       return await store.initialize();
+    case "probeLock":
+      // What every lock waiter does each round: take the lock over if its holder is dead.
+      return await store.releaseDeadLockOwner(args.path, retiredPrefix(basename(args.path)));
     default:
       throw new Error(`unknown op ${op}`);
   }

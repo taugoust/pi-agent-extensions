@@ -14,12 +14,21 @@ import { fileURLToPath } from "node:url";
 
 export const name = "store";
 export const step = "step";
-export const traces = 30;
+export const traces = 24;
 export const maxSteps = 30;
 // Also replay one trace per scenario test: the deep, deterministic interleavings.
 export const scenarios = true;
 // Needs only node, bash and mkfifo, so it runs in the nix sandbox too.
 export const sandbox = true;
+// Rare states with crashes. A trace that reaches each one is replayed too.
+export const witnesses = [
+  "w_steal",
+  "w_stealWhileRunning",
+  "w_receipt",
+  "w_lost",
+  "w_strandedIntent",
+  "w_graceLiveRead",
+];
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
@@ -134,6 +143,30 @@ function untilFor(proc) {
   if (!event) throw new Error(`no event for ${op.kind}/${op.stage}`);
   return { event, nth: event === "locked:retention" && !op.fast ? 2 : 1 };
 }
+
+// The name of a field mismatch. Known bugs get their own name when the real and the model state
+// show their signature, so another bug in the same field still counts as new.
+//   pane-unlaunched           a pane stays after reap, and the job never had launch.json (#394)
+//   result-cancel-after-exit  cancelled, though the command exited before the request (#395)
+function classify(field, real, model, before) {
+  if (field === "pane" && real.pane && !model.pane && before && !before.launch)
+    return "pane-unlaunched";
+  const cancelledLate =
+    real.result?.value === "cancelled" &&
+    tag(model.result) === "Done" &&
+    model.result.value !== "cancelled" &&
+    model.cancel &&
+    model.naturalExit;
+  if (field === "result" && cancelledLate) return "result-cancel-after-exit";
+  return field;
+}
+
+// Which fields a known mismatch breaks for the rest of its trace.
+const MASKS = {
+  "pane-unlaunched": ["pane"],
+  "result-cancel-after-exit": ["result"],
+  "view-torn": [],
+};
 
 const BEGIN = new Set([
   "startBegin",
@@ -328,7 +361,8 @@ class Run {
       : {};
     const j = st.picks.j ?? (op.job || (p && after.procs[p].viewJob) || changedJob);
     const id = this.jobs[j]?.id;
-    delete this.done[p];
+    // Only the operation that ends in this move reports what it returned.
+    this.done = {};
     switch (move) {
       case "crash":
         return void (await this.crash(p));
@@ -379,6 +413,7 @@ class Run {
         message = { op: "reap", args: { id, mode: st.picks.mode ?? proc.op.mode } };
       else message = { op: "cleanup", args: {} };
       this.op = { ...this.op, [p]: message.op };
+      this.lastJob = { ...this.lastJob, [p]: j };
       mismatch = await this.drive(p, { type: "op", ...message }, proc, move);
     } else {
       // A cancel signals a runner whose command already exited. That runner would publish
@@ -404,6 +439,7 @@ class Run {
       cancel: fs.existsSync(join(dir, "cancel-requested")),
       notified: fs.existsSync(join(dir, "notified")),
       retrieved: fs.existsSync(join(dir, "retrieved-at")),
+      intentResult: intent?.result?.status,
       intent: !intent
         ? "NoIntent"
         : intent.cleanedAt === undefined
@@ -442,6 +478,18 @@ class Run {
     return this.names.get(pid) ?? `pid ${pid}`;
   }
 
+  // Fields of one job that a known mismatch already broke. They are not compared again.
+  masked(j, field) {
+    return this.masks?.has(`${j}.${field}`) ?? false;
+  }
+
+  mask(j, field) {
+    this.masks ??= new Set();
+    this.masks.add(`${j}.${field}`);
+    // A read or a removal intent reports the result, so they diverge with it.
+    if (field === "result") for (const f of ["view", "intentResult"]) this.masks.add(`${j}.${f}`);
+  }
+
   async compare(st) {
     const after = st.state;
     const known = Object.entries(after.jobs).filter(([j, r]) => r.dir !== "DirNone" && j);
@@ -460,12 +508,16 @@ class Run {
         const real = this.realJob(this.jobs[j].id);
         return (
           real.runner === runnerAlive(r.runner) &&
-          (r.dir !== "DirLive" || same(real.result, r.result)) &&
+          (r.dir !== "DirLive" || this.masked(j, "result") || same(real.result, r.result)) &&
           (tag(r.runner) !== "RRun" || real.command)
         );
       }),
     );
     const diffs = [];
+    // What a read, a cancel or an intent reports follows the result. When the result itself
+    // differs, only that is reported.
+    const resultDiffers = (j) =>
+      diffs.some((diff) => diff.job === j && diff.field.startsWith("result"));
     for (const [j, r] of known) {
       const real = this.realJob(this.jobs[j].id);
       const model = {
@@ -484,13 +536,24 @@ class Run {
           ? Object.keys(model)
           : ["dir", "intent", "runner", "pane"];
       for (const field of fields)
-        if (!same(real[field], model[field]))
+        if (!this.masked(j, field) && !same(real[field], model[field]))
           diffs.push({
-            field,
+            field: classify(field, real, r, st.before.jobs[j]),
+            job: j,
             detail:
               `${j}.${field}: real ${JSON.stringify(real[field])}, ` +
               `model ${JSON.stringify(model[field])}`,
           });
+      // A removal intent holds the job's published result, so a reader gets that one.
+      const served = ["Pending", "Receipt"].includes(r.intent) && tag(r.result) === "Done";
+      if (served && real.intentResult && !this.masked(j, "intentResult") && !resultDiffers(j)) {
+        if (real.intentResult !== r.result.value)
+          diffs.push({
+            field: "intentResult",
+            job: j,
+            detail: `${j} intent result: real ${real.intentResult}, model ${r.result.value}`,
+          });
+      }
     }
     for (const [key, holder] of Object.entries(after.locks)) {
       const path = this.lockPath(key);
@@ -501,12 +564,72 @@ class Run {
     }
     for (const p of PROCS) {
       const done = this.done[p];
-      if (!done || this.op?.[p] !== "read") continue;
-      const view = after.procs[p].view;
-      const real = !done.ok ? `error ${done.error}` : done.value.gone ? "VGone" : done.value.status;
-      const model = tag(view) === "VGone" ? "VGone" : view.value;
-      if (real !== model)
-        diffs.push({ field: "view", detail: `${p} read: real ${real}, model ${model}` });
+      if (!done) continue;
+      if (this.op?.[p] === "read") {
+        const j = after.procs[p].viewJob;
+        if (this.masked(j, "view") || resultDiffers(j)) continue;
+        const view = after.procs[p].view;
+        const real = !done.ok
+          ? `error ${done.error}`
+          : done.value.gone
+            ? "VGone"
+            : done.value.status;
+        const model = tag(view) === "VGone" ? "VGone" : view.value;
+        const torn = model === "VGone" && ["starting", "running"].includes(real);
+        if (real !== model)
+          diffs.push({
+            field: torn ? "view-torn" : "view",
+            job: j,
+            detail: `${p} read: real ${real}, model ${model}`,
+          });
+      } else if (this.op?.[p] === "cancel") {
+        // What cancel returns is the durable result, like a read.
+        const j = this.lastJob?.[p];
+        const r = after.jobs[j];
+        if (!j || !r || r.dir !== "DirLive" || tag(r.result) !== "Done") continue;
+        if (this.masked(j, "view") || resultDiffers(j)) continue;
+        const real = done.ok ? done.value.status : `error ${done.error}`;
+        if (real !== r.result.value)
+          diffs.push({
+            field: "cancelView",
+            job: j,
+            detail: `${p} cancel returned ${real}, model result ${r.result.value}`,
+          });
+      }
+    }
+    return diffs;
+  }
+
+  // A lock a live process holds must stay its own when another process checks it for a dead
+  // holder, as every waiter does each round (store.ts releaseDeadLockOwner). The model never
+  // moves into a refused acquire, so without this a stolen live lock would go unnoticed.
+  async probeLocks(after) {
+    const idle = PROCS.filter(
+      (q) => after.procs[q].up && after.procs[q].op.kind === "idle" && !this.actors[q]?.exited,
+    );
+    const diffs = [];
+    for (const [key, holder] of Object.entries(after.locks)) {
+      if (tag(holder) !== "LkHeld") continue;
+      const [owner, inc] = holder.value;
+      const live = after.procs[owner]?.up && after.procs[owner].inc === inc;
+      const prober = idle.find((q) => q !== owner);
+      const path = this.lockPath(key);
+      // One probe per holder is enough: the answer can't change while it holds the lock.
+      const probe = `${key} ${holderName(holder)}`;
+      if (!live || !prober || !path || this.probed?.has(probe)) continue;
+      this.probed ??= new Set();
+      this.probed.add(probe);
+      const actor = this.actors[prober];
+      actor.child.send({ type: "op", op: "probeLock", args: { path }, until: null });
+      const reply = await this.next(actor);
+      if (reply.type !== "done" || !reply.ok)
+        return [{ field: "op", detail: `lock probe by ${prober}: ${reply.error ?? reply.type}` }];
+      const real = this.realHolder(path);
+      if (real !== holderName(holder))
+        diffs.push({
+          field: "lockStolen",
+          detail: `${key}: held by live ${holderName(holder)}, ${prober} probed it, now ${real}`,
+        });
     }
     return diffs;
   }
@@ -526,7 +649,25 @@ class Run {
   }
 }
 
-export async function replay(steps) {
+// The rules expected.json lists for an adapter, with an explanation.
+export function knownRules(adapter) {
+  const expected = JSON.parse(fs.readFileSync(join(here, "expected.json"), "utf8"));
+  return new Set(
+    expected
+      .filter((entry) => entry.adapter === adapter && !entry.unexplained)
+      .map((entry) => entry.rule),
+  );
+}
+
+export function setup() {
+  return { known: knownRules(name) };
+}
+
+// Replays one trace. A mismatch of a known rule in a job's state does not end the trace: the
+// fields it broke are masked for that job, and everything else is still compared. Any other
+// mismatch ends the trace. Each known mismatch counts the steps replayed after it.
+export async function replay(steps, context = {}) {
+  const known = context.known ?? new Set();
   const run = new Run();
   const mismatches = [];
   const covered = new Set();
@@ -537,16 +678,22 @@ export async function replay(steps) {
       const outcome = await run.apply(st);
       if (outcome?.skip) continue;
       covered.add(st.move);
-      const diffs = outcome?.mismatch ? [outcome.mismatch] : await run.compare(st);
-      if (diffs.length) {
-        const [first] = diffs;
-        mismatches.push({
-          rule: `${first.field}@${st.move}`,
-          step: st.index,
-          move: st.move,
-          detail: diffs.map((diff) => diff.detail).join("; "),
-        });
+      for (const mismatch of mismatches) mismatch.replayedAfter++;
+      let diffs = outcome?.mismatch ? [outcome.mismatch] : await run.compare(st);
+      if (diffs.length === 0) diffs = await run.probeLocks(st.state);
+      if (diffs.length === 0) continue;
+      const rule = (diff) => `${diff.field}@${st.move}`;
+      const unknown = diffs.find((diff) => !diff.job || !known.has(rule(diff)));
+      const detail = diffs.map((diff) => diff.detail).join("; ");
+      if (unknown) {
+        mismatches.push({ rule: rule(unknown), step: st.index, move: st.move, detail });
         break;
+      }
+      for (const diff of diffs) {
+        for (const field of MASKS[diff.field] ?? [diff.field]) run.mask(diff.job, field);
+        if (mismatches.some((m) => m.rule === rule(diff) && m.step === st.index)) continue;
+        const entry = { rule: rule(diff), step: st.index, move: st.move, detail };
+        mismatches.push({ ...entry, known: true, replayedAfter: 0 });
       }
     }
   } finally {

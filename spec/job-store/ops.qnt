@@ -33,6 +33,10 @@ module ops {
 
   pure def stage(x: S, p: str, st: str): S = setOp(x, p, opOf(x, p).with("stage", st))
 
+  // A ghost: remember that a rare thing happened, so a witness can ask for a trace through it.
+  //   clockRestarted  an auto-reap gave up because the output was read since it began
+  pure def note(x: S, event: str): S = x.with("events", x.events.union(Set(event)))
+
   // ---------------------------------------------------------------- Results
   // First writer wins. A runner still at its launch gate sees the result and gives up.
   pure def publish(x: S, j: str, st: str): S = {
@@ -422,7 +426,8 @@ module ops {
       o.mode == "tool" or (r.retrieved and r.launch and r.retrievals == o.mark),
       fast or not(runnerAlive(r.runner)),
     }
-    if (not(ok)) finish(x1, p)
+    val restarted = o.mode == "expired" and r.retrievals != o.mark
+    if (not(ok)) finish(if (restarted) note(x1, "clockRestarted") else x1, p)
     else {
       val closePane = not(fast)
       val r2 = r.with("decided", true).with("pane", if (closePane) false else r.pane)
