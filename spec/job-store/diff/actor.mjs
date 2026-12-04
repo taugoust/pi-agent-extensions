@@ -100,8 +100,8 @@ const panePath = (id) => join(ctl, `pane-${id}`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // tmux stands in for a pane registry in CTL. The runner is the real runner.mjs.
-// A pane stays (dead) after its runner exits, like remain-on-exit, until kill or reap.
-const backend = {
+// A pane stays (dead) after its runner exits, like remain-on-exit, until a reap closes it.
+const fakeBackend = {
   async launch(id, cwd, jobDir, shell) {
     await event("launching", { id });
     const child = spawn(
@@ -125,8 +125,8 @@ const backend = {
       await sleep(10);
     }
     // A runner that finds a result or a cancel request at its gate exits at once. The real
-    // backend then fails its identity check and kills the pane, or the starter kills it after
-    // launch.json. Both end the start with no pane. Take the first, deterministically.
+    // backend then fails its identity check and kills the pane, or it wins the race, and the
+    // starter writes launch.json and kills the runner. Take the first, deterministically.
     if (["cancel-requested", "result.json"].some((name) => fs.existsSync(join(jobDir, name)))) {
       while (alive(child.pid)) await sleep(5);
     }
@@ -159,6 +159,7 @@ const backend = {
     if (!fs.existsSync(panePath(id)) || !alive(launch.panePid)) throw new Error("pane is dead");
     process.kill(launch.panePid, signal);
   },
+  // Like TmuxBackend.kill, it keeps the dead pane for inspection.
   async kill(id, launch) {
     if (alive(launch.panePid)) {
       try {
@@ -166,7 +167,6 @@ const backend = {
       } catch {}
       while (alive(launch.panePid)) await sleep(5);
     }
-    fs.rmSync(panePath(id), { force: true });
   },
   async reap(id, launch) {
     if (!fs.existsSync(panePath(id))) return;
@@ -180,7 +180,37 @@ const backend = {
   },
 };
 
+// The real TmuxBackend on the test's private tmux server, stopping at the same events. The pane
+// command is a wrapper (CTL/node-runner) that records the runner pid and preloads the hook.
+async function tmuxBackend() {
+  const { TmuxBackend } = await import(moduleUrl("tmux.ts"));
+  const real = new TmuxBackend(store, process.env.DIFF_TMUX, join(ctl, "node-runner"), runnerPath);
+  return {
+    async launch(id, cwd, jobDir, shell, options) {
+      await event("launching", { id });
+      const launch = await real.launch(id, cwd, jobDir, shell, options);
+      await event("spawned", { id });
+      return launch;
+    },
+    async paneState(id, launch) {
+      const state = await real.paneState(id, launch);
+      await event("probe");
+      return state;
+    },
+    capture: (id, launch) => real.capture(id, launch),
+    async signal(id, launch, signal) {
+      await event("signalling");
+      await real.signal(id, launch, signal);
+    },
+    requestKill: (id, launch) => real.requestKill(id, launch),
+    kill: (id, launch) => real.kill(id, launch),
+    reap: (id, launch) => real.reap(id, launch),
+    attachCommand: (launch) => real.attachCommand(launch),
+  };
+}
+
 const store = new JobStore(join(root, "state"), join(root, "runtime"));
+const backend = process.env.DIFF_BACKEND === "tmux" ? await tmuxBackend() : fakeBackend;
 const manager = new BackgroundJobManager(store, backend);
 
 const view = (record) => ({ status: record.status, result: record.result?.status });

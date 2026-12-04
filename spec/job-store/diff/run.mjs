@@ -21,7 +21,8 @@
 // refuses something the model allows. Every rule must be listed in expected.json with the issue
 // or design change that explains it. An unlisted rule fails the run, and so does a rule listed
 // with "unexplained": true. So does a listed rule that no trace hit any more, which usually
-// means the code was fixed and the entry can go. A trace goes on after a known mismatch, so
+// means the code was fixed and the entry can go, unless the entry is "optional": a race the
+// test can't steer, which need not come up in every run. A trace goes on after a known mismatch, so
 // one frequent bug doesn't hide the rest of the trace.
 //
 // --long replays 10 times the traces, each half as long again, and more witness traces, from a
@@ -154,7 +155,10 @@ for (const name of adapters) {
   const unexpected = [...seen.keys()].filter(
     (rule) => !known.some((entry) => entry.rule === rule && !entry.unexplained),
   );
-  const stale = known.filter((entry) => !seen.has(entry.rule)).map((entry) => entry.rule);
+  // An optional rule is a race the test can't steer. It need not come up in every run.
+  const stale = known
+    .filter((entry) => !entry.optional && !seen.has(entry.rule))
+    .map((entry) => entry.rule);
   report.adapters[name] = {
     replayed,
     witnesses: witnessed.length,
@@ -170,7 +174,8 @@ for (const name of adapters) {
   );
   for (const [rule, entry] of seen) {
     const why = known.find((k) => k.rule === rule);
-    const label = why && !why.unexplained ? `expected (${why.issue ?? why.design})` : "UNEXPECTED";
+    const label =
+      why && !why.unexplained ? `expected (${why.issue ?? why.bug ?? why.design})` : "UNEXPECTED";
     console.log(
       `  ${label} ${rule}: ${entry.count} traces, ${entry.replayedAfter} steps replayed after it`,
     );

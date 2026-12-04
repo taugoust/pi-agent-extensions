@@ -28,5 +28,37 @@
     "rule": "result-cancel-after-exit@cancelKill",
     "issue": "#395",
     "explanation": "cancel lets the exited runner publish, and it reads the marker"
+  },
+  {
+    "adapter": "store-tmux",
+    "rule": "view-torn@readProbe",
+    "issue": "#393",
+    "explanation": "manager.get keeps inspect's record when only the removal intent is left"
+  },
+  {
+    "adapter": "store-tmux",
+    "rule": "pane-unlaunched@reapCheck",
+    "issue": "#394",
+    "explanation": "reapLocked calls backend.reap only through launch.json (manager.ts:2069)"
+  },
+  {
+    "adapter": "store-tmux",
+    "rule": "result-cancel-after-exit@runnerPublish",
+    "issue": "#395",
+    "explanation": "the runner reads cancel-requested in its close handler (runner.mjs:420-433)"
+  },
+  {
+    "adapter": "store-tmux",
+    "rule": "pane-failed-launch@startSpawn",
+    "bug": "failed launch keeps its dead pane",
+    "optional": true,
+    "explanation": "cleanupFailedLaunch matches pane_pid, empty for a dead pane (tmux.ts:472-484)"
+  },
+  {
+    "adapter": "store-tmux",
+    "rule": "gate-race@startSpawn",
+    "design": "the tmux launch can win against a runner giving up at its gate",
+    "optional": true,
+    "explanation": "the starter writes launch.json and kills the runner. A reap closes the pane"
   }
 ]

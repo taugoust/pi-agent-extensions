@@ -148,7 +148,12 @@ function untilFor(proc) {
 // show their signature, so another bug in the same field still counts as new.
 //   pane-unlaunched           a pane stays after reap, and the job never had launch.json (#394)
 //   result-cancel-after-exit  cancelled, though the command exited before the request (#395)
-function classify(field, real, model, before) {
+//   gate-race                 the real tmux launch won against a runner giving up at its gate
+//   pane-failed-launch        a failed tmux launch left its dead pane behind
+function classify(field, real, model, before, move) {
+  const gaveUp = before && (before.cancel || tag(before.result) === "Done");
+  if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && real[field])
+    return real.launch ? "gate-race" : "pane-failed-launch";
   if (field === "pane" && real.pane && !model.pane && before && !before.launch)
     return "pane-unlaunched";
   const cancelledLate =
@@ -166,6 +171,8 @@ const MASKS = {
   "pane-unlaunched": ["pane"],
   "result-cancel-after-exit": ["result"],
   "view-torn": [],
+  "gate-race": ["launch", "pane"],
+  "pane-failed-launch": ["pane"],
 };
 
 const BEGIN = new Set([
@@ -177,8 +184,65 @@ const BEGIN = new Set([
   "cleanup",
 ]);
 
+// ---------------------------------------------------------------- Private tmux server
+// The store-tmux adapter runs the real TmuxBackend. Its jobs split a pane of this server, the
+// way a Pi inside tmux splits its own window.
+const tmuxEnv = () => {
+  const env = { ...process.env };
+  delete env.TMUX;
+  delete env.TMUX_PANE;
+  return env;
+};
+
+function tmuxRun(tmux, args) {
+  const result = spawnSync(tmux.bin, ["-S", tmux.socket, ...args], {
+    encoding: "utf8",
+    env: tmuxEnv(),
+  });
+  if (result.status !== 0)
+    throw new Error(`tmux ${args[0]} failed: ${result.stderr || result.error?.message}`);
+  return result.stdout;
+}
+
+export function tmuxSetup() {
+  const which = spawnSync("sh", ["-c", "command -v tmux"], { encoding: "utf8" });
+  const bin = which.stdout.trim();
+  if (which.status !== 0 || !bin) throw new Error("store-tmux needs tmux on PATH");
+  const dir = fs.mkdtempSync(join(tmpdir(), "job-store-tmux-"));
+  const tmux = { bin: fs.realpathSync(bin), dir, socket: join(dir, "tmux.sock") };
+  fs.writeFileSync(join(dir, "tmux.conf"), "set-option -g default-shell /bin/sh\n");
+  spawnSync(
+    tmux.bin,
+    ["-S", tmux.socket, "-f", join(dir, "tmux.conf"), "new-session", "-d", "-s", "diff"],
+    { env: tmuxEnv(), stdio: "ignore" },
+  );
+  tmuxRun(tmux, ["resize-window", "-t", "diff", "-x", "400", "-y", "120"]);
+  const [pane, server] = tmuxRun(tmux, ["display-message", "-p", "-t", "diff", "#{pane_id} #{pid}"])
+    .trim()
+    .split(" ");
+  return { ...tmux, pane, server };
+}
+
+export function tmuxTeardown(tmux) {
+  if (!tmux) return;
+  spawnSync(tmux.bin, ["-S", tmux.socket, "kill-server"], { env: tmuxEnv(), stdio: "ignore" });
+  fs.rmSync(tmux.dir, { recursive: true, force: true });
+}
+
+// Job panes on the server: job id -> dead.
+function tmuxPanes(tmux) {
+  const panes = new Map();
+  const out = tmuxRun(tmux, ["list-panes", "-a", "-F", "#{pane_id}|#{@pi_background_job_id}"]);
+  for (const line of out.trim().split("\n")) {
+    const [pane, id] = line.split("|");
+    if (id) panes.set(id, pane);
+  }
+  return panes;
+}
+
 class Run {
-  constructor() {
+  constructor(tmux) {
+    this.tmux = tmux;
     this.dir = fs.mkdtempSync(join(tmpdir(), "job-store-diff-"));
     this.state = join(this.dir, "state");
     this.jobsRoot = join(this.state, "jobs");
@@ -186,6 +250,7 @@ class Run {
     fs.mkdirSync(this.state, { mode: 0o700 });
     fs.mkdirSync(this.ctl, { mode: 0o700 });
     fs.mkdirSync(this.jobsRoot, { mode: 0o700 });
+    if (tmux) this.writeRunnerWrapper();
     this.fillers = new Set();
     const stat = fs.readFileSync(`/proc/${process.pid}/stat`, "utf8");
     const ownerToken = `linux-proc:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`;
@@ -218,10 +283,34 @@ class Run {
     this.done = {};
   }
 
+  // The pane command for the real TmuxBackend: it records the runner pid, as the pane
+  // registry does, and preloads the hook. exec keeps the pid, so it is the pane's pid.
+  writeRunnerWrapper() {
+    const hook = join(here, "runner-hook.mjs");
+    const q = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+    fs.writeFileSync(
+      join(this.ctl, "node-runner"),
+      "#!/bin/sh\n" +
+        `echo $$ > ${q(this.ctl)}/runner-"$(basename "$2")"\n` +
+        `DIFF_CTL=${q(this.ctl)} exec ${q(process.execPath)} --import ${q(hook)} "$@"\n`,
+      { mode: 0o700 },
+    );
+  }
+
   async spawn(p, inc) {
+    const env = this.tmux
+      ? {
+          ...tmuxEnv(),
+          DIFF_BACKEND: "tmux",
+          DIFF_TMUX: this.tmux.bin,
+          TMUX: `${this.tmux.socket},${this.tmux.server},0`,
+          TMUX_PANE: this.tmux.pane,
+        }
+      : process.env;
     const child = fork(ACTOR, [this.dir, this.ctl, repo], {
       execArgv: ["--experimental-transform-types", "--no-warnings"],
       stdio: ["ignore", "pipe", "pipe", "ipc"],
+      env,
     });
     const actor = { child, inc, inbox: [], wake: undefined, log: "", exited: false };
     const push = (message) => {
@@ -448,7 +537,7 @@ class Run {
             ? "OldReceipt"
             : "Receipt",
       runner: Boolean(pid && alive(pid)),
-      pane: fs.existsSync(join(this.ctl, `pane-${id}`)),
+      pane: this.tmux ? tmuxPanes(this.tmux).has(id) : fs.existsSync(join(this.ctl, `pane-${id}`)),
       // The runner spawned the command and installed its signal handlers.
       command: fs.existsSync(join(dir, "process.json")),
     };
@@ -538,7 +627,7 @@ class Run {
       for (const field of fields)
         if (!this.masked(j, field) && !same(real[field], model[field]))
           diffs.push({
-            field: classify(field, real, r, st.before.jobs[j]),
+            field: classify(field, real, r, st.before.jobs[j], st.move),
             job: j,
             detail:
               `${j}.${field}: real ${JSON.stringify(real[field])}, ` +
@@ -645,6 +734,12 @@ class Run {
       if (command) kill(-command);
     }
     await until(() => Object.values(this.actors).every((actor) => actor.exited), WAIT_MS);
+    if (this.tmux)
+      for (const pane of tmuxPanes(this.tmux).values()) {
+        try {
+          tmuxRun(this.tmux, ["kill-pane", "-t", pane]);
+        } catch {}
+      }
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 }
@@ -668,7 +763,7 @@ export function setup() {
 // mismatch ends the trace. Each known mismatch counts the steps replayed after it.
 export async function replay(steps, context = {}) {
   const known = context.known ?? new Set();
-  const run = new Run();
+  const run = new Run(context.tmux);
   const mismatches = [];
   const covered = new Set();
   try {
