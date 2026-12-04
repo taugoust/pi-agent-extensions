@@ -277,7 +277,12 @@
         {
           spec = {
             type = "app";
-            program = "${import ./nix/spec-app.nix { inherit pkgs; }}/bin/spec";
+            program = "${
+              import ./nix/spec-app.nix {
+                inherit pkgs;
+                pi = self.packages.${system}.pi;
+              }
+            }/bin/spec";
           };
         }
       );
