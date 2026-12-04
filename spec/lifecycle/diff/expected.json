@@ -47,7 +47,7 @@
   {
     "adapter": "jobs",
     "rule": "worker-death-leaves-job-running",
-    "unexplained": "Nothing cancels the jobs of a dead worker (subagent/tui-native.ts:4212)"
+    "issue": "#378"
   },
   {
     "adapter": "attempts",
@@ -57,11 +57,11 @@
   {
     "adapter": "attempts",
     "rule": "headless-worker-exits-when-parent-dies",
-    "unexplained": "Owner watch seals the worker when its parent dies. tui-worker-extension:792"
+    "design": "A headless worker ends with its parent on purpose. The model keeps it alive"
   },
   {
     "adapter": "attempts",
     "rule": "prompted-run-completion-not-notified",
-    "unexplained": "Prompt completions are only pushed after a guidance yield. headless:1537"
+    "issue": "#379"
   }
 ]
