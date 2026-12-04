@@ -4,7 +4,8 @@
     "file": "attempts.qnt",
     "find": ["      not(hasLiveAttempt(s, t)),", "      n <= MAX_ATTEMPT,"],
     "replace": ["      n <= MAX_ATTEMPT,"],
-    "invariant": "oneLiveAttemptPerTask"
+    "invariant": "oneLiveAttemptPerTask",
+    "test": "borrowerBlocksCompletionAndRemovalTest"
   },
   {
     "name": "reap before the children are reaped",
@@ -22,7 +23,8 @@
       "    not(att(s, a).proc),"
     ],
     "replace": ["    Set(Starting, Running, Idle, Stopping).contains(phaseOf(s, a)),"],
-    "invariant": "noFalseDeath"
+    "invariant": "noFalseDeath",
+    "step": "attemptStep"
   },
   {
     "name": "pause leaves the run going",
@@ -44,21 +46,24 @@
       "        or (not(known(s, (\"t1\", n))) and s.goal.intentEpoch < s.epoch))"
     ],
     "replace": ["    | LaunchIntent(n) =>", "      s.up"],
-    "invariant": "noUntrackedCoordinator"
+    "invariant": "noUntrackedCoordinator",
+    "step": "goalFocusCrash"
   },
   {
     "name": "remove a tree with an attached worker",
     "file": "worktrees.qnt",
     "find": ["    tree(s, w).attached == Set(),", "    not(treeInUse(s, w)),"],
     "replace": ["    not(false),"],
-    "invariant": "removedClean"
+    "invariant": "removedClean",
+    "step": "treeStepCalm"
   },
   {
     "name": "remove a dirty tree",
     "file": "worktrees.qnt",
     "find": ["    tree(s, w).phase == Ready,", "    not(tree(s, w).dirty),"],
     "replace": ["    tree(s, w).phase == Ready,"],
-    "invariant": "removedClean"
+    "invariant": "removedClean",
+    "step": "treeStepCalm"
   },
   {
     "name": "finish preparing for an abandoned attempt",
@@ -70,14 +75,16 @@
       "  // The checkout"
     ],
     "replace": ["  }", "", "  // The checkout"],
-    "invariant": "attachedAreUnreaped"
+    "invariant": "attachedAreUnreaped",
+    "step": "treeStep"
   },
   {
     "name": "finish a watch before the log is drained",
     "file": "jobs.qnt",
     "find": ["    jobTerminal(job(s, j).phase),", "    s.watches.get(j).scanned == job(s, j).log,"],
     "replace": ["    jobTerminal(job(s, j).phase),"],
-    "invariant": "watchesDrained"
+    "invariant": "watchesDrained",
+    "step": "jobStepCalm"
   },
   {
     "name": "a dead worker's jobs keep running",
@@ -94,7 +101,8 @@
       "",
       "  // ---------------------------------------------------------------- Reap"
     ],
-    "invariant": "jobsHaveOwners"
+    "invariant": "jobsHaveOwners",
+    "test": "crashedWorkerIsReapedTest"
   },
   {
     "name": "requests survive a cancelled run",
@@ -106,7 +114,8 @@
       "  // Verification"
     ],
     "replace": ["    cancelJobsOf(s2, ByAttempt(a))", "  }", "", "  // Verification"],
-    "invariant": "requestsNeedRun"
+    "invariant": "requestsNeedRun",
+    "step": "attemptStepCalm"
   },
   {
     "name": "delete a branch with unmerged commits",
@@ -143,6 +152,7 @@
     "file": "recovery.qnt",
     "find": ["    if (canTakeOver(x, w)) doTakeOver(x, w)", "    else if"],
     "replace": ["    if (false) x", "    else if"],
-    "invariant": "recoverable"
+    "invariant": "recoverable",
+    "step": "treeStep"
   }
 ]
