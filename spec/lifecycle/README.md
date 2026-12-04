@@ -144,7 +144,8 @@ request blocks settling, prompting and exit. Cancelling the run ends it. So does
 
 ## What is checked
 
-`node spec/lifecycle/check.mjs` (inside `nix develop .#quint`) runs everything below.
+`nix run .#spec -- lifecycle` runs everything below, then the differential tests. The flake checks
+`spec-lifecycle` and `spec-lifecycle-diff` run the same in the nix sandbox.
 
 **Safety.** These hold in every state that random runs reach.
 
@@ -186,7 +187,7 @@ run.
 **Mutations.** Each entry in `mutations.json` breaks one guard in a copy of the model. The named
 invariant or scenario must then fail. This shows the checks would catch that regression.
 
-The nix check `checks.<system>.lifecycle-quint` runs the same script with a fixed seed.
+All runs use a fixed seed, so a failure reproduces.
 
 ## Differential testing
 
@@ -211,6 +212,7 @@ Random traces are shallow, so each adapter uses a focused step from `lifecycle.q
 the part under test.
 
 ```sh
+nix run .#spec -- lifecycle --diff
 nix develop .#quint --command node spec/lifecycle/diff/run.mjs --adapters goals
 ```
 
