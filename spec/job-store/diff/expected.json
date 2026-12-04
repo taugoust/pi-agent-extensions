@@ -64,9 +64,9 @@
   {
     "adapter": "store-tmux",
     "rule": "pane-failed-launch@startSpawn",
-    "bug": "failed launch keeps its dead pane",
     "optional": true,
-    "explanation": "cleanupFailedLaunch matches pane_pid, empty for a dead pane (tmux.ts:472-484)"
+    "explanation": "cleanupFailedLaunch matches pane_pid, empty for a dead pane (tmux.ts:472-484)",
+    "issue": "#404"
   },
   {
     "adapter": "store-tmux",
