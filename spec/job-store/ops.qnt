@@ -33,6 +33,10 @@ module ops {
 
   pure def stage(x: S, p: str, st: str): S = setOp(x, p, opOf(x, p).with("stage", st))
 
+  // A ghost: remember that a rare thing happened, so a witness can ask for a trace through it.
+  //   clockRestarted  an auto-reap gave up because the output was read since it began
+  pure def note(x: S, event: str): S = x.with("events", x.events.union(Set(event)))
+
   // ---------------------------------------------------------------- Results
   // First writer wins. A runner still at its launch gate sees the result and gives up.
   pure def publish(x: S, j: str, st: str): S = {
@@ -181,15 +185,14 @@ module ops {
 
   pure def canStartReady(x: S, p: str): bool = at(x, p, "start", "launched")
 
-  // A result or a cancel request that arrived during launch kills the runner. Otherwise
-  // launch-ready opens the gate and the command starts.
+  // A result or a cancel request that arrived during launch kills the runner. Its dead pane
+  // stays for inspection until a reap closes it (TmuxBackend.kill). Otherwise launch-ready
+  // opens the gate and the command starts.
   pure def doStartReady(x: S, p: str): S = {
     val j = opOf(x, p).job
     val r = job(x, j)
     if (terminal(r.result) or r.cancel) {
-      val x1 = setJob(x, j, r
-        .with("runner", if (runnerAlive(r.runner)) RDead else r.runner)
-        .with("pane", false))
+      val x1 = setJob(x, j, r.with("runner", if (runnerAlive(r.runner)) RDead else r.runner))
       finish(publish(x1, j, "cancelled"), p)
     } else finish(setJob(x, j, r.with("runner", if (r.runner == RGate) RRun else r.runner)), p)
   }
@@ -357,7 +360,7 @@ module ops {
   pure def canCancelKill(x: S, p: str): bool = at(x, p, "cancel", "marked")
 
   // SIGTERM, then SIGKILL. A runner whose command already exited publishes what happened.
-  // Any other runner ends as cancelled.
+  // Any other runner ends as cancelled. The dead pane stays until a reap closes it.
   pure def doCancelKill(x: S, p: str): S = {
     val j = opOf(x, p).job
     val r = job(x, j)
@@ -366,10 +369,7 @@ module ops {
     else if (runnerAlive(r.runner)) {
       val x1 = publish(x, j, "cancelled")
       finish(setJob(x1, j, job(x1, j).with("runner", RDone)), p)
-    } else {
-      val x1 = publish(x, j, "cancelled")
-      finish(setJob(x1, j, job(x1, j).with("pane", false)), p)
-    }
+    } else finish(publish(x, j, "cancelled"), p)
   }
 
   // ---------------------------------------------------------------- Reap
@@ -422,7 +422,8 @@ module ops {
       o.mode == "tool" or (r.retrieved and r.launch and r.retrievals == o.mark),
       fast or not(runnerAlive(r.runner)),
     }
-    if (not(ok)) finish(x1, p)
+    val restarted = o.mode == "expired" and r.retrievals != o.mark
+    if (not(ok)) finish(if (restarted) note(x1, "clockRestarted") else x1, p)
     else {
       val closePane = not(fast)
       val r2 = r.with("decided", true).with("pane", if (closePane) false else r.pane)

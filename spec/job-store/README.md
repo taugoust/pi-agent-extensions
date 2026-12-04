@@ -54,7 +54,7 @@ not modelled because no modelled operation takes them, but the order with them i
 | `intent`    | `jobs/.<id>.removal.json` | none, pending, receipt (cleanup finished it), old                           |
 | `grace`     | `metadata.createdAt`      | the 30 second start grace has passed                                        |
 | `runner`    | the runner process        | none, gate, running, exited(code), done, dead                               |
-| `pane`      | the tmux pane             | exists, alive or dead, until killed or reaped                               |
+| `pane`      | the tmux pane             | exists, alive or dead. A kill keeps the dead pane. A reap closes it         |
 
 ### Operations
 
@@ -119,7 +119,10 @@ can always be recovered".
 **Witnesses.** Each `w_` invariant must be violated by some random run. That proves the state is
 reachable: a stolen lock, a receipt, a lost, cancelled or completed job, a removed job, a refused
 start, a retrieved job, a removal stranded by a crash, a reader in the torn-read window and an
-auto-reap. A reap that only finishes a verified intent is reached by `crashBeforeRenameTest`.
+auto-reap, an auto-reap that gave up because the output was read meanwhile, a read that reports
+"starting" after the grace because the starter is alive, a start that found a cancel request after
+launch.json, and a lock steal while a command runs. A reap that only finishes a verified intent is
+reached by `crashBeforeRenameTest`.
 
 **Scenarios.** `quint test scenarios.qnt` walks 22 stories move by move. A refused guard fails the
 run.
@@ -141,55 +144,97 @@ the real code. Nothing is mocked in the store, the manager or the runner.
 - Each job runs the real `runner.mjs`. Its command blocks on a FIFO, so the test decides when it
   exits and with which code. A preload (`diff/runner-hook.mjs`) can hold the runner in its close
   handler, right before it reads `cancel-requested`.
-- tmux is replaced by a pane registry: launch spawns the runner and records a pane, kill and reap
-  remove it, a pane stays after its runner exits, like `remain-on-exit`. Like the real backend, a
-  launch whose runner exits during startup removes its pane and fails. When the job already has a
-  cancel request, the real backend may also succeed and the starter then kills the pane. Both end
-  the same way. The fake always takes the first.
+- tmux is replaced by a pane registry in `store` and `store-calm`: launch spawns the runner and
+  records a pane, reap removes it, a pane stays after its runner exits, like `remain-on-exit`, and
+  kill keeps the dead pane, like `TmuxBackend.kill`. A launch whose runner exits during startup
+  removes its pane and fails. The real backend may also win that race. The fake always fails.
+- `store-tmux` runs the real `TmuxBackend` instead, on a private tmux server. Each job splits the
+  server's one pane, the way a Pi inside tmux splits its window. The pane command is a wrapper that
+  records the runner pid and preloads the hook. Panes are read with `tmux list-panes`.
 - The code allows 32 unfinished jobs per cwd. 31 filler jobs that stay "starting" make the real
   limit match the model's `LIMIT = 1`.
 - Time is moved by rewriting `createdAt` and a receipt's `cleanedAt`, and auto-reap is called with a
   retention of 0.
 
 After every move the test compares the job directory, tombstone, result, launch, cancel marker,
-notified and retrieved markers, removal intent, runner liveness, pane, every lock holder, and what
-each finished read returned. A trace stops at its first mismatch. Its rule is `<field>@<move>`.
-Every rule must be listed in `diff/expected.json`.
+notified and retrieved markers, removal intent and the result it holds, runner liveness, pane, every
+lock holder, and what each finished read and cancel returned. The model never moves into a refused
+lock, so after every move an idle process also checks each lock a live process holds for a dead
+holder, as every lock waiter does. The lock must stay where it is.
 
-Adapters: `store` (random traces with crashes), `store-calm` (random traces without crashes, so they
-get deeper), and the scenario traces, replayed by `store`. All run in the nix sandbox.
+A mismatch has the rule `<field>@<move>`. A known bug gets its own field name when the real and the
+model state show its signature (`view-torn`, `pane-unlaunched`, `result-cancel-after-exit`), so a
+new bug in the same field still shows up. Every rule must be listed in `diff/expected.json`. A
+mismatch of a listed rule does not end the trace. The fields it broke are masked for that job, the
+result together with what reads report about it, and everything else is still compared. Any other
+mismatch ends the trace. The report says per rule how many traces hit it and how many steps were
+replayed after it. One thing the test can't reproduce: time passes by rewriting `createdAt`, so a
+reader that already read `metadata.json` can't see the grace pass. When that reader's next move
+differs, its trace ends without a mismatch, and the report counts it as cut short.
+
+Adapters: `store` (random traces with crashes and the scenario traces), `store-calm` (random traces
+without crashes, so they get deeper) and `store-tmux` (calm traces and the scenario traces on real
+tmux). Each also replays one trace per witness from its list: Quint runs until the witness is
+violated and writes that trace, so it ends in the rare state. `store` and `store-calm` run in the
+nix sandbox. `store-tmux` needs tmux and is skipped there.
+
+`--long` replays 10 times the random traces, each half as long again, and five traces per witness,
+from a random seed it prints first. `--seed` replays one. A known rule that a random seed misses is
+only a warning then. Rules marked `optional` are races the test can't steer, so they are never
+stale.
+
+`diff/planted.json` lists 19 realistic bugs. `node spec/lib/sensitivity.mjs job-store` plants each
+in a copy and counts it caught when the differential test reports a new rule.
 
 Not covered: pane adoption, pid observation, worker reap (`reapSession`), watches and the private
-tmux runtime. They need tmux or AgentSH, or a multi-job operation the model does not have.
+tmux runtime of infrastructure jobs. Adoption and watches need moves the model does not have, and
+worker reap is a multi-job operation.
 
 ## Results
 
-`check.mjs` with seed `0x5eed`, 2000 samples of 40 steps: 34 of 34 checks pass. That is 5
-typechecks, 22 scenarios, safety, recovery (500 samples), 11 witnesses and 15 mutations, each
+`check.mjs` with seed `0x5eed`, 2000 samples of 40 steps: 38 of 38 checks pass. That is 5
+typechecks, 22 scenarios, safety, recovery (500 samples), 15 witnesses and 15 mutations, each
 caught. Apalache is off by default (`--apalache 0`). A depth-3 check did not finish within ten
 minutes on this model.
 
-The differential test replays 30 random traces with crashes and the 22 scenario traces (`store`, all
-28 moves covered), and 30 calm traces (`store-calm`, all 24 of its moves covered). Every mismatch is
-one of the bugs below and listed in `diff/expected.json`:
+The default differential run replays 24 random traces with crashes, 6 witness traces and the 22
+scenario traces (`store`, all 28 moves covered), 24 calm traces and 8 witness traces (`store-calm`,
+all 24 of its moves), and 12 calm traces, 3 witness traces and the scenario traces on real tmux
+(`store-tmux`, all 28 moves). Every mismatch is one of the bugs below or a design difference, and
+listed in `diff/expected.json`:
 
-| Rule                   | Adapter           | Example                                                            |
-| ---------------------- | ----------------- | ------------------------------------------------------------------ |
-| `view@readProbe`       | store             | `tornReadTest`: real read returns "starting", model says gone      |
-| `pane@reapCheck`       | store             | `starterCrashPaneTest`, `reapDuringLaunchTest`: real pane stays    |
-| `result@runnerPublish` | store, store-calm | `cancelAfterExitTest`: real cancelled, model completed (or failed) |
-| `result@cancelKill`    | store-calm        | exit 1, then cancel: the released runner publishes cancelled       |
+| Rule                                     | Adapters          | Example                                                     |
+| ---------------------------------------- | ----------------- | ----------------------------------------------------------- |
+| `view-torn@readProbe`                    | all               | `tornReadTest`: real read returns "starting", model gone    |
+| `pane-unlaunched@reapCheck`              | all               | `starterCrashPaneTest`, `reapDuringLaunchTest`: pane stays  |
+| `result-cancel-after-exit@runnerPublish` | all               | `cancelAfterExitTest`: real cancelled, model completed      |
+| `result-cancel-after-exit@cancelKill`    | store-calm, -tmux | exit 1, then cancel: the released runner says cancelled     |
+| `pane-failed-launch@startSpawn`          | store-tmux        | cancel before launch: the failed launch keeps its dead pane |
+| `gate-race@startSpawn`                   | store-tmux        | design: the launch won the race, see below                  |
+
+The last two are races the test can't steer. They and the known bugs that the default seed doesn't
+reach in some adapter are `optional`. `--long` (seed printed, 240 random traces per calm or crash
+adapter, 120 on tmux, and five traces per witness) is the place to look for them.
+
+Planted bugs (`node spec/lib/sensitivity.mjs job-store`): 19 of 19 caught. Before this deeper
+testing 15 of the same 19 were caught. `live-lock-stolen` needed the lock probe, `runner-or-for-and`
+was hidden by the #395 rule in the same field, `auto-reap-ignores-new-read` needed the
+`w_clockRestarted` witness, and `pane-kept-only-on-failure` needs real tmux.
+
+`--long` with seed `0x16a6d8d9` found no new bug. It showed the known bugs in more adapters, now
+listed as `optional`, and the clock limit above, which now cuts its traces short.
 
 ## Bugs found
 
 Each was confirmed in the code and, except the last, by the differential test.
 
-| Rule                   | Bug                                                                                  |
-| ---------------------- | ------------------------------------------------------------------------------------ |
-| `view@readProbe`       | Torn read. `get` returns the half-read record ("starting") of a job reaped meanwhile |
-| `pane@reapCheck`       | A pane without `launch.json` is never closed. Starter crash or reap during launch    |
-| `result@runnerPublish` | B6. A cancel request after the command exited relabels its result as cancelled       |
-| (by reading)           | A pane-adoption read reports its own guess when another publisher won the race       |
+| Rule                       | Bug                                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `view-torn`                | Torn read. `get` returns the half-read record ("starting") of a job reaped meanwhile |
+| `pane-unlaunched`          | A pane without `launch.json` is never closed. Starter crash or reap during launch    |
+| `result-cancel-after-exit` | B6. A cancel request after the command exited relabels its result as cancelled       |
+| `pane-failed-launch`       | A launch that fails after its runner died keeps the dead pane                        |
+| (by reading)               | A pane-adoption read reports its own guess when another publisher won the race       |
 
 **Torn read.** `manager.get` (manager.ts:1008-1031) runs `inspect` and then rechecks
 `metadata.json`. If the job is gone but its removal intent still holds a result, it returns the
@@ -215,6 +260,16 @@ the backend writes before the split.
 marker, `cancel` writes it (manager.ts:1743). The result is cancelled with exit code 0. The model
 requires the runner to publish the natural exit when the request came after it.
 
+**Failed launch keeps its pane.** When `finishLaunch` fails, `cleanupFailedLaunch` closes the new
+pane only if `#{pane_pid}` still equals the runner's pid (tmux.ts:472-484). tmux leaves `pane_pid`
+empty for a dead pane, and `remain-on-exit` is already on at that point (tmux.ts:529), so the guard
+never matches once the runner has exited. Interleaving: process B cancels a job whose start has
+created it but not launched it yet. Cancel publishes cancelled at once (manager.ts:1748-1752). The
+starter's launch splits the pane, the runner sees the request at its gate and exits, and the
+identity check fails (tmux.ts:578-592). The dead pane stays, without `launch.json`, so no reap
+closes it either. Seen by `store-tmux` and confirmed with `if-shell` on a dead pane of tmux 3.8.
+#394 covers panes without `launch.json` at reap, but not this cause.
+
 **Pane-adoption result.** `inspect` publishes a result for an adopted pane and then returns the
 result it computed, not the published one (manager.ts:1115-1129). Interleaving: process A cancels an
 adopted pane and publishes cancelled (manager.ts:1716-1729). Process B started a reconciling read
@@ -224,6 +279,14 @@ native path rereads the result after publishing (manager.ts:1172-1174). The mode
 everywhere (`readsDurable`, `readerReportsDurableTest`).
 
 Checked and not a bug:
+
+- The launch race at the gate (`gate-race`). When the job already has a result or a cancel request,
+  the runner gives up right after it reports ready. `finishLaunch` may still see it alive and
+  succeed. The starter then writes `launch.json`, finds the result, kills the runner and keeps the
+  dead pane (manager.ts:543-557), which a reap closes through `launch.json`. The model takes the
+  failed launch.
+- Kill keeps the pane. `TmuxBackend.kill` deliberately leaves the dead pane for inspection
+  (tmux.ts:816). The model and the pane registry used to close it. Both now keep it until a reap.
 
 - Lock order. Watch `lock-state` before Session before State, Session before Pane before Job, Job
   before Retention. No path takes a lower lock while it holds a higher one.
@@ -243,5 +306,7 @@ Checked and not a bug:
 - One operation per process. Several concurrent operations in one Pi are not modelled, and the
   in-process reader gate (`withReader`) is not needed by anything modelled.
 - Cleanup is one atomic move. The window between its intent read and its receipt write is not split.
-- The differential test drives the manager directly, not the `background_job` tool, and replaces
-  tmux with a pane registry.
+- The differential test drives the manager directly, not the `background_job` tool. Only
+  `store-tmux` uses real tmux.
+- Lock contention is tested by a probe for a dead holder, not by a second operation that waits. A
+  waiter's timeout is not tested.

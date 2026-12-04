@@ -1,0 +1,136 @@
+[
+  {
+    "id": "result-overwritten",
+    "file": "background-job/store.ts",
+    "find": "      await link(temporary, target);",
+    "replace": "      await rename(temporary, target);",
+    "why": "A late publisher overwrites the first result, so a finished job changes its status."
+  },
+  {
+    "id": "live-lock-stolen",
+    "file": "background-job/store.ts",
+    "find": "!== owner.startToken;",
+    "replace": "!== owner.token;",
+    "why": "Every lock holder looks dead, so two Pi processes change one job at once."
+  },
+  {
+    "id": "dead-lock-kept",
+    "file": "background-job/store.ts",
+    "find": ".catch(() => \"\")) !== contents) return;",
+    "replace": ".catch(() => \"\")) === contents) return;",
+    "why": "A lock left by a crashed Pi is never taken over, so later operations time out."
+  },
+  {
+    "id": "receipt-dropped",
+    "file": "background-job/store.ts",
+    "find": "          } else if (current.reapVerified) {",
+    "replace": "          } else if (!current.reapVerified) {",
+    "why": "Cleanup drops the intent of a crashed reap, so a reader gets not found, not the result."
+  },
+  {
+    "id": "receipt-kept-forever",
+    "file": "background-job/store.ts",
+    "find": "Date.now() - current.cleanedAt >=",
+    "replace": "Date.now() / 1000 - current.cleanedAt >=",
+    "why": "Removal receipts never expire, so the state directory keeps every reaped job."
+  },
+  {
+    "id": "cleanup-takes-live-removal",
+    "file": "background-job/store.ts",
+    "find": "complete && !sourceRemains && !tombstoneRemains",
+    "replace": "complete && !tombstoneRemains",
+    "why": "Cleanup finishes a removal whose reaper still runs, while the job is still there."
+  },
+  {
+    "id": "intent-not-awaited",
+    "file": "background-job/store.ts",
+    "find": "      await writeAtomic(intentPath, intent);\n    }\n",
+    "replace": "      writeAtomic(intentPath, intent);\n    }\n",
+    "why": "A crash right after the rename leaves a tombstone without an intent or receipt."
+  },
+  {
+    "id": "intent-dropped-early",
+    "file": "background-job/store.ts",
+    "find": "isTombstoneOf(id, name));",
+    "replace": "isTombstoneOf(id, name));\n    await rm(intentPath, { force: true });",
+    "why": "The intent goes before the tombstone, so a crash between them loses the result."
+  },
+  {
+    "id": "lock-leaked-on-error",
+    "file": "background-job/store.ts",
+    "find": "        await assertOwned();\n        throw error;",
+    "replace": "        await assertOwned();\n        acquired = false;\n        throw error;",
+    "why": "A failed operation keeps its lock, so every later operation on it times out."
+  },
+  {
+    "id": "limit-off-by-one",
+    "file": "background-job/manager.ts",
+    "find": ".length >= MAX_RUNNING_PER_CWD",
+    "replace": ".length > MAX_RUNNING_PER_CWD",
+    "why": "One more job than the per-directory limit can run."
+  },
+  {
+    "id": "grace-ignores-live-owner",
+    "file": "background-job/manager.ts",
+    "find": " &&\n        !(await this.ownerIsAlive(metadata))",
+    "replace": "",
+    "why": "A slow but live start is marked lost after 30 seconds and never runs."
+  },
+  {
+    "id": "dead-pane-running",
+    "file": "background-job/manager.ts",
+    "find": "pane.exists && !pane.dead",
+    "replace": "pane.exists",
+    "why": "A job whose runner died stays running forever, so it is never lost or reaped."
+  },
+  {
+    "id": "output-marks-running",
+    "file": "background-job/manager.ts",
+    "find": "    if (notify && snapshotWasTerminal) {",
+    "replace": "    if (notify) {",
+    "why": "Reading a running job's output marks it notified, so its completion is never told."
+  },
+  {
+    "id": "cancel-before-launch-hangs",
+    "file": "background-job/manager.ts",
+    "find": "      await this.store.publishResult(id, cancelled);\n",
+    "replace": "",
+    "why": "A job cancelled before its pane exists stays starting and holds a slot."
+  },
+  {
+    "id": "auto-reap-ignores-new-read",
+    "file": "background-job/manager.ts",
+    "find": "retrieved === undefined || now - retrieved < retentionMs",
+    "replace": "retrieved === undefined",
+    "why": "Auto-reap deletes a job whose output the user has just read again."
+  },
+  {
+    "id": "reap-skips-pane",
+    "file": "background-job/manager.ts",
+    "find": "    if (record.launch) {\n      if (!this.backend.reap)",
+    "replace": "    if (record.launch && record.metadata.pane) {\n      if (!this.backend.reap)",
+    "why": "Reap closes only adopted panes, so a native job's dead pane stays in the window."
+  },
+  {
+    "id": "runner-trusts-unreadable-starter",
+    "file": "background-job/runner.mjs",
+    "find": "=== expectedToken;\n    } catch {\n      return false;",
+    "replace": "=== expectedToken;\n    } catch {\n      return true;",
+    "why": "A runner whose starter crashed waits at its gate for two minutes and holds a slot."
+  },
+  {
+    "id": "runner-or-for-and",
+    "file": "background-job/runner.mjs",
+    "find": "      : effectiveCode === 0 && signal === null",
+    "replace": "      : effectiveCode === 0 || signal === null",
+    "why": "A command that exits with an error is reported completed."
+  },
+  {
+    "id": "pane-kept-only-on-failure",
+    "file": "background-job/tmux.ts",
+    "find": "\"remain-on-exit\",\n        \"on\",",
+    "replace": "\"remain-on-exit\",\n        \"failed\",",
+    "adapters": ["store-tmux"],
+    "why": "The pane of a job that succeeds closes at once, so its output can't be looked at."
+  }
+]

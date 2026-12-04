@@ -194,4 +194,18 @@ module jobstore {
     not(PROCS.exists(p => at(s, p, "reap", "job") and opOf(s, p).mode == "expired"))
   // Random runs rarely reach this one. crashBeforeRenameTest does.
   val w_fastReap = not(PROCS.exists(p => at(s, p, "reap", "retention") and opOf(s, p).fast))
+
+  // Rare states for the differential test. Its witness traces end in them.
+  // An auto-reap that gave up because the output was read after it began.
+  val w_clockRestarted = not(s.events.contains("clockRestarted"))
+  // A read after the start grace reported starting, because the starter is still alive.
+  val w_graceLiveRead = not(PROCS.exists(p => proc(s, p).view == VStatus("starting") and {
+    val r = job(s, proc(s, p).viewJob)
+    r.grace and not(incDead(s, r.owner))
+  }))
+  // The starter found a cancel request after it wrote launch.json and closed the pane.
+  val w_launchCancelled =
+    not(last == "startReady" and JOBS.exists(j => job(s, j).cancel and job(s, j).launch))
+  // A lock was taken over from a crashed holder while a job's runner was still alive.
+  val w_stealWhileRunning = not(s.steals > 0 and JOBS.exists(j => job(s, j).runner == RRun))
 }

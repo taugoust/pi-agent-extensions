@@ -14,12 +14,21 @@ import { fileURLToPath } from "node:url";
 
 export const name = "store";
 export const step = "step";
-export const traces = 30;
+export const traces = 24;
 export const maxSteps = 30;
 // Also replay one trace per scenario test: the deep, deterministic interleavings.
 export const scenarios = true;
 // Needs only node, bash and mkfifo, so it runs in the nix sandbox too.
 export const sandbox = true;
+// Rare states with crashes. A trace that reaches each one is replayed too.
+export const witnesses = [
+  "w_steal",
+  "w_stealWhileRunning",
+  "w_receipt",
+  "w_lost",
+  "w_strandedIntent",
+  "w_graceLiveRead",
+];
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
@@ -135,6 +144,48 @@ function untilFor(proc) {
   return { event, nth: event === "locked:retention" && !op.fast ? 2 : 1 };
 }
 
+// The name of a field mismatch. Known bugs get their own name when the real and the model state
+// show their signature, so another bug in the same field still counts as new.
+//   pane-unlaunched           a pane stays after reap, and the job never had launch.json (#394)
+//   result-cancel-after-exit  cancelled, though the command exited before the request (#395)
+//   gate-race                 the real tmux launch won against a runner giving up at its gate
+//   pane-failed-launch        a failed tmux launch left its dead pane behind
+function classify(field, real, model, before, move) {
+  const gaveUp = before && (before.cancel || tag(before.result) === "Done");
+  if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && real[field])
+    return real.launch ? "gate-race" : "pane-failed-launch";
+  if (field === "pane" && real.pane && !model.pane && before && !before.launch)
+    return "pane-unlaunched";
+  const cancelledLate =
+    real.result?.value === "cancelled" &&
+    tag(model.result) === "Done" &&
+    model.result.value !== "cancelled" &&
+    model.cancel &&
+    model.naturalExit;
+  if (field === "result" && cancelledLate) return "result-cancel-after-exit";
+  return field;
+}
+
+// Which fields a known mismatch breaks for the rest of its trace. A gate race leaves a real
+// launch.json the model lacks, so a later output read marks the job retrieved only for real.
+const MASKS = {
+  "pane-unlaunched": ["pane"],
+  "result-cancel-after-exit": ["result"],
+  "view-torn": [],
+  "gate-race": ["launch", "pane", "retrieved"],
+  "pane-failed-launch": ["pane"],
+};
+
+const ENVIRONMENT = new Set([
+  "crash",
+  "restart",
+  "runnerCrash",
+  "cmdExit",
+  "runnerPublish",
+  "graceElapse",
+  "receiptExpire",
+]);
+
 const BEGIN = new Set([
   "startBegin",
   "readBegin",
@@ -144,8 +195,65 @@ const BEGIN = new Set([
   "cleanup",
 ]);
 
+// ---------------------------------------------------------------- Private tmux server
+// The store-tmux adapter runs the real TmuxBackend. Its jobs split a pane of this server, the
+// way a Pi inside tmux splits its own window.
+const tmuxEnv = () => {
+  const env = { ...process.env };
+  delete env.TMUX;
+  delete env.TMUX_PANE;
+  return env;
+};
+
+function tmuxRun(tmux, args) {
+  const result = spawnSync(tmux.bin, ["-S", tmux.socket, ...args], {
+    encoding: "utf8",
+    env: tmuxEnv(),
+  });
+  if (result.status !== 0)
+    throw new Error(`tmux ${args[0]} failed: ${result.stderr || result.error?.message}`);
+  return result.stdout;
+}
+
+export function tmuxSetup() {
+  const which = spawnSync("sh", ["-c", "command -v tmux"], { encoding: "utf8" });
+  const bin = which.stdout.trim();
+  if (which.status !== 0 || !bin) throw new Error("store-tmux needs tmux on PATH");
+  const dir = fs.mkdtempSync(join(tmpdir(), "job-store-tmux-"));
+  const tmux = { bin: fs.realpathSync(bin), dir, socket: join(dir, "tmux.sock") };
+  fs.writeFileSync(join(dir, "tmux.conf"), "set-option -g default-shell /bin/sh\n");
+  spawnSync(
+    tmux.bin,
+    ["-S", tmux.socket, "-f", join(dir, "tmux.conf"), "new-session", "-d", "-s", "diff"],
+    { env: tmuxEnv(), stdio: "ignore" },
+  );
+  tmuxRun(tmux, ["resize-window", "-t", "diff", "-x", "400", "-y", "120"]);
+  const [pane, server] = tmuxRun(tmux, ["display-message", "-p", "-t", "diff", "#{pane_id} #{pid}"])
+    .trim()
+    .split(" ");
+  return { ...tmux, pane, server };
+}
+
+export function tmuxTeardown(tmux) {
+  if (!tmux) return;
+  spawnSync(tmux.bin, ["-S", tmux.socket, "kill-server"], { env: tmuxEnv(), stdio: "ignore" });
+  fs.rmSync(tmux.dir, { recursive: true, force: true });
+}
+
+// Job panes on the server: job id -> dead.
+function tmuxPanes(tmux) {
+  const panes = new Map();
+  const out = tmuxRun(tmux, ["list-panes", "-a", "-F", "#{pane_id}|#{@pi_background_job_id}"]);
+  for (const line of out.trim().split("\n")) {
+    const [pane, id] = line.split("|");
+    if (id) panes.set(id, pane);
+  }
+  return panes;
+}
+
 class Run {
-  constructor() {
+  constructor(tmux) {
+    this.tmux = tmux;
     this.dir = fs.mkdtempSync(join(tmpdir(), "job-store-diff-"));
     this.state = join(this.dir, "state");
     this.jobsRoot = join(this.state, "jobs");
@@ -153,6 +261,7 @@ class Run {
     fs.mkdirSync(this.state, { mode: 0o700 });
     fs.mkdirSync(this.ctl, { mode: 0o700 });
     fs.mkdirSync(this.jobsRoot, { mode: 0o700 });
+    if (tmux) this.writeRunnerWrapper();
     this.fillers = new Set();
     const stat = fs.readFileSync(`/proc/${process.pid}/stat`, "utf8");
     const ownerToken = `linux-proc:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`;
@@ -185,10 +294,34 @@ class Run {
     this.done = {};
   }
 
+  // The pane command for the real TmuxBackend: it records the runner pid, as the pane
+  // registry does, and preloads the hook. exec keeps the pid, so it is the pane's pid.
+  writeRunnerWrapper() {
+    const hook = join(here, "runner-hook.mjs");
+    const q = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+    fs.writeFileSync(
+      join(this.ctl, "node-runner"),
+      "#!/bin/sh\n" +
+        `echo $$ > ${q(this.ctl)}/runner-"$(basename "$2")"\n` +
+        `DIFF_CTL=${q(this.ctl)} exec ${q(process.execPath)} --import ${q(hook)} "$@"\n`,
+      { mode: 0o700 },
+    );
+  }
+
   async spawn(p, inc) {
+    const env = this.tmux
+      ? {
+          ...tmuxEnv(),
+          DIFF_BACKEND: "tmux",
+          DIFF_TMUX: this.tmux.bin,
+          TMUX: `${this.tmux.socket},${this.tmux.server},0`,
+          TMUX_PANE: this.tmux.pane,
+        }
+      : process.env;
     const child = fork(ACTOR, [this.dir, this.ctl, repo], {
       execArgv: ["--experimental-transform-types", "--no-warnings"],
       stdio: ["ignore", "pipe", "pipe", "ipc"],
+      env,
     });
     const actor = { child, inc, inbox: [], wake: undefined, log: "", exited: false };
     const push = (message) => {
@@ -321,6 +454,8 @@ class Run {
     // finished at once) can run in any idle process.
     const idle = PROCS.find((q) => before.procs[q].up && before.procs[q].op.kind === "idle");
     const p = st.picks.p ?? changedProc ?? (BEGIN.has(move) ? idle : undefined);
+    // The process whose operation moved. Environment moves pick a process they don't use.
+    this.mover = ENVIRONMENT.has(move) ? undefined : p;
     const op = p
       ? after.procs[p].op.kind !== "idle"
         ? after.procs[p].op
@@ -328,7 +463,8 @@ class Run {
       : {};
     const j = st.picks.j ?? (op.job || (p && after.procs[p].viewJob) || changedJob);
     const id = this.jobs[j]?.id;
-    delete this.done[p];
+    // Only the operation that ends in this move reports what it returned.
+    this.done = {};
     switch (move) {
       case "crash":
         return void (await this.crash(p));
@@ -344,6 +480,14 @@ class Run {
       case "runnerPublish":
         return void (await this.release(id));
       case "graceElapse": {
+        // Time passes by rewriting createdAt. A reader that already read metadata.json keeps
+        // the old createdAt, while in real time it would see the grace pass. If that reader's
+        // next move then differs, the test can't tell a bug from its own clock (see replay).
+        for (const q of PROCS) {
+          const op = before.procs[q].op;
+          if (op.kind === "read" && op.job === j && op.stage === "meta")
+            this.staleGrace = { ...this.staleGrace, [q]: true };
+        }
         const path = join(this.jobsRoot, id, "metadata.json");
         writeJson(path, {
           ...readJson(path),
@@ -379,6 +523,7 @@ class Run {
         message = { op: "reap", args: { id, mode: st.picks.mode ?? proc.op.mode } };
       else message = { op: "cleanup", args: {} };
       this.op = { ...this.op, [p]: message.op };
+      this.lastJob = { ...this.lastJob, [p]: j };
       mismatch = await this.drive(p, { type: "op", ...message }, proc, move);
     } else {
       // A cancel signals a runner whose command already exited. That runner would publish
@@ -404,6 +549,7 @@ class Run {
       cancel: fs.existsSync(join(dir, "cancel-requested")),
       notified: fs.existsSync(join(dir, "notified")),
       retrieved: fs.existsSync(join(dir, "retrieved-at")),
+      intentResult: intent?.result?.status,
       intent: !intent
         ? "NoIntent"
         : intent.cleanedAt === undefined
@@ -412,7 +558,7 @@ class Run {
             ? "OldReceipt"
             : "Receipt",
       runner: Boolean(pid && alive(pid)),
-      pane: fs.existsSync(join(this.ctl, `pane-${id}`)),
+      pane: this.tmux ? tmuxPanes(this.tmux).has(id) : fs.existsSync(join(this.ctl, `pane-${id}`)),
       // The runner spawned the command and installed its signal handlers.
       command: fs.existsSync(join(dir, "process.json")),
     };
@@ -442,6 +588,18 @@ class Run {
     return this.names.get(pid) ?? `pid ${pid}`;
   }
 
+  // Fields of one job that a known mismatch already broke. They are not compared again.
+  masked(j, field) {
+    return this.masks?.has(`${j}.${field}`) ?? false;
+  }
+
+  mask(j, field) {
+    this.masks ??= new Set();
+    this.masks.add(`${j}.${field}`);
+    // A read or a removal intent reports the result, so they diverge with it.
+    if (field === "result") for (const f of ["view", "intentResult"]) this.masks.add(`${j}.${f}`);
+  }
+
   async compare(st) {
     const after = st.state;
     const known = Object.entries(after.jobs).filter(([j, r]) => r.dir !== "DirNone" && j);
@@ -460,12 +618,16 @@ class Run {
         const real = this.realJob(this.jobs[j].id);
         return (
           real.runner === runnerAlive(r.runner) &&
-          (r.dir !== "DirLive" || same(real.result, r.result)) &&
+          (r.dir !== "DirLive" || this.masked(j, "result") || same(real.result, r.result)) &&
           (tag(r.runner) !== "RRun" || real.command)
         );
       }),
     );
     const diffs = [];
+    // What a read, a cancel or an intent reports follows the result. When the result itself
+    // differs, only that is reported.
+    const resultDiffers = (j) =>
+      diffs.some((diff) => diff.job === j && diff.field.startsWith("result"));
     for (const [j, r] of known) {
       const real = this.realJob(this.jobs[j].id);
       const model = {
@@ -484,13 +646,24 @@ class Run {
           ? Object.keys(model)
           : ["dir", "intent", "runner", "pane"];
       for (const field of fields)
-        if (!same(real[field], model[field]))
+        if (!this.masked(j, field) && !same(real[field], model[field]))
           diffs.push({
-            field,
+            field: classify(field, real, r, st.before.jobs[j], st.move),
+            job: j,
             detail:
               `${j}.${field}: real ${JSON.stringify(real[field])}, ` +
               `model ${JSON.stringify(model[field])}`,
           });
+      // A removal intent holds the job's published result, so a reader gets that one.
+      const served = ["Pending", "Receipt"].includes(r.intent) && tag(r.result) === "Done";
+      if (served && real.intentResult && !this.masked(j, "intentResult") && !resultDiffers(j)) {
+        if (real.intentResult !== r.result.value)
+          diffs.push({
+            field: "intentResult",
+            job: j,
+            detail: `${j} intent result: real ${real.intentResult}, model ${r.result.value}`,
+          });
+      }
     }
     for (const [key, holder] of Object.entries(after.locks)) {
       const path = this.lockPath(key);
@@ -501,12 +674,72 @@ class Run {
     }
     for (const p of PROCS) {
       const done = this.done[p];
-      if (!done || this.op?.[p] !== "read") continue;
-      const view = after.procs[p].view;
-      const real = !done.ok ? `error ${done.error}` : done.value.gone ? "VGone" : done.value.status;
-      const model = tag(view) === "VGone" ? "VGone" : view.value;
-      if (real !== model)
-        diffs.push({ field: "view", detail: `${p} read: real ${real}, model ${model}` });
+      if (!done) continue;
+      if (this.op?.[p] === "read") {
+        const j = after.procs[p].viewJob;
+        if (this.masked(j, "view") || resultDiffers(j)) continue;
+        const view = after.procs[p].view;
+        const real = !done.ok
+          ? `error ${done.error}`
+          : done.value.gone
+            ? "VGone"
+            : done.value.status;
+        const model = tag(view) === "VGone" ? "VGone" : view.value;
+        const torn = model === "VGone" && ["starting", "running"].includes(real);
+        if (real !== model)
+          diffs.push({
+            field: torn ? "view-torn" : "view",
+            job: j,
+            detail: `${p} read: real ${real}, model ${model}`,
+          });
+      } else if (this.op?.[p] === "cancel") {
+        // What cancel returns is the durable result, like a read.
+        const j = this.lastJob?.[p];
+        const r = after.jobs[j];
+        if (!j || !r || r.dir !== "DirLive" || tag(r.result) !== "Done") continue;
+        if (this.masked(j, "view") || resultDiffers(j)) continue;
+        const real = done.ok ? done.value.status : `error ${done.error}`;
+        if (real !== r.result.value)
+          diffs.push({
+            field: "cancelView",
+            job: j,
+            detail: `${p} cancel returned ${real}, model result ${r.result.value}`,
+          });
+      }
+    }
+    return diffs;
+  }
+
+  // A lock a live process holds must stay its own when another process checks it for a dead
+  // holder, as every waiter does each round (store.ts releaseDeadLockOwner). The model never
+  // moves into a refused acquire, so without this a stolen live lock would go unnoticed.
+  async probeLocks(after) {
+    const idle = PROCS.filter(
+      (q) => after.procs[q].up && after.procs[q].op.kind === "idle" && !this.actors[q]?.exited,
+    );
+    const diffs = [];
+    for (const [key, holder] of Object.entries(after.locks)) {
+      if (tag(holder) !== "LkHeld") continue;
+      const [owner, inc] = holder.value;
+      const live = after.procs[owner]?.up && after.procs[owner].inc === inc;
+      const prober = idle.find((q) => q !== owner);
+      const path = this.lockPath(key);
+      // One probe per holder is enough: the answer can't change while it holds the lock.
+      const probe = `${key} ${holderName(holder)}`;
+      if (!live || !prober || !path || this.probed?.has(probe)) continue;
+      this.probed ??= new Set();
+      this.probed.add(probe);
+      const actor = this.actors[prober];
+      actor.child.send({ type: "op", op: "probeLock", args: { path }, until: null });
+      const reply = await this.next(actor);
+      if (reply.type !== "done" || !reply.ok)
+        return [{ field: "op", detail: `lock probe by ${prober}: ${reply.error ?? reply.type}` }];
+      const real = this.realHolder(path);
+      if (real !== holderName(holder))
+        diffs.push({
+          field: "lockStolen",
+          detail: `${key}: held by live ${holderName(holder)}, ${prober} probed it, now ${real}`,
+        });
     }
     return diffs;
   }
@@ -522,12 +755,37 @@ class Run {
       if (command) kill(-command);
     }
     await until(() => Object.values(this.actors).every((actor) => actor.exited), WAIT_MS);
+    if (this.tmux)
+      for (const pane of tmuxPanes(this.tmux).values()) {
+        try {
+          tmuxRun(this.tmux, ["kill-pane", "-t", pane]);
+        } catch {}
+      }
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 }
 
-export async function replay(steps) {
-  const run = new Run();
+// The rules expected.json lists for an adapter, with an explanation.
+export function knownRules(adapter) {
+  const expected = JSON.parse(fs.readFileSync(join(here, "expected.json"), "utf8"));
+  return new Set(
+    expected
+      .filter((entry) => entry.adapter === adapter && !entry.unexplained)
+      .map((entry) => entry.rule),
+  );
+}
+
+export function setup() {
+  return { known: knownRules(name) };
+}
+
+// Replays one trace. A mismatch of a known rule in a job's state does not end the trace: the
+// fields it broke are masked for that job, and everything else is still compared. Any other
+// mismatch ends the trace. Each known mismatch counts the steps replayed after it.
+export async function replay(steps, context = {}) {
+  const known = context.known ?? new Set();
+  const run = new Run(context.tmux);
+  let cut;
   const mismatches = [];
   const covered = new Set();
   try {
@@ -536,21 +794,37 @@ export async function replay(steps) {
       if (st.move === "refused" || same(st.before, st.state)) continue;
       const outcome = await run.apply(st);
       if (outcome?.skip) continue;
-      covered.add(st.move);
-      const diffs = outcome?.mismatch ? [outcome.mismatch] : await run.compare(st);
-      if (diffs.length) {
-        const [first] = diffs;
-        mismatches.push({
-          rule: `${first.field}@${st.move}`,
-          step: st.index,
-          move: st.move,
-          detail: diffs.map((diff) => diff.detail).join("; "),
-        });
+      if (outcome?.cut) {
+        cut = outcome.cut;
         break;
+      }
+      covered.add(st.move);
+      for (const mismatch of mismatches) mismatch.replayedAfter++;
+      let diffs = outcome?.mismatch ? [outcome.mismatch] : await run.compare(st);
+      const staleGrace = run.staleGrace?.[run.mover];
+      if (run.staleGrace && run.mover) delete run.staleGrace[run.mover];
+      if (diffs.length && staleGrace) {
+        cut = "the grace passed while a reader held the job's metadata";
+        break;
+      }
+      if (diffs.length === 0) diffs = await run.probeLocks(st.state);
+      if (diffs.length === 0) continue;
+      const rule = (diff) => `${diff.field}@${st.move}`;
+      const unknown = diffs.find((diff) => !diff.job || !known.has(rule(diff)));
+      const detail = diffs.map((diff) => diff.detail).join("; ");
+      if (unknown) {
+        mismatches.push({ rule: rule(unknown), step: st.index, move: st.move, detail });
+        break;
+      }
+      for (const diff of diffs) {
+        for (const field of MASKS[diff.field] ?? [diff.field]) run.mask(diff.job, field);
+        if (mismatches.some((m) => m.rule === rule(diff) && m.step === st.index)) continue;
+        const entry = { rule: rule(diff), step: st.index, move: st.move, detail };
+        mismatches.push({ ...entry, known: true, replayedAfter: 0 });
       }
     }
   } finally {
     await run.close();
   }
-  return { mismatches, covered: [...covered] };
+  return { mismatches, covered: [...covered], ...(cut ? { cut } : {}) };
 }
