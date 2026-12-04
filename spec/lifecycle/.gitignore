@@ -1,0 +1,2 @@
+# Apalache writes its scratch output next to the model during quint verify.
+_apalache-out/
