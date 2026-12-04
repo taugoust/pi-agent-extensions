@@ -1,6 +1,6 @@
 // The recovery procedure, as a pure function.
 //
-// Recovery is what a restarted parent, or a session that is shutting everything down, runs:
+// Recovery is what a restarted parent runs, so it starts a new epoch first:
 // take over stale locks, pause the Goal, stop every worker top-down, observe deaths, reap
 // bottom-up, end jobs and watches, finish or roll back interrupted tree operations, and
 // settle the launch intent. It uses only the guarded moves of the other modules, so it can't
@@ -44,8 +44,10 @@ module recovery {
     else if (canRollback(x, w)) doRollback(x, w)
     else x
 
+  pure def restart(x: S): S = x.with("up", true).with("epoch", x.epoch + 1)
+
   pure def recoverStep(x0: S): S = {
-    val x1 = if (not(x0.up)) x0.with("up", true).with("epoch", x0.epoch + 1) else x0
+    val x1 = if (not(x0.up)) restart(x0) else x0
     val x2 = if (canPause(x1)) doPause(x1) else x1
     val x3 = ATTEMPT_IDS.fold(x2, (x, a) => stepAttempt(x, a))
     val x4 = JOBS.fold(x3, (x, j) => stepJob(x, j))
@@ -55,7 +57,7 @@ module recovery {
 
   pure val RECOVERY_ROUNDS = 12
 
-  pure def recover(x: S): S = 1.to(RECOVERY_ROUNDS).fold(x, (acc, _) => recoverStep(acc))
+  pure def recover(x: S): S = 1.to(RECOVERY_ROUNDS).fold(restart(x), (acc, _) => recoverStep(acc))
 
   // Nothing runs, nothing is half done, and nothing is left that only force could clear.
   // A stopped coordinator its Goal still records is kept, so the Goal can resume.
