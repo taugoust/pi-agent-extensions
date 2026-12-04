@@ -38,7 +38,8 @@
     "file": "goals.qnt",
     "find": [
       "    | LaunchIntent(n) =>",
-      "      s.up and (not(known(s, (\"t1\", n))) or isStopped(s, (\"t1\", n)))"
+      "      s.up and (isStopped(s, (\"t1\", n))",
+      "        or (not(known(s, (\"t1\", n))) and s.goal.intentEpoch < s.epoch))"
     ],
     "replace": ["    | LaunchIntent(n) =>", "      s.up"],
     "invariant": "noUntrackedCoordinator"

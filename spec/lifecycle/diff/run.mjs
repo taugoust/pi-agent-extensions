@@ -7,6 +7,7 @@
 // Each adapter (diff/<name>.mjs) exports:
 //   name        string
 //   step        the focused model step action its traces come from (default "step")
+//   traces, maxSteps  optional budget for its traces
 //   setup()     optional, returns a context shared by all its traces
 //   replay(steps, context)  returns { mismatches: [{ rule, step, move, detail }], covered: [move] }
 //   teardown(context)       optional
@@ -42,10 +43,13 @@ let failed = false;
 
 for (const name of adapters) {
   const adapter = await import(join(here, `${name}.mjs`));
+  // An adapter may ask for its own budget. The command line wins when it sets one.
+  const traces = process.argv.includes("--traces") ? traceCount : (adapter.traces ?? traceCount);
+  const steps_ = process.argv.includes("--steps") ? maxSteps : (adapter.maxSteps ?? maxSteps);
   const files = generate({
     dir: join(tracesRoot, name),
-    traces: traceCount,
-    maxSteps,
+    traces,
+    maxSteps: steps_,
     seed,
     step: adapter.step ?? "step",
   });
