@@ -1,0 +1,142 @@
+[
+  {
+    "id": "reap-not-awaited",
+    "file": "subagent/acceptance.ts",
+    "find": "const reaped = await jobs",
+    "replace": "const reaped = jobs",
+    "why": "A gate counts as cleaned before its reap answers, so a refused reap loses the job."
+  },
+  {
+    "id": "evidence-saved-after-reap",
+    "file": "subagent/acceptance.ts",
+    "find": "persist(); // Literal supervisor evidence",
+    "replace": "// Literal supervisor evidence",
+    "why": "A crash during the reap loses the gate's evidence, which was only in memory."
+  },
+  {
+    "id": "next-gate-after-failure",
+    "file": "subagent/acceptance.ts",
+    "find": "    if (run.status !== \"passed\") break;",
+    "replace": "    if (run.status === \"cancelled\") break;",
+    "why": "After a gate fails the next gate still runs, for a run that can't pass any more."
+  },
+  {
+    "id": "gate-skips-rehash",
+    "file": "subagent/acceptance.ts",
+    "find": "run.workspaceAfter = workspaceIdentity(record.identity.cwd);",
+    "replace": "run.workspaceAfter = run.workspaceBefore;",
+    "why": "A gate that writes into the tree still passes, so nobody checked the final bytes."
+  },
+  {
+    "id": "mixed-bytes-pass",
+    "file": "subagent/acceptance.ts",
+    "find": ".workspaceAfter)).size !== 1",
+    "replace": ".workspaceAfter)).size > 2",
+    "why": "Two gates that passed on different trees count as a pass of one tree."
+  },
+  {
+    "id": "timeout-reads-as-failed",
+    "file": "subagent/acceptance.ts",
+    "find": "run.status = signal?.aborted ? \"cancelled\" : \"timed-out\";",
+    "replace": "run.status = signal?.aborted ? \"cancelled\" : \"failed\";",
+    "why": "A gate that ran out of time reports failed, so the parent hunts a failing test."
+  },
+  {
+    "id": "stopped-run-starts-next-gate",
+    "file": "subagent/acceptance.ts",
+    "find": "if (signal?.aborted) {",
+    "replace": "if (signal?.aborted && gate === gates[0]) {",
+    "why": "A run stopped by a new turn still starts its next gate job, which runs for nothing."
+  },
+  {
+    "id": "stop-after-exit-ignored",
+    "file": "subagent/acceptance.ts",
+    "find": "if (signal?.aborted) run.status = \"cancelled\";",
+    "replace": "if (signal?.aborted && run.status !== \"checking\") run.status = \"cancelled\";",
+    "why": "A gate that exits right after a stop still passes, for a turn that already ended."
+  },
+  {
+    "id": "reap-refusal-swallowed",
+    "file": "subagent/acceptance.ts",
+    "find": "if (reaped?.isError) throw new Error(\"Verification job cleanup refused\");",
+    "replace": "if (reaped?.isError) run.error = \"Verification job cleanup refused\";",
+    "why": "A refused reap counts as cleaned, so the kept gate job is never cleaned up."
+  },
+  {
+    "id": "recovery-skips-intent",
+    "file": "subagent/acceptance.ts",
+    "find": "=== \"not-dispatched\") continue;",
+    "replace": "=== \"not-dispatched\" || run.dispatchState === \"intent\") continue;",
+    "why": "Recovery skips a job that launched during a crash, so it runs on and blocks reap."
+  },
+  {
+    "id": "recovered-run-keeps-status",
+    "file": "subagent/acceptance.ts",
+    "find": "      run.status = \"interrupted\";\n",
+    "replace": "",
+    "why": "A gate cleaned up by recovery still says checking or passed, though it never ended."
+  },
+  {
+    "id": "recovery-keeps-record-status",
+    "file": "subagent/acceptance.ts",
+    "find": "  record.status = \"interrupted\";\n  persist();\n  if (!jobs) return;",
+    "replace": "  persist();\n  if (!jobs) return;",
+    "why": "A record with open gate jobs keeps its old result after a restart."
+  },
+  {
+    "id": "restart-keeps-pass",
+    "file": "subagent/acceptance.ts",
+    "find": "if (result.status === \"passed\" && liveReceipts.get(record) !==",
+    "replace": "if (result.status === \"checking\" && liveReceipts.get(record) !==",
+    "why": "A pass read from disk after a restart counts as current, without a live receipt."
+  },
+  {
+    "id": "full-record-rejected",
+    "file": "subagent/acceptance.ts",
+    "find": "    record.runs.length > gates.length",
+    "replace": "    record.runs.length >= gates.length",
+    "why": "A restart throws away a record that ran every gate, with its evidence and job IDs."
+  },
+  {
+    "id": "new-turn-keeps-record",
+    "file": "subagent/tui-worker-server.ts",
+    "find": "      this.state.verification = initialVerification(",
+    "replace": "      this.state.verification ??= initialVerification(",
+    "why": "A pass from the previous turn stays current after the worker is prompted again."
+  },
+  {
+    "id": "accepted-without-pass",
+    "file": "subagent/tui-worker-server.ts",
+    "find": "verification?.status === \"passed\") &&",
+    "replace": "verification?.status !== \"failed\") &&",
+    "why": "The parent sees accepted delivery for a run that was interrupted or never checked."
+  },
+  {
+    "id": "reap-ignores-intent",
+    "file": "subagent/tui-worker-server.ts",
+    "find": "[\"cleaned\", \"not-dispatched\"]",
+    "replace": "[\"cleaned\", \"not-dispatched\", \"intent\"]",
+    "why": "Reap goes ahead past an unresolved gate dispatch, so its job may keep running."
+  },
+  {
+    "id": "unforced-reap-without-pass",
+    "file": "subagent/tui-worker-server.ts",
+    "find": "      if (current.status !== \"passed\") {",
+    "replace": "      if (current.status === \"failed\") {",
+    "why": "A normal reap seals a worker whose verification was interrupted or stale."
+  },
+  {
+    "id": "snapshot-skips-downgrade",
+    "file": "subagent/tui-worker-server.ts",
+    "find": "      this.verificationFlight && this.state.verification\n",
+    "replace": "      this.state.verification\n",
+    "why": "Status reads report a pass after the tree changed, so the parent trusts stale checks."
+  },
+  {
+    "id": "settle-during-flight",
+    "file": "subagent/tui-worker-server.ts",
+    "find": "if (this.verificationFlight) {",
+    "replace": "if (this.verificationFlight && this.state.phase === \"settled\") {",
+    "why": "A worker settles while its gates still run, so its report lacks the result."
+  }
+]

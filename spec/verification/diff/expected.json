@@ -40,8 +40,18 @@
     "issue": "#382"
   },
   {
-    "adapter": "pass",
-    "rule": "new-run-drops-open-dispatch",
+    "adapter": "worker",
+    "rule": "dropped-dispatch-job-never-reaped",
     "issue": "#382"
+  },
+  {
+    "adapter": "worker",
+    "rule": "reap-blocked-by-stuck-dispatch",
+    "issue": "#383"
+  },
+  {
+    "adapter": "worker",
+    "rule": "reap-seals-over-idle-decision",
+    "issue": "#402"
   }
 ]

@@ -17,11 +17,14 @@
 // A crash abandons the server object: its open calls never answer, its socket closes and its
 // lock goes, the way a killed process leaves them. restart builds a new server on the same
 // directory, and recover runs its start(), which runs recoverVerification. crashEarly rewrites
-// the state file to the write made just before the dispatch intent, which is where that crash
-// lands.
+// the record in the state file to the one written just before the dispatch intent, which is
+// where that crash lands.
 //
-// After each step the adapter compares the persisted record, what status reads report, accepted
-// delivery, the jobs and the seal with the model.
+// After each step the adapter compares the record in memory and on disk, what status reads
+// report, accepted delivery, the jobs, the turn phase, the running flight and the seal with the
+// model. Where the model refuses a reap, it also asks the real worker for one and expects a
+// refusal. A mismatch with a rule listed in expected.json doesn't end the trace. The fields that
+// differ are masked until they agree again, and the rest is still compared.
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,6 +52,23 @@ export const step = "step";
 export const scenarios = true;
 export const traces = 120;
 export const maxSteps = 40;
+// Rare states. Each witness trace ends in one (see verification.qnt). The ones marked long
+// only run with --long, which keeps the default run fast.
+export const witnesses = [
+  ["w_mixedBytes", { step: "bytesStep", maxSteps: 30 }],
+  ["w_stopSeenAtExit", { step: "passStep" }],
+  ["w_recoverEndedRun", {}],
+  ["w_reapVerified", { step: "sealStep" }],
+  ["w_restartFullRecord", { maxSteps: 60 }],
+  ["w_recoverDeferredOpen", {}],
+  ["w_accepted", { step: "passStep", maxSteps: 60, long: true }],
+  ["w_sealed", { step: "sealStep", long: true }],
+  ["w_deferredSettleLands", { step: "editStep", maxSteps: 30, long: true }],
+  ["w_openAfterReapFail", { long: true }],
+  ["w_recovered", { long: true }],
+  ["w_timedOut", { long: true }],
+  ["w_cancelled", { long: true }],
+];
 
 // The gate deadline compares Date.now(). gateStop moves this clock past it.
 const realNow = Date.now;
@@ -100,12 +120,17 @@ const accepted = (s) =>
   (!s.configured || readStatus(s) === "VPassed");
 const curKey = (s) => `${s.rec.no}:${s.rec.runs.length - 1}`;
 const runText = (st, disp, evidence) => `${st}/${disp}/${evidence ? "e" : "-"}`;
+const isOpen = (disp) => ["DIntent", "DObserved", "DPending"].includes(disp);
+const unresolved = (s) => s.rec.runs.some((r) => isOpen(r.disp));
+const recordText = (s) =>
+  `${s.rec.status} ${s.rec.runs.map((r) => runText(r.st, r.disp, r.evidence)).join(" ")}`;
 
 function modelView(s) {
   return {
     up: s.up,
     status: s.rec.status,
     runs: s.rec.runs.map((r) => runText(r.st, r.disp, r.evidence)).join(" "),
+    disk: recordText(s),
     read: s.up ? readStatus(s) : "-",
     accepted: s.up ? accepted(s) : "-",
     jobs: Object.entries(s.jobs)
@@ -114,7 +139,19 @@ function modelView(s) {
       .sort()
       .join(" "),
     sealed: s.phase === "PSealed",
+    phase: s.phase === "PRunning" ? "running" : "settled",
+    flight: s.up ? s.flight : "-",
   };
+}
+
+// The model refuses a reap here for a reason the real worker checks before anything else: a
+// pending idle decision, a running flight or an open dispatch. A sealed worker, a running turn
+// and a recovering worker are left out. A repeated reap of a sealed worker is idempotent, a
+// restarted worker is idle even in a running turn, and a recovering one serves no requests.
+function reapProbes(s) {
+  if (!s.up || s.recovering || s.phase !== "PSettled" || s.reapWaiting) return [];
+  if (!(s.idleAsk || s.flight || unresolved(s))) return [];
+  return [true, false];
 }
 
 // ---------------------------------------------------------------- Scripted supervisor
@@ -309,6 +346,7 @@ async function startServer(ctx) {
 
 function crash(ctx) {
   const old = ctx.server;
+  ctx.reapWaiting = undefined;
   ctx.sup.inc++;
   ctx.sup.memory = new Map();
   ctx.sup.pending = [];
@@ -328,10 +366,11 @@ function writeTree(ctx) {
   writeFileSync(join(ctx.cwd, "tree.txt"), `v${ctx.ws}`);
 }
 
-// Let the worker run until it waits on the supervisor or its flight ends.
+// Let the worker run until it waits on the supervisor or its flight ends. A waiting reap seals a
+// few turns of the event loop after its flight ends, so it gets more quiet turns.
 async function quiesce(ctx) {
   let quiet = 0;
-  for (let i = 0; i < 5000 && quiet < 6; i++) {
+  for (let i = 0; i < 5000 && quiet < (ctx.reapWaiting ? 30 : 6); i++) {
     await new Promise((resolve) => setImmediate(resolve));
     const busy =
       ctx.up &&
@@ -354,8 +393,18 @@ function outcome(claim) {
   };
 }
 
+const realRuns = (record) =>
+  (record?.runs ?? [])
+    .map((r) =>
+      runText(RUN[r.status] ?? r.status, DISP[r.dispatchState] ?? "DNot", !!r.evidenceCaptured),
+    )
+    .join(" ");
+const realRecord = (record) =>
+  `${record ? (STATUS[record.status] ?? record.status) : "VNotConfigured"} ${realRuns(record)}`;
+
 async function realView(ctx) {
-  const state = ctx.up ? ctx.server.state : ctx.store.readState();
+  const disk = ctx.store.readState();
+  const state = ctx.up ? ctx.server.state : disk;
   const record = state.verification;
   const jobs = [];
   for (const job of ctx.sup.jobs.values()) {
@@ -372,19 +421,35 @@ async function realView(ctx) {
   return {
     up: ctx.up,
     status: record ? (STATUS[record.status] ?? record.status) : "VNotConfigured",
-    runs: (record?.runs ?? [])
-      .map((r) =>
-        runText(RUN[r.status] ?? r.status, DISP[r.dispatchState] ?? "DNot", !!r.evidenceCaptured),
-      )
-      .join(" "),
+    runs: realRuns(record),
+    disk: realRecord(disk.verification),
     read,
     accepted: acceptedDelivery,
     jobs: jobs.sort().join(" "),
     sealed: state.sealed === true,
+    // A restarted worker that has not settled is ready for a prompt. The model keeps such a
+    // worker in its running turn, which allows the same moves.
+    phase: state.phase === "ready" ? "running" : state.phase,
+    flight: ctx.up ? ctx.server.verificationFlight !== undefined : "-",
   };
 }
 
 // ---------------------------------------------------------------- Replaying moves
+// The model refuses a new run while a dispatch is open, and the real worker starts one
+// (new-run-drops-open-dispatch). The real worker then runs a flight the model doesn't know, so
+// nothing after it can be compared. Outside scenarios the adapter refuses the start for the real
+// worker the way the model does, so the trace goes on. Scenarios still replay the bug.
+function avoidNewRun(ctx, step) {
+  const { move, state: after, before } = step;
+  const starts = move === "verify" || (move === "outcome" && after.claim === "CDelivered");
+  if (!ctx.avoidNewRun || !starts || !after.configured || !unresolved(before)) return false;
+  ctx.server.ensureVerificationFlight = () => {
+    throw new Error("Verification refused while a gate dispatch is open");
+  };
+  ctx.avoided.add("new-run-drops-open-dispatch");
+  return true;
+}
+
 async function act(ctx, step) {
   const { move, state: after, before } = step;
   const need = (kind) => {
@@ -392,6 +457,23 @@ async function act(ctx, step) {
     if (!call) throw Object.assign(new Error(`No open ${kind} call`), { notWaiting: kind });
     return call;
   };
+  // The start is refused synchronously inside the move, so the stub can go right after it.
+  if (avoidNewRun(ctx, step)) {
+    try {
+      await actMove(ctx, step, need);
+    } finally {
+      delete ctx.server.ensureVerificationFlight;
+    }
+  } else await actMove(ctx, step, need);
+  await quiesce(ctx);
+  // Name the dispatch the worker just started after the model's job key.
+  for (const call of ctx.sup.pending)
+    if (call.kind === "start" && call.inc === ctx.sup.inc && !ctx.keys.has(call.callId))
+      ctx.keys.set(call.callId, curKey(after));
+}
+
+async function actMove(ctx, step, need) {
+  const { move, state: after, before } = step;
   switch (move) {
     case "prompt":
       ctx.server.running(true);
@@ -428,6 +510,12 @@ async function act(ctx, step) {
       );
       break;
     }
+    case "reapCheck":
+      // The reap waits for the verification it starts, so it is not awaited here.
+      ctx.reapWaiting = ctx.server
+        .handle(request(ctx, { operation: "prepare_reap" }))
+        .finally(() => (ctx.reapWaiting = undefined));
+      break;
     case "prepareReap":
       ctx.lastReap = await ctx.server.handle(
         request(ctx, {
@@ -485,8 +573,10 @@ async function act(ctx, step) {
           state.verification?.runs?.length === 1 &&
           state.verification.runs[0].dispatchState === "not-dispatched",
       );
+      // Only the record goes back. Moves the model made since, like a new turn, stay.
+      const current = ctx.store.readState();
       crash(ctx);
-      ctx.write(early);
+      ctx.write({ ...current, verification: early.verification });
       break;
     }
     case "crashMidStart":
@@ -534,41 +624,114 @@ async function act(ctx, step) {
     default:
       throw new Error(`Unknown move ${move}`);
   }
-  await quiesce(ctx);
-  // Name the dispatch the worker just started after the model's job key.
-  for (const call of ctx.sup.pending)
-    if (call.kind === "start" && call.inc === ctx.sup.inc && !ctx.keys.has(call.callId))
-      ctx.keys.set(call.callId, curKey(after));
 }
 
 // ---------------------------------------------------------------- Mismatch rules
 // The first field that differs names the rule, refined where the cause is known.
-const FIELDS = ["status", "runs", "read", "accepted", "jobs", "sealed", "up"];
+const FIELDS = [
+  "status",
+  "runs",
+  "disk",
+  "read",
+  "accepted",
+  "jobs",
+  "sealed",
+  "phase",
+  "flight",
+  "up",
+];
+// After a known mismatch in one of these, the real worker runs a different flight or process
+// than the model, so nothing after it can be compared.
+const STRUCTURAL = ["flight", "up"];
 
-function classify(move, field, model, real, before) {
+// The run at each index whose model and real text differ, with the job the model had for it.
+function changedRuns(model, real, before) {
+  const modelRuns = model.runs.split(" ");
+  const realRuns = real.runs.split(" ");
+  return realRuns
+    .map((text, index) => ({
+      index,
+      real: text,
+      model: modelRuns[index] ?? "",
+      job: before?.jobs[`${before.rec.no}:${index}`]?.phase ?? "JNone",
+    }))
+    .filter((run) => run.real !== run.model);
+}
+
+function classify(move, field, model, real, before, after) {
   const open = (runs) => /DIntent|DObserved|DPending/.test(runs);
-  if (move === "gateReap" && ["status", "read"].includes(field) && /VPassed/.test(real[field]))
+  if (
+    move === "gateReap" &&
+    ["status", "read"].includes(field) &&
+    /VPassed/.test(real[field]) &&
+    model.status === "VCancelled"
+  )
     return "pass-after-stop";
   if (move === "prompt" && field === "runs" && open(model.runs) && real.runs === "")
     return "new-turn-drops-open-dispatch";
   if (["verify", "outcome"].includes(move) && open(modelView(before).runs))
     return "new-run-drops-open-dispatch";
   if (move === "recover" && field === "runs") {
-    if (/RChecking\/DNot/.test(real.runs)) return "recovery-leaves-run-checking";
-    if (/DIntent/.test(real.runs)) return "unlaunched-intent-never-resolves";
-    if (/DPending/.test(real.runs)) return "reaped-job-never-resolves";
+    const changed = changedRuns(model, real, before);
+    const only = (test) => changed.length > 0 && changed.every(test);
+    if (only((r) => /^RChecking\/DNot/.test(r.real) && /^RInterrupted\/DNot/.test(r.model)))
+      return "recovery-leaves-run-checking";
+    if (only((r) => /\/DIntent\//.test(r.real) && r.job === "JNone"))
+      return "unlaunched-intent-never-resolves";
+    if (only((r) => /\/DPending\//.test(r.real) && r.job === "JReaped"))
+      return "reaped-job-never-resolves";
   }
-  if (move === "recoverDeferred" && field === "runs" && /RChecking/.test(real.runs))
+  if (
+    move === "recoverDeferred" &&
+    field === "runs" &&
+    changedRuns(model, real, before).every((r) => /^RChecking\//.test(r.real))
+  )
     return "recovery-leaves-run-checking";
-  if (move === "ask" && field === "accepted") return "accepted-ignores-idle-decision";
+  // A record that dropped its open dispatch (new-turn-drops-open-dispatch) leaves the job for
+  // recovery to find, and nothing reaps it.
+  if (move === "recover" && field === "jobs" && !open(real.runs) && /JReaped/.test(model.jobs))
+    return "dropped-dispatch-job-never-reaped";
+  // A dispatch recovery could not resolve (unlaunched-intent-never-resolves and
+  // reaped-job-never-resolves) blocks reap even with force. A normal reap then starts no
+  // verification either.
+  const stuck = open(real.runs) && !open(modelView(before).runs);
+  if (field === "sealed" && model.sealed && !real.sealed && stuck)
+    return "reap-blocked-by-stuck-dispatch";
+  if (move === "reapCheck" && stuck) return "reap-blocked-by-stuck-dispatch";
+  if (field === "sealed" && real.sealed && !model.sealed && after.idleAsk)
+    return "reap-seals-over-idle-decision";
+  if (move === "ask" && field === "accepted" && real.accepted === true)
+    return "accepted-ignores-idle-decision";
   return `${move}/${field}`;
 }
 
-export async function replay(steps) {
+// Ask the real worker for a reap the model refuses. It must refuse at once.
+async function probeReap(ctx, force) {
+  let reply;
+  void ctx.server
+    .handle(
+      request(ctx, {
+        operation: "prepare_reap",
+        ...(force ? { force: true, reason: "probe" } : {}),
+      }),
+    )
+    .then((response) => (reply = response));
+  await quiesce(ctx);
+  if (!reply) return "pending";
+  return reply.ok ? "accepted" : "refused";
+}
+
+export async function replay(steps, _context, options = {}) {
+  const { known = new Set(), listed = known, source = "random" } = options;
   const covered = new Set();
   const mismatches = [];
+  const afterKnown = {};
+  // Fields that differ because of a known mismatch, until they agree again.
+  const masked = new Map();
   const configured = steps[0].state.configured;
   const ctx = fixture(configured);
+  ctx.avoidNewRun = listed.has("new-run-drops-open-dispatch") && source !== "scenario";
+  ctx.avoided = new Set();
   try {
     ctx.server = new TuiWorkerServer(ctx.store, adapterFor(ctx));
     await startServer(ctx);
@@ -578,21 +741,48 @@ export async function replay(steps) {
       try {
         await act(ctx, step);
       } catch (error) {
+        // After a known mismatch the real worker may not wait where the model does.
+        if (masked.size) break;
         const rule = error.notWaiting ? `${step.move}/not-waiting` : `${step.move}/threw`;
         mismatches.push({ rule, step: step.index, move: step.move, detail: String(error) });
         break;
       }
       covered.add(step.move);
+      for (const rule of new Set(masked.values())) afterKnown[rule] = (afterKnown[rule] ?? 0) + 1;
       const model = modelView(step.state);
       const real = await realView(ctx);
-      const field = FIELDS.find((key) => model[key] !== real[key]);
+      const differ = FIELDS.filter((key) => model[key] !== real[key]);
+      for (const key of [...masked.keys()]) if (!differ.includes(key)) masked.delete(key);
+      const field = differ.find((key) => !masked.has(key));
       if (field) {
+        const rule = classify(step.move, field, model, real, step.before, step.state);
+        const isKnown = known.has(rule);
         mismatches.push({
-          rule: classify(step.move, field, model, real, step.before),
+          rule,
           step: step.index,
           move: step.move,
+          known: isKnown,
           detail: { field, model: model[field], real: real[field] },
         });
+        if (!isKnown || differ.some((key) => STRUCTURAL.includes(key))) break;
+        for (const key of differ) masked.set(key, rule);
+        continue;
+      }
+      if (masked.size || !ctx.up) continue;
+      let probed;
+      for (const force of reapProbes(step.state)) {
+        const result = await probeReap(ctx, force);
+        if (result === "refused") continue;
+        probed = {
+          rule: `probe-reap/${force ? "forced" : "normal"}`,
+          step: step.index,
+          move: step.move,
+          detail: { field: "probe", model: "refused", real: result },
+        };
+        break;
+      }
+      if (probed) {
+        mismatches.push(probed);
         break;
       }
     }
@@ -601,5 +791,5 @@ export async function replay(steps) {
     rmSync(ctx.base, { recursive: true, force: true });
     rmSync(ctx.cwd, { recursive: true, force: true });
   }
-  return { mismatches, covered: [...covered] };
+  return { mismatches, covered: [...covered], afterKnown, avoided: [...ctx.avoided] };
 }
