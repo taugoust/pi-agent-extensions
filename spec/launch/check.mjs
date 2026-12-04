@@ -62,6 +62,9 @@ const WITNESSES = [
   "w_startedFailed",
   "w_gateTimeout",
   "w_queuedLost",
+  "w_restartAfterLock",
+  "w_restartUnbooted",
+  "w_failDeadStartup",
 ];
 
 function quint(args, cwd = here) {

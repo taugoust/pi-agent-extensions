@@ -125,9 +125,11 @@ every attempt decided, no gate waiting, and the task able to go on: a started wo
 reachable: a started attempt, a no-effect attempt with a manifest or past the commit point, a
 continue prompt that reached a turn, a relaunch with the task, an adopted launch, a start confirmed
 by a later epoch, a failed but started attempt, a gate timeout, a queued prompt lost with its
-worker.
+worker. Three more name states the differential test needs for its probes: a restart right after a
+launcher took the lock, a restarted parent that finds a worker running but not ready, and a launch
+that fails after its commit point because its process died before the prompt.
 
-**Scenarios.** `quint test scenarios.qnt` walks 16 stories move by move. A refused guard fails the
+**Scenarios.** `quint test scenarios.qnt` walks 19 stories move by move. A refused guard fails the
 run.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named invariant or scenario must
@@ -139,14 +141,28 @@ runs get past the commit point often enough.
 
 ## Differential test
 
-`node spec/launch/diff/run.mjs` generates random traces and one trace per scenario, replays them
-against the real code, and compares after every step. A trace stops at its first mismatch. Every
+`node spec/launch/diff/run.mjs` replays model traces against the real code and compares after every
+step. The traces come from three sources: random runs, one trace per scenario, and for each witness
+a trace that ends in the rare state the witness names (`quint run --invariant w_...`). Every
 mismatch rule must be listed in `diff/expected.json` with its explanation.
 
-| Adapter | Real code it drives                                                                                                                                                                                                                     | Sandbox |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `files` | `TaskNameStore.claim`, `TuiWorkerStore.writeManifest`, `neverStarted` and the resume path's choice of session, on the files the model says exist                                                                                        | yes     |
-| `tui`   | the real `TuiWorkerTmux.launch` on a private tmux server, the real gate shell waiting on a real parent process, `waitReady`, `startPrompt`, `stopFailedLaunch`, `observe`, `workerGone`, `stopFailedStartup` and the decision functions | no      |
+A known rule doesn't stop the trace. The adapter masks the field that diverged for that attempt and
+keeps comparing everything else. A successor of an attempt with a masked field starts from the
+session the model chose, since the real choice already diverged in a known way. A launch the
+restarted parent can't give up on (L1) is given up by the adapter with the real `stopFailedLaunch`.
+An unknown rule still stops the trace. The report says per rule how many traces hit it and how many
+steps were replayed after it. A known bug only explains a divergence of its own shape. B1 covers a
+`noEffect` divergence only with a manifest, for example. Any other divergence of that field gets a
+longer rule name, so a new bug can't hide behind a known one.
+
+`--long` replays ten times the random traces, twice as long, and ten traces per witness, under a
+fresh random seed that is printed first. Replay a failure with `--seed`. Under `--long` or any seed
+but the default, a known rule that no trace hit is only a warning.
+
+| Adapter | Real code it drives                                                                                                                                                                                                                                          | Sandbox |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `files` | `TaskNameStore.claim` and the name record, `TuiWorkerStore.writeManifest`, `neverStarted`, `relaunchUnstarted` and the resume path's choice of session, on the files the model says exist                                                                    | yes     |
+| `tui`   | the real `TuiWorkerTmux.launch` on a private tmux server, the real gate shell waiting on a real parent process, `waitReady`, `startPrompt`, `stopFailedLaunch`, `observe`, `workerGone`, `stopFailedStartup`, `relaunchUnstarted` and the decision functions | no      |
 
 The `tui` adapter runs each parent epoch as its own process (`diff/launcher.mjs`). It stops the real
 launch after each write by hooking `fs` and blocking, so a crash is a real SIGKILL at that point,
@@ -156,6 +172,17 @@ keeps one receipt per request id. The pipeline around the real calls mirrors the
 `TuiNativeManager.refresh`. Guidance and verification are stubbed out. Under `--sandbox` the `tui`
 adapter is skipped, because it needs tmux and `nix store add`.
 
+Processes the environment changes get up to three seconds to settle. What a parent move did must be
+done when the real call returns, so a stop that isn't awaited shows. The `tui` adapter also probes
+the real code where the model decides without a move:
+
+| Probe         | When                                                            | Must hold                                    |
+| ------------- | --------------------------------------------------------------- | -------------------------------------------- |
+| startup wait  | `boot`, while the worker runs but isn't ready                   | `waitReady` doesn't let the prompt out       |
+| relaunch      | `parentRestart`, for each launch the dead parent left           | the real launch stops at `launch.lock`       |
+| refresh tick  | any step, for a launch of an older epoch with an unready worker | `observe` changes nothing                    |
+| startup death | `fail` after the commit point, with the process already dead    | the real startup wait fails on its own, soon |
+
 All 20 moves are covered by both adapters. The mismatch rules:
 
 | Rule                         | Adapter    | Explanation                                                              |
@@ -164,8 +191,19 @@ All 20 moves are covered by both adapters. The mismatch rules:
 | `noEffect-after-adopt`       | files, tui | B1. The same after a parent crash                                        |
 | `started-after-confirm`      | tui        | B3. A restarted parent never records `started` for a dispatched prompt   |
 | `rec-after-confirm`          | tui        | B3. The same when the worker died too. The attempt ends up lost          |
-| `started-after-stopFailed`   | tui        | L2. `started` is saved on the queued receipt, before dispatch            |
+| `rec-running-before-confirm` | tui        | B3. `observe` takes a dispatched prompt as running, without `started`    |
+| `started-before-dispatch`    | tui        | L2. `started` is saved on the queued receipt, before dispatch            |
+| `rec-before-dispatch`        | tui        | L2. The same, when the queued prompt was lost with its worker            |
 | `fail-refused-after-restart` | tui        | L1. A restarted parent can never give up on a launch                     |
+
+## Planted bugs
+
+`diff/planted.json` plants 17 realistic bugs in the code the adapters drive: the gate shell, the
+launch, the startup wait, the stop of a failed launch, the no-effect decision, the restarted
+parent's `observe`, the first prompt and the task name store. `node spec/lib/sensitivity.mjs launch`
+plants them one at a time and reruns the differential test.
+
+CATCH_RATES
 
 ## Bugs this model exposed
 
@@ -224,6 +262,8 @@ state, which a crash forgets, so the next parent decides again from the files.
 - The Goal path, where `startPrompt` records `started` without a prompt, is left out.
 - The differential test drives the real launch and decisions, but the pipeline around them is a
   mirror of `refresh`, and Pi is a stand-in. The headless pipeline is checked by reading only.
+- The stand-in worker always exits when asked, so the signal steps of `stopFailedStartup` only run
+  for a gate shell, which has no socket.
 
 ## Running it by hand
 
@@ -232,5 +272,7 @@ nix develop .#quint
 node spec/launch/check.mjs
 node spec/launch/diff/run.mjs                 # both adapters
 node spec/launch/diff/run.mjs --sandbox       # files only
+node spec/launch/diff/run.mjs --long          # ten times the traces, random seed
+node spec/lib/sensitivity.mjs launch          # the planted bugs, one at a time
 cd spec/launch && quint test scenarios.qnt
 ```

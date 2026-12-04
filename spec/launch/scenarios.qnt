@@ -118,6 +118,14 @@ module scenarios {
       .then(confirm(1))
       .expect(att(s, 1).started and att(s, 1).pane == PaneDead and clean(s))
 
+  // The parent dies after it sent the first prompt, before the worker dispatched it. The
+  // worker dispatches it anyway. The next parent's resend is the same receipt, and the
+  // dispatch receipt makes the attempt started.
+  run resendAfterDispatchTest =
+    bootedTest.then(prompt(1)).then(crash).then(dispatch(1)).then(restart).then(prompt(1))
+      .then(confirm(1))
+      .expect(att(s, 1).started and att(s, 1).deliveries == 1 and safety)
+
   // The parent dies after the commit point. The gate still execs Pi. The next parent sends
   // the first prompt with the same request id.
   run crashAfterReleaseTest =
@@ -137,6 +145,14 @@ module scenarios {
       .expect(att(s, 1).noEffect and not(att(s, 1).started))
       .then(begin)
       .expect(att(s, 2).prompt == PromptTask)
+
+  // A restarted parent sends the first prompt, and the worker dies before it dispatches it.
+  // The next look at the launch finds nothing dispatched and no process, so it did nothing.
+  run queuedThenAdoptedTest =
+    bootedTest.then(crash).then(restart).then(prompt(1)).then(workerDie(1))
+      .then(refused(canConfirm(s, 1)))
+      .then(adopt(1))
+      .expect(att(s, 1).noEffect and not(att(s, 1).started) and clean(s))
 
   // ---------------------------------------------------------------- A launch that never gets ready
   // After a restart the worker execs but never answers. The parent gives up on it, stops it

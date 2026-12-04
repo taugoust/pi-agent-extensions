@@ -37,8 +37,20 @@
   },
   {
     "adapter": "tui",
-    "rule": "started-after-stopFailed",
+    "rule": "rec-running-before-confirm",
+    "why": "observe sets running for a dispatched prompt before any parent recorded started",
+    "issue": "#389"
+  },
+  {
+    "adapter": "tui",
+    "rule": "started-before-dispatch",
     "why": "startPrompt saves started on the queued receipt, before the worker dispatched it",
+    "issue": "#389"
+  },
+  {
+    "adapter": "tui",
+    "rule": "rec-before-dispatch",
+    "why": "The same, seen as a started record after the queued prompt was lost with its worker",
     "issue": "#389"
   },
   {
