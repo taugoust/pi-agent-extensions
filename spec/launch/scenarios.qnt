@@ -118,6 +118,21 @@ module scenarios {
       .then(confirm(1))
       .expect(att(s, 1).started and att(s, 1).pane == PaneDead and clean(s))
 
+  // A restarted parent sends the prompt, the worker dispatches it, and that parent dies too.
+  // The next one gives up on the launch. The dispatch receipt still makes it started.
+  run giveUpAfterDispatchTest =
+    bootedTest.then(crash).then(restart).then(prompt(1)).then(dispatch(1)).then(crash)
+      .then(restart).then(failLaunch(1)).then(stopFailed(1))
+      .expect(att(s, 1).started and not(att(s, 1).noEffect) and safety)
+
+  // The parent dies after it sent the first prompt, before the worker dispatched it. The
+  // worker dispatches it anyway. The next parent's resend is the same receipt, and the
+  // dispatch receipt makes the attempt started.
+  run resendAfterDispatchTest =
+    bootedTest.then(prompt(1)).then(crash).then(dispatch(1)).then(restart).then(prompt(1))
+      .then(confirm(1))
+      .expect(att(s, 1).started and att(s, 1).deliveries == 1 and safety)
+
   // The parent dies after the commit point. The gate still execs Pi. The next parent sends
   // the first prompt with the same request id.
   run crashAfterReleaseTest =
@@ -138,6 +153,14 @@ module scenarios {
       .then(begin)
       .expect(att(s, 2).prompt == PromptTask)
 
+  // A restarted parent sends the first prompt, and the worker dies before it dispatches it.
+  // The next look at the launch finds nothing dispatched and no process, so it did nothing.
+  run queuedThenAdoptedTest =
+    bootedTest.then(crash).then(restart).then(prompt(1)).then(workerDie(1))
+      .then(refused(canConfirm(s, 1)))
+      .then(adopt(1))
+      .expect(att(s, 1).noEffect and not(att(s, 1).started) and clean(s))
+
   // ---------------------------------------------------------------- A launch that never gets ready
   // After a restart the worker execs but never answers. The parent gives up on it, stops it
   // and decides it did nothing.
@@ -145,6 +168,14 @@ module scenarios {
     manifestTest.then(claim(1)).then(release(1)).then(crash).then(restart).then(gateExec(1))
       .then(refused(canAdopt(s, 1)))
       .then(failLaunch(1)).then(stopFailed(1))
+      .expect(att(s, 1).noEffect and att(s, 1).pane == PaneDead and clean(s))
+
+  // The launch fails right after the commit point, before the gate exec'd Pi. The stop ends
+  // the gate shell, which has no socket to ask, and nothing ran.
+  run failBeforeExecTest =
+    manifestTest.then(claim(1)).then(release(1)).then(failLaunch(1))
+      .expect(att(s, 1).pane == PaneGate)
+      .then(stopFailed(1))
       .expect(att(s, 1).noEffect and att(s, 1).pane == PaneDead and clean(s))
 
   // The gate gives up before the commit point. The released launch never runs Pi.

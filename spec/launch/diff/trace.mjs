@@ -1,10 +1,11 @@
 // Model traces for differential testing.
 //
-// `generate` asks Quint for random traces with model-based-testing metadata, and
-// `generateScenarios` for one trace per scenario test. `steps` turns one ITF trace into plain
+// `generate` asks Quint for random traces with model-based-testing metadata,
+// `generateScenarios` for one trace per scenario test, and `generateWitnesses` for traces
+// that end in the rare state a witness describes. `steps` turns one ITF trace into plain
 // steps: the move name, the attempt it acted on, and the model state before and after it.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,31 +75,67 @@ export function generateScenarios({ dir }) {
   return itfFiles(dir, result, "scenario traces");
 }
 
-// Random traces from the model.
-export function generate({ dir, traces = 40, maxSteps = 30, seed = "0x5eed", step = "step" }) {
+// The arguments of one `quint run` that writes its traces to dir.
+function runArgs({ dir, samples, traces, maxSteps, seed, invariant }) {
   mkdirSync(dir, { recursive: true });
-  const result = spawnSync(
-    "quint",
-    [
-      "run",
-      "machine.qnt",
-      "--mbt",
-      "--step",
-      step,
-      "--max-samples",
-      String(traces),
-      "--n-traces",
-      String(traces),
-      "--max-steps",
-      String(maxSteps),
-      "--seed",
-      seed,
-      "--backend",
-      "rust",
-      "--out-itf",
-      join(dir, "trace{seq}.itf.json"),
-    ],
-    { cwd: modelDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
+  const args = ["run", "machine.qnt", "--mbt", "--step", "step"];
+  args.push("--max-samples", String(samples), "--n-traces", String(traces));
+  args.push("--max-steps", String(maxSteps), "--seed", seed, "--backend", "rust");
+  if (invariant) args.push("--invariant", invariant);
+  args.push("--out-itf", join(dir, "trace{seq}.itf.json"));
+  return args;
+}
+
+// Random traces from the model.
+export function generate({ dir, traces = 40, maxSteps = 30, seed = "0x5eed" }) {
+  const args = runArgs({ dir, samples: traces, traces, maxSteps, seed });
+  const result = spawnSync("quint", args, {
+    cwd: modelDir,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
   return itfFiles(dir, result, "traces");
+}
+
+// The witness invariants of machine.qnt. Each names a state that must be reachable.
+export function witnessNames() {
+  const text = readFileSync(join(modelDir, "machine.qnt"), "utf8");
+  return [...text.matchAll(/^\s*val (w_\w+)/gm)].map((match) => match[1]);
+}
+
+// Runs quint without blocking, so the witness runs can share the machine.
+function quintRunAsync(options) {
+  const args = runArgs(options);
+  return new Promise((resolve) => {
+    const child = spawn("quint", args, { cwd: modelDir, stdio: ["ignore", "pipe", "pipe"] });
+    const result = { stdout: "", stderr: "" };
+    child.stdout.on("data", (bytes) => (result.stdout += bytes));
+    child.stderr.on("data", (bytes) => (result.stderr += bytes));
+    child.on("close", () => resolve(result));
+  });
+}
+
+// One trace per witness and seed, each ending in the first state that violates the witness.
+// Uniform random moves rarely reach these states, so replaying them tests deeper.
+export async function generateWitnesses({ dir, seeds = 1, maxSteps = 40, seed = "0x5eed" }) {
+  const base = BigInt(seed);
+  const jobs = [];
+  for (const witness of witnessNames()) {
+    for (let index = 0; index < seeds; index++) {
+      const out = join(dir, `${witness}-${index}`);
+      const shifted = `0x${(base + BigInt(index) * 7919n).toString(16)}`;
+      const options = { dir: out, samples: 20000, traces: 1, maxSteps, seed: shifted };
+      jobs.push({ out, witness, options: { ...options, invariant: witness } });
+    }
+  }
+  const files = [];
+  const parallel = 6;
+  for (let start = 0; start < jobs.length; start += parallel) {
+    const batch = jobs.slice(start, start + parallel);
+    const results = await Promise.all(batch.map((job) => quintRunAsync(job.options)));
+    batch.forEach((job, index) =>
+      files.push(...itfFiles(job.out, results[index], `traces for ${job.witness}`)),
+    );
+  }
+  return files;
 }
