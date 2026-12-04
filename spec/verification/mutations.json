@@ -1,0 +1,126 @@
+[
+  {
+    "name": "a stopped run still passes",
+    "file": "moves.qnt",
+    "find": ["    val status = if (s.aborted and found == VPassed) VCancelled else found"],
+    "replace": ["    val status = found"],
+    "test": "stopDuringLastCleanupTest"
+  },
+  {
+    "name": "a new turn leaves the flight running",
+    "file": "moves.qnt",
+    "find": ["      .with(\"aborted\", s.aborted or s.flight)"],
+    "replace": ["      .with(\"aborted\", s.aborted)"],
+    "invariant": "passBelongsToTurn",
+    "step": "passStep"
+  },
+  {
+    "name": "a new turn drops open dispatches",
+    "file": "moves.qnt",
+    "find": [
+      "    else if (unresolved(s)) s.rec.with(\"status\", VInterrupted).with(\"turn\", s.turn + 1)"
+    ],
+    "replace": [],
+    "invariant": "noUntrackedJob"
+  },
+  {
+    "name": "a new run replaces a record with open dispatches",
+    "file": "moves.qnt",
+    "find": ["  pure def doVerify(s: S): S = if (unresolved(s)) s else startFlight(s)"],
+    "replace": ["  pure def doVerify(s: S): S = startFlight(s)"],
+    "invariant": "noUntrackedJob"
+  },
+  {
+    "name": "recovery gives up on a job that is already reaped",
+    "file": "moves.qnt",
+    "find": ["      | JReaped => r.with(\"st\", gone).with(\"disp\", DCleaned)"],
+    "replace": ["      | JReaped => r.with(\"st\", RUnavailable)"],
+    "invariant": "recoverable"
+  },
+  {
+    "name": "recovery gives up on an intent that never launched",
+    "file": "moves.qnt",
+    "find": ["      | JNone => r.with(\"st\", RInterrupted).with(\"disp\", DNot)"],
+    "replace": ["      | JNone => r.with(\"st\", RUnavailable)"],
+    "invariant": "recoverable"
+  },
+  {
+    "name": "recovery leaves an undispatched run checking",
+    "file": "moves.qnt",
+    "find": [
+      "    if (not(isOpen(r.disp))) (if (r.st == RChecking) r.with(\"st\", RInterrupted) else r)"
+    ],
+    "replace": ["    if (not(isOpen(r.disp))) r"],
+    "invariant": "checkingOnlyInFlight"
+  },
+  {
+    "name": "a pass ignores later workspace changes",
+    "file": "state.qnt",
+    "find": ["      else if (not(allPassedAt(s, s.ws))) VStale"],
+    "replace": [],
+    "test": "editAfterPassTest"
+  },
+  {
+    "name": "a gate passes although its command changed the tree",
+    "file": "moves.qnt",
+    "find": ["      else if (r.before == s.ws) RPassed", "      else RStale"],
+    "replace": ["      else RPassed"],
+    "test": "gateWritesTreeTest"
+  },
+  {
+    "name": "accepted delivery ignores a pending idle decision",
+    "file": "state.qnt",
+    "find": ["    Set(PSettled, PSealed).contains(s.phase),", "    not(s.idleAsk),"],
+    "replace": ["    Set(PSettled, PSealed).contains(s.phase),"],
+    "invariant": "acceptedNotWhileAsking"
+  },
+  {
+    "name": "the receipt survives a crash",
+    "file": "moves.qnt",
+    "find": ["      .with(\"idleAsk\", false)", "      .with(\"receipt\", NO_RECEIPT)"],
+    "replace": ["      .with(\"idleAsk\", false)"],
+    "test": "restartDropsPassTest"
+  },
+  {
+    "name": "a pass is minted before its jobs are reaped",
+    "file": "moves.qnt",
+    "find": ["    val mint = status == VPassed and allCleaned(s)"],
+    "replace": ["    val mint = status == VPassed or status == VUnavailable"],
+    "invariant": "receiptNeedsCleanPass"
+  },
+  {
+    "name": "a restart keeps checking",
+    "file": "moves.qnt",
+    "find": ["    if (v == VChecking or v == VPassed) VInterrupted else v"],
+    "replace": ["    if (v == VPassed) VInterrupted else v"],
+    "invariant": "checkingOnlyInFlight"
+  },
+  {
+    "name": "reap without force needs no pass",
+    "file": "moves.qnt",
+    "find": ["    force or not(s.configured) or readStatus(s) == VPassed,"],
+    "replace": ["    true,"],
+    "invariant": "sealNeedsPass"
+  },
+  {
+    "name": "reap drops an open dispatch",
+    "file": "moves.qnt",
+    "find": ["    not(s.recovering),", "    not(unresolved(s)),", "    force or"],
+    "replace": ["    not(s.recovering),", "    force or"],
+    "invariant": "sealLeavesNoDispatch"
+  },
+  {
+    "name": "a dead worker keeps its flight",
+    "file": "moves.qnt",
+    "find": ["    s.with(\"up\", false)", "      .with(\"flight\", false)"],
+    "replace": ["    s.with(\"up\", false)"],
+    "invariant": "flightNeedsProcess"
+  },
+  {
+    "name": "an aborted gate never reaches cleanup",
+    "file": "moves.qnt",
+    "find": ["    s.up and s.flight and lastRun(s).disp == DPending and lastRun(s).evidence"],
+    "replace": ["    s.up and s.flight and lastRun(s).disp == DPending and not(s.aborted)"],
+    "invariant": "flightEnds"
+  }
+]
