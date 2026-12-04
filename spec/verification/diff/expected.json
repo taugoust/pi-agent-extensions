@@ -52,6 +52,6 @@
   {
     "adapter": "worker",
     "rule": "reap-seals-over-idle-decision",
-    "bug": "reap-seals-over-idle-decision"
+    "issue": "#402"
   }
 ]
