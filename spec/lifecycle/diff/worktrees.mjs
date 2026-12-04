@@ -1,0 +1,778 @@
+// Differential adapter for worktrees, branches and PRs (worktrees.qnt).
+//
+// Replays model traces against the real worktree code: provisioning, borrowing and resume reuse
+// (shared/subagent-worktrees.ts), guarded reap removal (shared/worktree-reap.ts) and the merged PR
+// completion path (shared/worktree-completion.ts with shared/worktree-completion-host.ts). Each
+// trace runs in its own temporary Git repository, bare remote and agent directory, so the
+// ownership registry and its locks are private to the trace.
+//
+// How model moves map to real calls:
+//   launch t1/t3, fresh tree   nothing yet. The model's Preparing is the provisioning call
+//   prepareDone                provisionWorktrees for the creating attempt
+//   launch t1/t3, reuse        the successor handover. Release the predecessor, then resume
+//   launch t2                  borrow the parent's tree under its supervision, or resume the
+//                              previous borrower's lease
+//   abandon, reap              releaseWorktree, as the subagent manager does on reap
+//   edit, commitWork           dirty a file, commit it
+//   openPr, pushPr, mergePr    push the branch to the bare remote and remember the PR head
+//   markComplete               completeMergedWorktree's steps. Mark, record intent, clean up
+//   removeStart                guarded removal. Merged PR cleanup if completed, else reap
+//   removeDone, rollback       no real call. Both happen inside one real call
+//   deleteBranch               merged PR cleanup, which deletes the branch
+//   forget                     no real call exists. The record must be gone
+//   parentCrash                leaves the record lock a crashed holder would leave
+//   takeOver                   tries to take that lock
+//
+// The real code never runs a worker, so worker activity and the subagent inventory are read from
+// the model state. A process exists exactly when the model says the attempt has one.
+import { registerHooks } from "node:module";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promises as fs, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const name = "worktrees";
+export const step = "treeStep";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const AGENT_ENV = "PI_LIFECYCLE_DIFF_AGENT_DIR";
+
+// ---------------------------------------------------------------- Static shape
+const ROOT = "lifecycle-root-session";
+// Every attempt of t1 resumes the same worker session, so t2 has one owner session.
+const T1_SESSION = "lifecycle-t1-session";
+const TASK_INDEX = { t1: 1, t2: 2, t3: 3 };
+const TASK_TEXT = {
+  t1: "Implement lifecycle tree one",
+  t2: "Review lifecycle tree one",
+  t3: "Implement lifecycle tree two",
+};
+const TREES = ["w1", "w2"];
+const PR = {
+  goalId: "g1",
+  ref: "github.com/fixture/repo#1",
+  repository: "github.com/fixture/repo",
+};
+const hex = (n) => n.toString(16).padStart(24, "0");
+const taskId = (t) => `subagent-task-${hex(TASK_INDEX[t])}`;
+const childId = (t, n) => `subagent-child-${hex(TASK_INDEX[t] * 256 + n)}`;
+const treeOf = (t) => (t === "t3" ? "w2" : "w1");
+const creatorTask = (w) => (w === "w2" ? "t3" : "t1");
+const key = ([t, n]) => `${t}#${n}`;
+const unkey = (k) => {
+  const [t, n] = k.split("#");
+  return [t, Number(n)];
+};
+const childOf = (k) => childId(...unkey(k));
+const attemptOfChild = new Map(
+  Object.keys(TASK_INDEX).flatMap((t) => [1, 2, 3, 4].map((n) => [childId(t, n), `${t}#${n}`])),
+);
+
+// ---------------------------------------------------------------- Model queries (queries.qnt)
+const LIVE = ["Pending", "Starting", "Running", "Idle", "Stopping"];
+const lockFree = (tree) => tree.lock === "Free";
+const lockEpoch = (tree) => (tree.lock?.tag === "HeldBy" ? tree.lock.value : undefined);
+const mergedHead = (s, w) => (w === "w1" && s.prs.p1?.state === "PrMerged" ? s.prs.p1.head : 0);
+const branchMerged = (s, w) => s.trees[w].tip <= mergedHead(s, w);
+const treeInUse = (s, w) =>
+  Object.entries(s.attempts).some(([k, a]) => treeOf(unkey(k)[0]) === w && LIVE.includes(a.phase));
+const attachedKeys = (tree) => tree.attached.map(key).sort();
+// canRemoveStart without `up`. A crash doesn't make a removal that already happened unsafe.
+const mayRemove = (s, w) => {
+  const tree = s.trees[w];
+  return (
+    tree.phase === "Ready" &&
+    !tree.dirty &&
+    tree.attached.length === 0 &&
+    !treeInUse(s, w) &&
+    lockFree(tree)
+  );
+};
+const canRemoveStart = (s, w) => s.up && mayRemove(s, w);
+const ownerSession = (s, k) => (s.attempts[k]?.owner === "Root" ? ROOT : T1_SESSION);
+
+// ---------------------------------------------------------------- Loading the real code
+let hooked = false;
+function hookModules() {
+  if (hooked) return;
+  hooked = true;
+  // The same module hooks as shared/*.integration.test.mjs. getAgentDir reads the trace's
+  // private agent directory, so the registry never touches the live one.
+  registerHooks({
+    load(url, context, next) {
+      if (url.endsWith(".json"))
+        return {
+          shortCircuit: true,
+          format: "module",
+          source: `export default ${readFileSync(new URL(url), "utf8")}`,
+        };
+      return next(url, context);
+    },
+    resolve(specifier, context, next) {
+      if (specifier === "@earendil-works/pi-coding-agent")
+        return {
+          shortCircuit: true,
+          url: `data:text/javascript,${encodeURIComponent(
+            `export const getAgentDir=()=>process.env.${AGENT_ENV};` +
+              "export const SessionManager={};",
+          )}`,
+        };
+      if (specifier.endsWith(".js") && specifier.startsWith(".")) {
+        try {
+          return next(specifier.replace(/\.js$/, ".ts"), context);
+        } catch {}
+      }
+      return next(specifier, context);
+    },
+  });
+}
+
+export async function setup() {
+  hookModules();
+  const load = (path) => import(pathToFileURL(join(repoRoot, path)).href);
+  return {
+    worktrees: await load("shared/subagent-worktrees.ts"),
+    reap: await load("shared/worktree-reap.ts"),
+    host: await load("shared/worktree-completion-host.ts"),
+    completion: await load("shared/worktree-completion.ts"),
+    base: await fs.mkdtemp(join(tmpdir(), "lifecycle-diff-worktrees-")),
+  };
+}
+
+export async function teardown(context) {
+  delete process.env[AGENT_ENV];
+  if (context?.base) await fs.rm(context.base, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- Git and files
+function gitEnv() {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  for (const name of Object.keys(env)) if (name.startsWith("GIT_CONFIG")) delete env[name];
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"])
+    delete env[name];
+  return env;
+}
+
+function git(args, cwd, allowFailure = false) {
+  const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+    cwd,
+    env: gitEnv(),
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    if (allowFailure) return undefined;
+    throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${result.stderr}`);
+  }
+  return result.stdout.trim();
+}
+
+async function exists(path) {
+  try {
+    await fs.lstat(path);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+const message = (error) => (error instanceof Error ? error.message : String(error));
+const short = (text) => String(text).replace(/\s+/g, " ").slice(0, 300);
+
+// Stable rule names for a refused removal, by the reason the real code gave.
+function refusal(prefix, reason) {
+  const text = String(reason);
+  const kinds = [
+    [/ownership mutation is locked/, "stale-lock-blocks"],
+    [/Branch advanced|branch identity|history changed/i, `${prefix}-branch-advanced`],
+    [/retention|retained/i, `${prefix}-retained`],
+    [/inventory unavailable|record unavailable|activity/i, `${prefix}-activity-unavailable`],
+    [/remaining files/i, `${prefix}-dirty`],
+    [/not released|still be using|still using|active/i, `${prefix}-in-use`],
+  ];
+  return kinds.find(([pattern]) => pattern.test(text))?.[1] ?? prefix;
+}
+
+// ---------------------------------------------------------------- One trace
+class World {
+  constructor(context, root) {
+    this.m = context;
+    this.root = root;
+    this.agent = join(root, "agent");
+    this.repo = join(root, "source");
+    this.remote = join(root, "remote.git");
+    // commits[w][k - 1] is the k-th commit on the tree's branch. Commit 0 is the base.
+    this.commits = { w1: [], w2: [] };
+    // The worktree info each borrower got, for the successor that resumes its lease.
+    this.borrowInfo = {};
+    this.edits = 0;
+    this.prHead = undefined;
+    this.mergedOid = undefined;
+  }
+
+  static async create(context) {
+    const root = await fs.mkdtemp(join(context.base, "trace-"));
+    const world = new World(context, root);
+    await fs.mkdir(world.agent, { mode: 0o700 });
+    await fs.writeFile(
+      join(world.agent, "pi-worktree.json"),
+      JSON.stringify({ worktreeRoot: join(root, "trees") }),
+    );
+    await fs.mkdir(world.repo);
+    git(["init", "-q", "-b", "main"], world.repo);
+    git(["config", "user.email", "fixture@example.invalid"], world.repo);
+    git(["config", "user.name", "Fixture"], world.repo);
+    await fs.writeFile(join(world.repo, "tracked"), "fixture\n");
+    git(["add", "."], world.repo);
+    git(["commit", "-q", "-m", "fixture"], world.repo);
+    git(["init", "-q", "--bare", "-b", "main", world.remote], root);
+    git(["remote", "add", "origin", world.remote], world.repo);
+    git(["push", "-q", "origin", "main"], world.repo);
+    world.repo = await fs.realpath(world.repo);
+    process.env[AGENT_ENV] = world.agent;
+    return world;
+  }
+
+  async dispose() {
+    await fs.rm(this.root, { recursive: true, force: true });
+  }
+
+  registry() {
+    return join(this.agent, "state", "subagent-worktrees-v1");
+  }
+
+  // The lock directory serialized() takes for one record (shared/subagent-worktrees.ts:583).
+  lockPath(owner, task) {
+    const digest = createHash("sha256").update(`${owner}\0${task}`).digest("hex");
+    return join(this.registry(), `${digest}.json.lock`);
+  }
+
+  async record(w) {
+    const rows = await this.m.worktrees.ownedWorktrees(ROOT);
+    return rows.find((row) => row.taskId === taskId(creatorTask(w)));
+  }
+
+  commitOid(w, record, tip) {
+    return tip === 0 ? record.baseCommit : this.commits[w][tip - 1];
+  }
+
+  // Worker activity as the subagent manager reports it: a live process working in the tree.
+  activity(s, w, exempt = []) {
+    return async (_path, supervisors = []) =>
+      Object.entries(s.attempts).some(
+        ([k, a]) =>
+          a.proc &&
+          treeOf(unkey(k)[0]) === w &&
+          !exempt.includes(childOf(k)) &&
+          !supervisors.some((row) => row.childId === childOf(k)),
+      );
+  }
+
+  // What currentOwnerWorktreeSafety reports: active until the creating attempt is reaped.
+  safety(s) {
+    return async (record) => {
+      const k = attemptOfChild.get(record.childId);
+      return { active: !k || s.attempts[k]?.phase !== "Reaped", retained: false };
+    };
+  }
+
+  context(s, w) {
+    return {
+      sessionManager: { getSessionId: () => ROOT },
+      cwd: process.cwd(),
+      isIdle: () => true,
+      hasPendingMessages: () => false,
+      managedWorktreeActivity: this.activity(s, w),
+    };
+  }
+
+  // The host completeMergedWorktree builds (workflows/goal/pr-tool.ts:124).
+  completionHost(s, w) {
+    return this.m.host.ownedWorktreeCompletionHost(this.context(s, w), this.safety(s));
+  }
+
+  // A reap of the record's own attempt with worktree cleanup, as reconcileWorktrees does
+  // (subagent/tui-native.ts:2268). The record is the reap root.
+  async reapRemove(s, w, record) {
+    const context = this.context(s, w);
+    await this.m.reap.reapOwnedWorktrees({
+      actorSessionId: ROOT,
+      cleanupBorrowedRoot: false,
+      root: { ownerSessionId: ROOT, taskId: record.taskId, childId: record.childId },
+      descendants: [],
+      ownedSessionIds: [],
+      context: {
+        cwd: context.cwd,
+        isIdle: context.isIdle,
+        hasPendingMessages: context.hasPendingMessages,
+        managedWorktreeActivity: context.managedWorktreeActivity,
+      },
+    });
+  }
+
+  async release(s, k) {
+    const [t] = unkey(k);
+    await this.m.worktrees.releaseWorktree(ownerSession(s, k), taskId(t), childOf(k));
+  }
+
+  async provision(children, owner, resume, supervision, previous, activity) {
+    await this.m.worktrees.provisionWorktrees(
+      children,
+      owner,
+      undefined,
+      () => true,
+      resume,
+      supervision,
+      previous,
+      activity,
+    );
+  }
+
+  // The real state of one tree, in the model's terms.
+  async project(w) {
+    const record = await this.record(w);
+    if (!record) return { record };
+    const present = await exists(record.path);
+    const branchOid = git(
+      ["rev-parse", "--verify", "--quiet", `refs/heads/${record.branch}`],
+      this.repo,
+      true,
+    );
+    const dirty = present
+      ? git(["status", "--porcelain", "--untracked-files=all"], record.path) !== ""
+      : false;
+    const attached = [];
+    if (!record.released) attached.push(attemptOfChild.get(record.childId) ?? record.childId);
+    for (const row of record.borrowers ?? [])
+      if (!row.released) attached.push(attemptOfChild.get(row.childId) ?? row.childId);
+    return {
+      record,
+      present,
+      branchOid: branchOid || undefined,
+      dirty,
+      attached: attached.sort(),
+      completed: !!record.completion,
+    };
+  }
+}
+
+// ---------------------------------------------------------------- Moves
+const newAttempt = (st) => Object.keys(st.state.attempts).find((k) => !st.before.attempts[k]);
+// Random traces carry the values the model picked. Scenario traces (quint test --out-itf) don't,
+// so the tree or attempt a move used is read from what it changed.
+const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+const pickTree = (st) =>
+  st.picks.w ?? TREES.find((w) => differs(st.before.trees[w], st.state.trees[w]));
+const pickAttempt = (st) =>
+  st.picks.a
+    ? key(st.picks.a)
+    : Object.keys(st.state.attempts).find((k) =>
+        differs(st.before.attempts[k], st.state.attempts[k]),
+      );
+// The tree an edit or commit happened in. A second edit of a dirty tree changes nothing.
+const workTree = (st) =>
+  st.picks.a
+    ? treeOf(st.picks.a[0])
+    : (TREES.find((w) => differs(st.before.trees[w], st.state.trees[w])) ??
+      TREES.find((w) =>
+        st.state.trees[w].attached.some(
+          (a) => st.state.attempts[key(a)]?.phase === "Running" && st.state.attempts[key(a)].proc,
+        ),
+      ));
+const fail = (rule, detail) => ({ rule, detail: short(detail) });
+
+const MOVES = {
+  async launch(world, st) {
+    const k = newAttempt(st);
+    const [t, n] = unkey(k);
+    const w = treeOf(t);
+    const s = st.before;
+    // A fresh tree is prepared under its lock. The real provisioning call is prepareDone.
+    if (s.trees[w].phase === "NoTree") return;
+    const record = await world.record(w);
+    if (!record) return fail("tree-missing", `${k} launched on ${w} without a registry record`);
+    if (t !== "t2") {
+      // The successor handover (subagent/tui-native.ts:3076). The predecessor's lease is
+      // released, then the new attempt resumes the tree.
+      const previous = record.childId;
+      const prior = attemptOfChild.get(previous);
+      if (s.attempts[prior]?.phase !== "Reaped")
+        await world.m.worktrees.releaseWorktree(ROOT, taskId(t), previous);
+      const stopped = Object.keys(s.attempts)
+        .filter((a) => unkey(a)[0] === t && ["Stopped", "Reaped"].includes(s.attempts[a].phase))
+        .map(childOf);
+      const child = {
+        taskId: taskId(t),
+        childId: childOf(k),
+        spec: {
+          task: TASK_TEXT[t],
+          cwd: record.cwd,
+          worktree: true,
+          worktreeInfo: {
+            path: record.path,
+            branch: record.branch,
+            baseCommit: record.baseCommit,
+            includedChanges: record.includedChanges,
+            identity: { ownerSessionId: ROOT, taskId: record.taskId, childId: previous },
+          },
+        },
+      };
+      try {
+        await world.provision(
+          [child],
+          ROOT,
+          true,
+          undefined,
+          previous,
+          world.activity(s, w, stopped),
+        );
+      } catch (error) {
+        return fail("reuse-refused", `${k} resuming ${w}: ${message(error)}`);
+      }
+      return;
+    }
+    // t2 borrows the tree its owner, the current t1 attempt, works in.
+    const parent = key(st.state.attempts[k].owner.value);
+    const supervision = {
+      sessionId: T1_SESSION,
+      automaticWorktrees: true,
+      self: { ownerSessionId: ROOT, taskId: taskId("t1"), childId: childOf(parent) },
+      worktree: { ownerSessionId: ROOT, taskId: record.taskId, childId: record.childId },
+    };
+    const prior = n > 1 ? `t2#${n - 1}` : undefined;
+    const info = prior && world.borrowInfo[prior];
+    const child = {
+      taskId: taskId("t2"),
+      childId: childOf(k),
+      spec: { task: TASK_TEXT.t2, cwd: info ? info.path : record.path, worktree: true },
+    };
+    try {
+      if (info) {
+        // A borrower's successor resumes its lease (subagent/tui-native.ts:3087).
+        if (s.attempts[prior]?.phase !== "Reaped") await world.release(s, prior);
+        child.spec.worktreeInfo = structuredClone(info);
+        await world.provision(
+          [child],
+          T1_SESSION,
+          true,
+          supervision,
+          childOf(prior),
+          world.activity(s, w),
+        );
+      } else
+        await world.provision(
+          [child],
+          T1_SESSION,
+          false,
+          supervision,
+          undefined,
+          world.activity(s, w),
+        );
+    } catch (error) {
+      return fail("borrow-refused", `${k} borrowing ${w} from ${parent}: ${message(error)}`);
+    }
+    world.borrowInfo[k] = structuredClone(child.spec.worktreeInfo);
+  },
+
+  async prepareDone(world, st) {
+    const w = pickTree(st);
+    const t = creatorTask(w);
+    const k = `${t}#${st.before.trees[w].creator}`;
+    const child = {
+      taskId: taskId(t),
+      childId: childOf(k),
+      spec: { task: TASK_TEXT[t], cwd: world.repo, worktree: true },
+    };
+    try {
+      await world.provision(
+        [child],
+        ROOT,
+        false,
+        undefined,
+        undefined,
+        world.activity(st.before, w),
+      );
+    } catch (error) {
+      return fail(
+        refusal("prepare-refused", message(error)),
+        `${k} creating ${w}: ${message(error)}`,
+      );
+    }
+    world.commits[w] = [];
+  },
+
+  // Preparation is one real call, so a rolled back preparation never reached the real code.
+  async rollback() {},
+
+  async abandon(world, st) {
+    return release(world, st);
+  },
+
+  async reap(world, st) {
+    return release(world, st);
+  },
+
+  async edit(world, st) {
+    const w = workTree(st);
+    const record = await world.record(w);
+    await fs.writeFile(join(record.path, `edit-${++world.edits}.txt`), `edit ${world.edits}\n`);
+  },
+
+  async commitWork(world, st) {
+    const w = workTree(st);
+    const record = await world.record(w);
+    git(["add", "-A"], record.path);
+    git(["commit", "-q", "-m", `work ${world.commits[w].length + 1}`], record.path);
+    world.commits[w].push(git(["rev-parse", "HEAD"], record.path));
+  },
+
+  async openPr(world, st) {
+    return push(world, st);
+  },
+
+  async pushPr(world, st) {
+    return push(world, st);
+  },
+
+  // The PR merges at the head it was last pushed with. The real code never asks for it.
+  async mergePr(world) {
+    world.mergedOid = world.prHead;
+  },
+
+  // completeMergedWorktree (workflows/goal/pr-tool.ts:103) without the Goal and PR lookups.
+  async markComplete(world, st) {
+    const w = pickTree(st);
+    const record = await world.record(w);
+    const host = world.completionHost(st.before, w);
+    const { completion } = world.m;
+    try {
+      await completion.markWorktreeComplete(host, record.taskId, `PR merged: ${PR.ref}`);
+      await completion.requestMergedPrCleanup(host, record.taskId, {
+        goalId: PR.goalId,
+        ref: PR.ref,
+        repository: PR.repository,
+        branch: record.branch,
+      });
+    } catch (error) {
+      return fail("mark-complete-refused", `${w}: ${message(error)}`);
+    }
+    // Cleanup runs right away. A blocked cleanup is kept for later, so it isn't a mismatch.
+    await completion.cleanupCompletedWorktree(host, record.taskId);
+  },
+
+  // The real removal is one call, so it runs here and removeDone has nothing left to do.
+  async removeStart(world, st) {
+    const w = pickTree(st);
+    const reason = await remove(world, st.before, w);
+    if (reason) return fail(refusal("remove-refused", reason), `${w}: ${reason}`);
+  },
+
+  async removeDone() {},
+
+  async deleteBranch(world, st) {
+    const w = pickTree(st);
+    const record = await world.record(w);
+    if (!record.completion)
+      return fail("delete-branch-refused", `${w} has no completion marker to clean up`);
+    const host = world.completionHost(st.before, w);
+    const result = await world.m.completion.cleanupCompletedWorktree(host, record.taskId);
+    if (result.blockedReason)
+      return fail(refusal("delete-branch-refused", result.blockedReason), result.blockedReason);
+  },
+
+  // No real code deletes a registry record.
+  async forget(world, st) {
+    const w = pickTree(st);
+    const record = await world.record(w);
+    if (record)
+      return fail(
+        "registry-record-not-forgotten",
+        `${w} is removed and has nothing left to clean up, but its registry record stays`,
+      );
+  },
+
+  // A crashed holder leaves its lock directory behind. The real code never takes it over.
+  async parentCrash(world, st) {
+    for (const w of TREES) {
+      if (lockEpoch(st.before.trees[w]) === undefined) continue;
+      await fs.mkdir(world.registry(), { recursive: true, mode: 0o700 });
+      await fs
+        .mkdir(world.lockPath(ROOT, taskId(creatorTask(w))), { mode: 0o700 })
+        .catch((error) => {
+          if (error.code !== "EEXIST") throw error;
+        });
+    }
+  },
+
+  // A restarted Pi keeps nothing in memory. Everything the real code needs is on disk.
+  async parentRestart() {},
+
+  async takeOver(world, st) {
+    const w = pickTree(st);
+    const task = taskId(creatorTask(w));
+    try {
+      await world.m.worktrees.serialized(ROOT, task, async () => undefined);
+    } catch (error) {
+      return fail(refusal("take-over-refused", message(error)), `${w}: ${message(error)}`);
+    }
+  },
+};
+
+async function release(world, st) {
+  const k = pickAttempt(st);
+  try {
+    await world.release(st.before, k);
+  } catch (error) {
+    return fail(refusal("release-refused", message(error)), `${k}: ${message(error)}`);
+  }
+}
+
+async function push(world, st) {
+  const record = await world.record("w1");
+  git(["push", "-q", "-f", "origin", `refs/heads/${record.branch}`], world.repo);
+  world.prHead = world.commitOid("w1", record, st.state.prs.p1.head);
+}
+
+// Removal through the path the real harness would use. Returns why it was refused.
+async function remove(world, s, w) {
+  const record = await world.record(w);
+  if (!record) return "no registry record";
+  if (record.completion) {
+    // Merged PR cleanup, retried until it reaches cleaned (pr-tool.ts retryPendingMergedWorktrees).
+    const host = world.completionHost(s, w);
+    const result = await world.m.completion.cleanupCompletedWorktree(host, record.taskId);
+    return result.blockedReason;
+  }
+  try {
+    await world.reapRemove(s, w, record);
+  } catch (error) {
+    return message(error);
+  }
+}
+
+// ---------------------------------------------------------------- Comparison
+async function compareTree(world, st, w) {
+  const s = st.state;
+  const m = s.trees[w];
+  const r = await world.project(w);
+  const at = (detail) => `${w}: ${detail}`;
+  if (["NoTree", "Preparing"].includes(m.phase)) {
+    if (r.record) return fail("record-before-tree", at(`model ${m.phase}, real record exists`));
+    return;
+  }
+  if (!r.record) return fail("registry-record-missing", at(`model ${m.phase}, no real record`));
+  if (r.completed !== m.completed)
+    return fail("completion-mismatch", at(`model completed ${m.completed}, real ${r.completed}`));
+  const attached = attachedKeys(m);
+  if (JSON.stringify(attached) !== JSON.stringify(r.attached)) {
+    const extra = r.attached.filter((k) => !attached.includes(k));
+    return fail(
+      extra.length ? "attachment-not-released" : "attachment-missing",
+      at(`model attached [${attached}], real [${r.attached}]`),
+    );
+  }
+  if (m.phase === "Ready") {
+    if (r.record.state !== "ready")
+      return fail("tree-not-ready", at(`real record state ${r.record.state}`));
+    // The merged PR cleanup may remove a completed tree before the model's removeStart. That is
+    // fine only while the model would allow the removal too.
+    if (!r.present && !mayRemove(s, w))
+      return fail("removed-while-in-use", at("real tree removed while the model refuses it"));
+  } else if (r.present) return fail("tree-not-removed", at(`model ${m.phase}, real tree exists`));
+  if (m.branch && !r.branchOid && !(m.completed && branchMerged(s, w))) {
+    const unmerged = m.tip > mergedHead(s, w);
+    return fail(
+      unmerged ? "branch-deleted-with-unmerged-commits" : "branch-deleted-early",
+      at(`real branch deleted at tip ${m.tip}, merged PR head ${mergedHead(s, w)}`),
+    );
+  }
+  if (!m.branch && r.branchOid) return fail("branch-not-deleted", at("real branch still exists"));
+  if (r.branchOid && r.branchOid !== world.commitOid(w, r.record, m.tip))
+    return fail("tip-mismatch", at(`real branch is not at model commit ${m.tip}`));
+  if (r.present && r.dirty !== m.dirty)
+    return fail("dirty-mismatch", at(`model dirty ${m.dirty}, real ${r.dirty}`));
+}
+
+async function compare(world, st) {
+  for (const w of TREES) {
+    const mismatch = await compareTree(world, st, w);
+    if (mismatch) return mismatch;
+  }
+}
+
+// ---------------------------------------------------------------- Probes
+// Places where the model refuses a removal. The Work tab probe is read-only and mirrors the
+// guard inside workflows/service.ts:1005-1012, which is a closure the adapter can't call. The
+// reap probe runs the real guarded reap. A refused reap writes nothing, and one that removes the
+// tree is a mismatch that ends the trace.
+async function probe(world, st) {
+  const s = st.state;
+  const found = [];
+  for (const w of TREES) {
+    const m = s.trees[w];
+    if (m.phase !== "Ready" || !s.up || !lockFree(m) || canRemoveStart(s, w)) continue;
+    const record = await world.record(w);
+    // A creator still attached is removed only by its own reap, which detaches it in the same
+    // step. Only probe trees whose creator the real registry shows released.
+    if (!record || !record.released || record.completion || !(await exists(record.path))) continue;
+    const records = await world.m.worktrees.ownedWorktrees();
+    const workTabRefuses = records.some((row) => row.path === record.path && !row.released);
+    if (!workTabRefuses && !m.dirty) {
+      const borrower = m.attached.some(([t]) => t === "t2");
+      found.push({
+        mutating: false,
+        ...fail(
+          borrower ? "remove-allowed-with-borrower" : "remove-allowed-while-in-use",
+          `${w}: the Work tab guard allows removal, model attached [${attachedKeys(m)}]`,
+        ),
+      });
+    }
+    const reason = await remove(world, s, w);
+    if (!reason) {
+      found.push({
+        mutating: true,
+        ...fail(
+          m.dirty ? "reap-removed-dirty-tree" : "reap-removed-tree-in-use",
+          `${w}: reap removed the tree, model attached [${attachedKeys(m)}] dirty ${m.dirty}`,
+        ),
+      });
+      break;
+    }
+  }
+  return found;
+}
+
+// ---------------------------------------------------------------- Replay
+export async function replay(steps, context) {
+  const world = await World.create(context);
+  const mismatches = [];
+  const covered = new Set();
+  const probed = new Set();
+  try {
+    for (const st of steps.slice(1)) {
+      const move = MOVES[st.move];
+      if (!move) continue;
+      covered.add(st.move);
+      const at = { step: st.index, move: st.move };
+      const refused = await move(world, st);
+      const mismatch = refused ?? (await compare(world, st));
+      if (mismatch) {
+        mismatches.push({ ...mismatch, ...at });
+        break;
+      }
+      let stop = false;
+      for (const found of await probe(world, st)) {
+        if (!probed.has(found.rule))
+          mismatches.push({ rule: found.rule, ...at, detail: found.detail });
+        probed.add(found.rule);
+        stop ||= found.mutating;
+      }
+      if (stop) break;
+    }
+  } finally {
+    await world.dispose();
+  }
+  return { mismatches, covered: [...covered] };
+}
