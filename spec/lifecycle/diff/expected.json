@@ -1,16 +1,67 @@
 [
-  { "adapter": "worktrees", "rule": "stale-lock-blocks", "issue": "#366" },
-  { "adapter": "worktrees", "rule": "registry-record-not-forgotten", "issue": "#365" },
-  { "adapter": "worktrees", "rule": "branch-deleted-with-unmerged-commits", "issue": "#364" },
-  { "adapter": "worktrees", "rule": "borrow-refused", "issue": "#376" },
-  { "adapter": "worktrees", "rule": "remove-refused-in-use", "issue": "#377" },
-  { "adapter": "worktrees", "rule": "remove-refused-branch-advanced", "issue": "#377" },
-  { "adapter": "goals", "rule": "start-blocked-after-failed-launch", "issue": "#367" },
-  { "adapter": "jobs", "rule": "completion-not-marked-notified", "issue": "#373" },
-  { "adapter": "jobs", "rule": "watch-never-completes-after-reap", "issue": "#371" },
+  {
+    "adapter": "worktrees",
+    "rule": "stale-lock-blocks",
+    "issue": "#366"
+  },
+  {
+    "adapter": "worktrees",
+    "rule": "registry-record-not-forgotten",
+    "issue": "#365"
+  },
+  {
+    "adapter": "worktrees",
+    "rule": "branch-deleted-with-unmerged-commits",
+    "issue": "#364"
+  },
+  {
+    "adapter": "worktrees",
+    "rule": "borrow-refused",
+    "issue": "#376"
+  },
+  {
+    "adapter": "worktrees",
+    "rule": "remove-refused-in-use",
+    "issue": "#377"
+  },
+  {
+    "adapter": "worktrees",
+    "rule": "remove-refused-branch-advanced",
+    "issue": "#377"
+  },
+  {
+    "adapter": "goals",
+    "rule": "start-blocked-after-failed-launch",
+    "issue": "#367"
+  },
+  {
+    "adapter": "jobs",
+    "rule": "completion-not-marked-notified",
+    "issue": "#373"
+  },
+  {
+    "adapter": "jobs",
+    "rule": "watch-never-completes-after-reap",
+    "issue": "#371"
+  },
   {
     "adapter": "jobs",
     "rule": "worker-death-leaves-job-running",
     "unexplained": "Nothing cancels the jobs of a dead worker (subagent/tui-native.ts:4212)"
+  },
+  {
+    "adapter": "attempts",
+    "rule": "crashed-headless-worker-not-reapable",
+    "issue": "#370"
+  },
+  {
+    "adapter": "attempts",
+    "rule": "headless-worker-exits-when-parent-dies",
+    "unexplained": "Owner watch seals the worker when its parent dies. tui-worker-extension:792"
+  },
+  {
+    "adapter": "attempts",
+    "rule": "prompted-run-completion-not-notified",
+    "unexplained": "Prompt completions are only pushed after a guidance yield. headless:1537"
   }
 ]
