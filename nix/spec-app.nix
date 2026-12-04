@@ -1,5 +1,6 @@
 # `nix run .#spec` runs every Quint model check and differential test on the working tree.
-{ pkgs }:
+# It brings everything the differential tests need, including tmux and this flake's Pi.
+{ pkgs, pi }:
 
 pkgs.writeShellApplication {
   name = "spec";
@@ -8,6 +9,7 @@ pkgs.writeShellApplication {
     pkgs.nodejs
     pkgs.quint
     pkgs.tmux
+    pkgs.typescript
   ];
   text = ''
     root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
@@ -15,6 +17,7 @@ pkgs.writeShellApplication {
       echo "Run this inside the pi-agent-extensions checkout." >&2
       exit 2
     fi
+    export LIFECYCLE_DIFF_PI=''${LIFECYCLE_DIFF_PI:-${pi}/bin/pi}
     exec node "$root/spec/run.mjs" "$@"
   '';
 }

@@ -98,7 +98,7 @@ for (const name of adapters) {
   console.log(`== ${name}: ${replayed} traces, ${covered.size} moves covered`);
   for (const [rule, entry] of seen) {
     const why = known.find((k) => k.rule === rule);
-    const label = why ? `expected (${why.issue ?? why.design})` : "UNEXPECTED";
+    const label = why ? `expected (${why.issue ?? why.design ?? "unexplained"})` : "UNEXPECTED";
     console.log(`  ${label} ${rule}: ${entry.count} traces`);
     if (!why) console.log(`    ${JSON.stringify(entry.example).slice(0, 600)}`);
   }
