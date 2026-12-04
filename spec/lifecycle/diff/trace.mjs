@@ -80,6 +80,24 @@ export function steps(file) {
   }));
 }
 
+// One trace per scenario test. Scenario moves take no nondeterministic picks, so an adapter must
+// read what changed from the states before and after each step.
+export function generateScenarios({ dir }) {
+  mkdirSync(dir, { recursive: true });
+  const result = spawnSync(
+    "quint",
+    ["test", "scenarios.qnt", "--backend", "rust", "--out-itf", join(dir, "{test}_{seq}.itf.json")],
+    { cwd: modelDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  const files = readdirSync(dir)
+    .filter((name) => name.endsWith(".itf.json"))
+    .sort()
+    .map((name) => join(dir, name));
+  if (files.length === 0)
+    throw new Error(`quint produced no scenario traces:\n${result.stdout}\n${result.stderr}`);
+  return files;
+}
+
 // Random traces from the model. `step` selects a focused step action, for example `goalStep`.
 export function generate({ dir, traces = 50, maxSteps = 40, seed = "0x5eed", step = "step" }) {
   mkdirSync(dir, { recursive: true });

@@ -11,7 +11,8 @@
     "file": "queries.qnt",
     "find": ["    children(s, a).forall(c => phaseOf(s, c) == Reaped),", "    goalLeft(s, a),"],
     "replace": ["    goalLeft(s, a),"],
-    "invariant": "noOrphans"
+    "invariant": "noOrphans",
+    "test": "orphanIsCleanedUpTest"
   },
   {
     "name": "observe death while the process lives",
@@ -31,14 +32,16 @@
       "      Cancelled)"
     ],
     "replace": ["    setGoal(s, s.goal.with(\"status\", GoalPaused).with(\"waiting\", false))"],
-    "invariant": "runningMeansActive"
+    "invariant": "runningMeansActive",
+    "test": "pauseEndsTheRunTest"
   },
   {
     "name": "reconcile an intent whose attempt still runs",
     "file": "goals.qnt",
     "find": [
       "    | LaunchIntent(n) =>",
-      "      s.up and (not(known(s, (\"t1\", n))) or isStopped(s, (\"t1\", n)))"
+      "      s.up and (isStopped(s, (\"t1\", n))",
+      "        or (not(known(s, (\"t1\", n))) and s.goal.intentEpoch < s.epoch))"
     ],
     "replace": ["    | LaunchIntent(n) =>", "      s.up"],
     "invariant": "noUntrackedCoordinator"

@@ -98,7 +98,7 @@ The other is the launch intent the Goal writes before it launches.
 | -------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | start, resume        | stopped, no intent, previous coordinator proven stopped                                         | writes `LaunchIntent(n)` for the next attempt number |
 | commit launch        | attempt `n` took its first prompt                                                               | records `n`, Active, new activation                  |
-| reconcile            | attempt `n` never started or is proven stopped                                                  | clears the intent. The Goal can try again            |
+| reconcile            | attempt `n` is proven stopped, or was never created and the epoch that wrote the intent is gone | clears the intent. The Goal can try again            |
 | resume live          | stopped, recorded coordinator idle and alive                                                    | Active in the same process                           |
 | pause, block, budget | Active                                                                                          | stops the Goal and ends the turn in the same step    |
 | complete             | Active, coordinator running, tasks done, PRs merged with green CI, coordinator's workers reaped | Complete, ends the turn                              |
@@ -188,6 +188,32 @@ invariant or scenario must then fail. This shows the checks would catch that reg
 
 The nix check `checks.<system>.lifecycle-quint` runs the same script with a fixed seed.
 
+## Differential testing
+
+`diff/` replays model traces against the real harness. Quint generates random traces with `--mbt`,
+which records each move and the values it picked. An adapter per area performs the same moves on the
+real code, compares the real state with the model after every step, and stops a trace at its first
+mismatch.
+
+| Adapter     | Real code it drives                                           |
+| ----------- | ------------------------------------------------------------- |
+| `worktrees` | the worktree registry, reap and completion, on real git repos |
+| `goals`     | the saved Goal registry, with a scripted executor             |
+| `jobs`      | the background job store, manager and watch runner            |
+| `attempts`  | a real subagent manager with the test provider                |
+
+A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
+issue that explains it. An unlisted rule fails the run, and so does a listed rule that no trace hits
+any more, which usually means the code was fixed.
+
+Random traces are shallow, so each adapter uses a focused step from `lifecycle.qnt`, such as
+`goalFocus` or `jobStepCalm`. Those leave out moves the adapter can't replay and spend the trace on
+the part under test.
+
+```sh
+nix develop .#quint --command node spec/lifecycle/diff/run.mjs --adapters goals
+```
+
 ## Running it by hand
 
 ```sh
@@ -199,8 +225,9 @@ quint run lifecycle.qnt --invariant recoverable --max-steps 40 --max-samples 500
 quint verify lifecycle.qnt --invariant safety --max-steps 6
 ```
 
-`quint verify` uses Apalache for a bounded check of every path up to the given depth. Quint
-downloads Apalache on first use, so it isn't part of the nix check.
+`quint verify` uses Apalache for a bounded check of every path up to the given depth. The nixpkgs
+`quint` package bundles Apalache. Every safety rule holds on every path up to 5 steps. That run
+takes about 10 minutes, so `check.mjs` and the nix check run depth 3, about 2 minutes.
 
 ## Bugs this model exposed
 

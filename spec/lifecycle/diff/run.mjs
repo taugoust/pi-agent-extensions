@@ -7,6 +7,9 @@
 // Each adapter (diff/<name>.mjs) exports:
 //   name        string
 //   step        the focused model step action its traces come from (default "step")
+//   traces, maxSteps  optional budget for its traces
+//   scenarios   true to also replay one trace per scenario test (deep, deterministic stories)
+//   sandbox     false if it needs tmux or a Pi binary; --sandbox skips it (the nix build sandbox)
 //   setup()     optional, returns a context shared by all its traces
 //   replay(steps, context)  returns { mismatches: [{ rule, step, move, detail }], covered: [move] }
 //   teardown(context)       optional
@@ -15,11 +18,11 @@
 // refuses something the model allows. Every rule must be listed in expected.json with the issue
 // or design change that explains it. An unlisted rule fails the run. So does a listed rule that
 // no trace hit any more, which usually means the code was fixed and the entry can go.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generate, steps } from "./trace.mjs";
+import { generate, generateScenarios, steps } from "./trace.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -28,13 +31,18 @@ function option(name, fallback) {
   return index === -1 ? fallback : process.argv[index + 1];
 }
 
-const ALL = ["worktrees", "goals", "jobs", "attempts"];
+// Every adapter in this directory.
+const ALL = readdirSync(here)
+  .filter((file) => file.endsWith(".mjs") && !["run.mjs", "trace.mjs"].includes(file))
+  .map((file) => file.slice(0, -".mjs".length))
+  .sort();
 const adapters = option("--adapters", ALL.join(",")).split(",").filter(Boolean);
 const traceCount = Number(option("--traces", "40"));
 const maxSteps = Number(option("--steps", "40"));
 const seed = option("--seed", "0x5eed");
 const outDir = option("--out", undefined);
 const tracesRoot = option("--traces-dir", mkdtempSync(join(tmpdir(), "lifecycle-traces-")));
+const sandbox = process.argv.includes("--sandbox");
 
 const expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"));
 const report = { seed, traces: traceCount, steps: maxSteps, adapters: {} };
@@ -42,13 +50,23 @@ let failed = false;
 
 for (const name of adapters) {
   const adapter = await import(join(here, `${name}.mjs`));
+  if (sandbox && adapter.sandbox === false) {
+    console.log(`== ${name}: skipped in the sandbox (needs tmux or Pi)`);
+    report.adapters[name] = { skipped: "sandbox" };
+    continue;
+  }
+  // An adapter may ask for its own budget. The command line wins when it sets one.
+  const traces = process.argv.includes("--traces") ? traceCount : (adapter.traces ?? traceCount);
+  const steps_ = process.argv.includes("--steps") ? maxSteps : (adapter.maxSteps ?? maxSteps);
   const files = generate({
     dir: join(tracesRoot, name),
-    traces: traceCount,
-    maxSteps,
+    traces,
+    maxSteps: steps_,
     seed,
     step: adapter.step ?? "step",
   });
+  if (adapter.scenarios)
+    files.push(...generateScenarios({ dir: join(tracesRoot, `${name}-scenarios`) }));
   const context = adapter.setup ? await adapter.setup() : undefined;
   const seen = new Map();
   const covered = new Set();

@@ -5,7 +5,8 @@
 //
 // 1. Typechecks every module.
 // 2. Runs the scenario tests.
-// 3. Simulates random runs against the safety invariants and the recovery check.
+// 3. Simulates random runs against the safety invariants and the recovery check, and runs
+//    a bounded Apalache check of every path to a small depth (--apalache, default 3).
 // 4. Expects each witness invariant to be violated, which proves its state is reachable.
 // 5. Breaks one guard at a time (mutations.json) and expects the named check to fail.
 import { spawnSync } from "node:child_process";
@@ -33,6 +34,8 @@ const samples = option("--samples", "2000");
 const steps = option("--steps", "40");
 const seed = option("--seed", "0x5eed");
 const outDir = option("--out", undefined);
+// Depth of the exhaustive Apalache check. 0 skips it.
+const apalacheDepth = option("--apalache", "3");
 
 // The safety invariants, one at a time, so a failure names the rule.
 const SAFETY = [
@@ -59,24 +62,25 @@ const SAFETY = [
   "watchesDrained",
 ];
 
-// Witnesses that random runs reach. Deeper states are reached by the scenario tests.
+// Witnesses that random runs reach, each with the focused step for its area. Deeper states are
+// reached by the scenario tests.
 const WITNESSES = [
-  "w_resumedWorker",
-  "w_crashReaped",
-  "w_sealedReaped",
-  "w_noEffect",
-  "w_acceptedDelivery",
-  "w_notified",
-  "w_forgotten",
-  "w_rolledBack",
-  "w_takeOver",
-  "w_reconciled",
-  "w_watchDrained",
-  "w_jobNotified",
-  "w_workerJobReaped",
-  "w_requestAnswered",
-  "w_userComplete",
-  "w_cleared",
+  ["w_resumedWorker", "attemptStepCalm"],
+  ["w_crashReaped", "attemptStep"],
+  ["w_noEffect", "attemptStepCalm"],
+  ["w_acceptedDelivery", "attemptStepCalm"],
+  ["w_notified", "attemptStepCalm"],
+  ["w_requestAnswered", "attemptStepCalm"],
+  ["w_forgotten", "treeStepCalm"],
+  ["w_rolledBack", "treeStep"],
+  ["w_takeOver", "treeStep"],
+  ["w_reconciled", "goalFocusCrash"],
+  ["w_secondCoordinator", "goalFocus"],
+  ["w_watchDrained", "jobStepCalm"],
+  ["w_jobNotified", "jobStepCalm"],
+  ["w_workerJobReaped", "jobStepCalm"],
+  ["w_userComplete", "step"],
+  ["w_cleared", "step"],
 ];
 
 function quint(args, cwd = here) {
@@ -84,11 +88,13 @@ function quint(args, cwd = here) {
   return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
-function simulate(invariant, cwd = here, sampleCount = samples) {
+function simulate(invariant, cwd = here, sampleCount = samples, step = "step") {
   const result = quint(
     [
       "run",
       "lifecycle.qnt",
+      "--step",
+      step,
       "--invariant",
       invariant,
       "--max-steps",
@@ -140,7 +146,26 @@ record(
   "holds",
   simulate("recoverable", here, String(Math.ceil(samples / 4))),
 );
-for (const witness of WITNESSES) record("witness", witness, "violated", simulate(witness));
+
+// Apalache checks every path up to the depth, not a random sample.
+if (apalacheDepth !== "0") {
+  const result = quint([
+    "verify",
+    "lifecycle.qnt",
+    "--invariant",
+    "safety",
+    "--max-steps",
+    apalacheDepth,
+    "--verbosity",
+    "1",
+  ]);
+  const verdict = result.output.includes("[ok] No violation")
+    ? "holds"
+    : result.output.slice(-2000);
+  record("apalache", `safety to depth ${apalacheDepth}`, "holds", verdict);
+}
+for (const [witness, step] of WITNESSES)
+  record("witness", witness, "violated", simulate(witness, here, samples, step));
 
 const mutations = JSON.parse(readFileSync(join(here, "mutations.json"), "utf8"));
 for (const mutation of mutations) {

@@ -90,6 +90,9 @@ module scenarios {
       .then(move("goalProgress", canProgress(s), doProgress(s)))
       .then(refused(canComplete(s)))
       .then(refused(canRemoveStart(s, "w1")))
+      .then(move("request", canRequest(s, b1, "guidance"), doRequest(s, b1, "guidance")))
+      .then(refused(canSettleWith(s, b1)))
+      .then(move("reply", canReply(s, b1, "guidance"), doReply(s, b1, "guidance")))
       .then(move("settle", canSettleWith(s, b1), doSettle(s, b1, Delivered)))
       .then(move("notify", canNotify(s, b1), doNotify(s, b1)))
       .then(move("requestExit", canRequestExit(s, b1), doRequestExit(s, b1)))
@@ -114,8 +117,85 @@ module scenarios {
       .then(move("observeDeath", canObserveDeath(s, b1), doObserveDeath(s, b1)))
       .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
       .then(refused(canReapBy(s, c1)))
-      .then(move("reap", canReapBy(s, b1), doReap(s, b1)))
       .expect(phaseOf(s, c1) == Stopped and goalHolds(s, c1) and safety)
+      .then(move("goalPause", canPause(s), doPause(s)))
+      .then(move("goalClear", canClear(s), doClear(s)))
+      // The Goal left it, but its child isn't reaped yet.
+      .then(refused(canReapBy(s, c1)))
+      .then(move("reap", canReapBy(s, b1), doReap(s, b1)))
+      .then(move("reap", canReapBy(s, c1), doReap(s, c1)))
+      .expect(phaseOf(s, c1) == Reaped and phaseOf(s, b1) == Reaped and safety)
+
+  pure val b2: AttemptId = ("t2", 2)
+
+  // The coordinator stops with its worker reaped, so the Goal can resume it.
+  run coordinatorStoppedTest =
+    goalRunningTest
+      .then(move("launch", canLaunch(s, "t2", ByAttempt(c1)), doLaunch(s, "t2", ByAttempt(c1))))
+      .then(move("commit", canCommit(s, b1), doCommit(s, b1)))
+      .then(move("releaseGate", canReleaseGate(s, b1), doReleaseGate(s, b1)))
+      .then(move("firstPrompt", canFirstPrompt(s, b1), doFirstPrompt(s, b1)))
+      .then(move("settle", canSettleWith(s, b1), doSettle(s, b1, Delivered)))
+      .then(move("requestExit", canRequestExit(s, b1), doRequestExit(s, b1)))
+      .then(move("seal", canSeal(s, b1), doSeal(s, b1)))
+      .then(move("observeDeath", canObserveDeath(s, b1), doObserveDeath(s, b1)))
+      .then(move("reap", canReapBy(s, b1), doReap(s, b1)))
+      .then(move("goalPause", canPause(s), doPause(s)))
+      .then(move("requestExit", canRequestExit(s, c1), doRequestExit(s, c1)))
+      .then(move("seal", canSeal(s, c1), doSeal(s, c1)))
+      .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
+      .expect(s.goal.status == GoalPaused and phaseOf(s, c1) == Stopped)
+
+  // #376: after the coordinator resumes in a new attempt, it lends its tree to its worker's
+  // next attempt again.
+  run resumedCoordinatorLendsAgainTest =
+    coordinatorStoppedTest
+      .then(move("goalResume", canResume(s), doWriteIntent(s)))
+      .then(move("launch", canLaunch(s, "t1", Root), doLaunch(s, "t1", Root)))
+      .then(move("commit", canCommit(s, c2), doCommit(s, c2)))
+      .then(move("releaseGate", canReleaseGate(s, c2), doReleaseGate(s, c2)))
+      .then(move("firstPrompt", canFirstPrompt(s, c2), doFirstPrompt(s, c2)))
+      .then(move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)))
+      .then(move("launch", canLaunch(s, "t2", ByAttempt(c2)), doLaunch(s, "t2", ByAttempt(c2))))
+      .expect(tree(s, "w1").attached == Set(c2, b2) and safety)
+
+  // #377: a resume that never ran doesn't keep a merged tree from being removed.
+  run failedResumeDoesNotBlockCleanupTest =
+    prOpenTest
+      .then(move("ciGreen", canCiGreen(s, "p1"), doCiGreen(s, "p1")))
+      .then(move("mergePr", canMergePr(s, "p1"), doMergePr(s, "p1")))
+      .then(move("goalPause", canPause(s), doPause(s)))
+      .then(move("requestExit", canRequestExit(s, c1), doRequestExit(s, c1)))
+      .then(move("seal", canSeal(s, c1), doSeal(s, c1)))
+      .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
+      .then(move("goalResume", canResume(s), doWriteIntent(s)))
+      .then(move("launch", canLaunch(s, "t1", Root), doLaunch(s, "t1", Root)))
+      .then(move("abandon", canAbandon(s, c2), doAbandon(s, c2)))
+      .then(move("goalReconcile", canReconcile(s), doReconcile(s)))
+      .then(move("markComplete", canMarkComplete(s, "w1"), doMarkComplete(s, "w1")))
+      .then(move("removeStart", canRemoveStart(s, "w1"), doRemoveStart(s, "w1")))
+      .then(move("removeDone", canRemoveDone(s, "w1"), doRemoveDone(s, "w1")))
+      .expect(tree(s, "w1").phase == Removed and safety)
+
+  // #377: a commit after the tree was marked complete doesn't block removing the clean tree.
+  // The branch stays, because its new commit isn't merged.
+  run commitAfterCompleteTest =
+    prOpenTest
+      .then(move("ciGreen", canCiGreen(s, "p1"), doCiGreen(s, "p1")))
+      .then(move("mergePr", canMergePr(s, "p1"), doMergePr(s, "p1")))
+      .then(move("markComplete", canMarkComplete(s, "w1"), doMarkComplete(s, "w1")))
+      .then(move("edit", canEdit(s, c1), doEdit(s, c1)))
+      .then(move("commitWork", canCommitWork(s, c1), doCommitWork(s, c1)))
+      .then(move("goalPause", canPause(s), doPause(s)))
+      .then(move("requestExit", canRequestExit(s, c1), doRequestExit(s, c1)))
+      .then(move("seal", canSeal(s, c1), doSeal(s, c1)))
+      .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
+      .then(move("goalClear", canClear(s), doClear(s)))
+      .then(move("reap", canReapBy(s, c1), doReap(s, c1)))
+      .then(move("removeStart", canRemoveStart(s, "w1"), doRemoveStart(s, "w1")))
+      .then(move("removeDone", canRemoveDone(s, "w1"), doRemoveDone(s, "w1")))
+      .then(refused(canDeleteBranch(s, "w1")))
+      .expect(tree(s, "w1").phase == Removed and tree(s, "w1").branch and safety)
 
   // ---------------------------------------------------------------- Bugs found while modelling
   // #364: commits made after the PR's head stay on the branch when the PR merges.

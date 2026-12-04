@@ -229,7 +229,6 @@
             };
           subagent-finalizer = import ./nix/subagent-finalizer-check.nix { inherit self pkgs; };
           subagent-quint = import ./nix/subagent-quint-check.nix { inherit self pkgs; };
-          lifecycle-quint = import ./nix/lifecycle-quint-check.nix { inherit self pkgs; };
           quint-language-server = import ./nix/quint-language-server-check.nix {
             inherit self pkgs;
           };
@@ -266,6 +265,20 @@
             }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           background-job = import ./nix/background-job-check.nix { inherit self pkgs; };
+        }
+        // import ./nix/spec-check.nix { inherit self pkgs; }
+      );
+
+      apps = forAllSystems (
+        system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+        in
+        {
+          spec = {
+            type = "app";
+            program = "${import ./nix/spec-app.nix { inherit pkgs; }}/bin/spec";
+          };
         }
       );
 
