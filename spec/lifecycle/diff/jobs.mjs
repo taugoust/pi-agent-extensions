@@ -12,13 +12,18 @@
 //   - worker cleanup uses the worker session's real local job controller: cancel of an attempt
 //     calls cancelOwnedActiveJobs (as the worker's cancel does), and seal calls prepareReap
 //     (as the worker's prepare_reap does). Nothing in the harness cleans up after a worker that
-//     died, so observeDeath and reap of an attempt drive nothing and only compare.
+//     died, so observeDeath drives nothing and only compares. Reap of an attempt runs one poll
+//     of the attempt's watches, since its watch runner service outlives it.
 //   - scan and watchDone run one poll of the real watch runner (scanWatch from watch-runner.mjs)
 //     on the watch's record. The watch runner service itself is not launched: its
 //     infrastructure job gets a stand-in pane, so scans happen only when the model scans.
 //
 // Everything runs in a fresh state dir, agent dir and tmux server per trace. The TypeScript
 // sources are compiled once with tsc into a temporary directory, like the background-job check.
+//
+// Traces come from jobStepCalm. In jobStep, parent crashes and restarts take most steps and
+// leave few job moves. The scenarios add the deep worker stories, such as a crashed worker
+// that owns a running job.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -29,6 +34,10 @@ import { attemptKey } from "./trace.mjs";
 
 export const name = "jobs";
 export const step = "jobStepCalm";
+// The scenarios reach worker-owned jobs, which random traces rarely do.
+export const scenarios = true;
+// Jobs run in real tmux panes.
+export const sandbox = false;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
@@ -185,7 +194,8 @@ function standInInfrastructure(modules) {
       .catch(() => false);
   };
   proto.launch = async function (id, cwd, jobDir, shell, options) {
-    if (!options?.infrastructure) return original.launch.call(this, id, cwd, jobDir, shell, options);
+    if (!options?.infrastructure)
+      return original.launch.call(this, id, cwd, jobDir, shell, options);
     fake.add(id);
     return {
       schemaVersion: 1,
@@ -438,7 +448,13 @@ async function tool(inst, params) {
 }
 
 async function endTrace(t) {
-  for (const job of t.jobs.values()) closeWriter(job);
+  // Job runners outlive their tmux server, so stop every job that still runs.
+  for (const job of t.jobs.values()) {
+    closeWriter(job);
+    if (!fs.existsSync(jobPath(t, job.id, "metadata.json"))) continue;
+    if (fs.existsSync(jobPath(t, job.id, "result.json"))) continue;
+    await t.manager.cancel(job.id).catch(() => undefined);
+  }
   for (const key of [...t.instances.keys()]) killInstance(t, key);
   for (const socket of [t.callerSocket, join(runtimeRoot(t.stateRoot), "tmux.sock")])
     spawnSync("tmux", ["-S", socket, "kill-server"], { encoding: "utf8" });
@@ -490,17 +506,14 @@ function outputSettled(t, id) {
 /** Open the FIFO for writing once the job's `cat` reads it. */
 async function writer(job) {
   if (job.writer !== undefined) return job.writer;
-  const fd = await waitFor(
-    () => {
-      try {
-        return fs.openSync(job.fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
-      } catch (error) {
-        if (error.code === "ENXIO") return undefined;
-        throw error;
-      }
-    },
-    15_000,
-  );
+  const fd = await waitFor(() => {
+    try {
+      return fs.openSync(job.fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+    } catch (error) {
+      if (error.code === "ENXIO") return undefined;
+      throw error;
+    }
+  }, 15_000);
   if (fd === undefined) throw new Error("job command never opened its input");
   job.writer = fd;
   return fd;
@@ -623,7 +636,8 @@ function compare(step, real) {
       return { rule: jobRule(step.move, m, r), detail };
     }
     if (REAL_PHASE[m.phase] !== r.phase) return { rule: jobRule(step.move, m, r), detail };
-    if (m.log !== r.log) return { rule: "job-output-diverged", detail: { ...detail, text: r.text } };
+    if (m.log !== r.log)
+      return { rule: "job-output-diverged", detail: { ...detail, text: r.text } };
     if (m.notified && !r.notified)
       return {
         rule: step.move === "jobNotify" ? "completion-not-marked-notified" : "notified-lost",
@@ -631,8 +645,7 @@ function compare(step, real) {
       };
     // The cancel tool reports the cancelled job to its caller and marks it notified. That
     // counts as the notification, so only a running job must not be marked.
-    if (r.notified && m.phase === "JobRunning")
-      return { rule: "notified-before-terminal", detail };
+    if (r.notified && m.phase === "JobRunning") return { rule: "notified-before-terminal", detail };
   }
   for (const j of JOBS) {
     const m = s.watches[j];
@@ -853,26 +866,72 @@ function canAct(s, key) {
   return Boolean(a && a.phase === "Running" && a.proc);
 }
 
+/**
+ * Scenario steps carry no picks. Read the job or attempt a move changed from the states before
+ * and after it.
+ */
+function withPicks(step) {
+  if (Object.keys(step.picks).length || !step.before) return step;
+  const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+  const picks = {};
+  const j = JOBS.find(
+    (job) =>
+      changed(step.before.jobs[job], step.state.jobs[job]) ||
+      changed(step.before.watches[job], step.state.watches[job]),
+  );
+  if (j) {
+    picks.j = j;
+    picks.o = step.state.jobs[j].owner;
+  }
+  const requests = (s, key) =>
+    s.requests
+      .filter((r) => r.attempt === key)
+      .map((r) => r.kind)
+      .sort();
+  // Cancelling an idle worker may change only its open requests.
+  const a = Object.keys(step.state.attempts).find(
+    (key) =>
+      changed(step.before.attempts[key], step.state.attempts[key]) ||
+      changed(requests(step.before, key), requests(step.state, key)),
+  );
+  if (a) {
+    const at = a.lastIndexOf("#");
+    picks.a = [a.slice(0, at), Number(a.slice(at + 1))];
+  }
+  return { ...step, picks };
+}
+
 export async function replay(steps, context) {
   const t = newTrace(context);
   const mismatches = [];
   const covered = new Set();
   try {
     await startInstance(t, "Root");
-    for (const step of steps.slice(1)) {
-      const handler = moves[step.move];
+    for (const raw of steps.slice(1)) {
+      const handler = moves[raw.move];
       if (!handler) continue;
+      const step = withPicks(raw);
       covered.add(step.move);
       try {
         await handler(t, step);
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
-        mismatches.push({ rule: error.rule, step: step.index, move: step.move, detail: error.detail });
+        mismatches.push({
+          rule: error.rule,
+          step: step.index,
+          move: step.move,
+          detail: error.detail,
+        });
         break;
       }
       const diff = compare(step, realState(t));
       if (diff) {
-        mismatches.push({ rule: diff.rule, step: step.index, move: step.move, detail: diff.detail });
+        mismatches.push({
+          rule: diff.rule,
+          step: step.index,
+          move: step.move,
+          detail: diff.detail,
+        });
         break;
       }
     }
