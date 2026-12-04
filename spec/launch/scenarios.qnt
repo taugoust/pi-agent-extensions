@@ -163,6 +163,14 @@ module scenarios {
       .then(failLaunch(1)).then(stopFailed(1))
       .expect(att(s, 1).noEffect and att(s, 1).pane == PaneDead and clean(s))
 
+  // The launch fails right after the commit point, before the gate exec'd Pi. The stop ends
+  // the gate shell, which has no socket to ask, and nothing ran.
+  run failBeforeExecTest =
+    manifestTest.then(claim(1)).then(release(1)).then(failLaunch(1))
+      .expect(att(s, 1).pane == PaneGate)
+      .then(stopFailed(1))
+      .expect(att(s, 1).noEffect and att(s, 1).pane == PaneDead and clean(s))
+
   // The gate gives up before the commit point. The released launch never runs Pi.
   run gateTimeoutTest =
     manifestTest.then(gateTimeout(1)).then(claim(1)).then(release(1))

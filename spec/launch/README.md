@@ -129,7 +129,7 @@ worker. Three more name states the differential test needs for its probes: a res
 launcher took the lock, a restarted parent that finds a worker running but not ready, and a launch
 that fails after its commit point because its process died before the prompt.
 
-**Scenarios.** `quint test scenarios.qnt` walks 19 stories move by move. A refused guard fails the
+**Scenarios.** `quint test scenarios.qnt` walks 20 stories move by move. A refused guard fails the
 run.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named invariant or scenario must
@@ -203,7 +203,16 @@ launch, the startup wait, the stop of a failed launch, the no-effect decision, t
 parent's `observe`, the first prompt and the task name store. `node spec/lib/sensitivity.mjs launch`
 plants them one at a time and reruns the differential test.
 
-CATCH_RATES
+Before this deeper testing the tests caught 11 of the 17. The six they missed:
+
+- `lock-reusable`, `startup-ignores-death`, `startup-ready-on-answer` and `observe-resends-unready`
+  break code that no trace asked about. The probes above ask now.
+- `never-started-missing-dir` and `gate-check-wrong-file` hid behind B1's known rule
+  `noEffect-after-stopFailed`. Rules now name the shape of the divergence.
+
+Now the tests catch all 17. `failBeforeExecTest` makes sure a trace stops a gate shell that was
+released but not exec'd yet. Random traces reach that state too rarely for
+`stop-skips-silent-worker`.
 
 ## Bugs this model exposed
 
