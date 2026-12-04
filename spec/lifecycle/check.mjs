@@ -67,6 +67,7 @@ const SAFETY = [
 const WITNESSES = [
   ["w_resumedWorker", "attemptStepCalm"],
   ["w_crashReaped", "attemptStep"],
+  ["w_laterRunLost", "attemptStepCancelCrash"],
   ["w_noEffect", "attemptStepCalm"],
   ["w_acceptedDelivery", "attemptStepCalm"],
   ["w_notified", "attemptStepCalm"],

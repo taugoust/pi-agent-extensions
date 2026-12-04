@@ -259,6 +259,27 @@ module lifecycle {
     }
   }
 
+  // A run ended by a cancel, then a prompted run cut short by a crash. No settle, so only a
+  // cancel ends a run, and only the first run raises requests, so the crash can come right
+  // after the prompt. The crashed run must show as lost, not as the cancelled one (#380).
+  action attemptStepCancelCrash = {
+    nondet a = Set(("t3", latest(s, "t3"))).oneOf()
+    nondet k = Set("guidance", "question").oneOf()
+    any {
+      move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)),
+      move("prepareDone", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")),
+      move("commit", canCommit(s, a), doCommit(s, a)),
+      move("releaseGate", canReleaseGate(s, a), doReleaseGate(s, a)),
+      move("firstPrompt", canFirstPrompt(s, a), doFirstPrompt(s, a)),
+      move("prompt", canPrompt(s, a), doPrompt(s, a)),
+      move("cancel", canCancel(s, a), doCancel(s, a)),
+      move("request", canRequest(s, a, k) and att(s, a).runNo == 1 and requestsOf(s, a) == Set(),
+        doRequest(s, a, k)),
+      move("workerCrash", canCrash(s, a) and att(s, a).runNo >= 2, doCrash(s, a)),
+      move("observeDeath", canObserveDeath(s, a), doObserveDeath(s, a)),
+    }
+  }
+
   // The same without crashes, for longer traces that reach deeper states.
   action prEvents = any { ciGreen, mergePr, closePr }
   action treeStepCalm = any { prEvents, launch, attemptMove, goalMove, treeMove }
@@ -373,6 +394,9 @@ module lifecycle {
   val w_secondCoordinator = not(phaseOf(s, ("t1", 2)) == Running and s.goal.recorded == 2)
   val w_borrowerRunning = not(phaseOf(s, ("t2", 1)) == Running)
   val w_resumedWorker = not(phaseOf(s, ("t3", 2)) == Running)
+  // A run after the first one cut short by a crash. The worker settled an earlier run.
+  val w_laterRunLost =
+    not(s.attempts.keys().exists(a => att(s, a).outcome == Lost and att(s, a).runNo >= 2))
   val w_crashReaped =
     not(s.attempts.keys().exists(a => phaseOf(s, a) == Reaped and not(att(s, a).sealed)))
   val w_sealedReaped =

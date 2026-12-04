@@ -67,7 +67,7 @@ it is.
 | prompt        | Idle                                   | Running      | owner can act, current, no open request, not a coordinator                                                             |
 | cancel        | Running, or Idle with an idle decision | Idle         | controllable                                                                                                           |
 | request exit  | Idle                                   | Stopping     | no open request                                                                                                        |
-| seal          | Stopping                               | process gone | every child stopped. Ends its jobs                                                                                     |
+| seal          | Stopping                               | process gone | every child stopped, none of its jobs or watches still going                                                           |
 | crash         | any live phase                         | process gone | always possible                                                                                                        |
 | observe death | Starting to Stopping                   | Stopped      | process gone, controllable. Ends jobs and requests                                                                     |
 | reap          | Stopped                                | Reaped       | children reaped, Goal left it, controllable. Kills leftover jobs, drains their watches, detaches from trees            |
@@ -235,6 +235,12 @@ up, so a stale rule is only a warning there.
 `diff/planted.json` lists realistic bugs to plant in the real code, one at a time.
 `nix run .#spec -- lifecycle --sensitivity` counts how many of them the differential tests catch. A
 bug they can't catch says why in `missed`.
+
+The `--long` run found two more differences. A worker refuses to seal while one of its jobs or
+watches is still going (`background-job/manager.ts` `reapSessionLocked` and
+`background-job/index.ts` `prepareReap`). The model used to end them at seal instead, so its seal
+now waits for them. A worker that crashes in a run after its first one shows the earlier run's
+result instead of lost (#380). The `w_laterRunLost` witness reaches it in every default run.
 
 Before this round the tests caught 8 of the first 19 bugs. They now catch 17 of 18. The one they
 miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a

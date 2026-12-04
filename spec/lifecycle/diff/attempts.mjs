@@ -53,11 +53,13 @@ export const step = "attemptStepFocus";
 // Each trace runs real Pi workers, so the budget is small. expected.json matches this budget.
 export const traces = 10;
 export const maxSteps = 20;
-// Rare states, one trace each: a crashed worker reaped and a resumed worker.
-export const witnesses = ["w_crashReaped", "w_resumedWorker"].map((invariant) => ({
-  invariant,
-  traces: 1,
-}));
+// Rare states, one trace each: a crashed worker reaped, a resumed worker, and a crash in the run
+// after a cancelled one.
+export const witnesses = [
+  ["w_crashReaped", "attemptStepFocus"],
+  ["w_resumedWorker", "attemptStepFocus"],
+  ["w_laterRunLost", "attemptStepCancelCrash"],
+].map(([invariant, step]) => ({ invariant, step, traces: 1 }));
 // A run where a cancel ends an open request.
 export const focused = [{ step: "attemptStepCancel", traces: 1, maxSteps: 20 }];
 // It needs a Pi binary: LIFECYCLE_DIFF_PI, PI_TUI_TEST_PI or `nix build .#pi`.
@@ -138,6 +140,11 @@ class Trace {
     // Attempt numbers whose moves and comparisons are masked, and those whose notifications are.
     this.masked = new Set();
     this.notifyMasked = new Set();
+  }
+
+  // A resume starts from the attempt before it, so masking an attempt masks every later one.
+  isMasked(n) {
+    return [...this.masked].some((m) => m <= n);
   }
 
   // The attempt number a step acts on, if any.
@@ -405,7 +412,7 @@ class Trace {
   async compare(step) {
     for (const key of Object.keys(step.state.attempts)) {
       const n = Number(key.split("#")[1]);
-      if (this.masked.has(n)) continue;
+      if (this.isMasked(n)) continue;
       try {
         await this.compareAttempt(step, key, n);
       } catch (error) {
@@ -536,7 +543,7 @@ export async function replay(steps, context, options = {}) {
   try {
     for (const step of steps) {
       const n = trace.stepAttempt(step);
-      if (n !== undefined && trace.masked.has(n)) continue;
+      if (n !== undefined && trace.isMasked(n)) continue;
       log(`step ${step.index} ${step.move}`, JSON.stringify(step.picks));
       lastStep = step.index;
       covered.push(step.move);

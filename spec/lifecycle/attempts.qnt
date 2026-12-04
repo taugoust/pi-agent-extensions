@@ -24,6 +24,14 @@ module attempts {
       if (x.phase == JobRunning and x.owner == o) x.with("phase", JobCancelled) else x
     }))
 
+  // An owner with a running job or a watch still going. The worker's prepare_reap refuses
+  // then (background-job/manager.ts reapSessionLocked, background-job/index.ts prepareReap).
+  pure def jobsBusy(s: S, o: Owner): bool =
+    s.jobs.keys().exists(j => and {
+      s.jobs.get(j).owner == o,
+      s.jobs.get(j).phase == JobRunning or s.watches.get(j).phase == Watching,
+    })
+
   pure def dropRequestsOf(s: S, a: AttemptId): S =
     s.with("requests", s.requests.filter(r => r._1 != a))
 
@@ -210,18 +218,18 @@ module attempts {
   pure def doRequestExit(s: S, a: AttemptId): S =
     setAttempt(s, a, att(s, a).with("phase", Stopping))
 
-  // The worker cleans up before it exits: its jobs end, and its children must already be
-  // stopped. Then the process is gone. The manager still has to observe that.
+  // The worker cleans up before it exits. Its children must already be stopped, and its jobs
+  // and watches must be over. A worker whose job still runs refuses to seal. Then the process
+  // is gone. The manager still has to observe that.
   pure def canSeal(s: S, a: AttemptId): bool = and {
     phaseOf(s, a) == Stopping,
     att(s, a).proc,
     children(s, a).forall(c => isStopped(s, c)),
+    not(jobsBusy(s, ByAttempt(a))),
   }
 
-  pure def doSeal(s: S, a: AttemptId): S = {
-    val s2 = setAttempt(s, a, att(s, a).with("proc", false).with("sealed", true))
-    cancelJobsOf(s2, ByAttempt(a))
-  }
+  pure def doSeal(s: S, a: AttemptId): S =
+    setAttempt(s, a, att(s, a).with("proc", false).with("sealed", true))
 
   // ---------------------------------------------------------------- Failure
   // Any worker process can die at any time.
