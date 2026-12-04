@@ -33,6 +33,8 @@ const samples = option("--samples", "2000");
 const steps = option("--steps", "40");
 const seed = option("--seed", "0x5eed");
 const outDir = option("--out", undefined);
+// Depth of the exhaustive Apalache check. 0 skips it.
+const apalacheDepth = option("--apalache", "3");
 
 // The safety invariants, one at a time, so a failure names the rule.
 const SAFETY = [
