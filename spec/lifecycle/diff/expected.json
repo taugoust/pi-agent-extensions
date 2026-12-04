@@ -1,4 +1,5 @@
 [
   { "adapter": "worktrees", "rule": "stale-lock-blocks", "issue": "#366" },
-  { "adapter": "worktrees", "rule": "registry-record-not-forgotten", "issue": "#365" }
+  { "adapter": "worktrees", "rule": "registry-record-not-forgotten", "issue": "#365" },
+  { "adapter": "goals", "rule": "start-blocked-after-failed-launch", "issue": "#367" }
 ]
