@@ -70,6 +70,14 @@ const WITNESSES = [
   ["w_sealed", { step: "sealStep" }],
   ["w_forced", {}],
   ["w_crashOpen", {}],
+  ["w_settleDeferred", {}],
+  ["w_deferredSettleLands", {}],
+  ["w_reapVerified", { step: "sealStep" }],
+  ["w_mixedBytes", { step: "bytesStep" }],
+  ["w_restartFullRecord", {}],
+  ["w_recoverDeferredOpen", {}],
+  ["w_recoverEndedRun", {}],
+  ["w_stopSeenAtExit", PASS],
 ];
 
 function quint(args, cwd = here) {

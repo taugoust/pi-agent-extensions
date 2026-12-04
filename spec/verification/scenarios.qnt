@@ -237,4 +237,52 @@ module scenarios {
       .then(refused(canReap(s, false)))
       .then(move("answer", canAnswer(s), doAnswer(s)))
       .expect(accepted(s))
+
+  // ---------------------------------------------------------------- Waiting on a flight
+  // The parent starts verification on a running worker and the turn ends meanwhile. The worker
+  // settles only when the flight ends.
+  run settleWaitsForFlightTest =
+    start(true)
+      .then(move("verify", canVerify(s), doVerify(s)))
+      .then(move("settle", canSettle(s), doSettle(s)))
+      .expect(s.phase == PRunning and s.settleWaiting)
+      .then(refused(canEdit(s)))
+      .then(gate(true))
+      .then(gate(true))
+      .expect(s.phase == PSettled and not(s.settleWaiting) and readStatus(s) == VPassed)
+
+  // A normal reap without a current pass runs verification and seals on its clean pass.
+  run reapRunsVerificationTest =
+    start(true)
+      .then(move("outcome", canOutcome(s, CPartial), doOutcome(s, CPartial)))
+      .then(move("settle", canSettle(s), doSettle(s)))
+      .then(refused(canReap(s, false)))
+      .then(move("reapCheck", canReapCheck(s), doReapCheck(s)))
+      .expect(s.flight and s.reapWaiting)
+      .then(gate(true))
+      .then(gate(true))
+      .expect(s.phase == PSealed and s.sealPass and not(s.forced) and safety)
+
+  // A reap whose verification fails leaves the worker settled and unsealed.
+  run reapVerificationFailsTest =
+    start(true)
+      .then(move("outcome", canOutcome(s, CPartial), doOutcome(s, CPartial)))
+      .then(move("settle", canSettle(s), doSettle(s)))
+      .then(move("reapCheck", canReapCheck(s), doReapCheck(s)))
+      .then(gate(false))
+      .expect(s.phase == PSettled and not(s.reapWaiting) and not(s.flight))
+
+  // An idle decision raised while the reap waits for its verification blocks the seal. The
+  // parent's answer waits behind the reap.
+  run idleDecisionDuringReapCheckTest =
+    start(true)
+      .then(move("outcome", canOutcome(s, CPartial), doOutcome(s, CPartial)))
+      .then(move("settle", canSettle(s), doSettle(s)))
+      .then(move("reapCheck", canReapCheck(s), doReapCheck(s)))
+      .then(move("ask", canAsk(s), doAsk(s)))
+      .then(refused(canAnswer(s)))
+      .then(gate(true))
+      .then(gate(true))
+      .expect(s.phase == PSettled and readStatus(s) == VPassed and s.idleAsk)
+      .then(move("answer", canAnswer(s), doAnswer(s)))
 }

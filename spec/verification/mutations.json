@@ -122,5 +122,27 @@
     "find": ["    s.up and s.flight and lastRun(s).disp == DPending and lastRun(s).evidence"],
     "replace": ["    s.up and s.flight and lastRun(s).disp == DPending and not(s.aborted)"],
     "invariant": "flightEnds"
+  },
+  {
+    "name": "a settle during a flight lands at once",
+    "file": "moves.qnt",
+    "find": ["    if (s.flight) s.with(\"settleWaiting\", true) else s.with(\"phase\", PSettled)"],
+    "replace": ["    s.with(\"phase\", PSettled)"],
+    "test": "settleWaitsForFlightTest"
+  },
+  {
+    "name": "a reap check seals without a clean pass",
+    "file": "moves.qnt",
+    "find": ["    val seal = s.reapWaiting and s.phase == PSettled and not(s.idleAsk) and mint"],
+    "replace": ["    val seal = s.reapWaiting and s.phase == PSettled and not(s.idleAsk)"],
+    "invariant": "sealNeedsPass",
+    "step": "sealStep"
+  },
+  {
+    "name": "a reap check seals over an idle decision",
+    "file": "moves.qnt",
+    "find": ["    val seal = s.reapWaiting and s.phase == PSettled and not(s.idleAsk) and mint"],
+    "replace": ["    val seal = s.reapWaiting and s.phase == PSettled and mint"],
+    "test": "idleDecisionDuringReapCheckTest"
   }
 ]
