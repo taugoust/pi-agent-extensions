@@ -1,0 +1,149 @@
+[
+  {
+    "name": "release before the name claim",
+    "file": "launch.qnt",
+    "find": ["    att(s, n).manifest,", "    s.name == n,", "    not(att(s, n).ready),"],
+    "replace": ["    att(s, n).manifest,", "    not(att(s, n).ready),"],
+    "invariant": "readyNeedsCommit"
+  },
+  {
+    "name": "manifest before the pane",
+    "file": "launch.qnt",
+    "find": ["    mine(s, n) and att(s, n).paneMade and not(att(s, n).manifest)"],
+    "replace": ["    mine(s, n) and not(att(s, n).manifest)"],
+    "invariant": "commitOrder"
+  },
+  {
+    "name": "the gate execs without launch-ready",
+    "file": "launch.qnt",
+    "find": [
+      "  pure def canGateExec(s: S, n: int): bool = att(s, n).pane == PaneGate and att(s, n).ready"
+    ],
+    "replace": ["  pure def canGateExec(s: S, n: int): bool = att(s, n).pane == PaneGate"],
+    "invariant": "execNeedsCommit"
+  },
+  {
+    "name": "started on the queued receipt",
+    "file": "launch.qnt",
+    "find": ["    not(att(s, n).failing),", "    att(s, n).dispatched,", "  }"],
+    "replace": ["    not(att(s, n).failing),", "    att(s, n).queued,", "  }"],
+    "invariant": "startedMeansDelivered"
+  },
+  {
+    "name": "the stop leaves the failed worker running",
+    "file": "launch.qnt",
+    "find": ["      .with(\"pane\", if (procAlive(a)) PaneDead else a.pane)"],
+    "replace": [],
+    "invariant": "noOrphanProcess"
+  },
+  {
+    "name": "no launch-abort, so the gate outlives a failed launch",
+    "file": "launch.qnt",
+    "find": ["    val abort = a.paneMade and not(a.ready)"],
+    "replace": ["    val abort = false"],
+    "invariant": "recoverable"
+  },
+  {
+    "name": "a launch with a manifest can't be proven to have done nothing",
+    "file": "launch.qnt",
+    "find": ["    not(att(s, n).dispatched),", "    not(procAlive(att(s, n))),"],
+    "replace": [
+      "    not(att(s, n).dispatched),",
+      "    not(procAlive(att(s, n))),",
+      "    not(att(s, n).manifest),"
+    ],
+    "test": "crashAfterManifestTest"
+  },
+  {
+    "name": "a failed launch with a manifest is undecided",
+    "file": "launch.qnt",
+    "find": ["      .with(\"noEffect\", not(a.dispatched)))"],
+    "replace": ["      .with(\"noEffect\", not(a.dispatched) and not(a.manifest)))"],
+    "invariant": "failedIsDecided"
+  },
+  {
+    "name": "a resume continues the session of an attempt that never started",
+    "file": "launch.qnt",
+    "find": [
+      "    val source = if (l == 0) 0 else if (prev.started) l else prev.source",
+      "    val prompt = if (l == 0) PromptTask",
+      "      else if (prev.started) PromptContinue",
+      "      else prev.prompt"
+    ],
+    "replace": [
+      "    val source = if (l == 0) 0 else l",
+      "    val prompt = if (l == 0) PromptTask else PromptContinue"
+    ],
+    "invariant": "continueHasTask"
+  },
+  {
+    "name": "a resume of a started attempt sends the task again",
+    "file": "launch.qnt",
+    "find": ["      else if (prev.started) PromptContinue"],
+    "replace": ["      else if (prev.started) PromptTask"],
+    "invariant": "taskOnce"
+  },
+  {
+    "name": "resume while the previous attempt runs",
+    "file": "launch.qnt",
+    "find": ["    a.rec != RecLaunching and not(procAlive(a)) and (a.started or a.noEffect)"],
+    "replace": ["    a.started or a.noEffect"],
+    "invariant": "oneLive"
+  },
+  {
+    "name": "a resent prompt is queued again",
+    "file": "launch.qnt",
+    "find": [
+      "  pure def doPrompt(s: S, n: int): S = setAtt(s, n, att(s, n).with(\"queued\", true))"
+    ],
+    "replace": [
+      "  pure def doPrompt(s: S, n: int): S =",
+      "    setAtt(s, n, att(s, n).with(\"queued\", true).with(\"dispatched\", false))"
+    ],
+    "invariant": "deliveredOnce"
+  },
+  {
+    "name": "adopt a launch whose prompt reached a turn as no effect",
+    "file": "launch.qnt",
+    "find": [
+      "    att(s, n).epoch < s.epoch,",
+      "    not(att(s, n).failing),",
+      "    not(att(s, n).dispatched),"
+    ],
+    "replace": ["    att(s, n).epoch < s.epoch,", "    not(att(s, n).failing),"],
+    "test": "crashAfterDispatchWorkerDeadTest"
+  },
+  {
+    "name": "a restarted parent can't record started",
+    "file": "launch.qnt",
+    "find": ["    not(att(s, n).failing),", "    att(s, n).dispatched,", "  }"],
+    "replace": [
+      "    not(att(s, n).failing),",
+      "    att(s, n).dispatched,",
+      "    att(s, n).epoch == s.epoch,",
+      "  }"
+    ],
+    "test": "crashAfterDispatchTest"
+  },
+  {
+    "name": "a restarted parent can't give up on a launch",
+    "file": "launch.qnt",
+    "find": ["    att(s, n).epoch == s.epoch or procAlive(att(s, n)),"],
+    "replace": ["    att(s, n).epoch == s.epoch,"],
+    "invariant": "recoverable"
+  },
+  {
+    "name": "a restarted parent continues a half written launch",
+    "file": "launch.qnt",
+    "find": ["    att(s, n).rec == RecLaunching,", "    att(s, n).epoch == s.epoch,"],
+    "replace": ["    att(s, n).rec == RecLaunching,"],
+    "test": "crashAfterManifestTest"
+  },
+  {
+    "name": "the gate ignores its parent's death",
+    "file": "launch.qnt",
+    "find": ["        val orphanGate = a.pane == PaneGate and not(a.ready)"],
+    "replace": ["        val orphanGate = false"],
+    "test": "crashAfterManifestTest"
+  }
+]
