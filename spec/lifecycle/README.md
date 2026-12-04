@@ -1,0 +1,267 @@
+# Lifecycle reference model
+
+This is a Quint model of how subagents, Goals, worktrees and background jobs should behave. It
+describes where the harness is going with the refactor in
+[#362](https://github.com/taugoust/pi-agent-extensions/issues/362), not how the code works today.
+When the code and the model disagree, the model is the reference, unless the disagreement shows that
+the model is wrong. Then fix the model first.
+
+The model is small on purpose. Three tasks, two worktrees, two jobs, one Goal and one PR cover every
+ownership shape the harness has. Files, tmux, sockets, models and timers are left out. What is left
+is who owns what, which moves are allowed, and what must always be true.
+
+## Files
+
+| File             | What it holds                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------- |
+| `state.qnt`      | Types and the whole state in one record                                                             |
+| `queries.qnt`    | The derived questions. Is it current, can it be controlled, did its Goal leave it, can it be reaped |
+| `attempts.qnt`   | The attempt state machine                                                                           |
+| `goals.qnt`      | The saved Goal and its coordinator                                                                  |
+| `worktrees.qnt`  | Worktrees, branches and PRs                                                                         |
+| `jobs.qnt`       | Background jobs, watches and their notifications                                                    |
+| `recovery.qnt`   | The recovery procedure, as a pure function                                                          |
+| `lifecycle.qnt`  | The state variable, every move, the safety rules and the witnesses                                  |
+| `scenarios.qnt`  | Step-by-step stories, including one for each bug found while writing the model                      |
+| `mutations.json` | Broken guards the checks must catch                                                                 |
+| `check.mjs`      | Runs all checks                                                                                     |
+
+Every move is a pair of pure functions, `canX` (the guard) and `doX` (the effect). The refactor can
+mirror them one to one as a pure reducer with guard functions.
+
+## The shapes
+
+| Task | Launched by                         | Worktree     |
+| ---- | ----------------------------------- | ------------ |
+| `t1` | the root session, through Goal `g1` | creates `w1` |
+| `t2` | the current attempt of `t1`         | borrows `w1` |
+| `t3` | the root session                    | creates `w2` |
+
+The parent Pi can crash and restart. Each restart starts a new epoch. Any worker process can die at
+any time. A PR can get green CI, merge or close at any time.
+
+## Attempts
+
+An attempt is one run of a task in one worker process. Its phase is the only thing that says where
+it is.
+
+| Phase    | Meaning                                                            |
+| -------- | ------------------------------------------------------------------ |
+| Pending  | Recorded. Nothing launched yet                                     |
+| Starting | The launcher committed. A process may exist behind the launch gate |
+| Running  | A turn is in progress                                              |
+| Idle     | The worker is alive and settled, with an outcome                   |
+| Stopping | The worker was asked to exit and accepts no more prompts           |
+| Stopped  | The process is proven gone. Records are kept                       |
+| Reaped   | Cleanup is done. Final                                             |
+
+| Move          | From                                   | To           | Guard                                                                                                                  |
+| ------------- | -------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| launch        | none                                   | Pending      | owner can act, no live attempt of the task, a tree is available, a coordinator needs the Goal's intent for this number |
+| commit        | Pending                                | Starting     | parent up, tree ready and attached                                                                                     |
+| release gate  | Starting                               | Starting     | parent up                                                                                                              |
+| first prompt  | Starting                               | Running      | gate released, a coordinator's Goal holds it                                                                           |
+| launch fails  | Starting                               | Stopped      | parent up. Outcome is NoEffect if the gate never opened                                                                |
+| abandon       | Pending                                | Stopped      | controllable                                                                                                           |
+| settle        | Running                                | Idle         | no open request                                                                                                        |
+| prompt        | Idle                                   | Running      | owner can act, current, no open request, not a coordinator                                                             |
+| cancel        | Running, or Idle with an idle decision | Idle         | controllable                                                                                                           |
+| request exit  | Idle                                   | Stopping     | no open request                                                                                                        |
+| seal          | Stopping                               | process gone | every child stopped. Ends its jobs                                                                                     |
+| crash         | any live phase                         | process gone | always possible                                                                                                        |
+| observe death | Starting to Stopping                   | Stopped      | process gone, controllable. Ends jobs and requests                                                                     |
+| reap          | Stopped                                | Reaped       | children reaped, Goal left it, controllable. Kills leftover jobs, drains their watches, detaches from trees            |
+
+Rules worth knowing:
+
+- Attempt numbers are never reused, not even after a launch that had no effect. The latest attempt
+  is simply the highest number.
+- A task never has two live attempts. A new attempt needs the previous one proven stopped.
+- The manager moves an attempt to Stopped only on proof that its process is gone.
+- A worker that crashed without sealing can still be reaped. Reap kills its leftovers.
+- Stopping refuses prompts, so a prompt can't race an exit.
+- Verification and notification belong to one run. A new prompt makes old ones stale.
+- Each finished run reaches its owner exactly once, and the dedupe key is durable.
+
+## Goal
+
+The Goal and the subagent layer share two fields only. One is the attempt number the Goal records.
+The other is the launch intent the Goal writes before it launches.
+
+| Status                   | Meaning                                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| Paused, Blocked, Limited | Stopped. Can resume                                                                       |
+| Active                   | Runs in its recorded coordinator. Waiting is an active Goal whose turn ended until a wake |
+| Complete, Cleared        | Final                                                                                     |
+
+| Move                 | Guard                                                                                           | Effect                                               |
+| -------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| start, resume        | stopped, no intent, previous coordinator proven stopped                                         | writes `LaunchIntent(n)` for the next attempt number |
+| commit launch        | attempt `n` took its first prompt                                                               | records `n`, Active, new activation                  |
+| reconcile            | attempt `n` is proven stopped, or was never created and the epoch that wrote the intent is gone | clears the intent. The Goal can try again            |
+| resume live          | stopped, recorded coordinator idle and alive                                                    | Active in the same process                           |
+| pause, block, budget | Active                                                                                          | stops the Goal and ends the turn in the same step    |
+| complete             | Active, coordinator running, tasks done, PRs merged with green CI, coordinator's workers reaped | Complete, ends the turn                              |
+| user complete, clear | stopped, no intent, coordinator not running                                                     | Complete without the gates, or Cleared               |
+| record PR, drop PR   | the coordinator can drop a PR only once it is closed                                            |                                                      |
+
+A Goal holds its recorded or intended coordinator until the Goal is final. Only an attempt its Goal
+left can be reaped.
+
+## Worktrees
+
+| Phase     | Meaning                                                |
+| --------- | ------------------------------------------------------ |
+| NoTree    | Nothing exists                                         |
+| Preparing | `git worktree add` is running under the record lock    |
+| Ready     | The checkout exists                                    |
+| Removing  | `git worktree remove` is running under the record lock |
+| Removed   | The checkout is gone. The branch may stay              |
+| Forgotten | The registry record is deleted                         |
+
+- A lock names the epoch that took it. A later epoch may take over a stale lock.
+- Preparation finishes only for an attempt that still waits for it. Otherwise it rolls back.
+- A resumed attempt takes over the tree from its own stopped predecessor.
+- Every removal path asks the same question. The tree must be clean, nothing attached, and no live
+  attempt working in it. A borrower counts like the creator.
+- A branch is deleted only after its tree is removed and marked complete, and only if every commit
+  on it is in a merged PR.
+- A record is forgotten once nothing is left to clean up, so the registry stays bounded.
+
+## Jobs and watches
+
+- A job belongs to the root session or to an attempt. When the attempt dies or is reaped, its
+  running jobs are cancelled.
+- A completion reaches the owner exactly once. The flag lives with the job, not with one session
+  branch.
+- A watch completes only after its job ended and every line was scanned. Reaping a job drains and
+  completes its watch.
+
+## Requests
+
+Guidance and questions come from a running turn. An idle decision comes from an idle worker. A
+request blocks settling, prompting and exit. Cancelling the run ends it. So does the worker's death.
+
+## What is checked
+
+`nix run .#spec -- lifecycle` runs everything below, then the differential tests. The flake checks
+`spec-lifecycle` and `spec-lifecycle-diff` run the same in the nix sandbox.
+
+**Safety.** These hold in every state that random runs reach.
+
+| Rule                     | Meaning                                                            |
+| ------------------------ | ------------------------------------------------------------------ |
+| `noFalseDeath`           | Stopped and Reaped attempts have no process                        |
+| `processHasPhase`        | A process exists only in Starting, Running, Idle or Stopping       |
+| `oneLiveAttemptPerTask`  | A task never has two live attempts                                 |
+| `liveIsLatest`           | Only the latest attempt is live                                    |
+| `noOrphans`              | Nothing is reaped while one of its children isn't                  |
+| `childrenHaveOwners`     | A started child's owner still has a record                         |
+| `requestsNeedRun`        | A request exists only in the phase that raised it                  |
+| `perRunMarks`            | Notification and verification never point at a future run          |
+| `noEffectMeansNoGate`    | A NoEffect attempt never opened its gate and never ran             |
+| `noUntrackedCoordinator` | Every live coordinator is the one its Goal records or is launching |
+| `runningMeansActive`     | Only an active Goal has a coordinator running a turn               |
+| `activeHasAttempt`       | An active Goal records an attempt                                  |
+| `completeHasGates`       | A Goal completes through its gates unless the user overrides them  |
+| `finalHasNoIntent`       | A final Goal has no launch intent                                  |
+| `removedClean`           | A removed tree was clean, with nothing attached                    |
+| `workersHaveTrees`       | A started worker always has its checkout                           |
+| `attachedAreUnreaped`    | Only unreaped attempts are attached to a tree                      |
+| `noLostCommits`          | A deleted branch lost no commit                                    |
+| `locksFromPast`          | A lock never names a future epoch                                  |
+| `jobsHaveOwners`         | No running job outlives the worker that owns it                    |
+| `watchesDrained`         | A finished watch read the whole log                                |
+
+**Recovery.** `recoverable` runs the recovery procedure from every reached state and expects a clean
+state. Clean means nothing runs, nothing is half done and no lock is held. A stopped coordinator its
+Goal still records may stay, so the Goal can resume. This is the property that the harness never
+gets stuck in a state that only force can clear.
+
+**Witnesses.** Each `w_` invariant must be violated by some run. That proves the state is reachable.
+Deeper states are reached by the scenarios instead.
+
+**Scenarios.** `quint test scenarios.qnt` walks each story move by move. A refused guard fails the
+run.
+
+**Mutations.** Each entry in `mutations.json` breaks one guard in a copy of the model. The named
+invariant or scenario must then fail. This shows the checks would catch that regression.
+
+All runs use a fixed seed, so a failure reproduces.
+
+## Differential testing
+
+`diff/` replays model traces against the real harness. Quint generates random traces with `--mbt`,
+which records each move and the values it picked. An adapter per area performs the same moves on the
+real code, compares the real state with the model after every step, and stops a trace at its first
+mismatch.
+
+| Adapter     | Real code it drives                                           |
+| ----------- | ------------------------------------------------------------- |
+| `worktrees` | the worktree registry, reap and completion, on real git repos |
+| `goals`     | the saved Goal registry, with a scripted executor             |
+| `jobs`      | the background job store, manager and watch runner            |
+| `attempts`  | a real subagent manager with the test provider                |
+
+A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
+issue that explains it. An unlisted rule fails the run, and so does a listed rule that no trace hits
+any more, which usually means the code was fixed.
+
+Random traces are shallow, so each adapter uses a focused step from `lifecycle.qnt`, such as
+`goalFocus` or `jobStepCalm`. Those leave out moves the adapter can't replay and spend the trace on
+the part under test.
+
+```sh
+nix run .#spec -- lifecycle --diff
+nix develop .#quint --command node spec/lifecycle/diff/run.mjs --adapters goals
+```
+
+## Running it by hand
+
+```sh
+nix develop .#quint
+cd spec/lifecycle
+quint test scenarios.qnt
+quint run lifecycle.qnt --invariant safety --max-steps 40 --max-samples 2000 --backend rust
+quint run lifecycle.qnt --invariant recoverable --max-steps 40 --max-samples 500 --backend rust
+quint verify lifecycle.qnt --invariant safety --max-steps 6
+```
+
+`quint verify` uses Apalache for a bounded check of every path up to the given depth. The nixpkgs
+`quint` package bundles Apalache. Every safety rule holds on every path up to 5 steps. That run
+takes about 10 minutes, so `check.mjs` and the nix check run depth 3, about 2 minutes.
+
+## Bugs this model exposed
+
+Each was confirmed in the code before it was filed.
+
+| Issue                                                              | What the model requires instead                                                  |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| [#363](https://github.com/taugoust/pi-agent-extensions/issues/363) | A refused command is one refused request, not a failed worker                    |
+| [#364](https://github.com/taugoust/pi-agent-extensions/issues/364) | Delete a branch only if every commit on it is merged (`noLostCommits`)           |
+| [#365](https://github.com/taugoust/pi-agent-extensions/issues/365) | Forget finished worktree records (`forget`)                                      |
+| [#366](https://github.com/taugoust/pi-agent-extensions/issues/366) | Locks name their holder, so a stale one can be taken over (`takeOver`)           |
+| [#367](https://github.com/taugoust/pi-agent-extensions/issues/367) | A launch intent names its attempt and is reconciled when that attempt is stopped |
+| [#368](https://github.com/taugoust/pi-agent-extensions/issues/368) | Completion checks and changes the Goal in one step. Pause ends the turn          |
+| [#369](https://github.com/taugoust/pi-agent-extensions/issues/369) | Every removal path checks borrowers too (`canRemoveStart`)                       |
+| [#370](https://github.com/taugoust/pi-agent-extensions/issues/370) | A dead unsealed worker is reaped and its leftovers killed                        |
+| [#371](https://github.com/taugoust/pi-agent-extensions/issues/371) | Reaping a job drains and completes its watch                                     |
+| [#372](https://github.com/taugoust/pi-agent-extensions/issues/372) | Stopping refuses prompts                                                         |
+| [#373](https://github.com/taugoust/pi-agent-extensions/issues/373) | A job's completion flag is durable and lives with the job                        |
+| [#374](https://github.com/taugoust/pi-agent-extensions/issues/374) | Exit and reap are always accepted                                                |
+| [#375](https://github.com/taugoust/pi-agent-extensions/issues/375) | Cancel ends a pending idle decision                                              |
+
+The model also found a gap of its own while it was written. A tree could finish preparing for an
+attempt that had already been abandoned, leaving it attached to nothing. The fix is the rule that
+preparation finishes only for a still pending attempt.
+
+## Limits
+
+- Random simulation and bounded Apalache runs are not proofs. They check what they reach.
+- The model has no time. Grace periods, timeouts and polling are just moves that may or may not
+  happen.
+- One Goal, one coordinator chain and one PR. A session's own Goal is the same machine without a
+  coordinator, so it isn't modelled apart.
+- Delivery is modelled as one step. The code must make it durable and acknowledged.
+- The model isn't yet replayed against the code. Once the refactor has a pure lifecycle core, replay
+  traces from this model against it, the way `tests/quint` does for `NativeTaskStore`.

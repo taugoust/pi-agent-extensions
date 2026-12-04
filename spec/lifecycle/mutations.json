@@ -1,0 +1,158 @@
+[
+  {
+    "name": "launch while another attempt of the task is live",
+    "file": "attempts.qnt",
+    "find": ["      not(hasLiveAttempt(s, t)),", "      n <= MAX_ATTEMPT,"],
+    "replace": ["      n <= MAX_ATTEMPT,"],
+    "invariant": "oneLiveAttemptPerTask",
+    "test": "borrowerBlocksCompletionAndRemovalTest"
+  },
+  {
+    "name": "reap before the children are reaped",
+    "file": "queries.qnt",
+    "find": ["    children(s, a).forall(c => phaseOf(s, c) == Reaped),", "    goalLeft(s, a),"],
+    "replace": ["    goalLeft(s, a),"],
+    "invariant": "noOrphans",
+    "test": "orphanIsCleanedUpTest"
+  },
+  {
+    "name": "observe death while the process lives",
+    "file": "attempts.qnt",
+    "find": [
+      "    Set(Starting, Running, Idle, Stopping).contains(phaseOf(s, a)),",
+      "    not(att(s, a).proc),"
+    ],
+    "replace": ["    Set(Starting, Running, Idle, Stopping).contains(phaseOf(s, a)),"],
+    "invariant": "noFalseDeath",
+    "step": "attemptStep"
+  },
+  {
+    "name": "pause leaves the run going",
+    "file": "goals.qnt",
+    "find": [
+      "    endRun(setGoal(s, s.goal.with(\"status\", GoalPaused).with(\"waiting\", false)),",
+      "      Cancelled)"
+    ],
+    "replace": ["    setGoal(s, s.goal.with(\"status\", GoalPaused).with(\"waiting\", false))"],
+    "invariant": "runningMeansActive",
+    "test": "pauseEndsTheRunTest"
+  },
+  {
+    "name": "reconcile an intent whose attempt still runs",
+    "file": "goals.qnt",
+    "find": [
+      "    | LaunchIntent(n) =>",
+      "      s.up and (isStopped(s, (\"t1\", n))",
+      "        or (not(known(s, (\"t1\", n))) and s.goal.intentEpoch < s.epoch))"
+    ],
+    "replace": ["    | LaunchIntent(n) =>", "      s.up"],
+    "invariant": "noUntrackedCoordinator",
+    "step": "goalFocusCrash"
+  },
+  {
+    "name": "remove a tree with an attached worker",
+    "file": "worktrees.qnt",
+    "find": ["    tree(s, w).attached == Set(),", "    not(treeInUse(s, w)),"],
+    "replace": ["    not(false),"],
+    "invariant": "removedClean",
+    "step": "treeStepCalm"
+  },
+  {
+    "name": "remove a dirty tree",
+    "file": "worktrees.qnt",
+    "find": ["    tree(s, w).phase == Ready,", "    not(tree(s, w).dirty),"],
+    "replace": ["    tree(s, w).phase == Ready,"],
+    "invariant": "removedClean",
+    "step": "treeStepCalm"
+  },
+  {
+    "name": "finish preparing for an abandoned attempt",
+    "file": "worktrees.qnt",
+    "find": [
+      "    phaseOf(s, (creatorTask(w), tree(s, w).creator)) == Pending,",
+      "  }",
+      "",
+      "  // The checkout"
+    ],
+    "replace": ["  }", "", "  // The checkout"],
+    "invariant": "attachedAreUnreaped",
+    "step": "treeStep"
+  },
+  {
+    "name": "finish a watch before the log is drained",
+    "file": "jobs.qnt",
+    "find": ["    jobTerminal(job(s, j).phase),", "    s.watches.get(j).scanned == job(s, j).log,"],
+    "replace": ["    jobTerminal(job(s, j).phase),"],
+    "invariant": "watchesDrained",
+    "step": "jobStepCalm"
+  },
+  {
+    "name": "a dead worker's jobs keep running",
+    "file": "attempts.qnt",
+    "find": [
+      "    cancelJobsOf(dropRequestsOf(s2, a), ByAttempt(a))",
+      "  }",
+      "",
+      "  // ---------------------------------------------------------------- Reap"
+    ],
+    "replace": [
+      "    dropRequestsOf(s2, a)",
+      "  }",
+      "",
+      "  // ---------------------------------------------------------------- Reap"
+    ],
+    "invariant": "jobsHaveOwners",
+    "test": "crashedWorkerIsReapedTest"
+  },
+  {
+    "name": "requests survive a cancelled run",
+    "file": "attempts.qnt",
+    "find": [
+      "    cancelJobsOf(dropRequestsOf(s2, a), ByAttempt(a))",
+      "  }",
+      "",
+      "  // Verification"
+    ],
+    "replace": ["    cancelJobsOf(s2, ByAttempt(a))", "  }", "", "  // Verification"],
+    "invariant": "requestsNeedRun",
+    "step": "attemptStepCalm"
+  },
+  {
+    "name": "delete a branch with unmerged commits",
+    "file": "worktrees.qnt",
+    "find": [
+      "    tree(s, w).completed,",
+      "    branchMerged(s, w),",
+      "    tree(s, w).lock == Free,"
+    ],
+    "replace": ["    tree(s, w).completed,", "    tree(s, w).lock == Free,"],
+    "invariant": "noLostCommits",
+    "test": "unmergedCommitsKeepTheBranchTest"
+  },
+  {
+    "name": "complete without merged PRs",
+    "file": "goals.qnt",
+    "find": ["    s.goal.tasksDone,", "    prsMerged(s),"],
+    "replace": ["    s.goal.tasksDone,"],
+    "invariant": "completeHasGates",
+    "test": "openPrBlocksCompletionTest"
+  },
+  {
+    "name": "cancel can't end an idle decision",
+    "file": "attempts.qnt",
+    "find": [
+      "    phaseOf(s, a) == Running or (phaseOf(s, a) == Idle and requestsOf(s, a) != Set()),"
+    ],
+    "replace": ["    phaseOf(s, a) == Running,"],
+    "invariant": "recoverable",
+    "test": "idleDecisionIsCancelledTest"
+  },
+  {
+    "name": "the recovery procedure skips stale locks",
+    "file": "recovery.qnt",
+    "find": ["    if (canTakeOver(x, w)) doTakeOver(x, w)", "    else if"],
+    "replace": ["    if (false) x", "    else if"],
+    "invariant": "recoverable",
+    "step": "treeStep"
+  }
+]

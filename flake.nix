@@ -266,6 +266,25 @@
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           background-job = import ./nix/background-job-check.nix { inherit self pkgs; };
         }
+        // import ./nix/spec-check.nix { inherit self pkgs; }
+      );
+
+      apps = forAllSystems (
+        system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+        in
+        {
+          spec = {
+            type = "app";
+            program = "${
+              import ./nix/spec-app.nix {
+                inherit pkgs;
+                pi = self.packages.${system}.pi;
+              }
+            }/bin/spec";
+          };
+        }
       );
 
       homeManagerModules.default = import ./nix/module.nix {
