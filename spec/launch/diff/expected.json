@@ -2,49 +2,49 @@
   {
     "adapter": "files",
     "rule": "noEffect-after-stopFailed",
-    "issue": "launch B1",
-    "why": "neverStarted is false once a manifest exists, although launch-ready was never written"
+    "why": "neverStarted is false once a manifest exists, although launch-ready was never written",
+    "issue": "#388"
   },
   {
     "adapter": "files",
     "rule": "noEffect-after-adopt",
-    "issue": "launch B1",
-    "why": "The same after a parent crash between the manifest and launch-ready"
+    "why": "The same after a parent crash between the manifest and launch-ready",
+    "issue": "#388"
   },
   {
     "adapter": "tui",
     "rule": "noEffect-after-stopFailed",
-    "issue": "launch B1",
-    "why": "A failed launch with a manifest is never proven to have done nothing"
+    "why": "A failed launch with a manifest is never proven to have done nothing",
+    "issue": "#388"
   },
   {
     "adapter": "tui",
     "rule": "noEffect-after-adopt",
-    "issue": "launch B1",
-    "why": "observe marks the launch lost, and neverStarted refuses it because of the manifest"
+    "why": "observe marks the launch lost, and neverStarted refuses it because of the manifest",
+    "issue": "#388"
   },
   {
     "adapter": "tui",
     "rule": "started-after-confirm",
-    "issue": "launch B3",
-    "why": "observe sets running for a dispatched prompt and never records started"
+    "why": "observe sets running for a dispatched prompt and never records started",
+    "issue": "#389"
   },
   {
     "adapter": "tui",
     "rule": "rec-after-confirm",
-    "issue": "launch B3",
-    "why": "With the worker dead too, observe marks the dispatched launch lost and not started"
+    "why": "With the worker dead too, observe marks the dispatched launch lost and not started",
+    "issue": "#389"
   },
   {
     "adapter": "tui",
     "rule": "started-after-stopFailed",
-    "issue": "launch L2",
-    "why": "startPrompt saves started on the queued receipt, before the worker dispatched it"
+    "why": "startPrompt saves started on the queued receipt, before the worker dispatched it",
+    "issue": "#389"
   },
   {
     "adapter": "tui",
     "rule": "fail-refused-after-restart",
-    "issue": "launch L1",
-    "why": "A restarted parent has no startup deadline and can't give up on a launch"
+    "why": "A restarted parent has no startup deadline and can't give up on a launch",
+    "issue": "#390"
   }
 ]
