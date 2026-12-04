@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+// Differential testing: replay model traces against the real harness and report mismatches.
+//
+//   node spec/lifecycle/diff/run.mjs [--adapters a,b] [--traces N] [--steps N] [--seed HEX]
+//                                    [--out DIR] [--traces-dir DIR]
+//
+// Each adapter (diff/<name>.mjs) exports:
+//   name        string
+//   step        the focused model step action its traces come from (default "step")
+//   setup()     optional, returns a context shared by all its traces
+//   replay(steps, context)  returns { mismatches: [{ rule, step, move, detail }], covered: [move] }
+//   teardown(context)       optional
+//
+// A mismatch is a place where the real harness does something the model doesn't allow, or
+// refuses something the model allows. Every rule must be listed in expected.json with the issue
+// or design change that explains it. An unlisted rule fails the run. So does a listed rule that
+// no trace hit any more, which usually means the code was fixed and the entry can go.
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { generate, steps } from "./trace.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+function option(name, fallback) {
+  const index = process.argv.indexOf(name);
+  return index === -1 ? fallback : process.argv[index + 1];
+}
+
+const ALL = ["worktrees", "goals", "jobs", "attempts"];
+const adapters = option("--adapters", ALL.join(",")).split(",").filter(Boolean);
+const traceCount = Number(option("--traces", "40"));
+const maxSteps = Number(option("--steps", "40"));
+const seed = option("--seed", "0x5eed");
+const outDir = option("--out", undefined);
+const tracesRoot = option("--traces-dir", mkdtempSync(join(tmpdir(), "lifecycle-traces-")));
+
+const expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"));
+const report = { seed, traces: traceCount, steps: maxSteps, adapters: {} };
+let failed = false;
+
+for (const name of adapters) {
+  const adapter = await import(join(here, `${name}.mjs`));
+  const files = generate({
+    dir: join(tracesRoot, name),
+    traces: traceCount,
+    maxSteps,
+    seed,
+    step: adapter.step ?? "step",
+  });
+  const context = adapter.setup ? await adapter.setup() : undefined;
+  const seen = new Map();
+  const covered = new Set();
+  let replayed = 0;
+  try {
+    for (const file of files) {
+      const result = await adapter.replay(steps(file), context);
+      replayed++;
+      for (const move of result.covered ?? []) covered.add(move);
+      for (const mismatch of result.mismatches ?? []) {
+        const entry = seen.get(mismatch.rule) ?? { count: 0, example: { file, ...mismatch } };
+        entry.count++;
+        seen.set(mismatch.rule, entry);
+      }
+    }
+  } finally {
+    if (adapter.teardown) await adapter.teardown(context);
+  }
+  const known = expected.filter((entry) => entry.adapter === name);
+  const unexpected = [...seen.keys()].filter((rule) => !known.some((entry) => entry.rule === rule));
+  const stale = known.filter((entry) => !seen.has(entry.rule)).map((entry) => entry.rule);
+  report.adapters[name] = {
+    replayed,
+    covered: [...covered].sort(),
+    mismatches: Object.fromEntries(seen),
+    unexpected,
+    stale,
+  };
+  console.log(`== ${name}: ${replayed} traces, ${covered.size} moves covered`);
+  for (const [rule, entry] of seen) {
+    const why = known.find((k) => k.rule === rule);
+    const label = why ? `expected (${why.issue ?? why.design})` : "UNEXPECTED";
+    console.log(`  ${label} ${rule}: ${entry.count} traces`);
+    if (!why) console.log(`    ${JSON.stringify(entry.example).slice(0, 600)}`);
+  }
+  for (const rule of stale) console.log(`  STALE expected rule no longer seen: ${rule}`);
+  if (unexpected.length || stale.length) failed = true;
+}
+
+if (outDir) {
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, "diff-report.json"), `${JSON.stringify(report, null, 2)}\n`);
+}
+process.exit(failed ? 1 : 0);

@@ -229,6 +229,7 @@
             };
           subagent-finalizer = import ./nix/subagent-finalizer-check.nix { inherit self pkgs; };
           subagent-quint = import ./nix/subagent-quint-check.nix { inherit self pkgs; };
+          lifecycle-quint = import ./nix/lifecycle-quint-check.nix { inherit self pkgs; };
           quint-language-server = import ./nix/quint-language-server-check.nix {
             inherit self pkgs;
           };
