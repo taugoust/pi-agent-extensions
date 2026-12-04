@@ -166,12 +166,13 @@ function classify(field, real, model, before, move) {
   return field;
 }
 
-// Which fields a known mismatch breaks for the rest of its trace.
+// Which fields a known mismatch breaks for the rest of its trace. A gate race leaves a real
+// launch.json the model lacks, so a later output read marks the job retrieved only for real.
 const MASKS = {
   "pane-unlaunched": ["pane"],
   "result-cancel-after-exit": ["result"],
   "view-torn": [],
-  "gate-race": ["launch", "pane"],
+  "gate-race": ["launch", "pane", "retrieved"],
   "pane-failed-launch": ["pane"],
 };
 
