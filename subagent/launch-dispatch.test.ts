@@ -9,7 +9,7 @@ import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { doBegin, readInitialDispatch } from "./launch-record.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
-import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
 import { processIdentity } from "./tui-worker-tmux.ts";
 
 async function until(check: () => boolean) {
@@ -491,6 +491,60 @@ test("headless observe expires a queued launch after its parent ended", async ()
     if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill("SIGKILL");
     await exited;
     await f.close();
+  }
+});
+
+test("a no-effect chain retry keeps the original predecessor report", async () => {
+  const first = await fixture();
+  const next = await fixture();
+  try {
+    const previous = new TuiWorkerStore(join(first.root, "workers", "e".repeat(24)), true);
+    const report = previous.report(1, {
+      assistant: { content: [{ type: "text", text: "PREDECESSOR_REPORT" }] },
+    });
+    const predecessor = {
+      ...first.child,
+      childId: `subagent-child-${"e".repeat(24)}`,
+      taskId: `subagent-task-${"e".repeat(24)}`,
+      directory: previous.directory,
+      spec: { task: "previous", cwd: first.root },
+      started: true,
+      state: "completed",
+      launch: { rec: "started", confirmedBy: "fixture" },
+      report,
+    };
+    first.group.mode = "chain";
+    first.group.children.unshift(predecessor);
+    first.child.spec.task = "Review {previous}";
+    await first.manager.startPrompt(first.group, first.child, first.manifest);
+    const saved = readPrivateJson(join(first.root, "groups", `${first.group.id}.json`)) as any;
+    assert.equal(saved.children[1].resolvedTask, "Review PREDECESSOR_REPORT");
+    first.manager.tmux.stopFailedStartup = async () => {
+      const closing = first.worker.close();
+      first.release();
+      await closing;
+    };
+    await first.manager.failLaunch(first.child, new Error("Fixture launch failed"));
+    predecessor.report = previous.report(2, {
+      assistant: { content: [{ type: "text", text: "CHANGED_REPORT" }] },
+    });
+    first.manager.save(first.group);
+    let task: string | undefined;
+    first.manager.launch = async (spec: any) => {
+      task = spec.task;
+      return {};
+    };
+    await first.manager.relaunchUnstarted("parent", first.group, first.child, {});
+    next.child.spec.task = task;
+    await next.manager.startPrompt(next.group, next.child, next.manifest);
+    next.release();
+    await until(() => next.messages.length > 0);
+    assert.equal(next.messages[0].includes("PREDECESSOR_REPORT"), true);
+    assert.equal(next.messages[0].includes("{previous}"), false);
+    assert.equal(next.messages[0].includes("CHANGED_REPORT"), false);
+  } finally {
+    await first.close();
+    await next.close();
   }
 });
 

@@ -167,6 +167,7 @@ function save(g) {
 Object.assign(manager, {
   tmux,
   owner: config.owner,
+  groups: new Map(),
   closed: false,
   reapReserved: false,
   ready: () => true,
@@ -186,6 +187,7 @@ function load(id) {
   // The model has no clock. Its fail move, not wall time, expires the deadline.
   for (const child of g.children)
     if (child.launch?.rec === "launching") child.launch.deadline = Number.MAX_SAFE_INTEGER;
+  manager.groups.set(g.id, g);
   return g;
 }
 
