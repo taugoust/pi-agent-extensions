@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { link, mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
@@ -12,6 +12,83 @@ const taskId = `subagent-task-${"a".repeat(24)}`;
 const childId = `subagent-child-${"b".repeat(24)}`;
 const groupId = `subagent-job-${"c".repeat(24)}`;
 const runtimeId = "runtime-session-test";
+
+test("a launching worker has no messages until its session file exists", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-launching-conversation-"));
+  const owner = "launching-owner";
+  const directory = join(root, "workers", "d".repeat(24));
+  const path = join(directory, "session.jsonl");
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const child: any = {
+    taskId,
+    childId,
+    attempt: 1,
+    directory,
+    state: "launching",
+    started: false,
+    reaped: false,
+    spec: { task: "test", cwd: root },
+    notifiedSequence: 0,
+  };
+  const group: any = { id: groupId, owner, children: [child], cancelled: false };
+  manager.owner = owner;
+  manager.groups.set(groupId, group);
+  const input = { taskId, childId, attempt: 1, runtimeId: null };
+  try {
+    new TuiWorkerStore(directory, true);
+    for (const state of ["pending", "launching"]) {
+      child.state = state;
+      const page = await manager.readonlyTaskConversation(owner, input);
+      assert.deepEqual(page.messages, []);
+      assert.equal(page.lastUpdated, null);
+      assert.equal(page.truncated, false);
+      assert.equal(page.nextCursor, undefined);
+      assert.equal(page.taskId, taskId);
+      assert.equal(page.childId, childId);
+      assert.equal(page.runtimeId, null);
+    }
+    await assert.rejects(manager.readonlyTaskConversation("wrong-owner", input));
+    await assert.rejects(manager.readonlyTaskConversation(owner, { ...input, attempt: 2 }));
+    await assert.rejects(manager.readonlyTaskConversation(owner, { ...input, runtimeId }));
+    await assert.rejects(manager.readonlyTaskConversation(owner, { ...input, cursor: -1 }));
+    for (const state of ["running", "waiting", "completed", "failed", "lost", "cancelled"]) {
+      child.state = state;
+      await assert.rejects(manager.readonlyTaskConversation(owner, input));
+    }
+    child.state = "launching";
+    child.started = true;
+    await assert.rejects(manager.readonlyTaskConversation(owner, input));
+    child.started = false;
+    child.reaped = true;
+    await assert.rejects(manager.readonlyTaskConversation(owner, input));
+    child.reaped = false;
+    group.cancelled = true;
+    await assert.rejects(manager.readonlyTaskConversation(owner, input));
+    group.cancelled = false;
+    await writeFile(
+      path,
+      JSON.stringify({ type: "message", id: "m1", message: { role: "user", content: "hello" } }) +
+        "\n",
+      { mode: 0o600 },
+    );
+    assert.equal((await manager.readonlyTaskConversation(owner, input)).messages[0].text, "hello");
+    await chmod(path, 0o644);
+    await assert.rejects(manager.readonlyTaskConversation(owner, input));
+    await unlink(path);
+    await symlink(join(directory, "missing.jsonl"), path);
+    await assert.rejects(manager.readonlyTaskConversation(owner, input));
+    await unlink(path);
+    await rm(directory, { recursive: true });
+    await assert.rejects(manager.readonlyTaskConversation(owner, input));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 for (const kind of ["foreground", "tui"] as const)
   test(
@@ -324,6 +401,18 @@ for (const kind of ["foreground", "tui"] as const)
           assert.throws(() =>
             manager.readonlyTaskConversation(owner, { taskId, childId, attempt: 2, runtimeId }),
           );
+        } else {
+          const input = { taskId, childId, attempt: 2, runtimeId };
+          await assert.rejects(manager.readonlyTaskConversation(owner, input));
+          child.state = "launching";
+          child.started = false;
+          child.reaped = false;
+          const empty = await manager.readonlyTaskConversation(owner, input);
+          assert.deepEqual(empty.messages, []);
+          assert.equal(empty.runtimeId, runtimeId);
+          child.state = "completed";
+          child.started = true;
+          child.reaped = true;
         }
         await writeFile(
           manifest.sessionFile,
