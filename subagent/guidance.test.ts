@@ -312,6 +312,36 @@ test("an exact reply retry after restart returns its receipt without writing", a
   }
 });
 
+test("aborting an escalation clears its link and keeps the local waiter", async (t) => {
+  const top = await fixture(t);
+  const parent = top.broker.bind(identity("root"));
+  const middle = await fixture(
+    t,
+    "middle",
+    (value: GuidanceInput, signal?: AbortSignal, id?: string) =>
+      requestGuidance(parent, "middle-runtime", value, signal, id),
+  );
+  const child = middle.broker.bind(identity("middle"));
+  const waiting = requestGuidance(child, "child-runtime", input);
+  void waiting.catch(() => {});
+  const record = await middle.notices.next();
+  const controller = new AbortController();
+  const forwarding = middle.broker.forward(guidanceTarget(record), controller.signal);
+  const rejected = assert.rejects(forwarding);
+  await top.notices.next();
+  assert.ok(middle.broker.list()[0].forwarded);
+  controller.abort();
+  await rejected;
+  const retained = middle.broker.list()[0];
+  assert.equal(retained.status, "pending");
+  assert.equal(retained.forwarded, undefined);
+  const journal = join(middle.root, (await readdir(middle.root))[0], "guidance.json");
+  assert.deepEqual(JSON.parse(await readFile(journal, "utf8")).records, [retained]);
+  const answer = { kind: "guidance" as const, guidance: "Continue here." };
+  middle.broker.reply(guidanceTarget(retained), "local-after-abort", answer);
+  assert.deepEqual(await waiting, answer);
+});
+
 test("two-level ordinary guidance resolves both waiters without human interaction", async (t) => {
   const top = await fixture(t),
     parentBinding = top.broker.bind(identity("root"));

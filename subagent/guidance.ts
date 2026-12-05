@@ -653,6 +653,12 @@ export class GuidanceBroker {
       }
       if (answer.kind !== "guidance") throw new Error("Invalid upstream guidance response");
       return this.reply(target, `forward:${record.requestId}`, answer);
+    } catch (error) {
+      if (record.status === "pending") {
+        delete record.forwarded;
+        this.persist();
+      }
+      throw error;
     } finally {
       this.inFlight.delete(record.requestId);
     }
