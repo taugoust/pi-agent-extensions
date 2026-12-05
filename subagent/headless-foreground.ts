@@ -39,6 +39,7 @@ import {
   chmodSync,
   closeSync,
   fstatSync,
+  existsSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -1131,6 +1132,11 @@ export class HeadlessForegroundManager {
       this.confirmLaunch(group, child);
     } catch (error) {
       child.error = String(error).slice(0, 1000);
+    }
+    try {
+      if (await this.expireLaunch(group, child)) return;
+    } catch (error) {
+      child.error = String(error).slice(0, 1000);
       return;
     }
     let manifest = this.manifest(child);
@@ -1862,6 +1868,36 @@ export class HeadlessForegroundManager {
       },
     };
   }
+  private async expireLaunch(group: Group, child: Child): Promise<boolean> {
+    if (child.launch?.rec !== "launching" || Date.now() < child.launch.deadline) return false;
+    const epoch = child.launch.epoch;
+    if (epoch !== parentEpoch()) {
+      if (!/^[1-9][0-9]*:[0-9]+$/.test(epoch)) return false;
+      if (await processIsAlive(Number(epoch.split(":")[0]), epoch)) return false;
+      const manifest = this.manifest(child);
+      const runtimeGone = manifest && (await this.runtimeState(manifest)) === "dead";
+      const gateGone =
+        !manifest &&
+        child.launcherPid &&
+        child.launcherToken &&
+        !existsSync(new TuiWorkerStore(child.directory).path("launch-ready")) &&
+        !(await processIsAlive(child.launcherPid, child.launcherToken));
+      if (runtimeGone || gateGone) {
+        try {
+          this.confirmLaunch(group, child, true);
+        } catch {
+          setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+          child.error = "The launch was stopped. Its first prompt could not be read.";
+        }
+        child.status = "failed";
+        child.launching = false;
+        this.persist(group);
+        return true;
+      }
+    }
+    await this.failLaunch(group, child, new Error("Launch deadline passed"));
+    return true;
+  }
   private async resumeAttempt(
     child: Child,
     manifest: HeadlessWorkerManifest | undefined,
@@ -1889,14 +1925,21 @@ export class HeadlessForegroundManager {
   private async failLaunch(group: Group, child: Child, error: unknown): Promise<void> {
     if (child.launch?.rec !== "launching") return;
     const reason = error instanceof Error ? error.message : String(error);
+    let stopped = false;
     try {
       const manifest = this.manifest(child);
       const evidence = {
         epoch: parentEpoch(),
         dispatch: "none" as InitialDispatch,
-        processAlive: manifest
-          ? await processIsAlive(manifest.processPid, manifest.processToken)
-          : false,
+        processAlive: !!(
+          (manifest && (await processIsAlive(manifest.processPid, manifest.processToken))) ||
+          (manifest?.runtimePid &&
+            manifest.runtimeProcessToken &&
+            (await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken))) ||
+          (child.launcherPid &&
+            child.launcherToken &&
+            (await processIsAlive(child.launcherPid, child.launcherToken)))
+        ),
       };
       const failing = this.failingLaunches.has(child)
         ? { launch: child.launch, failing: true }
@@ -1912,6 +1955,7 @@ export class HeadlessForegroundManager {
           await stopLaunchProcess(manifest.runtimePid, manifest.runtimeProcessToken);
         }
       }
+      stopped = true;
       const dispatch =
         error instanceof LaunchFailedBeforeProcess
           ? "none"
@@ -1927,8 +1971,16 @@ export class HeadlessForegroundManager {
       child.status = "failed";
       child.error = reason;
     } catch (stopError) {
-      child.launching = true;
-      child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
+      if (stopped) {
+        setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+        this.failingLaunches.delete(child);
+        child.launching = false;
+        child.status = "failed";
+        child.error = "The launch was stopped. Its first prompt could not be read.";
+      } else {
+        child.launching = true;
+        child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
+      }
     }
     child.updatedAt = new Date().toISOString();
     this.persist(group);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -367,6 +367,129 @@ test("headless no-effect resume keeps its own source and instruction", async () 
     assert.equal(fresh.sessionFile, undefined);
     assert.equal(fresh.spec.task, f.child.spec.task);
   } finally {
+    await f.close();
+  }
+});
+
+test("a restored parent expires a queued launch from its saved deadline", async () => {
+  const f = await fixture();
+  let restored: any;
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.child.launch.epoch = "99999999:1";
+    f.child.launch.deadline = 0;
+    f.manager.save(f.group);
+    restored = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    const group = restored.groups.get(f.group.id);
+    const child = group.children[0];
+    assert.equal(child.launch.deadline, 0);
+    let stops = 0;
+    restored.tmux.stopFailedStartup = async () => {
+      stops++;
+      const closing = f.worker.close();
+      f.release();
+      await closing;
+    };
+    await restored.observe(group, child);
+    assert.equal(stops, 1);
+    assert.equal(child.state, "failed");
+    assert.deepEqual(child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.sends(), 0);
+  } finally {
+    await restored?.shutdown(false);
+    await f.close();
+  }
+});
+
+test("an expired launch does not stop a still-live older parent", async () => {
+  const f = await fixture();
+  const parent = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const exited = once(parent, "exit");
+  try {
+    f.child.launch.epoch = await processIdentity(parent.pid!);
+    f.child.launch.deadline = 0;
+    let stops = 0;
+    f.manager.tmux.stopFailedStartup = async () => {
+      stops++;
+    };
+    assert.equal(await f.manager.expireLaunch(f.group, f.child), false);
+    assert.equal(stops, 0);
+    assert.equal(f.child.launch.rec, "launching");
+  } finally {
+    parent.kill("SIGKILL");
+    await exited;
+    await f.close();
+  }
+});
+
+test("a corrupt receipt cannot hide a stopped launch behind its deadline", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    const closing = f.worker.close();
+    f.release();
+    await closing;
+    writeFileSync(f.store.path("state.json"), "{", { mode: 0o600 });
+    f.child.launch.deadline = 0;
+    let stops = 0;
+    f.manager.tmux.stopFailedStartup = async () => {
+      stops++;
+    };
+    await f.manager.observe(f.group, f.child);
+    assert.equal(stops, 1);
+    assert.equal(f.child.state, "failed");
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: false });
+    assert.equal(f.sends(), 0);
+    await assert.rejects(f.manager.relaunchUnstarted("parent", f.group, f.child, {}));
+    let reaps = 0;
+    f.manager.descendantGroups = () => [];
+    f.manager.reapStoppedDescendants = async () => {};
+    f.manager.reapChild = async (_group: unknown, child: any) => {
+      child.reaped = true;
+      reaps++;
+    };
+    await f.manager.reapGroup(f.group, "parent", [], {});
+    assert.equal(reaps, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("headless observe expires a queued launch after its parent ended", async () => {
+  const f = await fixture(true);
+  const runtime = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const exited = once(runtime, "exit");
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.child.launch.epoch = "99999999:1";
+    f.child.launch.deadline = 0;
+    const token = await processIdentity(runtime.pid!);
+    f.manager.manifest = () => ({
+      ...f.manifest,
+      execution: "rpc-headless",
+      processPid: runtime.pid,
+      processToken: token,
+      runtimePid: runtime.pid,
+      runtimeProcessToken: token,
+    });
+    await f.manager.observe(f.group, f.child);
+    await exited;
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.sends(), 0);
+  } finally {
+    if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill("SIGKILL");
+    await exited;
     await f.close();
   }
 });
