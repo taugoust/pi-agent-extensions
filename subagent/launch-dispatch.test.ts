@@ -151,6 +151,26 @@ for (const headless of [false, true]) {
   });
 }
 
+test("initial activity is reported only after dispatch is confirmed", async () => {
+  const f = await fixture();
+  const sequences: number[] = [];
+  try {
+    f.manager.notifyActivity = (_group: unknown, child: any, sequence: number) => {
+      assert.equal(child.started, true);
+      sequences.push(sequence);
+    };
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    assert.deepEqual(sequences, []);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    f.manager.confirmLaunch(f.group, f.child);
+    assert.equal(sequences.length, 1);
+    assert.ok(sequences[0] > 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test("a restarted TUI manager confirms dispatch even after the worker ended", async () => {
   const f = await fixture();
   let restored: any;
