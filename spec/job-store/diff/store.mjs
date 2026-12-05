@@ -146,26 +146,20 @@ function untilFor(proc) {
 
 // The name of a field mismatch. Known bugs get their own name when the real and the model state
 // show their signature, so another bug in the same field still counts as new.
-//   pane-unlaunched           a pane stays after reap, and the job never had launch.json (#394)
 //   gate-race                 the real tmux launch won against a runner giving up at its gate
-//   reap-launch-changed       remove refused a job whose launch.json landed after the check (#394)
 function classify(field, real, model, before, move) {
   const gaveUp = before && (before.cancel || tag(before.result) === "Done");
   const launched = real.launch && real[field];
   if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && launched)
     return "gate-race";
-  if (field === "pane" && real.pane && !model.pane && before && !before.launch)
-    return "pane-unlaunched";
   return field;
 }
 
 // Which fields a known mismatch breaks for the rest of its trace. A gate race leaves a real
 // launch.json the model lacks, so a later output read marks the job retrieved only for real.
 const MASKS = {
-  "pane-unlaunched": ["pane"],
   "view-torn": [],
   "gate-race": ["launch", "pane", "retrieved"],
-  "reap-launch-changed": [],
 };
 
 const ENVIRONMENT = new Set([
@@ -525,17 +519,7 @@ class Run {
     }
     if (this.pendingId && j && !this.jobs[j].id) this.jobs[j].id = this.pendingId;
     this.pendingId = undefined;
-    if (mismatch && this.launchChangedUnderReap(move, j, before, mismatch))
-      return { mismatch: { ...mismatch, field: "reap-launch-changed", job: j }, end: true };
     return mismatch ? { mismatch } : undefined;
-  }
-
-  // A reap checked the job before its launch.json existed (pane-unlaunched, #394). The launch
-  // then lands, and remove refuses because the job changed since the check (store.ts:900).
-  launchChangedUnderReap(move, j, before, mismatch) {
-    const refused = /changed during cleanup/.test(mismatch.detail);
-    const launchedLate = j && before.jobs[j]?.launch && this.masked(j, "pane");
-    return move === "reapRemove" && mismatch.field === "op" && refused && launchedLate;
   }
 
   // ---------------------------------------------------------------- Projection

@@ -55,6 +55,8 @@ export interface JobProcessBackend {
   /** Ask the runner to kill its command, leaving escalation to the caller. */
   requestKill?(id: string, launch: JobLaunch): Promise<void>;
   reap?(id: string, launch: JobLaunch): Promise<void>;
+  /** Close the dead pane of a launch that never wrote launch.json. */
+  reapUnlaunched?(id: string, jobDir: string): Promise<void>;
   attachCommand(launch?: JobLaunch): string;
 }
 
@@ -954,6 +956,83 @@ export class TmuxBackend implements JobProcessBackend {
     );
     if (result.stdout.includes("pi-job-identity-mismatch"))
       throw new Error("Pane ownership changed; reap refused");
+  }
+
+  /**
+   * A starter that crashed or failed after its launch leaves no launch.json, so only the pane's
+   * job id tag finds it (#394). A dead pane runs nothing, and the id is set only by our launch.
+   */
+  async reapUnlaunched(id: string, jobDir: string): Promise<void> {
+    const socket = await this.unlaunchedServer(jobDir);
+    if (!socket) return;
+    let panes = await this.panesOfJob(id, socket);
+    for (let attempt = 0; panes.some((pane) => !pane.dead) && attempt < 20; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      panes = await this.panesOfJob(id, socket);
+    }
+    if (panes.some((pane) => !pane.dead))
+      throw new Error(`Background job ${id} pane is still running; cancel it first`);
+    const guard = `#{&&:#{==:#{@pi_background_job_id},${id}},#{pane_dead}}`;
+    for (const pane of panes) {
+      const result = await this.run(
+        [
+          "if-shell",
+          "-F",
+          "-t",
+          pane.paneId,
+          guard,
+          `kill-pane -t ${pane.paneId}`,
+          "display-message -p pi-job-identity-mismatch",
+        ],
+        true,
+        socket,
+      );
+      if (result.stdout.includes("pi-job-identity-mismatch"))
+        throw new Error("Pane ownership changed; reap refused");
+    }
+  }
+
+  /**
+   * The socket of the server an unlaunched job used, if that server still runs. A caller-pane
+   * launch records its server in launch-intent.json before the split. Infrastructure jobs use
+   * the private server.
+   */
+  private async unlaunchedServer(jobDir: string): Promise<string | undefined> {
+    let intent: { socketPath?: unknown; serverEpoch?: unknown };
+    try {
+      intent = JSON.parse(await readFile(`${jobDir}/launch-intent.json`, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return this.store.socketPath;
+      // A torn intent means the starter died before the split. There is no pane.
+      if (error instanceof SyntaxError) return undefined;
+      throw error;
+    }
+    const socket = intent.socketPath;
+    const epoch = /^([0-9]+):([0-9]+)$/.exec(String(intent.serverEpoch));
+    if (typeof socket !== "string" || !socket.startsWith("/") || !epoch) return undefined;
+    const server = await this.run(["list-sessions", "-F", "#{pid}"], true, socket);
+    const serverPid = server.stdout.split("\n")[0];
+    if (server.code !== 0 || serverPid !== epoch[1]) return undefined;
+    // A server that replaced the saved one never ran this job.
+    if (await this.identityGone(Number(serverPid), `linux-proc:${epoch[2]}`)) return undefined;
+    return socket;
+  }
+
+  private async panesOfJob(
+    id: string,
+    socket: string,
+  ): Promise<{ paneId: string; dead: boolean }[]> {
+    const result = await this.run(
+      ["list-panes", "-a", "-F", "#{pane_id}|#{pane_dead}|#{@pi_background_job_id}"],
+      true,
+      socket,
+    );
+    if (result.code !== 0) return [];
+    return result.stdout
+      .split("\n")
+      .map((line) => line.split("|"))
+      .filter(([, , tag]) => tag === id)
+      .map(([paneId, dead]) => ({ paneId: paneId!, dead: dead === "1" }));
   }
 
   attachCommand(launch?: JobLaunch): string {

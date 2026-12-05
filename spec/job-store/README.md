@@ -163,14 +163,14 @@ lock, so after every move an idle process also checks each lock a live process h
 holder, as every lock waiter does. The lock must stay where it is.
 
 A mismatch has the rule `<field>@<move>`. A known bug gets its own field name when the real and the
-model state show its signature (`view-torn`, `pane-unlaunched`, `result-cancel-after-exit`), so a
-new bug in the same field still shows up. Every rule must be listed in `diff/expected.json`. A
-mismatch of a listed rule does not end the trace. The fields it broke are masked for that job, the
-result together with what reads report about it, and everything else is still compared. Any other
-mismatch ends the trace. The report says per rule how many traces hit it and how many steps were
-replayed after it. One thing the test can't reproduce: time passes by rewriting `createdAt`, so a
-reader that already read `metadata.json` can't see the grace pass. When that reader's next move
-differs, its trace ends without a mismatch, and the report counts it as cut short.
+model state show its signature (`view-torn`, `gate-race`), so a new bug in the same field still
+shows up. Every rule must be listed in `diff/expected.json`. A mismatch of a listed rule does not
+end the trace. The fields it broke are masked for that job, the result together with what reads
+report about it, and everything else is still compared. Any other mismatch ends the trace. The
+report says per rule how many traces hit it and how many steps were replayed after it. One thing the
+test can't reproduce: time passes by rewriting `createdAt`, so a reader that already read
+`metadata.json` can't see the grace pass. When that reader's next move differs, its trace ends
+without a mismatch, and the report counts it as cut short.
 
 Adapters: `store` (random traces with crashes and the scenario traces), `store-calm` (random traces
 without crashes, so they get deeper) and `store-tmux` (calm traces and the scenario traces on real
@@ -203,11 +203,10 @@ all 24 of its moves), and 12 calm traces, 3 witness traces and the scenario trac
 (`store-tmux`, all 28 moves). Every mismatch is one of the bugs below or a design difference, and
 listed in `diff/expected.json`:
 
-| Rule                        | Adapters   | Example                                                    |
-| --------------------------- | ---------- | ---------------------------------------------------------- |
-| `view-torn@readProbe`       | all        | `tornReadTest`: real read returns "starting", model gone   |
-| `pane-unlaunched@reapCheck` | all        | `starterCrashPaneTest`, `reapDuringLaunchTest`: pane stays |
-| `gate-race@startSpawn`      | store-tmux | design: the launch won the race, see below                 |
+| Rule                   | Adapters   | Example                                                  |
+| ---------------------- | ---------- | -------------------------------------------------------- |
+| `view-torn@readProbe`  | all        | `tornReadTest`: real read returns "starting", model gone |
+| `gate-race@startSpawn` | store-tmux | design: the launch won the race, see below               |
 
 The last one is a race the test can't steer. It and the known bugs that the default seed doesn't
 reach in some adapter are `optional`. `--long` (seed printed, 240 random traces per calm or crash
@@ -228,7 +227,7 @@ Each was confirmed in the code and, except the last, by the differential test.
 | Rule                       | Bug                                                                                  |
 | -------------------------- | ------------------------------------------------------------------------------------ |
 | `view-torn`                | Torn read. `get` returns the half-read record ("starting") of a job reaped meanwhile |
-| `pane-unlaunched`          | A pane without `launch.json` is never closed. Starter crash or reap during launch    |
+| `pane-unlaunched`          | A pane without `launch.json` is never closed. Fixed (#394)                           |
 | `result-cancel-after-exit` | B6. A cancel request after the command exited relabels its result. Fixed (#395)      |
 | `pane-failed-launch`       | A launch that fails after its runner died keeps the dead pane. Fixed (#404)          |
 | (by reading)               | A pane-adoption read reports its own guess when another publisher won the race       |
@@ -250,7 +249,9 @@ reap closes its pane. Or another process cancels the job, which publishes cancel
 there is no launch yet (manager.ts:1748-1752), and reaps it before the starter writes `launch.json`.
 Then `writeLaunch` fails and start's error path (manager.ts:577-593) does not kill the pane it
 launched either. The model requires every reap to close the job's pane, known from the launch intent
-the backend writes before the split.
+the backend writes before the split. Fixed (#394). A reap without `launch.json` closes the dead pane
+tagged with the job's id on the server named in the launch intent. A reap whose job got its
+`launch.json` after the check checks it again. Start closes the pane of a job reaped during launch.
 
 **B6.** The runner reports cancelled whenever `cancel-requested` exists when it handles `close`
 (runner.mjs:420-433). Interleaving: the command exits 0. Before the runner's close handler reads the

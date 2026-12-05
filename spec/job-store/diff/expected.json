@@ -6,12 +6,6 @@
     "explanation": "manager.get keeps inspect's record when only the removal intent is left"
   },
   {
-    "adapter": "store",
-    "rule": "pane-unlaunched@reapCheck",
-    "issue": "#394",
-    "explanation": "reapLocked calls backend.reap only through launch.json (manager.ts:2069)"
-  },
-  {
     "adapter": "store-calm",
     "rule": "view-torn@readProbe",
     "issue": "#393",
@@ -19,23 +13,10 @@
     "optional": true
   },
   {
-    "adapter": "store-calm",
-    "rule": "pane-unlaunched@reapCheck",
-    "issue": "#394",
-    "explanation": "reapLocked calls backend.reap only through launch.json (manager.ts:2069)",
-    "optional": true
-  },
-  {
     "adapter": "store-tmux",
     "rule": "view-torn@readProbe",
     "issue": "#393",
     "explanation": "manager.get keeps inspect's record when only the removal intent is left"
-  },
-  {
-    "adapter": "store-tmux",
-    "rule": "pane-unlaunched@reapCheck",
-    "issue": "#394",
-    "explanation": "reapLocked calls backend.reap only through launch.json (manager.ts:2069)"
   },
   {
     "adapter": "store-tmux",
@@ -52,13 +33,6 @@
     "explanation": "manager.get keeps inspect's record when only the removal intent is left"
   },
   {
-    "adapter": "store",
-    "rule": "reap-launch-changed@reapRemove",
-    "issue": "#394",
-    "optional": true,
-    "explanation": "remove refuses a job whose launch.json landed after the check (store.ts:900)"
-  },
-  {
     "adapter": "store-calm",
     "rule": "view-torn@readEnd",
     "issue": "#393",
@@ -66,24 +40,10 @@
     "explanation": "manager.get keeps inspect's record when only the removal intent is left"
   },
   {
-    "adapter": "store-calm",
-    "rule": "reap-launch-changed@reapRemove",
-    "issue": "#394",
-    "optional": true,
-    "explanation": "remove refuses a job whose launch.json landed after the check (store.ts:900)"
-  },
-  {
     "adapter": "store-tmux",
     "rule": "view-torn@readEnd",
     "issue": "#393",
     "optional": true,
     "explanation": "manager.get keeps inspect's record when only the removal intent is left"
-  },
-  {
-    "adapter": "store-tmux",
-    "rule": "reap-launch-changed@reapRemove",
-    "issue": "#394",
-    "optional": true,
-    "explanation": "remove refuses a job whose launch.json landed after the check (store.ts:900)"
   }
 ]
