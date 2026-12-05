@@ -24,7 +24,7 @@ export function completeVerifiedGoal(
   if (unfinished.length)
     throw new Error(
       `Goal completion rejected: ${unfinished.length} required tasks remain unfinished: ` +
-        `${unfinished.map((step) => step.text).join("; ")}`,
+        `${unfinished.map((step) => step.text).join(". ")}`,
     );
 
   runtime.clearGoalWaitTimer();

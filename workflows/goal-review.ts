@@ -235,7 +235,7 @@ async function readFile(
         (key) => before[key] !== expected[key],
       )
     )
-      throw new Error("Review file changed after read authorization; register it again");
+      throw new Error("Review file changed after read authorization. Register it again");
     if (!before.isFile() || before.size > MAX_FILE_BYTES)
       throw new Error("Review file is not a regular file within the 256 KiB limit");
     const buffer = Buffer.alloc(Math.min(MAX_FILE_BYTES + 1, before.size + 1));
@@ -256,7 +256,7 @@ async function readFile(
       current.ino !== before.ino ||
       (await realpath(path)) !== canonical
     )
-      throw new Error("Review file changed while reading; register it again");
+      throw new Error("Review file changed while reading. Register it again");
     return buffer.subarray(0, size);
   } finally {
     await file.close();
@@ -381,7 +381,7 @@ export async function previewGoalReview(
   if (ref.kind === "link") return { kind: "link", url: ref.target };
   const data = await readFile(root, ref.target);
   if (data.length !== ref.bytes || hash(data) !== ref.sha256)
-    throw new Error("Review file changed; register it again");
+    throw new Error("Review file changed. Register it again");
   return ref.kind === "text"
     ? { kind: "text", text: data.toString("utf8") }
     : { kind: "image", dataUri: `data:${ref.mime};base64,${data.toString("base64")}` };

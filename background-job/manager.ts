@@ -272,7 +272,7 @@ function requireApproved(
   for (const [key, value] of Object.entries(current))
     if (approved[key] !== value)
       throw new PaneGoneError(
-        `The ${kind} changed after approval (${key}); adopt it again to ask for a new approval`,
+        `The ${kind} changed after approval (${key}). Adopt it again to ask for a new approval`,
       );
 }
 
@@ -986,7 +986,7 @@ export class BackgroundJobManager {
           schemaVersion: 1,
           id: `job-${randomBytes(12).toString("hex")}`,
           name: request.name,
-          command: "(adopted process; observation only)",
+          command: "(adopted process. Observation only)",
           shell: "",
           cwd,
           createdAt: new Date().toISOString(),
@@ -1128,7 +1128,7 @@ export class BackgroundJobManager {
         const ended = result(
           pane.exitCode === undefined ? "lost" : pane.exitCode === 0 ? "completed" : "failed",
           pane.exitCode ?? null,
-          "Adopted pane root process finished; task delivery is a separate outcome",
+          "Adopted pane root process finished. Task delivery is a separate outcome",
         );
         if (reconcile) await this.store.publishResult(id, ended);
         return { metadata, result: ended, status: ended.status };
@@ -1151,7 +1151,7 @@ export class BackgroundJobManager {
       const ended = result(
         "lost",
         null,
-        "Observed process ended or changed identity; exit status is unavailable (not a success " +
+        "Observed process ended or changed identity. Exit status is unavailable (not a success " +
           "assertion)",
       );
       if (reconcile) await this.store.publishResult(id, ended);
@@ -1479,7 +1479,7 @@ export class BackgroundJobManager {
       try {
         const info = await fd.stat();
         if (!info.isFile() || info.dev !== observed.logDevice || info.ino !== observed.logInode)
-          throw new Error("Adopted log identity changed; re-adopt explicitly");
+          throw new Error("Adopted log identity changed. Re-adopt explicitly");
         const bytes = Buffer.alloc(Math.min(info.size, 64 * 1024));
         const { bytesRead } = await fd.read(
           bytes,
@@ -1605,7 +1605,7 @@ export class BackgroundJobManager {
     const tail = async (offset: number) => {
       const chunk = await leasedRead(offset);
       if (chunk.device !== observed.logDevice || chunk.inode !== observed.logInode)
-        throw new Error("Adopted log identity changed; re-adopt explicitly");
+        throw new Error("Adopted log identity changed. Re-adopt explicitly");
       return chunk;
     };
     let offset = Math.max(0, (this.supervisedLogSize.get(id) ?? 0) - SUPERVISED_TAIL_BYTES);
@@ -1691,14 +1691,14 @@ export class BackgroundJobManager {
       return await this.get(id);
     }
     if (record.metadata.observed)
-      throw new Error("Adopted jobs are observation-only; no signal authority was acquired");
+      throw new Error("Adopted jobs are observation-only. No signal authority was acquired");
     if (record.status !== "running" || !record.launch)
       throw new Error(`Background job ${id} is not running`);
     // An older supervisor can only cancel; the client would turn the signal into a kill.
     if (record.metadata.supervised && !record.metadata.supervised.signal)
       throw new Error(
-        "The AgentSH supervisor can't signal background commands without cancelling them; " +
-          "update AgentSH. cancel still stops the job.",
+        "The AgentSH supervisor can't signal background commands without cancelling them. " +
+          "Update AgentSH. cancel still stops the job.",
       );
     try {
       await this.backend.signal(id, record.launch, signal);
@@ -1720,7 +1720,7 @@ export class BackgroundJobManager {
         result(
           "cancelled",
           null,
-          "The adopted foreground job was cancelled; the pane and its shell keep running",
+          "The adopted foreground job was cancelled. The pane and its shell keep running",
         ),
       );
       await releasePane(tmux, record.metadata.pane).catch(() => undefined);
@@ -1736,14 +1736,14 @@ export class BackgroundJobManager {
         result(
           "cancelled",
           null,
-          "The adopted tmux pane was cancelled and retained for inspection; explicit reap closes " +
+          "The adopted tmux pane was cancelled and retained for inspection. Explicit reap closes " +
             "it. Independently detached work is outside that pane",
         ),
       );
       return await this.get(id);
     }
     if (record.metadata.observed)
-      throw new Error("Adopted jobs are observation-only; no cancellation authority was acquired");
+      throw new Error("Adopted jobs are observation-only. No cancellation authority was acquired");
     if (record.result) {
       if (record.status === "lost" && (await this.commandProcess(id))) {
         await this.signalCommandProcess(id, "SIGKILL");
@@ -1895,7 +1895,7 @@ export class BackgroundJobManager {
         .map((record) => record.metadata.id)
         .join(", ") +
       (records.length > 100
-        ? `; ${records.length - 100} more (${records.length} total); inspect the child job ` +
+        ? `. ${records.length - 100} more (${records.length} total). Inspect the child job ` +
           `inventory`
         : "");
     if (blocked.length)
@@ -2053,8 +2053,8 @@ export class BackgroundJobManager {
       const cancelling = await this.store.exists(join(this.store.jobDir(id), "cancel-requested"));
       throw new Error(
         cancelling
-          ? `Background job ${id} is still being cancelled; reap it again once it has stopped`
-          : `Background job ${id} is still running; cancel it before reaping`,
+          ? `Background job ${id} is still being cancelled. Reap it again once it has stopped`
+          : `Background job ${id} is still running. Cancel it before reaping`,
       );
     }
     const intent = await this.store.readRemovalIntent(id);
@@ -2069,7 +2069,7 @@ export class BackgroundJobManager {
       return;
     }
     if (await this.commandProcess(id))
-      throw new Error(`Background job ${id} command is still running; cancel it first`);
+      throw new Error(`Background job ${id} command is still running. Cancel it first`);
     // Wait out an old controller working on this job, then recheck the owner it may change.
     await this.withLegacyRetention(record, async () => {});
     // Pane cleanup can be slow on a loaded tmux server, so it runs between the two short
@@ -2159,7 +2159,7 @@ export class ReapReservation {
   /** An interrupt callback marks routine work (the poll) that cleanup may stop early. */
   enter(interrupt?: () => void): () => void {
     if (this.reserved)
-      throw new Error("Background job cleanup is reserved; new operations are unavailable");
+      throw new Error("Background job cleanup is reserved. New operations are unavailable");
     this.operations++;
     if (interrupt) this.interruptible.add(interrupt);
     let released = false;

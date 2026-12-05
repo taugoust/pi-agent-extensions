@@ -177,7 +177,7 @@ export function registerKnowledgeSearchExtension(
     if (unavailableForFullAgentSH()) {
       if (ctx.hasUI && currentConfig.dirs.length > 0) {
         ctx.ui.notify(
-          "knowledge-search is disabled in full AgentSH mode; native indexing is blocked.",
+          "knowledge-search is disabled in full AgentSH mode. Native indexing is blocked.",
           "warning",
         );
       }
@@ -185,7 +185,7 @@ export function registerKnowledgeSearchExtension(
     }
     if (currentConfig.dirs.length === 0) return;
     if (settings.embedding !== null && !currentConfig.provider) {
-      console.error("knowledge-search: embedding provider unavailable; using keyword search only");
+      console.error("knowledge-search: embedding provider unavailable. Using keyword search only");
     }
     if (currentConfig.overview.inject) {
       const overviewGeneration = generation;

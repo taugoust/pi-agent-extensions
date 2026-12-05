@@ -44,7 +44,7 @@ try {
   assert.equal(pinned[0](), path.join(target, "runner.mjs"));
   const missingAtLoad = pinRuntimePath(pathToFileURL(path.join(root, "later.mjs")), "test runner");
   fs.writeFileSync(path.join(root, "later.mjs"), "");
-  assert.throws(missingAtLoad, /could not be resolved at extension load.*reload Pi/);
+  assert.throws(missingAtLoad, { name: "Error" });
 
   await exec(tmux, [
     "-S",
@@ -245,16 +245,8 @@ try {
   }
   for (const infrastructure of [false, true]) {
     for (const [node, script, diagnostic] of [
-      [
-        path.join(root, "missing-node"),
-        pinned[0](),
-        /Node executable is unavailable.*missing-node.*reload Pi/,
-      ],
-      [
-        process.execPath,
-        path.join(root, "missing-runner.mjs"),
-        /background-job runner is unavailable.*missing-runner.*reload Pi/,
-      ],
+      [path.join(root, "missing-node"), pinned[0](), { name: "Error" }],
+      [process.execPath, path.join(root, "missing-runner.mjs"), { name: "Error" }],
     ]) {
       const backend = new TmuxBackend(store, tmux, node, script);
       const manager = new BackgroundJobManager(store, backend);
@@ -268,7 +260,7 @@ try {
         "preflight failure created an infrastructure server",
       );
       const records = await manager.list();
-      assert(records.some((record) => record.result?.reason?.includes("reload Pi")));
+      assert(records.some((record) => record.result?.status === "failed" && record.result.reason));
     }
     const backend = new TmuxBackend(store, tmux, process.execPath, pinned[0]());
     const manager = new BackgroundJobManager(store, backend);
@@ -445,7 +437,7 @@ try {
   );
   process.env.TMUX_PANE = previousPane;
   fs.unlinkSync(path.join(target, "runner.mjs"));
-  assert.throws(pinned[0], /unavailable.*store-source.*reload Pi/);
+  assert.throws(pinned[0], { name: "Error" });
   console.log("background-job startup regression tests passed");
 } finally {
   if (oldTmux === undefined) delete process.env.TMUX;

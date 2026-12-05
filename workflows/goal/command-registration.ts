@@ -28,7 +28,7 @@ export function registerGoalCommand(
 
   pi.registerCommand("goal", {
     description:
-      "Create a concise outcome goal: /goal [--tokens 100k] <outcome>; token budgets are opt-in",
+      "Create a concise outcome goal: /goal [--tokens 100k] <outcome>. Token budgets are opt-in",
     getArgumentCompletions: (prefix) => completeGoalArguments(prefix),
     handler: async (args, ctx) => {
       try {
