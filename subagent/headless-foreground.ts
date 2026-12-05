@@ -501,9 +501,13 @@ export class HeadlessForegroundManager {
     manifest: HeadlessWorkerManifest,
   ): Promise<"alive" | "dead" | "unknown"> {
     if (manifest.runtimePid === undefined || !manifest.runtimeProcessToken) return "unknown";
-    return (await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken))
-      ? "alive"
-      : "dead";
+    try {
+      return (await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken))
+        ? "alive"
+        : "dead";
+    } catch {
+      return "unknown";
+    }
   }
   private async recordRuntimeIdentity(
     manifest: HeadlessWorkerManifest,
@@ -962,12 +966,12 @@ export class HeadlessForegroundManager {
     );
   }
   private async stopUnreleasedLauncher(child: Child): Promise<boolean> {
-    if (
-      !child.launcherPid ||
-      !child.launcherToken ||
-      !(await processIsAlive(child.launcherPid, child.launcherToken))
-    )
+    if (!child.launcherPid || !child.launcherToken) return false;
+    try {
+      if (!(await processIsAlive(child.launcherPid, child.launcherToken))) return false;
+    } catch {
       return false;
+    }
     const gate = new TuiWorkerStore(child.directory).path("launch-ready");
     try {
       lstatSync(gate);
@@ -2400,7 +2404,9 @@ export class HeadlessForegroundManager {
     options: { force?: true; reason?: string } = {},
   ): Promise<void> {
     const manifest = await this.ensureRuntimeIdentity(initial);
-    if ((await this.runtimeState(manifest)) === "alive") {
+    const runtime = await this.runtimeState(manifest);
+    if (runtime === "unknown") throw new Error("Runtime death is unverified. Reap is refused");
+    if (runtime === "alive") {
       const response = await callTuiWorker(
         manifest,
         {
@@ -2421,8 +2427,8 @@ export class HeadlessForegroundManager {
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline && (await this.runtimeState(manifest)) === "alive")
         await pause(100);
-      if ((await this.runtimeState(manifest)) === "alive")
-        throw new Error("Headless Pi runtime did not exit after sealed cleanup");
+      if ((await this.runtimeState(manifest)) !== "dead")
+        throw new Error("Headless Pi runtime exit could not be verified");
     }
     this.verifyCleanupProof(child, manifest);
     if (child.spec.cleanupWorktreesOnReap === true || child.cleanupWorktreeRequested === true)
