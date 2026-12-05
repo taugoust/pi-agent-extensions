@@ -189,7 +189,8 @@ module state {
   // The Goal is complete once its work is merged and clean.
   pure def canGoalComplete(s: S, c: str): bool = {
     val x = wk(s, c)
-    x.goal == Active and x.phase == Running and (not(x.tree.present) or (x.tree.merged and not(x.tree.dirty)))
+    val workMerged = not(x.tree.present) or (x.tree.merged and not(x.tree.dirty))
+    x.goal == Active and x.phase == Running and workMerged
   }
   pure def doGoalComplete(s: S, c: str): S = setWorker(s, c, wk(s, c).with("goal", Complete))
 
@@ -269,9 +270,10 @@ module state {
 
   // A waiting worker with nothing left to wait for gets a new turn. This happens when the user
   // ends its last child or job, which never delivers a result.
-  pure def canWakeIdle(s: S, c: str): bool =
+  pure def waitsForNothing(s: S, c: str): bool =
     wk(s, c).phase == Waiting and runningJobsOf(s, c).size() == 0
     and liveChildren(s, c).size() == 0
+  pure def canWakeIdle(s: S, c: str): bool = waitsForNothing(s, c)
   pure def doWakeIdle(s: S, c: str): S = wake(s, c)
 
   // The harness restarts a crashed Goal coordinator a few times, then pauses the Goal and tells
@@ -356,7 +358,7 @@ module state {
     val x = wk(s, c)
     or {
       not(isPresent(x.phase)),
-      isAlive(x.phase) and not(canWakeIdle(s, c)),
+      isAlive(x.phase) and not(waitsForNothing(s, c)),
       isEnded(x.phase) and x.keep and not(parentGone(s, c)),
     }
   }

@@ -22,12 +22,14 @@ module system {
   // ---------------------------------------------------------------- Sessions
   action launch(p: str, c: str, tree: bool, goal: bool): bool =
     move("launch", canLaunch(s, p, c, goal), doLaunch(s, p, c, tree, goal))
-  action startJob(o: str, j: str): bool = move("startJob", canStartJob(s, o, j), doStartJob(s, o, j))
+  action startJob(o: str, j: str): bool =
+    move("startJob", canStartJob(s, o, j), doStartJob(s, o, j))
   action readJob(j: str): bool = move("readJob", canReadJob(s, j), doReadJob(s, j))
   action work(c: str): bool = move("work", canWork(s, c), doWork(s, c))
   action commit(c: str): bool = move("commit", canCommit(s, c), doCommit(s, c))
   action endTurn(c: str, o: Outcome): bool = move("endTurn", canEndTurn(s, c), doEndTurn(s, c, o))
-  action goalComplete(c: str): bool = move("goalComplete", canGoalComplete(s, c), doGoalComplete(s, c))
+  action goalComplete(c: str): bool =
+    move("goalComplete", canGoalComplete(s, c), doGoalComplete(s, c))
   action keep(p: str, c: str): bool = move("keep", canKeep(s, p, c), doKeep(s, c))
   action release(p: str, c: str): bool = move("release", canRelease(s, p, c), doRelease(s, c))
   action parentReap(p: str, c: str): bool = move("parentReap", canParentReap(s, p, c), doReap(s, c))
@@ -43,8 +45,10 @@ module system {
   action userReapJob(j: str): bool = move("userReapJob", canUserReapJob(s, j), doUserReapJob(s, j))
   action userRemoveTree(c: str): bool =
     move("userRemoveTree", canUserRemoveTree(s, c), doRemoveTree(s, c))
-  action userPauseGoal(c: str): bool = move("userPauseGoal", canUserPauseGoal(s, c), doPauseGoal(s, c))
-  action userResumeGoal(c: str): bool = move("userResumeGoal", canUserResumeGoal(s, c), doResume(s, c))
+  action userPauseGoal(c: str): bool =
+    move("userPauseGoal", canUserPauseGoal(s, c), doPauseGoal(s, c))
+  action userResumeGoal(c: str): bool =
+    move("userResumeGoal", canUserResumeGoal(s, c), doResume(s, c))
 
   // ---------------------------------------------------------------- Harness
   action start(c: str): bool = move("start", canStart(s, c), doStart(s, c))
@@ -92,7 +96,8 @@ module system {
     nondet c = WORKERS.oneOf()
     nondet j = JOBS.oneOf()
     any {
-      start(c), deliver(c), wakeIdle(c), goalRecover(c), goalGiveUp(c), orphanStop(c), autoReap(c), stopJob(j), jobAutoReap(j),
+      start(c), deliver(c), wakeIdle(c), goalRecover(c), goalGiveUp(c), orphanStop(c),
+      autoReap(c), stopJob(j), jobAutoReap(j),
       treeAutoRemove(c), paseoSync(c),
     }
   }
@@ -104,7 +109,9 @@ module system {
   }
 
   // The user acts rarely, the harness often, so runs reach rest and also deep trees.
-  action step = any { sessionStep, sessionStep, harnessStep, harnessStep, environmentStep, userStep }
+  action step = any {
+    sessionStep, sessionStep, harnessStep, harnessStep, environmentStep, userStep,
+  }
 
   // ---------------------------------------------------------------- Safety
   pure def was(x: S, c: str): Phase = x.workers.get(c).phase
@@ -132,7 +139,8 @@ module system {
   val reapedLeavesNothing = WORKERS.forall(c => was(s, c) == Reaped implies and {
     not(wk(s, c).pane),
     wk(s, c).agent == Archived,
-    JOBS.forall(j => job(s, j).owner == c and job(s, j).phase != NoJob implies job(s, j).phase == JobReaped),
+    JOBS.forall(j =>
+      (job(s, j).owner == c and job(s, j).phase != NoJob) implies job(s, j).phase == JobReaped),
     unreapedChildren(s, c).size() == 0,
   })
 
@@ -193,7 +201,8 @@ module system {
   val w_waitingWokenByJob = not(last == "jobExit" and WORKERS.exists(c =>
     was(prev, c) == Waiting and was(s, c) == Running))
   val w_waitingWokenIdle = not(last == "wakeIdle")
-  val w_cancelledResumed = not(WORKERS.exists(c => was(prev, c) == Cancelled and was(s, c) == Launching))
+  val w_cancelledResumed =
+    not(WORKERS.exists(c => was(prev, c) == Cancelled and was(s, c) == Launching))
   val w_reapedResumed = not(WORKERS.exists(c => was(prev, c) == Reaped and was(s, c) == Launching))
   val w_paseoArchiveBusy = not(last == "paseoArchive" and WORKERS.exists(c =>
     was(prev, c) == Running and was(s, c) == Reaped))

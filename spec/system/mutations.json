@@ -4,8 +4,8 @@
     "file": "state.qnt",
     "replace": [
       [
-        "reapable(s, c) and (parentGone(s, c) or (wk(s, c).delivered and not(wk(s, c).keep)))",
-        "reapable(s, c) and wk(s, c).outcome == Completed and (parentGone(s, c) or (wk(s, c).delivered and not(wk(s, c).keep)))"
+        "reapable(s, c) and (parentGone(s, c) or",
+        "reapable(s, c) and wk(s, c).outcome == Completed and (parentGone(s, c) or"
       ]
     ],
     "invariant": "atRestClean"
@@ -33,8 +33,8 @@
     "file": "state.qnt",
     "replace": [
       [
-        "pure def canPaseoSync(s: S, c: str): bool = wk(s, c).pill != pillTruth(wk(s, c).phase)",
-        "pure def canPaseoSync(s: S, c: str): bool = wk(s, c).pill == NotListed and pillTruth(wk(s, c).phase) != NotListed"
+        ".pill != pillTruth(wk(s, c).phase)",
+        ".pill == NotListed and pillTruth(wk(s, c).phase) != NotListed"
       ]
     ],
     "invariant": "atRestClean"
@@ -42,16 +42,7 @@
   {
     "name": "a parent waits forever after the user ends its last child",
     "file": "state.qnt",
-    "replace": [
-      [
-        "  pure def canWakeIdle(s: S, c: str): bool =\n    wk(s, c).phase == Waiting",
-        "  pure def canWakeIdle(s: S, c: str): bool =\n    false and wk(s, c).phase == Waiting"
-      ],
-      [
-        "isAlive(x.phase) and not(canWakeIdle(s, c)),",
-        "isAlive(x.phase) and not(x.phase == Waiting and runningJobsOf(s, c).size() == 0 and liveChildren(s, c).size() == 0),"
-      ]
-    ],
+    "replace": [["bool = waitsForNothing(s, c)", "bool = false"]],
     "invariant": "atRestClean"
   },
   {
@@ -87,12 +78,7 @@
   {
     "name": "a Goal completes with unmerged work",
     "file": "state.qnt",
-    "replace": [
-      [
-        "x.goal == Active and x.phase == Running and (not(x.tree.present) or (x.tree.merged and not(x.tree.dirty)))",
-        "x.goal == Active and x.phase == Running"
-      ]
-    ],
+    "replace": [["and x.phase == Running and workMerged", "and x.phase == Running"]],
     "invariant": "goalCompletesMerged"
   },
   {
@@ -109,12 +95,7 @@
   {
     "name": "the harness restarts a crashing Goal forever",
     "file": "state.qnt",
-    "replace": [
-      [
-        "wk(s, c).goal == Recovering and wk(s, c).crashes < GOAL_RESTARTS and stopped",
-        "wk(s, c).goal == Recovering and stopped"
-      ]
-    ],
+    "replace": [["wk(s, c).crashes < GOAL_RESTARTS and stopped", "stopped"]],
     "invariant": "goalRestartsBounded"
   },
   {
