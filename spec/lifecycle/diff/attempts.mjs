@@ -113,6 +113,9 @@ const NOTIFY_RULES = new Set([
   "completion-lost-across-parent-restart",
 ]);
 
+// Real launch bound (spawn, 45 s ready, 10 s prompt) plus a wide margin for a loaded host.
+const LAUNCH_BOUND_MS = 150_000;
+
 async function waitFor(predicate, timeoutMs, interval = 100) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -421,14 +424,18 @@ class Trace {
       commands: 0,
       flight: key,
     });
-    // The launch pipeline ends when the initial prompt is accepted.
+    // The launch pipeline ends when the initial prompt is accepted. The real code bounds it by
+    // 45 s for the worker to answer status and 10 s for the prompt, after the spawn. Under load
+    // the whole pipeline can pass a minute while the runtime is still unauthenticated, so wait
+    // well past that bound before calling a still-launching child stuck.
     const ready = await waitFor(async () => {
       const view = await this.childOf(n);
       return view && (view.started || !ACTIVE.includes(view.status));
-    }, 60_000);
+    }, LAUNCH_BOUND_MS);
     const view = await this.childOf(n);
-    if (!ready || !view?.started)
-      throw new Mismatch("launch-failed", `${JSON.stringify(view)} ${this.stderr.join("")}`);
+    const detail = `${JSON.stringify(view)} ${this.stderr.join("")}`;
+    if (!ready) throw new Mismatch("launch-stuck", detail);
+    if (!view?.started) throw new Mismatch("launch-failed", detail);
   }
 
   // ---------------------------------------------------------------- Projection
