@@ -1282,4 +1282,39 @@ for (const boundary of ["restart", "reload"]) {
   await resumed.emit("session_shutdown", { reason: "exit" });
 }
 
+// Producer acknowledgements follow the saved message, not acceptance by Pi.
+entries = [];
+idle = true;
+pending = false;
+sessionName = `quiet-producer-ack-${process.pid}`;
+const producer = fixture();
+const acceptedMessages: any[] = [];
+producer.pi.sendMessage = (message: any) => acceptedMessages.push(message);
+const producerQuiet = installQuietState(producer.pi, 5);
+await producer.emit("session_start");
+const producerUpdate = { kind: "job" as const, id: "producer-ack", completion: true };
+let acknowledgements = 0;
+producerQuiet.enqueue(ctx, producerUpdate, () => {
+  acknowledgements++;
+});
+await pause(80);
+assert.equal(acceptedMessages.length, 1);
+assert.equal(acknowledgements, 0);
+const savedMessage = { role: "custom", ...acceptedMessages[0] };
+entries.push({ type: "message", message: savedMessage });
+await producer.emit("message_end", { message: savedMessage });
+assert.equal(acknowledgements, 1);
+await producer.emit("message_end", { message: savedMessage });
+assert.equal(acknowledgements, 1);
+producerQuiet.enqueue(ctx, producerUpdate, async () => {
+  throw new Error("producer write failed");
+});
+await pause();
+producerQuiet.enqueue(ctx, producerUpdate, () => {
+  acknowledgements++;
+});
+assert.equal(acknowledgements, 2);
+assert.equal(acceptedMessages.length, 1);
+await producer.emit("session_shutdown", { reason: "exit" });
+
 console.log("quiet-state remediation tests passed");

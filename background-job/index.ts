@@ -751,8 +751,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let resolvePollCompletion: (() => void) | undefined;
   let sessionGeneration = 0;
   let runningReminderArmed = false;
-  const idlePending = new Set<string>();
-  const idleInFlight = new Set<string>();
   const deliveryClaims = new Set<string>();
   let broker: ParentJobBroker | undefined;
   let localController: LocalJobController | undefined;
@@ -856,7 +854,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
     }
     const message = completionMessage(record.result, output);
     if (sessionContext === ctx)
-      quietState.enqueue(ctx, { kind: "job", id, state: record.status, completion: true, message });
+      quietState.enqueue(
+        ctx,
+        { kind: "job", id, state: record.status, completion: true, message },
+        async () => {
+          await service.store.markNotified(id);
+        },
+      );
   };
 
   // Host-wide expiry touches every session's jobs, so it runs outside the cleanup
@@ -1411,11 +1415,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
       .catch(() => {});
   });
 
-  pi.on("before_agent_start", () => {
-    for (const id of idlePending) idleInFlight.add(id);
-    idlePending.clear();
-  });
-
   const cleanupWatchRuntime = async (owner: string) => {
     if (!managerPromise) return;
     try {
@@ -1477,8 +1476,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
     sessionContext = undefined;
     runningReminderArmed = false;
     watchNotified.clear();
-    idlePending.clear();
-    idleInFlight.clear();
     deliveryClaims.clear();
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = undefined;
@@ -1490,21 +1487,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
   pi.on("agent_end", async (_event, ctx) => {
     const remind = runningReminderArmed;
     runningReminderArmed = false;
-    if (!remind && idleInFlight.size === 0) return;
+    if (!remind) return;
     try {
       const service = await manager();
-      if (remind) {
-        const ownerSessionId = sessionId(ctx);
-        const records = (await service.list(1000)).filter(
-          (record) => record.metadata.sessionId === ownerSessionId,
-        );
-        for (const record of records)
-          if (record.result) await deliverTerminal(ctx, service, record);
-      }
-      for (const id of [...idleInFlight]) {
-        await service.store.markNotified(id);
-        idleInFlight.delete(id);
-      }
+      const ownerSessionId = sessionId(ctx);
+      const records = (await service.list(1000)).filter(
+        (record) => record.metadata.sessionId === ownerSessionId,
+      );
+      for (const record of records) if (record.result) await deliverTerminal(ctx, service, record);
     } catch (error) {
       if (ctx.hasUI) ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     }

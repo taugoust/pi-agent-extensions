@@ -855,9 +855,9 @@ const moves = {
       return;
     }
     await pollOnce(inst);
-    // A completion delivered before won't come again, so only the marker can still appear.
+    // The producer writes its marker after the saved message acknowledges the wake.
     await waitFor(
-      () => delivered() > before || fs.existsSync(jobPath(t, job.id, "notified")),
+      () => fs.existsSync(jobPath(t, job.id, "notified")),
       before > 0 ? 1_000 : 12_000,
       50,
     );

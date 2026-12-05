@@ -75,9 +75,13 @@ const ctx = {
   hasUI: false,
   isIdle: () => idle,
   hasPendingMessages: () => queued,
-  sessionManager: { getSessionId: () => session, getBranch: () => entries },
+  sessionManager: {
+    getSessionId: () => session,
+    getBranch: () => entries,
+    getEntries: () => entries,
+  },
 };
-function harness(failSends = 0) {
+function harness(failSends = 0, persistMessages = true) {
   const handlers = new Map(),
     messages = [];
   let tool;
@@ -95,7 +99,7 @@ function harness(failSends = 0) {
     sendMessage(message, options) {
       if (failSends-- > 0) throw Object.assign(Error("send failed"), { deliveryNotAccepted: true });
       messages.push({ message, options });
-      entries.push({ type: "custom_message", ...message });
+      if (persistMessages) entries.push({ type: "custom_message", ...message });
     },
   });
   return {
@@ -156,6 +160,13 @@ try {
   assert.ok(h.messages[0].message.content.startsWith(WATCH_ALERT_PREFIX));
   const jobStates = firstUpdates.filter((u) => u.kind === "job").map((u) => u.state);
   assert.deepEqual(jobStates, ["completed", "failed", "cancelled", "lost"]);
+  assert.deepEqual(
+    [...notified].sort(),
+    records
+      .filter((r) => r.result && !r.metadata.infrastructure && r.metadata.sessionId === session)
+      .map((r) => r.metadata.id)
+      .sort(),
+  );
   assert.match(h.messages[0].message.content, /output/i);
   assert.match(h.messages[0].message.content, /reap/i);
   assert.ok(firstUpdates.every((u) => u.kind === "job" || u.kind === "watch"));
@@ -259,6 +270,30 @@ try {
   await pause(3300);
   assert.equal(h.messages.length, 1, "yield introduced duplicate completion wakes");
   await h.emit("session_shutdown", { reason: "quit" });
+  // Accepting a wake does not notify its producer until the message is persisted.
+  records = [record()];
+  h = harness(0, false);
+  await h.emit("session_start");
+  await pause(3300);
+  assert.equal(h.messages.length, 1);
+  const delayedId = records[0].metadata.id;
+  assert.equal(notified.has(delayedId), false);
+  const message = h.messages[0].message;
+  entries.push({ type: "custom_message", ...message });
+  await h.emit("message_end", { message: { role: "custom", ...message } });
+  await pause();
+  assert.equal(notified.has(delayedId), true);
+  await h.emit("session_shutdown", { reason: "exit" });
+
+  // A saved delivery can finish the producer acknowledgement after a restart on another branch.
+  notified.delete(delayedId);
+  ctx.sessionManager.getBranch = () => [];
+  h = harness();
+  await h.emit("session_start");
+  await pause();
+  assert.equal(notified.has(delayedId), true);
+  assert.equal(h.messages.length, 0);
+  await h.emit("session_shutdown", { reason: "exit" });
   console.log("background-job completion producer tests passed");
 } finally {
   globalThis.setInterval = originalInterval;

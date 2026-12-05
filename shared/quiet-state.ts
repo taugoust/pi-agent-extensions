@@ -77,6 +77,8 @@ export type QuietStateReceipt = {
   update: QuietUpdate;
 };
 
+type DeliveryCallback = () => void | Promise<void>;
+
 /** A queued update plus its identity, content hash and size. */
 type Item = { key: string; revision: string; bytes: number; data: QuietUpdate; queuedAt: number };
 
@@ -131,6 +133,7 @@ type Hub = {
   wakeAdmission?: AbortController;
   wakeItems?: Map<string, string>;
   pending: Map<string, Item>;
+  onDelivered?: Map<string, DeliveryCallback>;
   inFlight: Map<string, Item>;
   receipts: Map<string, QuietStateReceipt>;
   /** Activity receipts that failed to persist and must be retried. */
@@ -589,6 +592,18 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
 function markDelivered(hub: Hub, item: Item, key = item.key): void {
   if (!appendReceipt(hub, item, "delivered"))
     hub.receipts.set(key, deliveredReceipt(key, item, Date.now()));
+  acknowledgeProducer(hub, key);
+}
+/** A failed producer write is retried when it offers the saved delivery again. */
+function acknowledgeProducer(hub: Hub, key: string): void {
+  const callback = hub.onDelivered?.get(key);
+  if (!callback) return;
+  hub.onDelivered!.delete(key);
+  try {
+    void Promise.resolve(callback()).catch(() => {});
+  } catch {
+    // The delivery receipt stays settled even if the producer write fails.
+  }
 }
 /** Return a not-yet-sent item to the queue, or remember it for a later retry. */
 function requeueUnsent(hub: Hub, item: Item): void {
@@ -703,6 +718,8 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   for (const receipt of hub.receipts.values()) {
     if (restarting && receipt.state === "dispatching" && isIdleWake(receipt.update))
       requeueUnsent(hub, toItem(receipt.update, receipt.at));
+    if (receipt.state === "delivered") acknowledgeProducer(hub, receipt.key);
+    if (receipt.state === "consumed") hub.onDelivered?.delete(receipt.key);
     restoreGuidancePacing(hub, receipt);
     requeueOpenReceipt(hub, receipt);
   }
@@ -1892,7 +1909,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
       hub.guidanceSource = source;
       schedule(hub, delayMs);
     },
-    enqueue(ctx: ExtensionContext, data: QuietUpdate): boolean {
+    enqueue(ctx: ExtensionContext, data: QuietUpdate, onDelivered?: DeliveryCallback): boolean {
       const hub = hubFor(ctx);
       hub.pi = pi;
       hub.ctx = ctx;
@@ -1900,7 +1917,15 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
         throw new Error("Foreign guidance notification owner");
       if (isControlResolution(data)) return recordControlResolution(hub, data, delayMs);
       if (data.activity === true) return recordWorkerActivity(hub, data, delayMs);
-      return enqueueUpdate(hub, data, delayMs);
+      const accepted = enqueueUpdate(hub, data, delayMs);
+      if (accepted && onDelivered) {
+        const key = keyOf(data);
+        if (hub.pending.has(key) || latestReceipt(hub, key)?.state === "delivered") {
+          (hub.onDelivered ??= new Map()).set(key, onDelivered);
+          if (latestReceipt(hub, key)?.state === "delivered") acknowledgeProducer(hub, key);
+        }
+      }
+      return accepted;
     },
     consumeCompletion(
       ctx: ExtensionContext,
@@ -1948,7 +1973,10 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
           : undefined);
       const coveredByThrough =
         through === undefined || (item?.data.through_sequence ?? 0) <= through;
-      if (item && coveredByThrough && appendReceipt(hub, item, "consumed")) hub.pending.delete(key);
+      if (item && coveredByThrough && appendReceipt(hub, item, "consumed")) {
+        hub.pending.delete(key);
+        hub.onDelivered?.delete(key);
+      }
       revokeConsumedWake(hub);
       refreshStatus(hub);
     },
