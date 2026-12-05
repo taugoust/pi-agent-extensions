@@ -51,6 +51,13 @@
   },
   {
     "adapter": "jobs",
+    "rule": "seal-refused-by-watch-left-after-reap",
+    "issue": "#371",
+    "optional": true,
+    "explanation": "a watch left running by a job reap blocks its worker's later seal"
+  },
+  {
+    "adapter": "jobs",
     "rule": "worker-death-leaves-job-running",
     "issue": "#378"
   },

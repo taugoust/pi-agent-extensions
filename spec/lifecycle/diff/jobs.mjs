@@ -756,7 +756,20 @@ const moves = {
     const key = attemptKey(step.picks.a);
     const inst = t.instances.get(key);
     if (!inst) return;
-    await refuseSeal(key, () => inst.controller.prepareReap(async () => {}));
+    try {
+      await inst.controller.prepareReap(async () => {});
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      const left = watchesLeftAfterReap(t, inst, message);
+      if (!left.length) throw sealRefusal(key, message);
+      // #371 left these watches running after their jobs were reaped, and they block the seal.
+      // A known rule stops them, as a fixed reap would have ended them, then seals again.
+      const detail = { attempt: key, error: message.slice(0, 400) };
+      if (!t.known.has(LEFT_WATCH_RULE)) throw new Refused(LEFT_WATCH_RULE, detail);
+      t.noted.push({ rule: LEFT_WATCH_RULE, detail });
+      stopWatches(t, left);
+      await refuseSeal(key, () => inst.controller.prepareReap(async () => {}));
+    }
     killInstance(t, key);
   },
 
@@ -896,6 +909,34 @@ const moves = {
   },
 };
 
+const LEFT_WATCH_RULE = "seal-refused-by-watch-left-after-reap";
+
+/**
+ * The jobs whose watches a seal refusal names, when every one is a watch of this session that
+ * #371 left running after its job was reaped. Otherwise an empty list.
+ */
+function watchesLeftAfterReap(t, inst, message) {
+  const named = message.match(/active watches: (.*)$/m);
+  if (!named) return [];
+  const ids = named[1].split(", ").map((id) => id.trim());
+  const left = [];
+  for (const id of ids) {
+    const j = [...t.watches.keys()].find((job) => t.watches.get(job).id === id);
+    const watch = j && t.watches.get(j);
+    if (!watch || watch.sessionId !== inst.sessionId || !t.leftAfterReap.has(j)) return [];
+    left.push(j);
+  }
+  return left;
+}
+
+/** Stop the watches and let the runner see the stop. */
+function stopWatches(t, jobs) {
+  for (const j of jobs) {
+    fs.writeFileSync(`${watchFile(t, t.watches.get(j))}.stop`, "stop", { mode: 0o600 });
+    scan(t, j);
+  }
+}
+
 function sealRefusal(key, message) {
   const rule = /active watches/.test(message)
     ? "seal-refused-by-active-watch"
@@ -968,6 +1009,11 @@ export async function replay(steps, context, options = {}) {
   const known = options.known ?? new Set();
   const masks = { jobs: new Set(), notified: new Set(), watches: new Set() };
   const t = newTrace(context);
+  // Known mismatches a move noted and resynced on its own.
+  t.known = known;
+  t.noted = [];
+  // Jobs whose watch #371 left running after the job was reaped.
+  t.leftAfterReap = new Set();
   const mismatches = [];
   const covered = new Set();
   let lastStep = 0;
@@ -988,6 +1034,7 @@ export async function replay(steps, context, options = {}) {
         if (!(error instanceof Refused)) throw error;
         mismatch = { rule: error.rule, detail: error.detail };
       }
+      for (const noted of t.noted.splice(0)) mismatches.push({ ...noted, ...at });
       // A known mismatch masks what it is about, then the comparison runs on the rest.
       if (mismatch) {
         mismatches.push({ ...mismatch, ...at });
@@ -1001,6 +1048,7 @@ export async function replay(steps, context, options = {}) {
           stop = true;
           break;
         }
+        if (diff.rule === "watch-never-completes-after-reap") t.leftAfterReap.add(diff.detail.job);
         diff = compare(step, realState(t), masks);
       }
       if (stop) break;
