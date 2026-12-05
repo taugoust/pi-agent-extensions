@@ -9,6 +9,8 @@ export interface GoalPr {
   title?: string;
   /** The PR's source branch, used to find the worktree it came from. */
   branch?: string;
+  /** The source branch's head commit as the forge last reported it. */
+  head?: string;
   state: "open" | "merged" | "closed";
   ci: "green" | "pending" | "failed" | null;
   checkedAt: number;
@@ -29,6 +31,7 @@ export interface PrCheck {
   state: GoalPr["state"];
   title?: string;
   branch?: string;
+  head?: string;
   ci?: GoalPr["ci"];
   checks?: Record<string, string>;
 }
@@ -43,6 +46,11 @@ export const MAX_GOAL_PRS = 50;
 const CHECK_TIMEOUT_MS = 120_000;
 const PR_URL = /^https:\/\/([^/]+)\/(.+?)\/(?:pull|-\/merge_requests)\/(\d+)\/?$/;
 const PR_REF = /^([a-z0-9.-]+\.[a-z]{2,})\/([^#\s]+\/[^#\s]+)#(\d+)$/i;
+
+/** A full commit id, as forge-pr reports a PR's head. */
+export function commitOid(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-f0-9]{40,64}$/.test(value) ? value : undefined;
+}
 
 /** The forge-pr executable. Tests point this at a fixture. */
 const forgePrBin = () => process.env.PI_FORGE_PR_BIN || "forge-pr";
@@ -144,7 +152,7 @@ export function checkPr(
 }
 
 export function prFromCheck(ref: string, check: PrCheck, previous?: GoalPr): GoalPr {
-  return {
+  const pr: GoalPr = {
     ref,
     url: check.pr,
     title: check.title ?? previous?.title,
@@ -153,6 +161,15 @@ export function prFromCheck(ref: string, check: PrCheck, previous?: GoalPr): Goa
     ci: check.ci ?? previous?.ci ?? null,
     checkedAt: Date.now(),
   };
+  return withHead(pr, check.head);
+}
+
+/** The PR at this head. A head that isn't a commit id leaves the head unknown, never at an
+ * older commit. */
+export function withHead(pr: GoalPr, head: unknown): GoalPr {
+  const { head: _previous, ...rest } = pr;
+  const commit = commitOid(head);
+  return commit ? { ...rest, head: commit } : rest;
 }
 
 /** How a watch event changes a PR's stored state, if at all. */
@@ -167,7 +184,7 @@ export function applyPrEvent(pr: GoalPr, event: PrEvent): GoalPr | undefined {
     case "ci-failed":
       return { ...pr, ci: "failed", checkedAt: Date.now() };
     case "push":
-      return { ...pr, ci: "pending", checkedAt: Date.now() };
+      return withHead({ ...pr, ci: "pending", checkedAt: Date.now() }, event.head);
     default:
       return undefined;
   }
@@ -253,6 +270,7 @@ export function normalizeGoalPrs(value: unknown): GoalPr[] | undefined {
       typeof pr.url === "string" &&
       ["open", "merged", "closed"].includes(pr.state) &&
       (pr.ci === null || ["green", "pending", "failed"].includes(pr.ci)) &&
+      (pr.head === undefined || commitOid(pr.head) !== undefined) &&
       Number.isFinite(pr.checkedAt),
   );
   return prs.slice(0, MAX_GOAL_PRS);
