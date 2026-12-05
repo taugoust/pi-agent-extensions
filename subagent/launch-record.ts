@@ -1,0 +1,113 @@
+import { TuiWorkerStore } from "./tui-worker-store.ts";
+
+/** The manager's durable decision. Failure is decided only after process death. */
+export type LaunchRecord =
+  | { rec: "launching"; epoch: string; deadline: number }
+  | { rec: "started"; confirmedBy: string }
+  | { rec: "failed"; started: boolean; noEffect: boolean };
+
+export type InitialDispatch = "dispatched" | "queued" | "notDispatched" | "none";
+
+/** Read offline. Unreadable or ambiguous evidence throws rather than proving no effect. */
+export function readInitialDispatch(directory: string, childId: string): InitialDispatch {
+  const requestId = `initial:${childId}`;
+  const state = new TuiWorkerStore(directory).readState(false);
+  // The protocol request ID is initial:<childId>. The server namespaces model requests.
+  const key = `model:${requestId}`;
+  if (!Object.hasOwn(state.receipts, key)) return "none";
+  const receipt = state.receipts[key];
+  const response = receipt?.response;
+  if (
+    !receipt ||
+    typeof receipt.digest !== "string" ||
+    !response ||
+    response.protocol !== 1 ||
+    response.requestId !== requestId ||
+    typeof response.ok !== "boolean"
+  ) {
+    throw new Error("Initial prompt dispatch is undecided");
+  }
+  if (response.ok && response.receipt === "accepted") return "dispatched";
+  if (response.ok && response.receipt === "queued") return "queued";
+  if (!response.ok && response.receipt === "failed") return "notDispatched";
+  if (
+    !response.ok &&
+    (response.data as { status?: string } | undefined)?.status === "not_dispatched"
+  )
+    return "notDispatched";
+  throw new Error("Initial prompt dispatch is undecided");
+}
+
+export function launchStarted(record: LaunchRecord): boolean {
+  return record.rec === "started" || (record.rec === "failed" && record.started);
+}
+
+/** Failure intent is transient. A restarted observer decides again from durable evidence. */
+export type LaunchState = { launch: LaunchRecord; failing: boolean };
+export type LaunchEvidence = {
+  epoch: string;
+  dispatch: InitialDispatch;
+  processAlive: boolean;
+};
+
+export function doBegin(epoch: string, deadline: number): LaunchState {
+  if (!epoch || !Number.isSafeInteger(deadline) || deadline < 0)
+    throw new Error("Invalid launch identity or deadline");
+  return { launch: { rec: "launching", epoch, deadline }, failing: false };
+}
+
+export function canConfirm(state: LaunchState, evidence: LaunchEvidence): boolean {
+  return state.launch.rec === "launching" && !state.failing && evidence.dispatch === "dispatched";
+}
+
+export function doConfirm(state: LaunchState, evidence: LaunchEvidence): LaunchState {
+  if (!canConfirm(state, evidence)) throw new Error("Launch dispatch is not confirmed");
+  return { launch: { rec: "started", confirmedBy: evidence.epoch }, failing: false };
+}
+
+export function canFail(state: LaunchState, evidence: LaunchEvidence): boolean {
+  return (
+    state.launch.rec === "launching" &&
+    !state.failing &&
+    (state.launch.epoch === evidence.epoch || evidence.processAlive)
+  );
+}
+
+export function doFail(state: LaunchState, evidence: LaunchEvidence): LaunchState {
+  if (!canFail(state, evidence)) throw new Error("Launch cannot fail in this epoch");
+  return { launch: state.launch, failing: true };
+}
+
+/** The caller must stop the process and then obtain fresh receipt evidence. */
+export function canStopFailed(state: LaunchState, evidence: LaunchEvidence): boolean {
+  return state.launch.rec === "launching" && state.failing && !evidence.processAlive;
+}
+
+export function doStopFailed(state: LaunchState, evidence: LaunchEvidence): LaunchState {
+  if (!canStopFailed(state, evidence)) throw new Error("Failed launch process is not stopped");
+  const started = evidence.dispatch === "dispatched";
+  return { launch: { rec: "failed", started, noEffect: !started }, failing: false };
+}
+
+export function canAdopt(state: LaunchState, evidence: LaunchEvidence): boolean {
+  return (
+    state.launch.rec === "launching" &&
+    state.launch.epoch !== evidence.epoch &&
+    !state.failing &&
+    evidence.dispatch !== "dispatched" &&
+    !evidence.processAlive
+  );
+}
+
+export function doAdopt(state: LaunchState, evidence: LaunchEvidence): LaunchState {
+  if (!canAdopt(state, evidence)) throw new Error("Launch cannot be adopted");
+  return { launch: { rec: "failed", started: false, noEffect: true }, failing: false };
+}
+
+export function resumable(record: LaunchRecord, processAlive: boolean): boolean {
+  return (
+    record.rec !== "launching" &&
+    !processAlive &&
+    (launchStarted(record) || (record.rec === "failed" && record.noEffect))
+  );
+}
