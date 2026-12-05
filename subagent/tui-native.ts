@@ -3540,12 +3540,14 @@ export class TuiNativeManager {
     let stopped = false;
     try {
       const m = this.manifest(c);
+      const epoch = parentEpoch();
+      const needsLiveProcess = !this.failingLaunches.has(c) && c.launch.epoch !== epoch;
       const processAlive =
-        m?.panePid && m.paneProcessToken
+        needsLiveProcess && m?.panePid && m.paneProcessToken
           ? await processIsAlive(m.panePid, m.paneProcessToken)
           : false;
       const evidence = {
-        epoch: parentEpoch(),
+        epoch,
         dispatch: "none" as InitialDispatch,
         processAlive: !!processAlive,
       };
