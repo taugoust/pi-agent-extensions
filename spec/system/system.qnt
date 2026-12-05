@@ -1,4 +1,4 @@
-// The top-level system model. See state.qnt for the actors, the state and every move, and
+// The top-level system model. See systemState.qnt for the actors, the state and every move, and
 // README.md for the rules in plain English.
 //
 // Checks:
@@ -6,7 +6,7 @@
 //   atRestClean  once the harness and Paseo have nothing left to do, nothing is left over
 //   witnesses    each `w_` invariant is expected to FAIL, which proves its state is reachable
 module system {
-  import state.* from "./state"
+  import systemState.* from "./systemState"
 
   var s: S
   // The state before the last move, for rules about what a move may change.
@@ -22,6 +22,8 @@ module system {
   // ---------------------------------------------------------------- Sessions
   action launch(p: str, c: str, tree: bool, goal: bool): bool =
     move("launch", canLaunch(s, p, c, goal), doLaunch(s, p, c, tree, goal))
+  action prepareTree(c: str): bool = move("prepareTree", canPrepareTree(s, c), doPrepareTree(s, c))
+  action launchFail(c: str): bool = move("launchFail", canLaunchFail(s, c), doLaunchFail(s, c))
   action startJob(o: str, j: str): bool =
     move("startJob", canStartJob(s, o, j), doStartJob(s, o, j))
   action readJob(j: str): bool = move("readJob", canReadJob(s, j), doReadJob(s, j))
@@ -37,6 +39,7 @@ module system {
   // ---------------------------------------------------------------- Parent or user
   action cancel(a: str, c: str): bool = move("cancel", canCancel(s, a, c), cancelTree(s, c))
   action resume(a: str, c: str): bool = move("resume", canResume(s, a, c), doResume(s, c))
+  action prompt(a: str, c: str): bool = move("prompt", canPrompt(s, a, c), doPrompt(s, c))
 
   // ---------------------------------------------------------------- User
   action userEnd(c: str): bool = move("userEnd", canUserEnd(s, c), doUserEnd(s, c))
@@ -49,6 +52,11 @@ module system {
     move("userPauseGoal", canUserPauseGoal(s, c), doPauseGoal(s, c))
   action userResumeGoal(c: str): bool =
     move("userResumeGoal", canUserResumeGoal(s, c), doResume(s, c))
+
+  action userCompleteGoal(c: str): bool =
+    move("userCompleteGoal", canUserCompleteGoal(s, c), doUserCompleteGoal(s, c))
+  action userClearGoal(c: str): bool =
+    move("userClearGoal", canUserClearGoal(s, c), doUserClearGoal(s, c))
 
   // ---------------------------------------------------------------- Harness
   action start(c: str): bool = move("start", canStart(s, c), doStart(s, c))
@@ -65,6 +73,7 @@ module system {
   action paseoSync(c: str): bool = move("paseoSync", canPaseoSync(s, c), doPaseoSync(s, c))
 
   // ---------------------------------------------------------------- Environment
+  action goalWake(c: str): bool = move("goalWake", canGoalWake(s, c), doGoalWake(s, c))
   action crash(c: str): bool = move("crash", canCrash(s, c), doCrash(s, c))
   action jobExit(j: str): bool = move("jobExit", canJobExit(s, j), doJobExit(s, j))
   action merge(c: str): bool = move("merge", canMerge(s, c), doMerge(s, c))
@@ -80,6 +89,7 @@ module system {
     any {
       launch(p, c, tree, goal), startJob(p, j), readJob(j), work(c), commit(c), endTurn(c, o),
       goalComplete(c), keep(p, c), release(p, c), parentReap(p, c), cancel(p, c), resume(p, c),
+      prompt(p, c),
     }
   }
 
@@ -88,7 +98,8 @@ module system {
     nondet j = JOBS.oneOf()
     any {
       cancel(USER, c), resume(USER, c), userEnd(c), paseoArchive(c), userReapJob(j),
-      userRemoveTree(c), userPauseGoal(c), userResumeGoal(c),
+      userRemoveTree(c), userPauseGoal(c), userResumeGoal(c), prompt(USER, c),
+      userCompleteGoal(c), userClearGoal(c),
     }
   }
 
@@ -96,7 +107,8 @@ module system {
     nondet c = WORKERS.oneOf()
     nondet j = JOBS.oneOf()
     any {
-      start(c), deliver(c), wakeIdle(c), goalRecover(c), goalGiveUp(c), orphanStop(c),
+      start(c), prepareTree(c), launchFail(c), deliver(c), wakeIdle(c),
+      goalRecover(c), goalGiveUp(c), orphanStop(c),
       autoReap(c), stopJob(j), jobAutoReap(j),
       treeAutoRemove(c), paseoSync(c),
     }
@@ -105,13 +117,19 @@ module system {
   action environmentStep = {
     nondet c = WORKERS.oneOf()
     nondet j = JOBS.oneOf()
-    any { crash(c), jobExit(j), merge(c) }
+    any { crash(c), jobExit(j), merge(c), goalWake(c) }
   }
 
   // The user acts rarely, the harness often, so runs reach rest and also deep trees.
   action step = any {
     sessionStep, sessionStep, harnessStep, harnessStep, environmentStep, userStep,
   }
+
+  // A guarded reachable prefix gives the rare orphan-stop witness a live nested pair.
+  // Safety and rest checks still start from the empty initial state.
+  action orphanWitnessInit = init
+    .then(launch(ROOT, "w1", false, false)).then(start("w1"))
+    .then(launch("w1", "w2", false, false)).then(start("w2"))
 
   // ---------------------------------------------------------------- Safety
   pure def was(x: S, c: str): Phase = x.workers.get(c).phase
@@ -123,17 +141,21 @@ module system {
   val goalCompletesMerged = WORKERS.forall(c => {
     val x = wk(s, c)
     (prev.workers.get(c).goal != Complete and x.goal == Complete)
-      implies (not(x.tree.present) or (x.tree.merged and not(x.tree.dirty)))
+      implies (last == "userCompleteGoal"
+        or not(x.tree.present) or (x.tree.merged and not(x.tree.dirty)))
   })
 
   // A cancelled worker stays stopped until someone resumes it. Nothing it was waiting for, like
   // a job that cancel stopped, starts a new turn.
-  val cancelledStaysStopped = WORKERS.forall(c =>
+  val cancelledStaysStopped = WORKERS.forall(c => and {
+    was(s, c) == Cancelled implies not(canGoalRecover(s, c)),
     was(prev, c) == Cancelled implies or {
       was(s, c) == Cancelled,
       was(s, c) == Reaped,
       was(s, c) == Launching and Set("resume", "userResumeGoal").contains(last),
-    })
+      was(s, c) == Running and last == "prompt",
+    },
+  })
 
   // A reaped worker leaves nothing behind: no pane, no Paseo agent, no jobs, no children.
   val reapedLeavesNothing = WORKERS.forall(c => was(s, c) == Reaped implies and {

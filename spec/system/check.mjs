@@ -8,6 +8,7 @@
 // 3. Simulates random runs against the safety rules and the "nothing left over" rule.
 // 4. Expects each witness invariant to be violated, which proves its state is reachable.
 // 5. Plants one bug at a time (mutations.json) and expects the named rule to catch it.
+// 6. Checks every sampled lifecycle edge through the refinement mapping and reviews differences.
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -21,6 +22,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runRefinement } from "./refines/check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -70,13 +72,15 @@ function quint(args, cwd = here) {
   return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
-function simulate(invariant, cwd = here) {
+function simulate(invariant, cwd = here, initializer = "init") {
   const result = quint(
     [
       "run",
       "system.qnt",
       "--invariant",
       invariant,
+      "--init",
+      invariant === "w_orphanStopped" ? "orphanWitnessInit" : initializer,
       "--max-steps",
       steps,
       "--max-samples",
@@ -110,8 +114,22 @@ for (const file of readdirSync(here)
   record("typecheck", file, "ok", result.status === 0 ? "ok" : result.output.trim());
 }
 
-const tests = quint(["test", "scenarios.qnt", "--backend", "rust"]);
-record("test", "scenarios.qnt", "ok", tests.status === 0 ? "ok" : tests.output.slice(-4000));
+const tests = quint(["test", "systemScenarios.qnt", "--backend", "rust"]);
+record("test", "systemScenarios.qnt", "ok", tests.status === 0 ? "ok" : tests.output.slice(-4000));
+const refinementTypes = quint(["typecheck", "refines/lifecycle.qnt"]);
+record(
+  "typecheck",
+  "refines/lifecycle.qnt",
+  "ok",
+  refinementTypes.status === 0 ? "ok" : refinementTypes.output.slice(-4000),
+);
+const refinementTests = quint(["test", "refines/scenarios.qnt", "--backend", "rust"]);
+record(
+  "refines",
+  "scenarios.qnt",
+  "ok",
+  refinementTests.status === 0 ? "ok" : refinementTests.output.slice(-4000),
+);
 
 // One run checks every safety rule. Only a violation is worth naming rule by rule.
 const safety = simulate("safety");
@@ -135,7 +153,7 @@ for (const mutation of mutations) {
     writeFileSync(path, source);
     const caught = stale
       ? "target changed"
-      : simulate(mutation.invariant, dir) === "violated"
+      : simulate(mutation.invariant, dir, mutation.init) === "violated"
         ? "caught"
         : "missed";
     record("mutation", mutation.name, "caught", caught);
@@ -143,6 +161,8 @@ for (const mutation of mutations) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+report.refinement = runRefinement({ samples, steps, seed, record });
 
 if (outDir) {
   mkdirSync(outDir, { recursive: true });

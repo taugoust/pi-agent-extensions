@@ -1,7 +1,7 @@
 [
   {
     "name": "only completed workers are reaped on their own (pae#437)",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [
       [
         "reapable(s, c) and (parentGone(s, c) or",
@@ -12,13 +12,13 @@
   },
   {
     "name": "reaping a worker leaves its jobs behind (pae#436)",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [["if (ids.contains(job(s, j).owner) and job(s, j).phase != NoJob)", "if (false)"]],
     "invariant": "reapedLeavesNothing"
   },
   {
     "name": "a killed job's exit wakes its cancelled worker (pae#435)",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [
       ["if (sub.contains(job(s, j).owner) and job(s, j).phase == JobRunning)", "if (false)"],
       [
@@ -30,7 +30,7 @@
   },
   {
     "name": "Paseo's pill only adds rows and never updates them (paseo#46)",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [
       [
         ".pill != pillTruth(wk(s, c).phase)",
@@ -41,13 +41,13 @@
   },
   {
     "name": "a parent waits forever after the user ends its last child",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [["bool = waitsForNothing(s, c)", "bool = false"]],
     "invariant": "atRestClean"
   },
   {
     "name": "a dead worker's jobs keep running",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [
       ["job(s, j).phase == JobRunning and o != ROOT and not(isAlive(wk(s, o).phase))", "false"]
     ],
@@ -55,7 +55,8 @@
   },
   {
     "name": "orphans keep running after their parent is gone",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
+    "init": "orphanWitnessInit",
     "replace": [
       [
         "pure def canOrphanStop(s: S, c: str): bool = isAlive(wk(s, c).phase) and parentGone(s, c)",
@@ -66,7 +67,7 @@
   },
   {
     "name": "a Goal keeps running after its coordinator stops",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [
       [
         "      else if (x.goal == Active and not(isAlive(p))) Paused\n",
@@ -77,13 +78,13 @@
   },
   {
     "name": "a Goal completes with unmerged work",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [["and x.phase == Running and workMerged", "and x.phase == Running"]],
     "invariant": "goalCompletesMerged"
   },
   {
     "name": "a dirty worktree is removed on its own",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [
       [
         "t.present and wk(s, c).phase == Reaped and t.merged and not(t.dirty)",
@@ -94,13 +95,19 @@
   },
   {
     "name": "the harness restarts a crashing Goal forever",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [["wk(s, c).crashes < GOAL_RESTARTS and stopped", "stopped"]],
     "invariant": "goalRestartsBounded"
   },
   {
+    "name": "a cancelled recovery restarts on its own",
+    "file": "systemState.qnt",
+    "replace": [["      else if (x.goal == Recovering and p == Cancelled) Paused\n", ""]],
+    "invariant": "cancelledStaysStopped"
+  },
+  {
     "name": "a crashed Goal is never restarted",
-    "file": "state.qnt",
+    "file": "systemState.qnt",
     "replace": [
       ["      if (x.goal == Active and p == Lost) Recovering\n", "      if (false) Recovering\n"]
     ],

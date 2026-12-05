@@ -5,9 +5,10 @@ the whole system: workers, background jobs, worktrees, Goals and Paseo. The othe
 describe single parts in much more detail. Where one of them disagrees with this model, one of the
 two is wrong.
 
-`state.qnt` has the state and every move. `system.qnt` has the actions, the rules and the witnesses.
-`scenarios.qnt` tells short stories step by step. Run the checks with
-`nix develop .#quint --command node spec/system/check.mjs`.
+`systemState.qnt` has the state and every move. `system.qnt` has the actions, rules and witnesses.
+`systemScenarios.qnt` tells short stories step by step. Their module names are `systemState`,
+`system` and `systemScenarios`, so they can be imported alongside the lifecycle model. Run the
+checks with `nix develop .#quint --command node spec/system/check.mjs`.
 
 ## Actors
 
@@ -21,20 +22,24 @@ two is wrong.
 
 ## A worker's life
 
-Unborn, then Launching, Running, and possibly Waiting while its own jobs or children finish. It ends
-as Finished (with an outcome), Cancelled or Lost (its process died). Reaped means cleaned up. A
-Cancelled, Lost, Finished or Reaped worker can be resumed, which starts a new attempt from its saved
-conversation.
+Unborn, then Launching, Running, and possibly Waiting while its own jobs or children finish, or its
+Goal awaits an event. It ends as Finished (with an outcome), Cancelled or Lost (its process died).
+Reaped means cleaned up. A Cancelled, Lost, Finished or Reaped worker can be resumed, which starts a
+new attempt from its saved conversation. A retained ended or waiting worker can also receive a
+deliberate prompt. A recorded launch can acquire its checkout later and can fail before its first
+turn.
 
 ## Rules
 
 1. Only a session in a turn starts work. A waiting, stopped or gone worker launches nothing.
-2. A turn that ends while its jobs or children still run makes the worker wait. A job exit or a
-   child's result gives it a new turn.
-3. A waiting worker with nothing left to wait for gets a new turn. This happens when the user ends
-   its last child or job.
+2. A turn that ends while its jobs or children still run makes the worker wait. An active Goal's
+   coordinator also waits for outside events. A job exit, child's result or Goal event gives it a
+   new turn.
+3. A waiting worker with nothing left to wait for gets a new turn, unless its Goal awaits an event.
+   This happens when the user ends its last child or job.
 4. Cancelling a worker cancels everything under it and stops their jobs.
-5. A cancelled worker stays stopped until someone resumes it. A stopped job's exit doesn't wake it.
+5. A cancelled worker stays stopped until someone resumes or prompts it. A stopped job's exit
+   doesn't wake it.
 6. A worker whose parent is gone stops itself and everything under it.
 7. A dead worker's running jobs are stopped.
 8. The final result goes to the parent. Once the parent has it, or the parent is gone, the worker is
@@ -48,7 +53,8 @@ conversation.
 12. A Goal runs only while its coordinator does. Stopping the coordinator pauses the Goal, and
     resuming the Goal resumes the coordinator. If the coordinator crashes, the harness restarts it
     up to twice, then pauses the Goal and tells the user. A Goal completes only with its work
-    merged. Only the root chat starts Goals.
+    merged, unless the user explicitly overrides the gate. The user can clear a paused Goal. Only
+    the root chat starts Goals.
 13. Ending a worker from Paseo's pill is the same as the user ending it in Pi: it and everything
     under it are cancelled and reaped through the harness.
 14. Paseo's pill shows what each worker is doing: working while it launches, runs or waits, done
@@ -63,10 +69,44 @@ conversation.
 - **Nothing left over** (`atRestClean`) checks rule 15 in every state where the harness and Paseo
   have nothing left to do. That catches cleanup that never happens, which a plain safety rule can't.
 - **Witnesses** prove that interesting states can be reached, like a reaped grandchild or a resumed
-  Goal.
+  Goal. The rare orphan-stop witness uses a guarded reachable parent-and-child prefix.
 - **Mutations** plant real bugs and expect a rule to catch them. They include today's issues:
   pae#435 (a cancelled worker wakes up), pae#436 (reap leaves jobs behind), pae#437 (only completed
   workers are reaped) and paseo#46 (the pill keeps old rows as working).
+
+## Lifecycle refinement
+
+`refines/lifecycle.qnt` imports the unchanged lifecycle model and maps its tasks to workers. Its
+ghost `before` stores the state before each lifecycle move. The raw invariant is
+`systemState::stepAllowed(abs(before), abs(s))`. `stepAllowed` enumerates every guarded system move
+and stutter in one place. Equality goes through `view`, which omits Paseo, retention choices,
+restart counters and outcomes outside Finished. A Finished outcome is never hidden.
+
+The mapping comments explain attempt phases, parentage, Goal launch intents, jobs and trees. The
+saved Goal becomes visible with its coordinator. A borrower has no separate tree in this model. A
+process crash is visible when the lifecycle manager observes death, not when ground truth changes.
+Locks, epochs, watches, requests and parent restarts are invisible.
+
+The `refines` check inspects every edge of random walks, including the edges after a disagreement.
+It runs the full lifecycle step and four focused steps. Coordinator and job walks use guarded launch
+prefixes to start in reachable deep states. Quint's sequential observer records a snapshot after
+each actual step. Capture-only trace states are skipped. Explicit stutters keep finite lifecycle
+deadlocks from aborting the observer. `observationAccurate` checks the recorded answer against the
+raw refinement invariant.
+
+`refines/lifecycle-expected.json` reviews design changes, open questions and narrowly scoped mapping
+limits. The parent explicitly added that third class to the original acceptance criterion. Keys name
+a lifecycle move, changed observable fields with multiplicity, and worker phase and Goal
+transitions. A new move, field combination or phase context fails the check. A reviewed difference
+never counts as a real-system-move witness. A seeded run reports stale keys without failing because
+random walks need not reach every known difference. `--out DIR` retains full before and after
+examples in the report. Different seeds and deeper walks use the same flags as the system check,
+such as `--seed 0xcafe --steps 100 --samples 2000`.
+
+`refines/scenarios.qnt` deterministically shows launch, first prompt, delivery and reap mapping to
+real, non-stuttering system moves. It also checks that worker phases and Finished outcomes stay
+observable. See `refines/DISAGREEMENTS.md` for classifications, examples and source evidence. The
+random walks are finite coverage, not a proof or a liveness refinement.
 
 ## Not in the model yet
 
