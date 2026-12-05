@@ -225,6 +225,17 @@ export class TuiWorkerServer {
         : currentVerification(this.state.verification, this.verificationIdentity(), gates);
     return verificationSummary(record);
   }
+  /**
+   * Recheck after each awaited reap step. The worker may have started work or asked the
+   * parent for an idle decision while the reap waited. Either one keeps the worker alive.
+   */
+  private reapNoLongerIdle(): boolean {
+    if (this.reapInterrupted) return true;
+    if (this.state.active) return true;
+    if (this.idleDecisions.size > 0) return true;
+    if (!this.adapter.isIdle()) return true;
+    return this.closing || this.failed;
+  }
   get sealed(): boolean {
     return this.state.sealed || this.closing || this.failed;
   }
@@ -1751,13 +1762,7 @@ export class TuiWorkerServer {
       );
       if (!artifact)
         throw new Error("Child-local job cleanup did not preserve a verification report");
-      if (
-        this.reapInterrupted ||
-        this.state.active ||
-        !this.adapter.isIdle() ||
-        this.closing ||
-        this.failed
-      ) {
+      if (this.reapNoLongerIdle()) {
         throw new Error("Worker activity changed during job cleanup; refusing reap");
       }
       if (this.manifest.cleanupWorktreesOnReap === true) {
@@ -1774,13 +1779,7 @@ export class TuiWorkerServer {
           retainedAt: new Date().toISOString(),
           report: { ...(readPrivateJson(artifact) as any).report, worktrees },
         });
-        if (
-          this.reapInterrupted ||
-          this.state.active ||
-          !this.adapter.isIdle() ||
-          this.closing ||
-          this.failed
-        )
+        if (this.reapNoLongerIdle())
           throw new Error("Worker activity changed during worktree cleanup; refusing reap");
       }
       if (r.force === true && this.manifest.verification?.length) {
