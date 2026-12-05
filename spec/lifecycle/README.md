@@ -97,7 +97,7 @@ The other is the launch intent the Goal writes before it launches.
 | Move                 | Guard                                                                                           | Effect                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | start, resume        | stopped, no intent, previous coordinator proven stopped                                         | writes `LaunchIntent(n)` for the next attempt number |
-| commit launch        | attempt `n` took its first prompt                                                               | records `n`, Active, new activation                  |
+| commit launch        | attempt `n` took its first prompt and its process is alive                                      | records `n`, Active, new activation                  |
 | reconcile            | attempt `n` is proven stopped, or was never created and the epoch that wrote the intent is gone | clears the intent. The Goal can try again            |
 | resume live          | stopped, recorded coordinator idle and alive                                                    | Active in the same process                           |
 | pause, block, budget | Active                                                                                          | stops the Goal and ends the turn in the same step    |
@@ -241,6 +241,15 @@ watches is still going (`background-job/manager.ts` `reapSessionLocked` and
 `background-job/index.ts` `prepareReap`). The model used to end them at seal instead, so its seal
 now waits for them. A worker that crashes in a run after its first one shows the earlier run's
 result instead of lost (#380). The `w_laterRunLost` witness reaches it in every default run.
+
+Seed `0x398b7fd686f6` exposed a model mistake. A coordinator could die while its parent was down and
+still commit its launch after the restart, because `canCommitLaunch` checked Running but not the
+process. Commit now requires a live process. The `launchDiesAcrossRestartTest` scenario refuses that
+commit, observes Lost and reconciles the intent so Start can retry. Recovery reaches the same clean
+result. The real registry's stuck unrecorded Start is already #367, not a new bug. The adapter only
+reports `launch-lost-on-parent-restart` for a still live launch with a pending Start or Resume. An
+attempts adapter startup timeout (`launch-failed`) from the original run did not reproduce on
+replay.
 
 Before this round the tests caught 8 of the first 19 bugs. They now catch 17 of 18. The one they
 miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a
