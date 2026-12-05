@@ -1,0 +1,128 @@
+[
+  {
+    "name": "only completed workers are reaped on their own (pae#437)",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "reapable(s, c) and (parentGone(s, c) or (wk(s, c).delivered and not(wk(s, c).keep)))",
+        "reapable(s, c) and wk(s, c).outcome == Completed and (parentGone(s, c) or (wk(s, c).delivered and not(wk(s, c).keep)))"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "reaping a worker leaves its jobs behind (pae#436)",
+    "file": "state.qnt",
+    "replace": [["if (ids.contains(job(s, j).owner) and job(s, j).phase != NoJob)", "if (false)"]],
+    "invariant": "reapedLeavesNothing"
+  },
+  {
+    "name": "a killed job's exit wakes its cancelled worker (pae#435)",
+    "file": "state.qnt",
+    "replace": [
+      ["if (sub.contains(job(s, j).owner) and job(s, j).phase == JobRunning)", "if (false)"],
+      [
+        "if (id != ROOT and wk(s, id).phase == Waiting)",
+        "if (id != ROOT and Set(Waiting, Cancelled).contains(wk(s, id).phase))"
+      ]
+    ],
+    "invariant": "cancelledStaysStopped"
+  },
+  {
+    "name": "Paseo's pill only adds rows and never updates them (paseo#46)",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "pure def canPaseoSync(s: S, c: str): bool = wk(s, c).pill != pillTruth(wk(s, c).phase)",
+        "pure def canPaseoSync(s: S, c: str): bool = wk(s, c).pill == NotListed and pillTruth(wk(s, c).phase) != NotListed"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "a parent waits forever after the user ends its last child",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "  pure def canWakeIdle(s: S, c: str): bool =\n    wk(s, c).phase == Waiting",
+        "  pure def canWakeIdle(s: S, c: str): bool =\n    false and wk(s, c).phase == Waiting"
+      ],
+      [
+        "isAlive(x.phase) and not(canWakeIdle(s, c)),",
+        "isAlive(x.phase) and not(x.phase == Waiting and runningJobsOf(s, c).size() == 0 and liveChildren(s, c).size() == 0),"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "a dead worker's jobs keep running",
+    "file": "state.qnt",
+    "replace": [
+      ["job(s, j).phase == JobRunning and o != ROOT and not(isAlive(wk(s, o).phase))", "false"]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "orphans keep running after their parent is gone",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "pure def canOrphanStop(s: S, c: str): bool = isAlive(wk(s, c).phase) and parentGone(s, c)",
+        "pure def canOrphanStop(s: S, c: str): bool = false"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "a Goal keeps running after its coordinator stops",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "      else if (x.goal == Active and not(isAlive(p))) Paused\n",
+        "      else if (false) Paused\n"
+      ]
+    ],
+    "invariant": "goalNeedsCoordinator"
+  },
+  {
+    "name": "a Goal completes with unmerged work",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "x.goal == Active and x.phase == Running and (not(x.tree.present) or (x.tree.merged and not(x.tree.dirty)))",
+        "x.goal == Active and x.phase == Running"
+      ]
+    ],
+    "invariant": "goalCompletesMerged"
+  },
+  {
+    "name": "a dirty worktree is removed on its own",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "t.present and wk(s, c).phase == Reaped and t.merged and not(t.dirty)",
+        "t.present and wk(s, c).phase == Reaped"
+      ]
+    ],
+    "invariant": "treeKeepsWork"
+  },
+  {
+    "name": "the harness restarts a crashing Goal forever",
+    "file": "state.qnt",
+    "replace": [
+      [
+        "wk(s, c).goal == Recovering and wk(s, c).crashes < GOAL_RESTARTS and stopped",
+        "wk(s, c).goal == Recovering and stopped"
+      ]
+    ],
+    "invariant": "goalRestartsBounded"
+  },
+  {
+    "name": "a crashed Goal is never restarted",
+    "file": "state.qnt",
+    "replace": [
+      ["      if (x.goal == Active and p == Lost) Recovering\n", "      if (false) Recovering\n"]
+    ],
+    "invariant": "crashedGoalRecovers"
+  }
+]
