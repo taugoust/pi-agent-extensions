@@ -101,7 +101,8 @@ What a new attempt gets:
 Both managers save the record alongside the old `started` field. The initial prompt returns at queue
 time without setting `started`. Observe confirms from the saved dispatch receipt, even after the
 worker ended. Old started attempts stay started. Old stopped attempts without a start stay undecided
-during migration.
+during migration. A TUI chain step saves its resolved task before dispatch, so a no-effect retry
+keeps the original predecessor report even if the report later changes.
 
 `failing` is not saved. A failed record requires proof that the process has stopped and a fresh
 receipt read after that stop. If stopping fails, the attempt stays launching and does not send its

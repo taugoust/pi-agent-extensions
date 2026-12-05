@@ -306,6 +306,7 @@ type Child = {
   spec: Spec;
   resumeSessionFile?: string;
   resumeMessage?: string;
+  resolvedTask?: string;
   compactBeforePrompt?: boolean;
   state:
     | "pending"
@@ -741,6 +742,8 @@ export class TuiNativeManager {
   private restoreGroup(group: Group): void {
     delete group.reaping;
     for (const child of group.children) {
+      if (child.resolvedTask !== undefined && typeof child.resolvedTask !== "string")
+        throw new Error("Invalid saved resolved task");
       restoreLaunchRecord(
         child,
         group.parentOwnerToken || "legacy",
@@ -3123,7 +3126,12 @@ export class TuiNativeManager {
     try {
       if (c.spec.worktree && !c.reaped) await releaseWorktree(owner, c.taskId, c.childId);
       return await this.launch(
-        { ...c.spec, displayName: this.canonicalTitle(c), background: true },
+        {
+          ...c.spec,
+          task: this.resolvedTask(c),
+          displayName: this.canonicalTitle(c),
+          background: true,
+        },
         owner,
         c.spec.cwd,
         signal,
@@ -3258,6 +3266,19 @@ export class TuiNativeManager {
     this.notifyActivity(g, c, sequence);
     return dispatch;
   }
+  private resolvedTask(c: Child): string {
+    if (c.resolvedTask !== undefined) return c.resolvedTask;
+    const group = [...this.groups.values()].find((item) => item.children.includes(c));
+    if (group?.mode !== "chain") {
+      c.resolvedTask = c.spec.task;
+      return c.resolvedTask;
+    }
+    const index = group.children.indexOf(c);
+    const previous = index > 0 ? group.children[index - 1].report : undefined;
+    const text = previous ? messageText((readPrivateJson(previous) as any).assistant) : "";
+    c.resolvedTask = c.spec.task.replaceAll("{previous}", text);
+    return c.resolvedTask;
+  }
   private async startPrompt(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
     if (
       this.closed ||
@@ -3281,11 +3302,8 @@ export class TuiNativeManager {
       this.save(g);
       return;
     }
-    const index = g.children.indexOf(c);
-    const previous =
-      index > 0 && g.children[index - 1].report
-        ? messageText((readPrivateJson(g.children[index - 1].report!) as any).assistant)
-        : "";
+    this.resolvedTask(c);
+    this.save(g);
     if (c.compactBeforePrompt) {
       const compacted = await callTuiWorker(
         m,
@@ -3298,7 +3316,7 @@ export class TuiNativeManager {
     const task = c.resumeSessionFile
       ? `Continue the retained session, not a new assignment. ` +
         `Latest parent instruction: ${c.resumeMessage ?? "Continue from the saved checkpoint."}`
-      : (g.mode === "chain" ? c.spec.task.replaceAll("{previous}", previous) : c.spec.task) +
+      : this.resolvedTask(c) +
         (c.resumeMessage ? `\n\nLatest parent instruction: ${c.resumeMessage}` : "");
     const prompt =
       `Task: ${task}\n\nAcceptance criteria: ${JSON.stringify(c.spec.acceptance ?? [])}\n` +
@@ -3390,6 +3408,8 @@ export class TuiNativeManager {
                 throw new Error("Current launcher does not match retained group authority");
               g.launcher = contract.launcher; // disk executable paths never authorize new launches
               const roleModel = this.resolveRoleModel(c.spec.model);
+              this.resolvedTask(c);
+              this.save(g);
               launchRequested = true;
               const manifest = await this.tmux.launch({
                 directory: c.directory,

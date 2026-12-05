@@ -167,6 +167,7 @@ function save(g) {
 Object.assign(manager, {
   tmux,
   owner: config.owner,
+  groups: new Map(),
   closed: false,
   reapReserved: false,
   ready: () => true,
@@ -183,6 +184,7 @@ Object.assign(manager, {
 
 function load(id) {
   const g = JSON.parse(fs.readFileSync(groupFile(id), "utf8"));
+  manager.groups.set(g.id, g);
   return g;
 }
 
