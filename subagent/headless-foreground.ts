@@ -1860,12 +1860,15 @@ export class HeadlessForegroundManager {
     const reason = error instanceof Error ? error.message : String(error);
     try {
       const manifest = this.manifest(child);
+      const epoch = parentEpoch();
+      const needsLiveProcess = !this.failingLaunches.has(child) && child.launch.epoch !== epoch;
       const evidence = {
-        epoch: parentEpoch(),
+        epoch,
         dispatch: "none" as InitialDispatch,
-        processAlive: manifest
-          ? await processIsAlive(manifest.processPid, manifest.processToken)
-          : false,
+        processAlive:
+          needsLiveProcess && manifest
+            ? await processIsAlive(manifest.processPid, manifest.processToken)
+            : false,
       };
       const failing = this.failingLaunches.has(child)
         ? { launch: child.launch, failing: true }

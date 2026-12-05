@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,6 +131,51 @@ async function fixture(headless = false) {
 }
 
 for (const headless of [false, true]) {
+  test(`${headless ? "headless" : "TUI"} keeps failure intent on a read error`, async () => {
+    const f = await fixture(headless);
+    const nativeFs = createRequire(import.meta.url)("node:fs/promises");
+    const readFile = nativeFs.readFile;
+    try {
+      const token = await processIdentity(process.pid);
+      if (headless) {
+        f.manager.manifest = () => ({
+          ...f.manifest,
+          execution: "rpc-headless",
+          processPid: process.pid,
+          processToken: token,
+          runtimePid: process.pid,
+          runtimeProcessToken: token,
+        });
+        f.manager.stopUnreleasedLauncher = async () => {
+          throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
+        };
+      } else {
+        f.manager.tmux.stopFailedStartup = async () => {
+          throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
+        };
+      }
+      nativeFs.readFile = async (path: unknown, ...args: unknown[]) => {
+        if (path === `/proc/${process.pid}/stat`)
+          throw Object.assign(new Error("Unreadable fixture process"), { code: "EACCES" });
+        return readFile(path, ...args);
+      };
+      syncBuiltinESMExports();
+      if (headless) await f.manager.failLaunch(f.group, f.child, new Error("Launch failed"));
+      else await f.manager.failLaunch(f.child, new Error("Launch failed"));
+      assert.equal(f.manager.failingLaunches.has(f.child), true);
+      assert.equal(f.child.launch.rec, "launching");
+      nativeFs.readFile = readFile;
+      syncBuiltinESMExports();
+      await f.manager.observe(f.group, f.child);
+      assert.equal(readInitialDispatch(f.child.directory, f.child.childId), "none");
+      assert.equal(f.sends(), 0);
+    } finally {
+      nativeFs.readFile = readFile;
+      syncBuiltinESMExports();
+      await f.close();
+    }
+  });
+
   test(`${headless ? "headless" : "TUI"} queues without recording an early start`, async () => {
     const f = await fixture(headless);
     try {
