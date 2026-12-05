@@ -432,10 +432,26 @@ class Trace {
       const view = await this.childOf(n);
       return view && (view.started || !ACTIVE.includes(view.status));
     }, LAUNCH_BOUND_MS);
+    if (!ready) throw new Mismatch("launch-stuck", await this.launchDetail(n, key));
     const view = await this.childOf(n);
-    const detail = `${JSON.stringify(view)} ${this.stderr.join("")}`;
-    if (!ready) throw new Mismatch("launch-stuck", detail);
-    if (!view?.started) throw new Mismatch("launch-failed", detail);
+    if (view?.started) return;
+    // A failed launch first stops its group, which marks the child cancelled, then seals the
+    // worker and only then records the failure. Let the call return to see what it reported.
+    await this.launchCallReturned(key);
+    throw new Mismatch("launch-failed", await this.launchDetail(n, key));
+  }
+
+  async launchCallReturned(key) {
+    await waitFor(async () => {
+      await this.snapshot();
+      return this.flights[key]?.state !== "pending";
+    }, LAUNCH_BOUND_MS);
+  }
+
+  async launchDetail(n, key) {
+    const view = await this.childOf(n);
+    const call = JSON.stringify(this.flights[key]);
+    return `${JSON.stringify(view)} call ${call} ${this.stderr.join("")}`;
   }
 
   // ---------------------------------------------------------------- Projection
