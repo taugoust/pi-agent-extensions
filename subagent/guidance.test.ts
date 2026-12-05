@@ -8,10 +8,12 @@ import {
   guidanceTarget,
   requestGuidance,
   guidanceLaunchEnvironment,
+  guidanceRebinding,
   GUIDANCE_ENV,
   validateGuidanceInput,
 } from "./guidance.ts";
 import type { GuidanceRecord, GuidanceInput } from "./guidance.ts";
+import { readBinding, rebindGuidance } from "./guidance-binding.ts";
 
 const input: GuidanceInput = {
   kind: "guidance",
@@ -72,6 +74,33 @@ async function fixture(t: any, owner = "root", upstream?: any) {
   });
   return { broker, root, notices };
 }
+
+test("overlapping rebinds keep one token and do not cancel a pending request", async (t) => {
+  const original = process.env[GUIDANCE_ENV];
+  t.after(() => {
+    if (original === undefined) delete process.env[GUIDANCE_ENV];
+    else process.env[GUIDANCE_ENV] = original;
+  });
+  for (const reverse of [false, true]) {
+    const owner = `overlap-${reverse}`;
+    const { broker, notices } = await fixture(t, owner);
+    const scope = { ...identity(owner), ownerRuntimeEpoch: "earlier-owner" };
+    const first = guidanceRebinding(scope)!;
+    const outcome = requestGuidance(first, "worker-runtime", input).then(
+      (answer) => ({ answer }),
+      (error) => ({ error }),
+    );
+    const record = await notices.next();
+    const second = guidanceRebinding(scope)!;
+    assert.deepEqual(second, first);
+    assert.equal(broker.list()[0].status, "pending");
+    process.env[GUIDANCE_ENV] = JSON.stringify({ ...first, scope });
+    for (const binding of reverse ? [second, first] : [first, second]) rebindGuidance(binding);
+    assert.deepEqual(readBinding(), first);
+    broker.reply(guidanceTarget(record), "overlap-answer", { kind: "guidance", guidance: "Go." });
+    assert.deepEqual(await outcome, { answer: { kind: "guidance", guidance: "Go." } });
+  }
+});
 
 test(
   "terminal history rolls out of the bounded hot journal " + "without a lifetime quota or replay",
