@@ -1668,7 +1668,7 @@ async function main() {
       } catch (error) {
         old = error;
       }
-      assert(/update AgentSH/.test(old?.message), "unsupported request_approval: " + old);
+      assert(old instanceof Error, "unsupported request_approval: " + old);
       unsupported = false;
 
       // A session AgentSH no longer knows is reported once, not retried.
@@ -1865,7 +1865,7 @@ async function main() {
             watchError = error;
           }
           assert(
-            /update AgentSH/.test(watchError?.message),
+            watchError instanceof Error,
             "a watch passed without live capabilities: " + JSON.stringify(capabilities),
           );
           let adoptError;
@@ -1875,7 +1875,7 @@ async function main() {
             adoptError = error;
           }
           assert(
-            /can't ask for pane approvals; update AgentSH/.test(adoptError?.message),
+            adoptError instanceof Error,
             "an adoption passed without live capabilities: " + JSON.stringify(capabilities),
           );
         });

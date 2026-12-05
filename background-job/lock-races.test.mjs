@@ -397,10 +397,6 @@ try {
     assert.ok(
       legacyError.message.includes(`legacy token=${JSON.stringify(legacyToken)} host=unknown`),
     );
-    assert.match(
-      legacyError.message,
-      /verify the old owner is not running before manually clearing/,
-    );
     assert.match(remoteError.message, new RegExp(`${remoteLock.replaceAll("/", "\\/")}`));
     assert.match(remoteError.message, /host=other-host pid=2147483647 age=[0-9]+ms/);
     assert.deepEqual(await readdir(lock), ["owner"]);

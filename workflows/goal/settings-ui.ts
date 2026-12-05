@@ -16,7 +16,7 @@ export async function showGoalSettings(
         runtime.activeGoal
           ? ` Current goal effective limits: ` +
             `${format(effective.automaticTurns)} automatic responses, ` +
-            `${format(effective.noProgressTurns)} repeated no-progress runs; use the goal limit ` +
+            `${format(effective.noProgressTurns)} repeated no-progress runs. Use the goal limit ` +
             `editor for this goal.`
           : ""
       }`,

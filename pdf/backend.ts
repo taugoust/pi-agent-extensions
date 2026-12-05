@@ -372,7 +372,7 @@ class AgentSHPdfBackend implements PdfBackend {
     }
     if (resultWasTruncated(result)) {
       throw new Error(
-        `AgentSH truncated the directory listing for ${path}; use a narrower output directory.`,
+        `AgentSH truncated the directory listing for ${path}. Use a narrower output directory.`,
       );
     }
     const stdout = typeof result.stdout === "string" ? result.stdout : "";
@@ -506,7 +506,7 @@ export function createPdfBackend(
   if (disposition.kind === "unavailable") {
     if (!api) {
       throw new Error(
-        "PDF tools require the AgentSH sandbox extension in this supervised session; refusing to " +
+        "PDF tools require the AgentSH sandbox extension in this supervised session. Refusing to " +
           "access the trusted parent filesystem.",
       );
     }

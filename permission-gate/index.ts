@@ -1478,7 +1478,7 @@ export default function permissionGate(pi: ExtensionAPI) {
         } catch (error) {
           gateStatus(ctx, "error");
           ctx.ui.notify(
-            `Permission prompt mode unavailable; full AgentSH sandbox policy is unchanged: ` +
+            `Permission prompt mode unavailable. Full AgentSH sandbox policy is unchanged: ` +
               `${boundedError(error)}`,
             "error",
           );
@@ -1486,7 +1486,7 @@ export default function permissionGate(pi: ExtensionAPI) {
         }
         gateStatus(ctx, failure ? "error" : "ready");
         ctx.ui.notify(
-          `AgentSH permission prompts ${promptsEnabled() ? "on" : "off"} for this session; ` +
+          `AgentSH permission prompts ${promptsEnabled() ? "on" : "off"} for this session. ` +
             "child workers are updated next and reported separately. " +
             "Authorization remains mandatory." +
             (failure ? ` Failed closed: ${boundedError(failure)}` : ""),
@@ -1499,7 +1499,7 @@ export default function permissionGate(pi: ExtensionAPI) {
         ctx.ui.setStatus("permission-gate", undefined);
         ctx.ui.notify(
           unavailable
-            ? "Full AgentSH mode is selected but its supervisor is unavailable; native Bash is " +
+            ? "Full AgentSH mode is selected but its supervisor is unavailable. Native Bash is " +
                 "blocked"
             : "Legacy permission prompts are suppressed because AgentSH owns this session",
           unavailable ? "error" : "info",
@@ -1612,7 +1612,7 @@ export default function permissionGate(pi: ExtensionAPI) {
           subagentAuthority.deactivate(
             authorityOwner,
             new Error(
-              `Parent Pi session shut down (${reason}); child command authority was revoked`,
+              `Parent Pi session shut down (${reason}). Child command authority was revoked`,
             ),
           );
         }
@@ -1663,7 +1663,7 @@ export default function permissionGate(pi: ExtensionAPI) {
         return {
           block: true,
           reason:
-            "Conflicting AgentSH guard-only and full-supervisor authorities were selected; " +
+            "Conflicting AgentSH guard-only and full-supervisor authorities were selected. " +
             "refusing command execution",
         };
       }
@@ -1701,7 +1701,7 @@ export default function permissionGate(pi: ExtensionAPI) {
             block: true,
             reason:
               "AgentSH Permission Gate allowed the command intent, but full AgentSH mode is " +
-              "unavailable; refusing native command execution",
+              "unavailable. Refusing native command execution",
           };
         }
         authorizeBackgroundStart(event, command, ctx.cwd);
@@ -1725,7 +1725,7 @@ export default function permissionGate(pi: ExtensionAPI) {
       return {
         block: true,
         reason:
-          "Full AgentSH mode is selected but its supervisor is unavailable; refusing native " +
+          "Full AgentSH mode is selected but its supervisor is unavailable. Refusing native " +
           "command execution",
       };
     }
