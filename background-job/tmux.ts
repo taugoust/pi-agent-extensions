@@ -469,9 +469,15 @@ export class TmuxBackend implements JobProcessBackend {
       pid < 1
     )
       return;
-    const guard =
-      `#{&&:#{==:#{@pi_background_job_id},${id}},#{&&:#{==:#{@pi_background_job_token` +
-      `},${ownershipToken}},#{&&:#{==:#{pane_pid},${pid}},#{==:#{window_id},${windowId}}}}}`;
+    // tmux 3.8 empties pane_pid once the pane is dead. A dead pane runs nothing, so its job
+    // id, token and window are enough to know it is the pane this launch created.
+    const runnerPane = `#{||:#{==:#{pane_pid},${pid}},#{&&:#{pane_dead},#{==:#{pane_pid},}}}`;
+    const guard = [
+      `#{==:#{@pi_background_job_id},${id}}`,
+      `#{==:#{@pi_background_job_token},${ownershipToken}}`,
+      runnerPane,
+      `#{==:#{window_id},${windowId}}`,
+    ].reduce((left, right) => `#{&&:${left},${right}}`);
     await this.run(
       [
         "if-shell",

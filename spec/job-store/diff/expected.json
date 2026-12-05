@@ -63,13 +63,6 @@
   },
   {
     "adapter": "store-tmux",
-    "rule": "pane-failed-launch@startSpawn",
-    "optional": true,
-    "explanation": "cleanupFailedLaunch matches pane_pid, empty for a dead pane (tmux.ts:472-484)",
-    "issue": "#404"
-  },
-  {
-    "adapter": "store-tmux",
     "rule": "gate-race@startSpawn",
     "design": "the tmux launch can win against a runner giving up at its gate",
     "optional": true,

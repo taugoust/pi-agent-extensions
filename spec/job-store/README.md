@@ -203,16 +203,15 @@ all 24 of its moves), and 12 calm traces, 3 witness traces and the scenario trac
 (`store-tmux`, all 28 moves). Every mismatch is one of the bugs below or a design difference, and
 listed in `diff/expected.json`:
 
-| Rule                                     | Adapters          | Example                                                     |
-| ---------------------------------------- | ----------------- | ----------------------------------------------------------- |
-| `view-torn@readProbe`                    | all               | `tornReadTest`: real read returns "starting", model gone    |
-| `pane-unlaunched@reapCheck`              | all               | `starterCrashPaneTest`, `reapDuringLaunchTest`: pane stays  |
-| `result-cancel-after-exit@runnerPublish` | all               | `cancelAfterExitTest`: real cancelled, model completed      |
-| `result-cancel-after-exit@cancelKill`    | store-calm, -tmux | exit 1, then cancel: the released runner says cancelled     |
-| `pane-failed-launch@startSpawn`          | store-tmux        | cancel before launch: the failed launch keeps its dead pane |
-| `gate-race@startSpawn`                   | store-tmux        | design: the launch won the race, see below                  |
+| Rule                                     | Adapters          | Example                                                    |
+| ---------------------------------------- | ----------------- | ---------------------------------------------------------- |
+| `view-torn@readProbe`                    | all               | `tornReadTest`: real read returns "starting", model gone   |
+| `pane-unlaunched@reapCheck`              | all               | `starterCrashPaneTest`, `reapDuringLaunchTest`: pane stays |
+| `result-cancel-after-exit@runnerPublish` | all               | `cancelAfterExitTest`: real cancelled, model completed     |
+| `result-cancel-after-exit@cancelKill`    | store-calm, -tmux | exit 1, then cancel: the released runner says cancelled    |
+| `gate-race@startSpawn`                   | store-tmux        | design: the launch won the race, see below                 |
 
-The last two are races the test can't steer. They and the known bugs that the default seed doesn't
+The last one is a race the test can't steer. It and the known bugs that the default seed doesn't
 reach in some adapter are `optional`. `--long` (seed printed, 240 random traces per calm or crash
 adapter, 120 on tmux, and five traces per witness) is the place to look for them.
 
@@ -233,7 +232,7 @@ Each was confirmed in the code and, except the last, by the differential test.
 | `view-torn`                | Torn read. `get` returns the half-read record ("starting") of a job reaped meanwhile |
 | `pane-unlaunched`          | A pane without `launch.json` is never closed. Starter crash or reap during launch    |
 | `result-cancel-after-exit` | B6. A cancel request after the command exited relabels its result as cancelled       |
-| `pane-failed-launch`       | A launch that fails after its runner died keeps the dead pane                        |
+| `pane-failed-launch`       | A launch that fails after its runner died keeps the dead pane. Fixed (#404)          |
 | (by reading)               | A pane-adoption read reports its own guess when another publisher won the race       |
 
 **Torn read.** `manager.get` (manager.ts:1008-1031) runs `inspect` and then rechecks
@@ -268,7 +267,8 @@ created it but not launched it yet. Cancel publishes cancelled at once (manager.
 starter's launch splits the pane, the runner sees the request at its gate and exits, and the
 identity check fails (tmux.ts:578-592). The dead pane stays, without `launch.json`, so no reap
 closes it either. Seen by `store-tmux` and confirmed with `if-shell` on a dead pane of tmux 3.8.
-#394 covers panes without `launch.json` at reap, but not this cause.
+#394 covers panes without `launch.json` at reap, but not this cause. Fixed (#404). A dead pane
+matches by its job id, token and window.
 
 **Pane-adoption result.** `inspect` publishes a result for an adopted pane and then returns the
 result it computed, not the published one (manager.ts:1115-1129). Interleaving: process A cancels an

@@ -149,12 +149,12 @@ function untilFor(proc) {
 //   pane-unlaunched           a pane stays after reap, and the job never had launch.json (#394)
 //   result-cancel-after-exit  cancelled, though the command exited before the request (#395)
 //   gate-race                 the real tmux launch won against a runner giving up at its gate
-//   pane-failed-launch        a failed tmux launch left its dead pane behind
 //   reap-launch-changed       remove refused a job whose launch.json landed after the check (#394)
 function classify(field, real, model, before, move) {
   const gaveUp = before && (before.cancel || tag(before.result) === "Done");
-  if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && real[field])
-    return real.launch ? "gate-race" : "pane-failed-launch";
+  const launched = real.launch && real[field];
+  if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && launched)
+    return "gate-race";
   if (field === "pane" && real.pane && !model.pane && before && !before.launch)
     return "pane-unlaunched";
   const cancelledLate =
@@ -174,7 +174,6 @@ const MASKS = {
   "result-cancel-after-exit": ["result"],
   "view-torn": [],
   "gate-race": ["launch", "pane", "retrieved"],
-  "pane-failed-launch": ["pane"],
   "reap-launch-changed": [],
 };
 
