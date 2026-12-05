@@ -20,6 +20,7 @@ import {
   resumable,
   parentEpoch,
   restoreLaunchRecord,
+  recoverLegacyLaunch,
   setLaunchRecord,
   type LaunchRecord,
   type LaunchEvidence,
@@ -140,6 +141,24 @@ test("legacy migration keeps starts and leaves stopped launches undecided", () =
         : { rec: "failed", started: false, noEffect: false },
     );
   }
+});
+
+test("legacy recovery needs a receipt or proof that the process is gone", () => {
+  const undecided: LaunchRecord = { rec: "failed", started: false, noEffect: false };
+  for (const processGone of [false, true]) {
+    assert.deepEqual(recoverLegacyLaunch(undecided, "dispatched", processGone, "parent-2"), {
+      rec: "started",
+      confirmedBy: "parent-2",
+    });
+    for (const dispatch of ["none", "queued", "notDispatched"] as const) {
+      assert.deepEqual(
+        recoverLegacyLaunch(undecided, dispatch, processGone, "parent-2"),
+        processGone ? { rec: "failed", started: false, noEffect: true } : undecided,
+      );
+    }
+  }
+  const started: LaunchRecord = { rec: "started", confirmedBy: "legacy" };
+  assert.deepEqual(recoverLegacyLaunch(started, "notDispatched", true, "parent-2"), started);
 });
 
 test("launch records and the compatibility flag are written together", () => {

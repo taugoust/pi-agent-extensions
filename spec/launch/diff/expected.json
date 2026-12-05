@@ -1,23 +1,5 @@
 [
   {
-    "adapter": "files",
-    "rule": "noEffect-after-stopFailed",
-    "why": "neverStarted is false once a manifest exists, although launch-ready was never written",
-    "issue": "#388"
-  },
-  {
-    "adapter": "files",
-    "rule": "noEffect-after-adopt",
-    "why": "The same after a parent crash between the manifest and launch-ready",
-    "issue": "#388"
-  },
-  {
-    "adapter": "tui",
-    "rule": "noEffect-after-adopt",
-    "why": "observe marks the launch lost, and neverStarted refuses it because of the manifest",
-    "issue": "#388"
-  },
-  {
     "adapter": "tui",
     "rule": "fail-refused-after-restart",
     "why": "A restarted parent has no startup deadline and can't give up on a launch",

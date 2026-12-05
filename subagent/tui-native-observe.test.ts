@@ -156,6 +156,8 @@ test("missing old pane is a no-effect launch and the next explicit attempt succe
     directory: join(root, "failed-worker"),
     state: "failed",
     error: "tmux set-option -p failed: no such pane %759",
+    launch: { rec: "failed", started: false, noEffect: true },
+    started: false,
   };
   const failedGroup: any = { id: failedGroupId, owner, children: [failedChild] };
   const nextGroupId = `subagent-job-${"f".repeat(24)}`;
@@ -166,6 +168,8 @@ test("missing old pane is a no-effect launch and the next explicit attempt succe
     attempt: 2,
     directory: join(root, "next-worker"),
     spec: { task: "resumed goal coordinator", model: "fixture/model" },
+    launch: { rec: "started", confirmedBy: "goal" },
+    started: true,
     state: "waiting",
     error: undefined,
   };
@@ -2201,6 +2205,7 @@ test("resume restarts an attempt that failed before writing its manifest", async
     directory: join(root, "workers", "c".repeat(24)),
     state: "failed",
     error: "Error: Invalid tmux server PID",
+    launch: { rec: "failed", started: false, noEffect: true },
     started: false,
     reaped: false,
     spec: { task: "unstarted task", cwd: root, acceptance: ["done"] },
@@ -2234,7 +2239,8 @@ test("resume restarts an attempt that failed before writing its manifest", async
     assert.equal(resume.child, child);
     assert.equal(resume.sessionFile, undefined, "no session existed to resume");
 
-    // A released launch gate means Pi may have run, so it is not restarted.
+    // Files do not decide an unknown effect. Resume needs a decided record.
+    child.launch = { rec: "failed", started: false, noEffect: false };
     await writeFile(join(child.directory, "launch-ready"), "", { mode: 0o600 });
     await assert.rejects(manager.operation({ operation: "resume", task_id: child.taskId }, owner));
     assert.equal(launches.length, 1);

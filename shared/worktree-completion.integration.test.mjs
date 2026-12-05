@@ -44,8 +44,11 @@ const {
 } = await import("./subagent-worktrees.ts");
 const { ownedWorktreeCompletionHost, worktreeHasActiveUsers, currentOwnerWorktreeSafety } =
   await import("./worktree-completion-host.ts");
-const { markWorktreeComplete: mark, cleanupCompletedWorktree: cleanup } =
-  await import("./worktree-completion.ts");
+const {
+  markWorktreeComplete: mark,
+  cleanupCompletedWorktree: cleanup,
+  requestMergedPrCleanup,
+} = await import("./worktree-completion.ts");
 const { registerWorktreeCommand } = await import("../workflows/worktree/command.ts");
 // Restrict process inventory to processes created by these fixtures. No live session is
 // inspected/deleted.
@@ -965,3 +968,58 @@ test(
       assert.equal((await cleanup(f.host, managedTask)).phase, "cleaned");
     }),
 );
+const mergedPr = (branch) => ({
+  goalId: "goal-fixture",
+  ref: "github.com/o/r#7",
+  repository: "github.com/o/r",
+  branch,
+});
+async function commitFile(path, name) {
+  await fs.writeFile(join(path, name), `${name}\n`);
+  await git(["add", name], path);
+  await git(["commit", "-m", name], path);
+  return (await git(["rev-parse", "HEAD"], path)).trim();
+}
+const branchTip = async (f) =>
+  (
+    await git(["for-each-ref", "--format=%(objectname)", `refs/heads/${f.row.branch}`], f.repo)
+  ).trim();
+test("merged PR cleanup keeps a branch with commits past the merged head", () =>
+  fixture(async (f) => {
+    const head = await commitFile(f.path, "pushed");
+    const tip = await commitFile(f.path, "local-only");
+    await mark(f.host, task, "PR merged");
+    await requestMergedPrCleanup(f.host, task, { ...mergedPr(f.row.branch), head });
+    const result = await cleanup(f.host, task);
+    assert.notEqual(result.phase, "cleaned");
+    assert.ok(result.blockedReason);
+    assert.equal(await branchTip(f), tip);
+    const [record] = await ownedWorktrees(owner);
+    assert.equal(record.completion.branchOid, tip);
+    assert.equal((await cleanup(f.host, task)).phase, result.phase);
+    assert.equal(await branchTip(f), tip);
+  }));
+test("merged PR cleanup deletes a branch at or behind the merged head", () =>
+  fixture(async (f) => {
+    await commitFile(f.path, "pushed");
+    const head = await commitFile(f.path, "merged");
+    await git(["reset", "--hard", "HEAD~1"], f.path);
+    await mark(f.host, task, "PR merged");
+    await requestMergedPrCleanup(f.host, task, { ...mergedPr(f.row.branch), head });
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    assert.equal(await branchTip(f), "");
+  }));
+test("an old merged PR record without a head deletes only a branch in the default branch", () =>
+  fixture(async (f) => {
+    const tip = await commitFile(f.path, "unpushed");
+    await mark(f.host, task, "PR merged");
+    await requestMergedPrCleanup(f.host, task, mergedPr(f.row.branch));
+    const kept = await cleanup(f.host, task);
+    assert.notEqual(kept.phase, "cleaned");
+    assert.ok(kept.blockedReason);
+    assert.equal(await branchTip(f), tip);
+    await git(["update-ref", "refs/remotes/origin/main", tip], f.repo);
+    await git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], f.repo);
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    assert.equal(await branchTip(f), "");
+  }));

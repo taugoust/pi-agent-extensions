@@ -9,7 +9,7 @@ import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { doBegin, readInitialDispatch } from "./launch-record.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
-import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
 import { processIdentity } from "./tui-worker-tmux.ts";
 
 async function until(check: () => boolean) {
@@ -305,6 +305,125 @@ for (const dispatched of [false, true]) {
     }
   });
 }
+
+test("raw old running data recovers a dispatched initial prompt", async () => {
+  const f = await fixture();
+  let restored: any;
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    await f.worker.close();
+    delete f.child.launch;
+    f.child.started = false;
+    f.child.state = "running";
+    f.manager.save(f.group);
+    restored = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    restored.tmux.inspect = async () => ({ dead: true });
+    const group = restored.groups.get(f.group.id);
+    const child = group.children[0];
+    assert.deepEqual(child.launch, { rec: "failed", started: false, noEffect: false });
+    await restored.observe(group, child);
+    assert.equal(child.launch.rec, "started");
+    assert.equal(child.started, true);
+  } finally {
+    await restored?.shutdown(false);
+    await f.close();
+  }
+});
+
+test("a later parent adopts a stopped launch even with its manifest", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    const closing = f.worker.close();
+    f.release();
+    await closing;
+    f.child.launch.epoch = "99999999:1";
+    await f.manager.observe(f.group, f.child);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+  } finally {
+    await f.close();
+  }
+});
+
+test("headless no-effect resume keeps its own source and instruction", async () => {
+  const f = await fixture(true);
+  try {
+    f.child.launch = { rec: "failed", started: false, noEffect: true };
+    f.child.resumeSessionFile = "/retained/original-source.jsonl";
+    f.child.resumeMessage = "Original resume instruction";
+    f.manager.launch = async (...args: any[]) => args[5];
+    const resume = await f.manager.resumeAttempt(f.child, f.manifest, "parent", {});
+    assert.equal(resume.sessionFile, f.child.resumeSessionFile);
+    assert.equal(resume.message, f.child.resumeMessage);
+    delete f.child.resumeSessionFile;
+    const fresh = await f.manager.resumeAttempt(f.child, f.manifest, "parent", {});
+    assert.equal(fresh.sessionFile, undefined);
+    assert.equal(fresh.spec.task, f.child.spec.task);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a no-effect chain retry keeps the original predecessor report", async () => {
+  const first = await fixture();
+  const next = await fixture();
+  try {
+    const previous = new TuiWorkerStore(join(first.root, "workers", "e".repeat(24)), true);
+    const report = previous.report(1, {
+      assistant: { content: [{ type: "text", text: "PREDECESSOR_REPORT" }] },
+    });
+    const predecessor = {
+      ...first.child,
+      childId: `subagent-child-${"e".repeat(24)}`,
+      taskId: `subagent-task-${"e".repeat(24)}`,
+      directory: previous.directory,
+      spec: { task: "previous", cwd: first.root },
+      started: true,
+      state: "completed",
+      launch: { rec: "started", confirmedBy: "fixture" },
+      report,
+    };
+    first.group.mode = "chain";
+    first.group.children.unshift(predecessor);
+    first.child.spec.task = "Review {previous}";
+    await first.manager.startPrompt(first.group, first.child, first.manifest);
+    const saved = readPrivateJson(join(first.root, "groups", `${first.group.id}.json`)) as any;
+    assert.equal(saved.children[1].resolvedTask, "Review PREDECESSOR_REPORT");
+    first.manager.tmux.stopFailedStartup = async () => {
+      const closing = first.worker.close();
+      first.release();
+      await closing;
+    };
+    await first.manager.failLaunch(first.child, new Error("Fixture launch failed"));
+    predecessor.report = previous.report(2, {
+      assistant: { content: [{ type: "text", text: "CHANGED_REPORT" }] },
+    });
+    first.manager.save(first.group);
+    let task: string | undefined;
+    first.manager.launch = async (spec: any) => {
+      task = spec.task;
+      return {};
+    };
+    await first.manager.relaunchUnstarted("parent", first.group, first.child, {});
+    next.child.spec.task = task;
+    await next.manager.startPrompt(next.group, next.child, next.manifest);
+    next.release();
+    await until(() => next.messages.length > 0);
+    assert.equal(next.messages[0].includes("PREDECESSOR_REPORT"), true);
+    assert.equal(next.messages[0].includes("{previous}"), false);
+    assert.equal(next.messages[0].includes("CHANGED_REPORT"), false);
+  } finally {
+    await first.close();
+    await next.close();
+  }
+});
 
 test("Goal dispatch stays explicit and does not send a generic task prompt", async () => {
   const f = await fixture();

@@ -3,7 +3,7 @@
 This is a Quint model of how a subagent worker launch should commit, so that a crash at any point
 leaves something the harness can decide. It covers the launch in `subagent/tui-worker-tmux.ts`
 (`launch` and `commitLaunch`), the parts of `subagent/tui-native.ts` around it (the scheduling loop,
-`startPrompt`, `failLaunch`, `observe`, `launchGateNotReleased`, `neverStarted`,
+`startPrompt`, `failLaunch`, `observe`, the receipt decisions in `launch-record.ts`,
 `relaunchUnstarted`, `launchSuccessor`), `subagent/task-name-store.ts`, and the same pipeline in
 `subagent/headless-foreground.ts` `launchWorker`. It describes the target, not the code. When they
 disagree, the model is the reference, unless the disagreement shows the model is wrong.
@@ -101,16 +101,28 @@ What a new attempt gets:
 Both managers save the record alongside the old `started` field. The initial prompt returns at queue
 time without setting `started`. Observe confirms from the saved dispatch receipt, even after the
 worker ended. Old started attempts stay started. Old stopped attempts without a start stay undecided
-during migration.
+during migration. A TUI chain step saves its resolved task before dispatch, so a no-effect retry
+keeps the original predecessor report even if the report later changes.
 
 `failing` is not saved. A failed record requires proof that the process has stopped and a fresh
 receipt read after that stop. If stopping fails, the attempt stays launching and does not send its
 prompt again.
 
+Both managers select a resume source from the launch record. A no-effect failure keeps its own
+source and task. An undecided effect refuses resume. Accepted receipts can also recover old running
+records whose `started` field was lost. Old started records are never downgraded.
+
 New `launch-pane.json` files also hold the gate PID and its process start token. The same stop
 helper handles an unreleased gate and a worker with a manifest. Old pane files without a process
 identity do not prove that the process stopped. A live launch can separately report that it failed
 before it asked tmux to create any process.
+
+The intent is an atomic write-ahead fence before all pane requests. Creation tags the new pane in
+the same tmux command list. Recovery without a saved PID fences the gate, then asks the recorded
+server for the tag. A missing tag on that server proves no process was created. A changed or
+unavailable server stays undecided. A readable attempt directory without an intent also proves no
+pane request was made. New attempt directories exist before the group is saved. Adopt writes the
+abort marker when an intent exists, including the create/save gap.
 
 The offline reader uses `TuiWorkerStore.readState(false)`. State publication writes and fsyncs a
 private temporary file, renames it atomically, then fsyncs the directory. Readers see a complete old
@@ -185,7 +197,7 @@ but the default, a known rule that no trace hit is only a warning.
 
 | Adapter | Real code it drives                                                                                                                                                                                                                                    | Sandbox |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `files` | `TaskNameStore.claim` and the name record, `TuiWorkerStore.writeManifest`, `neverStarted`, `relaunchUnstarted` and the resume path's choice of session, on the files the model says exist                                                              | yes     |
+| `files` | `TaskNameStore.claim` and the name record, `TuiWorkerStore.writeManifest`, the launch record transitions, `relaunchUnstarted` and the resume path's choice of session, on the files the model says exist                                               | yes     |
 | `tui`   | the real `TuiWorkerTmux.launch` on a private tmux server, the real gate shell waiting on a real parent process, `waitReady`, `startPrompt`, `failLaunch`, `observe`, `workerGone`, `stopFailedStartup`, `relaunchUnstarted` and the decision functions | no      |
 
 The `tui` adapter runs each parent epoch as its own process (`diff/launcher.mjs`). It stops the real
@@ -211,11 +223,9 @@ the real code where the model decides without a move:
 
 All 20 moves are covered by both adapters. The mismatch rules:
 
-| Rule                         | Adapter    | Explanation                                                              |
-| ---------------------------- | ---------- | ------------------------------------------------------------------------ |
-| `noEffect-after-stopFailed`  | files      | B1. A failed launch with a manifest is never proven to have done nothing |
-| `noEffect-after-adopt`       | files, tui | B1. The same after a parent crash                                        |
-| `fail-refused-after-restart` | tui        | L1. A restarted parent can never give up on a launch                     |
+| Rule                         | Adapter | Explanation                                          |
+| ---------------------------- | ------- | ---------------------------------------------------- |
+| `fail-refused-after-restart` | tui     | L1. A restarted parent can never give up on a launch |
 
 ## Planted bugs
 
