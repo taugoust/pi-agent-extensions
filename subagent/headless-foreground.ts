@@ -55,6 +55,7 @@ import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
+  TUI_WORKER_MAX_MESSAGE_BYTES,
   type HeadlessWorkerManifest,
   type TuiWorkerEvent,
 } from "../shared/tui-worker-protocol.ts";
@@ -171,6 +172,7 @@ type Child = {
   ownerToken: string;
   operatorCapability: string;
   resumeMessage?: string;
+  resolvedTask?: string;
   resumeSessionFile?: string;
   compactBeforePrompt?: boolean;
   stopRequested?: boolean;
@@ -413,6 +415,8 @@ export class HeadlessForegroundManager {
           )
         ) {
           for (const child of group.children) {
+            if (child.resolvedTask !== undefined && typeof child.resolvedTask !== "string")
+              throw new Error("Invalid saved resolved task");
             restoreLaunchRecord(
               child,
               group.ownerToken || "legacy",
@@ -938,7 +942,7 @@ export class HeadlessForegroundManager {
         `Use verify to explicitly start configured gates; ` +
         `delivered outcomes trigger gates, and failures require correction. ` +
         `This is a flat foreground helper: do not delegate further.`
-      : `Task: ${child.spec.task}\n\n` +
+      : `Task: ${child.resolvedTask ?? child.spec.task}\n\n` +
         `Acceptance criteria: ${JSON.stringify(child.spec.acceptance ?? [])}\n` +
         `Report useful findings with notify_parent and your outcome with task_outcome. ` +
         `Use verify to explicitly start configured gates; ` +
@@ -1323,6 +1327,7 @@ export class HeadlessForegroundManager {
       spec: Spec;
       previousChildId?: string;
       message?: string;
+      resolvedTask?: string;
       compact?: boolean;
     },
   ): Promise<any> {
@@ -1389,6 +1394,7 @@ export class HeadlessForegroundManager {
       spec: Spec;
       previousChildId?: string;
       message?: string;
+      resolvedTask?: string;
       compact?: boolean;
     },
     yieldGuidance?: (value: any) => void,
@@ -1483,6 +1489,7 @@ export class HeadlessForegroundManager {
         ownerToken: this.ownerToken!,
         operatorCapability: randomBytes(32).toString("hex"),
         resumeMessage: resume?.message,
+        resolvedTask: resume?.resolvedTask,
         resumeSessionFile: resume?.sessionFile,
         compactBeforePrompt: resume?.compact,
         notifiedSequence: 0,
@@ -1578,7 +1585,10 @@ export class HeadlessForegroundManager {
               this.readMessages(prior, false)
                 .filter((message) => message.role === "assistant")
                 .at(-1)?.text ?? "";
-            child.spec.task = child.spec.task.replaceAll("{previous}", priorText);
+            const task = child.resolvedTask ?? child.spec.task.replaceAll("{previous}", priorText);
+            if (Buffer.byteLength(task) > TUI_WORKER_MAX_MESSAGE_BYTES)
+              throw new Error("Resolved task exceeds the worker prompt limit");
+            child.resolvedTask = task;
           }
           await this.launchWorker(group, child, resume?.sessionFile, signal);
           while (active(child)) {
@@ -1918,6 +1928,7 @@ export class HeadlessForegroundManager {
       sessionFile,
       attempt: child.attempt + 1,
       spec: child.spec,
+      resolvedTask: child.resolvedTask,
       previousChildId: child.childId,
       message:
         params.message ??
