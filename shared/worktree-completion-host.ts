@@ -506,6 +506,12 @@ export function ownedWorktreeCompletionHost(
       await authorizeCleanup();
       await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.repo, signal);
     },
+    commitMerged: async (_session, task, oid, head) => {
+      current();
+      const r = await record(task);
+      if (head) return isAncestor(oid, head, r.commonDir, signal);
+      return inRemoteDefaultBranch(oid, r.commonDir, signal);
+    },
   };
   return Object.assign(host, {
     removeForReap: async (
@@ -547,6 +553,40 @@ export function ownedWorktreeCompletionHost(
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
     },
   });
+}
+
+/** True when the commit is the head or its ancestor. A head missing locally proves nothing. */
+async function isAncestor(
+  oid: string,
+  head: string,
+  repository: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    await worktreeGit(["merge-base", "--is-ancestor", oid, head], repository, signal);
+    return true;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
+}
+
+/** True when the commit is in the default branch of a remote, as its remote HEAD names it. */
+async function inRemoteDefaultBranch(
+  oid: string,
+  repository: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const symrefs = await worktreeGit(
+    ["for-each-ref", "--format=%(symref)", "refs/remotes/"],
+    repository,
+    signal,
+  );
+  const defaults = symrefs.split("\n").filter(Boolean);
+  for (const branch of defaults) {
+    if (await isAncestor(oid, branch, repository, signal)) return true;
+  }
+  return false;
 }
 
 async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): Promise<void> {

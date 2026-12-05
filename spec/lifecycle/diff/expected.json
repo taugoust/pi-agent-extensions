@@ -11,11 +11,6 @@
   },
   {
     "adapter": "worktrees",
-    "rule": "branch-deleted-with-unmerged-commits",
-    "issue": "#364"
-  },
-  {
-    "adapter": "worktrees",
     "rule": "borrow-refused",
     "issue": "#376"
   },
