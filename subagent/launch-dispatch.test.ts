@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
-import { doBegin, readInitialDispatch } from "./launch-record.ts";
+import { doBegin, readInitialDispatch, setLaunchRecord } from "./launch-record.ts";
+import { TUI_WORKER_MAX_MESSAGE_BYTES } from "../shared/tui-worker-protocol.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
@@ -420,7 +421,11 @@ test("headless no-effect resume keeps its own source and instruction", async () 
 test("a no-effect chain retry keeps the original predecessor report", async () => {
   const first = await fixture();
   const next = await fixture();
+  const launcher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const mode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
   try {
+    process.env.PI_TUI_WORKER_LAUNCHER = "/nix/store/fixture-launcher";
+    process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
     const previous = new TuiWorkerStore(join(first.root, "workers", "e".repeat(24)), true);
     const report = previous.report(1, {
       assistant: { content: [{ type: "text", text: "PREDECESSOR_REPORT" }] },
@@ -452,13 +457,16 @@ test("a no-effect chain retry keeps the original predecessor report", async () =
       assistant: { content: [{ type: "text", text: "CHANGED_REPORT" }] },
     });
     first.manager.save(first.group);
-    let task: string | undefined;
-    first.manager.launch = async (spec: any) => {
-      task = spec.task;
-      return {};
-    };
-    await first.manager.relaunchUnstarted("parent", first.group, first.child, {});
-    next.child.spec.task = task;
+    first.child.spec.worktree = false;
+    first.manager.owner = "parent";
+    first.manager.refresh = async () => {};
+    first.manager.tmux.resolveCaller = async () => first.manifest.placement;
+    const result = await first.manager.relaunchUnstarted("parent", first.group, first.child, {});
+    const retry = first.manager.groups.get(result.details.job_id).children[0];
+    assert.equal(retry.spec.task, "Review {previous}");
+    assert.equal(retry.resolvedTask, "Review PREDECESSOR_REPORT");
+    next.child.spec.task = retry.spec.task;
+    next.child.resolvedTask = retry.resolvedTask;
     await next.manager.startPrompt(next.group, next.child, next.manifest);
     next.release();
     await until(() => next.messages.length > 0);
@@ -466,7 +474,94 @@ test("a no-effect chain retry keeps the original predecessor report", async () =
     assert.equal(next.messages[0].includes("{previous}"), false);
     assert.equal(next.messages[0].includes("CHANGED_REPORT"), false);
   } finally {
+    if (launcher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = launcher;
+    if (mode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = mode;
     await first.close();
+    await next.close();
+  }
+});
+
+test("oversized resolved tasks do not enter the saved group", async () => {
+  const f = await fixture();
+  try {
+    const previous = new TuiWorkerStore(join(f.root, "workers", "e".repeat(24)), true);
+    const report = previous.report(1, {
+      assistant: {
+        content: [{ type: "text", text: "x".repeat(TUI_WORKER_MAX_MESSAGE_BYTES + 1) }],
+      },
+    });
+    f.group.mode = "chain";
+    f.group.children.unshift({ report });
+    f.child.spec.task = "{previous}";
+    assert.throws(() => f.manager.resolvedTask(f.child));
+    assert.equal(f.child.resolvedTask, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a large headless chain task resumes within the unchanged launch limit", async () => {
+  const f = await fixture(true);
+  const next = await fixture(true);
+  const launcher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const mode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  try {
+    process.env.PI_TUI_WORKER_LAUNCHER = "/nix/store/fixture-launcher";
+    process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+    f.manager.activate("parent");
+    const raw = "T".repeat(47 * 1024) + " {previous}";
+    const predecessor = "P".repeat(4 * 1024);
+    let previous = predecessor;
+    f.manager.readMessages = () => [{ role: "assistant", text: previous }];
+    let launches = 0;
+    f.manager.launchWorker = async (group: any, child: any) => {
+      launches++;
+      if (launches === 2) {
+        setLaunchRecord(child, { rec: "failed", started: false, noEffect: true });
+        child.status = "failed";
+      } else {
+        setLaunchRecord(child, { rec: "started", confirmedBy: "fixture" });
+        child.status = "completed";
+      }
+      f.manager.persist(group);
+      return {};
+    };
+    const first = await f.manager.launch(
+      {
+        chain: [
+          { task: "previous", worktree: false },
+          { task: raw, worktree: false },
+        ],
+      },
+      "parent",
+      f.root,
+    );
+    const failed = f.manager.groups.get(first.details.job_id).children[1];
+    assert.equal(failed.spec.task, raw);
+    assert.ok(Buffer.byteLength(failed.resolvedTask) > 48 * 1024);
+    assert.ok(Buffer.byteLength(failed.resolvedTask) < TUI_WORKER_MAX_MESSAGE_BYTES);
+    previous = "Q".repeat(4 * 1024);
+    const result = await f.manager.resumeAttempt(failed, undefined, "parent", {});
+    const retry = f.manager.groups.get(result.details.job_id).children[0];
+    assert.equal(launches, 3);
+    assert.equal(retry.spec.task, raw);
+    assert.equal(retry.resolvedTask, failed.resolvedTask);
+    next.child.spec.task = retry.spec.task;
+    next.child.resolvedTask = retry.resolvedTask;
+    await next.manager.startPrompt(next.group, next.child, next.manifest);
+    next.release();
+    await until(() => next.messages.length > 0);
+    assert.equal(next.messages[0].includes(predecessor), true);
+    assert.equal(next.messages[0].includes(previous), false);
+    assert.equal(next.messages[0].includes("{previous}"), false);
+  } finally {
+    if (launcher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = launcher;
+    if (mode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = mode;
+    await f.close();
     await next.close();
   }
 });

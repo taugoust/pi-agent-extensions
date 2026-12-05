@@ -115,7 +115,11 @@ import {
   awaitTuiWorkerVerification,
   applyTuiWorkerOperatorMode,
 } from "./tui-worker-client.ts";
-import { publicTuiWorkerManifest, parseTuiWorkerJobParams } from "../shared/tui-worker-protocol.ts";
+import {
+  publicTuiWorkerManifest,
+  parseTuiWorkerJobParams,
+  TUI_WORKER_MAX_MESSAGE_BYTES,
+} from "../shared/tui-worker-protocol.ts";
 import { truncateUtf8 } from "../shared/harness-readonly.ts";
 import {
   readRetainedConversation,
@@ -3125,10 +3129,10 @@ export class TuiNativeManager {
     this.resuming.add(c.taskId);
     try {
       if (c.spec.worktree && !c.reaped) await releaseWorktree(owner, c.taskId, c.childId);
+      this.resolvedTask(c);
       return await this.launch(
         {
           ...c.spec,
-          task: this.resolvedTask(c),
           displayName: this.canonicalTitle(c),
           background: true,
         },
@@ -3269,15 +3273,17 @@ export class TuiNativeManager {
   private resolvedTask(c: Child): string {
     if (c.resolvedTask !== undefined) return c.resolvedTask;
     const group = [...this.groups.values()].find((item) => item.children.includes(c));
-    if (group?.mode !== "chain") {
-      c.resolvedTask = c.spec.task;
-      return c.resolvedTask;
+    let task = c.spec.task;
+    if (group?.mode === "chain") {
+      const index = group.children.indexOf(c);
+      const previous = index > 0 ? group.children[index - 1].report : undefined;
+      const text = previous ? messageText((readPrivateJson(previous) as any).assistant) : "";
+      task = task.replaceAll("{previous}", text);
     }
-    const index = group.children.indexOf(c);
-    const previous = index > 0 ? group.children[index - 1].report : undefined;
-    const text = previous ? messageText((readPrivateJson(previous) as any).assistant) : "";
-    c.resolvedTask = c.spec.task.replaceAll("{previous}", text);
-    return c.resolvedTask;
+    if (Buffer.byteLength(task) > TUI_WORKER_MAX_MESSAGE_BYTES)
+      throw new Error("Resolved task exceeds the worker prompt limit");
+    c.resolvedTask = task;
+    return task;
   }
   private async startPrompt(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
     if (
@@ -3871,6 +3877,7 @@ export class TuiNativeManager {
               ...(resume.sessionFile ? { resumeSessionFile: resume.sessionFile } : {}),
               compactBeforePrompt: resume.compact,
               resumeMessage: resume.message,
+              resolvedTask: resume.child.resolvedTask,
             }
           : {}),
         directory: join(this.root, "workers", randomBytes(12).toString("hex")),
