@@ -142,8 +142,8 @@ the real code. Nothing is mocked in the store, the manager or the runner.
   operation that ends its model stage, for example "the Job lock directory was published" or "the
   job was renamed to its tombstone", and stops there. Another process can then move.
 - Each job runs the real `runner.mjs`. Its command blocks on a FIFO, so the test decides when it
-  exits and with which code. A preload (`diff/runner-hook.mjs`) can hold the runner in its close
-  handler, right before it reads `cancel-requested`.
+  exits and with which code. A preload (`diff/runner-hook.mjs`) can hold the runner after its
+  command exited, right before it writes its result.
 - tmux is replaced by a pane registry in `store` and `store-calm`: launch spawns the runner and
   records a pane, reap removes it, a pane stays after its runner exits, like `remain-on-exit`, and
   kill keeps the dead pane, like `TmuxBackend.kill`. A launch whose runner exits during startup
@@ -203,13 +203,11 @@ all 24 of its moves), and 12 calm traces, 3 witness traces and the scenario trac
 (`store-tmux`, all 28 moves). Every mismatch is one of the bugs below or a design difference, and
 listed in `diff/expected.json`:
 
-| Rule                                     | Adapters          | Example                                                    |
-| ---------------------------------------- | ----------------- | ---------------------------------------------------------- |
-| `view-torn@readProbe`                    | all               | `tornReadTest`: real read returns "starting", model gone   |
-| `pane-unlaunched@reapCheck`              | all               | `starterCrashPaneTest`, `reapDuringLaunchTest`: pane stays |
-| `result-cancel-after-exit@runnerPublish` | all               | `cancelAfterExitTest`: real cancelled, model completed     |
-| `result-cancel-after-exit@cancelKill`    | store-calm, -tmux | exit 1, then cancel: the released runner says cancelled    |
-| `gate-race@startSpawn`                   | store-tmux        | design: the launch won the race, see below                 |
+| Rule                        | Adapters   | Example                                                    |
+| --------------------------- | ---------- | ---------------------------------------------------------- |
+| `view-torn@readProbe`       | all        | `tornReadTest`: real read returns "starting", model gone   |
+| `pane-unlaunched@reapCheck` | all        | `starterCrashPaneTest`, `reapDuringLaunchTest`: pane stays |
+| `gate-race@startSpawn`      | store-tmux | design: the launch won the race, see below                 |
 
 The last one is a race the test can't steer. It and the known bugs that the default seed doesn't
 reach in some adapter are `optional`. `--long` (seed printed, 240 random traces per calm or crash
@@ -231,7 +229,7 @@ Each was confirmed in the code and, except the last, by the differential test.
 | -------------------------- | ------------------------------------------------------------------------------------ |
 | `view-torn`                | Torn read. `get` returns the half-read record ("starting") of a job reaped meanwhile |
 | `pane-unlaunched`          | A pane without `launch.json` is never closed. Starter crash or reap during launch    |
-| `result-cancel-after-exit` | B6. A cancel request after the command exited relabels its result as cancelled       |
+| `result-cancel-after-exit` | B6. A cancel request after the command exited relabels its result. Fixed (#395)      |
 | `pane-failed-launch`       | A launch that fails after its runner died keeps the dead pane. Fixed (#404)          |
 | (by reading)               | A pane-adoption read reports its own guess when another publisher won the race       |
 
@@ -257,7 +255,8 @@ the backend writes before the split.
 **B6.** The runner reports cancelled whenever `cancel-requested` exists when it handles `close`
 (runner.mjs:420-433). Interleaving: the command exits 0. Before the runner's close handler reads the
 marker, `cancel` writes it (manager.ts:1743). The result is cancelled with exit code 0. The model
-requires the runner to publish the natural exit when the request came after it.
+requires the runner to publish the natural exit when the request came after it. Fixed (#395). The
+runner notes the request when it learns the command exited, before its output finishes draining.
 
 **Failed launch keeps its pane.** When `finishLaunch` fails, `cleanupFailedLaunch` closes the new
 pane only if `#{pane_pid}` still equals the runner's pid (tmux.ts:472-484). tmux leaves `pane_pid`
