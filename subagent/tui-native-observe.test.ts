@@ -2398,7 +2398,7 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
   }
 });
 
-test("a launch whose worker never got ready stops it and stays failed", async () => {
+test("a launch stays tracked when its worker cannot be stopped", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-failed-startup-"));
   const previousLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
   const previousMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
@@ -2499,18 +2499,19 @@ test("a launch whose worker never got ready stops it and stays failed", async ()
   try {
     await manager.refresh(owner);
     assert.deepEqual(stopped, [child.childId], "the failed launch stops its worker");
-    assert.equal(child.state, "failed");
+    assert.equal(child.state, "launching");
+    assert.equal(child.launch.rec, "launching");
     assert.match(child.error, /status-unanswered/);
     assert.match(child.error, /could not be stopped/);
     await manager.refresh(owner);
     await manager.refresh(owner);
-    assert.equal(child.state, "failed", "a live worker of a failed launch is not started later");
+    assert.equal(child.state, "launching");
     assert.equal(child.started, false);
     assert.deepEqual(prompts, [], "the task never reaches the worker of a failed launch");
     const states = notices
       .filter((update) => update.child_id === child.childId && update.state)
       .map((update) => update.state);
-    assert.deepEqual(states, ["failed"], "the notice and the status agree");
+    assert.deepEqual(states, []);
   } finally {
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
     else process.env.PI_TUI_WORKER_LAUNCHER = previousLauncher;
