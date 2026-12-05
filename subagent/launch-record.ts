@@ -99,6 +99,19 @@ export function restoreLaunchRecord(
   else setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
 }
 
+/** Old undecided records need a receipt, or proof that the process is gone. */
+export function recoverLegacyLaunch(
+  record: LaunchRecord,
+  dispatch: InitialDispatch,
+  processGone: boolean,
+  epoch: string,
+): LaunchRecord {
+  if (record.rec !== "failed" || record.started || record.noEffect) return record;
+  if (dispatch === "dispatched") return { rec: "started", confirmedBy: epoch };
+  if (processGone) return { rec: "failed", started: false, noEffect: true };
+  return record;
+}
+
 /** failing is not saved. After a restart the next observer decides again from the receipt. */
 export type LaunchState = { launch: LaunchRecord; failing: boolean };
 export type LaunchEvidence = {
