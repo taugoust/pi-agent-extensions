@@ -804,7 +804,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           )
             return;
           const owner = current.foregroundOwner;
-          const alive = await processIsAlive(owner.pid, owner.token);
+          let alive: boolean;
+          try {
+            alive = await processIsAlive(owner.pid, owner.token);
+          } catch {
+            // An unreadable identity does not prove that the owner ended.
+            return;
+          }
           if (!alive) {
             await ctx.abort();
             if (!ctx.isIdle()) return;

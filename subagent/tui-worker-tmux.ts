@@ -364,13 +364,20 @@ export async function processIdentity(pid: number): Promise<string> {
 }
 /** Unlike identity reads used to verify tmux snapshots, a zombie is not live work. */
 export async function processIsAlive(pid: number, expectedToken: string): Promise<boolean> {
-  if (process.platform !== "linux") return false;
+  if (process.platform !== "linux")
+    throw new Error("Process identity is unavailable on this platform");
   try {
     const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const end = stat.lastIndexOf(")");
+    if (end < 0 || !stat.startsWith(`${pid} (`))
+      throw new Error("Process identity could not be read");
+    const fields = stat.slice(end + 2).split(" ");
+    if (!/^[A-Za-z]$/.test(fields[0] ?? "") || !/^\d+$/.test(fields[19] ?? ""))
+      throw new Error("Process identity could not be read");
     return fields[0] !== "Z" && fields[0] !== "X" && `${pid}:${fields[19]}` === expectedToken;
-  } catch {
-    return false;
+  } catch (error) {
+    if (processEntryGone(error)) return false;
+    throw error;
   }
 }
 
