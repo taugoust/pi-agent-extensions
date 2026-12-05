@@ -8,6 +8,13 @@ export type LaunchRecord =
 
 export type InitialDispatch = "dispatched" | "queued" | "notDispatched" | "none";
 
+/** This launch failed before it could ask for a process. */
+export class LaunchFailedBeforeProcess extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /** Read offline. Unreadable or ambiguous evidence throws rather than proving no effect. */
 export function readInitialDispatch(directory: string, childId: string): InitialDispatch {
   const requestId = `initial:${childId}`;
