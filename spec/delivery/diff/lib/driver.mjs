@@ -197,6 +197,7 @@ function newWorld() {
     up: true,
     waits: { r1: { state: "WNone" }, r2: { state: "WNone" } },
     requestIds: { r1: `guidance:${hex(16)}`, r2: `guidance:${hex(16)}` },
+    upstreamIds: {},
     noticeId: undefined,
     tokenToModel: new Map(),
     modelToToken: new Map(),
@@ -261,6 +262,8 @@ function hubOf(world) {
 // ---------------------------------------------------------------- Brokers and the hub
 function upstream(world) {
   const request = (input, signal, requestId) => {
+    const r = input.kind === "human" ? "r2" : "r1";
+    world.upstreamIds[r] = requestId;
     socketTag = "C";
     try {
       return requestGuidance(world.cBinding, world.cRuntime, input, signal, requestId);
@@ -602,8 +605,7 @@ async function apply(world, step) {
       return {};
     case "upReply": {
       const r = arg.u === "u1" ? "r1" : "r2";
-      const link = cRecord(world, r)?.forwarded?.requestId;
-      const record = world.R.list().find((item) => item.requestId === link);
+      const record = world.R.list().find((item) => item.requestId === world.upstreamIds[r]);
       if (!record) return { rule: "upstream-record-missing" };
       if (record.input.kind === "human")
         await world.R.askHuman(handleTarget(record), async () => HUMAN_ANSWER);
@@ -785,9 +787,8 @@ function realView(world) {
     view[`waits.${r}`] = w.state === "GotAnswer" ? `GotAnswer:${answerName(w.answer)}` : w.state;
   }
   for (const u of ["u1", "u2"]) {
-    const request = world.requestIds[u === "u1" ? "r1" : "r2"];
-    const link = records.find((record) => record.requestId === request)?.forwarded?.requestId;
-    const x = link && world.R.list().find((record) => record.requestId === link);
+    const request = world.upstreamIds[u === "u1" ? "r1" : "r2"];
+    const x = world.R.list().find((record) => record.requestId === request);
     view[`ups.${u}`] = x ? `${STATUS[x.status]}/${x.revision}` : "RecNone";
   }
   view.tokens = world.C
