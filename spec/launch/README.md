@@ -169,7 +169,7 @@ worker. Three more name states the differential test needs for its probes: a res
 launcher took the lock, a restarted parent that finds a worker running but not ready, and a launch
 that fails after its commit point because its process died before the prompt.
 
-**Scenarios.** `quint test scenarios.qnt` walks 20 stories move by move. A refused guard fails the
+**Scenarios.** `quint test scenarios.qnt` walks 21 stories move by move. A refused guard fails the
 run.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named invariant or scenario must

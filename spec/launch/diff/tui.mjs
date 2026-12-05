@@ -241,6 +241,7 @@ class Trace {
     await this.exited;
     this.proc = undefined;
     this.inflight = undefined;
+    this.givenUp.clear();
   }
 
   async status(timeoutMs = 20_000) {
