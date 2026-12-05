@@ -95,6 +95,19 @@ What a new attempt gets:
 - **When is `started` true?** When the first prompt was dispatched, not merely queued. A restarted
   parent reads the receipt from disk, so it can record it after the worker died.
 
+## Launch record implementation
+
+`subagent/launch-record.ts` defines the record and pure confirm, fail, stop and adopt transitions.
+It is not yet wired into the managers. Failure intent is transient. A failed record requires proof
+that the process has stopped and a fresh receipt read after that stop.
+
+The offline reader uses `TuiWorkerStore.readState(false)`. State publication writes and fsyncs a
+private temporary file, renames it atomically, then fsyncs the directory. Readers see a complete old
+or new snapshot. The protocol request ID is `initial:<childId>`, but the server stores it under
+`model:initial:<childId>`. There is no receipt eviction. The server refuses new mutations when its
+4096 receipts are full. Missing evidence is distinct from corrupt or ambiguous evidence, which
+refuses a decision.
+
 ## What is checked
 
 `node spec/launch/check.mjs` (inside `nix develop .#quint`) runs everything below. It is also the
