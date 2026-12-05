@@ -854,15 +854,16 @@ function wakeTag(world, step, k, diffs, real) {
   // #373. The completion was marked delivered when Pi took it, and Pi lost it.
   if (k === "c1" && only("ledger.c1") && diffs[0].real === "RDelivered" && real["wakes.c1"] === 0)
     return { tag: "delivered-unsent", mask: [k] };
-  if (branchesDisagree(world, step, k)) return { tag: "branch-restore", mask: [k] };
   // Design. A guidance dispatch lost in a crash stays uncertain until the operator retries it.
   const uncertain =
+    k !== "c1" &&
     step.move === "restart" &&
     only(`ledger.${k}`) &&
     diffs[0].model === "RQueued" &&
     diffs[0].real === "RDispatching" &&
     real[`pending.${k}`] === true;
   if (uncertain) return { tag: "uncertain-dispatch", resync: k };
+  if (branchesDisagree(world, step, k)) return { tag: "branch-restore", mask: [k] };
   return undefined;
 }
 
