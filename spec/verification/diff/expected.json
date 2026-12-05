@@ -48,10 +48,5 @@
     "adapter": "worker",
     "rule": "reap-blocked-by-stuck-dispatch",
     "issue": "#383"
-  },
-  {
-    "adapter": "worker",
-    "rule": "reap-seals-over-idle-decision",
-    "issue": "#402"
   }
 ]

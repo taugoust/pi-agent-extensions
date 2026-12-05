@@ -698,8 +698,6 @@ function classify(move, field, model, real, before, after) {
   if (field === "sealed" && model.sealed && !real.sealed && stuck)
     return "reap-blocked-by-stuck-dispatch";
   if (move === "reapCheck" && stuck) return "reap-blocked-by-stuck-dispatch";
-  if (field === "sealed" && real.sealed && !model.sealed && after.idleAsk)
-    return "reap-seals-over-idle-decision";
   if (move === "ask" && field === "accepted" && real.accepted === true)
     return "accepted-ignores-idle-decision";
   return `${move}/${field}`;

@@ -190,6 +190,46 @@ test(
   },
 );
 
+test("idle decision opened during cleanup refuses reap and stays answerable", async () => {
+  let worker!: TuiWorkerServer;
+  let decision: Promise<string> | undefined;
+  let releases = 0;
+  await fixture(
+    {
+      async prepareJobReap(preserve) {
+        decision = worker.requestIdleDecision({
+          model: "m",
+          idleMinutes: 5,
+          contextPercent: 50,
+        });
+        // The fixture closes the worker, which rejects a decision the test never answered.
+        decision.catch(() => undefined);
+        await preserve({ jobs: [] });
+        return () => {
+          releases++;
+        };
+      },
+    },
+    async (server, store, manifest, shutdowns) => {
+      worker = server;
+      const reap = await callTuiWorker(manifest, { operation: "prepare_reap" });
+      assert.equal(reap.ok, false);
+      assert.equal(server.sealed, false);
+      assert.equal(store.readState().sealed, false);
+      assert.equal(releases, 1);
+      assert.equal(shutdowns(), 0);
+      const requestId = [...(server as any).idleDecisions.keys()][0];
+      const answer = await callTuiWorker(manifest, {
+        operation: "idle_decision",
+        decisionRequestId: requestId,
+        choice: "ignore",
+      });
+      assert.equal(answer.ok, true);
+      assert.equal(await decision, "ignore");
+    },
+  );
+});
+
 test("missing controller and absent preservation verification refuse safely", async () => {
   for (const adapter of [
     {},
