@@ -552,6 +552,41 @@ export async function stopOwnedWatchRunners(
   }
 }
 
+/**
+ * Before a worker reap, refuse while any of the session's watches runs. Otherwise stop the
+ * session's own watch runner, which idles a while after its last watch and would block the reap.
+ * The watch lock keeps a new watch from starting in between.
+ */
+async function stopIdleWatchRunners(
+  service: BackgroundJobManager,
+  owner: string,
+  assertAvailable: () => void,
+): Promise<void> {
+  const watches = new WatchManager(service, owner);
+  const currentControllerToken = await processStartToken(process.pid);
+  const lock = new JobStore(join(watches.root, "lock-state"));
+  await lock.withLock(async (assertOwned) => {
+    const assertStillOwned = async () => {
+      assertAvailable();
+      await assertOwned();
+    };
+    const all = await watches.list(undefined, true);
+    const active = all.filter((watch) => watch.status === "running");
+    if (active.length)
+      throw new Error(
+        `Cannot prepare worker reap: active watches: ` +
+          `${active.map((watch) => watch.watch_id).join(", ")}`,
+      );
+    const owned = await readOwnedWatchRunners(
+      service,
+      owner,
+      currentControllerToken,
+      assertStillOwned,
+    );
+    await stopOwnedWatchRunners(service, owned, assertStillOwned);
+  });
+}
+
 function runtimeRoot(stateRoot: string): string {
   const configured = process.env.XDG_RUNTIME_DIR;
   const preferred = configured && isAbsolute(configured) ? configured : "/tmp";
@@ -1286,13 +1321,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
         return reapReservation.prepare(async () => {
           const service = await manager();
           assertSession();
-          const watches = await new WatchManager(service, owner).list(undefined, true);
-          const active = watches.filter((watch) => watch.status === "running");
-          if (active.length)
-            throw new Error(
-              `Cannot prepare worker reap: active watches: ` +
-                `${active.map((watch) => watch.watch_id).join(", ")}`,
-            );
+          await stopIdleWatchRunners(service, owner, assertSession);
+          assertSession();
           await service.reapSession(
             owner,
             async (records) => {

@@ -55,11 +55,6 @@
     "issue": "#378"
   },
   {
-    "adapter": "jobs",
-    "rule": "seal-refused-by-idle-watch-runner",
-    "issue": "#409"
-  },
-  {
     "adapter": "attempts",
     "rule": "crashed-headless-worker-not-reapable",
     "issue": "#370"

@@ -38,6 +38,7 @@ background_sources=(
   output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   terminal-helper.ts release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
+  reap-watch.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -73,7 +74,7 @@ background_tests=(
   startup.test.mjs completion.test.mjs reap-server.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
-  release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
+  release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs reap-watch.test.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
@@ -142,6 +143,7 @@ PI_CODING_AGENT_DIR="$workdir/legacy-overlap-agent" \
   node "$outdir/background-job/legacy-overlap.test.mjs"
 node "$outdir/background-job/lock-scope.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/reap-poll-agent" node "$outdir/background-job/reap-poll.test.mjs"
+PI_CODING_AGENT_DIR="$workdir/reap-watch-agent" node "$outdir/background-job/reap-watch.test.mjs"
 TEST_PYTHON="$TEST_PYTHON" PI_CODING_AGENT_DIR="$workdir/terminal-agent" \
   node "$outdir/background-job/terminal.test.mjs"
 env -u PI_SUPERVISED -u PI_AUTO -u AGENTSH_SESSION_SUPERVISOR -u AGENTSH_CHILD_CAPABILITY \
