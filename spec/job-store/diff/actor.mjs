@@ -175,6 +175,14 @@ const fakeBackend = {
       throw new Error(`Background job ${id} pane is still running; cancel it first`);
     fs.rmSync(panePath(id), { force: true });
   },
+  // Like TmuxBackend.reapUnlaunched, it finds the pane by its job id.
+  async reapUnlaunched(id) {
+    if (!fs.existsSync(panePath(id))) return;
+    const pid = Number(fs.readFileSync(panePath(id), "utf8"));
+    for (let attempt = 0; alive(pid) && attempt < 20; attempt++) await sleep(25);
+    if (alive(pid)) throw new Error(`Background job ${id} pane is still running; cancel it first`);
+    fs.rmSync(panePath(id), { force: true });
+  },
   attachCommand() {
     return "";
   },
@@ -205,6 +213,7 @@ async function tmuxBackend() {
     requestKill: (id, launch) => real.requestKill(id, launch),
     kill: (id, launch) => real.kill(id, launch),
     reap: (id, launch) => real.reap(id, launch),
+    reapUnlaunched: (id, jobDir) => real.reapUnlaunched(id, jobDir),
     attachCommand: (launch) => real.attachCommand(launch),
   };
 }
