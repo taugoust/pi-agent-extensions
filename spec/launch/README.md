@@ -106,6 +106,11 @@ migration decision.
 Failure intent is transient. A failed record requires proof that the process has stopped and a fresh
 receipt read after that stop.
 
+New `launch-pane.json` files also hold the gate PID and its process start token. The same stop
+helper handles an unreleased gate and a worker with a manifest. Old pane files without a process
+identity do not prove that the process stopped. A live launch can separately report that it failed
+before it asked tmux to create any process.
+
 The offline reader uses `TuiWorkerStore.readState(false)`. State publication writes and fsyncs a
 private temporary file, renames it atomically, then fsyncs the directory. Readers see a complete old
 or new snapshot. The protocol request ID is `initial:<childId>`, but the server stores it under
