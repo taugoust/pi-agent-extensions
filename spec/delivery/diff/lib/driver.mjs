@@ -901,9 +901,22 @@ function classify(world, step, diffs, real) {
   });
 }
 
+/** A live link must name the request that was sent upstream. */
+function forwardLinkMismatch(world) {
+  const records = journal(world, "c");
+  for (const r of ["r1", "r2"]) {
+    const record = records.find((item) => item.requestId === world.requestIds[r]);
+    const link = record?.forwarded?.requestId;
+    if (link && link !== world.upstreamIds[r])
+      return { request: r, link, upstream: world.upstreamIds[r] ?? null };
+  }
+}
+
 // Compares the real state with the model after a step. The operator's recovery runs for a
 // known uncertain dispatch, and then everything is compared again.
 async function compare(world, step, result) {
+  const link = forwardLinkMismatch(world);
+  if (link) return [{ rule: `${step.move}:forward-link`, detail: link }];
   const model = modelView(step.state);
   if (result.call) result.out = world.waits[step.arg.r].state === "GotError" ? "refused" : "ok";
   const diffsOf = () => {
