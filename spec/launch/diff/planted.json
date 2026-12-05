@@ -74,8 +74,8 @@
   {
     "id": "adopt-keeps-launching",
     "file": "subagent/launch-record.ts",
-    "find": "return { launch: { rec: \"failed\", started: false, noEffect: true }, failing: false };",
-    "replace": "return { launch: state.launch, failing: false };",
+    "find": "launch: { rec: \"failed\", started: false, noEffect: true }, failing: false",
+    "replace": "launch: state.launch, failing: false",
     "why": "Adopt leaves a stopped launch undecided."
   },
   {
