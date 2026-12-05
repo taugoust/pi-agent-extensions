@@ -1,8 +1,1 @@
-[
-  {
-    "adapter": "tui",
-    "rule": "fail-refused-after-restart",
-    "why": "A restarted parent has no startup deadline and can't give up on a launch",
-    "issue": "#390"
-  }
-]
+[]

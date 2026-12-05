@@ -184,6 +184,9 @@ Object.assign(manager, {
 
 function load(id) {
   const g = JSON.parse(fs.readFileSync(groupFile(id), "utf8"));
+  // The model has no clock. Its fail move, not wall time, expires the deadline.
+  for (const child of g.children)
+    if (child.launch?.rec === "launching") child.launch.deadline = Number.MAX_SAFE_INTEGER;
   manager.groups.set(g.id, g);
   return g;
 }
@@ -224,7 +227,7 @@ async function launch(g) {
   // Mirrors TuiNativeManager.refresh, from `c.state = "launching"` to the save after catch.
   fs.mkdirSync(c.directory, { recursive: true, mode: 0o700 });
   c.state = "launching";
-  setLaunchRecord(c, doBegin(manager.processToken(process.pid), Date.now() + 30_000).launch);
+  setLaunchRecord(c, doBegin(manager.processToken(process.pid), Number.MAX_SAFE_INTEGER).launch);
   save(g);
   let launchRequested = false;
   try {
@@ -320,6 +323,25 @@ async function beginFail(g) {
   await giveUp(g);
 }
 
+let expiring = false;
+const stopFailedStartup = tmux.stopFailedStartup.bind(tmux);
+tmux.stopFailedStartup = async (manifest) => {
+  if (expiring) pause("failing");
+  await stopFailedStartup(manifest);
+};
+
+async function expire(g) {
+  g.children[0].launch.deadline = 0;
+  save(g);
+  expiring = true;
+  try {
+    await manager.observe(g, g.children[0]);
+    save(g);
+  } finally {
+    expiring = false;
+  }
+}
+
 async function inspect(g) {
   const m = manager.manifest(g.children[0]);
   if (!m) return { manifest: false };
@@ -343,6 +365,7 @@ const COMMANDS = {
   probeReady: (cmd) => probeReady(load(cmd.group)),
   giveUp: (cmd) => giveUp(load(cmd.group)),
   beginFail: (cmd) => beginFail(load(cmd.group)),
+  expire: (cmd) => expire(load(cmd.group)),
   relaunch: (cmd) => {
     pausing = false;
     return relaunch(load(cmd.group));
