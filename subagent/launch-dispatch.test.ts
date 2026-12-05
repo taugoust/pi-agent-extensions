@@ -1,0 +1,301 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { doBegin, readInitialDispatch } from "./launch-record.ts";
+import { TuiNativeManager } from "./tui-native.ts";
+import { TuiWorkerServer } from "./tui-worker-server.ts";
+import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { processIdentity } from "./tui-worker-tmux.ts";
+
+async function until(check: () => boolean) {
+  const deadline = Date.now() + 2000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("Dispatch fixture did not reach the expected state");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function fixture(headless = false) {
+  const root = mkdtempSync(join(tmpdir(), "launch-dispatch-"));
+  const directory = join(root, "workers", "a".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const token = await processIdentity(process.pid);
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"b".repeat(24)}`,
+    taskId: `subagent-task-${"c".repeat(24)}`,
+    childId: `subagent-child-${"d".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "e".repeat(32),
+    controlToken: "f".repeat(64),
+    controlSocket: store.path("control.sock"),
+    sessionFile: store.path("session.jsonl"),
+    presentation: "background",
+    panePid: process.pid,
+    paneProcessToken: token,
+    placement: {
+      socketPath: "/tmp/private-tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "1".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  let sends = 0;
+  const messages: string[] = [];
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send(message) {
+      sends++;
+      messages.push(message);
+    },
+    abort() {},
+    shutdown() {},
+  });
+  await worker.start();
+  let release!: () => void;
+  (worker as any).queue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const manager: any = headless
+    ? new HeadlessForegroundManager(
+        root,
+        () => "native",
+        () => true,
+      )
+    : new TuiNativeManager(
+        root,
+        () => "native",
+        () => true,
+        16,
+      );
+  const child: any = {
+    childId: manifest.childId,
+    taskId: manifest.taskId,
+    attempt: 1,
+    directory,
+    spec: { task: "fixture task", cwd: root },
+    operatorCapability: "2".repeat(64),
+    state: "launching",
+    status: "pending",
+    started: false,
+    launch: doBegin(token, Date.now() + 30_000).launch,
+    notifiedSequence: 0,
+  };
+  const group: any = {
+    version: 1,
+    id: manifest.groupId,
+    owner: "parent",
+    ownerToken: token,
+    parentOwnerToken: token,
+    background: true,
+    launchMode: "none",
+    mode: "single",
+    cancelled: false,
+    children: [child],
+  };
+  manager.groups.set(group.id, group);
+  if (!headless) {
+    manager.rebindStaleGuidance = async () => {};
+    manager.notifyActivity = () => {};
+    manager.tmux.inspect = async () => ({ dead: true });
+  }
+  return {
+    root,
+    store,
+    worker,
+    manager,
+    group,
+    child,
+    manifest,
+    release,
+    messages,
+    sends: () => sends,
+    async close() {
+      release();
+      await worker.close();
+      await manager.shutdown(false);
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+for (const headless of [false, true]) {
+  test(`${headless ? "headless" : "TUI"} queues without recording an early start`, async () => {
+    const f = await fixture(headless);
+    try {
+      await f.manager.startPrompt(f.group, f.child, f.manifest);
+      assert.equal(readInitialDispatch(f.child.directory, f.child.childId), "queued");
+      assert.equal(f.child.started, false);
+      assert.equal(f.child.launch.rec, "launching");
+      assert.equal(f.sends(), 0);
+      f.release();
+      await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+      if (headless) f.manager.confirmLaunch(f.group, f.child);
+      else await f.manager.observe(f.group, f.child);
+      assert.equal(f.child.started, true);
+      assert.equal(f.child.launch.rec, "started");
+      assert.equal(f.sends(), 1);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test("a restarted TUI manager confirms dispatch even after the worker ended", async () => {
+  const f = await fixture();
+  let restored: any;
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    await f.worker.close();
+    restored = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    restored.tmux.inspect = async () => ({ dead: true });
+    const group = restored.groups.get(f.group.id);
+    const child = group.children[0];
+    assert.equal(child.started, false);
+    await restored.observe(group, child);
+    assert.equal(child.started, true);
+    assert.equal(child.launch.rec, "started");
+    assert.equal(child.state, "lost");
+  } finally {
+    await restored?.shutdown(false);
+    await f.close();
+  }
+});
+
+test("a queued prompt that dies with its worker is not recorded started", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.manager.tmux.stopFailedStartup = async () => {
+      const closing = f.worker.close();
+      f.release();
+      await closing;
+    };
+    await f.manager.failLaunch(f.child, new Error("Fixture startup failed"));
+    assert.equal(f.child.started, false);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.sends(), 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a no-effect failure with a manifest resumes with the task", async () => {
+  const first = await fixture();
+  const next = await fixture();
+  try {
+    await first.manager.startPrompt(first.group, first.child, first.manifest);
+    first.manager.tmux.stopFailedStartup = async () => {
+      const closing = first.worker.close();
+      first.release();
+      await closing;
+    };
+    await first.manager.failLaunch(first.child, new Error("Fixture startup failed"));
+    first.manager.launchSuccessor = async (
+      _owner: string,
+      _group: unknown,
+      _child: unknown,
+      _signal: unknown,
+      resume: unknown,
+    ) => resume;
+    const resume = await first.manager.relaunchUnstarted("parent", first.group, first.child, {});
+    assert.equal(resume.sessionFile, undefined);
+    next.child.spec.task = resume.child.spec.task;
+    next.child.resumeSessionFile = resume.sessionFile;
+    await next.manager.startPrompt(next.group, next.child, next.manifest);
+    next.release();
+    await until(() => next.messages.length > 0);
+    assert.ok(next.messages[0].includes(first.child.spec.task));
+  } finally {
+    await first.close();
+    await next.close();
+  }
+});
+
+test("a launch that dispatches during its stop is recorded started", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.manager.tmux.stopFailedStartup = async () => {
+      f.release();
+      await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+      await f.worker.close();
+    };
+    await f.manager.failLaunch(f.child, new Error("Fixture startup failed"));
+    assert.equal(f.child.started, true);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: true, noEffect: false });
+    assert.equal(f.sends(), 1);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const dispatched of [false, true]) {
+  test(`headless stop decides from the receipt (dispatched=${dispatched})`, async () => {
+    const f = await fixture(true);
+    const runtime = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const exited = once(runtime, "exit");
+    try {
+      await f.manager.startPrompt(f.group, f.child, f.manifest);
+      if (dispatched) {
+        f.release();
+        await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+      }
+      const token = await processIdentity(runtime.pid!);
+      f.manager.manifest = () => ({
+        ...f.manifest,
+        execution: "rpc-headless",
+        processPid: runtime.pid,
+        processToken: token,
+        runtimePid: runtime.pid,
+        runtimeProcessToken: token,
+      });
+      await f.manager.failLaunch(f.group, f.child, new Error("Fixture startup failed"));
+      await exited;
+      assert.deepEqual(f.child.launch, {
+        rec: "failed",
+        started: dispatched,
+        noEffect: !dispatched,
+      });
+      assert.equal(f.child.started, dispatched);
+    } finally {
+      if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill("SIGKILL");
+      await exited;
+      await f.close();
+    }
+  });
+}
+
+test("Goal dispatch stays explicit and does not send a generic task prompt", async () => {
+  const f = await fixture();
+  try {
+    f.child.spec.assignedGoal = { entryId: "fixture-goal" };
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    assert.deepEqual(f.child.launch, { rec: "started", confirmedBy: "goal" });
+    assert.equal(f.child.started, true);
+    assert.equal(f.child.state, "waiting");
+    assert.equal(f.sends(), 0);
+  } finally {
+    await f.close();
+  }
+});

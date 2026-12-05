@@ -149,25 +149,17 @@ syncBuiltinESMExports();
 
 const { TuiWorkerTmux } = await import(join(repo, "subagent/tui-worker-tmux.ts"));
 const { TuiNativeManager } = await import(join(repo, "subagent/tui-native.ts"));
+const { doBegin, setLaunchRecord } = await import(join(repo, "subagent/launch-record.ts"));
 
 // ---------------------------------------------------------------- Real objects
 const tmux = new TuiWorkerTmux();
 const manager = Object.create(TuiNativeManager.prototype);
 const groupFile = (id) => join(config.root, "groups", `${id}.json`);
-const persisted = new Map();
 
 function save(g) {
-  const before = persisted.get(g.id);
-  // startPrompt saves `started` once the worker acknowledged the first prompt. Pause before
-  // that save lands, so the model's `confirm` decides when it becomes durable.
-  for (const c of g.children) {
-    const was = before?.children.find((x) => x.childId === c.childId);
-    if (c.started && c.state === "running" && !was?.started) pause("confirm");
-  }
   const text = JSON.stringify(g);
   realWriteSync(`${groupFile(g.id)}.tmp`, text, { mode: 0o600 });
   realRename(`${groupFile(g.id)}.tmp`, groupFile(g.id));
-  persisted.set(g.id, JSON.parse(text));
 }
 
 Object.assign(manager, {
@@ -180,6 +172,7 @@ Object.assign(manager, {
   notify: () => true,
   verificationObservations: new WeakMap(),
   verificationObservationTurns: new WeakMap(),
+  failingLaunches: new WeakSet(),
   save,
   // Guidance and verification are outside the launch protocol.
   rebindStaleGuidance: async () => undefined,
@@ -188,7 +181,6 @@ Object.assign(manager, {
 
 function load(id) {
   const g = JSON.parse(fs.readFileSync(groupFile(id), "utf8"));
-  persisted.set(g.id, structuredClone(g));
   return g;
 }
 
@@ -227,6 +219,7 @@ async function launch(g) {
   const c = g.children[0];
   // Mirrors TuiNativeManager.refresh, from `c.state = "launching"` to the save after catch.
   c.state = "launching";
+  setLaunchRecord(c, doBegin(manager.processToken(process.pid), Date.now() + 30_000).launch);
   save(g);
   try {
     pause("begin");
@@ -241,8 +234,7 @@ async function launch(g) {
     await manager.startPrompt(g, c, manifest);
   } catch (error) {
     pause("failing");
-    c.state = "failed";
-    c.error = (await manager.stopFailedLaunch(c, String(error))).slice(0, 1000);
+    c.error = (await manager.failLaunch(c, error)).slice(0, 1000);
   }
   save(g);
 }
@@ -267,13 +259,13 @@ async function decide(g) {
   }
   // The no-manifest branch of the resume operation.
   let unstarted;
-  if (!manifest)
+  if (!manifest || (c.launch?.rec === "failed" && c.launch.noEffect))
     unstarted = await manager.relaunchUnstarted(g.owner, g, c, {}).then(
       (resume) => ({ sessionFile: resume.sessionFile ?? null }),
       (error) => ({ refused: String(error.message ?? error) }),
     );
   return {
-    neverStarted: manager.neverStarted(c),
+    noEffect: c.launch?.rec === "failed" ? c.launch.noEffect : manager.neverStarted(c),
     launchGateNotReleased: manager.launchGateNotReleased(c),
     manifest: manifest ? (manifest.error ?? manifest.sessionFile) : null,
     unstarted,
@@ -307,13 +299,18 @@ async function relaunch(g) {
   }
 }
 
-// What a restarted parent that gives up on a launch should do, since the real one can't
-// (L1). It stops the worker with the real stopFailedLaunch and saves the attempt as failed.
+// The deadline is not wired into observe yet. Drive the real stop decision directly.
 async function giveUp(g) {
   const c = g.children[0];
-  c.state = "failed";
-  c.error = await manager.stopFailedLaunch(c, "Gave up on the launch");
+  // fail was accepted on the earlier model step. Its stop may run after worker death.
+  manager.failingLaunches.add(c);
+  c.error = await manager.failLaunch(c, new Error("Gave up on the launch"));
   save(g);
+}
+
+async function beginFail(g) {
+  pause("failing");
+  await giveUp(g);
 }
 
 async function inspect(g) {
@@ -338,6 +335,7 @@ const COMMANDS = {
   decide: (cmd) => decide(load(cmd.group)),
   probeReady: (cmd) => probeReady(load(cmd.group)),
   giveUp: (cmd) => giveUp(load(cmd.group)),
+  beginFail: (cmd) => beginFail(load(cmd.group)),
   relaunch: (cmd) => {
     pausing = false;
     return relaunch(load(cmd.group));

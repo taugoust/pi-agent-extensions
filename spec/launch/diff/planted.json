@@ -79,15 +79,15 @@
   {
     "id": "observe-resends-unready",
     "file": "subagent/tui-native.ts",
-    "find": "!c.started && state.readyForPrompts && !g.cancelled",
-    "replace": "!c.started && !g.cancelled",
+    "find": "dispatch === \"none\" &&\n        state.readyForPrompts &&\n        !g.cancelled",
+    "replace": "dispatch === \"none\" &&\n        !g.cancelled",
     "why": "A restarted parent sends the first prompt to a worker that is still loading."
   },
   {
     "id": "observe-resend-wrong-state",
     "file": "subagent/tui-native.ts",
-    "find": "if (c.state === \"launching\" && !c.started && state.readyForPrompts",
-    "replace": "if (c.state === \"running\" && !c.started && state.readyForPrompts",
+    "find": "c.launch?.rec === \"launching\" &&\n        dispatch === \"none\"",
+    "replace": "c.launch?.rec === \"started\" &&\n        dispatch === \"none\"",
     "why": "A restarted parent never sends the first prompt, so the worker sits idle."
   },
   {
