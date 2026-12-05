@@ -41,7 +41,8 @@ nix run .#spec -- --long               # many more and longer traces, with a fre
 nix run .#spec -- --sensitivity        # plant known bugs in the real code and count the caught ones
 ```
 
-`--long` prints its seed. Rerun a failure with `node spec/<model>/diff/run.mjs --seed <seed>`.
+`--long` prints its seed. Rerun a failure with
+`nix run .#spec -- <model> --diff --long --seed <seed>`.
 
 `--sensitivity` measures the differential tests themselves. Each model lists realistic bugs in
 `diff/planted.json`. Each one is planted in a copy of the working tree and the differential tests
