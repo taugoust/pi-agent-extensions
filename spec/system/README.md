@@ -48,13 +48,16 @@ turn.
 9. Reaping leaves nothing behind: the pane closes, the Paseo agent is archived and its jobs are
    reaped. A worker is only reaped once its children are.
 10. A job's output is kept until its owner reads it, or until its owner can't read it anymore.
-11. A worktree with uncommitted or unmerged work is only removed by the user. A clean, merged
-    worktree of a reaped worker is removed on its own.
+11. A worktree has one creator and can be lent to children that creator launches directly. A running
+    borrower can edit and commit without changing ownership. Automatic removal requires the creator
+    reaped, no live users, and clean, merged work. The user can remove any tree after confirming,
+    even if dirty, unmerged or used by live workers. Those workers then have no tree.
 12. A Goal runs only while its coordinator does. Stopping the coordinator pauses the Goal, and
     resuming the Goal resumes the coordinator. If the coordinator crashes, the harness restarts it
-    up to twice, then pauses the Goal and tells the user. A Goal completes only with its work
-    merged, unless the user explicitly overrides the gate. The user can clear a paused Goal. Only
-    the root chat starts Goals.
+    up to twice, then pauses the Goal and tells the user. A Goal completes only with its work merged
+    and clean, unless the coordinator or user explicitly passes force. Forced completion is recorded
+    on the Goal as `goalForced`. Clean but unmerged work still needs force. The user can clear a
+    paused Goal. Only the root chat starts Goals.
 13. Ending a worker from Paseo's pill is the same as the user ending it in Pi: it and everything
     under it are cancelled and reaped through the harness.
 14. Paseo's pill shows what each worker is doing: working while it launches, runs or waits, done
@@ -72,7 +75,8 @@ turn.
   Goal. The rare orphan-stop witness uses a guarded reachable parent-and-child prefix.
 - **Mutations** plant real bugs and expect a rule to catch them. They include today's issues:
   pae#435 (a cancelled worker wakes up), pae#436 (reap leaves jobs behind), pae#437 (only completed
-  workers are reaped) and paseo#46 (the pill keeps old rows as working).
+  workers are reaped) and paseo#46 (the pill keeps old rows as working). They also check force
+  receipts, immutable tree ownership and automatic cleanup while a borrower is alive.
 
 ## Lifecycle refinement
 
@@ -83,9 +87,11 @@ and stutter in one place. Equality goes through `view`, which omits Paseo, reten
 restart counters and outcomes outside Finished. A Finished outcome is never hidden.
 
 The mapping comments explain attempt phases, parentage, Goal launch intents, jobs and trees. The
-saved Goal becomes visible with its coordinator. A borrower has no separate tree in this model. A
-process crash is visible when the lifecycle manager observes death, not when ground truth changes.
-Locks, epochs, watches, requests and parent restarts are invisible.
+saved Goal becomes visible with its coordinator. Trees are separate creator-keyed entities with
+retained users, not copies on workers. Lifecycle t2 shares t1's tree, so its edits and commits are
+real system moves. Legacy user override maps to recorded force. Normal lifecycle completion never
+invents that flag. A process crash is visible when the lifecycle manager observes death, not when
+ground truth changes. Locks, epochs, watches, requests and parent restarts are invisible.
 
 The `refines` check inspects every edge of random walks, including the edges after a disagreement.
 It runs the full lifecycle step and four focused steps. Coordinator and job walks use guarded launch
@@ -111,5 +117,5 @@ random walks are finite coverage, not a proof or a liveness refinement.
 ## Not in the model yet
 
 Guidance questions and answers, verification gates, accounts and models, several hosts, a restart of
-the root Pi process, Paseo's detach, and worktrees shared by several workers. The delivery and
-launch internals stay in their own models.
+the root Pi process and Paseo's detach. Tree lending is limited to a creator's direct children. The
+delivery and launch internals stay in their own models.

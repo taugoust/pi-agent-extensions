@@ -79,7 +79,8 @@
   {
     "name": "a Goal completes with unmerged work",
     "file": "systemState.qnt",
-    "replace": [["and x.phase == Running and workMerged", "and x.phase == Running"]],
+    "init": "forcedGoalWitnessInit",
+    "replace": [["mayComplete and (force or goalWorkMerged(s, c))", "mayComplete"]],
     "invariant": "goalCompletesMerged"
   },
   {
@@ -87,11 +88,40 @@
     "file": "systemState.qnt",
     "replace": [
       [
-        "t.present and wk(s, c).phase == Reaped and t.merged and not(t.dirty)",
-        "t.present and wk(s, c).phase == Reaped"
+        "t.present and wk(s, t.owner).phase == Reaped and t.merged and not(t.dirty)",
+        "t.present and wk(s, t.owner).phase == Reaped"
       ]
     ],
     "invariant": "treeKeepsWork"
+  },
+  {
+    "name": "forced completion loses its explicit receipt",
+    "file": "systemState.qnt",
+    "init": "forcedGoalWitnessInit",
+    "replace": [[".with(\"goalForced\", force)", ".with(\"goalForced\", false)"]],
+    "invariant": "goalForceRecorded"
+  },
+  {
+    "name": "a borrower steals its creator's worktree",
+    "file": "systemState.qnt",
+    "init": "sharedTreeWitnessInit",
+    "replace": [
+      [
+        "tr(s, id).with(\"users\", tr(s, id).users.union(Set(c)))",
+        "tr(s, id).with(\"users\", tr(s, id).users.union(Set(c))).with(\"owner\", c)"
+      ]
+    ],
+    "invariant": "treeOwnership"
+  },
+  {
+    "name": "automatic tree cleanup ignores live users",
+    "file": "systemState.qnt",
+    "init": "sharedCleanupWitnessInit",
+    "replace": [
+      ["wk(s, t.owner).phase == Reaped and t.merged and not(t.dirty)", "t.merged and not(t.dirty)"],
+      ["      and not(treeBusy(s, id))", ""]
+    ],
+    "invariant": "treeRemovalSafe"
   },
   {
     "name": "the harness restarts a crashing Goal forever",

@@ -13,8 +13,18 @@ const here = dirname(fileURLToPath(import.meta.url));
 // changed fields is a new disagreement even if its lifecycle move was already reviewed.
 function changes(a, b, prefix = "") {
   if (JSON.stringify(a) === JSON.stringify(b)) return [];
-  if (!a || !b || typeof a !== "object" || typeof b !== "object") return [prefix];
-  return Object.keys(a).flatMap((key) => changes(a[key], b[key], `${prefix}.${key}`));
+  if (
+    !a ||
+    !b ||
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    Array.isArray(a) ||
+    Array.isArray(b)
+  )
+    return [prefix];
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((key) =>
+    changes(a[key], b[key], `${prefix}.${key}`),
+  );
 }
 
 export function ruleDetails(move, a, b) {
@@ -41,7 +51,14 @@ export function ruleFor(move, a, b) {
 }
 
 function plain(s) {
-  return { workers: Object.fromEntries(s.workers), jobs: Object.fromEntries(s.jobs) };
+  return {
+    workers: Object.fromEntries(s.workers),
+    jobs: Object.fromEntries(s.jobs),
+    // ITF set enumeration order is not an observable membership change.
+    trees: Object.fromEntries(
+      s.trees.map(([id, tree]) => [id, { ...tree, users: tree.users.toSorted() }]),
+    ),
+  };
 }
 
 export function runRefinement({ samples, steps, seed, record }) {

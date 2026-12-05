@@ -6,9 +6,9 @@ module systemScenarios {
   // The launch record precedes checkout preparation. A failed launch pauses its Goal.
   run stagedLaunchFailsTest =
     init.then(launch(ROOT, "w1", false, true))
-      .expect(not(wk(s, "w1").tree.present))
+      .expect(not(tr(s, "w1").present))
       .then(prepareTree("w1"))
-      .expect(wk(s, "w1").tree.present and wk(s, "w1").phase == Launching)
+      .expect(tr(s, "w1").present and wk(s, "w1").phase == Launching)
       .then(launchFail("w1"))
       .expect(wk(s, "w1").phase == Finished and wk(s, "w1").outcome == Failed)
       .expect(wk(s, "w1").goal == Paused and not(canGoalRecover(s, "w1")))
@@ -28,24 +28,25 @@ module systemScenarios {
   run mergedCommitsAndDirtyEditsTest =
     init.then(launch(ROOT, "w1", true, false)).then(start("w1"))
       .then(work("w1")).then(commit("w1")).then(work("w1")).then(merge("w1"))
-      .expect(wk(s, "w1").tree.merged and wk(s, "w1").tree.dirty)
+      .expect(tr(s, "w1").merged and tr(s, "w1").dirty)
       .then(work("w1"))
-      .expect(wk(s, "w1").tree.merged)
+      .expect(tr(s, "w1").merged)
       .then(commit("w1"))
-      .expect(not(wk(s, "w1").tree.merged) and not(wk(s, "w1").tree.dirty))
+      .expect(not(tr(s, "w1").merged) and not(tr(s, "w1").dirty))
       .expect(safety)
 
   // Completion ends the coordinator's final turn, but still waits for live children.
   run goalCompletionEndsTurnTest =
     init.then(launch(ROOT, "w1", true, true)).then(start("w1")).then(merge("w1"))
-      .then(goalComplete("w1"))
+      .then(goalComplete("w1", "w1", false))
       .expect(wk(s, "w1").goal == Complete and wk(s, "w1").phase == Finished)
       .expect(wk(s, "w1").outcome == Completed and not(wk(s, "w1").delivered))
+      .expect(not(wk(s, "w1").goalForced) and goalForceRecorded)
       .expect(safety)
 
   run goalCompletionWaitsForChildrenTest =
     init.then(launch(ROOT, "w1", false, true)).then(start("w1"))
-      .then(launch("w1", "w2", false, false)).then(goalComplete("w1"))
+      .then(launch("w1", "w2", false, false)).then(goalComplete("w1", "w1", false))
       .expect(wk(s, "w1").goal == Complete and wk(s, "w1").phase == Waiting)
       .expect(safety)
 
@@ -74,13 +75,29 @@ module systemScenarios {
       .expect(wk(s, "w1").phase == Running and wk(s, "w1").goal == Active)
       .expect(wk(s, "w1").crashes == 0 and safety)
 
-  // Only the explicit user override bypasses the merge gate. Clearing discards a paused Goal.
-  run userOverridesGoalTest =
-    init.then(launch(ROOT, "w1", true, true)).then(start("w1"))
-      .then(work("w1"))
-      .expect(not(canGoalComplete(s, "w1")))
-      .then(userPauseGoal("w1")).then(userCompleteGoal("w1"))
-      .expect(wk(s, "w1").goal == Complete and goalCompletesMerged and safety)
+  // Force is explicit and recorded for both coordinator and user, including paused Goals.
+  run coordinatorForcesGoalTest =
+    forcedGoalWitnessInit
+      .expect(not(canGoalComplete(s, "w1", "w1", false)))
+      .then(goalComplete("w1", "w1", true))
+      .expect(wk(s, "w1").goal == Complete and wk(s, "w1").goalForced)
+      .expect(goalCompletesMerged and goalForceRecorded and safety)
+
+  run userForcesGoalTest =
+    forcedGoalWitnessInit.then(userPauseGoal("w1"))
+      .expect(not(canGoalComplete(s, USER, "w1", false)))
+      .expect(wk(s, "w1").phase == Cancelled)
+      .then(goalComplete(USER, "w1", true))
+      .expect(wk(s, "w1").goal == Complete and wk(s, "w1").goalForced)
+      .expect(wk(s, "w1").phase == Cancelled)
+      .expect(goalCompletesMerged and goalForceRecorded and safety)
+
+  run userCompletesRecoveringGoalTest =
+    forcedGoalWitnessInit.then(crash("w1"))
+      .then(goalComplete(USER, "w1", true))
+      .expect(wk(s, "w1").goal == Complete and wk(s, "w1").phase == Lost)
+      .expect(wk(s, "w1").goalForced and not(canGoalRecover(s, "w1")))
+      .expect(safety)
 
   run userClearsGoalTest =
     init.then(launch(ROOT, "w1", false, true)).then(userPauseGoal("w1"))
@@ -175,10 +192,43 @@ module systemScenarios {
       .then(launch(ROOT, "w1", true, false)).then(start("w1"))
       .then(work("w1")).then(commit("w1"))
       .then(endTurn("w1", Completed)).then(deliver("w1")).then(autoReap("w1"))
-      .expect(wk(s, "w1").tree.present and not(canTreeAutoRemove(s, "w1")))
+      .expect(tr(s, "w1").present and not(canTreeAutoRemove(s, "w1")))
+      .expect(tr(s, "w1").owner == "w1" and tr(s, "w1").users.size() == 0)
       .then(merge("w1"))
       .then(treeAutoRemove("w1"))
-      .expect(not(wk(s, "w1").tree.present))
+      .expect(not(tr(s, "w1").present))
+
+  // A running borrower edits its creator's single tree even while the creator waits.
+  run borrowerEditsAndKeepsOwnerTest =
+    sharedTreeWitnessInit.then(endTurn("w1", Completed))
+      .then(work("w2"))
+      .expect(tr(s, "w1").dirty and tr(s, "w1").owner == "w1")
+      .expect(tr(s, "w1").users == Set("w1", "w2") and not(tr(s, "w2").present))
+      .then(commit("w2"))
+      .expect(not(tr(s, "w1").dirty) and not(tr(s, "w1").merged))
+      .expect(not(canBorrowLaunch(s, "w2", "w3")) and safety)
+
+  run userRemovesBusySharedTreeTest =
+    sharedTreeWitnessInit.then(work("w2")).then(userRemoveTree("w1"))
+      .expect(not(tr(s, "w1").present) and tr(s, "w1").users.size() == 0)
+      .expect(not(canWork(s, "w1")) and not(canWork(s, "w2")))
+      .expect(not(canCommit(s, "w2")) and safety)
+
+  run borrowerResumesInCreatorsTreeTest =
+    sharedTreeWitnessInit.then(endTurn("w2", Completed)).then(deliver("w2"))
+      .then(autoReap("w2"))
+      .expect(tr(s, "w1").owner == "w1" and tr(s, "w1").users == Set("w1"))
+      .then(resume(USER, "w2")).then(start("w2")).then(work("w2"))
+      .expect(tr(s, "w1").users == Set("w1", "w2") and safety)
+
+  run sharedTreeCleansAfterAllUsersStopTest =
+    sharedTreeWitnessInit.then(merge("w1")).then(endTurn("w1", Completed))
+      .expect(not(canTreeAutoRemove(s, "w1")))
+      .then(endTurn("w2", Completed)).then(deliver("w2")).then(autoReap("w2"))
+      .then(endTurn("w1", Completed)).then(deliver("w1")).then(autoReap("w1"))
+      .expect(tr(s, "w1").present and tr(s, "w1").users.size() == 0)
+      .then(treeAutoRemove("w1"))
+      .expect(not(tr(s, "w1").present) and tr(s, "w1").owner == "w1" and safety)
 
   // A Goal's coordinator crashes. The harness restarts it twice, then pauses the Goal.
   run goalRecoversAfterCrashTest =

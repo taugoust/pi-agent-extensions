@@ -47,6 +47,10 @@ const SAFETY = [
   "treeKeepsWork",
   "goalRestartsBounded",
   "crashedGoalRecovers",
+  "goalForceRecorded",
+  "treeOwnership",
+  "treeUsers",
+  "treeRemovalSafe",
 ];
 
 const WITNESSES = [

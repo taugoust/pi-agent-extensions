@@ -13,15 +13,21 @@ module system {
   var prev: S
   // The last move, for witnesses and for reading traces.
   var last: str
+  // The explicit completion request, independent of the Goal's durable force receipt.
+  var requestedForce: bool
 
-  action init = all { s' = initialState, prev' = initialState, last' = "init" }
+  action init = all {
+    s' = initialState, prev' = initialState, last' = "init", requestedForce' = false,
+  }
 
   action move(name: str, guard: bool, after: S): bool =
-    all { guard, s' = after, prev' = s, last' = name }
+    all { guard, s' = after, prev' = s, last' = name, requestedForce' = false }
 
   // ---------------------------------------------------------------- Sessions
   action launch(p: str, c: str, tree: bool, goal: bool): bool =
     move("launch", canLaunch(s, p, c, goal), doLaunch(s, p, c, tree, goal))
+  action borrowLaunch(p: str, c: str): bool =
+    move("borrowLaunch", canBorrowLaunch(s, p, c), doBorrowLaunch(s, p, c))
   action prepareTree(c: str): bool = move("prepareTree", canPrepareTree(s, c), doPrepareTree(s, c))
   action launchFail(c: str): bool = move("launchFail", canLaunchFail(s, c), doLaunchFail(s, c))
   action startJob(o: str, j: str): bool =
@@ -30,8 +36,10 @@ module system {
   action work(c: str): bool = move("work", canWork(s, c), doWork(s, c))
   action commit(c: str): bool = move("commit", canCommit(s, c), doCommit(s, c))
   action endTurn(c: str, o: Outcome): bool = move("endTurn", canEndTurn(s, c), doEndTurn(s, c, o))
-  action goalComplete(c: str): bool =
-    move("goalComplete", canGoalComplete(s, c), doGoalComplete(s, c))
+  action goalComplete(actor: str, c: str, force: bool): bool = all {
+    canGoalComplete(s, actor, c, force), s' = doGoalComplete(s, c, force),
+    prev' = s, last' = "goalComplete", requestedForce' = force,
+  }
   action keep(p: str, c: str): bool = move("keep", canKeep(s, p, c), doKeep(s, c))
   action release(p: str, c: str): bool = move("release", canRelease(s, p, c), doRelease(s, c))
   action parentReap(p: str, c: str): bool = move("parentReap", canParentReap(s, p, c), doReap(s, c))
@@ -53,8 +61,6 @@ module system {
   action userResumeGoal(c: str): bool =
     move("userResumeGoal", canUserResumeGoal(s, c), doResume(s, c))
 
-  action userCompleteGoal(c: str): bool =
-    move("userCompleteGoal", canUserCompleteGoal(s, c), doUserCompleteGoal(s, c))
   action userClearGoal(c: str): bool =
     move("userClearGoal", canUserClearGoal(s, c), doUserClearGoal(s, c))
 
@@ -86,20 +92,22 @@ module system {
     nondet o = Set(Completed, Failed).oneOf()
     nondet tree = Set(true, false).oneOf()
     nondet goal = Set(true, false).oneOf()
+    nondet force = Set(true, false).oneOf()
     any {
       launch(p, c, tree, goal), startJob(p, j), readJob(j), work(c), commit(c), endTurn(c, o),
-      goalComplete(c), keep(p, c), release(p, c), parentReap(p, c), cancel(p, c), resume(p, c),
-      prompt(p, c),
+      goalComplete(c, c, force), keep(p, c), release(p, c), parentReap(p, c),
+      cancel(p, c), resume(p, c), prompt(p, c), borrowLaunch(p, c),
     }
   }
 
   action userStep = {
     nondet c = WORKERS.oneOf()
     nondet j = JOBS.oneOf()
+    nondet force = Set(true, false).oneOf()
     any {
       cancel(USER, c), resume(USER, c), userEnd(c), paseoArchive(c), userReapJob(j),
       userRemoveTree(c), userPauseGoal(c), userResumeGoal(c), prompt(USER, c),
-      userCompleteGoal(c), userClearGoal(c),
+      goalComplete(USER, c, force), userClearGoal(c),
     }
   }
 
@@ -131,6 +139,14 @@ module system {
     .then(launch(ROOT, "w1", false, false)).then(start("w1"))
     .then(launch("w1", "w2", false, false)).then(start("w2"))
 
+  // Guarded prefixes focus force and sharing mutations on the behavior they must protect.
+  action forcedGoalWitnessInit = init
+    .then(launch(ROOT, "w1", true, true)).then(start("w1")).then(work("w1"))
+  action sharedTreeWitnessInit = init
+    .then(launch(ROOT, "w1", true, false)).then(start("w1"))
+    .then(borrowLaunch("w1", "w2")).then(start("w2"))
+  action sharedCleanupWitnessInit = sharedTreeWitnessInit.then(merge("w1"))
+
   // ---------------------------------------------------------------- Safety
   pure def was(x: S, c: str): Phase = x.workers.get(c).phase
 
@@ -141,9 +157,11 @@ module system {
   val goalCompletesMerged = WORKERS.forall(c => {
     val x = wk(s, c)
     (prev.workers.get(c).goal != Complete and x.goal == Complete)
-      implies (last == "userCompleteGoal"
-        or not(x.tree.present) or (x.tree.merged and not(x.tree.dirty)))
+      implies (x.goalForced or goalWorkMerged(s, c))
   })
+  val goalForceRecorded = last == "goalComplete" implies WORKERS.forall(c =>
+    (wk(prev, c).goal != Complete and wk(s, c).goal == Complete)
+      implies wk(s, c).goalForced == requestedForce)
 
   // A cancelled worker stays stopped until someone resumes it. Nothing it was waiting for, like
   // a job that cancel stopped, starts a new turn.
@@ -179,7 +197,7 @@ module system {
   // Only a session in a turn starts work. A worker never launches or starts a job while waiting,
   // stopped or gone.
   val onlyTurnsStartWork = and {
-    last == "launch" implies WORKERS.forall(c =>
+    Set("launch", "borrowLaunch").contains(last) implies WORKERS.forall(c =>
       (was(prev, c) == Unborn and was(s, c) == Launching)
         implies canAct(prev, wk(s, c).parent)),
     last == "startJob" implies JOBS.forall(j =>
@@ -196,16 +214,36 @@ module system {
   val goalRestartsBounded = WORKERS.forall(c => wk(s, c).crashes <= GOAL_RESTARTS)
 
   // A worktree with dirty or unmerged work is only removed by the user.
-  val treeKeepsWork = WORKERS.forall(c => {
-    val before = prev.workers.get(c).tree
-    (before.present and (before.dirty or not(before.merged)) and not(wk(s, c).tree.present))
+  val treeKeepsWork = TREES.forall(id => {
+    val before = tr(prev, id)
+    (before.present and (before.dirty or not(before.merged)) and not(tr(s, id).present))
       implies last == "userRemoveTree"
   })
+
+  // A tree has one immutable creator. Borrowing never transfers ownership.
+  val treeOwnership = TREES.forall(id => and {
+    tr(s, id).owner == id,
+    tr(s, id).present implies wk(s, tr(s, id).owner).phase != Unborn,
+  })
+  val treeUsers = and {
+    WORKERS.forall(c => treesOf(s, c).size() <= 1),
+    TREES.forall(id => and {
+      not(tr(s, id).present) implies tr(s, id).users.size() == 0,
+      tr(s, id).users.forall(c => and {
+        isPresent(wk(s, c).phase),
+        c == tr(s, id).owner or wk(s, c).parent == tr(s, id).owner,
+      }),
+    }),
+  }
+  // The explicit user override is the only removal allowed while a user is alive.
+  val treeRemovalSafe = TREES.forall(id =>
+    (tr(prev, id).present and not(tr(s, id).present) and last != "userRemoveTree")
+      implies not(treeBusy(prev, id)))
 
   val safety = and {
     goalNeedsCoordinator, goalCompletesMerged, cancelledStaysStopped, reapedLeavesNothing,
     panesMatch, parentExists, onlyTurnsStartWork, treeKeepsWork, goalRestartsBounded,
-    crashedGoalRecovers,
+    crashedGoalRecovers, goalForceRecorded, treeOwnership, treeUsers, treeRemovalSafe,
   }
 
   // ---------------------------------------------------------------- Nothing left over
@@ -230,8 +268,8 @@ module system {
     was(prev, c) == Running and was(s, c) == Reaped))
   val w_orphanStopped = not(last == "orphanStop")
   val w_keptAtRest = not(atRest(s) and WORKERS.exists(c => isEnded(was(s, c)) and wk(s, c).keep))
-  val w_dirtyTreeKept = not(WORKERS.exists(c => was(s, c) == Reaped and wk(s, c).tree.present
-    and wk(s, c).tree.dirty))
+  val w_dirtyTreeKept = not(TREES.exists(id => was(s, tr(s, id).owner) == Reaped
+    and tr(s, id).present and tr(s, id).dirty))
   val w_mergedTreeRemoved = not(last == "treeAutoRemove")
   val w_restAfterWork = not(atRest(s) and JOBS.exists(j => job(s, j).phase == JobReaped)
     and WORKERS.exists(c => was(s, c) == Reaped))

@@ -30,7 +30,8 @@ module systemState {
   // Recovering: the coordinator crashed and the harness will resume it on its own.
   type GoalPhase = NoGoal | Active | Recovering | Paused | Complete
 
-  type Tree = { present: bool, dirty: bool, merged: bool }
+  // Creator-keyed tree entities survive their worker's reap. Users are retained assignments.
+  type Tree = { present: bool, dirty: bool, merged: bool, owner: str, users: Set[str] }
 
   type Worker = {
     phase: Phase,
@@ -41,39 +42,49 @@ module systemState {
     pane: bool,        // its tmux pane exists
     agent: Agent,      // its Paseo agent
     pill: Pill,        // what Paseo's pill shows for it
-    tree: Tree,        // its worktree
     goal: GoalPhase,   // the Goal it coordinates, if any
+    goalForced: bool,  // the Goal's completion explicitly bypassed its merge gate
     crashes: int,      // crash restarts since someone last resumed it
   }
 
   type Job = { phase: JobPhase, owner: str, read: bool, pane: bool }
 
-  type S = { workers: str -> Worker, jobs: str -> Job }
+  type S = { workers: str -> Worker, jobs: str -> Job, trees: str -> Tree }
 
   // ---------------------------------------------------------------- Sizes
   pure val ROOT = "root"
   pure val USER = "user"
   pure val WORKERS = Set("w1", "w2", "w3")
+  // Separate namespace, with one creator slot per worker.
+  pure val TREES = WORKERS
   pure val JOBS = Set("j1", "j2")
   pure val SESSIONS = WORKERS.union(Set(ROOT))
   // How often the harness restarts a crashed Goal coordinator before it gives up.
   pure val GOAL_RESTARTS = 2
 
-  pure val NO_TREE = { present: false, dirty: false, merged: false }
+  pure val NO_TREE: Tree = {
+    present: false, dirty: false, merged: false, owner: ROOT, users: Set(),
+  }
   pure val UNBORN = {
     phase: Unborn, parent: ROOT, outcome: NoOutcome, delivered: false, keep: false,
-    pane: false, agent: NoAgent, pill: NotListed, tree: NO_TREE, goal: NoGoal, crashes: 0,
+    pane: false, agent: NoAgent, pill: NotListed, goal: NoGoal, goalForced: false, crashes: 0,
   }
   pure val NO_JOB = { phase: NoJob, owner: ROOT, read: false, pane: false }
 
   pure val initialState: S = {
     workers: WORKERS.mapBy(_ => UNBORN),
     jobs: JOBS.mapBy(_ => NO_JOB),
+    trees: TREES.mapBy(c => NO_TREE.with("owner", c)),
   }
 
   // ---------------------------------------------------------------- Queries
   pure def wk(s: S, id: str): Worker = s.workers.get(id)
   pure def job(s: S, id: str): Job = s.jobs.get(id)
+  pure def tr(s: S, id: str): Tree = if (TREES.contains(id)) s.trees.get(id) else NO_TREE
+  pure def treesOf(s: S, c: str): Set[str] =
+    TREES.filter(id => tr(s, id).present and tr(s, id).users.contains(c))
+  pure def treeBusy(s: S, id: str): bool =
+    tr(s, id).users.exists(c => isAlive(wk(s, c).phase))
 
   pure def isAlive(p: Phase): bool = Set(Launching, Running, Waiting).contains(p)
   pure def isEnded(p: Phase): bool = Set(Finished, Cancelled, Lost).contains(p)
@@ -121,6 +132,21 @@ module systemState {
 
   pure def setWorker(s: S, id: str, x: Worker): S = s.with("workers", s.workers.set(id, x))
   pure def setJob(s: S, id: str, x: Job): S = s.with("jobs", s.jobs.set(id, x))
+  pure def setTree(s: S, id: str, x: Tree): S = s.with("trees", s.trees.set(id, x))
+  pure def addTreeUser(s: S, id: str, c: str): S =
+    if (TREES.contains(id))
+      setTree(s, id, tr(s, id).with("users", tr(s, id).users.union(Set(c))))
+    else s
+
+  // Resume reattaches an existing creator tree, or the direct parent's owned tree.
+  pure def reattachTree(s: S, c: str): S = {
+    val p = wk(s, c).parent
+    if (treesOf(s, c).size() > 0) s
+    else if (tr(s, c).present) addTreeUser(s, c, c)
+    else if (p != ROOT and tr(s, p).present and tr(s, p).users.contains(p))
+      addTreeUser(s, p, c)
+    else s
+  }
 
   // A waiting session starts a new turn when something it waits for arrives.
   pure def wake(s: S, id: str): S =
@@ -140,7 +166,7 @@ module systemState {
       if (sub.contains(job(s, j).owner) and job(s, j).phase == JobRunning)
         job(s, j).with("phase", JobEnded)
       else job(s, j))
-    { workers: workers, jobs: jobs }
+    s.with("workers", workers).with("jobs", jobs)
   }
 
   // Reap a set of ended workers: their panes close, their Paseo agents are archived and their
@@ -154,23 +180,33 @@ module systemState {
       if (ids.contains(job(s, j).owner) and job(s, j).phase != NoJob)
         job(s, j).with("phase", JobReaped).with("pane", false)
       else job(s, j))
-    { workers: workers, jobs: jobs }
+    val trees = TREES.mapBy(id =>
+      tr(s, id).with("users", tr(s, id).users.exclude(ids)))
+    s.with("workers", workers).with("jobs", jobs).with("trees", trees)
   }
 
   // ---------------------------------------------------------------- Sessions
   // Only the root chat starts Goals.
   pure def canLaunch(s: S, p: str, c: str, goal: bool): bool =
     canAct(s, p) and p != c and wk(s, c).phase == Unborn and (not(goal) or p == ROOT)
-  pure def doLaunch(s: S, p: str, c: str, tree: bool, goal: bool): S =
-    setWorker(s, c, UNBORN.with("phase", Launching).with("parent", p).with("pane", true)
-      .with("agent", Shown).with("tree", { present: tree, dirty: false, merged: false })
-      .with("goal", if (goal) Active else NoGoal))
+  pure def doLaunch(s: S, p: str, c: str, tree: bool, goal: bool): S = {
+    val launched = setWorker(s, c, UNBORN.with("phase", Launching).with("parent", p)
+      .with("pane", true).with("agent", Shown).with("goal", if (goal) Active else NoGoal))
+    if (tree) doPrepareTree(launched, c) else launched
+  }
+
+  // Only a creator can lend its tree, and only to a child it launches directly.
+  pure def canBorrowLaunch(s: S, p: str, c: str): bool =
+    canLaunch(s, p, c, false) and p != ROOT and tr(s, p).present
+      and tr(s, p).users.contains(p)
+  pure def doBorrowLaunch(s: S, p: str, c: str): S =
+    addTreeUser(doLaunch(s, p, c, false, false), p, c)
 
   // Launch records the worker before checkout preparation and process startup finish.
   pure def canPrepareTree(s: S, c: str): bool =
-    wk(s, c).phase == Launching and not(wk(s, c).tree.present)
+    wk(s, c).phase == Launching and treesOf(s, c).size() == 0 and not(tr(s, c).present)
   pure def doPrepareTree(s: S, c: str): S =
-    setWorker(s, c, wk(s, c).with("tree", { present: true, dirty: false, merged: false }))
+    setTree(s, c, NO_TREE.with("owner", c).with("present", true).with("users", Set(c)))
   pure def canLaunchFail(s: S, c: str): bool = wk(s, c).phase == Launching
   pure def doLaunchFail(s: S, c: str): S =
     setWorker(s, c, withPhase(wk(s, c), Finished).with("outcome", Failed))
@@ -183,14 +219,15 @@ module systemState {
     job(s, j).phase == JobEnded and not(job(s, j).read) and canAct(s, job(s, j).owner)
   pure def doReadJob(s: S, j: str): S = setJob(s, j, job(s, j).with("read", true))
 
-  pure def canWork(s: S, c: str): bool = wk(s, c).phase == Running and wk(s, c).tree.present
-  pure def doWork(s: S, c: str): S =
-    setWorker(s, c, wk(s, c).with("tree", wk(s, c).tree.with("dirty", true)))
+  pure def canWork(s: S, c: str): bool = wk(s, c).phase == Running and treesOf(s, c).size() > 0
+  pure def doWork(s: S, c: str): S = s.with("trees", TREES.mapBy(id =>
+    if (treesOf(s, c).contains(id)) tr(s, id).with("dirty", true) else tr(s, id)))
 
-  pure def canCommit(s: S, c: str): bool = wk(s, c).phase == Running and wk(s, c).tree.dirty
-  pure def doCommit(s: S, c: str): S =
-    setWorker(s, c, wk(s, c).with("tree",
-      wk(s, c).tree.with("dirty", false).with("merged", false)))
+  pure def canCommit(s: S, c: str): bool =
+    wk(s, c).phase == Running and treesOf(s, c).exists(id => tr(s, id).dirty)
+  pure def doCommit(s: S, c: str): S = s.with("trees", TREES.mapBy(id =>
+    if (treesOf(s, c).contains(id)) tr(s, id).with("dirty", false).with("merged", false)
+    else tr(s, id)))
 
   // A turn that ends with jobs or children still running waits for them.
   pure def canEndTurn(s: S, c: str): bool = wk(s, c).phase == Running
@@ -200,14 +237,23 @@ module systemState {
       setWorker(s, c, withPhase(wk(s, c), Waiting))
     else setWorker(s, c, withPhase(wk(s, c), Finished).with("outcome", o).with("delivered", false))
 
-  // The Goal is complete once its work is merged and clean.
-  pure def canGoalComplete(s: S, c: str): bool = {
+  pure def goalWorkMerged(s: S, c: str): bool =
+    TREES.forall(id => (tr(s, id).present and tr(s, id).owner == c)
+      implies (tr(s, id).merged and not(tr(s, id).dirty)))
+
+  // Normal completion requires merged, clean work. Coordinator and user can explicitly force it.
+  pure def canGoalComplete(s: S, actor: str, c: str, force: bool): bool = {
     val x = wk(s, c)
-    val workMerged = not(x.tree.present) or (x.tree.merged and not(x.tree.dirty))
-    x.goal == Active and x.phase == Running and workMerged
+    val mayComplete = (actor == c and x.goal == Active and x.phase == Running)
+      or (actor == USER and Set(Active, Paused, Recovering).contains(x.goal))
+    mayComplete and (force or goalWorkMerged(s, c))
   }
-  pure def doGoalComplete(s: S, c: str): S =
-    doEndTurn(setWorker(s, c, wk(s, c).with("goal", Complete)), c, Completed)
+  pure def doGoalComplete(s: S, c: str, force: bool): S = {
+    val completed = setWorker(s, c, wk(s, c).with("goal", Complete).with("goalForced", force))
+    if (wk(s, c).goal == Active and wk(s, c).phase == Running)
+      doEndTurn(completed, c, Completed)
+    else completed
+  }
 
   // The parent keeps a finished child around, or lets it go again.
   pure def canKeep(s: S, p: str, c: str): bool =
@@ -235,10 +281,10 @@ module systemState {
   }
   pure def doResume(s: S, c: str): S = {
     val x = wk(s, c)
-    setWorker(s, c, x.with("phase", Launching).with("outcome", NoOutcome)
+    reattachTree(setWorker(s, c, x.with("phase", Launching).with("outcome", NoOutcome)
       .with("delivered", false).with("keep", false).with("pane", true).with("agent", Shown)
       .with("crashes", 0)
-      .with("goal", if (x.goal == Paused or x.goal == Recovering) Active else x.goal))
+      .with("goal", if (x.goal == Paused or x.goal == Recovering) Active else x.goal)), c)
   }
 
   // A deliberate prompt starts a new turn in a retained process. It is not an automatic wake.
@@ -274,8 +320,9 @@ module systemState {
     setJob(s, j, job(s, j).with("phase", JobReaped).with("pane", false))
 
   // The user may remove any worktree after confirming, even with uncommitted work.
-  pure def canUserRemoveTree(s: S, c: str): bool = wk(s, c).tree.present
-  pure def doRemoveTree(s: S, c: str): S = setWorker(s, c, wk(s, c).with("tree", NO_TREE))
+  pure def canUserRemoveTree(s: S, id: str): bool = tr(s, id).present
+  pure def doRemoveTree(s: S, id: str): S =
+    setTree(s, id, NO_TREE.with("owner", tr(s, id).owner))
 
   pure def canUserPauseGoal(s: S, c: str): bool = Set(Active, Recovering).contains(wk(s, c).goal)
   pure def doPauseGoal(s: S, c: str): S = {
@@ -285,10 +332,7 @@ module systemState {
   pure def canUserResumeGoal(s: S, c: str): bool =
     wk(s, c).goal == Paused and canResume(s, USER, c)
 
-  // The user can finish a paused Goal without its merge gate, or remove the saved Goal.
-  pure def canUserCompleteGoal(s: S, c: str): bool = wk(s, c).goal == Paused
-  pure def doUserCompleteGoal(s: S, c: str): S =
-    setWorker(s, c, wk(s, c).with("goal", Complete))
+  // The user can remove a paused saved Goal. Completion uses the same explicit force flag.
   pure def canUserClearGoal(s: S, c: str): bool = wk(s, c).goal == Paused
   pure def doUserClearGoal(s: S, c: str): S =
     setWorker(s, c, wk(s, c).with("goal", NoGoal))
@@ -352,9 +396,10 @@ module systemState {
   }
 
   // A clean, merged worktree of a reaped worker is removed. Unmerged or dirty work stays.
-  pure def canTreeAutoRemove(s: S, c: str): bool = {
-    val t = wk(s, c).tree
-    t.present and wk(s, c).phase == Reaped and t.merged and not(t.dirty)
+  pure def canTreeAutoRemove(s: S, id: str): bool = {
+    val t = tr(s, id)
+    t.present and wk(s, t.owner).phase == Reaped and t.merged and not(t.dirty)
+      and not(treeBusy(s, id))
   }
 
   // ---------------------------------------------------------------- Paseo
@@ -376,12 +421,8 @@ module systemState {
   pure def doJobExit(s: S, j: str): S =
     wake(setJob(s, j, job(s, j).with("phase", JobEnded)), job(s, j).owner)
 
-  pure def canMerge(s: S, c: str): bool = {
-    val t = wk(s, c).tree
-    t.present and not(t.merged)
-  }
-  pure def doMerge(s: S, c: str): S =
-    setWorker(s, c, wk(s, c).with("tree", wk(s, c).tree.with("merged", true)))
+  pure def canMerge(s: S, id: str): bool = tr(s, id).present and not(tr(s, id).merged)
+  pure def doMerge(s: S, id: str): S = setTree(s, id, tr(s, id).with("merged", true))
 
   // The lifecycle view cannot observe Paseo, retention choices or restart counters.
   // Normalizing here also means moves that touch only these fields are stutters.
@@ -402,6 +443,7 @@ module systemState {
         SESSIONS.exists(p => or {
           Set(false, true).exists(tree => Set(false, true).exists(goal =>
             canLaunch(a, p, c, goal) and view(doLaunch(a, p, c, tree, goal)) == target)),
+          canBorrowLaunch(a, p, c) and view(doBorrowLaunch(a, p, c)) == target,
           canKeep(a, p, c) and view(doKeep(a, c)) == target,
           canRelease(a, p, c) and view(doRelease(a, c)) == target,
           canParentReap(a, p, c) and view(doReap(a, c)) == target,
@@ -417,12 +459,12 @@ module systemState {
         canCommit(a, c) and view(doCommit(a, c)) == target,
         Set(Completed, Failed).exists(o =>
           canEndTurn(a, c) and view(doEndTurn(a, c, o)) == target),
-        canGoalComplete(a, c) and view(doGoalComplete(a, c)) == target,
+        Set(c, USER).exists(actor => Set(false, true).exists(force =>
+          canGoalComplete(a, actor, c, force) and view(doGoalComplete(a, c, force)) == target)),
         canUserEnd(a, c) and view(doUserEnd(a, c)) == target,
         canUserRemoveTree(a, c) and view(doRemoveTree(a, c)) == target,
         canUserPauseGoal(a, c) and view(doPauseGoal(a, c)) == target,
         canUserResumeGoal(a, c) and view(doResume(a, c)) == target,
-        canUserCompleteGoal(a, c) and view(doUserCompleteGoal(a, c)) == target,
         canUserClearGoal(a, c) and view(doUserClearGoal(a, c)) == target,
         canStart(a, c) and view(doStart(a, c)) == target,
         canDeliver(a, c) and view(doDeliver(a, c)) == target,
@@ -475,12 +517,13 @@ module systemState {
       x.phase == JobEnded and not(x.read) and sessionAlive(s, x.owner),
     }
   }
-  pure def treeSettled(s: S, c: str): bool = {
-    val t = wk(s, c).tree
-    t.present implies (wk(s, c).phase != Reaped or t.dirty or not(t.merged))
+  pure def treeSettled(s: S, id: str): bool = {
+    val t = tr(s, id)
+    t.present implies (wk(s, t.owner).phase != Reaped or treeBusy(s, id)
+      or t.dirty or not(t.merged))
   }
   pure def clean(s: S): bool =
-    WORKERS.forall(c => workerSettled(s, c) and treeSettled(s, c)
-      and wk(s, c).pill == pillTruth(wk(s, c).phase))
+    WORKERS.forall(c => workerSettled(s, c) and wk(s, c).pill == pillTruth(wk(s, c).phase))
+    and TREES.forall(id => treeSettled(s, id))
     and JOBS.forall(j => jobSettled(s, j))
 }

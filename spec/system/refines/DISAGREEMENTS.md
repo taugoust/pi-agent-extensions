@@ -10,8 +10,8 @@ system model mistakes are repaired, never allowlisted. Expected keys include the
 fields with multiplicity, and the affected workers' phase and Goal transitions. This distinguishes
 one worker changing from a child and its parent changing together.
 
-There are 2 repaired mapping mistakes and 9 repaired system model mistakes. Remaining differences
-are 4 design changes, 3 open questions and 1 mapping limit. Counts refer to entries below, not the
+There are 2 repaired mapping mistakes and 10 repaired system model mistakes. Remaining differences
+are 6 design changes, no open questions and 1 mapping limit. Counts refer to entries below, not the
 narrow fingerprints in the expected file.
 
 ## Repaired mapping mistakes
@@ -31,7 +31,7 @@ first Running turn is Active. Registry commit then stutters. Evidence `spec/life
 Moves `settle` and `goalWait`. Before `Running, NoOutcome`. After `Waiting, NoOutcome` in the view,
 even if lifecycle retains Partial or Delivered. Outcomes are meaningful only in Finished. Finished
 success and failure remain distinct and have a sensitivity test. Evidence
-`spec/lifecycle/attempts.qnt:157` and `spec/system/systemState.qnt:390`.
+`spec/lifecycle/attempts.qnt:157` and `spec/system/systemState.qnt:431`.
 
 ## Repaired system model mistakes
 
@@ -39,7 +39,7 @@ success and failure remain distinct and have a sensitivity test. Evidence
 
 Move `prepareDone`. Before `Launching, tree.present = false`. After
 `Launching, tree.present = true`. The system used to create a checkout only in launch. It now has
-`prepareTree`. Evidence `spec/lifecycle/worktrees.qnt:41` and `spec/system/systemState.qnt:172`.
+`prepareTree`. Evidence `spec/lifecycle/worktrees.qnt:41` and `spec/system/systemState.qnt:208`.
 Witness `stagedLaunchFailsTest`.
 
 ### S2. A launch can fail before its first turn
@@ -47,7 +47,7 @@ Witness `stagedLaunchFailsTest`.
 Moves `abandon`, `launchFail` and ungated `observeDeath`. Before `Launching, Active`. After
 `Finished, Failed, Paused`. This is launch failure, not a crash restart. Evidence
 `spec/lifecycle/attempts.qnt:133`, `spec/lifecycle/attempts.qnt:142` and
-`spec/system/systemState.qnt:175`. Witness `stagedLaunchFailsTest`.
+`spec/system/systemState.qnt:211`. Witness `stagedLaunchFailsTest`.
 
 ### S3. Deliberate prompts are not automatic wakes
 
@@ -55,14 +55,15 @@ Moves `prompt` and `goalResumeLive`. Before `Cancelled, delivered = true` or `Wa
 `Running, delivered = false, outcome = NoOutcome`. A parent or user can steer a retained ended or
 waiting worker. Paused and Recovering Goals become Active, with their restart count reset. Evidence
 `spec/lifecycle/attempts.qnt:161`, `spec/lifecycle/goals.qnt:95` and
-`spec/system/systemState.qnt:245`. Witness `retainedWorkerPromptedTest`.
+`spec/system/systemState.qnt:291`. Witness `retainedWorkerPromptedTest`.
 
 ### S4. The user can override or clear a stopped Goal
 
-Moves `goalUserComplete` and `goalClear`. Before `goal = Paused`. After `Complete` or `NoGoal`. Only
-the explicit user override bypasses the merge gate. Evidence `spec/lifecycle/goals.qnt:205`,
-`spec/lifecycle/goals.qnt:217` and `spec/system/systemState.qnt:289`. Witnesses
-`userOverridesGoalTest` and `userClearsGoalTest`.
+Moves `goalUserComplete` and `goalClear`. Before `goal = Paused`. After `Complete` or `NoGoal`. The
+user can still complete a stopped Goal, now through the same recorded force flag available to the
+coordinator. Legacy lifecycle override maps to explicit force. Evidence
+`spec/lifecycle/goals.qnt:205`, `spec/lifecycle/goals.qnt:217` and
+`spec/system/systemState.qnt:245`. Witnesses `userForcesGoalTest` and `userClearsGoalTest`.
 
 ### S5. An active Goal can wait for an outside event
 
@@ -71,7 +72,7 @@ Moves `settle`, `goalWait` and `goalWake`. Before `Running, Active`, with no job
 pause this coordinator. It now waits without an automatic wakeIdle, and has an environment
 `goalWake`. The mapping represents an Idle active coordinator as Waiting. Evidence
 `spec/lifecycle/goals.qnt:135`, `spec/lifecycle/goals.qnt:150` and
-`spec/system/systemState.qnt:197`. Witness `goalWaitsForExternalEventTest`.
+`spec/system/systemState.qnt:234`. Witness `goalWaitsForExternalEventTest`.
 
 ### S6. Merged commits and dirty edits are separate
 
@@ -79,7 +80,7 @@ Moves `edit`, `commitWork` and `mergePr`. Before `tree = clean, merged`. Edit gi
 Commit gives `clean, unmerged`. A PR can merge while uncommitted edits exist. Only committing
 changes coverage of the committed tip. Automatic removal still requires merged and clean. Evidence
 `spec/lifecycle/worktrees.qnt:69`, `spec/lifecycle/worktrees.qnt:79`,
-`spec/lifecycle/worktrees.qnt:111` and `spec/system/systemState.qnt:187`. Witness
+`spec/lifecycle/worktrees.qnt:111` and `spec/system/systemState.qnt:223`. Witness
 `mergedCommitsAndDirtyEditsTest`.
 
 ### S7. Completing a Goal ends its final turn
@@ -87,7 +88,7 @@ changes coverage of the committed tip. Automatic removal still requires merged a
 Move `goalComplete`. Before `Running, Active, tree = clean, merged`. After
 `Finished, Completed, Complete`. With live dependents it waits instead. The old system move changed
 only the Goal field. It now uses endTurn after completing the Goal. The merge gate is unchanged.
-Evidence `spec/lifecycle/goals.qnt:181` and `spec/system/systemState.qnt:209`. Witnesses
+Evidence `spec/lifecycle/goals.qnt:181` and `spec/system/systemState.qnt:251`. Witnesses
 `goalCompletionEndsTurnTest` and `goalCompletionWaitsForChildrenTest`.
 
 ### S8. Cancellation must stop crash recovery
@@ -95,7 +96,7 @@ Evidence `spec/lifecycle/goals.qnt:181` and `spec/system/systemState.qnt:209`. W
 System self-check finding while adding prompts. Before `Lost, Recovering`. After explicit cancel
 `Cancelled, Paused`. Leaving Recovering allowed an automatic goalRecover after cancellation.
 Cancellation now pauses recovery. Prompt also applies resume's Goal bookkeeping. Evidence
-`spec/system/systemState.qnt:113` and `spec/system/systemState.qnt:248`. Witness
+`spec/system/systemState.qnt:124` and `spec/system/systemState.qnt:294`. Witness
 `cancelledRecoveryStaysStoppedTest`. A new mutation removes the pause and must violate
 `cancelledStaysStopped`.
 
@@ -105,9 +106,23 @@ The orphan mutation exposed a hole in clean. Before `w1 = Lost, kept` and `w2 = 
 w2's parent. That stranded orphan used to count as settled live work. workerSettled now requires a
 present parent, even for Running workers. The running-job branch already requires sessionAlive for
 its owner, so a gone owner cannot leave a settled running job. Evidence
-`spec/system/systemState.qnt:462` and `spec/system/systemState.qnt:474`. Witness
+`spec/system/systemState.qnt:504` and `spec/system/systemState.qnt:516`. Witness
 `strandedOrphanIsNotCleanTest`. The orphan witness and mutation use the same guarded reachable
 nested-worker prefix, rather than relying on rare random nesting.
+
+### S10. Shared worktrees have one creator and multiple users
+
+Previously Q2. Moves `launch`, `edit`, `commitWork` and `reap`. Before `w1 = Waiting` and its
+borrower w2 Running, with tree w1 clean. After w2 edits, only `trees.w1.dirty = true`. This is now a
+real system move. Trees are creator-keyed entities with an immutable owner and a users set. A
+running borrower can edit and commit without changing ownership. Reap detaches that user. Automatic
+removal refuses live users. The explicit user removal override remains available even with live
+borrowers, after which those workers have no tree and cannot edit or commit. Evidence
+`spec/lifecycle/state.qnt:34`, `spec/lifecycle/attempts.qnt:53`, `spec/lifecycle/worktrees.qnt:63`,
+`spec/system/systemState.qnt:202`, `spec/system/systemState.qnt:323` and
+`spec/system/systemState.qnt:399`. Witnesses `borrowerEditsAndKeepsOwnerTest`,
+`userRemovesBusySharedTreeTest` and `borrowerMakesRealTreeMovesTest`. Ownership and live-user
+cleanup mutations must be caught. No Q2 exception remains in the expected file.
 
 ## Design changes
 
@@ -119,7 +134,7 @@ coordinator can also leave `Waiting, Active` for `Finished, Active` or `Cancelle
 is requested. The system pauses a Goal when its coordinator ends. Lifecycle must stop retaining an
 active Goal with a stopped coordinator, and implement bounded crash restart. Evidence
 `spec/lifecycle/attempts.qnt:218`, `spec/lifecycle/attempts.qnt:254`, `spec/lifecycle/goals.qnt:23`
-and `spec/system/systemState.qnt:113`.
+and `spec/system/systemState.qnt:124`.
 
 ### D2. Pause, block, limit and cancel stop the whole subtree
 
@@ -129,7 +144,7 @@ both. Even without children, an already idle coordinator can retain its prior su
 a pause, yielding `Waiting, Active -> Finished, Paused`, rather than the system's Cancelled. The
 user chose subtree cancellation. Evidence `spec/lifecycle/goals.qnt:105`,
 `spec/lifecycle/goals.qnt:111`, `spec/lifecycle/goals.qnt:118`, `spec/lifecycle/goals.qnt:159`,
-`spec/lifecycle/attempts.qnt:181` and `spec/system/systemState.qnt:132`.
+`spec/lifecycle/attempts.qnt:181` and `spec/system/systemState.qnt:158`.
 
 ### D3. Worker reap must reap its jobs too
 
@@ -137,7 +152,7 @@ Move `reap`. Before `worker = Finished` or Cancelled, with an ended job. After `
 but the job remains JobEnded. The system's reap also makes that job JobReaped and closes its pane.
 Draining a watch or cancelling running jobs is not the same as reaping the job. Evidence
 `spec/lifecycle/attempts.qnt:265`, `spec/lifecycle/jobs.qnt:55` and
-`spec/system/systemState.qnt:148`.
+`spec/system/systemState.qnt:174`.
 
 ### D4. A first turn can settle before the Goal launch commits
 
@@ -154,9 +169,7 @@ guard. `subagent/goal-executor.ts:253` rejects a paused snapshot but explicitly 
 snapshot at `subagent/goal-executor.ts:263`. That path does not reproduce the model's permanent
 pause. No runtime code was changed.
 
-## Open questions
-
-### Q1. Does a settled parent get a new turn when its last dependency ends
+### D5. A settled parent gets a new turn when its last dependency ends
 
 Moves `notify`, `jobNotify`, `jobFinish`, `jobCancel`, `abandon`, `launchFail`, `settle`, `cancel`,
 `requestExit` and `observeDeath`. Before `parent = Waiting`, with its last dependency live. A child
@@ -164,29 +177,29 @@ or job ends and lifecycle can make the abstraction `parent = Finished` or Cancel
 edge, with no new turn. The system wakes the parent on a result or job exit. Likewise `notify` can
 set delivered on a Waiting worker or deliver a child result to a settled Finished parent without
 waking it. `jobNotify` can set `read = true` for a Cancelled or Finished owner, where the system
-requires a running turn to read. These are one question about a retained idle owner and whether
-notification starts a turn, not independent bugs. Evidence `spec/lifecycle/queries.qnt:45`,
-`spec/lifecycle/attempts.qnt:157`, `spec/lifecycle/attempts.qnt:278`, `spec/lifecycle/jobs.qnt:30`,
-`spec/lifecycle/jobs.qnt:39`, `spec/system/systemState.qnt:182`, `spec/system/systemState.qnt:301`
-and `spec/system/systemState.qnt:376`.
+requires a running turn to read. The user answered yes to the former Q1. Settled parents must get a
+new turn when their last dependency ends, rather than silently staying settled. No system model
+change was needed for that decision. These cases are lifecycle design changes. Evidence
+`spec/lifecycle/queries.qnt:45`, `spec/lifecycle/attempts.qnt:157`,
+`spec/lifecycle/attempts.qnt:278`, `spec/lifecycle/jobs.qnt:30`, `spec/lifecycle/jobs.qnt:39`,
+`spec/system/systemState.qnt:218`, `spec/system/systemState.qnt:345` and
+`spec/system/systemState.qnt:421`.
 
-### Q2. Shared worktrees are outside the system model
+### D6. Unmerged or uncommitted work needs explicit recorded force
 
-Moves `edit` and `commitWork`. Before `w1 = Waiting, tree.dirty = false`, with its borrower w2
-Running. After w2 edits, only `w1.tree.dirty = true`. No system move lets a non-running worker edit.
-The borrower's tree is intentionally mapped only to its creator, not duplicated. Commit can
-similarly change the creator's dirty and merged fields. This is the known shared-worktree gap, not a
-bug in either model. Evidence `spec/lifecycle/state.qnt:34`, `spec/lifecycle/attempts.qnt:53`,
-`spec/lifecycle/worktrees.qnt:63` and `spec/system/README.md:114`.
+Previously Q3. Move `goalComplete`. Before `Running, Active, tree = unmerged` or dirty. After
+`Finished, Completed, Complete`, with no force receipt. Lifecycle checks only recorded PRs, and an
+empty PR set passes. The user requires merged and clean work normally. Clean but unmerged work also
+needs force. Coordinator and user can set the explicit force flag, stored as `goalForced` on the
+Goal. The safety rules require that receipt when bypassing the gate and check it against the
+completion request. The lifecycle mapping never invents force to excuse normal completion. Evidence
+`spec/lifecycle/goals.qnt:163`, `spec/lifecycle/goals.qnt:172`, `spec/system/systemState.qnt:245`
+and `spec/system/system.qnt:157`. Witnesses `coordinatorForcesGoalTest`, `userForcesGoalTest` and
+`unforcedCompletionIsNotInventedTest`. A mutation that drops the force receipt must be caught.
 
-### Q3. May a Goal complete with unmerged or uncommitted work in its coordinator's tree
+## Open questions
 
-Move `goalComplete`. Before `Running, Active, tree = unmerged` or dirty. After
-`Finished, Completed, Complete`. Lifecycle checks only recorded PRs, and an empty PR set passes. The
-system checks the coordinator's entire tree. A Goal can legitimately finish without code, so an
-empty PR set alone is not wrong. The question is whether unmerged or uncommitted work can remain.
-The system merge guard stays unchanged. Evidence `spec/lifecycle/goals.qnt:163`,
-`spec/lifecycle/goals.qnt:172` and `spec/system/systemState.qnt:204`.
+None remain from the three questions. Q1 and Q3 became D5 and D6. Q2 is repaired as S10.
 
 ## Mapping limits
 
@@ -203,11 +216,15 @@ restricted to the goal-only Running to Running transitions. Evidence
 
 ## Coverage
 
-Four deep-walk seeds `0x5eed`, `0xcafe`, `0xbeef` and `0x362`, with 300 samples and 100 steps per
-seed, produced 125040 observed lifecycle edges. The random walks reached 58 of the 61 lifecycle move
-names. Guarded PR scenarios additionally check `goalRecordPr`, `goalDropPr` and `pushPr` as
-stutters. Every move name is therefore exercised. This is not exhaustive parameter or state-pair
-coverage. The default check also runs independently from those longer exploration runs.
+The original pre-sharing check used four deep-walk seeds `0x5eed`, `0xcafe`, `0xbeef` and `0x362`,
+with 300 samples and 100 steps per seed, produced 125040 observed lifecycle edges. The random walks
+reached 58 of the 61 lifecycle move names. Guarded PR scenarios additionally check `goalRecordPr`,
+`goalDropPr` and `pushPr` as stutters. Every move name is therefore exercised. This is not
+exhaustive parameter or state-pair coverage. After the user's answers, two further seeds `0xcafe`
+and `0xbeef`, with 200 samples and 80 steps each, checked 33680 lifecycle edges with all
+disagreements reviewed. Shared-tree scenarios independently show the borrower's edits and commits
+are real moves without exceptions. The default check also runs independently from those longer
+exploration runs.
 
 ## Liveness gaps, not disallowed edges
 
@@ -217,11 +234,11 @@ The following differences are therefore not expected-edge exceptions.
 - The system auto-reaps an ended worker of any outcome after delivery, unless kept. Lifecycle
   requires a stopped process, a controllable owner and a Goal that left the attempt. A paused or
   crashed recorded coordinator can remain held indefinitely. Evidence
-  `spec/system/systemState.qnt:336`, `spec/lifecycle/queries.qnt:82` and
+  `spec/system/systemState.qnt:380`, `spec/lifecycle/queries.qnt:82` and
   `spec/lifecycle/attempts.qnt:263`.
 - The system restarts a crashed Goal coordinator up to twice. Lifecycle has no automatic bounded
   restart move. Its crash edges are D1, while the missing restart progress is a separate liveness
-  gap. Evidence `spec/system/systemState.qnt:316` and `spec/lifecycle/goals.qnt:41`.
+  gap. Evidence `spec/system/systemState.qnt:360` and `spec/lifecycle/goals.qnt:41`.
 - Scheduling cleanup, parent-process recovery and eventual orphan stopping are not proved by these
   random walks. A user system move may witness an edge even if the lifecycle actor was the harness.
   This is state refinement, not actor-preserving or fairness refinement.

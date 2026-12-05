@@ -69,7 +69,7 @@ module refinementScenarios {
         tr::doEdit(model::s, ("t1", 1)))).then(snapshot)
       .then(move("mergePr", tr::canMergePr(model::s, "p1"),
         tr::doMergePr(model::s, "p1"))).then(snapshot)
-      .expect(refinement and abstractAfter.workers.get("w1").tree.merged)
+      .expect(refinement and abstractAfter.trees.get("w1").merged)
 
   run prReferenceStuttersTest = prRecordedTest
       .then(move("closePr", tr::canClosePr(model::s, "p1"),
@@ -78,6 +78,40 @@ module refinementScenarios {
       .then(move("goalDropPr", g::canDropPr(model::s, "p1"),
         g::doDropPr(model::s, "p1"))).then(snapshot)
       .expect(refinement and abstractBefore == abstractAfter)
+
+  // A borrower changes a single shared entity while its creator waits for the result.
+  run borrowerMakesRealTreeMovesTest = coordinatorInit
+      .then(move("launch", a::canLaunch(model::s, "t2", ls::ByAttempt(("t1", 1))),
+        a::doLaunch(model::s, "t2", ls::ByAttempt(("t1", 1))))).then(snapshot)
+      .expect(refinement and abstractBefore != abstractAfter)
+      .then(move("commit", a::canCommit(model::s, ("t2", 1)),
+        a::doCommit(model::s, ("t2", 1)))).then(snapshot)
+      .then(move("releaseGate", a::canReleaseGate(model::s, ("t2", 1)),
+        a::doReleaseGate(model::s, ("t2", 1)))).then(snapshot)
+      .then(move("firstPrompt", a::canFirstPrompt(model::s, ("t2", 1)),
+        a::doFirstPrompt(model::s, ("t2", 1)))).then(snapshot)
+      .then(move("goalWait", g::canWait(model::s), g::doWait(model::s))).then(snapshot)
+      .then(move("edit", tr::canEdit(model::s, ("t2", 1)),
+        tr::doEdit(model::s, ("t2", 1)))).then(snapshot)
+      .expect(refinement and abstractBefore != abstractAfter)
+      .expect(abstractAfter.workers.get("w1").phase == sys::Waiting)
+      .expect(abstractAfter.trees.get("w1").owner == "w1")
+      .expect(abstractAfter.trees.get("w1").users == Set("w1", "w2"))
+      .then(move("commitWork", tr::canCommitWork(model::s, ("t2", 1)),
+        tr::doCommitWork(model::s, ("t2", 1)))).then(snapshot)
+      .expect(refinement and abstractBefore != abstractAfter)
+      .expect(not(abstractAfter.trees.get("w1").dirty))
+
+  run unforcedCompletionIsNotInventedTest = coordinatorInit
+      .then(move("goalProgress", g::canProgress(model::s), g::doProgress(model::s))).then(snapshot)
+      .then(move("goalComplete", g::canComplete(model::s), g::doComplete(model::s))).then(snapshot)
+      .expect(not(refinement) and not(abstractAfter.workers.get("w1").goalForced))
+
+  run legacyUserForceIsExplicitTest = coordinatorInit
+      .then(move("goalPause", g::canPause(model::s), g::doPause(model::s))).then(snapshot)
+      .then(move("goalUserComplete", g::canUserComplete(model::s),
+        g::doUserComplete(model::s))).then(snapshot)
+      .expect(refinement and abstractAfter.workers.get("w1").goalForced)
 
   run parentRecoveryStuttersTest =
     init.then(all { model::parentCrash, capture }).then(snapshot)

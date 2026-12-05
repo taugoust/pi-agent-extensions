@@ -47,15 +47,24 @@ module lifecycleRefinement {
       sys::Failed
     else sys::NoOutcome
 
-  // Only the creator owns the tree in this model. t2 borrows t1's tree, a documented system
-  // limitation. Removing still has a checkout. Only a merged PR covering the tip means merged.
+  // One entity per creator, not one copy per worker. Lifecycle w1 maps to creator slot w1,
+  // and lifecycle w2 to creator slot w3. t2 uses w1 without ever becoming its owner.
+  // Users are retained task assignments until reap, not low-level attachment handles.
+  // Abandon can detach its handle early, but the ended task still retains its checkout.
+  // Removing still has a checkout. Only a merged PR covering the tip means merged.
   pure def tree(s: ls::S, t: str): sys::Tree = {
-    val tr = q::tree(s, ls::treeOf(t))
-    if (not(ls::createsTree(t)) or not(Set(ls::Ready, ls::Removing).contains(tr.phase)))
-      sys::NO_TREE
-    else { present: true, dirty: tr.dirty,
+    val checkout = q::tree(s, ls::treeOf(t))
+    val creator = worker(t)
+    if (not(ls::createsTree(t)) or not(Set(ls::Ready, ls::Removing).contains(checkout.phase)))
+      sys::NO_TREE.with("owner", creator)
+    else {
+      present: true, dirty: checkout.dirty, owner: creator,
+      users: ls::TASKS.filter(u => ls::treeOf(u) == ls::treeOf(t)
+        and q::latest(s, u) > 0 and q::phaseOf(s, (u, q::latest(s, u))) != ls::Reaped)
+        .map(u => worker(u)),
       merged: ls::PRS.exists(p => ls::treeOfPr(p) == ls::treeOf(t)
-        and s.prs.get(p).state == ls::PrMerged and s.prs.get(p).head >= tr.tip) }
+        and s.prs.get(p).state == ls::PrMerged and s.prs.get(p).head >= checkout.tip),
+    }
   }
 
   // A saved Goal has no system coordinator until t1 exists. Thereafter map its status
@@ -83,8 +92,10 @@ module lifecycleRefinement {
       .with("outcome", outcome(x))
       .with("delivered", x.runNo > 0 and x.notified == x.runNo)
       // Pane tracks the retained attempt, not proc. Pending has a logical launching pane.
-      .with("pane", x.phase != ls::Reaped).with("tree", tree(s, t))
+      .with("pane", x.phase != ls::Reaped)
       .with("goal", if (t == "t1") goal(s) else sys::NoGoal)
+      // Legacy user override is an explicit force. Never invent force for normal completion.
+      .with("goalForced", t == "t1" and s.goal.status == ls::GoalComplete and s.goal.override)
   }
 
   pure def abstractJob(x: ls::Job): sys::Job = {
@@ -99,6 +110,7 @@ module lifecycleRefinement {
   pure def abs(s: ls::S): sys::S = sys::view({
     workers: sys::WORKERS.mapBy(w => abstractWorker(s, task(w))),
     jobs: ls::JOBS.mapBy(j => abstractJob(s.jobs.get(j))),
+    trees: sys::TREES.mapBy(id => tree(s, task(id))),
   })
 
   var before: ls::S
