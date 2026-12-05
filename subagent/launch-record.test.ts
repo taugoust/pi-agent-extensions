@@ -18,12 +18,20 @@ import {
   launchStarted,
   readInitialDispatch,
   resumable,
+  parentEpoch,
   restoreLaunchRecord,
   recoverLegacyLaunch,
   setLaunchRecord,
   type LaunchRecord,
   type LaunchEvidence,
 } from "./launch-record.ts";
+
+test("the parent epoch is the current process start token", () => {
+  const epoch = parentEpoch();
+  assert.equal(epoch.split(":")[0], String(process.pid));
+  assert.ok(Number.isSafeInteger(Number(epoch.split(":")[1])));
+  assert.equal(parentEpoch(), epoch);
+});
 
 const childId = "subagent-child-0123456789abcdef01234567";
 const requestId = `initial:${childId}`;

@@ -1,6 +1,8 @@
 import { resultPage } from "./result-page.ts";
 import {
   LaunchFailedBeforeProcess,
+  HEADLESS_LAUNCH_DEADLINE_MS,
+  parentEpoch,
   doBegin,
   doConfirm,
   doFail,
@@ -408,7 +410,7 @@ export class HeadlessForegroundManager {
             restoreLaunchRecord(
               child,
               group.ownerToken || "legacy",
-              Date.now() + 45_000,
+              Date.now() + HEADLESS_LAUNCH_DEADLINE_MS,
               child.launching === true,
             );
             child.spec.cleanupWorktreesOnReap ??= false;
@@ -635,10 +637,7 @@ export class HeadlessForegroundManager {
     signal?: AbortSignal,
   ): Promise<HeadlessWorkerManifest> {
     let processRequested = false;
-    setLaunchRecord(
-      child,
-      doBegin(this.processToken(process.pid) || "parent", Date.now() + 45_000).launch,
-    );
+    setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
     try {
       if (signal?.aborted || !this.ready() || this.closed)
         throw new Error("Parent authority is not active; refusing headless launch");
@@ -955,7 +954,7 @@ export class HeadlessForegroundManager {
     if (dispatch !== "dispatched") return;
     const confirmed = doConfirm(
       { launch: child.launch, failing: false },
-      { epoch: this.processToken(process.pid) || "parent", dispatch, processAlive: false },
+      { epoch: parentEpoch(), dispatch, processAlive: false },
     );
     setLaunchRecord(child, confirmed.launch);
     child.initialPromptDispatching = false;
@@ -1858,7 +1857,7 @@ export class HeadlessForegroundManager {
     try {
       const manifest = this.manifest(child);
       const evidence = {
-        epoch: this.processToken(process.pid) || "parent",
+        epoch: parentEpoch(),
         dispatch: "none" as InitialDispatch,
         processAlive: manifest
           ? await processIsAlive(manifest.processPid, manifest.processToken)

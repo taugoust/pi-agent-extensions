@@ -1,6 +1,8 @@
 import { resultPage } from "./result-page.ts";
 import {
   LaunchFailedBeforeProcess,
+  LAUNCH_DEADLINE_MS,
+  parentEpoch,
   doBegin,
   doConfirm,
   doFail,
@@ -738,7 +740,7 @@ export class TuiNativeManager {
       restoreLaunchRecord(
         child,
         group.parentOwnerToken || "legacy",
-        Date.now() + 30_000,
+        Date.now() + LAUNCH_DEADLINE_MS,
         child.state === "launching",
       );
       child.spec.cleanupWorktreesOnReap ??= false;
@@ -3248,12 +3250,15 @@ export class TuiNativeManager {
     if (dispatch !== "dispatched") return dispatch;
     const confirmed = doConfirm(
       { launch: c.launch, failing: false },
-      { epoch: this.processToken(process.pid) || "parent", dispatch, processAlive: false },
+      { epoch: parentEpoch(), dispatch, processAlive: false },
     );
+    const sequence = new TuiWorkerStore(c.directory).readState(false).sequence;
     setLaunchRecord(c, confirmed.launch);
     delete c.heldPrompts;
     if (c.state === "launching") c.state = "running";
     this.save(g);
+    // Initial activity is reported after dispatch, not at queue time.
+    this.notifyActivity(g, c, sequence);
     return dispatch;
   }
   private async startPrompt(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
@@ -3267,8 +3272,7 @@ export class TuiNativeManager {
         : this.disposition() !== "native")
     )
       return;
-    if (!c.launch)
-      restoreLaunchRecord(c, this.processToken(process.pid) || "parent", Date.now() + 30_000, true);
+    if (!c.launch) restoreLaunchRecord(c, parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS, true);
     if (g.launchMode === "guard-only") {
       await this.sendMode(g, c, m);
     }
@@ -3379,10 +3383,7 @@ export class TuiNativeManager {
               }
             }
             c.state = "launching";
-            setLaunchRecord(
-              c,
-              doBegin(this.processToken(process.pid) || "parent", Date.now() + 30_000).launch,
-            );
+            setLaunchRecord(c, doBegin(parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS).launch);
             this.save(g);
             let launchRequested = false;
             try {
@@ -3480,7 +3481,7 @@ export class TuiNativeManager {
           ? await processIsAlive(m.panePid, m.paneProcessToken)
           : false;
       const evidence = {
-        epoch: this.processToken(process.pid) || "parent",
+        epoch: parentEpoch(),
         dispatch: "none" as InitialDispatch,
         processAlive: !!processAlive,
       };
