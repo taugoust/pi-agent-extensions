@@ -150,6 +150,7 @@ function untilFor(proc) {
 //   result-cancel-after-exit  cancelled, though the command exited before the request (#395)
 //   gate-race                 the real tmux launch won against a runner giving up at its gate
 //   pane-failed-launch        a failed tmux launch left its dead pane behind
+//   reap-launch-changed       remove refused a job whose launch.json landed after the check (#394)
 function classify(field, real, model, before, move) {
   const gaveUp = before && (before.cancel || tag(before.result) === "Done");
   if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && real[field])
@@ -174,6 +175,7 @@ const MASKS = {
   "view-torn": [],
   "gate-race": ["launch", "pane", "retrieved"],
   "pane-failed-launch": ["pane"],
+  "reap-launch-changed": [],
 };
 
 const ENVIRONMENT = new Set([
@@ -533,7 +535,17 @@ class Run {
     }
     if (this.pendingId && j && !this.jobs[j].id) this.jobs[j].id = this.pendingId;
     this.pendingId = undefined;
+    if (mismatch && this.launchChangedUnderReap(move, j, before, mismatch))
+      return { mismatch: { ...mismatch, field: "reap-launch-changed", job: j }, end: true };
     return mismatch ? { mismatch } : undefined;
+  }
+
+  // A reap checked the job before its launch.json existed (pane-unlaunched, #394). The launch
+  // then lands, and remove refuses because the job changed since the check (store.ts:900).
+  launchChangedUnderReap(move, j, before, mismatch) {
+    const refused = /changed during cleanup/.test(mismatch.detail);
+    const launchedLate = j && before.jobs[j]?.launch && this.masked(j, "pane");
+    return move === "reapRemove" && mismatch.field === "op" && refused && launchedLate;
   }
 
   // ---------------------------------------------------------------- Projection
@@ -801,6 +813,7 @@ export async function replay(steps, context = {}) {
       covered.add(st.move);
       for (const mismatch of mismatches) mismatch.replayedAfter++;
       let diffs = outcome?.mismatch ? [outcome.mismatch] : await run.compare(st);
+      const ended = outcome?.end;
       const staleGrace = run.staleGrace?.[run.mover];
       if (run.staleGrace && run.mover) delete run.staleGrace[run.mover];
       if (diffs.length && staleGrace) {
@@ -821,6 +834,10 @@ export async function replay(steps, context = {}) {
         if (mismatches.some((m) => m.rule === rule(diff) && m.step === st.index)) continue;
         const entry = { rule: rule(diff), step: st.index, move: st.move, detail };
         mismatches.push({ ...entry, known: true, replayedAfter: 0 });
+      }
+      if (ended && !unknown) {
+        cut = "a reap refused a job whose launch landed after its check";
+        break;
       }
     }
   } finally {
