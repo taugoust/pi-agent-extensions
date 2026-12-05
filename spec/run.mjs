@@ -8,6 +8,7 @@
 //   nix run .#spec -- --sandbox         skip differential adapters that need tmux or Pi
 //   nix run .#spec -- --out DIR         keep each suite's report in DIR/<model>/
 //   nix run .#spec -- --long            many more, longer differential traces with a fresh seed
+//   nix run .#spec -- --seed HEX        differential traces from this seed, to replay a failed run
 //   nix run .#spec -- --sensitivity     plant known bugs in the real code and count the caught ones
 //
 // A model is a directory spec/<name>/ with a check.mjs. Its differential tests, if any, are
@@ -27,12 +28,13 @@ const option = (name) => {
 };
 
 const outDir = option("--out");
+const seed = option("--seed");
 const onlyModel = flag("--model");
 const onlyDiff = flag("--diff");
 const sandbox = flag("--sandbox");
 const long = flag("--long");
 const sensitivity = flag("--sensitivity");
-const valued = new Set([outDir].filter(Boolean));
+const valued = new Set([outDir, seed].filter(Boolean));
 const requested = args.filter((arg) => !arg.startsWith("--") && !valued.has(arg));
 
 const models = readdirSync(here, { withFileTypes: true })
@@ -78,6 +80,7 @@ for (const name of sensitivity ? [] : selected) {
         ...report,
         ...(sandbox ? ["--sandbox"] : []),
         ...(long ? ["--long"] : []),
+        ...(seed ? ["--seed", seed] : []),
       ]),
     );
 }
