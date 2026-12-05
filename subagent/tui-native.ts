@@ -166,6 +166,22 @@ export class ManagedGoalStopTimeoutError extends Error {
 const GOAL_EXIT_TIMEOUT_MS = 10_000;
 /** How long a finished worker stays up for follow-ups before its process ends. */
 const FINISHED_WORKER_GRACE_MS = 5 * 60_000;
+/** A worker that hasn't started yet has no session file. That is an empty conversation. */
+function sessionNotWrittenYet(
+  child: { state: string; started?: boolean; reaped?: boolean },
+  group: { cancelled?: boolean },
+  error: unknown,
+  path: string,
+): boolean {
+  const launching = child.state === "pending" || child.state === "launching";
+  if (!launching) return false;
+  if (child.started) return false;
+  if (child.reaped) return false;
+  if (group.cancelled) return false;
+  const missing = error as NodeJS.ErrnoException;
+  return missing.code === "ENOENT" && missing.path === path;
+}
+
 function finishedWorkerGraceMs(): number {
   const raw = Number(process.env.PI_SUBAGENT_FINISHED_EXIT_MS);
   return Number.isSafeInteger(raw) && raw >= 0 ? raw : FINISHED_WORKER_GRACE_MS;
@@ -4623,15 +4639,7 @@ export class TuiNativeManager {
     try {
       retained = readRetainedConversation(path, input.cursor);
     } catch (error) {
-      if (
-        !["pending", "launching"].includes(c.state) ||
-        c.started ||
-        c.reaped ||
-        g.cancelled ||
-        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
-        (error as NodeJS.ErrnoException).path !== path
-      )
-        throw error;
+      if (!sessionNotWrittenYet(c, g, error, path)) throw error;
       retained = { messages: [], truncated: false, lastUpdated: null };
     }
     let live: any = {};
