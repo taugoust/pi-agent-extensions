@@ -128,4 +128,16 @@ module machine {
   val w_startedFailed = not(attsOf(s).exists(a => a.rec == RecFailed and a.started))
   val w_gateTimeout = not(last == "gateTimeout")
   val w_queuedLost = not(attsOf(s).exists(a => a.queued and not(a.dispatched) and a.noEffect))
+  // States the differential test needs for its probes. A parent restarts after a launcher
+  // took the lock and wrote nothing else.
+  val w_restartAfterLock = not(last == "parentRestart" and attsOf(s).exists(a =>
+    a.rec == RecLaunching and a.lock and not(a.session)))
+  // A restarted parent finds a launch whose worker runs but isn't ready yet.
+  val w_restartUnbooted = not(s.up and attsOf(s).exists(a => and {
+    a.rec == RecLaunching, a.epoch < s.epoch, a.pane == PaneWorker, not(a.booted),
+  }))
+  // A launch fails after its commit point because its process died before the prompt.
+  val w_failDeadStartup = not(last == "fail" and attsOf(s).exists(a => and {
+    a.failing, a.ready, not(a.queued), a.epoch == s.epoch, not(procAlive(a)),
+  }))
 }

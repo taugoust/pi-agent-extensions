@@ -171,9 +171,11 @@ module state {
     procs: str -> Proc,
     jobs: str -> Job,
     locks: Lock -> Holder,
-    // Ghosts for witnesses: locks taken over from dead holders, starts refused by the limit.
+    // Ghosts for witnesses: locks taken over from dead holders, starts refused by the limit,
+    // and rare things that happened (see `note` in ops.qnt).
     steals: int,
     refused: int,
+    events: Set[str],
   }
 
   pure val initialState: S = {
@@ -184,6 +186,7 @@ module state {
     locks: ALL_LOCKS.mapBy(_ => LkFree),
     steals: 0,
     refused: 0,
+    events: Set(),
   }
 
   // ---------------------------------------------------------------- Accessors

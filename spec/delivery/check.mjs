@@ -79,6 +79,14 @@ const WITNESSES = [
   ["w_replaced", "brokerStep"],
   ["w_rebound", "brokerStep"],
   ["w_escalationAborted", "brokerStep"],
+  // States the differential test replays on purpose.
+  ["w_completionLost", "hubTrunkStep"],
+  ["w_noticeRequeued", "hubTrunkStep"],
+  ["w_offerAfterConsume", "hubTrunkStep"],
+  ["w_escalationEndedByWorker", "brokerSteadyStep"],
+  ["w_reloadEndsRequest", "brokerStep"],
+  ["w_replyRetryAfterReload", "brokerStep"],
+  ["w_humanWithGuidanceWake", "brokerSteadyStep"],
 ];
 
 function quint(args, cwd = here) {

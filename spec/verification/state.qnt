@@ -69,6 +69,12 @@ module state {
     // How the worker was sealed for reap.
     forced: bool,
     sealPass: bool,
+    // The turn ended while a flight ran. The worker settles when the flight ends.
+    settleWaiting: bool,
+    // A normal reap without a current pass runs verification first and seals on a clean pass.
+    reapWaiting: bool,
+    // Ghost, for witnesses only: the record status the last restart read.
+    restartedFrom: RecStatus,
   }
 
   pure val GATES = 0.to(NG - 1)
@@ -94,6 +100,9 @@ module state {
     recovering: false,
     forced: false,
     sealPass: false,
+    settleWaiting: false,
+    reapWaiting: false,
+    restartedFrom: VInterrupted,
   }
 
   // ---------------------------------------------------------------- Reads, all total

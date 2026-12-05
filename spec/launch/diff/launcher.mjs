@@ -7,8 +7,8 @@
 // Real code it runs:
 //   TuiWorkerTmux.launch, waitReady, stopFailedStartup and inspect, on a private tmux server
 //   TaskNameStore.claim, through launch
-//   TuiNativeManager.startPrompt, stopFailedLaunch, observe, workerGone and the decision
-//   functions, called on a manager object made from the real prototype
+//   TuiNativeManager.startPrompt, stopFailedLaunch, observe, workerGone, relaunchUnstarted
+//   and the decision functions, called on a manager object made from the real prototype
 // The launch pipeline around them mirrors the scheduling loop of TuiNativeManager.refresh
 // (subagent/tui-native.ts, the `c.state = "launching"` block). Group records are saved as
 // plain JSON files, like the manager's `save`.
@@ -78,28 +78,72 @@ function pause(point) {
   else throw new Error(`Injected failure at ${point}`);
 }
 
+// The same pause for the async writes. While it waits, it can also answer a probe of the
+// worker, which needs the event loop. A sync pause can't, but only async writes pause a launch
+// whose worker may already run.
+async function pauseAsync(point) {
+  if (!pausing) return;
+  report({ point });
+  for (;;) {
+    const cmd = await nextCommand();
+    if (cmd.action === "probeReady") {
+      report({ point, result: await probeReady(load(cmd.group)) });
+      continue;
+    }
+    if (cmd.action !== "fail") return;
+    if (point === "launch-ready") pendingFail = true;
+    else throw new Error(`Injected failure at ${point}`);
+    return;
+  }
+}
+
+async function nextCommand() {
+  for (;;) {
+    try {
+      const cmd = JSON.parse(fs.readFileSync(join(mailbox, "cmd.json"), "utf8"));
+      if (cmd.seq > lastCmd) {
+        lastCmd = cmd.seq;
+        return cmd;
+      }
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 function pointOf(path) {
   if (path.includes(`${join(config.root, "task-names")}/`) && path.endsWith(".json"))
     return "claim";
   return POINTS.has(basename(path)) ? basename(path) : undefined;
 }
 
+// The name claim writes its record while it holds the name lock. The model's claim is the
+// whole claim, so it pauses once the lock is released.
+let claimWritten = false;
+const nameLock = () => join(config.root, "task-names", ".write-lock");
 fs.renameSync = function renameSync(from, to) {
   realRename(from, to);
   const point = typeof to === "string" ? pointOf(to) : undefined;
-  if (point) pause(point);
+  if (point === "claim") claimWritten = true;
+  else if (point) pause(point);
+};
+const realUnlink = fs.unlinkSync;
+fs.unlinkSync = function unlinkSync(path) {
+  realUnlink(path);
+  if (!claimWritten || path !== nameLock()) return;
+  claimWritten = false;
+  pause("claim");
 };
 const realWriteFile = fsp.writeFile;
 fsp.writeFile = async function writeFile(path, ...rest) {
   await realWriteFile(path, ...rest);
   const point = typeof path === "string" ? pointOf(path) : undefined;
-  if (point) pause(point);
+  if (point) await pauseAsync(point);
 };
 const realCopyFile = fsp.copyFile;
 fsp.copyFile = async function copyFile(from, to, ...rest) {
   await realCopyFile(from, to, ...rest);
   const point = typeof to === "string" ? pointOf(to) : undefined;
-  if (point) pause(point);
+  if (point) await pauseAsync(point);
 };
 syncBuiltinESMExports();
 
@@ -149,6 +193,36 @@ function load(id) {
 }
 
 // ---------------------------------------------------------------- Commands
+// What the scheduling loop passes to the real launch.
+function launchInput(g, c) {
+  return {
+    directory: c.directory,
+    ownerSessionId: g.owner,
+    taskId: c.taskId,
+    groupId: g.id,
+    childId: c.childId,
+    attempt: c.attempt ?? 1,
+    caller: g.caller,
+    cwd: c.spec.cwd,
+    activityCwd: c.spec.cwd,
+    foreground: !g.background,
+    windowName: "agt-launch-diff",
+    paneTitle: "agt-launch-diff",
+    displayName: c.spec.displayName,
+    nameWindow: false,
+    parentDisposition: "native",
+    launcher: config.launcher,
+    launchMode: g.launchMode,
+    tools: c.spec.tools,
+    acceptance: c.spec.acceptance,
+    cleanupWorktreesOnReap: false,
+    automaticWorktrees: false,
+    resumeSessionFile: c.resumeSessionFile,
+    operatorCapabilityHash: "0".repeat(64),
+    workerExtension: config.extension,
+  };
+}
+
 async function launch(g) {
   const c = g.children[0];
   // Mirrors TuiNativeManager.refresh, from `c.state = "launching"` to the save after catch.
@@ -156,32 +230,7 @@ async function launch(g) {
   save(g);
   try {
     pause("begin");
-    const manifest = await tmux.launch({
-      directory: c.directory,
-      ownerSessionId: g.owner,
-      taskId: c.taskId,
-      groupId: g.id,
-      childId: c.childId,
-      attempt: c.attempt ?? 1,
-      caller: g.caller,
-      cwd: c.spec.cwd,
-      activityCwd: c.spec.cwd,
-      foreground: !g.background,
-      windowName: "agt-launch-diff",
-      paneTitle: "agt-launch-diff",
-      displayName: c.spec.displayName,
-      nameWindow: false,
-      parentDisposition: "native",
-      launcher: config.launcher,
-      launchMode: g.launchMode,
-      tools: c.spec.tools,
-      acceptance: c.spec.acceptance,
-      cleanupWorktreesOnReap: false,
-      automaticWorktrees: false,
-      resumeSessionFile: c.resumeSessionFile,
-      operatorCapabilityHash: "0".repeat(64),
-      workerExtension: config.extension,
-    });
+    const manifest = await tmux.launch(launchInput(g, c));
     if (pendingFail) {
       pendingFail = false;
       throw new Error("Injected startup timeout");
@@ -204,8 +253,11 @@ async function observe(g) {
   save(g);
 }
 
+// relaunchUnstarted ends in launchSuccessor. Return what it was asked to resume.
+manager.launchSuccessor = async (_owner, _group, _child, _signal, resume) => resume;
+
 // The real answers to the questions the resume path asks about an attempt.
-function decide(g) {
+async function decide(g) {
   const c = g.children[0];
   let manifest;
   try {
@@ -213,11 +265,55 @@ function decide(g) {
   } catch (error) {
     manifest = { error: String(error) };
   }
+  // The no-manifest branch of the resume operation.
+  let unstarted;
+  if (!manifest)
+    unstarted = await manager.relaunchUnstarted(g.owner, g, c, {}).then(
+      (resume) => ({ sessionFile: resume.sessionFile ?? null }),
+      (error) => ({ refused: String(error.message ?? error) }),
+    );
   return {
     neverStarted: manager.neverStarted(c),
     launchGateNotReleased: manager.launchGateNotReleased(c),
     manifest: manifest ? (manifest.error ?? manifest.sessionFile) : null,
+    unstarted,
   };
+}
+
+// Whether the real startup wait lets the first prompt out. The adapter asks while the model
+// says the worker isn't ready, so the answer must be no. The timeout leaves a diagnosis
+// file, which the adapter doesn't model, so it goes again.
+async function probeReady(g) {
+  const m = manager.manifest(g.children[0]);
+  if (!m) return { ready: false, error: "no manifest" };
+  try {
+    await tmux.waitReady(m, 300);
+    return { ready: true };
+  } catch (error) {
+    return { ready: false, error: String(error).slice(0, 300) };
+  } finally {
+    fs.rmSync(join(g.children[0].directory, "startup-failure.json"), { force: true });
+  }
+}
+
+// A restarted parent must never launch a worker directory again. The real launch, run again
+// on the same directory, has to stop at launch.lock before it writes anything.
+async function relaunch(g) {
+  try {
+    await tmux.launch(launchInput(g, g.children[0]));
+    return { accepted: true };
+  } catch (error) {
+    return { accepted: false, code: error?.code, path: error?.path, error: String(error) };
+  }
+}
+
+// What a restarted parent that gives up on a launch should do, since the real one can't
+// (L1). It stops the worker with the real stopFailedLaunch and saves the attempt as failed.
+async function giveUp(g) {
+  const c = g.children[0];
+  c.state = "failed";
+  c.error = await manager.stopFailedLaunch(c, "Gave up on the launch");
+  save(g);
 }
 
 async function inspect(g) {
@@ -234,20 +330,32 @@ function workerGone(g) {
   save(g);
 }
 
+// Each command, by its action. A relaunch must run straight through, so it never pauses.
+const COMMANDS = {
+  caller: (cmd) => tmux.resolveCaller(cmd.env),
+  launch: (cmd) => launch(load(cmd.group)),
+  observe: (cmd) => observe(load(cmd.group)),
+  decide: (cmd) => decide(load(cmd.group)),
+  probeReady: (cmd) => probeReady(load(cmd.group)),
+  giveUp: (cmd) => giveUp(load(cmd.group)),
+  relaunch: (cmd) => {
+    pausing = false;
+    return relaunch(load(cmd.group));
+  },
+  inspect: (cmd) => inspect(load(cmd.group)),
+  workerGone: (cmd) => workerGone(load(cmd.group)),
+  go: () => "nothing to continue",
+  fail: () => "nothing to continue",
+};
+
 report({ point: "idle" });
 for (;;) {
   const cmd = waitCommand();
   pausing = true;
   try {
-    let result;
-    if (cmd.action === "caller") result = await tmux.resolveCaller(cmd.env);
-    else if (cmd.action === "launch") result = await launch(load(cmd.group));
-    else if (cmd.action === "observe") result = await observe(load(cmd.group));
-    else if (cmd.action === "decide") result = decide(load(cmd.group));
-    else if (cmd.action === "inspect") result = await inspect(load(cmd.group));
-    else if (cmd.action === "workerGone") result = workerGone(load(cmd.group));
-    else if (cmd.action === "go" || cmd.action === "fail") result = "nothing to continue";
-    else throw new Error(`Unknown command ${cmd.action}`);
+    const run = COMMANDS[cmd.action];
+    if (!run) throw new Error(`Unknown command ${cmd.action}`);
+    const result = await run(cmd);
     pausing = false;
     report({ point: "idle", result });
   } catch (error) {

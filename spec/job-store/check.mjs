@@ -72,6 +72,10 @@ const WITNESSES = [
   ["w_strandedIntent", "step"],
   ["w_tornWindow", "calmStep"],
   ["w_expiredReap", "calmStep"],
+  ["w_clockRestarted", "calmStep"],
+  ["w_graceLiveRead", "calmStep"],
+  ["w_launchCancelled", "calmStep"],
+  ["w_stealWhileRunning", "step"],
 ];
 
 function quint(args, cwd = here) {

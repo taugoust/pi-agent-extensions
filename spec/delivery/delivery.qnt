@@ -38,6 +38,7 @@ module delivery {
   // ---------------------------------------------------------------- Hub
   action hubMove = any {
     move("offer", canOffer(s), doOffer(s)),
+    move("offerFails", canOfferFails(s), doOfferFails(s)),
     move("notice", canNotice(s), doNotice(s)),
     move("consume", canConsume(s), doConsume(s)),
     move("dispatchCompletions", canDispatchCompletions(s), doDispatchCompletions(s)),
@@ -85,6 +86,7 @@ module delivery {
   // behind a known mismatch, so its traces reach past it.
   action trunkMove = any {
     move("offer", canOffer(s), doOffer(s)),
+    move("offerFails", canOfferFails(s), doOfferFails(s)),
     move("notice", canNotice(s), doNotice(s)),
     move("consume", canConsume(s), doConsume(s)),
     move("dispatchCompletions", canDispatchCompletions(s), doDispatchCompletions(s)),
@@ -223,4 +225,25 @@ module delivery {
   val w_rebound = not(s.wtok > 1 and tokenValid(s))
   val w_escalationAborted =
     not(upRec(s, "u1").status == Cancelled and rec(s, "r1").status == Pending)
+
+  // Rare states the differential test replays on purpose (diff/).
+  // Pi lost a completion in a crash before it persisted it.
+  val w_completionLost = not(not(s.up) and lastReceipt(s, "c1") == RDispatching
+    and messageCount(s, "c1") == 0)
+  // A notice that was on its way when Pi crashed is queued again by the restart.
+  val w_noticeRequeued = not(last == "restart" and lastReceipt(s, "n1") == RQueued
+    and receiptCount(s, "n1", RDispatching) >= 1)
+  // The producer offers a completion whose result was already read.
+  val w_offerAfterConsume = not(last == "offer" and lastReceipt(s, "c1") == RConsumed)
+  // The worker gives up on a request C escalated, and R's copy is cancelled with it.
+  val w_escalationEndedByWorker = not(Set("cancel", "drop").contains(last)
+    and upRec(s, "u1").status == Cancelled and rec(s, "r1").fwd)
+  // A reload ends a request the worker waits on.
+  val w_reloadEndsRequest = not(last == "reload" and rec(s, "r1").status == Unavailable
+    and rec(s, "r1").epoch == s.epoch - 1)
+  // C repeats a reply after a reload.
+  val w_replyRetryAfterReload = not(last == "reply" and s.out == "ok"
+    and rec(s, "r1").status == Answered and rec(s, "r1").epoch < s.epoch)
+  // A human question waits at R while the guidance wake of r1 is on its way.
+  val w_humanWithGuidanceWake = not(waiting(s, "r2") and lastReceipt(s, "g1") == RDispatching)
 }

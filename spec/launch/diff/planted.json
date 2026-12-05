@@ -1,0 +1,121 @@
+[
+  {
+    "id": "gate-ignores-abort",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": "[ ! -e ${quote(gate.abort)} ] || exit 125; ",
+    "replace": "",
+    "why": "A failed launch leaves its gate shell waiting until the parent exits."
+  },
+  {
+    "id": "gate-ignores-owner",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": "kill -0 ${gate.ownerPid} 2>/dev/null || exit 125; ",
+    "replace": "",
+    "why": "A parent that dies mid launch leaves its gate shell waiting for ten minutes."
+  },
+  {
+    "id": "lock-reusable",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": "\"allocated\\n\", { flag: \"wx\"",
+    "replace": "\"allocated\\n\", { flag: \"w\"",
+    "why": "A worker directory can be launched twice, so one attempt gets two panes and two Pis."
+  },
+  {
+    "id": "claim-error-ignored",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": ".claim(input.displayName);",
+    "replace": ".claim(input.displayName).catch(() => undefined);",
+    "why": "A launch whose name claim failed is released anyway, so Pi runs under a stale name."
+  },
+  {
+    "id": "startup-ignores-death",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": "if (inspected.dead) await this.failExitedStartup",
+    "replace": "if (inspected.gone) await this.failExitedStartup",
+    "why": "A worker that dies during startup is only noticed after the 30 second timeout."
+  },
+  {
+    "id": "startup-ready-on-answer",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": "status.ok && (status.data as { readyForPrompts?: boolean })",
+    "replace": "status.ok || (status.data as { readyForPrompts?: boolean })",
+    "why": "The first prompt goes to a worker that answers but isn't ready for prompts yet."
+  },
+  {
+    "id": "stop-skips-silent-worker",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": "[...steps, \"SIGTERM\", \"SIGKILL\"] as const",
+    "replace": "(steps.length ? [...steps, \"SIGTERM\", \"SIGKILL\"] : [])",
+    "why": "A failed launch whose process doesn't answer its socket is never signalled."
+  },
+  {
+    "id": "stop-not-awaited",
+    "file": "subagent/tui-native.ts",
+    "find": "await this.tmux.stopFailedStartup(m);",
+    "replace": "void this.tmux.stopFailedStartup(m);",
+    "why": "A failed launch is saved as stopped while its worker still runs."
+  },
+  {
+    "id": "never-started-missing-dir",
+    "file": "subagent/tui-native.ts",
+    "find": "\n      lstatSync(c.directory);\n    } catch (error) {\n",
+    "replace": "\n      lstatSync(c.directory);\n    } catch (error) {\n      return false;\n",
+    "why": "A launch that failed before it made its directory can't be resumed."
+  },
+  {
+    "id": "gate-check-wrong-file",
+    "file": "subagent/tui-native.ts",
+    "find": ".path(\"launch-ready\"));",
+    "replace": ".path(\"launch-abort\"));",
+    "why": "An aborted launch counts as released, so a launch that did nothing can't be resumed."
+  },
+  {
+    "id": "observe-keeps-uncommitted",
+    "file": "subagent/tui-native.ts",
+    "find": "        c.state = \"failed\";\n        c.error = \"Interrupted uncommitted",
+    "replace": "        c.error = \"Interrupted uncommitted",
+    "why": "A launch cut off before its manifest stays launching forever after a restart."
+  },
+  {
+    "id": "observe-resends-unready",
+    "file": "subagent/tui-native.ts",
+    "find": "!c.started && state.readyForPrompts && !g.cancelled",
+    "replace": "!c.started && !g.cancelled",
+    "why": "A restarted parent sends the first prompt to a worker that is still loading."
+  },
+  {
+    "id": "observe-resend-wrong-state",
+    "file": "subagent/tui-native.ts",
+    "find": "if (c.state === \"launching\" && !c.started && state.readyForPrompts",
+    "replace": "if (c.state === \"running\" && !c.started && state.readyForPrompts",
+    "why": "A restarted parent never sends the first prompt, so the worker sits idle."
+  },
+  {
+    "id": "prompt-fresh-request-id",
+    "file": "subagent/tui-native.ts",
+    "find": "{ requestId: `initial:${c.childId}`, enqueueAck: true }",
+    "replace": "{ enqueueAck: true }",
+    "why": "A resend after a parent restart queues the task in the worker a second time."
+  },
+  {
+    "id": "claim-refuses-newer",
+    "file": "subagent/task-name-store.ts",
+    "find": "this.identity.attempt <= prior.attempt)",
+    "replace": "this.identity.attempt >= prior.attempt)",
+    "why": "A resumed attempt can never take the task's name, so every resume launch fails."
+  },
+  {
+    "id": "claim-lock-leak",
+    "file": "subagent/task-name-store.ts",
+    "find": "closeSync(fd);\n          unlinkSync(lock);",
+    "replace": "closeSync(fd);",
+    "why": "The name lock is never released, so the next claim times out and its launch fails."
+  },
+  {
+    "id": "claim-keeps-old",
+    "file": "subagent/task-name-store.ts",
+    "find": "      if (prior && same(prior, this.identity)) return prior;",
+    "replace": "      if (prior) return prior;",
+    "why": "A resumed attempt runs but the task name still points at the old, dead attempt."
+  }
+]
