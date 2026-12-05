@@ -220,6 +220,7 @@ function launchInput(g, c) {
 async function launch(g) {
   const c = g.children[0];
   // Mirrors TuiNativeManager.refresh, from `c.state = "launching"` to the save after catch.
+  fs.mkdirSync(c.directory, { recursive: true, mode: 0o700 });
   c.state = "launching";
   setLaunchRecord(c, doBegin(manager.processToken(process.pid), Date.now() + 30_000).launch);
   save(g);
@@ -270,8 +271,7 @@ async function decide(g) {
       (error) => ({ refused: String(error.message ?? error) }),
     );
   return {
-    noEffect: c.launch?.rec === "failed" ? c.launch.noEffect : manager.neverStarted(c),
-    launchGateNotReleased: manager.launchGateNotReleased(c),
+    noEffect: c.launch?.rec === "failed" && c.launch.noEffect,
     manifest: manifest ? (manifest.error ?? manifest.sessionFile) : null,
     unstarted,
   };

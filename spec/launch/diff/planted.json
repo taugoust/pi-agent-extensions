@@ -56,25 +56,27 @@
     "why": "A failed launch is saved as stopped while its worker still runs."
   },
   {
-    "id": "never-started-missing-dir",
+    "id": "resume-refuses-no-effect",
     "file": "subagent/tui-native.ts",
-    "find": "\n      lstatSync(c.directory);\n    } catch (error) {\n",
-    "replace": "\n      lstatSync(c.directory);\n    } catch (error) {\n      return false;\n",
-    "why": "A launch that failed before it made its directory can't be resumed."
+    "find": "if (!launchDidNothing(c.launch))",
+    "replace": "if (true)",
+    "adapters": ["files"],
+    "why": "A launch proven to have done nothing cannot be resumed."
   },
   {
-    "id": "gate-check-wrong-file",
+    "id": "no-effect-reuses-failed-session",
     "file": "subagent/tui-native.ts",
-    "find": ".path(\"launch-ready\"));",
-    "replace": ".path(\"launch-abort\"));",
-    "why": "An aborted launch counts as released, so a launch that did nothing can't be resumed."
+    "find": "sessionFile: c.resumeSessionFile,",
+    "replace": "sessionFile: join(c.directory, \"session.jsonl\"),",
+    "adapters": ["files"],
+    "why": "A no-effect resume copies the empty failed session instead of its original source."
   },
   {
-    "id": "observe-keeps-uncommitted",
-    "file": "subagent/tui-native.ts",
-    "find": "        c.state = \"failed\";\n        c.error = \"Interrupted uncommitted",
-    "replace": "        c.error = \"Interrupted uncommitted",
-    "why": "A launch cut off before its manifest stays launching forever after a restart."
+    "id": "adopt-keeps-launching",
+    "file": "subagent/launch-record.ts",
+    "find": "return { launch: { rec: \"failed\", started: false, noEffect: true }, failing: false };",
+    "replace": "return { launch: state.launch, failing: false };",
+    "why": "Adopt leaves a stopped launch undecided."
   },
   {
     "id": "observe-resends-unready",

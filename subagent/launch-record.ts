@@ -56,6 +56,10 @@ export function readInitialDispatch(directory: string, childId: string): Initial
   throw new Error("Initial prompt dispatch is undecided");
 }
 
+export function launchDidNothing(record?: LaunchRecord): boolean {
+  return record?.rec === "failed" && record.noEffect;
+}
+
 export function launchStarted(record: LaunchRecord): boolean {
   return record.rec === "started" || (record.rec === "failed" && record.started);
 }

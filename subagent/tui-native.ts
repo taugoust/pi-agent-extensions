@@ -5,6 +5,10 @@ import {
   parentEpoch,
   doBegin,
   doConfirm,
+  doAdopt,
+  launchDidNothing,
+  launchStarted,
+  recoverLegacyLaunch,
   doFail,
   doStopFailed,
   readInitialDispatch,
@@ -1332,34 +1336,6 @@ export class TuiNativeManager {
       throw error;
     }
   }
-  /** A missing manifest is no-effect proof only while the private launch gate is absent. */
-  private launchGateNotReleased(c: Child): boolean {
-    try {
-      privateDirectory(c.directory);
-      const directory = lstatSync(c.directory);
-      if (!directory.isDirectory() || directory.isSymbolicLink() || this.manifest(c)) return false;
-    } catch {
-      return false;
-    }
-    try {
-      lstatSync(new TuiWorkerStore(c.directory).path("launch-ready"));
-      return false;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT";
-    }
-  }
-  /** An attempt whose launch failed before any Pi could run: its worker directory was never
-   * made, or its launch gate was never released. */
-  private neverStarted(c: Child): boolean {
-    if (c.launch?.rec === "failed") return c.launch.noEffect;
-    if (c.started || active(c)) return false;
-    try {
-      lstatSync(c.directory);
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT";
-    }
-    return this.launchGateNotReleased(c);
-  }
   private owned(owner: string, job: string): Group | undefined {
     const g = this.groups.get(job);
     if (g && g.owner !== owner) throw new Error("Subagent belongs to a different Pi session");
@@ -2395,7 +2371,7 @@ export class TuiNativeManager {
   private async processGone(c: Child): Promise<boolean> {
     try {
       const m = this.manifest(c);
-      if (!m) return this.neverStarted(c);
+      if (!m) return launchDidNothing(c.launch);
       return (await this.tmux.inspect(m)).dead;
     } catch {
       return false;
@@ -2844,9 +2820,14 @@ export class TuiNativeManager {
       return;
     }
     if (!m) {
-      if (c.state === "launching") {
-        c.state = "failed";
-        c.error = "Interrupted uncommitted launch; no automatic replay";
+      try {
+        const epoch = c.launch?.rec === "launching" ? c.launch.epoch : undefined;
+        if (epoch === parentEpoch()) return;
+        if (epoch && (await processIsAlive(Number(epoch.split(":")[0]), epoch))) return;
+        await this.tmux.stopUncommittedStartup(c.directory);
+        this.confirmLaunch(g, c, true);
+      } catch (error) {
+        c.observationError = String(error).slice(0, 300);
       }
       return;
     }
@@ -3110,6 +3091,7 @@ export class TuiNativeManager {
   /** The worker's process is provably gone, so its saved state is final and a failed
    * observation no longer means it might still run. */
   private workerGone(g: Group, c: Child): void {
+    this.confirmLaunch(g, c, true);
     if (active(c)) {
       // A worker that settled and saved its report before it ended finished its work.
       // One that was still waiting can't be woken any more, so it is lost. A coordinator's
@@ -3159,7 +3141,7 @@ export class TuiNativeManager {
       if (group.owner !== owner) continue;
       for (const child of group.children) {
         if (child.taskId !== taskId || active(child)) continue;
-        if (!child.reaped && !child.exited && !this.neverStarted(child)) continue;
+        if (!child.reaped && !child.exited && !launchDidNothing(child.launch)) continue;
         rows.push({
           ownerSessionId: owner,
           taskId,
@@ -3181,7 +3163,7 @@ export class TuiNativeManager {
     params: any,
     signal?: AbortSignal,
   ) {
-    if (!this.neverStarted(c))
+    if (!launchDidNothing(c.launch))
       throw new Error(
         "Worker has no manifest, and it can't be proven that it never started.\n" +
           "Start a new task instead.",
@@ -3238,8 +3220,10 @@ export class TuiNativeManager {
       stale,
     );
   }
-  private confirmLaunch(g: Group, c: Child): InitialDispatch | undefined {
-    if (c.launch?.rec !== "launching" || this.failingLaunches.has(c)) return;
+  private confirmLaunch(g: Group, c: Child, processGone = false): InitialDispatch | undefined {
+    if (!c.launch || this.failingLaunches.has(c)) return;
+    const legacy = c.launch.rec === "failed" && !c.launch.started && !c.launch.noEffect;
+    if (c.launch.rec !== "launching" && !legacy) return;
     let dispatch: InitialDispatch;
     try {
       dispatch = readInitialDispatch(c.directory, c.childId);
@@ -3247,13 +3231,26 @@ export class TuiNativeManager {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "none";
       throw error;
     }
-    if (dispatch !== "dispatched") return dispatch;
-    const confirmed = doConfirm(
-      { launch: c.launch, failing: false },
-      { epoch: parentEpoch(), dispatch, processAlive: false },
-    );
+    const evidence = { epoch: parentEpoch(), dispatch, processAlive: !processGone };
+    let launch = c.launch;
+    if (legacy) launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
+    else if (dispatch === "dispatched")
+      launch = doConfirm({ launch, failing: false }, evidence).launch;
+    else if (processGone && launch.rec === "launching" && launch.epoch !== evidence.epoch) {
+      const store = new TuiWorkerStore(c.directory);
+      if (existsSync(store.path("launch-intent.json")))
+        writeFileSync(store.path("launch-abort"), "abort\n", { mode: 0o600 });
+      launch = doAdopt({ launch, failing: false }, evidence).launch;
+    }
+    if (launch === c.launch) return dispatch;
+    setLaunchRecord(c, launch);
+    if (!c.started) {
+      c.state = "failed";
+      c.error = "The previous launch ended without dispatching its prompt";
+      this.save(g);
+      return dispatch;
+    }
     const sequence = new TuiWorkerStore(c.directory).readState(false).sequence;
-    setLaunchRecord(c, confirmed.launch);
     delete c.heldPrompts;
     if (c.state === "launching") c.state = "running";
     this.save(g);
@@ -3918,6 +3915,7 @@ export class TuiNativeManager {
         );
         if (signal?.aborted || this.closed || this.reapReserved || this.owner !== owner)
           throw new Error("Worktree launch context changed");
+        for (const child of g.children) new TuiWorkerStore(child.directory, true);
         this.groups.set(g.id, g);
         this.save(g);
       } catch (error) {
@@ -4213,7 +4211,7 @@ export class TuiNativeManager {
       c = g?.children[0];
     if (!g || !c || c.state === "failed" || c.state === "lost") {
       const message = c?.error ?? "Managed Goal launch unavailable";
-      if (g && c?.state === "failed" && this.launchGateNotReleased(c)) {
+      if (g && c?.state === "failed" && launchDidNothing(c.launch)) {
         c.launchNoEffect = true;
         this.save(g);
         throw new DelegatedGoalNoEffectError(message);
@@ -5133,7 +5131,7 @@ export class TuiNativeManager {
           continue;
         if (child.reaped === true && !active(child)) continue;
         // An attempt that never started never used any checkout.
-        if (this.neverStarted(child)) continue;
+        if (launchDidNothing(child.launch)) continue;
         let manifest: TuiWorkerManifest | undefined;
         try {
           manifest = this.manifest(child);
@@ -5888,8 +5886,14 @@ export class TuiNativeManager {
         // A finished worker that exited cleanly takes a prompt as a resume of its session.
         if (op !== "resume" && !(op === "prompt" && c.exited))
           throw new Error("Worker is closed; use explicit operation=resume with task_id");
-        if (!m || (c.launch?.rec === "failed" && c.launch.noEffect))
+        if (m) {
+          this.confirmLaunch(g, c, true);
+          if (c.launch?.rec === "launching") await this.failLaunch(c, new Error("Worker ended"));
+        }
+        if (!m || launchDidNothing(c.launch))
           return await this.relaunchUnstarted(owner, g, c, params, signal);
+        if (!c.launch || !launchStarted(c.launch))
+          throw new Error("Launch effect is undecided. Resume is refused");
         if (
           await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
             () => true,

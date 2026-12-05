@@ -306,6 +306,71 @@ for (const dispatched of [false, true]) {
   });
 }
 
+test("raw old running data recovers a dispatched initial prompt", async () => {
+  const f = await fixture();
+  let restored: any;
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    await f.worker.close();
+    delete f.child.launch;
+    f.child.started = false;
+    f.child.state = "running";
+    f.manager.save(f.group);
+    restored = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    restored.tmux.inspect = async () => ({ dead: true });
+    const group = restored.groups.get(f.group.id);
+    const child = group.children[0];
+    assert.deepEqual(child.launch, { rec: "failed", started: false, noEffect: false });
+    await restored.observe(group, child);
+    assert.equal(child.launch.rec, "started");
+    assert.equal(child.started, true);
+  } finally {
+    await restored?.shutdown(false);
+    await f.close();
+  }
+});
+
+test("a later parent adopts a stopped launch even with its manifest", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    const closing = f.worker.close();
+    f.release();
+    await closing;
+    f.child.launch.epoch = "99999999:1";
+    await f.manager.observe(f.group, f.child);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+  } finally {
+    await f.close();
+  }
+});
+
+test("headless no-effect resume keeps its own source and instruction", async () => {
+  const f = await fixture(true);
+  try {
+    f.child.launch = { rec: "failed", started: false, noEffect: true };
+    f.child.resumeSessionFile = "/retained/original-source.jsonl";
+    f.child.resumeMessage = "Original resume instruction";
+    f.manager.launch = async (...args: any[]) => args[5];
+    const resume = await f.manager.resumeAttempt(f.child, f.manifest, "parent", {});
+    assert.equal(resume.sessionFile, f.child.resumeSessionFile);
+    assert.equal(resume.message, f.child.resumeMessage);
+    delete f.child.resumeSessionFile;
+    const fresh = await f.manager.resumeAttempt(f.child, f.manifest, "parent", {});
+    assert.equal(fresh.sessionFile, undefined);
+    assert.equal(fresh.spec.task, f.child.spec.task);
+  } finally {
+    await f.close();
+  }
+});
+
 test("Goal dispatch stays explicit and does not send a generic task prompt", async () => {
   const f = await fixture();
   try {

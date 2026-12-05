@@ -62,18 +62,18 @@ for (const foreground of [false, true]) {
           assert.equal(intent.ownerToken, await processIdentity(process.pid));
           assert.equal(intent.serverEpoch, "1:2");
           assert.equal(intent.socketPath, "/tmp/fake");
+          const command = args[args.indexOf(";") - 1];
+          assert.equal(intent.launchToken, intent.nonce);
           assert.equal(
             intent.command,
-            args.at(-1),
+            command,
             "intent binds the entire shell command, not only its marker",
           );
           assert.ok(
-            args
-              .at(-1)
-              ?.startsWith(
-                `PASEO_MANAGED_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.` +
-                  `${intent.nonce}; `,
-              ),
+            command?.startsWith(
+              `PASEO_MANAGED_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.` +
+                `${intent.nonce}; `,
+            ),
             "initial tmux command carries the already-published launch identity",
           );
           await assert.rejects(readFile(join(root, "manifest.json")), { code: "ENOENT" });
@@ -592,7 +592,7 @@ test("worker launch commands override stale roots and retain nested inheritance"
     });
     (backend as any).run = async (_socket: string, args: string[]) => {
       if (args[0] === "new-window") {
-        commands.push(args.at(-1)!);
+        commands.push(args[args.indexOf(";") - 1]);
         return `%42 ${process.pid}`;
       }
       if (args[0] === "display-message") return String(process.pid);
