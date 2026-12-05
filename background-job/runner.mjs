@@ -298,6 +298,15 @@ function publishProcess(pid) {
   renameSync(temporary, processPath);
 }
 
+function cancelRequested() {
+  try {
+    readFileSync(cancelPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function publishResult(result) {
   const temporary = `${resultPath}.candidate-${process.pid}`;
   writeFileSync(temporary, `${JSON.stringify(result)}\n`, { mode: 0o600, flag: "wx" });
@@ -410,6 +419,12 @@ try {
       process.kill(-child.pid, "SIGKILL");
     } catch {}
   });
+  // A cancel counts only if it was requested before the command exited (#395). The runner
+  // learns of the exit here, while its output may still be draining before close.
+  let cancelledBeforeExit;
+  child.once("exit", () => {
+    cancelledBeforeExit = cancelRequested();
+  });
   child.on("close", (code, signal) => {
     if (flushTimer) clearTimeout(flushTimer);
     try {
@@ -417,14 +432,8 @@ try {
     } catch {
       loggerFailed = true;
     }
-    const cancelled = (() => {
-      try {
-        readFileSync(cancelPath);
-        return true;
-      } catch {
-        return false;
-      }
-    })();
+    // A command that never spawned has no exit event.
+    const cancelled = cancelledBeforeExit ?? cancelRequested();
     const effectiveCode = loggerFailed && code === 0 ? 125 : code;
     const status = cancelled
       ? "cancelled"

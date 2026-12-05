@@ -146,36 +146,20 @@ function untilFor(proc) {
 
 // The name of a field mismatch. Known bugs get their own name when the real and the model state
 // show their signature, so another bug in the same field still counts as new.
-//   pane-unlaunched           a pane stays after reap, and the job never had launch.json (#394)
-//   result-cancel-after-exit  cancelled, though the command exited before the request (#395)
 //   gate-race                 the real tmux launch won against a runner giving up at its gate
-//   pane-failed-launch        a failed tmux launch left its dead pane behind
-//   reap-launch-changed       remove refused a job whose launch.json landed after the check (#394)
 function classify(field, real, model, before, move) {
   const gaveUp = before && (before.cancel || tag(before.result) === "Done");
-  if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && real[field])
-    return real.launch ? "gate-race" : "pane-failed-launch";
-  if (field === "pane" && real.pane && !model.pane && before && !before.launch)
-    return "pane-unlaunched";
-  const cancelledLate =
-    real.result?.value === "cancelled" &&
-    tag(model.result) === "Done" &&
-    model.result.value !== "cancelled" &&
-    model.cancel &&
-    model.naturalExit;
-  if (field === "result" && cancelledLate) return "result-cancel-after-exit";
+  const launched = real.launch && real[field];
+  if (move === "startSpawn" && gaveUp && ["launch", "pane"].includes(field) && launched)
+    return "gate-race";
   return field;
 }
 
 // Which fields a known mismatch breaks for the rest of its trace. A gate race leaves a real
 // launch.json the model lacks, so a later output read marks the job retrieved only for real.
 const MASKS = {
-  "pane-unlaunched": ["pane"],
-  "result-cancel-after-exit": ["result"],
   "view-torn": [],
   "gate-race": ["launch", "pane", "retrieved"],
-  "pane-failed-launch": ["pane"],
-  "reap-launch-changed": [],
 };
 
 const ENVIRONMENT = new Set([
@@ -403,7 +387,7 @@ class Run {
     fs.writeFileSync(join(this.ctl, `arm-${id}`), "");
     if (!(await writeFifo(fifo, `${code}\n`))) return "command is not reading its FIFO";
     if (!(await until(() => fs.existsSync(join(this.ctl, `held-${id}`)))))
-      return "runner did not reach its close handler";
+      return "runner did not reach its result";
     return undefined;
   }
 
@@ -529,23 +513,13 @@ class Run {
       mismatch = await this.drive(p, { type: "op", ...message }, proc, move);
     } else {
       // A cancel signals a runner whose command already exited. That runner would publish
-      // at once. Here it is held in its close handler, so let it go first.
+      // at once. Here it is held before its result, so let it go first.
       if (move === "cancelKill" && tag(before.jobs[j].runner) === "RExited") await this.release(id);
       mismatch = await this.drive(p, { type: "continue" }, proc, move);
     }
     if (this.pendingId && j && !this.jobs[j].id) this.jobs[j].id = this.pendingId;
     this.pendingId = undefined;
-    if (mismatch && this.launchChangedUnderReap(move, j, before, mismatch))
-      return { mismatch: { ...mismatch, field: "reap-launch-changed", job: j }, end: true };
     return mismatch ? { mismatch } : undefined;
-  }
-
-  // A reap checked the job before its launch.json existed (pane-unlaunched, #394). The launch
-  // then lands, and remove refuses because the job changed since the check (store.ts:900).
-  launchChangedUnderReap(move, j, before, mismatch) {
-    const refused = /changed during cleanup/.test(mismatch.detail);
-    const launchedLate = j && before.jobs[j]?.launch && this.masked(j, "pane");
-    return move === "reapRemove" && mismatch.field === "op" && refused && launchedLate;
   }
 
   // ---------------------------------------------------------------- Projection

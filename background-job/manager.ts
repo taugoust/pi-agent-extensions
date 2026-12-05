@@ -46,6 +46,7 @@ import {
 } from "./external-pane.ts";
 import {
   JOB_SCHEMA_VERSION,
+  type JobLaunch,
   type JobMetadata,
   type JobRecord,
   type JobResult,
@@ -525,6 +526,8 @@ export class BackgroundJobManager {
           .then(({ rm }) => rm(this.store.path(id, "supervised-request.json"), { force: true }))
           .catch(() => undefined),
       ]);
+    // A pane launched but not yet in launch.json is only this start's to close.
+    let unrecordedLaunch: JobLaunch | undefined;
     try {
       if (signal?.aborted) {
         onAbort();
@@ -540,7 +543,9 @@ export class BackgroundJobManager {
         infrastructure: request.infrastructure,
         name: metadata.name,
       });
+      unrecordedLaunch = launch;
       await this.store.writeLaunch(id, launch);
+      unrecordedLaunch = undefined;
       const cancelled = await this.store.readResult(id);
       if (
         cancelled ||
@@ -575,6 +580,8 @@ export class BackgroundJobManager {
       }
       return { metadata, launch, status: "running" };
     } catch (error) {
+      // The job may have been cancelled and reaped during launch (#394).
+      if (unrecordedLaunch) await this.closeUnrecordedPane(id, unrecordedLaunch);
       if (!(error instanceof Error && error.name === "AbortError")) {
         await removeStartArtifacts();
         await this.store.publishResult(
@@ -595,6 +602,12 @@ export class BackgroundJobManager {
       acceptingAbort = false;
       signal?.removeEventListener("abort", onAbort);
     }
+  }
+
+  /** Stop the runner and close its pane. Errors leave the pane, as a failed reap would. */
+  private async closeUnrecordedPane(id: string, launch: JobLaunch): Promise<void> {
+    await this.backend.kill(id, launch).catch(() => undefined);
+    await this.backend.reap?.(id, launch).catch(() => undefined);
   }
 
   /** Slow reconciliation never holds State. Only bounded active jobs and new directories remain. */
@@ -2066,13 +2079,34 @@ export class BackgroundJobManager {
       await releasePane(await resolveExecutable("tmux"), record.metadata.pane);
     else if (record.metadata.pane)
       await reapPane(await resolveExecutable("tmux"), record.metadata.pane);
+    await this.closeJobPane(record);
+    // An adopted log's read lease goes before its job's state.
+    if (record.metadata.observed) await this.endReadLease(id);
+    try {
+      await this.removeRecord(record);
+    } catch (error) {
+      if (!(await this.launchLandedSince(record))) throw error;
+      // The starter wrote launch.json after the check. Check the job again with its launch.
+      await this.reapLocked(id);
+    }
+  }
+
+  /** A native job's pane is closed through launch.json, or by its tag before that landed. */
+  private async closeJobPane(record: JobRecord): Promise<void> {
+    const id = record.metadata.id;
     if (record.launch) {
       if (!this.backend.reap) throw new Error("Backend does not support explicit pane reap");
       await this.backend.reap(id, record.launch);
+    } else if (!record.metadata.pane && !record.metadata.observed) {
+      // A starter that crashed or failed before launch.json can still have left a pane (#394).
+      await this.backend.reapUnlaunched?.(id, this.store.jobDir(id));
     }
-    // An adopted log's read lease goes before its job's state.
-    if (record.metadata.observed) await this.endReadLease(id);
-    await this.removeRecord(record);
+  }
+
+  private async launchLandedSince(record: JobRecord): Promise<boolean> {
+    if (record.launch) return false;
+    const launch = await this.store.readLaunch(record.metadata.id).catch(() => undefined);
+    return launch !== undefined;
   }
 
   private async removeRecord(record: JobRecord): Promise<void> {
