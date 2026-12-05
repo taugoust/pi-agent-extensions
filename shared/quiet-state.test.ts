@@ -1183,4 +1183,54 @@ assert.equal(settle.messages.length, 1, "close completions must share one wake")
 assert.equal(settle.messages[0].message.details.updates.length, 2);
 await settle.emit("session_shutdown", { reason: "exit" });
 
+// Wakes belong to the session, even when the current branch has no entries.
+for (const boundary of ["agent_settled", "restart", "reload", "release"]) {
+  entries = [];
+  idle = false;
+  pending = false;
+  sessionName = `quiet-branch-${boundary}-${process.pid}`;
+  const originalBranch = ctx.sessionManager.getBranch;
+  const queued = fixture();
+  const quietQueued = installQuietState(queued.pi, 5);
+  await queued.emit("session_start");
+  const update = {
+    kind: "subagent" as const,
+    id: `branch-${boundary}`,
+    completion: true,
+    state: "completed",
+  };
+  assert.equal(quietQueued.enqueue(ctx, update), true);
+  ctx.sessionManager.getBranch = () => [];
+  let current = queued;
+  if (boundary === "restart" || boundary === "reload") {
+    await queued.emit("session_shutdown", { reason: boundary === "reload" ? "reload" : "exit" });
+    current = fixture();
+    installQuietState(current.pi, 5);
+    await current.emit("session_start", { reason: boundary });
+  } else if (boundary === "release") {
+    await current.emit("session_before_compact");
+    await current.emit("session_compact");
+  } else {
+    await current.emit(boundary);
+  }
+  const hub = (globalThis as any).__paeQuietHarnessStateV2.get(sessionName);
+  assert.equal(hub.pending.size, 1, `${boundary} lost the queued wake on another branch`);
+  idle = true;
+  await current.emit("agent_settled");
+  await pause(80);
+  assert.equal(current.messages.length, 1);
+  await current.emit("agent_settled");
+  await pause(80);
+  assert.equal(current.messages.length, 1);
+  await current.emit("session_shutdown", { reason: "exit" });
+  const restarted = fixture();
+  const quietRestarted = installQuietState(restarted.pi, 5);
+  await restarted.emit("session_start");
+  assert.equal(quietRestarted.enqueue(ctx, update), true);
+  await pause(80);
+  assert.equal(restarted.messages.length, 0);
+  await restarted.emit("session_shutdown", { reason: "exit" });
+  ctx.sessionManager.getBranch = originalBranch;
+}
+
 console.log("quiet-state remediation tests passed");

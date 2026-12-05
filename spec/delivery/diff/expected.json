@@ -1,40 +1,6 @@
 [
   {
     "adapter": "hub",
-    "rule": "settle:branch-restore",
-    "bug": "branch-scoped restore",
-    "why": "agent_settled restores from getBranch() alone, so open wakes on another branch vanish",
-    "issue": "#398"
-  },
-  {
-    "adapter": "hub",
-    "rule": "restart:branch-restore",
-    "bug": "branch-scoped restore",
-    "why": "a restart restores from getBranch() alone, so open wakes on another branch vanish",
-    "issue": "#398"
-  },
-  {
-    "adapter": "hub",
-    "rule": "release:branch-restore",
-    "bug": "branch-scoped restore",
-    "why": "a finished compaction restores from getBranch() alone and drops other branches' wakes",
-    "issue": "#398"
-  },
-  {
-    "adapter": "hub",
-    "rule": "reload:branch-restore",
-    "bug": "branch-scoped restore",
-    "why": "a reload restores from getBranch() alone, so open wakes on another branch vanish",
-    "issue": "#398"
-  },
-  {
-    "adapter": "hub",
-    "rule": "offer:branch-restore",
-    "issue": "#373",
-    "why": "a completion settled on another branch is queued again when its producer offers it"
-  },
-  {
-    "adapter": "hub",
     "rule": "crash:delivered-unsent",
     "issue": "#373",
     "why": "a completion is marked delivered when Pi accepts it, so a crash loses it"
@@ -127,22 +93,6 @@
     "bug": "escalation link survives abort",
     "why": "the same. Rare here, since the default guidance traces seldom abort an escalation",
     "issue": "#399",
-    "optional": true
-  },
-  {
-    "adapter": "guidance",
-    "rule": "reload:branch-restore",
-    "bug": "branch-scoped restore",
-    "why": "a reload restores from getBranch() alone, so an ended request's wake stays queued",
-    "issue": "#398",
-    "optional": true
-  },
-  {
-    "adapter": "guidance",
-    "rule": "restart:branch-restore",
-    "bug": "branch-scoped restore",
-    "why": "a restart restores from getBranch() alone, so an ended request's wake stays queued",
-    "issue": "#398",
     "optional": true
   }
 ]

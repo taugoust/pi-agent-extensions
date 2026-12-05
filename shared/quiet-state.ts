@@ -668,6 +668,9 @@ function scheduleActivity(hub: Hub, delayMs: number): void {
 function branchEntries(ctx: any): any[] {
   return ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries?.() ?? [];
 }
+function sessionEntries(ctx: any): any[] {
+  return ctx.sessionManager.getEntries?.() ?? ctx.sessionManager.getBranch?.() ?? [];
+}
 /** The updates carried by a harness-state wake message entry, if this is one. */
 function messageUpdates(entry: any): QuietUpdate[] | undefined {
   const m = entry?.type === "message" ? entry.message : entry;
@@ -685,7 +688,7 @@ function entryTimestamp(entry: any): number | undefined {
 
 /** Rebuild the hub from the session log: receipts, controls, diagnostics and the queue. */
 function restore(hub: Hub, ctx: any) {
-  const entries = branchEntries(ctx);
+  const entries = sessionEntries(ctx);
   resetForRestore(hub);
   for (const entry of entries) {
     if (isCustomEntry(entry, DIAGNOSTIC_CUSTOM)) restoreDiagnostic(hub, entry.data);
@@ -969,7 +972,7 @@ async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
 
 /** The session log holds a wake message that carried this item. */
 function hasDeliveryMessage(hub: Hub, item: Item): boolean {
-  const entries = hub.ctx?.sessionManager.getBranch?.() ?? [];
+  const entries = hub.ctx ? sessionEntries(hub.ctx) : [];
   return entries.some((entry: any) =>
     messageUpdates(entry)?.some(
       (u: QuietUpdate) =>
