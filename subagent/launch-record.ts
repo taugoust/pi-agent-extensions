@@ -42,7 +42,7 @@ export function launchStarted(record: LaunchRecord): boolean {
   return record.rec === "started" || (record.rec === "failed" && record.started);
 }
 
-/** Failure intent is transient. A restarted observer decides again from durable evidence. */
+/** failing is not saved. After a restart the next observer decides again from the receipt. */
 export type LaunchState = { launch: LaunchRecord; failing: boolean };
 export type LaunchEvidence = {
   epoch: string;
@@ -50,12 +50,14 @@ export type LaunchEvidence = {
   processAlive: boolean;
 };
 
+// Model action begin (spec/launch/launch.qnt).
 export function doBegin(epoch: string, deadline: number): LaunchState {
   if (!epoch || !Number.isSafeInteger(deadline) || deadline < 0)
     throw new Error("Invalid launch identity or deadline");
   return { launch: { rec: "launching", epoch, deadline }, failing: false };
 }
 
+// Model action confirm (spec/launch/launch.qnt).
 export function canConfirm(state: LaunchState, evidence: LaunchEvidence): boolean {
   return state.launch.rec === "launching" && !state.failing && evidence.dispatch === "dispatched";
 }
@@ -65,6 +67,7 @@ export function doConfirm(state: LaunchState, evidence: LaunchEvidence): LaunchS
   return { launch: { rec: "started", confirmedBy: evidence.epoch }, failing: false };
 }
 
+// Model action fail (spec/launch/launch.qnt).
 export function canFail(state: LaunchState, evidence: LaunchEvidence): boolean {
   return (
     state.launch.rec === "launching" &&
@@ -78,7 +81,8 @@ export function doFail(state: LaunchState, evidence: LaunchEvidence): LaunchStat
   return { launch: state.launch, failing: true };
 }
 
-/** The caller must stop the process and then obtain fresh receipt evidence. */
+// Model action stopFailed (spec/launch/launch.qnt).
+// The caller must stop the process and then read the receipt again.
 export function canStopFailed(state: LaunchState, evidence: LaunchEvidence): boolean {
   return state.launch.rec === "launching" && state.failing && !evidence.processAlive;
 }
@@ -89,6 +93,7 @@ export function doStopFailed(state: LaunchState, evidence: LaunchEvidence): Laun
   return { launch: { rec: "failed", started, noEffect: !started }, failing: false };
 }
 
+// Model action adopt (spec/launch/launch.qnt).
 export function canAdopt(state: LaunchState, evidence: LaunchEvidence): boolean {
   return (
     state.launch.rec === "launching" &&
