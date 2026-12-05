@@ -4619,8 +4619,21 @@ export class TuiNativeManager {
       throw new Error("Conversation runtime changed");
     const path = join(c.directory, "session.jsonl");
     if (manifest && manifest.sessionFile !== path) throw new Error("Invalid conversation path");
-    validateRetainedConversationFile(path);
-    const retained = readRetainedConversation(path, input.cursor);
+    let retained;
+    try {
+      retained = readRetainedConversation(path, input.cursor);
+    } catch (error) {
+      if (
+        !["pending", "launching"].includes(c.state) ||
+        c.started ||
+        c.reaped ||
+        g.cancelled ||
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        (error as NodeJS.ErrnoException).path !== path
+      )
+        throw error;
+      retained = { messages: [], truncated: false, lastUpdated: null };
+    }
     let live: any = {};
     if (manifest && !c.reaped) {
       const pinned = structuredClone(manifest);
