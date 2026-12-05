@@ -18,6 +18,9 @@ import {
   launchStarted,
   readInitialDispatch,
   resumable,
+  restoreLaunchRecord,
+  setLaunchRecord,
+  type LaunchRecord,
   type LaunchEvidence,
 } from "./launch-record.ts";
 
@@ -109,6 +112,60 @@ test("initial receipt remains readable at the server receipt capacity", () => {
     store.writeState(state);
     assert.equal(readInitialDispatch(store.directory, childId), "dispatched");
   });
+});
+
+test("legacy migration keeps starts and leaves stopped launches undecided", () => {
+  for (const launching of [true, false]) {
+    const started: { started: boolean; launch?: LaunchRecord } = { started: true };
+    restoreLaunchRecord(started, "parent-2", 45_000, launching);
+    assert.deepEqual(started, {
+      started: true,
+      launch: { rec: "started", confirmedBy: "legacy" },
+    });
+    const unstarted: { started: boolean; launch?: LaunchRecord } = { started: false };
+    restoreLaunchRecord(unstarted, "parent-2", 45_000, launching);
+    assert.equal(unstarted.started, false);
+    assert.deepEqual(
+      unstarted.launch,
+      launching
+        ? { rec: "launching", epoch: "parent-2", deadline: 45_000 }
+        : { rec: "failed", started: false, noEffect: false },
+    );
+  }
+});
+
+test("launch records and the compatibility flag are written together", () => {
+  const child: { started: boolean; launch?: LaunchRecord } = { started: false };
+  for (const launch of [
+    { rec: "launching", epoch: "parent-1", deadline: 45_000 },
+    { rec: "started", confirmedBy: "parent-2" },
+    { rec: "failed", started: true, noEffect: false },
+    { rec: "failed", started: false, noEffect: true },
+  ] as const) {
+    setLaunchRecord(child, launch);
+    assert.deepEqual(child.launch, launch);
+    assert.equal(child.started, launchStarted(launch));
+    const restored = JSON.parse(JSON.stringify(child));
+    restoreLaunchRecord(restored, "parent-3", 90_000, false);
+    assert.deepEqual(restored, child);
+  }
+});
+
+test("invalid saved launch records and mismatched flags refuse migration", () => {
+  for (const launch of [
+    null,
+    {},
+    { rec: "launching", epoch: "", deadline: 1 },
+    { rec: "launching", epoch: "parent-1", deadline: -1 },
+    { rec: "started", confirmedBy: "" },
+    { rec: "failed", started: true, noEffect: true },
+    { rec: "failed", started: false },
+    { rec: "started", confirmedBy: "parent-1" },
+  ]) {
+    assert.throws(() =>
+      restoreLaunchRecord({ started: false, launch: launch as LaunchRecord }, "parent-2", 1, false),
+    );
+  }
 });
 
 const evidence: LaunchEvidence = { epoch: "parent-1", dispatch: "none", processAlive: false };

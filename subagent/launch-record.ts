@@ -42,6 +42,56 @@ export function launchStarted(record: LaunchRecord): boolean {
   return record.rec === "started" || (record.rec === "failed" && record.started);
 }
 
+/** Keep the old persisted field for readers that do not know about launch records. */
+export function setLaunchRecord(
+  child: { launch?: LaunchRecord; started: boolean },
+  launch: LaunchRecord,
+): void {
+  child.launch = launch;
+  child.started = launchStarted(launch);
+}
+
+function validateLaunchRecord(value: LaunchRecord): void {
+  if (!value || typeof value !== "object") throw new Error("Invalid launch record");
+  if (value.rec === "launching") {
+    if (
+      typeof value.epoch !== "string" ||
+      !value.epoch ||
+      !Number.isSafeInteger(value.deadline) ||
+      value.deadline < 0
+    )
+      throw new Error("Invalid launching record");
+  } else if (value.rec === "started") {
+    if (typeof value.confirmedBy !== "string" || !value.confirmedBy)
+      throw new Error("Invalid started record");
+  } else if (value.rec === "failed") {
+    if (
+      typeof value.started !== "boolean" ||
+      typeof value.noEffect !== "boolean" ||
+      (value.started && value.noEffect)
+    )
+      throw new Error("Invalid failed launch record");
+  } else throw new Error("Invalid launch record");
+}
+
+/** Old failures remain undecided here. Receipt recovery is a separate step. */
+export function restoreLaunchRecord(
+  child: { launch?: LaunchRecord; started: boolean },
+  epoch: string,
+  deadline: number,
+  launching: boolean,
+): void {
+  if (child.launch !== undefined) {
+    validateLaunchRecord(child.launch);
+    if (child.started !== launchStarted(child.launch))
+      throw new Error("Launch record and started flag disagree");
+    return;
+  }
+  if (child.started) setLaunchRecord(child, { rec: "started", confirmedBy: "legacy" });
+  else if (launching) setLaunchRecord(child, doBegin(epoch, deadline).launch);
+  else setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+}
+
 /** Failure intent is transient. A restarted observer decides again from durable evidence. */
 export type LaunchState = { launch: LaunchRecord; failing: boolean };
 export type LaunchEvidence = {

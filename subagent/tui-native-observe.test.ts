@@ -2505,7 +2505,7 @@ test("a launch whose worker never got ready stops it and stays failed", async ()
     await manager.refresh(owner);
     await manager.refresh(owner);
     assert.equal(child.state, "failed", "a live worker of a failed launch is not started later");
-    assert.equal(child.started, undefined);
+    assert.equal(child.started, false);
     assert.deepEqual(prompts, [], "the task never reaches the worker of a failed launch");
     const states = notices
       .filter((update) => update.child_id === child.childId && update.state)

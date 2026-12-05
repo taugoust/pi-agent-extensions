@@ -98,8 +98,13 @@ What a new attempt gets:
 ## Launch record implementation
 
 `subagent/launch-record.ts` defines the record and pure confirm, fail, stop and adopt transitions.
-It is not yet wired into the managers. Failure intent is transient. A failed record requires proof
-that the process has stopped and a fresh receipt read after that stop.
+Both managers save the record alongside the old `started` field. The initial prompt still records a
+start at queue time until the dispatch step of this refactor. Old started attempts stay started. Old
+stopped attempts without a start stay undecided during migration. Receipt reads do not change that
+migration decision.
+
+Failure intent is transient. A failed record requires proof that the process has stopped and a fresh
+receipt read after that stop.
 
 The offline reader uses `TuiWorkerStore.readState(false)`. State publication writes and fsyncs a
 private temporary file, renames it atomically, then fsyncs the directory. Readers see a complete old
