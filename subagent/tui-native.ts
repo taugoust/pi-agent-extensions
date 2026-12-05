@@ -3384,6 +3384,7 @@ export class TuiNativeManager {
               doBegin(this.processToken(process.pid) || "parent", Date.now() + 30_000).launch,
             );
             this.save(g);
+            let launchRequested = false;
             try {
               const existing = g.children.map((child) => this.manifest(child)).find(Boolean);
               const contract = tuiWorkerLaunchContract(this.disposition());
@@ -3391,6 +3392,7 @@ export class TuiNativeManager {
                 throw new Error("Current launcher does not match retained group authority");
               g.launcher = contract.launcher; // disk executable paths never authorize new launches
               const roleModel = this.resolveRoleModel(c.spec.model);
+              launchRequested = true;
               const manifest = await this.tmux.launch({
                 directory: c.directory,
                 ownerSessionId: owner,
@@ -3437,7 +3439,8 @@ export class TuiNativeManager {
               await this.startPrompt(g, c, manifest);
               running++;
             } catch (error) {
-              c.error = (await this.failLaunch(c, error)).slice(0, 1000);
+              const failure = launchRequested ? error : new LaunchFailedBeforeProcess(error);
+              c.error = (await this.failLaunch(c, failure)).slice(0, 1000);
             }
             this.save(g);
             if (g.mode === "chain") break;

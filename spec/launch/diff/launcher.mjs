@@ -149,7 +149,9 @@ syncBuiltinESMExports();
 
 const { TuiWorkerTmux } = await import(join(repo, "subagent/tui-worker-tmux.ts"));
 const { TuiNativeManager } = await import(join(repo, "subagent/tui-native.ts"));
-const { doBegin, setLaunchRecord } = await import(join(repo, "subagent/launch-record.ts"));
+const { LaunchFailedBeforeProcess, doBegin, setLaunchRecord } = await import(
+  join(repo, "subagent/launch-record.ts")
+);
 
 // ---------------------------------------------------------------- Real objects
 const tmux = new TuiWorkerTmux();
@@ -221,8 +223,10 @@ async function launch(g) {
   c.state = "launching";
   setLaunchRecord(c, doBegin(manager.processToken(process.pid), Date.now() + 30_000).launch);
   save(g);
+  let launchRequested = false;
   try {
     pause("begin");
+    launchRequested = true;
     const manifest = await tmux.launch(launchInput(g, c));
     if (pendingFail) {
       pendingFail = false;
@@ -234,7 +238,8 @@ async function launch(g) {
     await manager.startPrompt(g, c, manifest);
   } catch (error) {
     pause("failing");
-    c.error = (await manager.failLaunch(c, error)).slice(0, 1000);
+    const failure = launchRequested ? error : new LaunchFailedBeforeProcess(error);
+    c.error = (await manager.failLaunch(c, failure)).slice(0, 1000);
   }
   save(g);
 }
