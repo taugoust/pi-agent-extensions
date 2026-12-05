@@ -49,6 +49,14 @@ module scenarios {
     manifestTest.then(claim(1)).then(release(1)).then(gateExec(1)).then(boot(1))
       .expect(att(s, 1).pane == PaneWorker and att(s, 1).booted and safety)
 
+  // A later parent's unsaved failure intent is lost when that parent crashes too.
+  run laterFailureCrashTest =
+    bootedTest.then(crash).then(restart).then(failLaunch(1))
+      .expect(att(s, 1).failing)
+      .then(crash).expect(not(att(s, 1).failing))
+      .then(restart).then(failLaunch(1)).then(stopFailed(1))
+      .expect(att(s, 1).noEffect and safety)
+
   // ---------------------------------------------------------------- Happy path
   run happyLaunchTest =
     bootedTest.then(prompt(1)).then(dispatch(1)).then(confirm(1))
