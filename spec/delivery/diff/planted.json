@@ -58,8 +58,8 @@
   {
     "id": "completion-no-turn",
     "file": "shared/quiet-state.ts",
-    "find": "{ deliverAs: \"followUp\", triggerTurn: true },\n    );\n  } catch {",
-    "replace": "{ deliverAs: \"followUp\", triggerTurn: false },\n    );\n  } catch {",
+    "find": "{ deliverAs: hub.ctx!.isIdle() ? \"followUp\" : \"steer\", triggerTurn: true },",
+    "replace": "{ deliverAs: hub.ctx!.isIdle() ? \"followUp\" : \"steer\", triggerTurn: false },",
     "adapters": ["hub-trunk"],
     "why": "A finished subagent's message starts no turn, so the idle coordinator never reacts."
   },

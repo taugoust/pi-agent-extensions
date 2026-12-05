@@ -54,7 +54,8 @@ function fixture(failReceipt: boolean | (() => boolean) = false, failSends = 0) 
       commands.set(name, value);
     },
     sendMessage(message: any, options: any) {
-      if (failSends-- > 0) throw new Error("send failed");
+      if (failSends-- > 0)
+        throw Object.assign(new Error("send failed"), { deliveryNotAccepted: true });
       messages.push({ message, options });
       entries.push({
         type: "custom_message",
@@ -811,12 +812,15 @@ await sendFail.emit("session_start");
 sendQuiet.enqueue(ctx, { kind: "subagent", id: "retry", completion: true });
 await pause(80);
 assert.equal(sendFail.messages.length, 0);
-assert.equal(entries.at(-1).data.state, "queued", "failed send prematurely acknowledged");
+assert.equal(
+  entries.filter((entry) => entry.customType === QUIET_STATE_RECEIPT_CUSTOM_TYPE).at(-1).data.state,
+  "queued",
+);
 await sendFail.emit("session_shutdown", { reason: "reload" });
 const retry = fixture();
 installQuietState(retry.pi, 5);
 await retry.emit("session_start");
-await pause(80);
+await pause(1200);
 assert.equal(retry.messages.length, 1, "failed send was lost on reload");
 await retry.emit("session_shutdown", { reason: "quit" });
 
@@ -1231,6 +1235,51 @@ for (const boundary of ["agent_settled", "restart", "reload", "release"]) {
   assert.equal(restarted.messages.length, 0);
   await restarted.emit("session_shutdown", { reason: "exit" });
   ctx.sessionManager.getBranch = originalBranch;
+}
+
+// Pi accepting a wake is not delivery. Only the persisted message settles it.
+for (const boundary of ["restart", "reload"]) {
+  entries = [];
+  idle = true;
+  pending = false;
+  sessionName = `quiet-dispatch-${boundary}-${process.pid}`;
+  const queuedMessages: any[] = [];
+  const sender = fixture();
+  sender.pi.sendMessage = (message: any, options: any) => {
+    queuedMessages.push({ message, options });
+  };
+  const quietSender = installQuietState(sender.pi, 5);
+  await sender.emit("session_start");
+  quietSender.enqueue(ctx, {
+    kind: "subagent",
+    id: `dispatch-${boundary}`,
+    state: "completed",
+    completion: true,
+  });
+  await pause(80);
+  const hub = (globalThis as any).__paeQuietHarnessStateV2.get(sessionName);
+  assert.equal(queuedMessages.length, 1);
+  assert.equal([...hub.receipts.values()][0].state, "dispatching");
+  await pause(80);
+  assert.equal(queuedMessages.length, 1);
+  await sender.emit("session_shutdown", { reason: boundary === "reload" ? "reload" : "exit" });
+  const resumed = fixture();
+  installQuietState(resumed.pi, 5);
+  await resumed.emit("session_start", { reason: boundary });
+  if (boundary === "reload") {
+    await pause(80);
+    assert.equal(resumed.messages.length, 0);
+    const { message } = queuedMessages[0];
+    entries.push({ type: "message", message: { role: "custom", ...message } });
+    await resumed.emit("message_end", { message: { role: "custom", ...message } });
+    const restored = (globalThis as any).__paeQuietHarnessStateV2.get(sessionName);
+    assert.equal([...restored.receipts.values()][0].state, "delivered");
+    assert.equal(restored.pending.size, 0);
+  } else {
+    await pause(80);
+    assert.equal(resumed.messages.length, 1);
+  }
+  await resumed.emit("session_shutdown", { reason: "exit" });
 }
 
 console.log("quiet-state remediation tests passed");
