@@ -26,7 +26,8 @@
 // A mismatch is a place where the real harness does something the model doesn't allow, or
 // refuses something the model allows. Every rule must be listed in expected.json with the issue
 // or design change that explains it. An unlisted rule fails the run. So does a listed rule that
-// no trace hit any more, which usually means the code was fixed and the entry can go. With
+// no trace hit any more, which usually means the code was fixed and the entry can go, unless the
+// entry is "optional": a consequence of another known bug that only some traces reach. With
 // --long or a seed of your own, a known rule may simply not come up, so that is only a warning.
 //
 // --long runs ten times the traces, twice as long, from a fresh random seed. The seed is printed
@@ -174,7 +175,9 @@ for (const name of adapters) {
     if (adapter.teardown) await adapter.teardown(context);
   }
   const unexpected = [...seen.keys()].filter((rule) => !knownRules.has(rule));
-  const stale = known.filter((entry) => !seen.has(entry.rule)).map((entry) => entry.rule);
+  const stale = known
+    .filter((entry) => !entry.optional && !seen.has(entry.rule))
+    .map((entry) => entry.rule);
   const seconds = Math.round((Date.now() - started) / 1000);
   report.adapters[name] = {
     seconds,
