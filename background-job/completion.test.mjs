@@ -93,7 +93,7 @@ function harness(failSends = 0) {
       entries.push({ type: "custom", customType, data });
     },
     sendMessage(message, options) {
-      if (failSends-- > 0) throw Error("send failed");
+      if (failSends-- > 0) throw Object.assign(Error("send failed"), { deliveryNotAccepted: true });
       messages.push({ message, options });
       entries.push({ type: "custom_message", ...message });
     },
