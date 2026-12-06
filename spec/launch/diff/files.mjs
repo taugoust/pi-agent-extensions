@@ -44,7 +44,13 @@ const TASK_ID = `subagent-task-${hex(0xa)}`;
 const childId = (n) => `subagent-child-${hex(n)}`;
 
 let real;
+let savedAgentDir;
 export async function setup() {
+  const scratch = mkdtempSync(join(tmpdir(), "lf-"));
+  // tui-native loads quiet-state, which reads extension defaults from the agent directory
+  // at import. Point it at an empty one so the real user's directory is never read.
+  savedAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(scratch, "agent-unused");
   const { TuiNativeManager } = await import(join(repo, "subagent/tui-native.ts"));
   const { TuiWorkerStore } = await import(join(repo, "subagent/tui-worker-store.ts"));
   const { TaskNameStore } = await import(join(repo, "subagent/task-name-store.ts"));
@@ -53,10 +59,12 @@ export async function setup() {
   // relaunchUnstarted ends in launchSuccessor. Return what it was asked to resume.
   manager.launchSuccessor = async (_owner, _group, _child, _signal, resume) => resume;
   real = { manager, TuiWorkerStore, TaskNameStore, launch };
-  return { scratch: mkdtempSync(join(tmpdir(), "lf-")) };
+  return { scratch };
 }
 
 export async function teardown(ctx) {
+  if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
   rmSync(ctx.scratch, { recursive: true, force: true });
 }
 
