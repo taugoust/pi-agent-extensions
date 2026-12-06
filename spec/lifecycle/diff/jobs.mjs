@@ -11,9 +11,9 @@
 //     delivery) and then reads the job's durable `notified` marker.
 //   - worker cleanup uses the worker session's real local job controller: cancel of an attempt
 //     calls cancelOwnedActiveJobs (as the worker's cancel does), and seal calls prepareReap
-//     (as the worker's prepare_reap does). Nothing in the harness cleans up after a worker that
-//     died, so observeDeath drives nothing and only compares. Reap of an attempt runs one poll
-//     of the attempt's watches, since its watch runner service outlives it.
+//     (as the worker's prepare_reap does). Death drives the native manager's workerGone boundary.
+//     Reap drives TuiWorkerTmux.reap. Worker panes are doubles, but their job panes are real.
+//     Job owner liveness follows the simulated extension instances, not this adapter process.
 //   - scan and watchDone run one poll of the real watch runner (scanWatch from watch-runner.mjs)
 //     on the watch's record. The watch runner service itself is not launched: its
 //     infrastructure job gets a stand-in pane, so scans happen only when the model scans.
@@ -142,6 +142,7 @@ async function build(root) {
       ...["index.ts", "manager.ts", "store.ts", "watch.ts", "tmux.ts"].map((file) =>
         join(repo, "background-job", file),
       ),
+      join(repo, "subagent", "tui-native.ts"),
     ],
     { cwd: repo, encoding: "utf8" },
   );
@@ -177,6 +178,10 @@ async function build(root) {
     );
     fs.copyFileSync(join(fixtures, fixture), join(dir, "index.js"));
   }
+  const ai = join(out, "node_modules", "@earendil-works", "pi-ai");
+  fs.mkdirSync(ai, { recursive: true });
+  fs.writeFileSync(join(ai, "package.json"), JSON.stringify({ type: "module", main: "index.js" }));
+  fs.copyFileSync(join(repo, "nix/subagent-check/pi-ai-stub.mjs"), join(ai, "index.js"));
   const load = (file) => import(pathToFileURL(join(out, "background-job", file)).href);
   return {
     out,
@@ -186,6 +191,9 @@ async function build(root) {
     store: await load("store.js"),
     tmux: await load("tmux.js"),
     watchRunner: await load("watch-runner.mjs"),
+    native: await import(pathToFileURL(join(out, "subagent/tui-native.js")).href),
+    workerTmux: await import(pathToFileURL(join(out, "subagent/tui-worker-tmux.js")).href),
+    workerStore: await import(pathToFileURL(join(out, "subagent/tui-worker-store.js")).href),
   };
 }
 
@@ -710,6 +718,41 @@ function compare(step, real, masks = NO_MASKS) {
 
 // ------------------------------------------------------------------ Moves
 
+/** Only process and worker-pane observations are doubled. Cleanup runs in production code. */
+function workerBoundary(t, key) {
+  const sessionId = sessionFor(t, key);
+  const directory = join(t.dir, `worker-${key.replace("#", "-")}`);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const store = new t.modules.workerStore.TuiWorkerStore(directory);
+  const manifest = {
+    workerEpoch: "a".repeat(32),
+    sessionFile: store.path("session.jsonl"),
+    placement: {
+      socketPath: t.callerSocket,
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "b".repeat(64),
+    },
+    groupId: `subagent-job-${"c".repeat(24)}`,
+  };
+  fs.writeFileSync(manifest.sessionFile, JSON.stringify({ type: "session", id: sessionId }) + "\n");
+  const tmux = new t.modules.workerTmux.TuiWorkerTmux();
+  tmux.inspect = async () => ({ dead: true, panePid: 123, placement: manifest.placement });
+  tmux.run = async () => "";
+  tmux.jobManager = async () => t.manager;
+  t.manager.ownerIsAlive = async (metadata) =>
+    [...t.instances.values()].some((inst) => inst.alive && inst.sessionId === metadata.sessionId);
+  const native = Object.create(t.modules.native.TuiNativeManager.prototype);
+  native.tmux = tmux;
+  native.confirmLaunch = () => {};
+  native.settleFromRetained = () => false;
+  native.manifest = () => manifest;
+  const child = { state: "running", spec: {} };
+  return { native, tmux, manifest, child };
+}
+
 class Refused extends Error {
   constructor(rule, detail) {
     super(rule);
@@ -773,12 +816,17 @@ const moves = {
     killInstance(t, key);
   },
 
-  // Nothing in the harness acts on a worker's death. Compare only.
-  async observeDeath() {},
+  async observeDeath(t, step) {
+    const key = attemptKey(step.picks.a);
+    const { native, child } = workerBoundary(t, key);
+    await native.workerGone({}, child);
+  },
 
-  // Reaping a worker: its watches keep being polled by its runner service, which outlives it.
+  // Drive the real reap boundary. The worker pane is already dead. Job panes are not doubled.
   async reap(t, step) {
     const key = attemptKey(step.picks.a);
+    const { tmux, manifest } = workerBoundary(t, key);
+    await tmux.reap(manifest);
     for (const j of JOBS) {
       const job = t.jobs.get(j);
       if (job && job.owner === key) scan(t, j);
