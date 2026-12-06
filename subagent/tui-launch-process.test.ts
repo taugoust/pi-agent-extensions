@@ -122,11 +122,11 @@ test(
   },
 );
 
-test("old or missing pane files do not prove a launch process stopped", async () => {
+test("old pane files without a process identity stay undecided", async () => {
   const root = mkdtempSync(join(tmpdir(), "launch-old-process-"));
   try {
     const tmux = new TuiWorkerTmux();
-    await assert.rejects(tmux.stopUncommittedStartup(root));
+    await tmux.stopUncommittedStartup(root);
     atomicPrivateJson(join(root, "launch-pane.json"), { paneId: "%1" });
     await assert.rejects(tmux.stopUncommittedStartup(root));
   } finally {

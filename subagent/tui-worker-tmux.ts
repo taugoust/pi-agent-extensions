@@ -888,6 +888,7 @@ export class TuiWorkerTmux {
       });
       atomicPrivateJson(intentPath, {
         schemaVersion: 1,
+        launchToken: nonce,
         command: shell,
         groupId: input.groupId,
         childId: input.childId,
@@ -952,7 +953,6 @@ export class TuiWorkerTmux {
       requestPane();
       paneId = await this.run(caller.socketPath, [
         "split-window",
-        "-d",
         "-P",
         "-F",
         format,
@@ -961,6 +961,17 @@ export class TuiWorkerTmux {
         "-c",
         cwd,
         shell,
+        ";",
+        "set-option",
+        "-p",
+        "-t",
+        input.groupWindowId,
+        "@pi-launch",
+        nonce,
+        ";",
+        "last-pane",
+        "-t",
+        input.groupWindowId,
       ]);
     } else if (input.foreground) {
       const occupied = new Set(
@@ -991,6 +1002,13 @@ export class TuiWorkerTmux {
             "-y",
             "35",
             shell,
+            ";",
+            "set-option",
+            "-p",
+            "-t",
+            `=${sessionName}:`,
+            "@pi-launch",
+            nonce,
           ]);
           break;
         } catch (error) {
@@ -1000,6 +1018,8 @@ export class TuiWorkerTmux {
       }
       if (!paneId) throw new Error("Tmux readable session alias collisions exhausted");
     } else {
+      const temporaryName = `pi-launch-${nonce}`;
+      const target = `${caller.sessionId}:${temporaryName}`;
       requestPane();
       paneId = await this.run(caller.socketPath, [
         "new-window",
@@ -1010,10 +1030,22 @@ export class TuiWorkerTmux {
         "-t",
         `${caller.sessionId}:`,
         "-n",
-        windowName,
+        temporaryName,
         "-c",
         cwd,
         shell,
+        ";",
+        "set-option",
+        "-p",
+        "-t",
+        target,
+        "@pi-launch",
+        nonce,
+        ";",
+        "rename-window",
+        "-t",
+        target,
+        windowName,
       ]);
     }
     const [createdPaneId, createdPid] = paneId.split(" ");
@@ -1353,19 +1385,72 @@ export class TuiWorkerTmux {
   }
   async stopUncommittedStartup(directory: string): Promise<void> {
     const store = new TuiWorkerStore(directory);
+    await readdir(directory);
+    let pane: { panePid?: number; paneProcessToken?: string } | undefined;
+    try {
+      pane = readPrivateJson(store.path("launch-pane.json")) as typeof pane;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (pane?.panePid !== undefined || pane?.paneProcessToken !== undefined) {
+      if (
+        !Number.isSafeInteger(pane.panePid) ||
+        (pane.panePid ?? 0) < 1 ||
+        typeof pane.paneProcessToken !== "string" ||
+        !/^[a-zA-Z0-9:._-]{1,256}$/.test(pane.paneProcessToken)
+      )
+        throw new Error("Launch process identity is unknown");
+      await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
+      await stopLaunchProcess(pane.panePid!, pane.paneProcessToken);
+      return;
+    }
+    let intent: unknown;
+    try {
+      intent = readPrivateJson(store.path("launch-intent.json"));
+    } catch (error) {
+      // Intent is a durable fence before every pane request, not a record made afterward.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !pane) return;
+      throw error;
+    }
     await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
-    const pane = readPrivateJson(store.path("launch-pane.json")) as {
-      panePid?: number;
-      paneProcessToken?: string;
-    };
+    const found = await this.findLaunchPane(intent);
+    if (found) await stopLaunchProcess(found.pid, found.token);
+  }
+  private async findLaunchPane(
+    value: unknown,
+  ): Promise<{ pid: number; token: string } | undefined> {
+    const intent = value as { launchToken?: string; socketPath?: string; serverEpoch?: string };
     if (
-      !Number.isSafeInteger(pane.panePid) ||
-      (pane.panePid ?? 0) < 1 ||
-      typeof pane.paneProcessToken !== "string" ||
-      !/^[a-zA-Z0-9:._-]{1,256}$/.test(pane.paneProcessToken)
+      !intent ||
+      typeof intent.launchToken !== "string" ||
+      !/^[a-f0-9]{64}$/.test(intent.launchToken) ||
+      typeof intent.socketPath !== "string" ||
+      !isAbsolute(intent.socketPath) ||
+      typeof intent.serverEpoch !== "string"
     )
-      throw new Error("Launch process identity is unknown");
-    await stopLaunchProcess(pane.panePid!, pane.paneProcessToken);
+      throw new Error("Launch server identity is unknown");
+    if ((await this.epoch(intent.socketPath)) !== intent.serverEpoch)
+      throw new Error("Launch server identity changed");
+    const panes = await this.run(intent.socketPath, [
+      "list-panes",
+      "-a",
+      "-F",
+      "#{@pi-launch} #{pane_pid} #{pane_dead}",
+    ]);
+    if ((await this.epoch(intent.socketPath)) !== intent.serverEpoch)
+      throw new Error("Launch server identity changed");
+    const matches = panes
+      .split("\n")
+      .map((line) => line.split(" "))
+      .filter(([token]) => token === intent.launchToken);
+    if (matches.length === 0) return;
+    if (matches.length !== 1) throw new Error("Launch pane identity is not unique");
+    const [, pidText, dead] = matches[0];
+    if (dead === "1") return;
+    const pid = Number(pidText);
+    if (dead !== "0" || !Number.isSafeInteger(pid) || pid < 1)
+      throw new Error("Launch pane process identity is unknown");
+    return { pid, token: await processIdentity(pid) };
   }
   /** Removes an owned pane only after its process ended. Best effort. */
   private async removeDeadPane(manifest: TuiWorkerManifest) {

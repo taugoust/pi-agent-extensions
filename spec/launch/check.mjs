@@ -107,7 +107,7 @@ function record(kind, name, expected, actual) {
 
 const workerFixture = spawnSync(
   process.execPath,
-  ["--test", join(here, "diff/fake-worker.test.mjs")],
+  ["--test", join(here, "diff/fake-worker.test.mjs"), join(here, "diff/tui.test.mjs")],
   {
     encoding: "utf8",
     maxBuffer: 1024 * 1024,
@@ -115,7 +115,7 @@ const workerFixture = spawnSync(
 );
 record(
   "test",
-  "fake-worker.test.mjs",
+  "launch adapter fixtures",
   "ok",
   workerFixture.status === 0 ? "ok" : `${workerFixture.stdout}${workerFixture.stderr}`.trim(),
 );

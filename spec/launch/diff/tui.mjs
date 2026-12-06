@@ -151,7 +151,7 @@ export async function teardown(ctx) {
 }
 
 // ---------------------------------------------------------------- One trace
-class Trace {
+export class Trace {
   constructor(ctx) {
     this.ctx = ctx;
     this.root = mkdtempSync(join(ctx.scratch, "t"));
@@ -557,7 +557,21 @@ class Trace {
       ? Number.parseInt(c.resumeSessionFile.split("/").at(-2), 16)
       : 0;
     const view = {
-      rec: { launching: "RecLaunching", running: "RecStarted", waiting: "RecStarted" }[c?.state],
+      rec: { launching: "RecLaunching", started: "RecStarted", failed: "RecFailed" }[
+        c?.launch?.rec
+      ],
+      managerPhase: ["pending", "launching"].includes(c?.state)
+        ? "RecLaunching"
+        : c?.launch?.rec === "started"
+          ? "RecStarted"
+          : ({
+              running: "RecStarted",
+              waiting: "RecStarted",
+              completed: "RecStarted",
+              failed: "RecFailed",
+              cancelled: "RecFailed",
+              lost: "RecFailed",
+            }[c?.state] ?? `real:${c?.state}`),
       started: c?.started === true,
       lock: exists("launch.lock"),
       session: exists("session.jsonl"),
@@ -583,7 +597,8 @@ class Trace {
     };
     // A started worker that died later is still the model's Started attempt with a dead
     // pane. What happened after the start belongs to the lifecycle model.
-    if (["lost", "cancelled"].includes(c?.state)) view.rec = c.started ? "RecStarted" : "RecFailed";
+    if (!c?.launch && ["lost", "cancelled"].includes(c?.state))
+      view.rec = c.started ? "RecStarted" : "RecFailed";
     view.rec ??= { completed: "RecStarted", failed: "RecFailed" }[c?.state];
     view.rec ??= `real:${c?.state}`;
     // A failed attempt: can the real code prove it did nothing?
@@ -610,6 +625,7 @@ class Trace {
       const n = Number(key);
       const model = {
         ...a,
+        managerPhase: a.rec,
         hasTask: a.sessionTask || (a.dispatched && a.prompt === "PromptTask"),
       };
       const real = await this.view(n, model);

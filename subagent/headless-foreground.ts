@@ -5,6 +5,10 @@ import {
   parentEpoch,
   doBegin,
   doConfirm,
+  doAdopt,
+  launchDidNothing,
+  launchStarted,
+  recoverLegacyLaunch,
   doFail,
   doStopFailed,
   readInitialDispatch,
@@ -50,6 +54,7 @@ import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
+  TUI_WORKER_MAX_MESSAGE_BYTES,
   type HeadlessWorkerManifest,
   type TuiWorkerEvent,
 } from "../shared/tui-worker-protocol.ts";
@@ -166,6 +171,8 @@ type Child = {
   ownerToken: string;
   operatorCapability: string;
   resumeMessage?: string;
+  resolvedTask?: string;
+  resumeSessionFile?: string;
   compactBeforePrompt?: boolean;
   stopRequested?: boolean;
   initialPromptDispatching?: boolean;
@@ -407,6 +414,8 @@ export class HeadlessForegroundManager {
           )
         ) {
           for (const child of group.children) {
+            if (child.resolvedTask !== undefined && typeof child.resolvedTask !== "string")
+              throw new Error("Invalid saved resolved task");
             restoreLaunchRecord(
               child,
               group.ownerToken || "legacy",
@@ -923,23 +932,23 @@ export class HeadlessForegroundManager {
     child.updatedAt = new Date().toISOString();
     this.bumpGeneration(child);
     this.persist(group);
-    const prompt =
-      child.attempt > 1
-        ? `Continue the retained session, not a new assignment. Latest parent instruction: ${
-            child.resumeMessage ?? "Continue from the saved checkpoint."
-          }\n\n` +
-          `Do not replay the original task. ` +
-          `Report useful findings with notify_parent and your outcome with task_outcome. ` +
-          `Use verify to explicitly start configured gates. ` +
-          `Delivered outcomes trigger gates, and failures require correction. ` +
-          `This is a flat foreground helper: do not delegate further.`
-        : `Task: ${child.spec.task}\n\n` +
-          `Acceptance criteria: ${JSON.stringify(child.spec.acceptance ?? [])}\n` +
-          `Report useful findings with notify_parent and your outcome with task_outcome. ` +
-          `Use verify to explicitly start configured gates. ` +
-          `Delivered outcomes trigger gates, and failures require correction. ` +
-          `This is a flat foreground helper: do not delegate further. ` +
-          `Report a concise final answer.`;
+    const prompt = child.resumeSessionFile
+      ? `Continue the retained session, not a new assignment. Latest parent instruction: ${
+          child.resumeMessage ?? "Continue from the saved checkpoint."
+        }\n\n` +
+        `Do not replay the original task. ` +
+        `Report useful findings with notify_parent and your outcome with task_outcome. ` +
+        `Use verify to explicitly start configured gates. ` +
+        `Delivered outcomes trigger gates, and failures require correction. ` +
+        `This is a flat foreground helper: do not delegate further.`
+      : `Task: ${child.resolvedTask ?? child.spec.task}\n\n` +
+        (child.resumeMessage ? `${child.resumeMessage}\n\n` : "") +
+        `Acceptance criteria: ${JSON.stringify(child.spec.acceptance ?? [])}\n` +
+        `Report useful findings with notify_parent and your outcome with task_outcome. ` +
+        `Use verify to explicitly start configured gates. ` +
+        `Delivered outcomes trigger gates, and failures require correction. ` +
+        `This is a flat foreground helper: do not delegate further. ` +
+        `Report a concise final answer.`;
     const accepted = await callTuiWorker(
       manifest,
       { operation: "prompt", mode: "steer", message: prompt },
@@ -952,15 +961,20 @@ export class HeadlessForegroundManager {
     child.updatedAt = new Date().toISOString();
     this.persist(group);
   }
-  private confirmLaunch(group: Group, child: Child): void {
-    if (child.launch?.rec !== "launching" || this.failingLaunches.has(child)) return;
+  private confirmLaunch(group: Group, child: Child, processGone = false): void {
+    if (!child.launch || this.failingLaunches.has(child)) return;
+    const legacy = child.launch.rec === "failed" && !child.launch.started && !child.launch.noEffect;
+    if (child.launch.rec !== "launching" && !legacy) return;
     const dispatch = readInitialDispatch(child.directory, child.childId);
-    if (dispatch !== "dispatched") return;
-    const confirmed = doConfirm(
-      { launch: child.launch, failing: false },
-      { epoch: parentEpoch(), dispatch, processAlive: false },
-    );
-    setLaunchRecord(child, confirmed.launch);
+    const evidence = { epoch: parentEpoch(), dispatch, processAlive: !processGone };
+    let launch = child.launch;
+    if (legacy) launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
+    else if (dispatch === "dispatched")
+      launch = doConfirm({ launch, failing: false }, evidence).launch;
+    else if (processGone && launch.rec === "launching" && launch.epoch !== evidence.epoch)
+      launch = doAdopt({ launch, failing: false }, evidence).launch;
+    if (launch === child.launch) return;
+    setLaunchRecord(child, launch);
     child.initialPromptDispatching = false;
     child.updatedAt = new Date().toISOString();
     this.persist(group);
@@ -1245,6 +1259,7 @@ export class HeadlessForegroundManager {
       }
       if (runtimeState === "dead") {
         try {
+          this.confirmLaunch(group, child, true);
           const store = new TuiWorkerStore(child.directory),
             state = store.readState(false);
           let tombstone: any;
@@ -1306,11 +1321,12 @@ export class HeadlessForegroundManager {
     update?: (value: any) => void,
     resume?: {
       taskId: string;
-      sessionFile: string;
+      sessionFile?: string;
       attempt: number;
       spec: Spec;
       previousChildId?: string;
       message?: string;
+      resolvedTask?: string;
       compact?: boolean;
     },
   ): Promise<any> {
@@ -1372,11 +1388,12 @@ export class HeadlessForegroundManager {
     update?: (value: any) => void,
     resume?: {
       taskId: string;
-      sessionFile: string;
+      sessionFile?: string;
       attempt: number;
       spec: Spec;
       previousChildId?: string;
       message?: string;
+      resolvedTask?: string;
       compact?: boolean;
     },
     yieldGuidance?: (value: any) => void,
@@ -1471,6 +1488,8 @@ export class HeadlessForegroundManager {
         ownerToken: this.ownerToken!,
         operatorCapability: randomBytes(32).toString("hex"),
         resumeMessage: resume?.message,
+        resolvedTask: resume?.resolvedTask,
+        resumeSessionFile: resume?.sessionFile,
         compactBeforePrompt: resume?.compact,
         notifiedSequence: 0,
       })),
@@ -1565,7 +1584,10 @@ export class HeadlessForegroundManager {
               this.readMessages(prior, false)
                 .filter((message) => message.role === "assistant")
                 .at(-1)?.text ?? "";
-            child.spec.task = child.spec.task.replaceAll("{previous}", priorText);
+            const task = child.resolvedTask ?? child.spec.task.replaceAll("{previous}", priorText);
+            if (Buffer.byteLength(task) > TUI_WORKER_MAX_MESSAGE_BYTES)
+              throw new Error("Resolved task exceeds the worker prompt limit");
+            child.resolvedTask = task;
           }
           await this.launchWorker(group, child, resume?.sessionFile, signal);
           while (active(child)) {
@@ -1858,6 +1880,31 @@ export class HeadlessForegroundManager {
         group: groupView,
       },
     };
+  }
+  private async resumeAttempt(
+    child: Child,
+    manifest: HeadlessWorkerManifest | undefined,
+    owner: string,
+    params: any,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    const noEffect = launchDidNothing(child.launch);
+    if (!noEffect && (!child.launch || !launchStarted(child.launch) || !manifest))
+      throw new Error("Launch effect is undecided. Resume is refused");
+    const sessionFile = noEffect ? child.resumeSessionFile : manifest!.sessionFile;
+    return await this.launch({ task: child.spec.task }, owner, child.spec.cwd, signal, undefined, {
+      taskId: child.taskId,
+      sessionFile,
+      attempt: child.attempt + 1,
+      spec: child.spec,
+      resolvedTask: child.resolvedTask,
+      previousChildId: child.childId,
+      message:
+        params.message ??
+        (noEffect ? child.resumeMessage : "Continue from the saved task context."),
+      compact:
+        sessionFile !== undefined && (params.compact === true || child.requiresCompaction === true),
+    });
   }
   private async failLaunch(group: Group, child: Child, error: unknown): Promise<void> {
     if (child.launch?.rec !== "launching") return;
@@ -3481,11 +3528,10 @@ export class HeadlessForegroundManager {
         this.resuming.add(child.taskId);
       }
       try {
-        if (!child.started)
-          throw new Error(
-            "Foreground worker is still starting. " +
-              "resume is unavailable until initial prompt acceptance",
-          );
+        if (!child.started && !launchDidNothing(child.launch))
+          throw new Error("Launch effect is undecided. Resume is refused");
+        if (launchDidNothing(child.launch))
+          return await this.resumeAttempt(child, manifest, owner, params, signal);
         if (!manifest)
           throw new Error(
             "Worker has no committed endpoint. Use explicit resume to start a new attempt",
@@ -3525,25 +3571,7 @@ export class HeadlessForegroundManager {
             processToken: manifest.processToken,
             verifiedAt: new Date().toISOString(),
           });
-          return await this.launch(
-            { task: child.spec.task },
-            owner,
-            child.spec.cwd,
-            signal,
-            undefined,
-            {
-              taskId: child.taskId,
-              sessionFile: manifest.sessionFile,
-              attempt: child.attempt + 1,
-              spec: child.spec,
-              previousChildId: child.childId,
-              message:
-                typeof params.message === "string"
-                  ? params.message
-                  : "Continue from the saved task context.",
-              compact: params.compact === true || requiresCompaction,
-            },
-          );
+          return await this.resumeAttempt(child, manifest, owner, params, signal);
         }
         if (op === "resume" && (params.compact === true || requiresCompaction)) {
           this.bumpGeneration(child);

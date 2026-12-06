@@ -56,6 +56,10 @@ export function readInitialDispatch(directory: string, childId: string): Initial
   throw new Error("Initial prompt dispatch is undecided");
 }
 
+export function launchDidNothing(record?: LaunchRecord): boolean {
+  return record?.rec === "failed" && record.noEffect;
+}
+
 export function launchStarted(record: LaunchRecord): boolean {
   return record.rec === "started" || (record.rec === "failed" && record.started);
 }
@@ -108,6 +112,19 @@ export function restoreLaunchRecord(
   if (child.started) setLaunchRecord(child, { rec: "started", confirmedBy: "legacy" });
   else if (launching) setLaunchRecord(child, doBegin(epoch, deadline).launch);
   else setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+}
+
+/** Old undecided records need a receipt, or proof that the process is gone. */
+export function recoverLegacyLaunch(
+  record: LaunchRecord,
+  dispatch: InitialDispatch,
+  processGone: boolean,
+  epoch: string,
+): LaunchRecord {
+  if (record.rec !== "failed" || record.started || record.noEffect) return record;
+  if (dispatch === "dispatched") return { rec: "started", confirmedBy: epoch };
+  if (processGone) return { rec: "failed", started: false, noEffect: true };
+  return record;
 }
 
 /** failing is not saved. After a restart the next observer decides again from the receipt. */
