@@ -31,6 +31,7 @@ registerHooks({
   },
 });
 const { serialized, withRepositoryAllocations } = await import("./subagent-worktrees.ts");
+const { tryWorktreeLock } = await import("./worktree-lock.ts");
 const owner = {
   hostname: hostname(),
   machineId: readFileSync("/etc/machine-id", "utf8").trim(),
@@ -87,9 +88,17 @@ test("allocation recovers a dead holder", async () => {
   });
 });
 test("foreign and unknown holders are never stolen", async () => {
+  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const live = {
+    ...owner,
+    pid: process.pid,
+    processToken: `${process.pid}:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`,
+  };
   for (const record of [
     { ...owner, hostname: "another-host" },
     { ...owner, machineId: "" },
+    { ...owner, pidNamespace: "another-namespace" },
+    live,
   ]) {
     await fixture(async (registry) => {
       const lock = join(
@@ -101,4 +110,28 @@ test("foreign and unknown holders are never stolen", async () => {
       assert.deepEqual(JSON.parse(await fs.readFile(join(lock, `owner-${record.nonce}`))), record);
     });
   }
+});
+test("concurrent lock publication and release never replace an active holder", async () => {
+  await fixture(async (registry) => {
+    const lock = join(registry, "contended.lock");
+    let active = 0;
+    let acquired = 0;
+    await Promise.all(
+      Array.from({ length: 8 }, async () => {
+        for (let attempt = 0; attempt < 30; attempt++) {
+          const release = await tryWorktreeLock(lock);
+          if (!release) continue;
+          acquired++;
+          active++;
+          assert.equal(active, 1);
+          await new Promise((resolve) => setImmediate(resolve));
+          active--;
+          await release();
+        }
+      }),
+    );
+    assert.ok(acquired > 0);
+    assert.equal(active, 0);
+    await assert.rejects(fs.lstat(lock), { code: "ENOENT" });
+  });
 });

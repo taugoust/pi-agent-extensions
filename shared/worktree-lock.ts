@@ -12,6 +12,15 @@ function privateDirectory(stat: Awaited<ReturnType<typeof fs.lstat>>) {
   );
 }
 
+async function removeVacantLock(lock: string) {
+  try {
+    await fs.rmdir(lock);
+  } catch (error: any) {
+    // Another contender may already have published a nonempty replacement after release.
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
+  }
+}
+
 /** Publish a complete owner before exposing the lock. Never infer death from lock age. */
 export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void>) | undefined> {
   for (let retry = 0; retry < 4; retry++) {
@@ -29,8 +38,11 @@ export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void
         });
         if (existing) {
           if (!privateDirectory(existing)) throw new Error(`Unsafe worktree lock. Inspect ${lock}`);
-          const entries = await fs.readdir(lock);
-          if (!entries.length) throw new Error(`Worktree lock owner is unknown. Inspect ${lock}`);
+          const entries = await fs.readdir(lock).catch((error) => {
+            if (error.code !== "ENOENT") throw error;
+            return [];
+          });
+          if (!entries.length) return undefined;
           const occupied = new Error("Lock exists") as NodeJS.ErrnoException;
           occupied.code = "EEXIST";
           throw occupied;
@@ -48,7 +60,7 @@ export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void
           )
             throw new Error(`Worktree lock identity changed. Inspect ${lock}`);
           await fs.unlink(join(lock, name));
-          await fs.rmdir(lock);
+          await removeVacantLock(lock);
         };
       } catch (error: any) {
         if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
@@ -64,7 +76,11 @@ export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void
       throw error;
     }
     if (!privateDirectory(stat)) throw new Error(`Unsafe worktree lock. Inspect ${lock}`);
-    const names = await fs.readdir(lock);
+    const names = await fs.readdir(lock).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return [];
+    });
+    if (!names.length) return undefined;
     if (names.length !== 1 || !/^owner-[a-f0-9]{32}$/.test(names[0]))
       throw new Error(`Worktree lock owner is unknown. Inspect ${lock}`);
     const path = join(lock, names[0]);
@@ -100,7 +116,7 @@ export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void
       throw error;
     }
     try {
-      await fs.rmdir(lock);
+      await removeVacantLock(lock);
     } finally {
       await fs.unlink(retired);
     }
