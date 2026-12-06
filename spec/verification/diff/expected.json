@@ -6,16 +6,6 @@
   },
   {
     "adapter": "worker",
-    "rule": "new-turn-drops-open-dispatch",
-    "issue": "#382"
-  },
-  {
-    "adapter": "worker",
-    "rule": "new-run-drops-open-dispatch",
-    "issue": "#382"
-  },
-  {
-    "adapter": "worker",
     "rule": "unlaunched-intent-never-resolves",
     "issue": "#383"
   },
@@ -33,16 +23,6 @@
     "adapter": "worker",
     "rule": "recovery-leaves-run-checking",
     "issue": "#385"
-  },
-  {
-    "adapter": "pass",
-    "rule": "new-turn-drops-open-dispatch",
-    "issue": "#382"
-  },
-  {
-    "adapter": "worker",
-    "rule": "dropped-dispatch-job-never-reaped",
-    "issue": "#382"
   },
   {
     "adapter": "worker",

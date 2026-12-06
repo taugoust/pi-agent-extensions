@@ -270,6 +270,13 @@ export class TuiWorkerServer {
     this.state.events = this.state.events.slice(-256);
     this.persist();
   }
+  private hasOpenVerificationDispatch(): boolean {
+    return !!this.state.verification?.runs.some(
+      (run) =>
+        !["cleaned", "not-dispatched"].includes(run.dispatchState ?? "") &&
+        !!(run.jobId || run.dispatchId),
+    );
+  }
   /** Call synchronously from input/before_agent_start, before awaiting anything. */
   running(newTurn = false, reportWake = false): boolean {
     if (this.preparingReap) {
@@ -283,7 +290,11 @@ export class TuiWorkerServer {
     }
     this.verificationAbort?.abort();
     this.verificationGeneration++;
-    if (this.manifest.verification?.length && !this.verificationFlight)
+    if (
+      this.manifest.verification?.length &&
+      !this.verificationFlight &&
+      !this.hasOpenVerificationDispatch()
+    )
       this.state.verification = initialVerification(
         this.verificationIdentity(),
         this.manifest.verification,
@@ -626,6 +637,8 @@ export class TuiWorkerServer {
     const gates = validateVerification(this.manifest.verification);
     if (!gates.length) throw new Error("No verification gates are configured");
     const existing = this.verificationFlight;
+    if (!existing && this.hasOpenVerificationDispatch())
+      throw new Error("Verification cleanup must finish before starting another check");
     const priorGeneration = this.verificationGeneration;
     if (!existing) void this.startVerification().catch(() => undefined);
     const flight = this.verificationFlight;
@@ -1270,14 +1283,7 @@ export class TuiWorkerServer {
         );
       return accepted;
     }
-    if (
-      r.operation === "prepare_reap" &&
-      this.state.verification?.runs.some(
-        (run) =>
-          !["cleaned", "not-dispatched"].includes(run.dispatchState ?? "") &&
-          (run.jobId || run.dispatchId),
-      )
-    )
+    if (r.operation === "prepare_reap" && this.hasOpenVerificationDispatch())
       return fail(
         "verification_cleanup_incomplete",
         "Unresolved verification dispatch/evidence blocks recursive reap. Recover the supervised " +

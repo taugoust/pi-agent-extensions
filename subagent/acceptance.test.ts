@@ -429,6 +429,49 @@ function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerMan
     verification: gates,
   };
 }
+for (const replacement of ["turn", "verify"] as const) {
+  test(`a new ${replacement} retains verification dispatches awaiting cleanup`, async () => {
+    const directory = temp();
+    const cwd = temp();
+    const gates = [{ command: "test gate" }];
+    const store = new TuiWorkerStore(directory);
+    const manifest = manifestAt(directory, gates);
+    store.writeManifest(manifest);
+    const s = supervisor({ cleanupFail: true });
+    const worker = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      verificationCwd: () => cwd,
+      verificationJobs: () => s.jobs,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      await worker.verify();
+      const prior = store.readState().verification!;
+      assert.equal(prior.runs[0].dispatchState, "cleanup-pending");
+      if (replacement === "turn") worker.running(true);
+      else await worker.verify().catch(() => undefined);
+      assert.deepEqual(store.readState().verification, prior);
+      assert.equal(s.starts, 1);
+      worker.settled({ assistant: { content: "interim report" } });
+      const reply = await worker.handle(
+        workerRequest(
+          manifest,
+          { operation: "prepare_reap", force: true, reason: "abandon failed check" },
+          "retain",
+        ),
+      );
+      assert.equal(reply.ok, false);
+      assert.equal(reply.code, "verification_cleanup_incomplete");
+    } finally {
+      await worker.close();
+      rmSync(directory, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+}
+
 const delivered = {
   version: 1,
   state: "delivered",
