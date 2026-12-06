@@ -211,6 +211,7 @@ runtimeTests=(
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts
   subagent/task-inventory.test.ts
+  subagent/readonly-inventory.test.ts
   subagent/prompt-group.test.ts
   subagent/completion.test.ts
   subagent/tui-worker-jobs.test.ts

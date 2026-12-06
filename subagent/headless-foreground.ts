@@ -91,6 +91,7 @@ import {
 import { physicalPath } from "./physical-path.ts";
 import {
   callTuiWorker,
+  isRetainedWorkerStatus,
   awaitTuiWorkerPromptDispatch,
   awaitTuiWorkerVerification,
   applyTuiWorkerOperatorMode,
@@ -561,7 +562,11 @@ export class HeadlessForegroundManager {
     while (Date.now() < deadline) {
       try {
         const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 1000 });
-        if (status.ok && Number.isSafeInteger((status.data as any)?.pid))
+        if (
+          status.ok &&
+          !isRetainedWorkerStatus(status) &&
+          Number.isSafeInteger((status.data as any)?.pid)
+        )
           return await this.recordRuntimeIdentity(manifest, (status.data as any).pid);
       } catch {}
       await pause(100);
@@ -997,7 +1002,7 @@ export class HeadlessForegroundManager {
           { operation: "status" },
           { timeoutMs: statusTimeoutMs, signal },
         );
-        if (result.ok) {
+        if (result.ok && !isRetainedWorkerStatus(result)) {
           const snapshot = result.data as any;
           if (Number.isSafeInteger(snapshot?.pid))
             manifest = await this.recordRuntimeIdentity(manifest, snapshot.pid);
@@ -1189,6 +1194,7 @@ export class HeadlessForegroundManager {
       new TuiWorkerStore(child.directory).trimRpcLogs();
       const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 1200 });
       if (!status.ok || generation !== this.generation(child)) return;
+      if (isRetainedWorkerStatus(status)) throw new Error("Worker status is retained");
       const state = status.data as any;
       if (Number.isSafeInteger(state.pid))
         manifest = await this.recordRuntimeIdentity(manifest, state.pid);
@@ -2464,6 +2470,7 @@ export class HeadlessForegroundManager {
     try {
       const result = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 2000 });
       if (!result.ok) throw new Error(`Foreground worker status unavailable: ${result.code}`);
+      if (isRetainedWorkerStatus(result)) throw new Error("Worker status is retained");
       snapshot = result.data;
     } catch (error) {
       const runtimeState = await this.runtimeState(manifest);
@@ -3516,7 +3523,7 @@ export class HeadlessForegroundManager {
             { operation: "status" },
             { timeoutMs: 1000, signal },
           );
-          if (!status.ok) {
+          if (!status.ok || isRetainedWorkerStatus(status)) {
             retained = Boolean(child.report);
             unavailable = !child.report;
           } else if ((status.data as any).active || !(status.data as any).lastReport)
@@ -3636,7 +3643,7 @@ export class HeadlessForegroundManager {
             );
           if (
             await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 }).then(
-              () => true,
+              (status) => !isRetainedWorkerStatus(status),
               () => false,
             )
           )

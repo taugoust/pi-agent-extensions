@@ -19,7 +19,9 @@ import type {
   TuiWorkerPlacement,
 } from "../shared/tui-worker-protocol.ts";
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
-import { callTuiWorker } from "./tui-worker-client.ts";
+import { callTuiWorker, isRetainedWorkerStatus } from "./tui-worker-client.ts";
+import { processEntryGone, processIdentity, processIsAlive } from "./process-identity.ts";
+export { processIdentity, processIsAlive } from "./process-identity.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { guidanceLaunchEnvironment } from "./guidance.ts";
 import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
@@ -351,39 +353,6 @@ function requiredPlacement(manifest: TuiWorkerManifest): TuiWorkerPlacement {
   if (manifest.execution === "rpc-headless" || !manifest.placement)
     throw new Error("Headless worker has no tmux placement");
   return manifest.placement;
-}
-
-export async function processIdentity(pid: number): Promise<string> {
-  if (process.platform === "linux") {
-    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    const token = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-    if (!/^\d+$/.test(token ?? "")) throw new Error("Cannot identify tmux server process");
-    return `${pid}:${token}`;
-  }
-  throw new Error("Native TUI worker process identities are Linux-only");
-}
-/** Unlike identity reads used to verify tmux snapshots, a zombie is not live work. */
-export async function processIsAlive(pid: number, expectedToken: string): Promise<boolean> {
-  if (process.platform !== "linux")
-    throw new Error("Process identity is unavailable on this platform");
-  try {
-    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    const end = stat.lastIndexOf(")");
-    if (end < 0 || !stat.startsWith(`${pid} (`))
-      throw new Error("Process identity could not be read");
-    const fields = stat.slice(end + 2).split(" ");
-    if (!/^[A-Za-z]$/.test(fields[0] ?? "") || !/^\d+$/.test(fields[19] ?? ""))
-      throw new Error("Process identity could not be read");
-    return fields[0] !== "Z" && fields[0] !== "X" && `${pid}:${fields[19]}` === expectedToken;
-  } catch (error) {
-    if (processEntryGone(error)) return false;
-    throw error;
-  }
-}
-
-function processEntryGone(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === "ENOENT" || code === "ESRCH";
 }
 
 type ProcessIdentityStatus = "alive" | "gone" | "unknown";
@@ -1291,6 +1260,7 @@ export class TuiWorkerTmux {
         { operation: "status" },
         { timeoutMs: STARTUP_STATUS_TIMEOUTS_MS[step] },
       );
+      if (isRetainedWorkerStatus(status)) return false;
       probe.answered = true;
       return status.ok && (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true;
     } catch {
@@ -1740,6 +1710,8 @@ export class TuiWorkerTmux {
         { operation: "status" },
         { timeoutMs: WORKER_STATUS_TIMEOUT_MS },
       );
+      if (isRetainedWorkerStatus(status))
+        throw new Error("Worker controller stopped. Retry reap against its saved state");
       if (!status.ok)
         throw new Error(
           `Worker cleanup capability query failed (${status.code}). Recover its controller ` +
