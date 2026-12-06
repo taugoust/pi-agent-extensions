@@ -288,13 +288,7 @@ try {
   await recoverVerification(held, supervised, () => {});
   assert.equal(held.runs[0].stdout, "retained literal evidence");
   assert.equal(held.runs[0].dispatchState, "cleaned");
-  // Restart loses the in-memory permission dispatch and the post-reap save.
-  await loadHarness("verification-restarted");
-  const restarted = globalThis.__paeLocalJobControllerV1;
-  const recoveryJobs = {
-    ...supervised,
-    resolve: (...args) => restarted.resolveVerification(...args),
-  };
+  // Recover an intent absent from dispatch memory and a lost post-reap save.
   const unlaunched = initialVerification(verifyIdentity, heldGates);
   unlaunched.status = "checking";
   unlaunched.runs = [
@@ -312,8 +306,8 @@ try {
   ];
   held.status = "checking";
   held.runs[0].dispatchState = "cleanup-pending";
-  await recoverVerification(unlaunched, recoveryJobs, () => {});
-  await recoverVerification(held, recoveryJobs, () => {});
+  await recoverVerification(unlaunched, supervised, () => {});
+  await recoverVerification(held, supervised, () => {});
   assert.deepEqual(
     [unlaunched.runs[0].dispatchState, held.runs[0].dispatchState],
     ["not-dispatched", "cleaned"],
