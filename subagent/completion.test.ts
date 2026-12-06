@@ -3,10 +3,12 @@ import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TuiNativeManager } from "./tui-native.ts";
+import * as native from "./tui-native.ts";
 import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { installQuietState } from "../shared/quiet-state.ts";
+
+const { completionWasDelivered, TuiNativeManager } = native;
 
 const activityStarts = [
   "prompt",
@@ -489,6 +491,199 @@ for (const failure of ["refused", "thrown"])
       await rm(root, { recursive: true, force: true });
     }
   });
+
+test("only saved delivered or consumed receipts authorize automatic reap", () => {
+  const id = "group:child:terminal:identity";
+  const receipt = (state: string, receiptId = id) => ({
+    type: "custom",
+    customType: "harness-state-receipt",
+    data: {
+      v: 1,
+      key: `subagent:${receiptId}`,
+      state,
+      update: { kind: "subagent", id: receiptId, completion: true },
+    },
+  });
+  for (const state of ["recorded", "queued", "dispatching"])
+    assert.equal(completionWasDelivered([receipt(state)], id), false);
+  for (const state of ["delivered", "consumed"])
+    assert.equal(completionWasDelivered([receipt(state)], id), true);
+  assert.equal(completionWasDelivered([receipt("delivered", "another-terminal")], id), false);
+  assert.equal(completionWasDelivered([], id), false);
+  assert.equal(completionWasDelivered([receipt("delivered"), receipt("queued")], id), false);
+});
+
+async function settledGroupFixture() {
+  const root = await mkdtemp(join(tmpdir(), "pi-settled-reap-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  const children = ["completed", "failed", "cancelled"].map((state, index) => ({
+    childId: `subagent-child-${String(index + 1).repeat(24)}`,
+    taskId: `subagent-task-${String(index + 1).repeat(24)}`,
+    attempt: 1,
+    directory: join(root, "workers", String(index + 1).repeat(24)),
+    state,
+    exited: true,
+    reaped: false,
+    spec: { task: "fixture" },
+  }));
+  const group: any = {
+    id: `subagent-job-${"a".repeat(24)}`,
+    owner: "parent",
+    background: true,
+    children,
+  };
+  manager.owner = group.owner;
+  manager.groups.set(group.id, group);
+  manager.observe = async () => {};
+  manager.exitFinishedWorker = async () => {};
+  manager.observeDescendants = async () => [];
+  manager.notify = () => true;
+  manager.completionDelivered = () => true;
+  manager.reapChild = async (_group: any, child: any) => {
+    child.reaped = true;
+  };
+  return { root, manager, group, children };
+}
+
+test("#437 every settled outcome reaps independently, including a cancelled group", async () => {
+  for (const cancelled of [false, true]) {
+    const f = await settledGroupFixture();
+    f.group.cancelled = cancelled;
+    try {
+      await f.manager.refresh("parent");
+      assert.deepEqual(
+        f.children.map((child) => child.reaped),
+        [true, true, true],
+      );
+      const saved: any = readPrivateJson(join(f.root, "groups", `${f.group.id}.json`));
+      assert.equal(
+        saved.children.every((child: any) => child.reaped),
+        true,
+      );
+      assert.ok(saved.retainedAt);
+    } finally {
+      await f.manager.shutdown(false);
+      await rm(f.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("#437 a running sibling does not retain a delivered terminal child", async () => {
+  const f = await settledGroupFixture();
+  f.children[1].state = "running";
+  f.children[1].exited = false;
+  try {
+    await f.manager.refresh("parent");
+    assert.deepEqual(
+      f.children.map((child) => child.reaped),
+      [true, false, true],
+    );
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("#437 a child waits only for its own descendants to be reaped", async () => {
+  const f = await settledGroupFixture();
+  const nested = { children: [{ reaped: false }] };
+  f.manager.descendantGroups = (_owner: string, roots: any[]) =>
+    roots?.[0]?.children[0] === f.children[0] ? [nested] : [];
+  try {
+    await f.manager.refresh("parent");
+    assert.deepEqual(
+      f.children.map((child) => child.reaped),
+      [false, true, true],
+    );
+    nested.children[0].reaped = true;
+    await f.manager.refresh("parent");
+    assert.equal(f.children[0].reaped, true);
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("#437 lost and never-launched outcomes are cleaned up after delivery", async () => {
+  const f = await settledGroupFixture();
+  f.children[0].state = "lost";
+  f.children[1].state = "skipped";
+  f.children[1].exited = false;
+  f.children[2].state = "failed";
+  f.children[2].exited = false;
+  (f.children[2] as any).launch = { rec: "failed", started: false, noEffect: true };
+  try {
+    await f.manager.refresh("parent");
+    assert.deepEqual(
+      f.children.map((child) => child.reaped),
+      [true, true, true],
+    );
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("finished failed and cancelled workers may exit without retaining their group", async () => {
+  const f = await settledGroupFixture();
+  f.group.cancelled = true;
+  try {
+    for (const child of f.children) {
+      child.exited = false;
+      (child as any).report = "report-1-aaaaaaaaaaaaaaaa.json";
+      (child as any).terminalNotification = (child as any).report;
+      assert.equal(f.manager.finishedWorkerCanExit(f.group, child), true);
+    }
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("#437 enqueue alone cannot reap a child before its saved delivery receipt", async () => {
+  const f = await settledGroupFixture();
+  let delivered = false;
+  f.manager.completionDelivered = () => delivered;
+  try {
+    await f.manager.refresh("parent");
+    assert.deepEqual(
+      f.children.map((child) => child.reaped),
+      [false, false, false],
+    );
+    delivered = true;
+    await f.manager.refresh("parent");
+    assert.deepEqual(
+      f.children.map((child) => child.reaped),
+      [true, true, true],
+    );
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("#437 requested worktree cleanup keeps its guard without blocking siblings", async () => {
+  const f = await settledGroupFixture();
+  (f.children[0].spec as any).cleanupWorktreesOnReap = true;
+  try {
+    await f.manager.refresh("parent");
+    assert.deepEqual(
+      f.children.map((child) => child.reaped),
+      [false, true, true],
+    );
+    (f.children[0].spec as any).cleanupWorktreesOnReap = false;
+    await f.manager.refresh("parent");
+    assert.equal(f.children[0].reaped, true);
+  } finally {
+    await f.manager.shutdown(false);
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
 
 test("a coordinator waiting under an active Goal is not reported finished", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-wait-notice-"));

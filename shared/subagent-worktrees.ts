@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { tryWorktreeLock } from "./worktree-lock.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -97,6 +98,7 @@ export type OwnedWorktree = {
   error?: string;
 };
 const registry = () => join(getAgentDir(), "state", "subagent-worktrees-v1");
+let warnedRegistryBacklog = false;
 function validateReap(
   value: WorktreeReap | undefined,
   record: Pick<
@@ -356,10 +358,15 @@ export async function ownedWorktrees(
   }
   const records: OwnedWorktree[] = [];
   const names = files.filter((name) => /^[a-f0-9]{64}\.json$/.test(name));
-  if (names.length > 1000)
+  // Bound runaway filesystem work without turning an ordinary retention backlog into an outage.
+  if (names.length > 10000)
     throw new Error(
       "Worktree ownership inventory exceeds its supported limit. Cleanup requires operator review",
     );
+  if (names.length > 1000 && !warnedRegistryBacklog) {
+    console.warn("Worktree registry has a retention backlog. Finished records await pruning.");
+    warnedRegistryBacklog = true;
+  }
   for (const file of names) {
     signal?.throwIfAborted();
     const path = join(registry(), file),
@@ -398,6 +405,71 @@ export async function ownedWorktrees(
     if (!owner || record.ownerSessionId === owner) records.push(record);
   }
   return records;
+}
+
+/** Forget only finished metadata. The caller must prove that no attempt still needs it. */
+export async function pruneOwnedWorktrees(
+  canForget: (record: OwnedWorktree) => Promise<boolean>,
+  owner?: string,
+): Promise<number> {
+  const candidates = await ownedWorktrees(owner);
+  let removed = 0;
+  for (const record of candidates) {
+    if (
+      !record.released ||
+      record.borrowers?.some((borrower) => !borrower.released) ||
+      record.retain ||
+      record.error ||
+      record.state !== "ready" ||
+      (record.completion && !["cleaned", "worktree-removed"].includes(record.completion.phase)) ||
+      (record.reap && record.reap.phase !== "cleaned")
+    )
+      continue;
+    await serialized(record.ownerSessionId, record.taskId, async () => {
+      const file = recordFile(record.ownerSessionId, record.taskId);
+      let stat;
+      try {
+        stat = await fs.lstat(file);
+      } catch (error: any) {
+        if (error.code === "ENOENT") return;
+        throw error;
+      }
+      if (
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o777) !== 0o600 ||
+        stat.size > 16384
+      )
+        throw new Error("Invalid worktree ownership record");
+      const current = JSON.parse(await fs.readFile(file, "utf8"));
+      if (JSON.stringify(current) !== JSON.stringify(record)) return;
+      if (!(await canForget(record))) return;
+      try {
+        await fs.lstat(record.path);
+        return;
+      } catch (error: any) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      if (record.completion && record.completion.phase !== "cleaned") {
+        if (typeof record.branch !== "string" || !record.branch) return;
+        const refs = await worktreeGit(
+          ["for-each-ref", "--format=%(refname)", `refs/heads/${record.branch}`],
+          record.commonDir,
+        );
+        if (refs.split("\n").includes(`refs/heads/${record.branch}`)) return;
+      }
+      await fs.unlink(file);
+      const directory = await fs.open(registry(), "r");
+      try {
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
+      removed++;
+    });
+  }
+  return removed;
 }
 /** Never recover a canonical name from historical title/task instruction text. */
 export function recordedWorktreeName(spec: {
@@ -445,51 +517,10 @@ async function acquireRepositoryAllocation(repository: string, signal?: AbortSig
   const deadline = Date.now() + 60_000;
   while (true) {
     signal?.throwIfAborted();
-    try {
-      await fs.mkdir(lock, { mode: 0o700 });
-      const identity = await fs.lstat(lock);
-      if (
-        !identity.isDirectory() ||
-        identity.isSymbolicLink() ||
-        (identity.mode & 0o777) !== 0o700 ||
-        identity.uid !== process.getuid?.()
-      )
-        throw new Error("Repository allocation lock identity is unsafe");
-      return async () => {
-        const current = await fs.lstat(lock);
-        if (
-          !current.isDirectory() ||
-          current.isSymbolicLink() ||
-          current.dev !== identity.dev ||
-          current.ino !== identity.ino ||
-          current.birthtimeMs !== identity.birthtimeMs
-        )
-          throw new Error("Repository allocation lock identity changed. Operator review required");
-        await fs.rmdir(lock);
-      };
-    } catch (error: any) {
-      if (error.code !== "EEXIST") throw error;
-      let existing;
-      try {
-        existing = await fs.lstat(lock);
-      } catch (inspectError: any) {
-        if (inspectError.code === "ENOENT") continue;
-        throw inspectError;
-      }
-      if (
-        !existing.isDirectory() ||
-        existing.isSymbolicLink() ||
-        (existing.mode & 0o777) !== 0o700 ||
-        existing.uid !== process.getuid?.()
-      )
-        throw new Error("Repository allocation lock is unsafe. Operator review required");
-      if (Date.now() >= deadline)
-        throw new Error(
-          "Repository allocation is locked. Wait or review interrupted operation (stale locks " +
-            "are never stolen)",
-        );
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    const release = await tryWorktreeLock(lock);
+    if (release) return release;
+    if (Date.now() >= deadline) throw new Error(`Repository allocation is locked. Inspect ${lock}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 async function waitForAllocation(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
@@ -579,21 +610,13 @@ export async function serialized<T>(
         stat.uid !== process.getuid?.()
       )
         throw new Error("Worktree ownership registry unavailable");
-      // Never steal a stale lock: interruption requires explicit operator review.
       const lock = `${key}.lock`;
-      try {
-        await fs.mkdir(lock, { mode: 0o700 });
-      } catch (error: any) {
-        if (error.code === "EEXIST")
-          throw new Error(
-            "Worktree ownership mutation is locked. Wait or review interrupted operation",
-          );
-        throw error;
-      }
+      const release = await tryWorktreeLock(lock);
+      if (!release) throw new Error(`Worktree ownership mutation is locked. Inspect ${lock}`);
       try {
         return await action();
       } finally {
-        await fs.rmdir(lock);
+        await release();
       }
     });
   queues.set(key, next);

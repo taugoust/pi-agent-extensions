@@ -165,8 +165,8 @@ module scenarios {
       .then(move("launch", canLaunch(s, "t2", ByAttempt(c2)), doLaunch(s, "t2", ByAttempt(c2))))
       .expect(tree(s, "w1").attached == Set(c2, b2) and safety)
 
-  // #377: a resume that never ran doesn't keep a merged tree from being removed.
-  run failedResumeDoesNotBlockCleanupTest =
+  // #377 and system rule 11. Reap a failed resume before automatic cleanup.
+  run failedResumeCleanupWaitsForReapTest =
     prOpenTest
       .then(move("ciGreen", canCiGreen(s, "p1"), doCiGreen(s, "p1")))
       .then(move("mergePr", canMergePr(s, "p1"), doMergePr(s, "p1")))
@@ -179,12 +179,15 @@ module scenarios {
       .then(move("abandon", canAbandon(s, c2), doAbandon(s, c2)))
       .then(move("goalReconcile", canReconcile(s), doReconcile(s)))
       .then(move("markComplete", canMarkComplete(s, "w1"), doMarkComplete(s, "w1")))
+      .then(refused(canRemoveStart(s, "w1")))
+      .then(move("goalClear", canClear(s), doClear(s)))
+      .then(move("reap", canReapBy(s, c1), doReap(s, c1)))
+      .then(move("reap", canReapBy(s, c2), doReap(s, c2)))
       .then(move("removeStart", canRemoveStart(s, "w1"), doRemoveStart(s, "w1")))
       .then(move("removeDone", canRemoveDone(s, "w1"), doRemoveDone(s, "w1")))
       .expect(tree(s, "w1").phase == Removed and safety)
 
-  // #377: a commit after the tree was marked complete doesn't block removing the clean tree.
-  // The branch stays, because its new commit isn't merged.
+  // #377 and system rule 11. A later unmerged commit keeps the checkout and its branch.
   run commitAfterCompleteTest =
     prOpenTest
       .then(move("ciGreen", canCiGreen(s, "p1"), doCiGreen(s, "p1")))
@@ -198,10 +201,9 @@ module scenarios {
       .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
       .then(move("goalClear", canClear(s), doClear(s)))
       .then(move("reap", canReapBy(s, c1), doReap(s, c1)))
-      .then(move("removeStart", canRemoveStart(s, "w1"), doRemoveStart(s, "w1")))
-      .then(move("removeDone", canRemoveDone(s, "w1"), doRemoveDone(s, "w1")))
+      .then(refused(canRemoveStart(s, "w1")))
       .then(refused(canDeleteBranch(s, "w1")))
-      .expect(tree(s, "w1").phase == Removed and tree(s, "w1").branch and safety)
+      .expect(tree(s, "w1").phase == Ready and tree(s, "w1").branch and safety)
 
   // ---------------------------------------------------------------- Bugs found while modelling
   // #364: commits made after the PR's head stay on the branch when the PR merges.
@@ -218,11 +220,30 @@ module scenarios {
       .then(move("goalClear", canClear(s), doClear(s)))
       .then(move("reap", canReapBy(s, c1), doReap(s, c1)))
       .then(move("markComplete", canMarkComplete(s, "w1"), doMarkComplete(s, "w1")))
+      .then(refused(canRemoveStart(s, "w1")))
+      .then(refused(canDeleteBranch(s, "w1")))
+      .then(refused(canForget(s, "w1")))
+      .expect(tree(s, "w1").branch and tree(s, "w1").tip == 2 and mergedHead(s, "w1") == 1)
+
+  // Branch deletion still needs merge proof after an unmarked tree was removed.
+  run removedUnmergedBranchCannotBeDeletedTest =
+    prOpenTest
+      .then(move("edit", canEdit(s, c1), doEdit(s, c1)))
+      .then(move("commitWork", canCommitWork(s, c1), doCommitWork(s, c1)))
+      .then(move("ciGreen", canCiGreen(s, "p1"), doCiGreen(s, "p1")))
+      .then(move("mergePr", canMergePr(s, "p1"), doMergePr(s, "p1")))
+      .then(move("goalPause", canPause(s), doPause(s)))
+      .then(move("requestExit", canRequestExit(s, c1), doRequestExit(s, c1)))
+      .then(move("seal", canSeal(s, c1), doSeal(s, c1)))
+      .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
+      .then(move("goalClear", canClear(s), doClear(s)))
+      .then(move("reap", canReapBy(s, c1), doReap(s, c1)))
       .then(move("removeStart", canRemoveStart(s, "w1"), doRemoveStart(s, "w1")))
       .then(move("removeDone", canRemoveDone(s, "w1"), doRemoveDone(s, "w1")))
+      .then(move("markComplete", canMarkComplete(s, "w1"), doMarkComplete(s, "w1")))
       .then(refused(canDeleteBranch(s, "w1")))
-      .then(move("forget", canForget(s, "w1"), doForget(s, "w1")))
-      .expect(tree(s, "w1").branch and tree(s, "w1").tip == 2 and mergedHead(s, "w1") == 1)
+      .then(refused(canForget(s, "w1")))
+      .expect(tree(s, "w1").phase == Removed and tree(s, "w1").branch and safety)
 
   // #367: a Start whose launch fails is reconciled, and the Goal can start again.
   run failedStartCanRetryTest =

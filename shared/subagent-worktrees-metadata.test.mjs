@@ -9,6 +9,7 @@ registerHooks({
       specifier !== "../subagent/tui-names.ts" &&
       specifier !== "./worktree-completion.ts" &&
       specifier !== "./worktree-physical-identity.ts" &&
+      specifier !== "./worktree-lock.ts" &&
       !specifier.startsWith("node:")
     ) {
       const code = specifier.includes("settings")

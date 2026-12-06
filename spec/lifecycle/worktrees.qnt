@@ -117,11 +117,13 @@ module worktrees {
     s.with("prs", s.prs.set(p, s.prs.get(p).with("state", PrClosed)))
 
   // ---------------------------------------------------------------- Cleanup
-  // Every removal path asks this one question: reap cleanup, merged PR cleanup, the Work tab
-  // and /worktree. A borrower counts like the creator.
+  // Automatic and agent cleanup follows system rule 11. The creator task is reaped and
+  // completed work is merged. Explicit user removal does not use this guard.
   pure def canRemoveStart(s: S, w: str): bool = and {
     s.up,
     tree(s, w).phase == Ready,
+    phaseOf(s, (creatorTask(w), latest(s, creatorTask(w)))) == Reaped,
+    not(tree(s, w).completed) or branchMerged(s, w),
     not(tree(s, w).dirty),
     tree(s, w).attached == Set(),
     not(treeInUse(s, w)),
@@ -159,14 +161,14 @@ module worktrees {
 
   pure def doDeleteBranch(s: S, w: str): S = setTree(s, w, tree(s, w).with("branch", false))
 
-  // The record goes once the tree is gone and nothing waits on it: no live attempt, and no
-  // completed branch left to delete. A branch that isn't merged stays for the user.
+  // Keep completion provenance while its branch still exists, even before that branch merges.
+  // System rule 11 waits for clean, merged work. Deleting the branch ends that cleanup duty.
   pure def canForget(s: S, w: str): bool = and {
     s.up,
     tree(s, w).phase == Removed,
     tree(s, w).lock == Free,
     not(treeInUse(s, w)),
-    not(tree(s, w).completed and tree(s, w).branch and branchMerged(s, w)),
+    not(tree(s, w).completed and tree(s, w).branch),
   }
 
   pure def doForget(s: S, w: str): S = setTree(s, w, tree(s, w).with("phase", Forgotten))
