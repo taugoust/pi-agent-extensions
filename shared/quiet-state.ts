@@ -193,13 +193,13 @@ const SETTLED_STATES = ["delivered", "consumed", "recorded"];
 
 // Wake message openings.
 const COMPLETION_PREFIX =
-  "Background subagent finished. Its message is the worker's summary; read the full result " +
+  "Background subagent finished. Its message is the worker's summary. Read the full result " +
   "only if you need more. ";
 const JOB_COMPLETION_PREFIX =
   "Background job finished. Inspect its output, then reap it when no longer needed.\n";
 const MIXED_COMPLETION_PREFIX =
   "Background work finished. Read each job’s output and reap it when no longer needed. " +
-  "Each subagent's message is its summary; read its full result only if you need more. ";
+  "Each subagent's message is its summary. Read its full result only if you need more. ";
 // How a completion's subagents get reaped. Only workers marked auto_reap go on their own.
 const AUTO_REAP_LINE = "A finished worker is reaped on its own a few minutes later.\n";
 const EXPLICIT_REAP_LINE =
@@ -214,7 +214,7 @@ export const WATCH_ALERT_PREFIX =
   "Watch alert. Read the new events with background_job events, then ack them.\n";
 const GUIDANCE_PREFIX =
   "Worker guidance is pending. For structured requests use guidance list and reply to the exact " +
-  "authenticated target; subagent operation=prompt with child_id is only for legacy notices, " +
+  "authenticated target. subagent operation=prompt with child_id is only for legacy notices, " +
   "not an awaited guidance answer or permission.\n";
 const NOTICE_GUIDANCE_PREFIX =
   "A worker asked for a decision. It has no guidance list record. " +
@@ -714,7 +714,7 @@ function restore(hub: Hub, ctx: any, restarting = false) {
   requeueRetainedGuidance(hub, entries);
   reportUncertainDispatch(
     hub,
-    "Uncertain guidance dispatch retained across restore; inspect actual message history",
+    "Uncertain guidance dispatch retained across restore. Inspect actual message history",
     uncertainDispatchKeys(hub, false),
   );
 }
@@ -849,7 +849,7 @@ function reportFailure(
   try {
     hub.pi?.appendEntry(DIAGNOSTIC_CUSTOM, hub.diagnostic);
   } catch {
-    hub.diagnostic.cause = cause + "; diagnostic persistence failed";
+    hub.diagnostic.cause = cause + ". Diagnostic persistence failed";
   }
   notifyFailure(hub, hub.diagnostic, retry);
   refreshStatus(hub);
@@ -862,7 +862,7 @@ function notifyFailure(hub: Hub, diagnostic: Diagnostic, retry: boolean): void {
       "duplicate).";
   try {
     hub.ctx.ui.notify(
-      `Harness delivery: ${diagnostic.cause}; ${hub.pending.size} pending. Inspect ` +
+      `Harness delivery: ${diagnostic.cause}. ${hub.pending.size} pending. Inspect ` +
         `/harness-state status. ${recovery} `,
       "warning",
     );
@@ -1101,7 +1101,7 @@ function queueNewBrokerRequests(hub: Hub, updates: QuietUpdate[]): void {
       continue;
     }
     if (hub.pending.size >= MAX_PENDING) {
-      reportFailure(hub, "Notification queue full; broker waiter retained", [item.key]);
+      reportFailure(hub, "Notification queue full. Broker waiter retained", [item.key]);
       return;
     }
     if (!appendReceipt(hub, item, "queued")) return;
@@ -1143,7 +1143,7 @@ function selectBatch(hub: Hub) {
       if (!out.length)
         reportFailure(
           hub,
-          "Oversized guidance payload; inspect exact request and dismiss or answer it",
+          "Oversized guidance payload. Inspect exact request and dismiss or answer it",
           [item.key],
         );
       continue;
@@ -1589,8 +1589,8 @@ function dismissGuidance(hub: Hub, ctx: any, parts: string[]): void {
     }
   }
   ctx.ui.notify(
-    `Dismissed ${consumed} pending guidance request(s)${scope === "all" ? "" : " for " + scope}; ` +
-      `retained histories unchanged.`,
+    `Dismissed ${consumed} pending guidance request(s)${scope === "all" ? "" : " for " + scope}. ` +
+      `Retained histories unchanged.`,
     "info",
   );
   refreshStatus(hub);
@@ -1613,7 +1613,7 @@ function retryGuidance(hub: Hub, ctx: any, parts: string[]): void {
   const item = hub.pending.get(parts[1]);
   if (parts.length !== 2 || !item || latestReceipt(hub, item.key)?.state !== "dispatching") {
     ctx.ui.notify(
-      "Usage: /harness-state retry-guidance <exact uncertain receipt key>; inspect status and " +
+      "Usage: /harness-state retry-guidance <exact uncertain receipt key>. Inspect status and " +
         "message history first (may duplicate a wake).",
       "warning",
     );
@@ -1770,7 +1770,7 @@ function enqueueUpdate(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
   }
   if (hub.pending.size >= MAX_PENDING && !hub.pending.has(item.key)) {
     hub.stats.dropped++;
-    reportFailure(hub, "Notification queue full; producer must retain and retry", [item.key]);
+    reportFailure(hub, "Notification queue full. Producer must retain and retry", [item.key]);
     schedule(hub, delayMs);
     return false;
   }
@@ -1960,7 +1960,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
 // ---------------------------------------------------------------------------
 
 const RECEIPT_NOT_PERSISTED =
-  "Parent notification receipt could not be persisted; preserve the finding for your final report";
+  "Parent notification receipt could not be persisted. Preserve the finding for your final report";
 
 /** Only `message` (short, printable) and an optional boolean `requires_guidance`. */
 function validNotificationParams(params: any): boolean {
@@ -1993,9 +1993,9 @@ function recentNotificationCount(entries: any[], childId: string): number {
 /** Persist a new notification and its receipt; guidance requests are also queued. */
 function retainNotification(hub: Hub, data: QuietUpdate, childId: string, entries: any[]): void {
   if (hub.pending.size >= MAX_PENDING)
-    throw new Error("Parent notification queue is full; retain the finding and retry later");
+    throw new Error("Parent notification queue is full. Retain the finding and retry later");
   if (recentNotificationCount(entries, childId) >= 5)
-    throw new Error("Notification rate limit: at most five per minute per child; batch findings");
+    throw new Error("Notification rate limit: at most five per minute per child. Batch findings");
   hub.pi!.appendEntry(NOTIFICATION_CUSTOM, { at: Date.now(), update: data });
   const item = toItem(data);
   if (data.requires_guidance === true) {
@@ -2021,7 +2021,7 @@ export function notifyParent(
   const hub = hubs().get(ownerSessionId);
   if (!hub?.pi || !hub.ctx || session(hub.ctx) !== ownerSessionId || disabled(hub))
     throw new Error(
-      "Parent notification service is unavailable; preserve the finding for your final report",
+      "Parent notification service is unavailable. Preserve the finding for your final report",
     );
   const id = notificationId(childId, toolCallId);
   const data: QuietUpdate = {
@@ -2043,7 +2043,7 @@ export function notifyParent(
   if (!previous) retainNotification(hub, data, childId, entries);
   schedule(hub, 1000);
   return {
-    content: [{ type: "text", text: "Queued for the parent; no reply yet." }],
+    content: [{ type: "text", text: "Queued for the parent. No reply yet." }],
     details: { notification_id: id, accepted: true, requires_guidance: data.requires_guidance },
   };
 }

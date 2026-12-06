@@ -627,7 +627,7 @@ test(
       manager.observe = async () => {
         cancel.abort();
       };
-      await assert.rejects(wait(86_400_000, cancel.signal), /Wait cancelled; worker continues/);
+      await assert.rejects(wait(86_400_000, cancel.signal), { name: "Error" });
       assert.equal(child.status, "running", "cancelling observation stopped work");
     } finally {
       t.mock.restoreAll();

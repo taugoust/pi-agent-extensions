@@ -141,10 +141,10 @@ export function validateGuidanceInput(input: GuidanceInput): void {
       !validInteractionInput(input.questionnaire)
     )
       throw new Error(
-        "Only human questionnaires may escalate; " +
-          "permission consent uses its existing authenticated channel",
+        "Only human questionnaires may escalate. " +
+          "Permission consent uses its existing authenticated channel",
       );
-  } else throw new Error("Invalid guidance kind; permission consent is not guidance");
+  } else throw new Error("Invalid guidance kind. Permission consent is not guidance");
 }
 export function guidanceTarget(record: GuidanceRecord): GuidanceTarget {
   return {
@@ -285,7 +285,7 @@ export class GuidanceBroker {
       for (const record of this.records)
         if (record.status === "pending") {
           record.status = "unavailable";
-          record.reason = "Owner runtime replaced; old waiter cannot be recovered";
+          record.reason = "Owner runtime replaced. Old waiter cannot be recovered";
           record.revision++;
         }
       this.persist();
@@ -433,15 +433,15 @@ export class GuidanceBroker {
     text(frame.workerRuntimeEpoch, 128);
     validateGuidanceInput(frame.input);
     if (binding.runtime && binding.runtime !== frame.workerRuntimeEpoch)
-      throw new Error("Worker runtime replaced; new launch binding required");
+      throw new Error("Worker runtime replaced. New launch binding required");
     if (
       this.records.some((record) => record.requestId === frame.requestId) ||
       this.history?.hasRequest(frame.requestId)
     )
-      throw new Error("Request already recorded; waiter replay forbidden");
+      throw new Error("Request already recorded. Waiter replay forbidden");
     if (this.waiters.size >= 64)
       throw new Error(
-        "Guidance live waiter capacity exhausted (64); retain and retry after a waiter resolves",
+        "Guidance live waiter capacity exhausted (64). Retain and retry after a waiter resolves",
       );
     while (
       (this.records.length >= 1024 ||
@@ -467,7 +467,7 @@ export class GuidanceBroker {
       Buffer.byteLength(JSON.stringify(this.records)) >= 8 * 1024 * 1024
     )
       throw new Error(
-        "Guidance journal full; durable history archival unavailable, no waiter discarded",
+        "Guidance journal full. Durable history archival unavailable, no waiter discarded",
       );
     binding.runtime = frame.workerRuntimeEpoch;
     const record: GuidanceRecord = {
@@ -509,7 +509,7 @@ export class GuidanceBroker {
         try {
           this.persist();
         } catch {
-          record.reason += "; diagnostic persistence failed";
+          record.reason += ". Diagnostic persistence failed";
         }
       }
     }
@@ -578,7 +578,7 @@ export class GuidanceBroker {
           record.receipt.answer.answer.cancelled
         )
       )
-        throw new Error("Guidance receipt unavailable; inspect retained state, never replay");
+        throw new Error("Guidance receipt unavailable. Inspect retained state, never replay");
       if (record.receipt.replyId === replyId && record.receipt.fingerprint === digest)
         return structuredClone(record);
       throw new Error("Conflicting or duplicate guidance answer");
@@ -604,7 +604,7 @@ export class GuidanceBroker {
       // A rename may have committed even if fsync failed. Do not roll back and
       // accept a different answer, or claim the lost waiter consumed a receipt.
       record.status = "unavailable";
-      record.reason = "Receipt durability uncertain; no automatic replay";
+      record.reason = "Receipt durability uncertain. No automatic replay";
       const waiter = this.waiters.get(record.requestId);
       this.waiters.delete(record.requestId);
       waiter?.abort.abort();
@@ -624,7 +624,7 @@ export class GuidanceBroker {
       record.status !== "pending" ||
       record.revision !== target.expectedRevision
     )
-      throw new Error("No owning ancestor available; top-level human decisions use questionnaire");
+      throw new Error("No owning ancestor available. Top-level human decisions use questionnaire");
     if (this.inFlight.has(record.requestId))
       throw new Error("Guidance escalation already in flight");
     this.inFlight.add(record.requestId);
@@ -721,7 +721,7 @@ export class GuidanceBroker {
 
 /** No automatic retry: a failed transport cannot reconstruct a promise or replay an answer. */
 const STALE_BINDING =
-  "Owning coordinator restarted; guidance binding is stale until it observes this worker again";
+  "Owning coordinator restarted. Guidance binding is stale until it observes this worker again";
 function connectionError(error: NodeJS.ErrnoException): Error {
   if (error.code === "ECONNREFUSED" || error.code === "ENOENT") return new Error(STALE_BINDING);
   return error;
@@ -780,7 +780,7 @@ export function requestGuidance(
       );
     });
     socket.on("error", (error) => finish(connectionError(error)));
-    socket.on("close", () => finish(new Error("Guidance owner unavailable; no answer replay")));
+    socket.on("close", () => finish(new Error("Guidance owner unavailable. No answer replay")));
     socket.on("data", (chunk) => {
       data = Buffer.concat([data, chunk]);
       if (data.length > 48 * 1024) {

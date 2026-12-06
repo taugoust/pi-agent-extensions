@@ -10,7 +10,7 @@ const EXTRACTION_PROMPT = [
   "Extract only concrete, durable user preferences, corrections, and validated approaches.",
   "Do not summarize the session or store project state derivable from files.",
   "Do not extract temporary task details, activity summaries, or current code structure.",
-  "Fact key prefixes: pref., project.<name>., tool.; keys must be lowercase dotted names.",
+  "Fact key prefixes: pref., project.<name>., tool. Keys must be lowercase dotted names.",
   "Keep fact values concise and confidence at least 0.8.",
   "For lessons include category and negative=true only for an approach to avoid.",
   "Return JSON: {semantic:[{key,value,confidence}],lessons:[{rule,category,negative}]}.",

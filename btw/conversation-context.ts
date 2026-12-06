@@ -73,7 +73,7 @@ function formatJson(value: unknown): string {
 function truncateFromStart(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return (
-    `[Earlier context omitted; showing the last ${maxChars} characters.]\n` +
+    `[Earlier context omitted. Showing the last ${maxChars} characters.]\n` +
     `${text.slice(-maxChars)}`
   );
 }

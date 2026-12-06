@@ -139,7 +139,7 @@ export async function awaitTuiWorkerVerification(
   const delay = (ms: number) =>
     new Promise<void>((resolve, reject) => {
       if (signal?.aborted) {
-        reject(new Error("Worker verification wait cancelled; checks continue"));
+        reject(new Error("Worker verification wait cancelled. Checks continue"));
         return;
       }
       const timer = setTimeout(() => {
@@ -149,7 +149,7 @@ export async function awaitTuiWorkerVerification(
       const abort = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
-        reject(new Error("Worker verification wait cancelled; checks continue"));
+        reject(new Error("Worker verification wait cancelled. Checks continue"));
       };
       signal?.addEventListener("abort", abort, { once: true });
     });
@@ -202,15 +202,15 @@ export async function exchangeTuiWorker(
       if (error) reject(error);
       else resolve(value!);
     };
-    const abort = () => finish(new Error("Worker observation cancelled; execution is unchanged"));
+    const abort = () => finish(new Error("Worker observation cancelled. Execution is unchanged"));
     const timer = setTimeout(
-      () => finish(new Error("Worker response timeout; dispatch may have been accepted")),
+      () => finish(new Error("Worker response timeout. Dispatch may have been accepted")),
       timeoutMs,
     );
     options.signal?.addEventListener("abort", abort, { once: true });
     socket.on("error", (error) => finish(error));
     socket.on("close", () =>
-      finish(new Error("Worker disconnected without receipt; dispatch may have been accepted")),
+      finish(new Error("Worker disconnected without receipt. Dispatch may have been accepted")),
     );
     socket.on("connect", () => socket.write(frame));
     socket.on("data", (bytes) => {

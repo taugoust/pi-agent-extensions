@@ -115,7 +115,7 @@ function requestCancel(signal) {
   // dropped connection below cancels the request as well.
   setTimeout(() => {
     if (finished) return;
-    writeOutcome({ reason: `cancelled by ${signal}; the supervisor did not confirm in time` });
+    writeOutcome({ reason: `cancelled by ${signal}. The supervisor did not confirm in time` });
     process.exit(signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 137);
   }, CANCEL_GRACE_MS).unref();
 }

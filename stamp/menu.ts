@@ -44,7 +44,7 @@ export async function showStampMenu(
       await runtime.update({ [key]: value } as Partial<StampSettings>);
     } catch {
       if (owner.isCurrent())
-        ctx.ui.notify("Could not save Stamp settings; previous settings retained.", "error");
+        ctx.ui.notify("Could not save Stamp settings. Previous settings retained.", "error");
     }
   }
 }

@@ -342,20 +342,20 @@ export class NativeTaskStore {
       if (r.childPid && (!r.childToken || token(r.childPid) === r.childToken)) {
         try {
           process.kill(r.childPid, 0);
-          throw new Error("Previous child process is still alive; resume refused");
+          throw new Error("Previous child process is still alive. Resume refused");
         } catch (error) {
           if ((error as any).code !== "ESRCH") throw error;
         }
       }
       if (r.state === "running") {
         if (token(r.ownerPid) === r.ownerToken)
-          throw new Error("Task is still running; resume never starts a concurrent writer");
+          throw new Error("Task is still running. resume never starts a concurrent writer");
         // Allow the dead parent's process-group anchor to finish cleanup before
         // recovery when the parent died during the spawn/identity-write window.
         if (!r.recoveryAfter) {
           r.recoveryAfter = Date.now() + 10000;
           this.save(r);
-          throw new Error("Prior owner exited; retry resume after the 10-second cleanup grace");
+          throw new Error("Prior owner exited. Retry resume after the 10-second cleanup grace");
         }
         if (Date.now() < r.recoveryAfter)
           throw new Error("Prior owner cleanup grace has not elapsed");

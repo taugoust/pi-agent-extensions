@@ -105,14 +105,14 @@ export function bindGoalMutations(
     if (mutation.action === "create") {
       if (options.child) {
         throw new Error(
-          "Dedicated child goals are owned by their authenticated parent; creation is forbidden",
+          "Dedicated child goals are owned by their authenticated parent. Creation is forbidden",
         );
       }
       if (runtime.agentRunOrigin === "automatic") {
         throw new Error("An automatic continuation cannot create a replacement goal");
       }
       if (previous || runtime.legacyQueueState) {
-        throw new Error("A goal already exists; explicitly clear it before creating another");
+        throw new Error("A goal already exists. Explicitly clear it before creating another");
       }
       const status = mutation.start === false ? "paused" : "active";
       next = createGoal(mutation.objective, budget, currentTokenTotal(ctx), status);
@@ -133,7 +133,7 @@ export function bindGoalMutations(
       }
     } else {
       if (!previous || previous.status === "complete") {
-        throw new Error("No current goal; create one with action:create");
+        throw new Error("No current goal. Create one with action:create");
       }
       const stale = runtime.staleGoalReason(previous);
       if (stale) throw new Error(`Task update rejected: ${stale}`);
