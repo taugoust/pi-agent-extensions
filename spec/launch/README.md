@@ -3,7 +3,7 @@
 This is a Quint model of how a subagent worker launch should commit, so that a crash at any point
 leaves something the harness can decide. It covers the launch in `subagent/tui-worker-tmux.ts`
 (`launch` and `commitLaunch`), the parts of `subagent/tui-native.ts` around it (the scheduling loop,
-`startPrompt`, `stopFailedLaunch`, `observe`, `launchGateNotReleased`, `neverStarted`,
+`startPrompt`, `failLaunch`, `observe`, `launchGateNotReleased`, `neverStarted`,
 `relaunchUnstarted`, `launchSuccessor`), `subagent/task-name-store.ts`, and the same pipeline in
 `subagent/headless-foreground.ts` `launchWorker`. It describes the target, not the code. When they
 disagree, the model is the reference, unless the disagreement shows the model is wrong.
@@ -98,13 +98,20 @@ What a new attempt gets:
 ## Launch record implementation
 
 `subagent/launch-record.ts` defines the record and pure confirm, fail, stop and adopt transitions.
-Both managers save the record alongside the old `started` field. The initial prompt still records a
-start at queue time until the dispatch step of this refactor. Old started attempts stay started. Old
-stopped attempts without a start stay undecided during migration. Receipt reads do not change that
-migration decision.
+Both managers save the record alongside the old `started` field. The initial prompt returns at queue
+time without setting `started`. Observe confirms from the saved dispatch receipt, even after the
+worker ended. Old started attempts stay started. Old stopped attempts without a start stay undecided
+during migration. Read-only confirmation changes only its in-memory view. A leased observer may save
+that view. Only the owner reports activity.
 
-Failure intent is transient. A failed record requires proof that the process has stopped and a fresh
-receipt read after that stop.
+Pending parent instructions stay in `heldPrompts` and are part of the initial task. Instructions
+that arrive during launch stay in `promptsAfterStart`. After confirmation they are queued in order
+with stable request IDs. A no-effect retry embeds them in its new initial task. A successful cancel
+of a started worker discards unsent startup instructions and reports their count.
+
+`failing` is not saved. A failed record requires proof that the process has stopped and a fresh
+receipt read after that stop. If stopping fails, the attempt stays launching and does not send its
+prompt again.
 
 New `launch-pane.json` files also hold the gate PID and its process start token. The same stop
 helper handles an unreleased gate and a worker with a manifest. Old pane files without a process
@@ -152,7 +159,7 @@ worker. Three more name states the differential test needs for its probes: a res
 launcher took the lock, a restarted parent that finds a worker running but not ready, and a launch
 that fails after its commit point because its process died before the prompt.
 
-**Scenarios.** `quint test scenarios.qnt` walks 20 stories move by move. A refused guard fails the
+**Scenarios.** `quint test scenarios.qnt` walks 21 stories move by move. A refused guard fails the
 run.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named invariant or scenario must
@@ -172,8 +179,8 @@ mismatch rule must be listed in `diff/expected.json` with its explanation.
 A known rule doesn't stop the trace. The adapter masks the field that diverged for that attempt and
 keeps comparing everything else. A successor of an attempt with a masked field starts from the
 session the model chose, since the real choice already diverged in a known way. A launch the
-restarted parent can't give up on (L1) is given up by the adapter with the real `stopFailedLaunch`.
-An unknown rule still stops the trace. The report says per rule how many traces hit it and how many
+restarted parent can't give up on (L1) is given up by the adapter with the real `failLaunch`. An
+unknown rule still stops the trace. The report says per rule how many traces hit it and how many
 steps were replayed after it. A known bug only explains a divergence of its own shape. B1 covers a
 `noEffect` divergence only with a manifest, for example. Any other divergence of that field gets a
 longer rule name, so a new bug can't hide behind a known one.
@@ -182,10 +189,10 @@ longer rule name, so a new bug can't hide behind a known one.
 fresh random seed that is printed first. Replay a failure with `--seed`. Under `--long` or any seed
 but the default, a known rule that no trace hit is only a warning.
 
-| Adapter | Real code it drives                                                                                                                                                                                                                                          | Sandbox |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `files` | `TaskNameStore.claim` and the name record, `TuiWorkerStore.writeManifest`, `neverStarted`, `relaunchUnstarted` and the resume path's choice of session, on the files the model says exist                                                                    | yes     |
-| `tui`   | the real `TuiWorkerTmux.launch` on a private tmux server, the real gate shell waiting on a real parent process, `waitReady`, `startPrompt`, `stopFailedLaunch`, `observe`, `workerGone`, `stopFailedStartup`, `relaunchUnstarted` and the decision functions | no      |
+| Adapter | Real code it drives                                                                                                                                                                                                                                    | Sandbox |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `files` | `TaskNameStore.claim` and the name record, `TuiWorkerStore.writeManifest`, `neverStarted`, `relaunchUnstarted` and the resume path's choice of session, on the files the model says exist                                                              | yes     |
+| `tui`   | the real `TuiWorkerTmux.launch` on a private tmux server, the real gate shell waiting on a real parent process, `waitReady`, `startPrompt`, `failLaunch`, `observe`, `workerGone`, `stopFailedStartup`, `relaunchUnstarted` and the decision functions | no      |
 
 The `tui` adapter runs each parent epoch as its own process (`diff/launcher.mjs`). It stops the real
 launch after each write by hooking `fs` and blocking, so a crash is a real SIGKILL at that point,
@@ -212,13 +219,8 @@ All 20 moves are covered by both adapters. The mismatch rules:
 
 | Rule                         | Adapter    | Explanation                                                              |
 | ---------------------------- | ---------- | ------------------------------------------------------------------------ |
-| `noEffect-after-stopFailed`  | files, tui | B1. A failed launch with a manifest is never proven to have done nothing |
+| `noEffect-after-stopFailed`  | files      | B1. A failed launch with a manifest is never proven to have done nothing |
 | `noEffect-after-adopt`       | files, tui | B1. The same after a parent crash                                        |
-| `started-after-confirm`      | tui        | B3. A restarted parent never records `started` for a dispatched prompt   |
-| `rec-after-confirm`          | tui        | B3. The same when the worker died too. The attempt ends up lost          |
-| `rec-running-before-confirm` | tui        | B3. `observe` takes a dispatched prompt as running, without `started`    |
-| `started-before-dispatch`    | tui        | L2. `started` is saved on the queued receipt, before dispatch            |
-| `rec-before-dispatch`        | tui        | L2. The same, when the queued prompt was lost with its worker            |
 | `fail-refused-after-restart` | tui        | L1. A restarted parent can never give up on a launch                     |
 
 ## Planted bugs

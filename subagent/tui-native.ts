@@ -1,7 +1,15 @@
 import { resultPage } from "./result-page.ts";
 import {
+  LaunchFailedBeforeProcess,
+  LAUNCH_DEADLINE_MS,
+  parentEpoch,
   doBegin,
+  doConfirm,
+  doFail,
+  doStopFailed,
+  readInitialDispatch,
   restoreLaunchRecord,
+  type InitialDispatch,
   setLaunchRecord,
   type LaunchRecord,
 } from "./launch-record.ts";
@@ -103,7 +111,11 @@ import {
   awaitTuiWorkerVerification,
   applyTuiWorkerOperatorMode,
 } from "./tui-worker-client.ts";
-import { publicTuiWorkerManifest, parseTuiWorkerJobParams } from "../shared/tui-worker-protocol.ts";
+import {
+  publicTuiWorkerManifest,
+  parseTuiWorkerJobParams,
+  TUI_WORKER_MAX_MESSAGE_BYTES,
+} from "../shared/tui-worker-protocol.ts";
 import { truncateUtf8 } from "../shared/harness-readonly.ts";
 import {
   readRetainedConversation,
@@ -286,6 +298,7 @@ type RetainedWorkerProof = {
 type Child = {
   /** Parent prompts sent before the worker started, delivered with its task. */
   heldPrompts?: string[];
+  promptsAfterStart?: Array<{ id: string; message: string }>;
   childId: string;
   taskId: string;
   attempt: number;
@@ -629,6 +642,8 @@ export class TuiNativeManager {
     { digest: string; manifest: string; contract: string; accepted: boolean }
   >();
   private verificationObservationTurns = new WeakMap<Child, number>();
+  private failingLaunches = new WeakSet<Child>();
+  private promptsAfterStartFlights = new WeakMap<Child, Promise<void>>();
   private modeQueue: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
@@ -731,9 +746,23 @@ export class TuiNativeManager {
       restoreLaunchRecord(
         child,
         group.parentOwnerToken || "legacy",
-        Date.now() + 30_000,
+        Date.now() + LAUNCH_DEADLINE_MS,
         child.state === "launching",
       );
+      if (
+        child.promptsAfterStart !== undefined &&
+        (!Array.isArray(child.promptsAfterStart) ||
+          child.promptsAfterStart.length > MAX_HELD_PROMPTS ||
+          child.promptsAfterStart.some(
+            (prompt) =>
+              !prompt ||
+              typeof prompt.id !== "string" ||
+              !/^[a-f0-9]{24}$/.test(prompt.id) ||
+              typeof prompt.message !== "string" ||
+              Buffer.byteLength(prompt.message) > TUI_WORKER_MAX_MESSAGE_BYTES,
+          ))
+      )
+        throw new Error("Invalid saved startup prompts");
       child.spec.cleanupWorktreesOnReap ??= false;
       child.spec.automaticWorktrees ??= false;
       if (child.terminalNotification === undefined)
@@ -1342,6 +1371,7 @@ export class TuiNativeManager {
   /** An attempt whose launch failed before any Pi could run: its worker directory was never
    * made, or its launch gate was never released. */
   private neverStarted(c: Child): boolean {
+    if (c.launch?.rec === "failed") return c.launch.noEffect;
     if (c.started || active(c)) return false;
     try {
       lstatSync(c.directory);
@@ -2814,6 +2844,20 @@ export class TuiNativeManager {
     if (!observationOnly && c.pendingActivitySequence !== undefined)
       this.notifyActivity(g, c, c.pendingActivitySequence);
     if (c.reaped || c.state === "pending") return;
+    if (this.failingLaunches.has(c)) {
+      if (!observationOnly || this.ownsObserverLease(g.owner)) {
+        const reason = c.error?.split("\n")[0] || "Launch stop is pending";
+        c.error = (await this.failLaunch(c, new Error(reason))).slice(0, 1000);
+      }
+      return;
+    }
+    let dispatch: InitialDispatch | undefined;
+    try {
+      dispatch = this.confirmLaunch(g, c, observationOnly);
+    } catch (error) {
+      c.observationError = String(error).slice(0, 300);
+      return;
+    }
     let m: TuiWorkerManifest | undefined;
     try {
       m = this.manifest(c);
@@ -2964,9 +3008,13 @@ export class TuiNativeManager {
         c.report = undefined;
         c.requiresCompaction = false;
       }
-      if (!state.active && state.parentCancelledIdle === true) c.state = "cancelled";
+      if (!state.active && state.parentCancelledIdle === true) {
+        c.state = "cancelled";
+        if (!g.cancelled && this.discardPromptsAfterStart(c) && !observationOnly) this.save(g);
+      }
       // Ancestor observation never consumes/reroutes notifications or dispatches work.
       if (observationOnly) return;
+      await this.sendPromptsAfterStart(g, c, m);
       if (state.active) this.notifyActivity(g, c, state.sequence);
       const events = await callTuiWorker(
         m,
@@ -3062,9 +3110,14 @@ export class TuiNativeManager {
           c.notifiedSequence = Math.max(c.notifiedSequence, event.sequence);
         }
       }
-      // Recover committed launch after parent death before the initial receipt.
-      // A launch that already failed stays failed.
-      if (c.state === "launching" && !c.started && state.readyForPrompts && !g.cancelled)
+      // Only a missing receipt allows a resend. A queued prompt is already owned by the worker.
+      if (
+        state.parentCancelledIdle !== true &&
+        c.launch?.rec === "launching" &&
+        dispatch === "none" &&
+        state.readyForPrompts &&
+        !g.cancelled
+      )
         await this.startPrompt(g, c, m);
     } catch (error) {
       this.invalidateVerification(
@@ -3161,7 +3214,7 @@ export class TuiNativeManager {
           "Start a new task instead.",
       );
     // Prompts held for it while it was pending go out with the new attempt.
-    const messages = [...(c.heldPrompts ?? []), params.message].filter(Boolean);
+    const messages = [c.resumeMessage, ...(c.heldPrompts ?? []), params.message].filter(Boolean);
     return await this.launchSuccessor(owner, g, c, signal, {
       child: c,
       sessionFile: c.resumeSessionFile,
@@ -3212,6 +3265,101 @@ export class TuiNativeManager {
       stale,
     );
   }
+  private holdPromptAfterStart(
+    g: Group,
+    c: Child,
+    operation: "prompt" | "resume",
+    message: string,
+    stale: boolean,
+  ) {
+    if (!message.trim() || Buffer.byteLength(message) > TUI_WORKER_MAX_MESSAGE_BYTES)
+      throw new Error("Invalid bounded startup prompt");
+    if ((c.promptsAfterStart?.length ?? 0) >= MAX_HELD_PROMPTS)
+      throw new Error("Too many prompts are waiting for the initial task");
+    const prompt = { id: randomBytes(12).toString("hex"), message };
+    c.promptsAfterStart = [...(c.promptsAfterStart ?? []), prompt];
+    this.save(g);
+    return withStaleNote(
+      response("The prompt is held for delivery after the initial task.", {
+        operation,
+        group: this.publicGroup(g),
+        job_id: g.id,
+        child_id: c.childId,
+        prompt_receipt: "held",
+        prompt_request_id: `after-start:${c.childId}:${prompt.id}`,
+      }),
+      stale,
+    );
+  }
+  private async sendPromptsAfterStart(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
+    if (!c.started || !c.promptsAfterStart?.length) return;
+    const pending = this.promptsAfterStartFlights.get(c);
+    if (pending) return pending;
+    const flight = this.sendPromptsAfterStartOnce(g, c, m);
+    this.promptsAfterStartFlights.set(c, flight);
+    try {
+      await flight;
+    } finally {
+      if (this.promptsAfterStartFlights.get(c) === flight) this.promptsAfterStartFlights.delete(c);
+    }
+  }
+  private async sendPromptsAfterStartOnce(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
+    while (c.promptsAfterStart?.length) {
+      if (
+        this.closed ||
+        this.reapReserved ||
+        g.cancelled ||
+        g.reaping ||
+        c.reaped ||
+        c.exited ||
+        c.state === "cancelled" ||
+        c.launch?.rec === "failed" ||
+        !this.ready() ||
+        this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native")
+      )
+        return;
+      const prompt = c.promptsAfterStart[0];
+      const queued = await callTuiWorker(
+        m,
+        { operation: "prompt", mode: "steer", message: prompt.message },
+        { requestId: `after-start:${c.childId}:${prompt.id}`, enqueueAck: true },
+      );
+      if (!queued.ok)
+        throw new Error(`Startup prompt was not queued. ${queued.code ?? "unavailable"}`);
+      if (this.closed) return;
+      if (c.promptsAfterStart?.[0]?.id !== prompt.id) return;
+      c.promptsAfterStart.shift();
+      if (!c.promptsAfterStart.length) delete c.promptsAfterStart;
+      if (!g.cancelled && !g.reaping && !c.reaped && !c.exited) c.state = "running";
+      this.save(g);
+      this.notifyActivity(g, c, queued.sequence);
+    }
+  }
+  private confirmLaunch(g: Group, c: Child, observationOnly = false): InitialDispatch | undefined {
+    if (c.launch?.rec !== "launching" || this.failingLaunches.has(c)) return;
+    let dispatch: InitialDispatch;
+    try {
+      dispatch = readInitialDispatch(c.directory, c.childId);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "none";
+      throw error;
+    }
+    if (dispatch !== "dispatched") return dispatch;
+    const confirmed = doConfirm(
+      { launch: c.launch, failing: false },
+      { epoch: parentEpoch(), dispatch, processAlive: false },
+    );
+    const sequence = new TuiWorkerStore(c.directory).readState(false).sequence;
+    setLaunchRecord(c, confirmed.launch);
+    delete c.heldPrompts;
+    if (c.state === "launching") c.state = "running";
+    if (!observationOnly) {
+      this.save(g);
+      // Initial activity is reported after dispatch, not at queue time.
+      this.notifyActivity(g, c, sequence);
+    }
+    return dispatch;
+  }
   private async startPrompt(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
     if (
       this.closed ||
@@ -3223,6 +3371,7 @@ export class TuiNativeManager {
         : this.disposition() !== "native")
     )
       return;
+    if (!c.launch) restoreLaunchRecord(c, parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS, true);
     if (g.launchMode === "guard-only") {
       await this.sendMode(g, c, m);
     }
@@ -3267,10 +3416,8 @@ export class TuiNativeManager {
       { requestId: `initial:${c.childId}`, enqueueAck: true },
     );
     if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
-    this.notifyActivity(g, c, accepted.sequence);
-    delete c.heldPrompts;
-    setLaunchRecord(c, { rec: "started", confirmedBy: "queued" });
-    c.state = "running";
+    if (!["queued", "accepted"].includes(accepted.receipt ?? ""))
+      throw new Error("Initial prompt dispatch is undecided");
     this.save(g);
   }
   async refresh(owner: string): Promise<void> {
@@ -3335,8 +3482,9 @@ export class TuiNativeManager {
               }
             }
             c.state = "launching";
-            setLaunchRecord(c, doBegin(g.parentOwnerToken, Date.now() + 30_000).launch);
+            setLaunchRecord(c, doBegin(parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS).launch);
             this.save(g);
+            let launchRequested = false;
             try {
               const existing = g.children.map((child) => this.manifest(child)).find(Boolean);
               const contract = tuiWorkerLaunchContract(this.disposition());
@@ -3344,6 +3492,7 @@ export class TuiNativeManager {
                 throw new Error("Current launcher does not match retained group authority");
               g.launcher = contract.launcher; // disk executable paths never authorize new launches
               const roleModel = this.resolveRoleModel(c.spec.model);
+              launchRequested = true;
               const manifest = await this.tmux.launch({
                 directory: c.directory,
                 ownerSessionId: owner,
@@ -3390,8 +3539,8 @@ export class TuiNativeManager {
               await this.startPrompt(g, c, manifest);
               running++;
             } catch (error) {
-              c.state = "failed";
-              c.error = (await this.stopFailedLaunch(c, String(error))).slice(0, 1000);
+              const failure = launchRequested ? error : new LaunchFailedBeforeProcess(error);
+              c.error = (await this.failLaunch(c, failure)).slice(0, 1000);
             }
             this.save(g);
             if (g.mode === "chain") break;
@@ -3420,21 +3569,49 @@ export class TuiNativeManager {
     // an explicit reap later.
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
-  /** A failed launch never leaves its worker running without an owner. */
-  private async stopFailedLaunch(c: Child, error: string): Promise<string> {
-    let m: TuiWorkerManifest | undefined;
+  /** Keep an unconfirmed launch tracked until its process has ended. */
+  private async failLaunch(c: Child, error: unknown): Promise<string> {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (c.launch?.rec !== "launching") return reason;
     try {
-      m = this.manifest(c);
-    } catch {
-      return error;
-    }
-    if (!m) return error;
-    try {
-      await this.tmux.stopFailedStartup(m);
-      return `${error}\nThe worker was stopped.`;
+      const m = this.manifest(c);
+      const epoch = parentEpoch();
+      const needsLiveProcess = !this.failingLaunches.has(c) && c.launch.epoch !== epoch;
+      const processAlive =
+        needsLiveProcess && m?.panePid && m.paneProcessToken
+          ? await processIsAlive(m.panePid, m.paneProcessToken)
+          : false;
+      const evidence = {
+        epoch,
+        dispatch: "none" as InitialDispatch,
+        processAlive: !!processAlive,
+      };
+      const failing = this.failingLaunches.has(c)
+        ? { launch: c.launch, failing: true }
+        : doFail({ launch: c.launch, failing: false }, evidence);
+      this.failingLaunches.add(c);
+      if (m) {
+        const store = new TuiWorkerStore(c.directory);
+        if (!existsSync(store.path("launch-ready")))
+          writeFileSync(store.path("launch-abort"), "abort\n", { mode: 0o600 });
+        await this.tmux.stopFailedStartup(m);
+      } else if (!(error instanceof LaunchFailedBeforeProcess))
+        await this.tmux.stopUncommittedStartup(c.directory);
+      // The worker can dispatch while it stops. Only this read decides what it did.
+      const dispatch =
+        error instanceof LaunchFailedBeforeProcess
+          ? "none"
+          : readInitialDispatch(c.directory, c.childId);
+      setLaunchRecord(
+        c,
+        doStopFailed(failing, { ...evidence, dispatch, processAlive: false }).launch,
+      );
+      this.failingLaunches.delete(c);
+      c.state = "failed";
+      return `${reason}\nThe worker was stopped.`;
     } catch (stopError) {
-      const reason = stopError instanceof Error ? stopError.message : String(stopError);
-      return `${error}\nThe worker could not be stopped: ${reason}`;
+      c.state = "launching";
+      return `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
     }
   }
   /** A background group whose workers all finished, reported and exited has nothing left to do,
@@ -3776,6 +3953,9 @@ export class TuiNativeManager {
               ...(resume.sessionFile ? { resumeSessionFile: resume.sessionFile } : {}),
               compactBeforePrompt: resume.compact,
               resumeMessage: resume.message,
+              ...(resume.child.launch?.rec === "failed" && resume.child.launch.noEffect
+                ? { heldPrompts: resume.child.promptsAfterStart?.map((prompt) => prompt.message) }
+                : {}),
             }
           : {}),
         directory: join(this.root, "workers", randomBytes(12).toString("hex")),
@@ -4219,24 +4399,46 @@ export class TuiNativeManager {
       !c.spec.verification?.length &&
       !c.needsAttention &&
       !c.observationError &&
+      !c.promptsAfterStart?.length &&
       c.report !== undefined &&
       c.terminalNotification === terminalToken(c) &&
       c.exitAttempt !== terminalToken(c)
     );
   }
-  private async cancelGroup(g: Group) {
+  private discardPromptsAfterStart(c: Child): number {
+    if (!c.started) return 0;
+    const discarded = c.promptsAfterStart?.length ?? 0;
+    delete c.promptsAfterStart;
+    return discarded;
+  }
+  private async cancelGroup(g: Group): Promise<number> {
     g.cancelled = true;
     delete g.cancelError;
     this.save(g);
     const failures: string[] = [];
+    let discarded = 0;
     for (const c of g.children) {
       if (c.state === "pending") {
         c.state = "cancelled";
+        discarded += this.discardPromptsAfterStart(c);
         this.save(g);
         continue;
       }
-      if (c.reaped) continue;
+      if (c.reaped) {
+        discarded += this.discardPromptsAfterStart(c);
+        this.save(g);
+        continue;
+      }
       try {
+        if (c.launch?.rec === "launching") {
+          c.error = await this.failLaunch(c, new Error("Launch cancelled"));
+          if ((c.launch as LaunchRecord)?.rec !== "failed") throw new Error(c.error);
+          c.state = "cancelled";
+          delete c.error;
+          discarded += this.discardPromptsAfterStart(c);
+          this.save(g);
+          continue;
+        }
         const m = this.manifest(c);
         if (!m)
           throw new Error("Worker manifest unavailable. Owned-job cancellation is unconfirmed.");
@@ -4251,6 +4453,7 @@ export class TuiNativeManager {
             );
           c.state = "cancelled";
           delete c.error;
+          discarded += this.discardPromptsAfterStart(c);
           this.save(g);
           continue;
         }
@@ -4278,6 +4481,7 @@ export class TuiNativeManager {
         if (c.spec.assignedGoal) await this.exitCancelledCoordinator(m);
         c.state = "cancelled";
         delete c.error;
+        discarded += this.discardPromptsAfterStart(c);
         this.save(g);
       } catch (error) {
         c.error = error instanceof Error ? error.message : String(error);
@@ -4288,9 +4492,14 @@ export class TuiNativeManager {
     if (failures.length) {
       g.cancelError = failures.join("\n");
       this.save(g);
-      throw new Error(`Worker cancellation incomplete\n${failures.join("\n")}`);
+      const noun = discarded === 1 ? "prompt" : "prompts";
+      throw new Error(
+        `Worker cancellation incomplete\n${failures.join("\n")}` +
+          `\nDiscarded ${discarded} unsent ${noun}.`,
+      );
     }
     this.save(g);
+    return discarded;
   }
   async promote(owner: string, jobId: string): Promise<void> {
     await this.serial(async () => {
@@ -5399,13 +5608,19 @@ export class TuiNativeManager {
           throw new Error(stopped.message || "Idle descendant cancellation was not confirmed");
         if ((stopped.data as any)?.parentCancelledIdle !== true)
           throw new Error("Idle descendant cancellation was not durably recorded");
+        const discarded = this.discardPromptsAfterStart(target);
         await this.observeDescendants(owner);
-        return response("Descendant cancellation accepted.", {
-          operation: op,
-          job_id: descendant.id,
-          child_id: target.childId,
-          descendant: true,
-        });
+        const noun = discarded === 1 ? "prompt" : "prompts";
+        return response(
+          `Descendant cancellation accepted. Discarded ${discarded} unsent ${noun}.`,
+          {
+            operation: op,
+            job_id: descendant.id,
+            child_id: target.childId,
+            descendant: true,
+            prompts_discarded: discarded,
+          },
+        );
       }
       if (op === "reap") {
         const nestedIds = new Set(
@@ -5799,12 +6014,21 @@ export class TuiNativeManager {
       // A pending worker hasn't started yet. Its prompt goes out with its task.
       if (op === "prompt" && c.state === "pending" && !m && !g.cancelled)
         return this.holdPrompt(g, c, params.message, stale);
+      if (c.launch?.rec === "launching" && !m)
+        return this.holdPromptAfterStart(
+          g,
+          c,
+          op,
+          params.message ?? "Continue from the saved task context.",
+          stale,
+        );
       const dead = !m || c.reaped || (await this.tmux.inspect(m)).dead;
       if (dead) {
         // A finished worker that exited cleanly takes a prompt as a resume of its session.
         if (op !== "resume" && !(op === "prompt" && c.exited))
           throw new Error("Worker is closed. Use explicit operation=resume with task_id");
-        if (!m) return await this.relaunchUnstarted(owner, g, c, params, signal);
+        if (!m || (c.launch?.rec === "failed" && c.launch.noEffect))
+          return await this.relaunchUnstarted(owner, g, c, params, signal);
         if (
           await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
             () => true,
@@ -5836,9 +6060,30 @@ export class TuiNativeManager {
           child: c,
           sessionFile: m.sessionFile,
           compact: params.compact ?? requiresCompaction,
-          message: params.message,
+          message:
+            [...(c.promptsAfterStart?.map((prompt) => prompt.message) ?? []), params.message]
+              .filter(Boolean)
+              .join("\n\n") || undefined,
         });
       }
+      this.confirmLaunch(g, c);
+      if (c.launch?.rec === "launching")
+        return this.holdPromptAfterStart(
+          g,
+          c,
+          op,
+          params.message ?? "Continue from the saved task context.",
+          stale,
+        );
+      await this.sendPromptsAfterStart(g, c, m!);
+      if (c.promptsAfterStart?.length)
+        return this.holdPromptAfterStart(
+          g,
+          c,
+          op,
+          params.message ?? "Continue from the saved task context.",
+          stale,
+        );
       if (op === "resume" && (params.compact === true || requiresCompaction)) {
         const compacted = await callTuiWorker(
           m!,
@@ -5888,7 +6133,16 @@ export class TuiNativeManager {
         stale,
       );
     }
-    if (op === "cancel") await this.serial(() => this.cancelGroup(g));
+    if (op === "cancel") {
+      const discarded = await this.serial(() => this.cancelGroup(g));
+      const noun = discarded === 1 ? "prompt" : "prompts";
+      return response(this.text(g) + `\nDiscarded ${discarded} unsent ${noun}.`, {
+        operation: op,
+        job_id: g.id,
+        group: this.publicGroup(g),
+        prompts_discarded: discarded,
+      });
+    }
     if (op === "promote") await this.promote(owner, g.id);
     if (op === "reap") {
       const flight = this.reapGroup(g, owner, descendants, params);

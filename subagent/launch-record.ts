@@ -1,4 +1,15 @@
+import { readFileSync } from "node:fs";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+
+export const LAUNCH_DEADLINE_MS = 30_000;
+export const HEADLESS_LAUNCH_DEADLINE_MS = 45_000;
+
+export function parentEpoch(): string {
+  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const started = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  if (!/^\d+$/.test(started ?? "")) throw new Error("Parent process identity is unavailable");
+  return `${process.pid}:${started}`;
+}
 
 /** The manager's durable decision. Failure is decided only after process death. */
 export type LaunchRecord =

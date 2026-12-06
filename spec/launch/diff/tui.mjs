@@ -242,6 +242,7 @@ class Trace {
     await this.exited;
     this.proc = undefined;
     this.inflight = undefined;
+    this.givenUp.clear();
   }
 
   async status(timeoutMs = 20_000) {
@@ -287,8 +288,8 @@ class Trace {
     if (inspected.error) return { refused: inspected.error };
     const dead = !decision.manifest || c.reaped || inspected.result.dead;
     if (!dead) return { refused: "Worker is still live" };
-    // No manifest: the real relaunchUnstarted, which needs neverStarted.
-    if (!decision.manifest) {
+    // A recorded no-effect failure keeps its own source even with a manifest.
+    if (!decision.manifest || decision.noEffect) {
       if (decision.unstarted.refused) return { refused: decision.unstarted.refused };
       return { sessionFile: decision.unstarted.sessionFile ?? undefined };
     }
@@ -376,16 +377,11 @@ class Trace {
       case "release":
         return expectPoint({ action: "go" }, LAUNCH_POINTS[move]);
       case "prompt":
-        // A resend within the launcher's own wait changes nothing at the worker.
-        if (mine && this.inflight.point === "confirm") return;
-        if (mine) return expectPoint({ action: "go" }, "confirm");
-        // A restarted parent resends only to a worker that isn't busy yet. One that already
-        // dispatched the prompt is busy, and observe takes it as running (B3).
-        if (step.before.atts[n].dispatched)
-          return expectPoint({ action: "observe", group: groupId(n) }, "idle");
-        return expectPoint({ action: "observe", group: groupId(n) }, "confirm");
+        // A prompt already dispatched is an unchanged resend, not a confirm step.
+        if (step.before.atts[n].dispatched) return;
+        if (mine) return expectPoint({ action: "go" }, "idle");
+        return expectPoint({ action: "observe", group: groupId(n) }, "idle");
       case "confirm":
-        if (mine && this.inflight.point === "confirm") return expectPoint({ action: "go" }, "idle");
         return expectPoint({ action: "observe", group: groupId(n) }, "idle");
       case "fail":
         return this.fail(step, mine, ownLaunch);
@@ -417,6 +413,8 @@ class Trace {
       return expectPoint({ action: "go" }, "failing", 8000);
     }
     if (ownLaunch) return expectPoint({ action: "fail" }, "failing");
+    if (step.before.atts[n].epoch === step.before.epoch)
+      return expectPoint({ action: "beginFail", group: groupId(n) }, "failing");
     // The restarted parent has no way to give up on a launch. An error in its resend is
     // swallowed by observe. Let a paused resend finish, or run one observe tick. A tick on a
     // ready worker would send the prompt instead, which is the model's prompt move, not this.
@@ -590,7 +588,7 @@ class Trace {
     view.rec ??= `real:${c?.state}`;
     // A failed attempt: can the real code prove it did nothing?
     if (model.rec === "RecFailed" && this.proc && !this.inflight)
-      view.noEffect = (await this.decide(n)).neverStarted;
+      view.noEffect = (await this.decide(n)).noEffect;
     return view;
   }
 
