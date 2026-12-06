@@ -167,6 +167,7 @@ type Child = {
   workerAlive?: boolean;
   requiresCompaction?: boolean;
   notifiedSequence?: number;
+  promptCompletion?: { previousReport?: string };
   launcherPid?: number;
   launcherToken?: string;
   ownerToken: string;
@@ -497,7 +498,7 @@ export class HeadlessForegroundManager {
         .flatMap((group) => group.children.map((child) => this.observe(group, child))),
     ).then(() => {
       for (const group of this.groups.values())
-        if (group.owner === owner) this.notifyGuidanceCompletion(group);
+        if (group.owner === owner) this.notifyCompletion(group);
     });
     this.observerFlight = flight;
     try {
@@ -1396,7 +1397,7 @@ export class HeadlessForegroundManager {
       signal?.removeEventListener("abort", abort);
       if (yielded)
         for (const group of this.groups.values())
-          if (group.owner === owner) this.notifyGuidanceCompletion(group);
+          if (group.owner === owner) this.notifyCompletion(group);
     });
     return Promise.race([settled, guidance]);
   }
@@ -1658,8 +1659,17 @@ export class HeadlessForegroundManager {
       throw error;
     }
   }
-  private notifyGuidanceCompletion(group: Group): void {
-    if (this.closed || !group.guidanceYielded || group.children.some(active)) return;
+  private notifyCompletion(group: Group): void {
+    const prompted = group.children.filter((child) => child.promptCompletion);
+    if (this.closed || (!group.guidanceYielded && !prompted.length)) return;
+    if (group.children.some(active)) return;
+    if (
+      prompted.some(
+        (child) =>
+          child.workerAlive !== false && child.report === child.promptCompletion!.previousReport,
+      )
+    )
+      return;
     const token = createHash("sha256")
       .update(
         JSON.stringify(
@@ -1691,6 +1701,7 @@ export class HeadlessForegroundManager {
         })
       ) {
         group.guidanceCompletion = token;
+        for (const child of prompted) child.promptCompletion = undefined;
         this.persist(group);
       }
     } catch {
@@ -3660,6 +3671,8 @@ export class HeadlessForegroundManager {
             throw new Error(`Resume compaction failed: ${compacted.code}: ${compacted.message}`);
         }
         this.bumpGeneration(child);
+        const previousReport =
+          new TuiWorkerStore(child.directory).readState(false).lastReport ?? child.report;
         let sent = await callTuiWorker(
           manifest,
           {
@@ -3680,6 +3693,8 @@ export class HeadlessForegroundManager {
         child.status = "running";
         child.workerAlive = true;
         child.updatedAt = new Date().toISOString();
+        if (op === "prompt" && !params.wait_for_response)
+          child.promptCompletion = { previousReport };
         this.persist(group);
         if (params.wait_for_response)
           while (active(child)) {
