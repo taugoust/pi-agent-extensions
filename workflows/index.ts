@@ -62,8 +62,8 @@ export default function workflows(
                       (args[1]?.action !== "status" || args[1]?.scope === "saved")
                     )
                       throw new Error(
-                        "Dedicated child goal management is owned by its authenticated parent; " +
-                          "only goal_manage status is available",
+                        "Dedicated child goal management is owned by its authenticated parent. " +
+                          "Only goal_manage status is available",
                       );
                     if (
                       !["status", "list"].includes(args[1]?.action) &&

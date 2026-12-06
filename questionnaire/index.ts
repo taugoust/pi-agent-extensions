@@ -103,14 +103,14 @@ const QuestionSchema = Type.Object({
     Type.String({
       maxLength: 256,
       description:
-        "Suggested option value for review only; never selected or submitted automatically",
+        "Suggested option value for review only. Never selected or submitted automatically",
     }),
   ),
   attachmentIds: Type.Optional(
     Type.Array(Type.String({ minLength: 36, maxLength: 36 }), {
       maxItems: 8,
       description:
-        "Explicit goal_reference IDs from this goal worker; no paths or approval authority",
+        "Explicit goal_reference IDs from this goal worker. No paths or approval authority",
     }),
   ),
   options: Type.Array(QuestionOptionSchema, {
@@ -243,7 +243,7 @@ export default function questionnaire(
         "go/no-go decisions are unclear.",
       "Prefer a short questionnaire before irreversible, broad, destructive, expensive, or " +
         "highly opinionated work.",
-      "Do not ask questions just to avoid routine work; ask only when the answer would change " +
+      "Do not ask questions just to avoid routine work. Ask only when the answer would change " +
         "the result.",
       "Offer clear options and include an 'other' option when the user may need to provide a " +
         "custom answer.",
@@ -814,7 +814,7 @@ export default function questionnaire(
                 {
                   type: "text",
                   text:
-                    "Questionnaire interaction unavailable; no human answer or cancellation " +
+                    "Questionnaire interaction unavailable. No human answer or cancellation " +
                     "recorded",
                 },
               ],

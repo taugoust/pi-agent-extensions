@@ -54,7 +54,7 @@ function requestMutation(pi: ExtensionAPI, request: GoalMutationRequest): Progre
   if (request.error) throw request.error;
   if (!request.result)
     throw new Error(
-      "Goal mutation service unavailable; standalone checklist writes are not supported",
+      "Goal mutation service unavailable. Standalone checklist writes are not supported",
     );
   return request.result;
 }
@@ -73,7 +73,7 @@ export function writeProgress(
 ) {
   if (!goalId)
     throw new Error(
-      "An explicit goal ID is required; standalone historical checklists are read-only",
+      "An explicit goal ID is required. Standalone historical checklists are read-only",
     );
   return requestMutation(pi, {
     ctx,

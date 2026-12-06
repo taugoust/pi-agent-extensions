@@ -55,10 +55,12 @@ module goals {
     setGoal(s, s.goal.with("intent", LaunchIntent(latest(s, "t1") + 1))
       .with("intentEpoch", s.epoch))
 
-  // The launched coordinator took its first prompt, so the Goal runs there now.
+  // The launched coordinator took its first prompt and is still alive. A coordinator that
+  // died before commit must be observed and its intent reconciled, not made active.
   pure def canCommitLaunch(s: S): bool = match s.goal.intent {
     | NoIntent => false
-    | LaunchIntent(n) => s.up and phaseOf(s, ("t1", n)) == Running
+    | LaunchIntent(n) =>
+      s.up and phaseOf(s, ("t1", n)) == Running and att(s, ("t1", n)).proc
   }
 
   pure def doCommitLaunch(s: S): S = match s.goal.intent {

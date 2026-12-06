@@ -145,7 +145,7 @@ function escapeMemoryText(value: string): string {
 function ageWarning(date: string): string {
   const age = Math.floor((Date.now() - new Date(date).getTime()) / 86_400_000);
   if (!Number.isFinite(age) || age < STALE_WARNING_DAYS) return "";
-  if (age >= VERY_STALE_DAYS) return ` (${age}d old; verify before acting)`;
+  if (age >= VERY_STALE_DAYS) return ` (${age}d old. Verify before acting)`;
   return ` (${age}d ago)`;
 }
 

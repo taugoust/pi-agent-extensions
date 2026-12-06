@@ -85,8 +85,8 @@ export async function unmergedPrs(
   const closed = results.filter((result) => result.check.verdict === "closed");
   if (closed.length)
     return (
-      `${closed.map((result) => describe(result.pr)).join(", ")} closed without merging; ` +
-      `report the goal blocked with goal_blocked`
+      `${closed.map((result) => describe(result.pr)).join(", ")} closed without merging. ` +
+      `Report the goal blocked with goal_blocked`
     );
   const waiting = results.filter((result) => result.check.verdict !== "ok");
   if (!waiting.length) return undefined;
@@ -94,7 +94,7 @@ export async function unmergedPrs(
     ({ pr, check }) => `${describe(pr)}: ${check.state}, CI ${check.ci ?? "unknown"}`,
   );
   return (
-    `these PRs are not merged with green CI yet: ${lines.join("; ")}. Wait for them with ` +
+    `these PRs are not merged with green CI yet: ${lines.join(". ")}. Wait for them with ` +
     `goal_wait`
   );
 }

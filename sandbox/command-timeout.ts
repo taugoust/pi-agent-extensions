@@ -444,8 +444,8 @@ export class CommandTransportTimeoutError extends Error {
     super(
       `AgentSH command transport timed out after ${transportTimeoutMs}ms ` +
         `while waiting for the buffered exec_bash response ` +
-        `(derived execution budget ${executionTimeoutMs}ms; ` +
-        `selected transport slack ${transportSlackMs}ms)`,
+        `(derived execution budget ${executionTimeoutMs}ms. ` +
+        `Selected transport slack ${transportSlackMs}ms)`,
     );
     this.name = "CommandTransportTimeoutError";
   }
@@ -498,10 +498,10 @@ export class CommandExecutionTimeoutError extends Error {
       `(source: ${clientExecutionTimeoutSource})`;
     let message: string;
     if (effectiveTimeoutMs === undefined) {
-      const reportedSource = timeoutSource ? `; server-reported source: ${timeoutSource}` : "";
+      const reportedSource = timeoutSource ? `. Server-reported source: ${timeoutSource}` : "";
       message =
         `AgentSH command execution timed out ` +
-        `(effective server timeout unavailable${reportedSource}; ${clientBudget}; exit code 124)`;
+        `(effective server timeout unavailable${reportedSource}. ${clientBudget}. Exit code 124)`;
     } else if (timeoutSource) {
       message =
         `AgentSH command execution timed out after ${effectiveTimeoutMs}ms ` +
@@ -509,7 +509,7 @@ export class CommandExecutionTimeoutError extends Error {
     } else {
       message =
         `AgentSH command execution timed out after ${effectiveTimeoutMs}ms ` +
-        `(server source unavailable; ${clientBudget}; exit code 124)`;
+        `(server source unavailable. ${clientBudget}. Exit code 124)`;
     }
     if (options.serverMessage) message += `: ${options.serverMessage}`;
     super(message);

@@ -760,15 +760,14 @@ const moves = {
       await inst.controller.prepareReap(async () => {});
     } catch (error) {
       const message = String(error?.message ?? error);
-      const runners = idleRunnersBlocking(t, inst, message);
-      if (!runners.length) throw sealRefusal(key, message);
-      // The worker's own watch runner outlives its last watch by 15 seconds
-      // (watch-runner.mjs serveWatches) and blocks the seal meanwhile. A known rule lets the
-      // runner exit as it would, then seals again.
+      const left = watchesLeftAfterReap(t, inst, message);
+      if (!left.length) throw sealRefusal(key, message);
+      // #371 left these watches running after their jobs were reaped, and they block the seal.
+      // A known rule stops them, as a fixed reap would have ended them, then seals again.
       const detail = { attempt: key, error: message.slice(0, 400) };
-      if (!t.known.has(IDLE_RUNNER_RULE)) throw new Refused(IDLE_RUNNER_RULE, detail);
-      t.noted.push({ rule: IDLE_RUNNER_RULE, detail });
-      await finishRunners(t, runners);
+      if (!t.known.has(LEFT_WATCH_RULE)) throw new Refused(LEFT_WATCH_RULE, detail);
+      t.noted.push({ rule: LEFT_WATCH_RULE, detail });
+      stopWatches(t, left);
       await refuseSeal(key, () => inst.controller.prepareReap(async () => {}));
     }
     killInstance(t, key);
@@ -910,7 +909,33 @@ const moves = {
   },
 };
 
-const IDLE_RUNNER_RULE = "seal-refused-by-idle-watch-runner";
+const LEFT_WATCH_RULE = "seal-refused-by-watch-left-after-reap";
+
+/**
+ * The jobs whose watches a seal refusal names, when every one is a watch of this session that
+ * #371 left running after its job was reaped. Otherwise an empty list.
+ */
+function watchesLeftAfterReap(t, inst, message) {
+  const named = message.match(/active watches: (.*)$/m);
+  if (!named) return [];
+  const ids = named[1].split(", ").map((id) => id.trim());
+  const left = [];
+  for (const id of ids) {
+    const j = [...t.watches.keys()].find((job) => t.watches.get(job).id === id);
+    const watch = j && t.watches.get(j);
+    if (!watch || watch.sessionId !== inst.sessionId || !t.leftAfterReap.has(j)) return [];
+    left.push(j);
+  }
+  return left;
+}
+
+/** Stop the watches and let the runner see the stop. */
+function stopWatches(t, jobs) {
+  for (const j of jobs) {
+    fs.writeFileSync(`${watchFile(t, t.watches.get(j))}.stop`, "stop", { mode: 0o600 });
+    scan(t, j);
+  }
+}
 
 function sealRefusal(key, message) {
   const rule = /active watches/.test(message)
@@ -927,38 +952,6 @@ async function refuseSeal(key, operation) {
   } catch (error) {
     throw sealRefusal(key, String(error?.message ?? error));
   }
-}
-
-/**
- * The jobs a refused seal names, when every one is the session's own watch runner service and
- * none of the session's watches still runs. Otherwise an empty list.
- */
-function idleRunnersBlocking(t, inst, message) {
-  if (!/active\/starting/.test(message)) return [];
-  const ids = message.match(/job-[0-9a-f]{24}/g) ?? [];
-  const runners = ids.map((id) => readJson(jobPath(t, id, "metadata.json")));
-  const isRunner = (metadata) =>
-    metadata?.infrastructure === true &&
-    metadata.sessionId === inst.sessionId &&
-    metadata.name === "Persistent log watch service";
-  if (!ids.length || !runners.every(isRunner)) return [];
-  const watching = [...t.watches.values()].some(
-    (watch) =>
-      watch.sessionId === inst.sessionId &&
-      t.modules.watchRunner.readWatch(watchFile(t, watch)).status === "running",
-  );
-  return watching ? [] : ids;
-}
-
-/** The runner exits once it idled long enough, and its job completes. */
-async function finishRunners(t, ids) {
-  for (const id of ids)
-    await t.store.publishResult(id, {
-      schemaVersion: 1,
-      status: "completed",
-      exitCode: 0,
-      finishedAt: new Date().toISOString(),
-    });
 }
 
 function canAct(s, key) {
@@ -1019,6 +1012,8 @@ export async function replay(steps, context, options = {}) {
   // Known mismatches a move noted and resynced on its own.
   t.known = known;
   t.noted = [];
+  // Jobs whose watch #371 left running after the job was reaped.
+  t.leftAfterReap = new Set();
   const mismatches = [];
   const covered = new Set();
   let lastStep = 0;
@@ -1053,6 +1048,7 @@ export async function replay(steps, context, options = {}) {
           stop = true;
           break;
         }
+        if (diff.rule === "watch-never-completes-after-reap") t.leftAfterReap.add(diff.detail.job);
         diff = compare(step, realState(t), masks);
       }
       if (stop) break;
