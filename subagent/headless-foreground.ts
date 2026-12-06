@@ -87,6 +87,7 @@ import {
   atomicPrivateJson,
   privateDirectory,
   readPrivateJson,
+  type WorkerState,
 } from "./tui-worker-store.ts";
 import { physicalPath } from "./physical-path.ts";
 import {
@@ -202,6 +203,20 @@ type Group = {
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
 const active = (c: Child) =>
   ["pending", "running", "waiting-input", "waiting-permission"].includes(c.status);
+function unfinishedRun(state: WorkerState): boolean {
+  if (state.active) return true;
+  return Object.entries(state.receipts).some(([key, { response }]) => {
+    if (response) {
+      const data = response.data as { operation?: string } | undefined;
+      return response.ok && response.receipt === "queued" && data?.operation === "prompt";
+    }
+    // Dispatch replaces the queued receipt with intent before it marks the run active.
+    return state.events.some((event) => {
+      const data = event.data as { requestId?: string } | undefined;
+      return event.kind === "prompt_queued" && key === `model:${data?.requestId}`;
+    });
+  });
+}
 /** How long one startup status call may take: 1, 2, 5, then 10 seconds. */
 const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, 10_000];
 function startupStatusTimeout(tries: number): number {
@@ -1298,6 +1313,12 @@ export class HeadlessForegroundManager {
             tombstone.runtimeProcessToken === manifest.runtimeProcessToken
           ) {
             child.status = "reaped";
+          } else if (unfinishedRun(state)) {
+            child.status = "lost";
+            child.report = undefined;
+            child.outcome = undefined;
+            child.requiresCompaction = false;
+            child.error = "Pi exited while a run was still active";
           } else {
             const reportPath = this.artifactPath(child, state.lastReport, "report");
             child.report = reportPath;

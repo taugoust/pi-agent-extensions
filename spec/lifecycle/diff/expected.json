@@ -45,10 +45,5 @@
     "adapter": "attempts",
     "rule": "prompted-run-completion-not-notified",
     "issue": "#379"
-  },
-  {
-    "adapter": "attempts",
-    "rule": "crashed-run-not-lost",
-    "issue": "#380"
   }
 ]
