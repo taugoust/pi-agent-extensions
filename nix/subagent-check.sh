@@ -193,6 +193,7 @@ runtimeTests=(
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
   subagent/launch-record-manager.test.ts
+  subagent/tui-launch-process.test.ts
   subagent/tui-names.test.ts
   subagent/canonical-names.test.ts
   subagent/task-name-store.test.ts
