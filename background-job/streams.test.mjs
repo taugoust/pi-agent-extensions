@@ -53,6 +53,28 @@ try {
     await writeFile(join(dir, "cancel-requested"), "");
   });
   assert.equal(x.result.status, "cancelled");
+  // A cancel that arrives after the command exited keeps its natural result (#395). The
+  // background sleep holds stdout, so the runner learns of the exit before stdout closes.
+  const cancelAfterExit = async (dir) => {
+    let pid;
+    while (!pid) {
+      pid = await readFile(join(dir, "process.json"), "utf8").then(
+        (text) => JSON.parse(text).pid,
+        () => undefined,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    while (await stat(`/proc/${pid}`).catch(() => null))
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    // The runner reaped the command. Give its exit handler a moment to run.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await writeFile(join(dir, "cancel-requested"), "");
+  };
+  x = await run("sleep 1 & exit 0", 65536, cancelAfterExit);
+  assert.equal(x.result.status, "completed");
+  x = await run("sleep 1 & exit 3", 65536, cancelAfterExit);
+  assert.equal(x.result.status, "failed");
+  assert.equal(x.result.exitCode, 3);
   const failedDir = await mkdtemp(join(root, "logger-"));
   const tokenText = await readFile(`/proc/${process.pid}/stat`, "utf8");
   const fields = tokenText

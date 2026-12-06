@@ -123,7 +123,7 @@ export default function autoExtension(pi: ExtensionAPI) {
         return;
       }
       if (committed) {
-        ctx.ui.notify("A Draft action is already pending; shutting down…", "info");
+        ctx.ui.notify("A Draft action is already pending. Shutting down…", "info");
         ctx.shutdown();
         return;
       }
@@ -183,7 +183,7 @@ export default function autoExtension(pi: ExtensionAPI) {
         await ctx.waitForIdle();
         if (!ctx.isIdle() || ctx.hasPendingMessages()) {
           throw new Error(
-            "Pi still has pending work; wait for it to settle before finalizing the Draft",
+            "Pi still has pending work. Wait for it to settle before finalizing the Draft",
           );
         }
         const finalIdentity = draftIdentity();
@@ -195,7 +195,7 @@ export default function autoExtension(pi: ExtensionAPI) {
         );
         committed = true;
         setStatus(ctx, action);
-        ctx.ui.notify(`${selection} requested; shutting down safely…`, "info");
+        ctx.ui.notify(`${selection} requested. Shutting down safely…`, "info");
         ctx.shutdown();
       } catch (error) {
         notifyError(ctx, error);

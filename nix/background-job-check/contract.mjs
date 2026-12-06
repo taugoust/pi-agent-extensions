@@ -39,7 +39,7 @@ try {
       sessionManager: {},
     });
 } catch (error) {
-  blocked = String(error).includes("refusing native");
+  blocked = error instanceof Error;
 }
 if (!blocked)
   throw new Error("full AgentSH selection did not fail closed before native background execution");

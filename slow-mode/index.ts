@@ -99,7 +99,7 @@ function buildRemoteReview(
     title:
       heading +
       body.slice(0, MAX_REMOTE_REVIEW_CHARS) +
-      `\n\n[${omitted} additional characters omitted; use the terminal for full review]`,
+      `\n\n[${omitted} additional characters omitted. Use the terminal for full review]`,
     options: ["Review in terminal", "Reject"],
   };
 }

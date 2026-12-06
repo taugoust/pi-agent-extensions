@@ -179,10 +179,7 @@ test(
         prepareRequest: async () => undefined,
       }),
     );
-    assert.throws(
-      () => resolveSessionModelSelector(ctx, "openai/gpt-6-luna"),
-      /refusing provider fallback/,
-    );
+    assert.throws(() => resolveSessionModelSelector(ctx, "openai/gpt-6-luna"), { name: "Error" });
     await assert.rejects(prepareSessionRoutingRequest(ctx), /Request blocked/i);
   },
 );

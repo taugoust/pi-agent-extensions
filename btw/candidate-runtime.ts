@@ -66380,7 +66380,7 @@ function formatJson(value) {
 }
 function truncateFromStart(text, maxChars) {
   if (text.length <= maxChars) return text;
-  return `[Earlier context omitted; showing the last ${maxChars} characters.]
+  return `[Earlier context omitted. Showing the last ${maxChars} characters.]
 ${text.slice(-maxChars)}`;
 }
 
@@ -66578,7 +66578,7 @@ function resolveShortcutSnapshot(overrides = {}, keybindings, copyOnSelect = tru
     const selected = candidates[action];
     if (override !== void 0 && !selected)
       warnings.push(
-        `${action}: configured shortcut is invalid or conflicts with a reserved action; using an available default.`
+        `${action}: configured shortcut is invalid or conflicts with a reserved action. Using an available default.`
       );
     const effective = selected ? [selected] : availableDefaults[action].filter(
       (key) => !BTW_SHORTCUT_ACTIONS.some(
@@ -66587,7 +66587,7 @@ function resolveShortcutSnapshot(overrides = {}, keybindings, copyOnSelect = tru
     );
     keys[action] = action === "exit" ? [.../* @__PURE__ */ new Set([...effective, "ctrl+c"])] : effective;
     if (!keys[action].length && (override !== void 0 || defaults[action].length > 0))
-      warnings.push(`${action}: no usable shortcut; change Pi BTW Settings or Pi keybindings.`);
+      warnings.push(`${action}: no usable shortcut. Change Pi BTW Settings or Pi keybindings.`);
   }
   return {
     keys,
@@ -67775,7 +67775,7 @@ function hasManualSelectionCopyApi() {
 function createBtwFullscreenTui(parent, theme, keybindings, copyOnSelect, manualSelectionCopySupported, openUrl, copyToClipboard2) {
   if (!copyOnSelect && !manualSelectionCopySupported) {
     throw new Error(
-      "Manual fullscreen selection copying is unavailable in this Pi version; update Pi or enable automatic selection copying."
+      "Manual fullscreen selection copying is unavailable in this Pi version. Update Pi or enable automatic selection copying."
     );
   }
   const styleSearchMatch = (text) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
@@ -68281,7 +68281,7 @@ var BtwFullscreenHost = class {
     }).catch((error) => {
       if (!this.lifetimeController.signal.aborted) {
         const message = sanitizeSingleLine(
-          `Pi BTW pane width was not saved; the previous value remains active: ${formatError3(error)}`
+          `Pi BTW pane width was not saved. The previous value remains active: ${formatError3(error)}`
         );
         try {
           this.ctx.ui.notify(message, "error");
@@ -68413,7 +68413,7 @@ async function showBtwCommandMenu(ctx, options) {
     const effective = resolveBtwShortcuts(settings.keybindings, keybindings, effectiveFullscreenCopyOnSelect(settings));
     const configured = settings.keybindings?.[action];
     if (configured !== void 0 && !effective.keys[action].includes(configured)) {
-      return `Fallback (${effective.label(action)}; saved ${formatKeyLabel2(configured)})`;
+      return `Fallback (${effective.label(action)}. Saved ${formatKeyLabel2(configured)})`;
     }
     const source = configured === void 0 ? action === "cycleThinkingLevel" ? "Inherit Pi" : "Default" : "Custom";
     return `${source} (${effective.label(action)})`;
@@ -68447,7 +68447,7 @@ async function showBtwCommandMenu(ctx, options) {
         }
       );
       if (signal.aborted) return { kind: "rejected" };
-      notifySafely(ctx, "Pi BTW shortcut saved; applies when opening or resuming BTW.", "info");
+      notifySafely(ctx, "Pi BTW shortcut saved. Applies when opening or resuming BTW.", "info");
       return { kind: "back" };
     } catch (error2) {
       if (!signal.aborted) notifySaveFailure(ctx, error2);
@@ -68563,9 +68563,9 @@ async function showBtwCommandMenu(ctx, options) {
         {
           id: "configured-model",
           label: configured ? displayModelReference(configured) : safeModelMetadata(settings.model, "unknown model"),
-          ...configured ? { description: "Configured outside the current model scope; retained until changed." } : {
+          ...configured ? { description: "Configured outside the current model scope. Retained until changed." } : {
             disabled: true,
-            disabledReason: "Configured model is unavailable; /btw falls back to the main model."
+            disabledReason: "Configured model is unavailable. /btw falls back to the main model."
           }
         }
       ] : []
@@ -68918,7 +68918,7 @@ function clampToAvailableThinkingLevel(requested, available) {
 function notifySaveFailure(ctx, error) {
   notifySafely(
     ctx,
-    `Pi BTW settings were not saved; the previous value remains active: ${formatError4(error)}`,
+    `Pi BTW settings were not saved. The previous value remains active: ${formatError4(error)}`,
     "error"
   );
 }
@@ -69850,18 +69850,18 @@ async function resolveBtwModel({
     const fallback = currentModel ? `${currentModel.provider}/${currentModel.id}` : "the current model";
     const reference = parseBtwModelReference(settings.model);
     if (!reference) {
-      reportWarning(`pi-btw model ${settings.model} is invalid; falling back to ${fallback}.`);
+      reportWarning(`pi-btw model ${settings.model} is invalid. Falling back to ${fallback}.`);
       return resolveBtwModel({ settings: {}, currentModel, modelRegistry, warn: reportWarning });
     }
     const configuredModel = modelRegistry.find(reference.provider, reference.modelId);
     if (!configuredModel) {
-      reportWarning(`pi-btw model ${settings.model} was not found; falling back to ${fallback}.`);
+      reportWarning(`pi-btw model ${settings.model} was not found. Falling back to ${fallback}.`);
     } else if (isAvailable(configuredModel)) {
       return { model: configuredModel };
     } else {
       const sameAsCurrent = configuredModel === currentModel || configuredModel.provider === currentModel?.provider && configuredModel.id === currentModel.id;
       const fallbackAction = sameAsCurrent ? "no distinct current model is available" : `falling back to ${fallback}`;
-      reportWarning(`pi-btw model ${settings.model} is unavailable; ${fallbackAction}.`);
+      reportWarning(`pi-btw model ${settings.model} is unavailable. ${fallbackAction}.`);
       if (sameAsCurrent) return void 0;
     }
   }

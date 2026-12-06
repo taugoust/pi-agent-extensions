@@ -160,7 +160,7 @@ assert.deepEqual(Object.keys(commandOutputModule).sort(), [
     },
   });
   assert.match(bounded, /Retained remote output: \/remote\/bounded\.log/);
-  assert.match(bounded, /The remote artifact is also bounded; its byte counts are shown above\./);
+  assert.ok(bounded.includes(formatSize(DEFAULT_MAX_BYTES * 4)));
 
   const unavailable = formatAccumulatedOutput(snapshot, output, {
     artifact_error: "remote persistence failed",

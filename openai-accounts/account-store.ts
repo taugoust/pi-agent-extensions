@@ -369,7 +369,7 @@ export async function migrateLegacyCodexAccountsFile(
       status,
       notice:
         `${LEGACY_CODEX_ACCOUNTS_FILE} was copied into ${ACCOUNTS_FILE}. The private ` +
-        `legacy file was retained for rollback but may become stale after OAuth refresh; do not ` +
+        `legacy file was retained for rollback but may become stale after OAuth refresh. Do not ` +
         `load both extensions together.`,
     };
   });
@@ -432,7 +432,7 @@ function migrateLegacyCodexAccountsFileSync(
             : LEGACY_CODEX_ACCOUNTS_FILE
         } was copied into ${ACCOUNTS_FILE}. ` +
         "The private legacy file was retained for rollback but may become stale after OAuth " +
-        "refresh; do not load both extensions together.",
+        "refresh. Do not load both extensions together.",
     };
   });
 }
