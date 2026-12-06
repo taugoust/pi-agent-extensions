@@ -272,8 +272,10 @@ export class TuiWorkerServer {
   }
   /** Only deliberate input can release a parent's cancellation. */
   explicitInput(newTurn = false): boolean {
-    if (!this.cancelInProgress && !this.sealed && !this.preparingReap)
+    if (!this.cancelInProgress && !this.sealed && !this.preparingReap) {
       delete this.state.parentCancelledIdle;
+      delete this.state.turnsCancelled;
+    }
     return this.running(newTurn);
   }
   /** Call synchronously from input/before_agent_start, before awaiting anything. */
@@ -283,7 +285,12 @@ export class TuiWorkerServer {
       void this.adapter.abort();
       return false;
     }
-    if (this.sealed || this.cancelInProgress || this.state.parentCancelledIdle) {
+    if (
+      this.sealed ||
+      this.cancelInProgress ||
+      this.state.turnsCancelled ||
+      this.state.parentCancelledIdle
+    ) {
       void this.adapter.abort();
       return false;
     }
@@ -1455,6 +1462,7 @@ export class TuiWorkerServer {
           this.cancelInProgress = true;
           try {
             this.state.parentCancelledIdle = true;
+            this.state.turnsCancelled = true;
             this.inhibitAutoContinuation();
             let cancelledJobs: number;
             try {
@@ -1472,7 +1480,7 @@ export class TuiWorkerServer {
         this.cancelInProgress = true;
         try {
           this.failQueuedPrompts();
-          this.state.parentCancelledIdle = true;
+          this.state.turnsCancelled = true;
           this.inhibitAutoContinuation();
           const verificationCancellationPending = !!this.verificationFlight;
           this.verificationAbort?.abort();

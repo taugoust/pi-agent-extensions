@@ -42,7 +42,10 @@ export type WorkerState = {
   reportWake?: true;
   waitingReport?: true;
   waitingJobIds?: string[];
+  /** Idle-only cancellation determines the parent's displayed worker status. */
   parentCancelledIdle?: true;
+  /** Cancellation blocks automatic turns until deliberate input. */
+  turnsCancelled?: true;
   reapReservation?: string;
   verification?: VerificationRecord;
   verificationReport?: string;
@@ -343,6 +346,8 @@ export class TuiWorkerStore {
       throw new Error("Invalid worker state");
     if (s.parentCancelledIdle !== undefined && s.parentCancelledIdle !== true)
       throw new Error("Invalid idle cancellation marker");
+    if (s.turnsCancelled !== undefined && s.turnsCancelled !== true)
+      throw new Error("Invalid turn cancellation marker");
     if (
       (s.reportWake !== undefined && s.reportWake !== true) ||
       (s.waitingReport !== undefined && s.waitingReport !== true) ||

@@ -1097,7 +1097,8 @@ for (const idleOnly of [false, true]) {
       assert.equal(server.state.sequence, sequence);
       assert.equal(server.state.active, false);
       assert.equal(server.state.lastReport, report);
-      assert.equal(server.state.parentCancelledIdle, true);
+      assert.equal(server.state.parentCancelledIdle, idleOnly ? true : undefined);
+      assert.equal(server.state.turnsCancelled, true);
       await server.close();
       server = new TuiWorkerServer(store, adapter);
       assert.equal(server.running(true, true), false, "reload must retain cancellation");
@@ -1108,6 +1109,7 @@ for (const idleOnly of [false, true]) {
       assert.equal(sends, 1);
       assert.equal(server.state.active, true);
       assert.equal(server.state.parentCancelledIdle, undefined);
+      assert.equal(server.state.turnsCancelled, undefined);
       assert.equal(server.running(true, true), true);
     } finally {
       await server.close();

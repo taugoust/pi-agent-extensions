@@ -709,11 +709,12 @@ test("cancelled worker aborts job exit turns until deliberate input", async () =
     assert.equal(shutdowns, 0);
     const synthetic = handlers.get("input")!({ text: "wake", source: "extension" }, ctx);
     assert.equal(synthetic.action, "handled");
-    assert.equal(store.readState().parentCancelledIdle, true);
+    assert.equal(store.readState().turnsCancelled, true);
     const input = handlers.get("input")!({ text: "Continue", source: "interactive" }, ctx);
     assert.equal(input.action, "continue");
     assert.equal(store.readState().active, true);
     assert.equal(store.readState().parentCancelledIdle, undefined);
+    assert.equal(store.readState().turnsCancelled, undefined);
   } finally {
     await handlers.get("session_shutdown")?.({}, ctx);
     if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
