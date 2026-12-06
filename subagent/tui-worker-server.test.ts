@@ -2221,6 +2221,54 @@ for (const change of ["authority", "activity"] as const) {
   });
 }
 
+for (const operation of ["prompt", "user_prompt"] as const) {
+  test(`idle admission preserves ${operation} authority when the assigned Goal pauses`, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-worker-admission-goal-"));
+    const assignment = {
+      entryId: "11111111-1111-4111-8111-111111111111",
+      policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+      goalTools: ["goal_manage", "goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+    };
+    const store = new TuiWorkerStore(directory);
+    const manifest = {
+      ...manifestAt(directory),
+      assignedGoal: assignment,
+      tools: assignment.goalTools,
+    };
+    store.writeManifest(manifest);
+    let goalStatus = "active";
+    let sends = 0;
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      goalState: () => ({ entryId: assignment.entryId, status: goalStatus }),
+      admitPrompt: async () => {
+        goalStatus = "paused";
+        return "continue";
+      },
+      send() {
+        sends++;
+      },
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      const request = workerRequest(
+        manifest,
+        operation === "prompt"
+          ? { operation, message: "Continue", mode: "steer" }
+          : { operation, message: "Direct user instruction" },
+      );
+      const receipt = await server.handle(request);
+      assert.equal(receipt.ok, operation === "user_prompt");
+      assert.equal(sends, operation === "user_prompt" ? 1 : 0);
+      assert.deepEqual(await server.handle(request), receipt);
+    } finally {
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}
+
 test("pending idle decision blocks reap and parent cancel rejects it before abort", async () => {
   const root = await mkdtemp(join(tmpdir(), "idle-decision-lifecycle-"));
   const manifest = manifestAt(root);

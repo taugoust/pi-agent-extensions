@@ -1090,7 +1090,7 @@ export class TuiWorkerServer {
     });
     return queued;
   }
-  private async promptAdmissionBlocker(): Promise<string | undefined> {
+  private async promptAdmissionBlocker(parentPrompt: boolean): Promise<string | undefined> {
     const generation = this.runningGeneration;
     const compacted = this.compactedPromptGeneration === generation;
     this.compactedPromptGeneration = undefined;
@@ -1104,7 +1104,7 @@ export class TuiWorkerServer {
         return "Worker command authority unavailable after idle prompt admission";
       if (generation !== this.runningGeneration || !this.adapter.isIdle())
         return "New worker activity started during idle prompt admission";
-      return this.assignedGoalPromptBlocker();
+      if (parentPrompt) return this.assignedGoalPromptBlocker();
     } catch (error) {
       return `Idle prompt admission failed. ${promptFailureDetail(error)}`;
     }
@@ -1373,7 +1373,7 @@ export class TuiWorkerServer {
         break;
       case "user_prompt":
       case "prompt": {
-        const blocker = await this.promptAdmissionBlocker();
+        const blocker = await this.promptAdmissionBlocker(r.operation === "prompt");
         if (blocker) {
           const response = this.response(r, {
             ok: false,
