@@ -111,6 +111,8 @@ type Diagnostic = {
 /** Per-session state. It lives on globalThis so it survives an extension reload, so
  * field names must stay stable across versions. */
 type Hub = {
+  /** True after this process has started the session. Reload keeps Pi's queue. */
+  started?: boolean;
   /** The configured poll interval, which sets how long wakes settle before delivery. */
   basePollMs?: number;
   /** Dispatch delay of the installQuietState instance that owns this session. */
@@ -687,7 +689,7 @@ function entryTimestamp(entry: any): number | undefined {
 }
 
 /** Rebuild the hub from the session log: receipts, controls, diagnostics and the queue. */
-function restore(hub: Hub, ctx: any) {
+function restore(hub: Hub, ctx: any, restarting = false) {
   const entries = sessionEntries(ctx);
   resetForRestore(hub);
   for (const entry of entries) {
@@ -699,6 +701,8 @@ function restore(hub: Hub, ctx: any) {
     else restoreLegacyMessage(hub, entry);
   }
   for (const receipt of hub.receipts.values()) {
+    if (restarting && receipt.state === "dispatching" && isIdleWake(receipt.update))
+      requeueUnsent(hub, toItem(receipt.update, receipt.at));
     restoreGuidancePacing(hub, receipt);
     requeueOpenReceipt(hub, receipt);
   }
@@ -982,8 +986,8 @@ function hasDeliveryMessage(hub: Hub, item: Item): boolean {
     ),
   );
 }
-/** Settle dispatched guidance whose message is in the log, and surface stuck dispatches. */
-function acknowledgeGuidance(hub: Hub): void {
+/** Settle wakes whose messages are persisted, and report stuck sends. */
+function acknowledge(hub: Hub): void {
   retryUnsent(hub);
   acknowledgeLoggedDispatches(hub);
   if (diagnosticKeysSettled(hub, (key) => hasSettledReceipt(hub, key))) clearFailure(hub);
@@ -1010,7 +1014,7 @@ function acknowledgeLoggedDispatches(hub: Hub): void {
       // The message journal is independent delivery evidence if the receipt write fails.
       markDelivered(hub, item, key);
       hub.pending.delete(key);
-      hub.stats.guidanceDelivered++;
+      if (needsGuidance(item.data)) hub.stats.guidanceDelivered++;
     }
 }
 
@@ -1019,7 +1023,7 @@ function acknowledgeLoggedDispatches(hub: Hub): void {
 // ---------------------------------------------------------------------------
 
 function reconcileGuidance(hub: Hub): void {
-  acknowledgeGuidance(hub);
+  acknowledge(hub);
   hub.brokerReady = false;
   const snapshot = readBrokerSnapshot(hub);
   if (!snapshot) return;
@@ -1224,36 +1228,39 @@ async function runGuidanceTimer(hub: Hub, delayMs: number) {
     schedule(hub, delayMs);
     return;
   }
-  dispatchGuidance(hub, current, delayMs);
+  dispatch(hub, "guidance", current, delayMs);
 }
-/** Mark the batch as dispatching, send it, then wait for the logged message as acknowledgement. */
-function dispatchGuidance(hub: Hub, items: Item[], delayMs: number): void {
-  const updates = items.map((i) => i.data),
-    content = guidancePrefix(updates) + JSON.stringify(updates);
+/** Send one batch. Only its persisted message can acknowledge it. */
+function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], delayMs: number): void {
+  const updates = items.map((item) => item.data);
+  const prefix = kind === "guidance" ? guidancePrefix(updates) : completionPrefix(updates);
+  const content = prefix + JSON.stringify(updates);
   if (!markDispatching(hub, items)) {
     schedule(hub, 1000);
     return;
   }
-  hub.lastGuidanceAt = Date.now();
-  hub.lastGuidanceChild = guidanceGroup(items.at(-1)!.data);
-  hub.stats.guidanceBytes += guidanceBatchBytes(updates);
+  if (kind === "guidance") {
+    hub.lastGuidanceAt = Date.now();
+    hub.lastGuidanceChild = guidanceGroup(items.at(-1)!.data);
+    hub.stats.guidanceBytes += guidanceBatchBytes(updates);
+  }
   hub.dispatching = true;
   try {
-    // sendMessage is void in Pi: its return is NOT a delivery acknowledgement.
-    // Only the actual persisted custom message may acknowledge this intent.
+    // A successful send is not proof that Pi persisted the message.
     hub.pi!.sendMessage(
       { customType: MESSAGE_CUSTOM, display: false, content, details: { updates } },
       { deliverAs: hub.ctx!.isIdle() ? "followUp" : "steer", triggerTurn: true },
     );
   } catch (error) {
-    handleGuidanceSendError(hub, items, error);
+    handleSendError(hub, items, error);
   } finally {
     hub.dispatching = false;
   }
-  acknowledgeGuidance(hub);
+  acknowledge(hub);
   if (items.some((item) => latestReceipt(hub, item.key)?.state === "dispatching"))
     startAckTimer(hub, items, delayMs);
-  schedule(hub, delayMs);
+  if (kind === "completion") scheduleCompletions(hub, nextPollMs(delayMs));
+  else schedule(hub, delayMs);
 }
 /** Write 'dispatching' receipts for every item. If one fails, requeue the ones already
  * written and return false; nothing has been sent yet. */
@@ -1269,8 +1276,8 @@ function markDispatching(hub: Hub, items: Item[]): boolean {
   }
   return true;
 }
-function handleGuidanceSendError(hub: Hub, items: Item[], error: unknown): void {
-  acknowledgeGuidance(hub);
+function handleSendError(hub: Hub, items: Item[], error: unknown): void {
+  acknowledge(hub);
   if (!items.some((item) => hub.pending.has(item.key))) return;
   // Only an explicitly documented pre-acceptance rejection is retryable.
   const safe = (error as any)?.deliveryNotAccepted === true;
@@ -1289,7 +1296,7 @@ function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
   if (hub.ackTimer) clearTimeout(hub.ackTimer);
   hub.ackTimer = setTimeout(() => {
     hub.ackTimer = undefined;
-    acknowledgeGuidance(hub);
+    acknowledge(hub);
     const uncertain = items.filter((item) => hub.pending.has(item.key));
     if (uncertain.length)
       reportFailure(
@@ -1363,6 +1370,7 @@ function completionSendBlocked(hub: Hub): boolean {
     hub.compacting ||
     disabled(hub) ||
     !!hub.ctx.hasPendingMessages?.() ||
+    Date.now() < (hub.retryAt ?? 0) ||
     !hub.ctx.isIdle()
   );
 }
@@ -1406,7 +1414,7 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     schedule(hub, nextPollMs(delayMs));
     return;
   }
-  sendCompletions(hub, admitted, delayMs);
+  dispatch(hub, "completion", admitted, delayMs);
 }
 /** How much longer to wait so notices arriving close together share one wake. Zero once the
  * newest has settled for a moment, or the oldest has waited long enough. */
@@ -1430,7 +1438,7 @@ function isSameOrNewerWake(item: Item, prior: Item): boolean {
 function collectLatestWakes(hub: Hub): Map<string, Item> {
   const latest = new Map<string, Item>();
   for (const [key, item] of hub.pending) {
-    if (!isIdleWake(item.data)) continue;
+    if (!isIdleWake(item.data) || latestReceipt(hub, key)?.state === "dispatching") continue;
     if (completionSuperseded(hub, item.data)) {
       hub.pending.delete(key);
       continue;
@@ -1464,32 +1472,6 @@ function consumeOlderWakeRevisions(hub: Hub, latest: Map<string, Item>): void {
     if (current && current.revision !== item.revision && appendReceipt(hub, item, "consumed"))
       hub.pending.delete(key);
   }
-}
-function sendCompletions(hub: Hub, items: Item[], delayMs: number): void {
-  const updates = items.map((i) => i.data);
-  try {
-    hub.pi!.sendMessage(
-      {
-        customType: MESSAGE_CUSTOM,
-        display: false,
-        content: completionPrefix(updates) + JSON.stringify(updates),
-        details: { updates },
-      },
-      { deliverAs: "followUp", triggerTurn: true },
-    );
-  } catch {
-    hub.deliveryFailures++;
-    scheduleCompletions(hub, nextPollMs(delayMs));
-    return;
-  }
-  hub.deliveryFailures = 0;
-  for (const item of items) {
-    // Only acknowledge accepted sends. The persisted message also deduplicates
-    // recovery if appending the receipt fails after sendMessage succeeds.
-    markDelivered(hub, item);
-    if (isStillPending(hub, item)) hub.pending.delete(item.key);
-  }
-  scheduleCompletions(hub, nextPollMs(delayMs));
 }
 
 // ---------------------------------------------------------------------------
@@ -1823,9 +1805,9 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
     const hub = hubFor(ctx);
     return hub.writer === writer ? hub : undefined;
   };
-  const restoreAndSchedule = (hub: Hub, ctx: any) => {
+  const restoreAndSchedule = (hub: Hub, ctx: any, restarting = false) => {
     hub.basePollMs = delayMs;
-    restore(hub, ctx);
+    restore(hub, ctx, restarting);
     schedule(hub, delayMs);
   };
   const endCompaction = async (_event: unknown, ctx: any) => {
@@ -1848,7 +1830,9 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
     hub.dispatching = false;
     hub.ui = false;
     hub.compacting = false;
-    restoreAndSchedule(hub, ctx);
+    const restarting = !hub.started;
+    hub.started = true;
+    restoreAndSchedule(hub, ctx, restarting);
   });
   pi.on("agent_settled", async (_event, ctx) => {
     const hub = ownedHub(ctx);
@@ -1895,7 +1879,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
     const isWakeMessage =
       event.message?.role === "custom" && event.message.customType === MESSAGE_CUSTOM;
     if (!hub || !isWakeMessage) return;
-    acknowledgeGuidance(hub);
+    acknowledge(hub);
     if (!hub.dispatching) schedule(hub, delayMs);
   });
 
