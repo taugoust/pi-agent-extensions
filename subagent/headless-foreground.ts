@@ -1121,7 +1121,11 @@ export class HeadlessForegroundManager {
     }
   }
   private async observeOnce(group: Group, child: Child, generation: number): Promise<void> {
-    if (this.failingLaunches.has(child)) return;
+    if (this.failingLaunches.has(child)) {
+      const reason = child.error?.split("\n")[0] || "Launch stop is pending";
+      await this.failLaunch(group, child, new Error(reason));
+      return;
+    }
     try {
       this.confirmLaunch(group, child);
     } catch (error) {

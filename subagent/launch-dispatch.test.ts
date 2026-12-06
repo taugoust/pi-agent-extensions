@@ -393,6 +393,40 @@ test("a worker's cancellation marker does not recover its initial task automatic
   }
 });
 
+test("headless observation retries a failed stop after its error clears", async () => {
+  const f = await fixture(true);
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    const token = await processIdentity(process.pid);
+    f.manager.manifest = () => ({
+      ...f.manifest,
+      execution: "rpc-headless",
+      processPid: process.pid,
+      processToken: token,
+      runtimePid: process.pid,
+      runtimeProcessToken: token,
+    });
+    let stops = 0;
+    f.manager.stopUnreleasedLauncher = async () => {
+      stops++;
+      if (stops === 1) throw new Error("Temporary stop failure");
+      const closing = f.worker.close();
+      f.release();
+      await closing;
+      return true;
+    };
+    await f.manager.failLaunch(f.group, f.child, new Error("Startup failed"));
+    assert.equal(f.child.launch.rec, "launching");
+    await f.manager.observe(f.group, f.child);
+    assert.equal(stops, 2);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.manager.failingLaunches.has(f.child), false);
+    assert.equal(f.sends(), 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test("initial activity is reported only after dispatch is confirmed", async () => {
   const f = await fixture();
   const sequences: number[] = [];
