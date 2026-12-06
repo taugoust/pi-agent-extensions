@@ -49,7 +49,8 @@ const {
   cleanupCompletedWorktree: cleanup,
   requestMergedPrCleanup,
 } = await import("./worktree-completion.ts");
-const { registerWorktreeCommand } = await import("../workflows/worktree/command.ts");
+const { registerWorktreeCommand, removeFlow } = await import("../workflows/worktree/command.ts");
+const { listWorktrees } = await import("../workflows/worktree/git.ts");
 // Restrict process inventory to processes created by these fixtures. No live session is
 // inspected/deleted.
 const fixturePids = new Set([String(process.pid)]),
@@ -1024,6 +1025,38 @@ const branchTip = async (f) =>
   (
     await git(["for-each-ref", "--format=%(objectname)", `refs/heads/${f.row.branch}`], f.repo)
   ).trim();
+test("confirmed user removal keeps authority over clean unmerged unreaped work", () =>
+  fixture(async (f) => {
+    const tip = await commitFile(f.path, "unmerged");
+    await assert.rejects(git(["merge-base", "--is-ancestor", tip, "main"], f.repo));
+    await saveOwnedWorktree({ ...f.row, released: false });
+    const pi = {
+      exec: async (_command, args, options) => ({
+        code: 0,
+        killed: false,
+        stderr: "",
+        stdout: await git(args, options.cwd),
+      }),
+    };
+    let confirmations = 0;
+    const ctx = {
+      ...f.ctx,
+      hasUI: true,
+      signal: new AbortController().signal,
+      ui: {
+        confirm: async () => {
+          confirmations++;
+          return true;
+        },
+        notify() {},
+      },
+    };
+    const trees = await listWorktrees(pi, f.repo);
+    await removeFlow(pi, ctx, trees, f.repo, ctx.signal, undefined, f.path);
+    assert.equal(confirmations, 1);
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+    assert.equal(await branchTip(f), tip);
+  }));
 test("merged cleanup retries after an advanced current tip reaches the default branch", () =>
   fixture(async (f) => {
     const head = await commitFile(f.path, "first");

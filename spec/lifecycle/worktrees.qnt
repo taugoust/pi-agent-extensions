@@ -117,11 +117,13 @@ module worktrees {
     s.with("prs", s.prs.set(p, s.prs.get(p).with("state", PrClosed)))
 
   // ---------------------------------------------------------------- Cleanup
-  // Every removal path asks this one question: reap cleanup, merged PR cleanup, the Work tab
-  // and /worktree. A borrower counts like the creator.
+  // Automatic and agent cleanup follows system rule 11. The creator task is reaped and
+  // completed work is merged. Explicit user removal does not use this guard.
   pure def canRemoveStart(s: S, w: str): bool = and {
     s.up,
     tree(s, w).phase == Ready,
+    phaseOf(s, (creatorTask(w), latest(s, creatorTask(w)))) == Reaped,
+    not(tree(s, w).completed) or branchMerged(s, w),
     not(tree(s, w).dirty),
     tree(s, w).attached == Set(),
     not(treeInUse(s, w)),

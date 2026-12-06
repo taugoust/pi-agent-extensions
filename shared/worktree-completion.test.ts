@@ -95,6 +95,25 @@ test("merged cleanup refreshes an advanced tip only after its current commits me
   assert.equal(result.branchOid, "b".repeat(40));
   assert.deepEqual(f.counts(), { removed: 1, deleted: 1 });
 });
+test("merged cleanup never adopts an unrelated replacement branch", async () => {
+  const f = fixture();
+  f.state.branchName = "feature/fixture";
+  await markWorktreeComplete(f.host, "task", "Reviewed");
+  await requestMergedPrCleanup(f.host, "task", {
+    goalId: "goal",
+    repository: "github.com/o/r",
+    ref: "github.com/o/r#1",
+    branch: "feature/fixture",
+    head: "a".repeat(40),
+  });
+  f.state.branchOid = "b".repeat(40);
+  f.host.commitMerged = async (_owner, _task, oid, head) =>
+    !(oid === "a".repeat(40) && head === "b".repeat(40));
+  const result = await cleanupCompletedWorktree(f.host, "task");
+  assert.ok(result.blockedReason);
+  assert.equal(result.branchOid, "a".repeat(40));
+  assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
+});
 test("completion adopts exact cleaned reap identity after the checkout is gone", async () => {
   const f = fixture();
   const snapshot = {

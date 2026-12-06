@@ -15,16 +15,6 @@
     "issue": "#376"
   },
   {
-    "adapter": "worktrees",
-    "rule": "remove-refused-in-use",
-    "issue": "#377"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "remove-refused-branch-advanced",
-    "issue": "#377"
-  },
-  {
     "adapter": "goals",
     "rule": "start-blocked-after-failed-launch",
     "issue": "#367"

@@ -115,7 +115,10 @@ function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | 
       "Check the branch and remove the worktree by hand."
     );
   if (s.branchOid && !sameWorktreeBranchIdentity(marker, s))
-    return "Branch reference history changed since completion";
+    return marker.mergedPr && s.branchOid !== marker.branchOid
+      ? "Branch history changed. Merge the current tip and retry cleanup. " +
+          "Replaced branches need owner review."
+      : "Branch reference history changed since completion";
   const externallyRemoved = !s.worktreeExists && !s.branchOid;
   if (
     s.branchOid !== marker.branchOid &&
@@ -209,11 +212,10 @@ async function unmergedBranch(
   if (!intent) return undefined;
   if (await host.commitMerged(owner, task, marker.branchOid, intent.head)) return undefined;
   if (intent.head && (await host.commitMerged(owner, task, marker.branchOid))) return undefined;
-  if (intent.head)
-    return "The branch has commits that are not in the merged PR. The branch is kept.";
+  if (intent.head) return "Merge the remaining commits before retrying automatic cleanup.";
   return (
-    "The merged PR head is unknown and the branch is not in the default branch. " +
-    "The branch is kept."
+    "The merged PR head is unknown. Refresh merge evidence or merge the current tip " +
+    "into the default branch before retrying cleanup."
   );
 }
 
