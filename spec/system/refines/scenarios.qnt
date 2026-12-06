@@ -5,6 +5,7 @@ module refinementScenarios {
   import state as ls from "../../lifecycle/state"
   import attempts as a from "../../lifecycle/attempts"
   import goals as g from "../../lifecycle/goals"
+  import jobs as j from "../../lifecycle/jobs"
   import worktrees as tr from "../../lifecycle/worktrees"
   import systemState as sys from "../systemState"
   import refinementStep as rs from "./step"
@@ -42,6 +43,24 @@ module refinementScenarios {
       .then(move("reap", a::canReapBy(model::s, id), a::doReap(model::s, id))).then(snapshot)
       .expect(refinement and abstractBefore != abstractAfter)
       .expect(abstractAfter.workers.get("w3").phase == sys::Reaped)
+
+  run oldAttemptJobBatchObservedTest =
+    workerInit
+      .then(move("jobStart", j::canJobStart(model::s, "j1", ls::ByAttempt(id)),
+        j::doJobStart(model::s, "j1", ls::ByAttempt(id)))).then(snapshot)
+      .then(move("jobStart", j::canJobStart(model::s, "j2", ls::ByAttempt(id)),
+        j::doJobStart(model::s, "j2", ls::ByAttempt(id)))).then(snapshot)
+      .then(move("workerCrash", a::canCrash(model::s, id),
+        a::doCrash(model::s, id))).then(snapshot)
+      .then(move("observeDeath", a::canObserveDeath(model::s, id),
+        a::doObserveDeath(model::s, id))).then(snapshot)
+      .then(move("launch", a::canLaunch(model::s, "t3", ls::Root),
+        a::doLaunch(model::s, "t3", ls::Root))).then(snapshot)
+      .then(move("reap", a::canReapBy(model::s, id), a::doReap(model::s, id))).then(snapshot)
+      .expect(refinement and allowed and observationAccurate)
+      .expect(not(rs::stepAllowed(abstractBefore, abstractAfter)))
+      .expect(abstractBefore.workers == abstractAfter.workers)
+      .expect(sys::JOBS.forall(job => abstractAfter.jobs.get(job).phase == sys::JobReaped))
 
   run prRecordedTest =
     coordinatorInit
