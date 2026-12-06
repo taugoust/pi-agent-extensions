@@ -1024,11 +1024,15 @@ export class BackgroundJobManager {
     authorize?: (metadata: JobMetadata) => void,
   ): Promise<JobRecord> {
     try {
-      const record = await this.inspect(id, reconcile, authorize);
+      let readLiveMetadata = false;
+      const record = await this.inspect(id, reconcile, authorize, () => {
+        readLiveMetadata = true;
+      });
       try {
         await this.store.readMetadata(id);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if (readLiveMetadata) throw new BackgroundJobNotFoundError();
         const intent = await this.store.readRemovalIntent(id);
         if (
           !intent?.result ||
@@ -1081,6 +1085,7 @@ export class BackgroundJobManager {
     id: string,
     reconcile: boolean,
     authorize?: (metadata: JobMetadata) => void,
+    onLiveMetadata?: () => void,
   ): Promise<JobRecord> {
     let metadata: JobMetadata;
     try {
@@ -1099,6 +1104,7 @@ export class BackgroundJobManager {
         status: intent.result.status,
       };
     }
+    onLiveMetadata?.();
     authorize?.(metadata);
     const terminal = await this.store.readResult(id);
     const launch = await this.store.readLaunch(id);
