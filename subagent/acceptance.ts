@@ -658,6 +658,17 @@ export async function recoverVerification(
   jobs: VerificationJobs | undefined,
   persist: () => void,
 ): Promise<void> {
+  let interrupted = record.status === "checking";
+  for (const run of record.runs) {
+    if (run.status !== "checking") continue;
+    run.status = "interrupted";
+    run.finishedAt = new Date().toISOString();
+    interrupted = true;
+  }
+  if (interrupted) {
+    record.status = "interrupted";
+    persist();
+  }
   if (
     !record.runs.some(
       (r) =>
