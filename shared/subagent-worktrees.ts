@@ -97,6 +97,7 @@ export type OwnedWorktree = {
   error?: string;
 };
 const registry = () => join(getAgentDir(), "state", "subagent-worktrees-v1");
+let warnedRegistryBacklog = false;
 function validateReap(
   value: WorktreeReap | undefined,
   record: Pick<
@@ -356,10 +357,15 @@ export async function ownedWorktrees(
   }
   const records: OwnedWorktree[] = [];
   const names = files.filter((name) => /^[a-f0-9]{64}\.json$/.test(name));
-  if (names.length > 1000)
+  // Bound runaway filesystem work without turning an ordinary retention backlog into an outage.
+  if (names.length > 10000)
     throw new Error(
       "Worktree ownership inventory exceeds its supported limit. Cleanup requires operator review",
     );
+  if (names.length > 1000 && !warnedRegistryBacklog) {
+    console.warn("Worktree registry has a retention backlog. Finished records await pruning.");
+    warnedRegistryBacklog = true;
+  }
   for (const file of names) {
     signal?.throwIfAborted();
     const path = join(registry(), file),
@@ -398,6 +404,63 @@ export async function ownedWorktrees(
     if (!owner || record.ownerSessionId === owner) records.push(record);
   }
   return records;
+}
+
+/** Forget only finished metadata. The caller must prove that no attempt still needs it. */
+export async function pruneOwnedWorktrees(
+  canForget: (record: OwnedWorktree) => Promise<boolean>,
+  owner?: string,
+): Promise<number> {
+  const candidates = await ownedWorktrees(owner);
+  let removed = 0;
+  for (const record of candidates) {
+    if (
+      !record.released ||
+      record.borrowers?.some((borrower) => !borrower.released) ||
+      record.retain ||
+      record.error ||
+      record.state !== "ready" ||
+      (record.completion && record.completion.phase !== "cleaned") ||
+      (record.reap && record.reap.phase !== "cleaned")
+    )
+      continue;
+    await serialized(record.ownerSessionId, record.taskId, async () => {
+      const file = recordFile(record.ownerSessionId, record.taskId);
+      let stat;
+      try {
+        stat = await fs.lstat(file);
+      } catch (error: any) {
+        if (error.code === "ENOENT") return;
+        throw error;
+      }
+      if (
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o777) !== 0o600 ||
+        stat.size > 16384
+      )
+        throw new Error("Invalid worktree ownership record");
+      const current = JSON.parse(await fs.readFile(file, "utf8"));
+      if (JSON.stringify(current) !== JSON.stringify(record)) return;
+      if (!(await canForget(record))) return;
+      try {
+        await fs.lstat(record.path);
+        return;
+      } catch (error: any) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      await fs.unlink(file);
+      const directory = await fs.open(registry(), "r");
+      try {
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
+      removed++;
+    });
+  }
+  return removed;
 }
 /** Never recover a canonical name from historical title/task instruction text. */
 export function recordedWorktreeName(spec: {
