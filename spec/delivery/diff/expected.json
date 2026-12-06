@@ -6,31 +6,9 @@
     "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
   },
   {
-    "adapter": "hub",
-    "rule": "escalateAbort:link-kept",
-    "bug": "escalation link survives abort",
-    "why": "an aborted escalate leaves forwarded set on a record that waits again",
-    "issue": "#399"
-  },
-  {
     "adapter": "hub-trunk",
     "rule": "restart:uncertain-dispatch",
     "design": "uncertain dispatch waits for the operator",
     "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
-  },
-  {
-    "adapter": "broker",
-    "rule": "escalateAbort:link-kept",
-    "bug": "escalation link survives abort",
-    "why": "an aborted escalate leaves forwarded set on a record that waits again",
-    "issue": "#399"
-  },
-  {
-    "adapter": "guidance",
-    "rule": "escalateAbort:link-kept",
-    "bug": "escalation link survives abort",
-    "why": "the same. Rare here, since the default guidance traces seldom abort an escalation",
-    "issue": "#399",
-    "optional": true
   }
 ]
