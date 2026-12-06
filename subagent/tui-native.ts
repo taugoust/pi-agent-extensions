@@ -115,6 +115,7 @@ import {
 import { physicalPath } from "./physical-path.ts";
 import {
   callTuiWorker,
+  isRetainedWorkerStatus,
   awaitTuiWorkerPromptDispatch,
   awaitTuiWorkerVerification,
   applyTuiWorkerOperatorMode,
@@ -1772,8 +1773,8 @@ export class TuiNativeManager {
         manifest.execution === "rpc-headless" ? manifest.processToken : manifest.paneProcessToken;
       if (!pid || !processToken || (await processIsAlive(pid, processToken))) return undefined;
       try {
-        await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 });
-        return undefined;
+        const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 });
+        if (!isRetainedWorkerStatus(status)) return undefined;
       } catch {
         // A dead process plus an unavailable authenticated endpoint proves closure.
       }
@@ -2915,6 +2916,11 @@ export class TuiNativeManager {
       const result = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 });
       if (!result.ok) {
         c.observationError = result.code;
+        return;
+      }
+      if (isRetainedWorkerStatus(result)) {
+        this.invalidateVerification(c, "unavailable", "Worker stopped. Verification is retained");
+        this.workerGone(g, c, observationOnly);
         return;
       }
       c.observationError = undefined;
@@ -5912,7 +5918,7 @@ export class TuiNativeManager {
           }
         }
         if (signal?.aborted) throw new Error("Result observation cancelled");
-        if (!status?.ok) {
+        if (!status?.ok || isRetainedWorkerStatus(status)) {
           if (!child.report)
             return response("Worker status unavailable. No retained result.", {
               operation: op,
@@ -6102,6 +6108,7 @@ export class TuiNativeManager {
       const status = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 2000 });
       if (
         !status.ok ||
+        isRetainedWorkerStatus(status) ||
         status.data?.idleDecision?.requestId !== params.request_id ||
         status.data?.idleDecision?.workerEpoch !== m.workerEpoch
       )
@@ -6178,7 +6185,7 @@ export class TuiNativeManager {
           throw new Error("Launch effect is undecided. Resume is refused");
         if (
           await callTuiWorker(m, { operation: "status" }, { timeoutMs: 500 }).then(
-            () => true,
+            (status) => !isRetainedWorkerStatus(status),
             () => false,
           )
         )

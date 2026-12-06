@@ -356,7 +356,7 @@ function startupManifest(directory: string): TuiWorkerManifest {
 /** A worker control socket that answers status slowly, as a worker on a loaded host does. */
 async function slowStatusWorker(
   directory: string,
-  options: { delayMs: number; readyForPrompts: boolean; listenAfterMs?: number },
+  options: { delayMs: number; readyForPrompts: boolean; listenAfterMs?: number; retained?: true },
 ) {
   const net = await import("node:net");
   const manifest = startupManifest(directory);
@@ -373,7 +373,7 @@ async function slowStatusWorker(
           ok: true,
           sequence: 1,
           receipt: "applied",
-          data: { readyForPrompts: options.readyForPrompts },
+          data: { readyForPrompts: options.readyForPrompts, retained: options.retained },
         };
         if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);
       }, options.delayMs);
@@ -412,6 +412,22 @@ test("startup accepts a worker whose status answers slowly under load", async ()
     await liveBackend({ count: 0 }).waitReady(worker.manifest, 4000);
     assert.ok(worker.answered() >= 1);
     await assert.rejects(readFile(join(root, "startup-failure.json")), { code: "ENOENT" });
+  } finally {
+    await worker.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("startup refuses a retained status even if it says ready", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-retained-"));
+  const worker = await slowStatusWorker(root, {
+    delayMs: 0,
+    readyForPrompts: true,
+    retained: true,
+  });
+  try {
+    await assert.rejects(liveBackend({ count: 0 }).waitReady(worker.manifest, 600));
+    assert.ok(worker.answered() >= 1);
   } finally {
     await worker.close();
     await rm(root, { recursive: true, force: true });
