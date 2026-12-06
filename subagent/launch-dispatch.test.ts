@@ -394,6 +394,24 @@ test("a worker's cancellation marker does not recover its initial task automatic
   }
 });
 
+test("read-only observation cannot expire a launch without its owner's lease", async () => {
+  const f = await fixture();
+  try {
+    f.child.launch.deadline = 0;
+    let expirations = 0;
+    f.manager.expireLaunch = async () => {
+      expirations++;
+      return false;
+    };
+    await f.manager.observe(f.group, f.child, true);
+    assert.equal(expirations, 0);
+    assert.equal(f.messages.length, 0);
+    assert.equal(f.child.launch.rec, "launching");
+  } finally {
+    await f.close();
+  }
+});
+
 test("initial activity is reported only after dispatch is confirmed", async () => {
   const f = await fixture();
   const sequences: number[] = [];

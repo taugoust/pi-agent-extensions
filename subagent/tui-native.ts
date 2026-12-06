@@ -2837,7 +2837,11 @@ export class TuiNativeManager {
       c.observationError = String(error).slice(0, 300);
     }
     try {
-      if (await this.expireLaunch(g, c)) return;
+      if (
+        (!observationOnly || this.ownsObserverLease(g.owner)) &&
+        (await this.expireLaunch(g, c, observationOnly))
+      )
+        return;
     } catch (error) {
       c.observationError = String(error).slice(0, 300);
       return;
@@ -3602,7 +3606,7 @@ export class TuiNativeManager {
     // an explicit reap later.
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
-  private async expireLaunch(g: Group, c: Child): Promise<boolean> {
+  private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
     if (c.launch?.rec !== "launching" || Date.now() < c.launch.deadline) return false;
     const epoch = c.launch.epoch;
     const current = parentEpoch();
@@ -3615,7 +3619,7 @@ export class TuiNativeManager {
         if (!manifest) {
           await this.tmux.stopUncommittedStartup(c.directory);
           stopped = true;
-          this.confirmLaunch(g, c, true);
+          this.confirmLaunch(g, c, true, observationOnly);
         } else if (
           !manifest.panePid ||
           !manifest.paneProcessToken ||
@@ -3623,7 +3627,7 @@ export class TuiNativeManager {
         ) {
           if (!(await this.tmux.inspect(manifest)).dead) return false;
           stopped = true;
-          this.workerGone(g, c);
+          this.workerGone(g, c, observationOnly);
         }
       } catch (error) {
         if (!stopped) {
