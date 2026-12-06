@@ -657,6 +657,72 @@ test("Pi's exact too-small compaction error is an explicit idempotent no-op only
   }
 });
 
+test("cancelled worker aborts job exit turns until deliberate input", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-cancel-exit-"));
+  const store = new TuiWorkerStore(root);
+  const manifest = await profileToolsManifest(root, ["bash"], false);
+  store.writeManifest(manifest);
+  const previous = process.env.PI_TUI_WORKER_MANIFEST;
+  process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+  const handlers = new Map<string, Function>();
+  let aborts = 0;
+  let shutdowns = 0;
+  const ctx = {
+    mode: "tui",
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    abort() {
+      aborts++;
+    },
+    shutdown() {
+      shutdowns++;
+    },
+    getContextUsage: () => undefined,
+    sessionManager: {
+      getSessionFile: () => manifest.sessionFile,
+      getSessionId: () => "cancel-exit-child",
+    },
+  };
+  try {
+    await workerExtension({
+      registerTool() {},
+      on: (name: string, handler: Function) => handlers.set(name, handler),
+    } as any);
+    await handlers.get("session_start")!({}, ctx);
+    const cancelled = await callTuiWorker(manifest, { operation: "cancel" });
+    assert.equal(cancelled.ok, true);
+    const sequence = store.readState().sequence;
+    const previousAborts = aborts;
+    handlers.get("before_agent_start")!(
+      {
+        messageType: "custom",
+        message: { customType: "harness-state", details: { updates: [] } },
+        systemPrompt: "fixture",
+      },
+      ctx,
+    );
+    handlers.get("agent_start")!({}, ctx);
+    assert.equal(store.readState().active, false);
+    assert.equal(store.readState().sequence, sequence);
+    assert.ok(aborts > previousAborts);
+    assert.equal(shutdowns, 0);
+    const synthetic = handlers.get("input")!({ text: "wake", source: "extension" }, ctx);
+    assert.equal(synthetic.action, "handled");
+    assert.equal(store.readState().turnsCancelled, true);
+    const input = handlers.get("input")!({ text: "Continue", source: "interactive" }, ctx);
+    assert.equal(input.action, "continue");
+    assert.equal(store.readState().active, true);
+    assert.equal(store.readState().parentCancelledIdle, undefined);
+    assert.equal(store.readState().turnsCancelled, undefined);
+  } finally {
+    await handlers.get("session_shutdown")?.({}, ctx);
+    if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+    else process.env.PI_TUI_WORKER_MANIFEST = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 const REPORTING_TOOLS = ["notify_parent", "task_outcome", "verify", "request_guidance", "guidance"];
 
 /** A worker manifest for either a tmux pane or a headless foreground run. */

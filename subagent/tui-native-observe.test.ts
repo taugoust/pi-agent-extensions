@@ -7,6 +7,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { TuiWorkerStore, atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
+import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
@@ -1783,6 +1784,99 @@ test("native refresh coalesces callers behind one slow scan", async () => {
     await Promise.all([first, second, third]);
     assert.equal(scans, 1);
   } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("managed Goal completion cancel preserves delivery and refuses job exit wakes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-completed-goal-cancel-"));
+  const directory = join(root, "workers", "a".repeat(24));
+  const store = new TuiWorkerStore(directory, true);
+  const assignedGoal = {
+    entryId: "11111111-1111-1111-1111-111111111111",
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const manifest: any = {
+    protocol: 1,
+    ownerSessionId: "parent",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: `subagent-job-${"a".repeat(24)}`,
+    childId: `subagent-child-${"b".repeat(24)}`,
+    attempt: 1,
+    workerEpoch: "c".repeat(32),
+    controlToken: "d".repeat(64),
+    controlSocket: join(directory, "control.sock"),
+    sessionFile: join(directory, "session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    assignedGoal,
+    tools: assignedGoal.goalTools,
+    placement: {
+      socketPath: "/tmp/tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "e".repeat(64),
+    },
+  };
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    goalState: () => ({ entryId: assignedGoal.entryId, status: "complete" }),
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  const child: any = {
+    childId: manifest.childId,
+    taskId: manifest.taskId,
+    directory,
+    spec: { task: "complete the Goal", assignedGoal },
+    state: "running",
+    started: true,
+    notifiedSequence: 0,
+  };
+  const group: any = {
+    id: manifest.groupId,
+    owner: "parent",
+    background: true,
+    mode: "single",
+    launchMode: "none",
+    children: [child],
+  };
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  manager.groups.set(group.id, group);
+  try {
+    await worker.start();
+    worker.running(true);
+    await worker.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Completed the Goal",
+      acceptance: [{ criterion: "complete the Goal", status: "passed", evidence: "done" }],
+      artifacts: [],
+      remaining: [],
+    });
+    worker.settled({ assistant: { stopReason: "toolUse", content: [] } });
+    const stopped = await callTuiWorker(manifest, { operation: "cancel" });
+    assert.equal(stopped.ok, true);
+    await manager.observe(group, child);
+    assert.equal(child.state, "completed");
+    assert.equal(child.lastOutcome.state, "delivered");
+    assert.equal(worker.running(true, true), false);
+    await manager.observe(group, child);
+    assert.equal(child.state, "completed");
+  } finally {
+    await worker.close();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
