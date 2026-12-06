@@ -2920,7 +2920,7 @@ export class TuiNativeManager {
       }
       if (isRetainedWorkerStatus(result)) {
         this.invalidateVerification(c, "unavailable", "Worker stopped. Verification is retained");
-        this.workerGone(g, c, observationOnly);
+        await this.workerGone(g, c, observationOnly);
         return;
       }
       c.observationError = undefined;
@@ -3164,9 +3164,14 @@ export class TuiNativeManager {
   /** The worker's process is provably gone, so its saved state is final and a failed
    * observation no longer means it might still run. */
   private async workerGone(g: Group, c: Child, observationOnly = false): Promise<void> {
+    let cleanupError: string | undefined;
     if (!observationOnly || this.ownsObserverLease(g.owner)) {
-      const manifest = this.manifest(c);
-      if (manifest) await this.tmux.cancelDeadJobs(manifest);
+      try {
+        const manifest = this.manifest(c);
+        if (manifest) await this.tmux.cancelDeadJobs(manifest);
+      } catch (error) {
+        cleanupError = String(error).slice(0, 300);
+      }
     }
     this.confirmLaunch(g, c, true, observationOnly);
     if (active(c)) {
@@ -3180,7 +3185,7 @@ export class TuiNativeManager {
         c.error = "Pi exited before reporting settlement";
       }
     }
-    c.observationError = undefined;
+    c.observationError = cleanupError;
     // Like a finished worker that exited: a prompt or resume starts a new attempt.
     // A coordinator's Goal decides how it resumes, so it is left as it is.
     if (!c.spec.assignedGoal) c.exited = true;
