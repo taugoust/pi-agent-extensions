@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import net from "node:net";
+import { AdmissionLane } from "../idle-context-warning/admission.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { processIdentity } from "./tui-worker-tmux.ts";
@@ -2371,7 +2372,80 @@ test(
   },
 );
 
-test("pending idle decision blocks reap and parent cancel rejects it before abort", async () => {
+for (const operation of ["cancel", "idle-only cancel", "close"] as const) {
+  test(`${operation} releases the worker idle admission lane`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "worker-idle-lane-"));
+    const store = new TuiWorkerStore(root);
+    const manifest = manifestAt(root);
+    store.writeManifest(manifest);
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    const lane = new AdmissionLane();
+    const controller = new AbortController();
+    let requested!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      requested = resolve;
+    });
+    const details = {
+      model: "provider/model",
+      idleMinutes: 31,
+      contextPercent: 145,
+      title: "Continue",
+      origin: "submission" as const,
+      session: "child-session",
+    };
+    const pending = lane.run(
+      details,
+      (signal) => {
+        const decision = server.requestIdleDecision(details, signal);
+        requested();
+        return decision;
+      },
+      controller.signal,
+      async () => false,
+    );
+    try {
+      await ready;
+      assert.equal(lane.pending?.state, "deciding");
+      const waiting = lane.waitForIdle(controller.signal);
+      if (operation === "close") await server.close();
+      else {
+        const response = await server.handle(
+          workerRequest(
+            manifest,
+            {
+              operation: "cancel",
+              ...(operation === "idle-only cancel" ? { idleOnly: true } : {}),
+            },
+            "stop-idle-decision",
+          ),
+        );
+        assert.equal(response.ok, true);
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(lane.pending, undefined);
+      assert.equal(await pending, "cancel");
+      await waiting;
+      const next = await lane.run(
+        details,
+        async () => "ignore",
+        controller.signal,
+        async () => false,
+      );
+      assert.equal(next, "continue");
+    } finally {
+      lane.invalidate();
+      await server.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("pending idle decision blocks reap and parent cancel resolves it before abort", async () => {
   const root = await mkdtemp(join(tmpdir(), "idle-decision-lifecycle-"));
   const manifest = manifestAt(root);
   const store = new TuiWorkerStore(root);
@@ -2405,7 +2479,7 @@ test("pending idle decision blocks reap and parent cancel rejects it before abor
       workerRequest(manifest, { operation: "cancel" }, "cancel-pending"),
     );
     assert.equal(cancel.ok, true);
-    await assert.rejects(pending, /cancelled by parent/);
+    assert.equal(await pending, "cancel");
     assert.ok(aborts > 0);
   } finally {
     await server.close();

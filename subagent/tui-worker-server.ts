@@ -1470,6 +1470,7 @@ export class TuiWorkerServer {
             this.state.parentCancelledIdle = true;
             this.state.turnsCancelled = true;
             this.inhibitAutoContinuation();
+            this.cancelPendingIdleDecisions();
             let cancelledJobs: number;
             try {
               cancelledJobs = await cancelOwnedJobs();
@@ -1492,7 +1493,7 @@ export class TuiWorkerServer {
           this.verificationAbort?.abort();
           // Cancellation acknowledges the abort request immediately. The gate
           // flight owns its supervised cleanup and keeps reap blocked until done.
-          this.cancelPendingIdleDecisions(new Error("Worker cancelled by parent"));
+          this.cancelPendingIdleDecisions();
           await this.adapter.clearQueue?.();
           await this.adapter.abort();
           let cancelledJobs: number;
@@ -1582,16 +1583,16 @@ export class TuiWorkerServer {
     this.persist();
     return response;
   }
-  private cancelPendingIdleDecisions(reason: Error): void {
+  private cancelPendingIdleDecisions(): void {
     for (const [id, waiter] of this.idleDecisions) {
       this.idleDecisions.delete(id);
       this.idleDecisionHistory.delete(id);
       try {
         this.event("idle_decision_cancelled", { requestId: id });
       } catch {
-        /* Cancellation must still reject the waiter. */
+        /* Cancellation must still release the admission lane. */
       }
-      waiter.reject(reason);
+      waiter.resolve("cancel");
     }
   }
   async requestIdleDecision(
@@ -2102,17 +2103,7 @@ export class TuiWorkerServer {
     this.verificationAbort?.abort();
     if (this.verificationFlight) await this.verificationFlight.catch(() => undefined);
     for (const check of this.idleWaiters) check();
-    for (const [id, waiter] of this.idleDecisions) {
-      this.idleDecisionHistory.delete(id);
-      try {
-        this.event("idle_decision_cancelled", { requestId: id });
-      } catch {
-        /* Shutdown still rejects the waiter. */
-      }
-      waiter.reject(new Error("Worker is shutting down"));
-    }
-    this.idleDecisions.clear();
-    this.idleDecisionHistory.clear();
+    this.cancelPendingIdleDecisions();
     if (this.interactionWaiters.size) {
       const error = new Error("Headless worker is shutting down");
       for (const [id, waiter] of this.interactionWaiters) {
