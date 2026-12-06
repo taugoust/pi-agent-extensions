@@ -2172,6 +2172,104 @@ test(
   },
 );
 
+for (const change of ["authority", "activity"] as const) {
+  test(`idle prompt admission refuses dispatch after changed ${change}`, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-worker-admission-change-"));
+    const store = new TuiWorkerStore(directory);
+    const manifest = manifestAt(directory);
+    store.writeManifest(manifest);
+    let release!: () => void;
+    let entered!: () => void;
+    const admission = new Promise<void>((resolve) => (entered = resolve));
+    let canRun = true;
+    let sends = 0;
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      canRun: () => canRun,
+      admitPrompt: async () => {
+        entered();
+        await new Promise<void>((resolve) => (release = resolve));
+        return "continue";
+      },
+      send() {
+        sends++;
+      },
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      const request = workerRequest(manifest, {
+        operation: "prompt",
+        message: "Continue",
+        mode: "steer",
+      });
+      const pending = server.handle(request);
+      await admission;
+      if (change === "authority") canRun = false;
+      else server.running(true);
+      release();
+      const receipt = await pending;
+      assert.equal(receipt.ok, false);
+      assert.equal(receipt.receipt, "failed");
+      assert.equal(sends, 0);
+      assert.deepEqual(await server.handle(request), receipt);
+      assert.deepEqual(store.readState().receipts[`model:${request.requestId}`].response, receipt);
+    } finally {
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const operation of ["prompt", "user_prompt"] as const) {
+  const name = `idle admission preserves ${operation} authority when the assigned Goal pauses`;
+  test(name, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-worker-admission-goal-"));
+    const assignment = {
+      entryId: "11111111-1111-4111-8111-111111111111",
+      policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+      goalTools: ["goal_manage", "goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+    };
+    const store = new TuiWorkerStore(directory);
+    const manifest = {
+      ...manifestAt(directory),
+      assignedGoal: assignment,
+      tools: assignment.goalTools,
+    };
+    store.writeManifest(manifest);
+    let goalStatus = "active";
+    let sends = 0;
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      goalState: () => ({ entryId: assignment.entryId, status: goalStatus }),
+      admitPrompt: async () => {
+        goalStatus = "paused";
+        return "continue";
+      },
+      send() {
+        sends++;
+      },
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      const request = workerRequest(
+        manifest,
+        operation === "prompt"
+          ? { operation, message: "Continue", mode: "steer" }
+          : { operation, message: "Direct user instruction" },
+      );
+      const receipt = await server.handle(request);
+      assert.equal(receipt.ok, operation === "user_prompt");
+      assert.equal(sends, operation === "user_prompt" ? 1 : 0);
+      assert.deepEqual(await server.handle(request), receipt);
+    } finally {
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}
+
 test("pending idle decision blocks reap and parent cancel rejects it before abort", async () => {
   const root = await mkdtemp(join(tmpdir(), "idle-decision-lifecycle-"));
   const manifest = manifestAt(root);

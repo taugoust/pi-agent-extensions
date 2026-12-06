@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { installWorkerWorktreeContext } from "../shared/worker-worktree-context.ts";
+import { admitHarnessWake } from "../shared/idle-admission.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
@@ -708,6 +709,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
               handleError(error);
             }
           }),
+        admitPrompt: async () => {
+          const session = context;
+          if (!session || !allowed()) return "cancel";
+          const result = await admitHarnessWake(session, new AbortController().signal);
+          if (context !== session || !allowed()) return "cancel";
+          return result;
+        },
         send: (message, mode, source = "parent") => {
           if (!allowed()) throw new Error("Worker or child-local command authority unavailable");
           // Neither source enters slash-command dispatch. Parent instructions and
