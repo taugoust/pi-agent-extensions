@@ -543,7 +543,6 @@ export class GuidanceBroker {
     if (
       !record ||
       target.ownerSessionId !== this.ownerSessionId ||
-      target.ownerRuntimeEpoch !== this.epoch ||
       !scopeKeys.every((key) => record[key] === target[key]) ||
       record.workerRuntimeEpoch !== target.workerRuntimeEpoch
     )
@@ -584,6 +583,7 @@ export class GuidanceBroker {
       throw new Error("Conflicting or duplicate guidance answer");
     }
     if (
+      record.ownerRuntimeEpoch !== this.epoch ||
       record.revision !== target.expectedRevision ||
       record.status !== "pending" ||
       !this.waiters.has(record.requestId)
@@ -621,6 +621,7 @@ export class GuidanceBroker {
     const record = this.locate(target);
     if (
       !this.upstream ||
+      record.ownerRuntimeEpoch !== this.epoch ||
       record.status !== "pending" ||
       record.revision !== target.expectedRevision
     )
@@ -665,6 +666,7 @@ export class GuidanceBroker {
       waiter = this.waiters.get(record.requestId);
     if (
       this.upstream ||
+      record.ownerRuntimeEpoch !== this.epoch ||
       record.input.kind !== "human" ||
       record.status !== "pending" ||
       record.revision !== target.expectedRevision ||
