@@ -1211,7 +1211,12 @@ export default function backgroundJob(pi: ExtensionAPI) {
         throw new Error("Verification worker/dispatch identity mismatch");
       return m;
     };
-    const verificationRecord = async (callId: string, command: string, jobId?: string) => {
+    const verificationRecord = async (
+      callId: string,
+      command: string,
+      jobId?: string,
+      allowAbsent = false,
+    ) => {
       verificationManifest(callId);
       const service = await manager();
       const matches = (record: JobRecord) =>
@@ -1225,11 +1230,20 @@ export default function backgroundJob(pi: ExtensionAPI) {
         !record.metadata.infrastructure &&
         !!record.launch;
       if (jobId) {
-        const record = await service.get(jobId);
+        let record: JobRecord;
+        try {
+          record = await service.get(jobId);
+        } catch (error) {
+          if (allowAbsent && error instanceof BackgroundJobNotFoundError) return undefined;
+          throw error;
+        }
         if (!matches(record)) throw new Error("Verification job metadata/owner mismatch");
         return record;
       }
-      const candidates = (await service.list(1000)).filter(matches);
+      const inventory = allowAbsent
+        ? await service.sessionInventory(owner)
+        : await service.list(1000);
+      const candidates = inventory.filter(matches);
       if (candidates.length > 1) throw new Error("Ambiguous verification dispatch ownership");
       return candidates[0];
     };
@@ -1247,7 +1261,15 @@ export default function backgroundJob(pi: ExtensionAPI) {
           dispatch.cwd === ctx.cwd
         )
           return null;
-        return (await verificationRecord(callId, command, jobId))?.metadata.id;
+        const service = await manager();
+        return await service.store.withSessionLock(owner, async () => {
+          const record = await verificationRecord(callId, command, jobId, true);
+          if (record) return record.metadata.id;
+          // A live start may still publish a job. A restarted controller has no
+          // such dispatch, and its complete locked inventory proves absence.
+          if (!jobId && dispatch?.launching) return undefined;
+          return null;
+        });
       },
       async attestVerification(run, identity) {
         if (!run.dispatchId || !run.jobId) return false;

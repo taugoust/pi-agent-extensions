@@ -1,28 +1,8 @@
 [
   {
     "adapter": "worktrees",
-    "rule": "stale-lock-blocks",
-    "issue": "#366"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "registry-record-not-forgotten",
-    "issue": "#365"
-  },
-  {
-    "adapter": "worktrees",
     "rule": "borrow-refused",
     "issue": "#376"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "remove-refused-in-use",
-    "issue": "#377"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "remove-refused-branch-advanced",
-    "issue": "#377"
   },
   {
     "adapter": "goals",
@@ -50,11 +30,6 @@
     "issue": "#371",
     "optional": true,
     "explanation": "a watch left running by a job reap blocks its worker's later seal"
-  },
-  {
-    "adapter": "jobs",
-    "rule": "worker-death-leaves-job-running",
-    "issue": "#378"
   },
   {
     "adapter": "attempts",

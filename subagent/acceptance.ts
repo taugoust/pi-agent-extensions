@@ -463,7 +463,7 @@ async function cleanupVerificationRun(
   // by trusted backend metadata, never by a persisted arbitrary job ID alone.
   const resolved = await jobs.resolve(run.dispatchId, run.gate.command, run.jobId);
   if (resolved === null) {
-    run.dispatchState = "not-dispatched";
+    run.dispatchState = run.jobId && run.evidenceCaptured ? "cleaned" : "not-dispatched";
     persist();
     return;
   }
@@ -646,6 +646,7 @@ export async function runVerification(
       : (record.runs.find((r) => r.status !== "passed")?.status ?? "interrupted");
   if (record.status === "passed" && new Set(record.runs.map((r) => r.workspaceAfter)).size !== 1)
     record.status = "stale";
+  if (record.status === "passed" && signal?.aborted) record.status = "cancelled";
   persist();
   if (
     record.status === "passed" &&
@@ -658,6 +659,17 @@ export async function recoverVerification(
   jobs: VerificationJobs | undefined,
   persist: () => void,
 ): Promise<void> {
+  let interrupted = record.status === "checking";
+  for (const run of record.runs) {
+    if (run.status !== "checking") continue;
+    run.status = "interrupted";
+    run.finishedAt = new Date().toISOString();
+    interrupted = true;
+  }
+  if (interrupted) {
+    record.status = "interrupted";
+    persist();
+  }
   if (
     !record.runs.some(
       (r) =>

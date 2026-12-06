@@ -192,19 +192,21 @@ unavailable rather than falling back to the whole tree.
 
 State is persisted privately before dispatch, on job-ID acquisition, before log removal, and after
 settlement. Each dispatch retains a not-dispatched/intent/observed/cleanup-pending/cleaned state. A
-live controller can prove authorization failed before launch; absence from an incomplete inventory
-is not treated as that proof. A lost launch receipt can mean a job already exists: all unresolved
-dispatch intents, including unavailable records without a job ID, are resolved against actual
-supervisor metadata and never silently skipped or replayed. Metadata must match the authenticated
-native worker epoch/session, command and cwd and carry the supervisor-only verification marker; a
-saved arbitrary job ID or model-selected job name is not cleanup authority. Verification jobs remain
-visible but are excluded from ordinary five-minute output auto-expiry until evidence is durable and
-explicitly reaped. Valid literal terminal output must be retrieved, supervisor-attested and durably
-saved before reap. Unavailable/invalid output leaves the job logs and cleanup intent intact for
-repair/retry; unresolved verification dispatches also block the worker's ordinary recursive reap, so
-that path cannot silently delete withheld evidence. Incompatible
-task/attempt/owner/runtime/epoch/contract records are quarantined as inspection-only artifacts, not
-cleanup authority.
+live controller can prove authorization failed before launch. After a restart, a complete supervisor
+inventory under the session creation lock can prove that no job was launched. An incomplete
+inventory or a live unresolved launch cannot prove absence. A missing job with already saved
+evidence counts as cleaned, so a crash after reap does not strand its worker. A lost launch receipt
+can mean a job already exists: all unresolved dispatch intents, including unavailable records
+without a job ID, are resolved against actual supervisor metadata and never silently skipped or
+replayed. Metadata must match the authenticated native worker epoch/session, command and cwd and
+carry the supervisor-only verification marker; a saved arbitrary job ID or model-selected job name
+is not cleanup authority. Verification jobs remain visible but are excluded from ordinary
+five-minute output auto-expiry until evidence is durable and explicitly reaped. Valid literal
+terminal output must be retrieved, supervisor-attested and durably saved before reap.
+Unavailable/invalid output leaves the job logs and cleanup intent intact for repair/retry;
+unresolved verification dispatches also block the worker's ordinary recursive reap, so that path
+cannot silently delete withheld evidence. Incompatible task/attempt/owner/runtime/epoch/contract
+records are quarantined as inspection-only artifacts, not cleanup authority.
 
 A persisted `passed` string, exit code, job ID, or workspace fingerprint is **not** a verification
 credential. Runtime success requires a live process-private receipt minted only after the supervised

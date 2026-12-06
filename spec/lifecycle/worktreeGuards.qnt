@@ -1,0 +1,27 @@
+// Guard-only snapshots. These are deliberately not claims about reachable lifecycle states.
+module worktreeGuards {
+  import state.* from "./state"
+  import queries.* from "./queries"
+  import worktrees.* from "./worktrees"
+
+  var s: S
+
+  pure val creator: AttemptId = ("t1", 1)
+  pure val borrower: AttemptId = ("t2", 1)
+  pure val checkout: Tree = emptyTree.with("phase", Ready).with("creator", 1)
+    .with("attached", Set(borrower)).with("tip", 1).with("branch", true).with("completed", true)
+
+  // A stale attachment can be presented to the cleanup guard even though guarded lifecycle
+  // moves cannot reap a creator before its borrower. Keep the guard defensive on its own.
+  action init = s' = initialState
+    .with("attempts", initialState.attempts.put(creator, noAttempt)
+      .put(borrower, noAttempt.with("phase", Stopped).with("owner", ByAttempt(creator))))
+    .with("trees", initialState.trees.set("w1", checkout))
+    .with("prs", initialState.prs.set("p1", { state: PrMerged, head: 1, green: true }))
+
+  run reapedCreatorStillChecksBorrowerTest =
+    init.expect(
+      phaseOf(s, creator) == Reaped and branchMerged(s, "w1") and
+      not(canRemoveStart(s, "w1")) and
+      canRemoveStart(setTree(s, "w1", checkout.with("attached", Set())), "w1"))
+}
