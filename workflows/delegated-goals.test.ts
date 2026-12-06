@@ -10,7 +10,10 @@ import {
 } from "./delegated-goals.ts";
 import { delegatedGoalStore } from "./delegated-goal-store.ts";
 import { resolveGoalLimits, DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  DelegatedGoalLaunchFailure,
+  DelegatedGoalNoEffectError,
+} from "../shared/delegated-goal-errors.ts";
 
 function fixture() {
   const calls: string[] = [];
@@ -830,6 +833,36 @@ test(
     }
   },
 );
+
+test("failed start records the exact launched attempt for intent reconciliation", async () => {
+  const f = fixture();
+  await f.create("start must reconcile its attempted child");
+  const initial = f.registry.snapshot().entries[0];
+  const failedChild = {
+    taskId: "task:failed-start",
+    childId: "child:failed-start:1",
+    jobId: "job:failed-start:1",
+    attempt: 1,
+    model: "fixture",
+  };
+  f.executor.start = async () => {
+    throw new DelegatedGoalLaunchFailure("Worker readiness timed out", failedChild);
+  };
+
+  await assert.rejects(f.act(initial, "goals.start"), /readiness timed out/);
+  assert.deepEqual(f.registry.snapshot().entries[0].child, failedChild);
+  assert.ok(f.registry.blockedReason(initial.id));
+
+  f.executor.observe = async (entry) => {
+    assert.deepEqual(entry.child, failedChild);
+    return { status: "paused", executionStopped: true, waiting: null };
+  };
+  f.executor.start = async () => ({ ...failedChild, attempt: 2, childId: "child:retry" });
+  const retried = await f.act(f.registry.snapshot().entries[0], "goals.start");
+  assert.equal(retried.entries[0].status, "active");
+  assert.equal(retried.entries[0].child?.childId, "child:retry");
+  assert.equal(f.registry.blockedReason(initial.id), null);
+});
 
 test("certified no-effect errors retain their brand across extension entrypoints", async () => {
   const duplicatedModule = await import(

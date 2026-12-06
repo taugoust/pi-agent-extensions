@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   MAX_GOAL_PRS,
   normalizeGoalChecks,
@@ -40,7 +41,10 @@ import {
   type GoalContinuationLimits,
 } from "../shared/delegated-goal-policy.ts";
 import { completionSummaryRejection } from "./goal/completion-summary.ts";
-import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  isDelegatedGoalLaunchFailure,
+  isDelegatedGoalNoEffectError,
+} from "../shared/delegated-goal-errors.ts";
 import { mutateSavedGoalTasks, savedGoalTaskText } from "./saved-goal-tasks.ts";
 
 export { DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
@@ -179,6 +183,7 @@ export interface DelegatedGoalExecutor {
     requestId: string,
   ): Promise<DelegatedGoalObservation>;
   verifyStopped?(entry: ReadonlyEntry): Promise<void>;
+  verifyLaunchAbsent?(entry: ReadonlyEntry): Promise<void>;
   reviewRoot?(entry: ReadonlyEntry): Promise<string>;
   registerReview?(
     entry: ReadonlyEntry,
@@ -192,6 +197,8 @@ export type DelegatedGoalIntent = {
   action: string;
   entryId: string;
   expectedEntryRevision: number;
+  previousChild?: DelegatedGoalChild | null;
+  writerEpoch?: string;
 };
 
 const MAX_GOAL_ENTRIES = 1000;
@@ -766,6 +773,7 @@ export class DelegatedGoalRegistry {
   private lane: Promise<unknown> = Promise.resolve();
   private requests = new Map<string, { fingerprint: string; promise: Promise<DelegatedGoals> }>();
   private pending = new Map<string, DelegatedGoalIntent>();
+  private readonly runtimeEpoch = randomUUID();
   private observations = new Map<string, NonNullable<DelegatedGoalEntry["observation"]>>();
   constructor(
     readonly sessionId: string,
@@ -999,7 +1007,19 @@ export class DelegatedGoalRegistry {
     const intent = this.pending.get(entryId);
     if (!intent || !["goals.start", "goals.resume"].includes(intent.action)) return;
     const entry = this.state.entries.find((candidate) => candidate.id === entryId);
-    if (!entry?.child || entry.status === "active" || !this.executor.observe) return;
+    if (!entry || entry.status === "active") return;
+    if (!entry.child) {
+      if (intent.writerEpoch === this.runtimeEpoch || !this.executor.verifyLaunchAbsent) return;
+      try {
+        await this.executor.verifyLaunchAbsent(copy(entry));
+      } catch (error) {
+        this.markObservationUnavailable(entryId, error);
+        return;
+      }
+      this.clearLaunchIntent(entryId);
+      return;
+    }
+    if (!this.executor.observe) return;
     let observed: DelegatedGoalObservation | null;
     try {
       observed = await this.executor.observe(copy(entry));
@@ -1009,6 +1029,18 @@ export class DelegatedGoalRegistry {
     }
     if (!observed) this.markObservationUnavailable(entryId, this.unobservedReason(entry));
     if (!observed || observed.status === "active" || observed.executionStopped !== true) return;
+    if (intent.previousChild !== undefined) {
+      const next = copy(this.state);
+      const current = next.entries.find((candidate) => candidate.id === entryId);
+      if (current?.child) {
+        current.child = copy(intent.previousChild);
+        this.commit(next);
+      }
+    }
+    this.clearLaunchIntent(entryId);
+  }
+
+  private clearLaunchIntent(entryId: string): void {
     const pending = new Map(this.pending);
     pending.delete(entryId);
     this.journal.save(pending.size ? copy([...pending.values()]) : null);
@@ -1098,7 +1130,20 @@ export class DelegatedGoalRegistry {
     if (isFinalGoalStatus(entry.status) && !FINAL_GOAL_ACTIONS.includes(r.action)) {
       throw new Error("Goal is terminal");
     }
-    await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
+    try {
+      await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
+    } catch (error) {
+      if (
+        ["goals.start", "goals.resume"].includes(r.action) &&
+        isDelegatedGoalLaunchFailure(error)
+      ) {
+        entry.child = copy(error.child);
+        entry.revision++;
+        next.revision++;
+        this.commit(next);
+      }
+      throw error;
+    }
     if (r.action !== "goals.tasks") bumpPolicyRevision(entry);
     entry.revision++;
     return entry;
@@ -1137,6 +1182,8 @@ export class DelegatedGoalRegistry {
         action: r.action,
         entryId: entry.id,
         expectedEntryRevision: entry.revision,
+        previousChild: copy(entry.child),
+        writerEpoch: this.runtimeEpoch,
       };
       const pending = new Map(this.pending);
       pending.set(intent.entryId, intent);

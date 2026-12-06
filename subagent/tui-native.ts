@@ -28,7 +28,10 @@ import { requestGoalWorker } from "./goal-rpc.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  DelegatedGoalLaunchFailure,
+  DelegatedGoalNoEffectError,
+} from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import {
   WorktreeReapError,
@@ -4255,6 +4258,15 @@ export class TuiNativeManager {
       this.foregroundWaits.delete(g.id);
     }
   }
+  private goalChild(group: Group, child: Child): DelegatedGoalChild {
+    return {
+      taskId: child.taskId,
+      childId: child.childId,
+      jobId: group.id,
+      attempt: child.attempt,
+      model: child.spec.model,
+    };
+  }
   private loadRetainedGoal(owner: string, child: DelegatedGoalChild): void {
     this.loadRetainedTarget(owner, { job_id: child.jobId });
     this.loadRetainedTaskHistory(owner, child.taskId);
@@ -4308,6 +4320,16 @@ export class TuiNativeManager {
   async goalIsLive(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
     return !c.reaped && !(await this.tmux.inspect(m)).dead;
+  }
+  verifyGoalLaunchAbsent(owner: string, entryId: string): void {
+    if (this.closed || this.owner !== owner) throw new Error("Managed Goal owner context changed");
+    this.loadRetainedGroups(owner);
+    const matching = [...this.groups.values(), ...this.retainedGroups.values()].some(
+      (group) =>
+        group.owner === owner &&
+        group.children.some((child) => child.spec.assignedGoal?.entryId === entryId),
+    );
+    if (matching) throw new Error("A managed Goal attempt exists without a recorded identity");
   }
   async goalRequest(
     owner: string,
@@ -4480,11 +4502,23 @@ export class TuiNativeManager {
         this.save(g);
         throw new DelegatedGoalNoEffectError(message);
       }
+      if (g && c) throw new DelegatedGoalLaunchFailure(message, this.goalChild(g, c));
       throw new Error(message);
     }
     const m = this.manifest(c);
-    if (!m) throw new Error("Managed Goal worker did not become ready");
-    await this.tmux.waitReady(m);
+    if (!m)
+      throw new DelegatedGoalLaunchFailure(
+        "Managed Goal worker did not become ready",
+        this.goalChild(g, c),
+      );
+    try {
+      await this.tmux.waitReady(m);
+    } catch (error) {
+      throw new DelegatedGoalLaunchFailure(
+        error instanceof Error ? error.message : String(error),
+        this.goalChild(g, c),
+      );
+    }
     return {
       taskId: c.taskId,
       childId: c.childId,
