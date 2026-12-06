@@ -1,11 +1,6 @@
 [
   {
     "adapter": "worker",
-    "rule": "pass-after-stop",
-    "issue": "#381"
-  },
-  {
-    "adapter": "worker",
     "rule": "new-turn-drops-open-dispatch",
     "issue": "#382"
   },
@@ -13,16 +8,6 @@
     "adapter": "worker",
     "rule": "new-run-drops-open-dispatch",
     "issue": "#382"
-  },
-  {
-    "adapter": "worker",
-    "rule": "accepted-ignores-idle-decision",
-    "issue": "#385"
-  },
-  {
-    "adapter": "worker",
-    "rule": "recovery-leaves-run-checking",
-    "issue": "#385"
   },
   {
     "adapter": "pass",

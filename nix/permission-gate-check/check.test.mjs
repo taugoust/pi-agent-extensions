@@ -257,7 +257,16 @@ async function runInheritedChild(name) {
   const tool = pi.handlers.get("tool_call");
   const results = [];
   if (name === "invalid-command") {
-    const invalid = [undefined, null, {}, { command: 42 }, { command: "" }, { command: " \n\t" }];
+    const oversized = ["x".repeat(32 * 1024 + 1), "é".repeat(16 * 1024 + 1)];
+    const invalid = [
+      undefined,
+      null,
+      {},
+      { command: 42 },
+      { command: "" },
+      { command: " \n\t" },
+      ...oversized.map((command) => ({ command })),
+    ];
     for (const input of invalid) {
       const denied = await tool({ toolName: "bash", toolCallId: "invalid-bash", input }, ctx);
       assert(
@@ -269,7 +278,7 @@ async function runInheritedChild(name) {
         "invalid Bash poisoned child authority",
       );
     }
-    for (const command of [undefined, null, 42, "", " \n\t"]) {
+    for (const command of [undefined, null, 42, "", " \n\t", ...oversized]) {
       const denied = await tool(
         {
           toolName: "background_job",
@@ -321,6 +330,40 @@ async function runInheritedChild(name) {
         ctx,
       ),
     );
+  } else if (name === "oversized-child") {
+    const authority = globalThis.__paeSubagentPermissionAuthorityV1;
+    for (const command of ["x".repeat(32 * 1024 + 1), "é".repeat(16 * 1024 + 1)]) {
+      const denied = await authority.authorize(
+        {
+          subagentId: "native-child-oversized",
+          label: "oversized child",
+          task: "recover from an oversized command",
+          command,
+          cwd: "/exact/workspace",
+          toolCallId: "child-tool-oversized",
+        },
+        ctx.signal,
+      );
+      assert(denied.allowed === false && !denied.fatal, "oversized child command was not refused");
+      assert(authority.active, "oversized child command revoked the authority");
+    }
+    childAuthorization = await authority.authorize(
+      {
+        subagentId: "native-child-oversized",
+        label: "oversized child",
+        task: "recover from an oversized command",
+        command: "printf recovered",
+        cwd: "/exact/workspace",
+        toolCallId: "child-tool-recovered",
+      },
+      ctx.signal,
+    );
+  } else if (name === "boundary-command") {
+    for (const command of ["x".repeat(32 * 1024), "é".repeat(16 * 1024)]) {
+      results.push(
+        await tool({ toolName: "bash", toolCallId: "tool-boundary", input: { command } }, ctx),
+      );
+    }
   } else if (name === "child-allow") {
     const authority = globalThis.__paeSubagentPermissionAuthorityV1;
     assert(authority?.active === true, "child authority was not published after session start");
@@ -731,6 +774,27 @@ async function runInheritedChecks() {
     recovered.allowed[0] && recovered.childAuthorityActive,
     "valid command could not continue after malformed input",
   );
+  const oversizedChild = await spawnInheritedChild("oversized-child", async (socket) => {
+    const read = lineReader(socket);
+    await expectHello(read, socket);
+    const request = await read();
+    assertAuthorize(request, "printf recovered", "child-tool-recovered");
+    send(socket, { v: 1, type: "decision", id: request.id, decision: "allow" });
+  });
+  assert(
+    oversizedChild.childAuthorityActive && oversizedChild.childAuthorization.allowed,
+    "oversized child command disabled later authorization",
+  );
+  const boundary = await spawnInheritedChild("boundary-command", async (socket) => {
+    const read = lineReader(socket);
+    await expectHello(read, socket);
+    for (const command of ["x".repeat(32 * 1024), "é".repeat(16 * 1024)]) {
+      const request = await read();
+      assertAuthorize(request, command, "tool-boundary");
+      send(socket, { v: 1, type: "decision", id: request.id, decision: "allow" });
+    }
+  });
+  assert(boundary.allowed.every(Boolean), "commands at the byte limit were blocked");
   const brokenTransform = await spawnInheritedChild("broken-transform", async (socket) => {
     const read = lineReader(socket);
     await expectHello(read, socket);
