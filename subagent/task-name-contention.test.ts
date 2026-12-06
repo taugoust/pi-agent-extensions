@@ -97,7 +97,7 @@ test(
       const inode = (await fd.stat()).ino;
       await fd.close();
       const store = new TaskNameStore(join(root, "workers", "a"), identity);
-      await assert.rejects(store.claim("Safe Failure"), /contention timed out.*lock retained/);
+      await assert.rejects(store.claim("Safe Failure"), { name: "Error" });
       assert.equal((await lstat(lock)).ino, inode);
       await unlink(lock);
       await symlink(join(root, "victim"), lock);

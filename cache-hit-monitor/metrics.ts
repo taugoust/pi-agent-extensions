@@ -419,7 +419,7 @@ export function formatMonitorLines(view: CacheMonitorView): MonitorLine[] {
       role: "dim",
       text:
         "Formula  hit=read/prompt · re-billed=max(0, min(previous prompt, current prompt) - " +
-        "current read); costs are estimates from reported/model rates.",
+        "current read). Costs are estimates from reported/model rates.",
     },
   );
   return lines;

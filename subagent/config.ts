@@ -81,7 +81,7 @@ export function resolveSubagentModel(
     );
     if (!physical || physical.api === "pi-virtual")
       throw new Error(
-        `Unavailable physical subagent model: ${reference}; no provider/model fallback`,
+        `Unavailable physical subagent model: ${reference}. No provider/model fallback`,
       );
   }
   return selected;

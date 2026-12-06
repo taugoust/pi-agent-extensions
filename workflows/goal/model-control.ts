@@ -38,7 +38,7 @@ const DESCRIPTION = [
   "Saved goal actions: list, status, create (steps with valid statuses and optional PR refs), " +
     "start, resume, pause, clear, update (task_edits, remove_task_ids) and complete (summary and " +
     "task_evidence).",
-  "Saved creation is always paused; use a separate start action to begin it.",
+  "Saved creation is always paused. Use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
   "Changing a goal needs a new instruction from the user.",
@@ -156,7 +156,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       );
     if (params.action === "create")
       throw new Error(
-        "Create the current goal with update_progress action:create; goal_manage create is for " +
+        "Create the current goal with update_progress action:create. goal_manage create is for " +
           "scope:saved only",
       );
     if (params.action !== "complete" && params.summary !== undefined)
@@ -192,7 +192,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
   ) {
     if (goal.status !== "paused")
       throw new Error(
-        "Explicit completion requires a paused goal; active autonomous completion uses " +
+        "Explicit completion requires a paused goal. Active autonomous completion uses " +
           "goal_complete",
       );
     // The same merge gate as goal_complete: every recorded PR is merged with green CI.
@@ -226,7 +226,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     const message =
       action === "pause"
         ? "Goal paused. Wait for explicit resume."
-        : "Goal cleared and retained in history; not marked complete.";
+        : "Goal cleared and retained in history. Not marked complete.";
     return {
       content: text(message),
       details: { goalId: goal.id, presentation: goalManagePresentation(action, goal.text) },
@@ -253,7 +253,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     if (goal.status === "active" && !goal.waiting) throw new Error("Goal is already active");
     const next = nextGoalInstance(goal);
     if (next.tokenBudget !== undefined && next.tokensUsed >= next.tokenBudget)
-      throw new Error("Goal budget is exhausted; explicitly update it before resuming");
+      throw new Error("Goal budget is exhausted. Explicitly update it before resuming");
     const wake = goal.waiting
       ? { lastWake: { at: Date.now(), reason: "explicit_resume" as const } }
       : {};

@@ -43,7 +43,7 @@ export async function manageSavedGoal(
     typeof service.manageSavedGoal === "function";
   if (!available) {
     throw new Error(
-      "Saved-Goal tool controls unavailable for this session; reload the updated parent runtime",
+      "Saved-Goal tool controls unavailable for this session. Reload the updated parent runtime",
     );
   }
   return service.manageSavedGoal(params, ctx, signal);
@@ -93,7 +93,7 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   const allowed = ["action", "scope", "request_id", ...actionFields];
   if (Object.keys(params).some((key) => !allowed.includes(key))) {
     throw new Error(
-      "Unsupported saved-Goal fields; use task_edits for saved checklist changes, " +
+      "Unsupported saved-Goal fields. Use task_edits for saved checklist changes, " +
         "not current-Goal activation or steps",
     );
   }
