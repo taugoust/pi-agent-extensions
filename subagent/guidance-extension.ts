@@ -90,11 +90,11 @@ export function installGuidance(
     label: "Coordinator guidance",
     description: [
       "Resolve structured requests from your exact directly owned workers, not human goals.answer.",
-      "list returns each request with an opaque handle; pass it to reply, escalate or human.",
+      "list returns each request with an opaque handle. Pass it to reply, escalate or human.",
       "reply requires replyId and bounded implementation guidance, then resolves the waiting tool.",
-      "For questions outside your assignment use escalate to your direct parent;",
+      "For questions outside your assignment use escalate to your direct parent.",
       "do not decide human preferences. human invokes the EXISTING questionnaire only at the",
-      "top level and returns its actual human response to the correct worker; no model answer is",
+      "top level and returns its actual human response to the correct worker. No model answer is",
       "accepted.",
       "Permission approvals are NEVER guidance. Retained unavailable/cancelled requests must not",
       "be replayed.",
@@ -169,7 +169,7 @@ export function installGuidance(
           : undefined;
         if (params.handle && !record)
           throw new Error(
-            "Unknown, stale or foreign guidance handle; run guidance list for the current one",
+            "Unknown, stale or foreign guidance handle. Run guidance list for the current one",
           );
         const target = record ? handleTarget(record) : (params.target as GuidanceTarget);
         if (params.operation === "reply") {
@@ -202,8 +202,8 @@ export function installGuidance(
                 (details.cancelled && details.cancelledByHuman !== true)
               )
                 throw new Error(
-                  "Top-level questionnaire did not return a verified result; " +
-                    "request remains pending",
+                  "Top-level questionnaire did not return a verified result. " +
+                    "Request remains pending",
                 );
               return {
                 kind: "questionnaire",

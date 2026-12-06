@@ -1067,7 +1067,7 @@ export class GoalRuntime {
       expectedGoalId: goal.id,
       cause,
       abortTurn,
-      reason: `${cause} (${count}; ${formatTokenCount(goal.tokensUsed)} tokens)`,
+      reason: `${cause} (${count}. ${formatTokenCount(goal.tokensUsed)} tokens)`,
     });
     if (!stoppedGoal) return false;
     const tokens = formatTokenCount(stoppedGoal.tokensUsed);
@@ -1076,7 +1076,7 @@ export class GoalRuntime {
       `Automatic-work limit reached: ${stoppedGoal.automaticModelTurns} of ` +
       `${automaticLimit} responses. Goal progress is saved with ${tokens} cumulative tokens. ` +
       reviewHint;
-    const paused = `Goal paused: ${count}; ${tokens} cumulative tokens. ${reviewHint}`;
+    const paused = `Goal paused: ${count}. ${tokens} cumulative tokens. ${reviewHint}`;
     notifyTerminal(ctx.ui, cause === "continuation_limit" ? limitReached : paused, "warning");
     return true;
   }
@@ -1111,7 +1111,7 @@ export class GoalRuntime {
       notifyTerminal(
         ctx.ui,
         `Goal waiting after provider retries were exhausted${details}. ` +
-          "Run /goal resume to retry; user input interrupts the wait.",
+          "Run /goal resume to retry. User input interrupts the wait.",
         "warning",
       );
       return true;
@@ -1541,7 +1541,7 @@ export class GoalRuntime {
     if (!reason) return undefined;
     this.markGoalSeen(goal);
     const now = `now: ${goal.status}, objective "${goal.text}", revision ${goal.revision ?? 0}`;
-    return `${reason} since you last saw it (${now}); check it still applies and call again`;
+    return `${reason} since you last saw it (${now}). Check it still applies and call again`;
   }
 
   persistGoal(goal: ActiveGoal) {
@@ -1866,8 +1866,8 @@ export function goalSummary(
       goal.safetyPauseCause === "continuation_limit"
         ? `Safety pause: automatic-work limit reached (${goal.automaticModelTurns} of ` +
             `${automaticTurnLimit ?? "Unlimited"} responses). ` +
-            "Progress is saved; open /goal to review and continue."
-        : "Safety pause: no progress. Progress is saved; open /goal to review and continue.",
+            "Progress is saved. Open /goal to review and continue."
+        : "Safety pause: no progress. Progress is saved. Open /goal to review and continue.",
     );
   }
   summary.push(`Commands: ${goalCommandHint(goal)}`);

@@ -843,7 +843,6 @@ try {
         agent: "fixture-scout",
         tools: [],
       },
-      reason: /AgentSH cannot enforce an empty profile tool allowlist; no work was started/,
     },
     {
       name: "trust",

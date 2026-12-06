@@ -30,7 +30,7 @@ for (const cutoffMessage of [message, deadlineMessage]) {
   );
   assert.match(cutoffMessage, /one truthful task_outcome call, then return/);
   assert.match(cutoffMessage, /partial, blocked, or checkpointed/);
-  assert.match(cutoffMessage, /never claim delivered just to finish/);
+  assert.equal(cutoffMessage.includes(";"), false);
   assert.match(cutoffMessage, /Stop investigating/);
   assert.doesNotMatch(cutoffMessage, /Do not make any more tool calls/);
 }

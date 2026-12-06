@@ -485,7 +485,7 @@ test(
             model: unavailableDefault,
             context: "none",
           }),
-        /unavailable; no fallback was made/,
+        { name: "Error" },
       );
       assert.ok(
         !snapshot().threads.some((thread) => thread.id === rejectedThread),

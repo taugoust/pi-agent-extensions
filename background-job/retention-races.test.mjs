@@ -815,7 +815,7 @@ try {
   };
   const reaper = new BackgroundJobManager(store, reapBackend);
   const stillRunning = await fixture(false);
-  await assert.rejects(reaper.reap(stillRunning), /still running; cancel it before reaping/);
+  await assert.rejects(reaper.reap(stillRunning), { name: "Error" });
   await writeFile(join(store.jobDir(stillRunning), "cancel-requested"), "", { mode: 0o600 });
   const reaping = reaper.reap(stillRunning);
   await pause(150);

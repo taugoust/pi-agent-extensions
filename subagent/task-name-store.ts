@@ -67,7 +67,7 @@ export class TaskNameStore {
     });
     const deadline = setTimeout(() => {
       failure = new Error(
-        "Canonical name lock contention timed out; lock retained (owner may be crashed)",
+        "Canonical name lock contention timed out. Lock retained (owner may be crashed)",
       );
       wake?.();
     }, 5000);

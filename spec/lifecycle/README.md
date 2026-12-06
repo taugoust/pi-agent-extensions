@@ -97,7 +97,7 @@ The other is the launch intent the Goal writes before it launches.
 | Move                 | Guard                                                                                           | Effect                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | start, resume        | stopped, no intent, previous coordinator proven stopped                                         | writes `LaunchIntent(n)` for the next attempt number |
-| commit launch        | attempt `n` took its first prompt                                                               | records `n`, Active, new activation                  |
+| commit launch        | attempt `n` took its first prompt and its process is alive                                      | records `n`, Active, new activation                  |
 | reconcile            | attempt `n` is proven stopped, or was never created and the epoch that wrote the intent is gone | clears the intent. The Goal can try again            |
 | resume live          | stopped, recorded coordinator idle and alive                                                    | Active in the same process                           |
 | pause, block, budget | Active                                                                                          | stops the Goal and ends the turn in the same step    |
@@ -241,6 +241,27 @@ watches is still going (`background-job/manager.ts` `reapSessionLocked` and
 `background-job/index.ts` `prepareReap`). The model used to end them at seal instead, so its seal
 now waits for them. A worker that crashes in a run after its first one shows the earlier run's
 result instead of lost (#380). The `w_laterRunLost` witness reaches it in every default run.
+
+Seed `0x398b7fd686f6` exposed a model mistake. A coordinator could die while its parent was down and
+still commit its launch after the restart, because `canCommitLaunch` checked Running but not the
+process. Commit now requires a live process. The `launchDiesAcrossRestartTest` scenario refuses that
+commit, observes Lost and reconciles the intent so Start can retry. Recovery reaches the same clean
+result. The real registry's stuck unrecorded Start is already #367, not a new bug. The adapter only
+reports `launch-lost-on-parent-restart` for a still live launch with a pending Start or Resume. An
+attempts adapter startup timeout (`launch-failed`) from the original run did not reproduce on
+replay.
+
+Seed `0x039cf5293e0b` exposed an attempts adapter mistake, `cancelled-status-sticks`. The saved
+trace cancels at step 23, prompts at step 24 and fails at step 25. Prompt sets the parent's status
+to running before observing the turn (`subagent/headless-foreground.ts:3432`). A refresh can still
+read the previous cancelled report (`headless-foreground.ts:1079-1113`). The adapter used to treat
+that idle view as the new settlement. Loaded replays also reached the same race at step 20, after
+the earlier cancel and prompt. At step 25 the parent still held cancellation report 26 while the
+worker had settled failure report 32. A refresh 500 ms later showed failed with report 32.
+Settlement now waits for a new worker report and for the parent to observe that exact report before
+comparing status and outcome. A fresh report that stays cancelled is still a mismatch, not a known
+difference. The freshness regression tests run with
+`node --test spec/lifecycle/diff/attempts/settlement.test.mjs`.
 
 Before this round the tests caught 8 of the first 19 bugs. They now catch 17 of 18. The one they
 miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a

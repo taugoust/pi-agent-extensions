@@ -48,7 +48,7 @@ export default function (pi: ExtensionAPI) {
       } else if (disposition.kind === "unavailable") {
         reportFailure(
           ctx,
-          "AgentSH direnv refresh is unavailable; full AgentSH mode will not run direnv in the " +
+          "AgentSH direnv refresh is unavailable. Full AgentSH mode will not run direnv in the " +
             "parent",
         );
       } else {
@@ -68,7 +68,7 @@ export default function (pi: ExtensionAPI) {
     if (!api?.refreshDirenv) {
       reportFailure(
         ctx,
-        "AgentSH direnv refresh is unavailable; supervised mode will not run direnv in the parent",
+        "AgentSH direnv refresh is unavailable. Supervised mode will not run direnv in the parent",
       );
       return;
     }
@@ -97,7 +97,7 @@ export default function (pi: ExtensionAPI) {
       case "not_allowed":
         reportFailure(
           ctx,
-          "direnv environment is not allowed; run `direnv allow` through bash in this supervised " +
+          "direnv environment is not allowed. Run `direnv allow` through bash in this supervised " +
             "session",
           "warning",
         );

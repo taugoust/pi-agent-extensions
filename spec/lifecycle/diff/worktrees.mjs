@@ -346,7 +346,7 @@ class World {
     };
   }
 
-  // The host completeMergedWorktree builds (workflows/goal/pr-tool.ts:124).
+  // The host completeMergedWorktree builds (workflows/goal/pr-tool.ts:129).
   completionHost(s, w) {
     return this.m.host.ownedWorktreeCompletionHost(this.context(s, w), this.safety(s));
   }
@@ -617,12 +617,13 @@ const MOVES = {
     return push(world, st);
   },
 
-  // The PR merges at the head it was last pushed with. The real code never asks for it.
+  // The PR merges at the head it was last pushed with. The forge reports that head and the
+  // merged PR cleanup records it.
   async mergePr(world) {
     world.mergedOid = world.prHead;
   },
 
-  // completeMergedWorktree (workflows/goal/pr-tool.ts:103) without the Goal and PR lookups.
+  // completeMergedWorktree (workflows/goal/pr-tool.ts:104) without the Goal and PR lookups.
   async markComplete(world, st) {
     const w = pickTree(st);
     const record = await world.record(w);
@@ -635,6 +636,7 @@ const MOVES = {
         ref: PR.ref,
         repository: PR.repository,
         branch: record.branch,
+        head: world.mergedOid,
       });
     } catch (error) {
       return fail("mark-complete-refused", `${w}: ${message(error)}`);
@@ -724,6 +726,8 @@ async function remove(world, s, w) {
     // Merged PR cleanup, retried until it reaches cleaned (pr-tool.ts retryPendingMergedWorktrees).
     const host = world.completionHost(s, w);
     const result = await world.m.completion.cleanupCompletedWorktree(host, record.taskId);
+    // A branch with commits past the merged head is kept after its tree is removed.
+    if (["worktree-removed", "cleaned"].includes(result.phase)) return undefined;
     return result.blockedReason;
   }
   try {

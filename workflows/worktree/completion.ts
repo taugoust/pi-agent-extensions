@@ -34,8 +34,8 @@ export async function completionFlow(
       `${taskId}\n${record.path}\nBranch: ${record.branch}\n\n` +
         `${
           action === "complete"
-            ? `${reason}\n\nThis records the owner's judgment only; ` +
-              "it does not infer a merge or delete anything."
+            ? `${reason}\n\nThis records the owner's judgment only. ` +
+              "It does not infer a merge or delete anything."
             : "Removes this harness-created " +
               "checkout and its exact completed branch. Active users, remaining files (including " +
               "ignored files), changed identity, retained evidence or explicit retention block " +
@@ -61,7 +61,7 @@ export async function completionFlow(
       : await cleanupCompletedWorktree(host, taskId);
   ctx.ui.notify(
     result.blockedReason
-      ? `Completion retained; cleanup blocked: ${result.blockedReason}`
+      ? `Completion retained. Cleanup blocked: ${result.blockedReason}`
       : `Owned worktree ${taskId}: ${result.phase}`,
     result.blockedReason ? "warning" : "info",
   );
