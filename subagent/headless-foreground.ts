@@ -80,6 +80,7 @@ import {
   tuiWorkerLaunchContract,
   prepareReapBudget,
   verificationBudget,
+  runningWorkerJobs,
 } from "./tui-worker-tmux.ts";
 import { deliverMode, type ModeDelivery, type ModeTarget } from "./operator-mode.ts";
 import {
@@ -2171,15 +2172,33 @@ export class HeadlessForegroundManager {
     await this.observerFlight?.catch(() => undefined);
     await this.queue.catch(() => undefined);
     await Promise.allSettled([...this.activeLaunches, ...this.inFlight]);
-    if (cancelForeground && this.owner)
-      for (const group of this.groups.values())
-        if (group.owner === this.owner) await this.stopGroup(group, true);
-    if (this.ownerLock) {
-      try {
-        const lock = readPrivateJson(this.ownerLock) as any;
-        if (lock.pid === process.pid && lock.token === this.ownerToken) unlinkSync(this.ownerLock);
-      } catch {}
-      this.ownerLock = undefined;
+    try {
+      if (cancelForeground && this.owner)
+        for (const group of this.groups.values()) {
+          if (group.owner !== this.owner) continue;
+          group.cancelled = true;
+          for (const child of group.children) {
+            try {
+              await this.stopGroup(group, true, child);
+            } catch (error) {
+              child.error = String(error).slice(0, 2000);
+              try {
+                this.persist(group);
+              } catch {
+                // A failed state write must not strand the other workers or owner lock.
+              }
+            }
+          }
+        }
+    } finally {
+      if (this.ownerLock) {
+        try {
+          const lock = readPrivateJson(this.ownerLock) as any;
+          if (lock.pid === process.pid && lock.token === this.ownerToken)
+            unlinkSync(this.ownerLock);
+        } catch {}
+        this.ownerLock = undefined;
+      }
     }
   }
   private task(group: Group, child: Child): ForegroundTask {
@@ -2674,7 +2693,9 @@ export class HeadlessForegroundManager {
       if ((await this.runtimeState(manifest)) !== "dead")
         throw new Error("Headless Pi runtime exit could not be verified");
     }
-    this.verifyCleanupProof(child, manifest);
+    stopWorkerLeftovers(child.childId);
+    if (runtime === "dead") await this.verifyDeadCleanup(child, manifest, options);
+    else this.verifyCleanupProof(child, manifest);
     if (child.spec.cleanupWorktreesOnReap === true || child.cleanupWorktreeRequested === true)
       await this.reconcileWorktrees(group, child, options);
     atomicPrivateJson(new TuiWorkerStore(child.directory).path("reaped.json"), {
@@ -2685,7 +2706,6 @@ export class HeadlessForegroundManager {
       runtimeProcessToken: manifest.runtimeProcessToken,
       reapedAt: new Date().toISOString(),
     });
-    stopWorkerLeftovers(child.childId);
     child.status = child.stopRequested ? "cancelled" : "reaped";
     child.reaped = true;
     child.workerAlive = false;
@@ -2733,6 +2753,25 @@ export class HeadlessForegroundManager {
         /* Retain the original refusal even when evidence storage fails. */
       }
       throw error;
+    }
+  }
+  private async verifyDeadCleanup(
+    child: Child,
+    manifest: HeadlessWorkerManifest,
+    options: { force?: true },
+  ): Promise<void> {
+    try {
+      this.verifyCleanupProof(child, manifest);
+    } catch (error) {
+      const state = new TuiWorkerStore(child.directory).readState(false);
+      const noCleanupRecord =
+        !state.sealed && state.reapReservation === undefined && state.jobCleanup === undefined;
+      if (!options.force && !noCleanupRecord) throw error;
+      const running = await runningWorkerJobs(manifest.sessionFile, true);
+      if (running?.length)
+        throw new Error(
+          `Worker still owns running jobs (${running.join(", ")}). Resolve them before reap`,
+        );
     }
   }
   private verifyCleanupProof(child: Child, manifest: HeadlessWorkerManifest): void {
