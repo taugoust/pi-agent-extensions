@@ -290,15 +290,14 @@ export class TuiWorkerServer {
     }
     this.verificationAbort?.abort();
     this.verificationGeneration++;
-    if (
-      this.manifest.verification?.length &&
-      !this.verificationFlight &&
-      !this.hasOpenVerificationDispatch()
-    )
-      this.state.verification = initialVerification(
-        this.verificationIdentity(),
-        this.manifest.verification,
-      );
+    if (this.manifest.verification?.length && !this.verificationFlight) {
+      if (this.hasOpenVerificationDispatch()) this.state.verification!.status = "interrupted";
+      else
+        this.state.verification = initialVerification(
+          this.verificationIdentity(),
+          this.manifest.verification,
+        );
+    }
     this.activityGeneration++;
     this.runningGeneration++;
     for (const check of this.idleWaiters) check();

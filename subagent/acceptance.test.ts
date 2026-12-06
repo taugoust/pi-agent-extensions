@@ -450,8 +450,10 @@ for (const replacement of ["turn", "verify"] as const) {
       await worker.verify();
       const prior = store.readState().verification!;
       assert.equal(prior.runs[0].dispatchState, "cleanup-pending");
-      if (replacement === "turn") worker.running(true);
-      else await worker.verify().catch(() => undefined);
+      if (replacement === "turn") {
+        worker.running(true);
+        prior.status = "interrupted";
+      } else await worker.verify().catch(() => undefined);
       assert.deepEqual(store.readState().verification, prior);
       assert.equal(s.starts, 1);
       worker.settled({ assistant: { content: "interim report" } });
