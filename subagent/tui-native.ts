@@ -1659,6 +1659,20 @@ export class TuiNativeManager {
           (child) => child.taskId === record.taskId && child.childId === record.childId,
         );
         if (!creator || creator.reaped !== true) return false;
+        const users = [record, ...(record.borrowers ?? [])];
+        const hasReapedProof = (user: WorktreeIdentity) =>
+          groups.some(
+            (other) =>
+              other.owner === user.ownerSessionId &&
+              other.children.some(
+                (child) =>
+                  child.taskId === user.taskId &&
+                  child.childId === user.childId &&
+                  child.reaped === true &&
+                  !active(child),
+              ),
+          );
+        if (users.some((user) => !hasReapedProof(user))) return false;
         return !groups.some((other) =>
           other.children.some((child) => {
             if (child.reaped === true && !active(child)) return false;
