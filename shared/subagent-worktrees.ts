@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { tryWorktreeLock } from "./worktree-lock.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -445,51 +446,10 @@ async function acquireRepositoryAllocation(repository: string, signal?: AbortSig
   const deadline = Date.now() + 60_000;
   while (true) {
     signal?.throwIfAborted();
-    try {
-      await fs.mkdir(lock, { mode: 0o700 });
-      const identity = await fs.lstat(lock);
-      if (
-        !identity.isDirectory() ||
-        identity.isSymbolicLink() ||
-        (identity.mode & 0o777) !== 0o700 ||
-        identity.uid !== process.getuid?.()
-      )
-        throw new Error("Repository allocation lock identity is unsafe");
-      return async () => {
-        const current = await fs.lstat(lock);
-        if (
-          !current.isDirectory() ||
-          current.isSymbolicLink() ||
-          current.dev !== identity.dev ||
-          current.ino !== identity.ino ||
-          current.birthtimeMs !== identity.birthtimeMs
-        )
-          throw new Error("Repository allocation lock identity changed. Operator review required");
-        await fs.rmdir(lock);
-      };
-    } catch (error: any) {
-      if (error.code !== "EEXIST") throw error;
-      let existing;
-      try {
-        existing = await fs.lstat(lock);
-      } catch (inspectError: any) {
-        if (inspectError.code === "ENOENT") continue;
-        throw inspectError;
-      }
-      if (
-        !existing.isDirectory() ||
-        existing.isSymbolicLink() ||
-        (existing.mode & 0o777) !== 0o700 ||
-        existing.uid !== process.getuid?.()
-      )
-        throw new Error("Repository allocation lock is unsafe. Operator review required");
-      if (Date.now() >= deadline)
-        throw new Error(
-          "Repository allocation is locked. Wait or review interrupted operation (stale locks " +
-            "are never stolen)",
-        );
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    const release = await tryWorktreeLock(lock);
+    if (release) return release;
+    if (Date.now() >= deadline) throw new Error(`Repository allocation is locked. Inspect ${lock}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 async function waitForAllocation(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
@@ -579,21 +539,13 @@ export async function serialized<T>(
         stat.uid !== process.getuid?.()
       )
         throw new Error("Worktree ownership registry unavailable");
-      // Never steal a stale lock: interruption requires explicit operator review.
       const lock = `${key}.lock`;
-      try {
-        await fs.mkdir(lock, { mode: 0o700 });
-      } catch (error: any) {
-        if (error.code === "EEXIST")
-          throw new Error(
-            "Worktree ownership mutation is locked. Wait or review interrupted operation",
-          );
-        throw error;
-      }
+      const release = await tryWorktreeLock(lock);
+      if (!release) throw new Error(`Worktree ownership mutation is locked. Inspect ${lock}`);
       try {
         return await action();
       } finally {
-        await fs.rmdir(lock);
+        await release();
       }
     });
   queues.set(key, next);

@@ -58,7 +58,6 @@ import {
   watch,
   existsSync,
   readFileSync,
-  readlinkSync,
   writeFileSync,
   unlinkSync,
   openSync,
@@ -75,7 +74,12 @@ import {
   rmdirSync,
 } from "node:fs";
 import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "node:path";
-import { hostname } from "node:os";
+import {
+  processOwnerEnvironment,
+  processOwnerIdentity,
+  processOwnerIsLive,
+  processStartToken,
+} from "../shared/process-owner.ts";
 import { validateAcceptance, validateTaskOutcome } from "./outcome.ts";
 import {
   validateVerification,
@@ -662,12 +666,7 @@ export class TuiNativeManager {
   private observerLeases = new Map<string, NativeOwnerLock>();
   private resuming = new Set<string>();
   private processToken(pid: number): string | undefined {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      return `${pid}:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`;
-    } catch {
-      return undefined;
-    }
+    return processStartToken(pid);
   }
   private groupLimit: number;
   private routingEnvironment: (model?: string) => Record<string, string>;
@@ -1017,78 +1016,19 @@ export class TuiNativeManager {
     );
   }
   private ownerRecord(owner: string) {
-    const processToken = this.processToken(process.pid);
-    const machineId = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
-      .map((path) => {
-        try {
-          return readFileSync(path, "utf8").trim();
-        } catch {
-          return "";
-        }
-      })
-      .find(Boolean);
-    const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    const pidNamespace = readlinkSync("/proc/self/ns/pid");
-    const hostIdentity = machineId || (bootId ? `boot:${bootId}` : "");
-    if (!processToken || !hostIdentity || !bootId || !pidNamespace)
-      throw new Error("Native owner identity unavailable");
     return {
+      ...processOwnerIdentity(),
       ownerKey: basename(this.ownerLockPath(owner)).slice("owner-".length, -".lock".length),
-      hostname: hostname(),
-      machineId: hostIdentity,
-      bootId,
-      pidNamespace,
-      pid: process.pid,
-      processToken,
       nonce: randomBytes(16).toString("hex"),
     };
   }
   private ownerProcessIsLive(record: any): boolean {
-    const current = this.ownerRecordEnvironment();
-    if (
-      !record ||
-      record.hostname !== current.hostname ||
-      record.machineId !== current.machineId ||
-      !record.machineId ||
-      !record.bootId ||
-      !record.pidNamespace ||
-      !Number.isSafeInteger(record.pid) ||
-      typeof record.processToken !== "string"
-    )
-      return true;
-    if (record.bootId !== current.bootId) return false;
-    if (record.pidNamespace !== current.pidNamespace) return true;
-    const observed = this.processToken(record.pid);
-    if (observed) return observed === record.processToken;
-    try {
-      process.kill(record.pid, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code !== "ESRCH";
-    }
+    return processOwnerIsLive(record, this.ownerRecordEnvironment(), (pid) =>
+      this.processToken(pid),
+    );
   }
   private ownerRecordEnvironment() {
-    let machineId = "";
-    for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-      try {
-        machineId = readFileSync(path, "utf8").trim();
-      } catch {}
-      if (machineId) break;
-    }
-    let bootId = "";
-    let pidNamespace = "";
-    try {
-      bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-      pidNamespace = readlinkSync("/proc/self/ns/pid");
-    } catch {}
-    // Matching boot UUIDs identify the same running kernel even in sandboxes
-    // without machine-id. A different boot remains unknown and is never reclaimed.
-    return {
-      hostname: hostname(),
-      machineId: machineId || (bootId ? `boot:${bootId}` : ""),
-      bootId,
-      pidNamespace,
-    };
+    return processOwnerEnvironment();
   }
   private ownerLockSnapshot(lock: string): { name: string; record: any; contents: string } {
     const info = lstatSync(lock);
