@@ -10,16 +10,6 @@
     "issue": "#382"
   },
   {
-    "adapter": "worker",
-    "rule": "unlaunched-intent-never-resolves",
-    "issue": "#383"
-  },
-  {
-    "adapter": "worker",
-    "rule": "reaped-job-never-resolves",
-    "issue": "#383"
-  },
-  {
     "adapter": "pass",
     "rule": "new-turn-drops-open-dispatch",
     "issue": "#382"
@@ -28,10 +18,5 @@
     "adapter": "worker",
     "rule": "dropped-dispatch-job-never-reaped",
     "issue": "#382"
-  },
-  {
-    "adapter": "worker",
-    "rule": "reap-blocked-by-stuck-dispatch",
-    "issue": "#383"
   }
 ]
