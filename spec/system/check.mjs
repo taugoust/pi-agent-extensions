@@ -174,11 +174,18 @@ for (const mutation of mutations) {
     const stale = mutation.replace.some(([find]) => source.split(find).length !== 2);
     for (const [find, replace] of mutation.replace) source = source.replace(find, replace);
     writeFileSync(path, source);
-    const caught = stale
-      ? "target changed"
-      : simulate(mutation.invariant, dir, mutation.init) === "violated"
-        ? "caught"
-        : "missed";
+    let caught;
+    if (stale) caught = "target changed";
+    else if (mutation.test) {
+      const result = quint(
+        ["test", "systemScenarios.qnt", "--match", mutation.test, "--backend", "rust"],
+        dir,
+      );
+      caught = result.status === 0 ? "missed" : "caught";
+    } else {
+      caught =
+        simulate(mutation.invariant, dir, mutation.init) === "violated" ? "caught" : "missed";
+    }
     record("mutation", mutation.name, "caught", caught);
   } finally {
     rmSync(dir, { recursive: true, force: true });

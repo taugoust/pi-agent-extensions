@@ -134,7 +134,7 @@ module lifecycleRefinement {
   }
   action snapshot = all {
     lc::s' = lc::s, lc::last' = lc::last, before' = before,
-    allowed' = rs::stepAllowed(abs(before), abs(lc::s)), observed' = true,
+    allowed' = rs::lifecycleStepAllowed(abs(before), abs(lc::s)), observed' = true,
     abstractBefore' = abs(before), abstractAfter' = abs(lc::s),
   }
 
