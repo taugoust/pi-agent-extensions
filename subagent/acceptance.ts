@@ -637,9 +637,7 @@ export async function runVerification(
             `Inspect retained job ${run.jobId ?? "(dispatch unconfirmed)"}`,
         );
     }
-    if (signal?.aborted) {
-      run.status = "cancelled";
-    }
+    if (signal && signal.aborted) run.status = "cancelled";
     if (run.status !== "passed") break;
   }
   record.status = !gates.length
