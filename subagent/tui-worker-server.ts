@@ -272,6 +272,21 @@ export class TuiWorkerServer {
     this.state.events = this.state.events.slice(-256);
     this.persist();
   }
+  /** Only deliberate input can release a parent's cancellation. */
+  explicitInput(newTurn = false): boolean {
+    if (!this.cancelInProgress && !this.sealed && !this.preparingReap) {
+      delete this.state.parentCancelledIdle;
+      delete this.state.turnsCancelled;
+    }
+    return this.running(newTurn);
+  }
+  private hasOpenVerificationDispatch(): boolean {
+    return !!this.state.verification?.runs.some(
+      (run) =>
+        !["cleaned", "not-dispatched"].includes(run.dispatchState ?? "") &&
+        !!(run.jobId || run.dispatchId),
+    );
+  }
   /** Call synchronously from input/before_agent_start, before awaiting anything. */
   running(newTurn = false, reportWake = false): boolean {
     if (this.preparingReap) {
@@ -279,17 +294,25 @@ export class TuiWorkerServer {
       void this.adapter.abort();
       return false;
     }
-    if (this.sealed) {
+    if (
+      this.sealed ||
+      this.cancelInProgress ||
+      this.state.turnsCancelled ||
+      this.state.parentCancelledIdle
+    ) {
       void this.adapter.abort();
       return false;
     }
     this.verificationAbort?.abort();
     this.verificationGeneration++;
-    if (this.manifest.verification?.length && !this.verificationFlight)
-      this.state.verification = initialVerification(
-        this.verificationIdentity(),
-        this.manifest.verification,
-      );
+    if (this.manifest.verification?.length && !this.verificationFlight) {
+      if (this.hasOpenVerificationDispatch()) this.state.verification!.status = "interrupted";
+      else
+        this.state.verification = initialVerification(
+          this.verificationIdentity(),
+          this.manifest.verification,
+        );
+    }
     this.activityGeneration++;
     this.runningGeneration++;
     for (const check of this.idleWaiters) check();
@@ -314,7 +337,6 @@ export class TuiWorkerServer {
       this.state.verificationReport = undefined;
     }
     this.state.active = true;
-    delete this.state.parentCancelledIdle;
     this.state.phase = "running";
     this.event("running");
     return true;
@@ -628,6 +650,8 @@ export class TuiWorkerServer {
     const gates = validateVerification(this.manifest.verification);
     if (!gates.length) throw new Error("No verification gates are configured");
     const existing = this.verificationFlight;
+    if (!existing && this.hasOpenVerificationDispatch())
+      throw new Error("Verification cleanup must finish before starting another check");
     const priorGeneration = this.verificationGeneration;
     if (!existing) void this.startVerification().catch(() => undefined);
     const flight = this.verificationFlight;
@@ -871,6 +895,7 @@ export class TuiWorkerServer {
         this.state.phase === "settled" &&
         !this.state.active &&
         !queuedPrompts &&
+        this.idleDecisions.size === 0 &&
         (!this.manifest.verification?.length || verification?.status === "passed") &&
         (activeJobs ?? 0) <= 0 &&
         !this.state.waitingReport &&
@@ -1294,14 +1319,7 @@ export class TuiWorkerServer {
         );
       return accepted;
     }
-    if (
-      r.operation === "prepare_reap" &&
-      this.state.verification?.runs.some(
-        (run) =>
-          !["cleaned", "not-dispatched"].includes(run.dispatchState ?? "") &&
-          (run.jobId || run.dispatchId),
-      )
-    )
+    if (r.operation === "prepare_reap" && this.hasOpenVerificationDispatch())
       return fail(
         "verification_cleanup_incomplete",
         "Unresolved verification dispatch/evidence blocks recursive reap. Recover the supervised " +
@@ -1429,7 +1447,7 @@ export class TuiWorkerServer {
         // through the TUI before_agent_start hook. Invalidate the previous turn's
         // checkpoint immediately before sending, after interrupt/authority checks
         // so a known refusal preserves the old terminal report and outcome.
-        this.running(true);
+        this.explicitInput(true);
         this.adapter.send(
           r.message,
           r.operation === "user_prompt" ? "steer" : r.mode === "follow_up" ? "follow_up" : "steer",
@@ -1489,27 +1507,35 @@ export class TuiWorkerServer {
             this.queuedPromptInFlight.size > 0
           )
             return fail("busy", "Idle-only cancellation refused while worker needs attention");
-          let cancelledJobs: number;
+          this.cancelInProgress = true;
           try {
-            cancelledJobs = await cancelOwnedJobs();
-          } catch (error) {
-            return cancellationFailure(error);
+            this.state.parentCancelledIdle = true;
+            this.state.turnsCancelled = true;
+            this.inhibitAutoContinuation();
+            this.cancelPendingIdleDecisions();
+            let cancelledJobs: number;
+            try {
+              cancelledJobs = await cancelOwnedJobs();
+            } catch (error) {
+              return cancellationFailure(error);
+            }
+            this.event("cancelled");
+            data = { ...(await this.snapshot()), idleOnly: true, cancelledJobs };
+          } finally {
+            this.cancelInProgress = false;
           }
-          this.inhibitAutoContinuation();
-          this.state.parentCancelledIdle = true;
-          this.event("cancelled");
-          data = { ...(await this.snapshot()), idleOnly: true, cancelledJobs };
           break;
         }
         this.cancelInProgress = true;
         try {
           this.failQueuedPrompts();
+          this.state.turnsCancelled = true;
           this.inhibitAutoContinuation();
           const verificationCancellationPending = !!this.verificationFlight;
           this.verificationAbort?.abort();
           // Cancellation acknowledges the abort request immediately. The gate
           // flight owns its supervised cleanup and keeps reap blocked until done.
-          this.cancelPendingIdleDecisions(new Error("Worker cancelled by parent"));
+          this.cancelPendingIdleDecisions();
           await this.adapter.clearQueue?.();
           await this.adapter.abort();
           let cancelledJobs: number;
@@ -1599,16 +1625,16 @@ export class TuiWorkerServer {
     this.persist();
     return response;
   }
-  private cancelPendingIdleDecisions(reason: Error): void {
+  private cancelPendingIdleDecisions(): void {
     for (const [id, waiter] of this.idleDecisions) {
       this.idleDecisions.delete(id);
       this.idleDecisionHistory.delete(id);
       try {
         this.event("idle_decision_cancelled", { requestId: id });
       } catch {
-        /* Cancellation must still reject the waiter. */
+        /* Cancellation must still release the admission lane. */
       }
-      waiter.reject(reason);
+      waiter.resolve("cancel");
     }
   }
   async requestIdleDecision(
@@ -2119,17 +2145,7 @@ export class TuiWorkerServer {
     this.verificationAbort?.abort();
     if (this.verificationFlight) await this.verificationFlight.catch(() => undefined);
     for (const check of this.idleWaiters) check();
-    for (const [id, waiter] of this.idleDecisions) {
-      this.idleDecisionHistory.delete(id);
-      try {
-        this.event("idle_decision_cancelled", { requestId: id });
-      } catch {
-        /* Shutdown still rejects the waiter. */
-      }
-      waiter.reject(new Error("Worker is shutting down"));
-    }
-    this.idleDecisions.clear();
-    this.idleDecisionHistory.clear();
+    this.cancelPendingIdleDecisions();
     if (this.interactionWaiters.size) {
       const error = new Error("Headless worker is shutting down");
       for (const [id, waiter] of this.interactionWaiters) {

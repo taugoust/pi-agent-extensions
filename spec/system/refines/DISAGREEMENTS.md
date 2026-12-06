@@ -11,7 +11,7 @@ fields with multiplicity, and the affected workers' phase and Goal transitions. 
 one worker changing from a child and its parent changing together.
 
 There are 2 repaired mapping mistakes and 10 repaired system model mistakes. Remaining differences
-are 6 design changes, no open questions and 1 mapping limit. Counts refer to entries below, not the
+are 5 design changes, no open questions and 1 mapping limit. Counts refer to entries below, not the
 narrow fingerprints in the expected file.
 
 ## Repaired mapping mistakes
@@ -146,13 +146,17 @@ user chose subtree cancellation. Evidence `spec/lifecycle/goals.qnt:105`,
 `spec/lifecycle/goals.qnt:111`, `spec/lifecycle/goals.qnt:118`, `spec/lifecycle/goals.qnt:159`,
 `spec/lifecycle/attempts.qnt:181` and `spec/system/systemState.qnt:161`.
 
-### D3. Worker reap must reap its jobs too
+### D3. Worker reap must reap its jobs too. Repaired
 
-Move `reap`. Before `worker = Finished` or Cancelled, with an ended job. After `worker = Reaped`,
-but the job remains JobEnded. The system's reap also makes that job JobReaped and closes its pane.
-Draining a watch or cancelling running jobs is not the same as reaping the job. Evidence
-`spec/lifecycle/attempts.qnt:265`, `spec/lifecycle/jobs.qnt:55` and
-`spec/system/systemState.qnt:176`.
+Move `reap` now makes every owned job JobReaped, matching system rule 9. Native worker cleanup
+cancels jobs after proven death and retains their output before reaping their records and panes. The
+two D3 expected fingerprints are removed.
+
+Reaping an older attempt can leave the projected current worker unchanged while cleaning up several
+old jobs. This exact atomic batch refines a sequence of guarded system job reaps. Every intermediate
+state must pass the original one-move relation. The complete result must equal the projected
+post-state. Workers, trees and unrelated job fields cannot change. A planted mutation that hides an
+extra worker change is rejected by the scenario tests.
 
 ### D4. A first turn can settle before the Goal launch commits
 
@@ -184,6 +188,13 @@ change was needed for that decision. These cases are lifecycle design changes. E
 `spec/lifecycle/attempts.qnt:278`, `spec/lifecycle/jobs.qnt:30`, `spec/lifecycle/jobs.qnt:39`,
 `spec/system/systemState.qnt:222`, `spec/system/systemState.qnt:333` and
 `spec/system/systemState.qnt:403`.
+
+Correcting the lifecycle worktree cleanup guards exposed two more D5 contexts in the default walks.
+An abandoned launching child can also finish a Waiting parent with an Active Goal, or cancel a
+Waiting parent with a Complete Goal. The expected file records only those two exact `abandon`
+fingerprints. The same parent transitions were already reviewed for `launchFail`, and other Goal
+contexts were already reviewed for `abandon`. They still require the parent's new turn in the system
+model. This adds no new design exception.
 
 ### D6. Unmerged or uncommitted work needs explicit recorded force
 

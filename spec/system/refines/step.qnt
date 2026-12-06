@@ -13,6 +13,25 @@ module refinementStep {
   pure def allows(name: str, guard: bool, after: S, target: S): bool =
     guard and view(after) == target
 
+  // Atomic cleanup may contain several job reaps, but no other change. Each intermediate
+  // state must still pass the original one-move relation below.
+  pure def composes(name: str, valid: bool, result: S, target: S): bool =
+    valid and result == target
+
+  pure def jobReapBatch(a: S, b: S): bool = {
+    val changed = JOBS.filter(j => job(a, j) != job(b, j))
+    val proof = changed.fold((true, a), (acc, j) => {
+      val after = doUserReapJob(acc._2, j)
+      (acc._1 and job(acc._2, j).phase == JobEnded
+        and canUserReapJob(acc._2, j) and stepAllowed(acc._2, after), after)
+    })
+    composes("jobReapBatch", changed.size() > 1 and proof._1
+      and proof._2.workers == a.workers and proof._2.trees == a.trees, proof._2, b)
+  }
+
+  pure def lifecycleStepAllowed(a: S, b: S): bool =
+    stepAllowed(a, b) or jobReapBatch(a, b)
+
   // Every core move has a named branch here. Parameters are existential, not actor-preserving.
   pure def stepAllowed(a: S, b: S): bool = {
     val target = view(b)
