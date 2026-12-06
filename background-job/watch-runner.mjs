@@ -345,6 +345,17 @@ function finish(w, file, emit, backlog = false) {
       }
     } catch {}
   }
+  if (!backlog && w.status === "running" && w.jobOutput && w.resultPath) {
+    const directory = path.dirname(w.resultPath);
+    if (!fs.existsSync(w.resultPath) && !fs.existsSync(path.join(directory, "metadata.json"))) {
+      const receipt = path.join(
+        path.dirname(directory),
+        `.${path.basename(directory)}.removal.json`,
+      );
+      emit("terminal", { status: fs.existsSync(receipt) ? "reaped" : "lost", exit_code: null });
+      w.status = "completed";
+    }
+  }
   saveWatch(file, w);
   return w;
 }
