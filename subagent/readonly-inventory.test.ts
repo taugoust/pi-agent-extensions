@@ -139,15 +139,17 @@ test("legacy and malformed live status cannot bless retained inventory", async (
   const f = await inventoryFixture("parent", "c");
   try {
     const snapshot = f.server.snapshot.bind(f.server);
+    f.server.snapshot = async () => ({ ...(await snapshot()), retained: true });
+    assert.equal((await f.rows())[0].stale, true);
     f.server.snapshot = () => ({ active: true });
     assert.equal((await f.rows())[0].stale, true, "legacy identity is not live evidence");
-    f.server.snapshot = () => ({ ...snapshot(), attempt: 99 });
+    f.server.snapshot = async () => ({ ...(await snapshot()), attempt: 99 });
     assert.equal((await f.rows())[0].stale, true, "foreign attempt cannot supply freshness");
     f.server.snapshot = snapshot;
     f.server.settled({ timestamp: new Date().toISOString(), assistant: { content: [] } });
     f.child.state = "completed";
     assert.equal((await f.rows())[0].stale, true, "unobserved retained report is not fresh");
-    f.child.report = f.server.snapshot().lastReport;
+    f.child.report = (await f.server.snapshot()).lastReport;
     assert.equal(
       (await f.rows())[0].stale,
       false,

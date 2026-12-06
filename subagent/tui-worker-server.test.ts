@@ -9,6 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import net from "node:net";
 import { AdmissionLane } from "../idle-context-warning/admission.ts";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { processIdentity } from "./tui-worker-tmux.ts";
 import { createHash } from "node:crypto";
 import { TuiWorkerStore, readPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -112,6 +115,54 @@ test("mixed yield and terminal read leave a tool-only delivered outcome complete
   }
 });
 
+test("accepted delivery waits for the parent's idle decision", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-accepted-idle-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = { ...manifestAt(directory), acceptance: ["finish"] };
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    worker.running(true);
+    await worker.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Finished",
+      acceptance: [{ criterion: "finish", status: "passed", evidence: "done" }],
+      artifacts: [],
+      remaining: [],
+    });
+    worker.settled({ assistant: { stopReason: "stop", content: [] } });
+    const status = () => worker.handle(workerRequest(manifest, { operation: "status" }));
+    assert.equal((await status()).data.accepted_delivery, true);
+    const decision = worker.requestIdleDecision({
+      model: "provider/model",
+      idleMinutes: 31,
+      contextPercent: 70,
+    });
+    void decision.catch(() => undefined);
+    const pending = (await status()).data;
+    assert.equal(pending.active, true);
+    assert.equal(pending.accepted_delivery, false);
+    await worker.handle(
+      workerRequest(manifest, {
+        operation: "idle_decision",
+        decisionRequestId: pending.idleDecision.requestId,
+        choice: "ignore",
+      }),
+    );
+    assert.equal(await decision, "ignore");
+    assert.equal((await status()).data.accepted_delivery, true);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a delivered Goal outcome after tool-use settlement is not latched waiting", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-goal-settlement-"));
   const store = new TuiWorkerStore(directory);
@@ -167,6 +218,94 @@ test("worker status includes the authenticated owned active-job snapshot", async
     assert.equal((status.data as any).active, false);
   } finally {
     await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("stopped worker status reads its saved record after cancel", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-stopped-status-"));
+  const workerProcess = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  await once(workerProcess, "spawn");
+  const store = new TuiWorkerStore(directory);
+  const manifest = {
+    ...manifestAt(directory),
+    panePid: workerProcess.pid!,
+    paneProcessToken: await processIdentity(workerProcess.pid!),
+  };
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => 0,
+    cancelOwnedJobs: async () => 0,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    await worker.start();
+    const outcome = store.artifact("outcome", 1, { state: "partial", summary: "kept" });
+    worker.state.lastOutcome = outcome;
+    assert.equal((await callTuiWorker(manifest, { operation: "cancel" })).ok, true);
+    await worker.close();
+    await assert.rejects(callTuiWorker(manifest, { operation: "status" }), { code: "ENOENT" });
+    const exited = once(workerProcess, "exit");
+    workerProcess.kill("SIGKILL");
+    await exited;
+    const status = await callTuiWorker(manifest, { operation: "status" });
+    assert.equal(status.ok, true);
+    const data = status.data as any;
+    assert.equal(data.retained, true);
+    assert.equal(data.lastOutcome, outcome);
+    assert.ok(data.events.some((event: any) => event.kind === "cancelled"));
+    assert.equal(data.readyForPrompts, false);
+    assert.equal(data.accepted_delivery, false);
+    assert.equal(data.pid, undefined);
+    assert.equal(data.liveText, undefined);
+    assert.equal(validateLiveStatus(status, manifest), undefined);
+    assert.equal(
+      validateLiveStatus(
+        { ...status, data: { ...data, liveText: "cached", readyForPrompts: true } },
+        manifest,
+      ),
+      undefined,
+    );
+    await assert.rejects(
+      callTuiWorker(manifest, {
+        operation: "prompt",
+        mode: "follow_up",
+        message: "Do not replay",
+      }),
+      { code: "ENOENT" },
+    );
+    await assert.rejects(
+      callTuiWorker({ ...manifest, controlToken: "f".repeat(64) }, { operation: "status" }),
+      { code: "ENOENT" },
+    );
+    await assert.rejects(
+      callTuiWorker({ ...manifest, attempt: manifest.attempt + 1 }, { operation: "status" }),
+      { code: "ENOENT" },
+    );
+  } finally {
+    await worker.close();
+    if (workerProcess.exitCode === null && workerProcess.signalCode === null) {
+      const exited = once(workerProcess, "exit");
+      workerProcess.kill("SIGKILL");
+      await exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("status keeps the transport error when worker liveness is unknown", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-unknown-status-"));
+  try {
+    const manifest = manifestAt(directory);
+    const store = new TuiWorkerStore(directory);
+    store.writeManifest(manifest);
+    await assert.rejects(callTuiWorker(manifest, { operation: "status" }), { code: "ENOENT" });
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });

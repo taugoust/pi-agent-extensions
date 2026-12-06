@@ -54,7 +54,7 @@ export function validateLiveStatus(
     throw new Error("Invalid live status envelope");
   const data = response.data;
   // Old loaded worker: retained transcript only.
-  if (matchesIdentity(data, manifest) === "legacy") return undefined;
+  if (matchesIdentity(data, manifest) === "legacy" || data.retained === true) return undefined;
   if (
     !safeSequence(response.sequence) ||
     !safeSequence(data.sequence) ||

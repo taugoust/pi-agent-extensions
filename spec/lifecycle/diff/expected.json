@@ -1,28 +1,8 @@
 [
   {
     "adapter": "worktrees",
-    "rule": "stale-lock-blocks",
-    "issue": "#366"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "registry-record-not-forgotten",
-    "issue": "#365"
-  },
-  {
-    "adapter": "worktrees",
     "rule": "borrow-refused",
     "issue": "#376"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "remove-refused-in-use",
-    "issue": "#377"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "remove-refused-branch-advanced",
-    "issue": "#377"
   },
   {
     "adapter": "goals",
@@ -52,28 +32,8 @@
     "explanation": "a watch left running by a job reap blocks its worker's later seal"
   },
   {
-    "adapter": "jobs",
-    "rule": "worker-death-leaves-job-running",
-    "issue": "#378"
-  },
-  {
-    "adapter": "attempts",
-    "rule": "crashed-headless-worker-not-reapable",
-    "issue": "#370"
-  },
-  {
     "adapter": "attempts",
     "rule": "headless-worker-exits-when-parent-dies",
     "design": "A headless worker ends with its parent on purpose. The model keeps it alive"
-  },
-  {
-    "adapter": "attempts",
-    "rule": "prompted-run-completion-not-notified",
-    "issue": "#379"
-  },
-  {
-    "adapter": "attempts",
-    "rule": "crashed-run-not-lost",
-    "issue": "#380"
   }
 ]

@@ -278,9 +278,40 @@ try {
     job_id: held.runs[0].jobId,
   });
   assert.equal(heldStatus.details.status, "completed");
+  await assert.rejects(
+    controller.resolveVerification(
+      held.runs[0].dispatchId,
+      "different command",
+      held.runs[0].jobId,
+    ),
+  );
   await recoverVerification(held, supervised, () => {});
   assert.equal(held.runs[0].stdout, "retained literal evidence");
   assert.equal(held.runs[0].dispatchState, "cleaned");
+  // Recover an intent absent from dispatch memory and a lost post-reap save.
+  const unlaunched = initialVerification(verifyIdentity, heldGates);
+  unlaunched.status = "checking";
+  unlaunched.runs = [
+    {
+      gate: heldGates[0],
+      status: "checking",
+      startedAt: new Date().toISOString(),
+      dispatchId: `verify:${verifyIdentity.workerEpoch}:${"f".repeat(24)}`,
+      dispatchState: "intent",
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      truncated: false,
+    },
+  ];
+  held.status = "checking";
+  held.runs[0].dispatchState = "cleanup-pending";
+  await recoverVerification(unlaunched, supervised, () => {});
+  await recoverVerification(held, supervised, () => {});
+  assert.deepEqual(
+    [unlaunched.runs[0].dispatchState, held.runs[0].dispatchState],
+    ["not-dispatched", "cleaned"],
+  );
   assert.equal(
     (await controller.execute("no-orphans", { action: "list", limit: 50 })).details.jobs.length,
     0,

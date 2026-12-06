@@ -112,7 +112,7 @@ export type CompletionContext = {
   /** Authenticated worker-controller observation used only by coordinator reap. */
   managedWorktreeActivity?: (path: string) => Promise<boolean>;
 };
-/** Terminal retained evidence is never inferred to be disposable from release alone. */
+/** Reaping proves the attempt ended. Its outcome alone is not retained worktree evidence. */
 export async function currentOwnerWorktreeSafety(ctx: CompletionContext, record: OwnedWorktree) {
   const owner = ctx.sessionManager.getSessionId(),
     service = harnessReadOnlyRegistry()?.subagents;
@@ -146,7 +146,10 @@ export async function currentOwnerWorktreeSafety(ctx: CompletionContext, record:
         throw new Error("Worker source identity changed");
       return {
         active: source.status === "running" || source.reaped !== true,
-        retained: source.status !== "completed",
+        retained: false,
+        ...(source.reaped !== true && source.status === "failed"
+          ? { activeReason: "Reap the failed attempt to allow cleanup." }
+          : {}),
       };
     }
     cursor = snapshot.nextCursor;
@@ -156,7 +159,7 @@ export async function currentOwnerWorktreeSafety(ctx: CompletionContext, record:
 }
 export type CompletionSafety = (
   record: OwnedWorktree,
-) => Promise<{ active: boolean; retained: boolean }>;
+) => Promise<{ active: boolean; retained: boolean; activeReason?: string }>;
 /** Identity is captured from a real command/service context, never from request data. */
 export type WorktreeReapHost = CompletionHost & {
   inspectForReap(
@@ -237,7 +240,7 @@ export function ownedWorktreeCompletionHost(
     let activityUnavailable: string | undefined;
     const extra = await safety(r).catch((error) => {
       if (!reservedRoot) activityUnavailable = error.message;
-      return { active: true, retained: false };
+      return { active: true, retained: false, activeReason: undefined };
     });
     let exists = true;
     try {
@@ -428,6 +431,7 @@ export function ownedWorktreeCompletionHost(
     }
     return {
       activityUnavailable,
+      activeReason: extra.activeReason,
       owned: true,
       released: r.released,
       retained: !!r.retain || r.state !== "ready" || !!r.error || (!reservedRoot && extra.retained),
