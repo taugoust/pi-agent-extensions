@@ -25,6 +25,8 @@ export type WorktreeCompletion = {
     ref: string;
     repository: string;
     branch: string;
+    /** The PR's head commit when it merged. Older records have none, so it is unknown. */
+    head?: string;
   };
 };
 export interface CompletionInspection {
@@ -69,6 +71,9 @@ export interface CompletionHost {
   authorizeCleanup?(): Promise<void>;
   /** Compare-and-delete exact ref with expected OID; refuse a checked-out branch. */
   deleteBranch(owner: string, task: string, expectedOid: string): Promise<void>;
+  /** True when the commit is the merged head or its ancestor. Without a head, true when the
+   * commit is in a remote default branch. */
+  commitMerged(owner: string, task: string, oid: string, head?: string): Promise<boolean>;
 }
 const MAX_DIAGNOSTIC_PATHS = 10;
 const MAX_DIAGNOSTIC_CHARS = 1200;
@@ -163,7 +168,49 @@ function validMergedPrIntent(value: unknown): value is NonNullable<WorktreeCompl
     /^\d+$/.test(intent.ref.slice(intent.repository.length + 1)) &&
     typeof intent.branch === "string" &&
     intent.branch.length > 0 &&
-    intent.branch.length <= 200
+    intent.branch.length <= 200 &&
+    (intent.head === undefined || isCommitOid(intent.head))
+  );
+}
+
+function isCommitOid(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{40,64}$/.test(value);
+}
+
+type MergedPrIntent = NonNullable<WorktreeCompletion["mergedPr"]>;
+
+function samePullRequest(left: MergedPrIntent, right: MergedPrIntent): boolean {
+  return (
+    left.goalId === right.goalId &&
+    left.ref === right.ref &&
+    left.repository === right.repository &&
+    left.branch === right.branch
+  );
+}
+
+/** The recorded intent with the head a later request learned, or undefined if they conflict. */
+function mergeIntent(recorded: MergedPrIntent, intent: MergedPrIntent) {
+  if (!samePullRequest(recorded, intent)) return undefined;
+  if (!intent.head || recorded.head === intent.head) return recorded;
+  if (recorded.head) return undefined;
+  return { ...recorded, head: intent.head };
+}
+
+/** Why a merged PR cleanup keeps the branch, or undefined when deleting it loses nothing. */
+async function unmergedBranch(
+  host: CompletionHost,
+  owner: string,
+  task: string,
+  marker: WorktreeCompletion,
+): Promise<string | undefined> {
+  const intent = marker.mergedPr;
+  if (!intent) return undefined;
+  if (await host.commitMerged(owner, task, marker.branchOid, intent.head)) return undefined;
+  if (intent.head)
+    return "The branch has commits that are not in the merged PR. The branch is kept.";
+  return (
+    "The merged PR head is unknown and the branch is not in the default branch. " +
+    "The branch is kept."
   );
 }
 
@@ -179,9 +226,13 @@ export async function requestMergedPrCleanup(
     if (!marker) throw new Error("Explicit completion is required before merged PR cleanup");
     validateWorktreeCompletion(marker, identity.ownerSessionId, task);
     if (marker.mergedPr) {
-      if (JSON.stringify(marker.mergedPr) !== JSON.stringify(intent))
-        throw new Error("Merged PR cleanup intent does not match the recorded request");
-      return marker;
+      const merged = mergeIntent(marker.mergedPr, intent);
+      if (!merged) throw new Error("Merged PR cleanup intent does not match the recorded request");
+      if (merged === marker.mergedPr) return marker;
+      const learned = { ...marker, mergedPr: merged };
+      validateWorktreeCompletion(learned, identity.ownerSessionId, task);
+      await host.save(learned);
+      return learned;
     }
     const requested = { ...marker, mergedPr: intent };
     validateWorktreeCompletion(requested, identity.ownerSessionId, task);
@@ -295,6 +346,8 @@ export async function cleanupCompletedWorktree(
       blocked = blocker(state, marker);
       if (blocked) return await persist({ blockedReason: blocked });
       if (state.branchOid) {
+        const kept = await unmergedBranch(host, identity.ownerSessionId, task, marker);
+        if (kept) return await persist({ blockedReason: kept });
         await host.authorizeCleanup?.();
         await host.deleteBranch(identity.ownerSessionId, task, marker.branchOid);
       }

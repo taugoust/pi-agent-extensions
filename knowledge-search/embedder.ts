@@ -41,7 +41,7 @@ function truncate(text: string, maxChars = 10000): string {
  */
 function summarizeErrors(errs: Set<string>, max = 3): string {
   const list = [...errs];
-  const shown = list.slice(0, max).join("; ");
+  const shown = list.slice(0, max).join(". ");
   return list.length > max ? `${shown} (+${list.length - max} more)` : shown;
 }
 

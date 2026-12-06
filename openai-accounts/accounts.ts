@@ -257,7 +257,7 @@ function publishRoutingProfile(
     owner.routingProviderId = providerId;
     if (
       owner.routingPublicationFailed &&
-      owner.error === "Session routing profile publication failed; requests are blocked."
+      owner.error === "Session routing profile publication failed. Requests are blocked."
     ) {
       owner.routingPublicationFailed = false;
       owner.error = undefined;
@@ -267,7 +267,7 @@ function publishRoutingProfile(
   } catch {
     owner.routingProfile = undefined;
     owner.routingPublicationFailed = true;
-    owner.error = "Session routing profile publication failed; requests are blocked.";
+    owner.error = "Session routing profile publication failed. Requests are blocked.";
     try {
       unlinkSync(owner.routingFile);
     } catch {
@@ -413,7 +413,7 @@ export default function accountsExtension(
         activeOwner !== owner ||
         !canMutateAccountState(owner.context, owner, providerId)
       )
-        throw new Error("Pi became busy or its account session changed; refresh and retry.");
+        throw new Error("Pi became busy or its account session changed. Refresh and retry.");
     };
     if (request.operation === "add") {
       let name = request.accountName?.trim() ?? "";
@@ -904,7 +904,7 @@ export default function accountsExtension(
     if (!configured) {
       if (ctx.model?.api === "pi-virtual")
         ctx.ui.notify(
-          "The selected virtual model has no configured physical session role; helper routing is " +
+          "The selected virtual model has no configured physical session role. Helper routing is " +
             "blocked.",
           "error",
         );
@@ -924,7 +924,7 @@ export default function accountsExtension(
       model.id !== configured.id
     ) {
       ctx.ui.notify(
-        `Configured session model ${providerId}/${configured.id} is unavailable; helper routing ` +
+        `Configured session model ${providerId}/${configured.id} is unavailable. Helper routing ` +
           `is blocked.`,
         "error",
       );
@@ -986,7 +986,7 @@ export default function accountsExtension(
         (mode.data?.mode === "inherit" &&
           (!Number.isSafeInteger(mode.data.revision) || mode.data.revision < 0)))
     )
-      throw new Error("Invalid branch inheritance mode; refusing fallback.");
+      throw new Error("Invalid branch inheritance mode. Refusing fallback.");
     const explicit =
       mode?.data?.mode === "explicit" || (!mode && !!latestBranchRoutingProfile(owner, ctx));
     setSessionRoutingOverride(ctx, explicit);
@@ -1110,7 +1110,7 @@ export default function accountsExtension(
           entry.data?.owner !== savedParent.data?.owner,
       )
     )
-      throw new Error("Conflicting persisted parent session identities; refusing fallback.");
+      throw new Error("Conflicting persisted parent session identities. Refusing fallback.");
     let parentRouting = savedParent
       ? {
           PI_SESSION_ROUTING_FILE: savedParent.data?.file,
@@ -1126,7 +1126,7 @@ export default function accountsExtension(
         typeof parentRouting.PI_SESSION_ROUTING_OWNER_SESSION !== "string" ||
         !parentRouting.PI_SESSION_ROUTING_OWNER_SESSION)
     )
-      throw new Error("Invalid persisted parent session routing identity; refusing fallback.");
+      throw new Error("Invalid persisted parent session routing identity. Refusing fallback.");
     const owner: SessionSelectionOwner = {
       context: ctx,
       parentRouting,
@@ -1430,20 +1430,20 @@ export default function accountsExtension(
     const previous = registry.getRegisteredProviderConfig("openai-codex");
     if (registry.getRegisteredNativeProvider("openai-codex"))
       throw new Error(
-        "Named accounts do not support a separately registered native OpenAI Codex provider; its " +
+        "Named accounts do not support a separately registered native OpenAI Codex provider. Its " +
           "registration was left untouched.",
       );
     const effectiveProvider = registry.getProvider("openai-codex");
     if (!effectiveProvider)
       throw new Error(
-        "Native OpenAI Codex provider is unavailable; request gate was not installed.",
+        "Native OpenAI Codex provider is unavailable. Request gate was not installed.",
       );
     const api = effectiveProvider
       .getModels()
       .find((model) => model.api === "openai-codex-responses")?.api;
     if (!api || (previous?.streamSimple && previous.api !== api))
       throw new Error(
-        "OpenAI Codex provider has an incompatible stream override; request gate was not " +
+        "OpenAI Codex provider has an incompatible stream override. Request gate was not " +
           "installed.",
       );
     const nativeProvider = registry.getRegisteredNativeProvider("openai-codex");
@@ -1554,7 +1554,7 @@ export default function accountsExtension(
               );
             } catch {
               throw new Error(
-                "OpenAI Codex account store could not verify the selected credential; request " +
+                "OpenAI Codex account store could not verify the selected credential. Request " +
                   "blocked.",
               );
             }
@@ -1854,7 +1854,7 @@ export default function accountsExtension(
             ? inherit
               ? "Following parent session account."
               : "Session account selection updated."
-            : "Session account could not be changed; refresh and retry while idle.",
+            : "Session account could not be changed. Refresh and retry while idle.",
           result.ok ? "info" : "warning",
         );
       },
@@ -2080,7 +2080,7 @@ function createAccountCommand(
               `${adapter.displayName}: ${status}\n${
                 settingsUrl ? `Official usage settings: ${settingsUrl}\n` : ""
               }` +
-                "Local credential status only; quota, billing and remote entitlement are not " +
+                "Local credential status only. Quota, billing and remote entitlement are not " +
                 "queried.",
               effectiveCredential === "unavailable" ? "warning" : "info",
             );
@@ -2250,7 +2250,7 @@ async function loginAccount(
       !canMutateAccountState(ctx, session, adapter.id) ||
       (session.selectionRevisions.get(adapter.id) ?? 0) !== selectionRevision
     ) {
-      ctx.ui.notify("The session became active or changed; the account was not saved.", "warning");
+      ctx.ui.notify("The session became active or changed. The account was not saved.", "warning");
       return;
     }
     let saved = false;
@@ -2269,7 +2269,7 @@ async function loginAccount(
     });
     if (!isCurrent()) return;
     if (!saved) {
-      ctx.ui.notify("The session became active or changed; the account was not saved.", "warning");
+      ctx.ui.notify("The session became active or changed. The account was not saved.", "warning");
       return;
     }
     credentialSaved = true;
@@ -2282,7 +2282,7 @@ async function loginAccount(
       (session.selectionRevisions.get(adapter.id) ?? 0) !== selectionRevision
     ) {
       ctx.ui.notify(
-        `Saved ${adapter.displayName} account "${parsed.name}"; choose it later while the ` +
+        `Saved ${adapter.displayName} account "${parsed.name}". Choose it later while the ` +
           `session is idle.`,
         "info",
       );
@@ -2365,14 +2365,14 @@ export async function switchAccount(
         (session.selectionRevisions.get(adapter.id) ?? 0) !== selectionRevision
       ) {
         ctx.ui.notify(
-          "Account selection changed or the session became active; retry /accounts.",
+          "Account selection changed or the session became active. Retry /accounts.",
           "warning",
         );
         return;
       }
       if (!(await selectPhysicalModel(session, adapter.id, false))) {
         ctx.ui.notify(
-          `No matching physical ${adapter.displayName} model is available; selection was not ` +
+          `No matching physical ${adapter.displayName} model is available. Selection was not ` +
             `changed.`,
           "error",
         );
@@ -2402,7 +2402,7 @@ export async function switchAccount(
     if (!activationIsCurrent()) return;
     if (result.status === "error") {
       ctx.ui.notify(
-        `Could not restore default Pi ${adapter.displayName} login; requests will fail closed: ` +
+        `Could not restore default Pi ${adapter.displayName} login. Requests will fail closed: ` +
           `${result.message}`,
         "error",
       );
@@ -2410,7 +2410,7 @@ export async function switchAccount(
     }
     if (!(await selectPhysicalModel(session, adapter.id))) {
       ctx.ui.notify(
-        `No matching physical ${adapter.displayName} model is available; account selection ` +
+        `No matching physical ${adapter.displayName} model is available. Account selection ` +
           `remains saved but the conversation model was not switched.`,
         "error",
       );
@@ -2420,7 +2420,7 @@ export async function switchAccount(
     session.routingProviderId = adapter.id;
     if (!publishRoutingProfile(session, ctx, adapter.id, null)) {
       ctx.ui.notify(
-        "Could not publish the selected session route; helper routing is blocked.",
+        "Could not publish the selected session route. Helper routing is blocked.",
         "error",
       );
       return;
@@ -2444,14 +2444,14 @@ export async function switchAccount(
       (session.selectionRevisions.get(adapter.id) ?? 0) !== selectionRevision
     ) {
       ctx.ui.notify(
-        "Account selection changed or the session became active; retry /accounts.",
+        "Account selection changed or the session became active. Retry /accounts.",
         "warning",
       );
       return;
     }
     if (!(await selectPhysicalModel(session, adapter.id, false))) {
       ctx.ui.notify(
-        `No matching physical ${adapter.displayName} model is available; selection was not ` +
+        `No matching physical ${adapter.displayName} model is available. Selection was not ` +
           `changed.`,
         "error",
       );
@@ -2485,7 +2485,7 @@ export async function switchAccount(
   }
   if (!(await selectPhysicalModel(session, adapter.id))) {
     ctx.ui.notify(
-      `No matching physical ${adapter.displayName} model is available; account selection remains ` +
+      `No matching physical ${adapter.displayName} model is available. Account selection remains ` +
         `saved but the conversation model was not switched.`,
       "error",
     );
@@ -2495,7 +2495,7 @@ export async function switchAccount(
   session.routingProviderId = adapter.id;
   if (!publishRoutingProfile(session, ctx, adapter.id, parsed.name)) {
     ctx.ui.notify(
-      "Could not publish the selected session route; helper routing is blocked.",
+      "Could not publish the selected session route. Helper routing is blocked.",
       "error",
     );
     return;
@@ -2548,7 +2548,7 @@ async function removeAccount(
     ctx.ui.notify(
       canMutateAccountState(ctx, session, adapter.id)
         ? `${adapter.displayName} account "${parsed.name}" was not found.`
-        : "The session became active or changed; retry account management while idle.",
+        : "The session became active or changed. Retry account management while idle.",
       "warning",
     );
     return;
@@ -2562,7 +2562,7 @@ async function removeAccount(
       ) {
         ctx.ui.notify(
           `Removed ${adapter.displayName} account "${parsed.name}", but this session became ` +
-            `active; it remains fail-closed until you restore an account while idle.`,
+            `active. It remains fail-closed until you restore an account while idle.`,
           "warning",
         );
         return;
@@ -2728,8 +2728,8 @@ function formatActivationMessage(
   }
   if (result.status === "error") {
     return (
-      `${action} ${adapter.displayName} account "${name}", but authentication failed; ` +
-      `requests will fail closed: ${result.message}`
+      `${action} ${adapter.displayName} account "${name}", but authentication failed. ` +
+      `Requests will fail closed: ${result.message}`
     );
   }
   if (result.status === "inactive") {

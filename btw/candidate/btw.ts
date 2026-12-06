@@ -143,12 +143,12 @@ export async function resolveBtwModel({
       : "the current model";
     const reference = parseBtwModelReference(settings.model);
     if (!reference) {
-      reportWarning(`pi-btw model ${settings.model} is invalid; falling back to ${fallback}.`);
+      reportWarning(`pi-btw model ${settings.model} is invalid. Falling back to ${fallback}.`);
       return resolveBtwModel({ settings: {}, currentModel, modelRegistry, warn: reportWarning });
     }
     const configuredModel = modelRegistry.find(reference.provider, reference.modelId);
     if (!configuredModel) {
-      reportWarning(`pi-btw model ${settings.model} was not found; falling back to ${fallback}.`);
+      reportWarning(`pi-btw model ${settings.model} was not found. Falling back to ${fallback}.`);
     } else if (isAvailable(configuredModel)) {
       return { model: configuredModel };
     } else {
@@ -159,7 +159,7 @@ export async function resolveBtwModel({
       const fallbackAction = sameAsCurrent
         ? "no distinct current model is available"
         : `falling back to ${fallback}`;
-      reportWarning(`pi-btw model ${settings.model} is unavailable; ${fallbackAction}.`);
+      reportWarning(`pi-btw model ${settings.model} is unavailable. ${fallbackAction}.`);
       if (sameAsCurrent) return undefined;
     }
   }
@@ -179,7 +179,7 @@ export async function loadBtwThinkingLevel(
 
   options.warn?.(
     sanitizeSingleLine(
-      `pi-btw settings ignored: ${settings.reason}; expected optional model ` +
+      `pi-btw settings ignored: ${settings.reason}. Expected optional model ` +
         `"provider/model-id", omitted thinkingLevel for Same as main thread or ` +
         `thinkingLevel "${BTW_THINKING_LEVELS.join('" | "')}", ` +
         `boolean rememberThinkingLevelChanges, boolean fullscreenCopyOnSelect, ` +
@@ -940,7 +940,7 @@ export function resolveBtwDispatchModel(
   );
   if (!dispatchModel || dispatchModel.api === "pi-virtual")
     throw new Error(
-      "Selected BTW model is unavailable for the current session provider; no fallback was made.",
+      "Selected BTW model is unavailable for the current session provider. No fallback was made.",
     );
   return routingProfile ? bindSessionModelRequest(dispatchModel, routingProfile) : dispatchModel;
 }

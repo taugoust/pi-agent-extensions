@@ -1,11 +1,13 @@
 # Reference models
 
-Each directory here is a Quint model of one part of the harness. A model describes how that part
-should behave. It is checked on its own, and its differential tests replay model traces against the
-real code to find where the two disagree.
+Each directory here is a Quint model. `system` describes the whole harness at a high level, and the
+others each describe one part in detail. A model describes how that part should behave. It is
+checked on its own, and its differential tests replay model traces against the real code to find
+where the two disagree.
 
 | Model                                  | What it covers                                                                    |
 | -------------------------------------- | --------------------------------------------------------------------------------- |
+| [system](system/README.md)             | The whole system in the user's terms: workers, jobs, worktrees, Goals and Paseo   |
 | [lifecycle](lifecycle/README.md)       | Subagent attempts, the saved Goal, worktrees, background jobs and worker requests |
 | [verification](verification/README.md) | Runtime verification gates, their jobs, accepted delivery and reap                |
 | [launch](launch/README.md)             | The worker launch commit: lock, intent, gate, manifest and name claim             |

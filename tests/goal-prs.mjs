@@ -297,6 +297,7 @@ test("blocked merged cleanup retries after restore without another PR event", as
       ref: "github.com/o/r#42",
       url: "https://github.com/o/r/pull/42",
       branch,
+      head: git("rev-parse", branch),
       state: "merged",
       ci: "green",
       checkedAt: Date.now(),
@@ -475,7 +476,13 @@ test("watch events update stored state and bad stored PRs are dropped", () => {
   assert.equal(applyPrEvent(pr, { event: "merged" }).state, "merged");
   assert.equal(applyPrEvent(pr, { event: "ci-failed" }).ci, "failed");
   assert.equal(applyPrEvent(pr, { event: "comment" }), undefined);
-  assert.deepEqual(normalizeGoalPrs([pr, { ref: 1 }]), [pr]);
+  const head = "a".repeat(40);
+  const pushed = applyPrEvent(pr, { event: "push", head });
+  assert.equal(pushed.head, head);
+  assert.equal(applyPrEvent(pushed, { event: "merged" }).head, head);
+  assert.equal(applyPrEvent(pushed, { event: "push" }).head, undefined);
+  assert.deepEqual(normalizeGoalPrs([pr, pushed, { ref: 1 }]), [pr, pushed]);
+  assert.deepEqual(normalizeGoalPrs([{ ...pr, head: "not-a-commit" }]), []);
 });
 
 test("goal_pr records a PR on the goal and survives reload", async () => {
@@ -536,7 +543,8 @@ test("goal_complete waits for every PR to merge with green CI", async () => {
 
   forge(2, { verdict: "closed", state: "closed" });
   result = await f.call("goal_complete", { summary: "Verified the change and its tests" });
-  assert.match(result.content[0].text, /closed without merging; report the goal blocked/);
+  assert.equal(result.details.accepted, undefined);
+  assert.equal(f.runtime.activeGoal.status, "active");
 
   assert.deepEqual(
     f.runtime.activeGoal.checks.map((check) => [check.command, check.verdict, check.detail]),

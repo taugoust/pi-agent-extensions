@@ -259,13 +259,13 @@ export function execFailureText(failure: NormalizedExecFailure, exitCode: number
       );
     case "pre_exec_enforcement":
       return failure.commandStarted === true
-        ? `Command started, but AgentSH enforcement cleanup failed; ` +
-            `side effects may have occurred and the command must not be replayed ` +
+        ? `Command started, but AgentSH enforcement cleanup failed. ` +
+            `Side effects may have occurred and the command must not be replayed ` +
             `automatically. ${message}`
         : `Command was not executed: AgentSH pre-execution/helper enforcement failed. ${message}`;
     case "post_start_cleanup":
       return (
-        `Command started, but AgentSH cleanup failed; side effects may have occurred ` +
+        `Command started, but AgentSH cleanup failed. Side effects may have occurred ` +
         `and the command must not be replayed automatically. ${message}`
       );
     case "request_validation":

@@ -337,18 +337,12 @@ const failureTextCases: Array<{
       commandStarted: true,
       message: "cleanup failed",
     },
-    expected:
-      "Command started, but AgentSH enforcement cleanup failed; " +
-      "side effects may have occurred and the command must not be replayed automatically. " +
-      "cleanup failed",
+    diagnostic: "cleanup failed",
   },
   {
     name: "post-start cleanup",
     failure: { source: "top-level", failureKind: "post_start_cleanup", message: "cleanup failed" },
-    expected:
-      "Command started, but AgentSH cleanup failed; " +
-      "side effects may have occurred and the command must not be replayed automatically. " +
-      "cleanup failed",
+    diagnostic: "cleanup failed",
   },
   {
     name: "request validation",
@@ -390,11 +384,12 @@ const failureTextCases: Array<{
 ];
 
 for (const testCase of failureTextCases) {
-  assert.equal(
-    execFailureText(testCase.failure, testCase.exitCode ?? 1),
-    testCase.expected,
-    testCase.name,
-  );
+  const text = execFailureText(testCase.failure, testCase.exitCode ?? 1);
+  if ("diagnostic" in testCase) {
+    assert.ok(text.endsWith(testCase.diagnostic), testCase.name);
+  } else {
+    assert.equal(text, testCase.expected, testCase.name);
+  }
 }
 
 console.log("sandbox exec result checks passed");

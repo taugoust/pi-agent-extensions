@@ -350,7 +350,7 @@ export function createDelegatedGoalExecutor(options: {
           !before.activationId ||
           !b.handle.updateLimits
         )
-          throw new Error("Worker does not support live limit editing; reload required");
+          throw new Error("Worker does not support live limit editing. Reload required");
         binding(entry);
         const observed = validate(
           await b.handle.updateLimits(
@@ -442,8 +442,8 @@ export function createDelegatedGoalExecutor(options: {
             executionStopped: true,
             waiting: null,
             summary:
-              "Dedicated child execution stopped during parent reload; " +
-              "explicit Resume is required.",
+              "Dedicated child execution stopped during parent reload. " +
+              "Explicit Resume is required.",
             goalId: undefined,
           };
         }
@@ -479,7 +479,7 @@ export function createDelegatedGoalExecutor(options: {
               status: "paused",
               executionStopped: true,
               waiting: null,
-              summary: "Owned dedicated child execution exited; explicit Resume is required.",
+              summary: "Owned dedicated child execution exited. Explicit Resume is required.",
             };
             restorationFailures.delete(entry.id);
             return structuredClone(b.last);
@@ -487,8 +487,8 @@ export function createDelegatedGoalExecutor(options: {
             restorationFailures.set(
               entry.id,
               `Dedicated child observation unavailable: ` +
-                `${error instanceof Error ? error.message : String(error)}; ` +
-                `stop proof: ` +
+                `${error instanceof Error ? error.message : String(error)}. ` +
+                `Stop proof: ` +
                 `${proofError instanceof Error ? proofError.message : String(proofError)}`,
             );
             return null;

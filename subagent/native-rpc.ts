@@ -727,7 +727,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     if (!waitForResponse && this.controlReservations > 0) {
       throw new SubagentControlError(
         "busy",
-        "Another child control request is in progress; this prompt was not sent. Continue " +
+        "Another child control request is in progress. This prompt was not sent. Continue " +
           "supervising rather than waiting on that request.",
         "native",
       );
@@ -766,7 +766,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
         return {
           accepted: true,
           text:
-            "Child prompt accepted; not waiting for the child to finish. Acceptance does not " +
+            "Child prompt accepted. Not waiting for the child to finish. Acceptance does not " +
             "mean the message has been processed. Continue supervising and use " +
             "status/output/result or bounded waits for progress.",
         };
@@ -978,7 +978,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     if (disposition === "handled") {
       throw new SubagentControlError(
         "handled",
-        "The native subagent child handled the control prompt without starting an agent run; no " +
+        "The native subagent child handled the control prompt without starting an agent run. No " +
           "child response is available",
         "native",
       );
@@ -1400,7 +1400,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
         let value = JSON.stringify(result);
         if (Buffer.byteLength(value) > 60 * 1024)
           value = JSON.stringify({
-            error: "Parent job response exceeded its bounded size; request fewer output lines",
+            error: "Parent job response exceeded its bounded size. Request fewer output lines",
           });
         await this.writeFrame({ type: "extension_ui_response", id, value });
       })().catch((error) => this.fail(asError(error)));

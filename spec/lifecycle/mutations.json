@@ -38,6 +38,14 @@
     "test": "pauseEndsTheRunTest"
   },
   {
+    "name": "commit a launch whose coordinator died",
+    "file": "goals.qnt",
+    "find": ["      s.up and phaseOf(s, (\"t1\", n)) == Running and att(s, (\"t1\", n)).proc"],
+    "replace": ["      s.up and phaseOf(s, (\"t1\", n)) == Running"],
+    "invariant": "recoverable",
+    "test": "launchDiesAcrossRestartTest"
+  },
+  {
     "name": "reconcile an intent whose attempt still runs",
     "file": "goals.qnt",
     "find": [

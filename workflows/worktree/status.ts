@@ -147,7 +147,7 @@ export function formatWorktreeStatusCard(
       details: [
         ...baseDetails,
         `Status: ${reason}`,
-        "Snapshot: local Git state; no fetch performed.",
+        "Snapshot: local Git state. No fetch performed.",
       ],
     };
   }
@@ -158,7 +158,7 @@ export function formatWorktreeStatusCard(
     ? snapshot.ahead !== undefined && snapshot.behind !== undefined
       ? `${safeDisplay(snapshot.upstream)} · ahead ${snapshot.ahead} · behind ${snapshot.behind}`
       : `${safeDisplay(snapshot.upstream)} · ahead/behind unavailable`
-    : "not configured; ahead/behind unavailable";
+    : "not configured. Ahead/behind unavailable";
   const details = [
     ...baseDetails,
     `Snapshot HEAD: ${safeDisplay(snapshot.headOid ?? "unborn")}`,
@@ -168,7 +168,7 @@ export function formatWorktreeStatusCard(
       ? `Last commit: ${safeDisplay(lastCommit.committedAt)} · ` +
         `${safeDisplay(lastCommit.subject || "(no subject)")}`
       : "Last commit: unavailable",
-    "Snapshot: local Git state; no fetch performed; removal uses stricter checks.",
+    "Snapshot: local Git state. No fetch performed. Removal uses stricter checks.",
   ];
   return {
     id: record.path,

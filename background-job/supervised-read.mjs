@@ -136,7 +136,7 @@ export function normalizeByteRead(raw) {
   if (!result || typeof result !== "object")
     throw new Error("the supervisor's read_file returned no result");
   if (result.encoding !== "base64" || typeof result.content !== "string")
-    throw new Error("the supervisor's read_file did not return a byte range; update AgentSH");
+    throw new Error("the supervisor's read_file did not return a byte range. Update AgentSH");
   const content = Buffer.from(result.content, "base64");
   const byteOffset = count(result.byte_offset, "byte_offset");
   const nextByteOffset = count(result.next_byte_offset, "next_byte_offset");

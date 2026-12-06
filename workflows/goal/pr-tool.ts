@@ -9,6 +9,7 @@ import {
   type GoalPr,
   type PrCheck,
   type PrEvent,
+  withHead,
 } from "./prs.ts";
 import type { GoalRuntime, StatusContext } from "./runtime.js";
 import { ownedWorktrees, worktreeGit } from "../../shared/subagent-worktrees.ts";
@@ -84,8 +85,8 @@ export async function unmergedPrs(
   const closed = results.filter((result) => result.check.verdict === "closed");
   if (closed.length)
     return (
-      `${closed.map((result) => describe(result.pr)).join(", ")} closed without merging; ` +
-      `report the goal blocked with goal_blocked`
+      `${closed.map((result) => describe(result.pr)).join(", ")} closed without merging. ` +
+      `Report the goal blocked with goal_blocked`
     );
   const waiting = results.filter((result) => result.check.verdict !== "ok");
   if (!waiting.length) return undefined;
@@ -93,7 +94,7 @@ export async function unmergedPrs(
     ({ pr, check }) => `${describe(pr)}: ${check.state}, CI ${check.ci ?? "unknown"}`,
   );
   return (
-    `these PRs are not merged with green CI yet: ${lines.join("; ")}. Wait for them with ` +
+    `these PRs are not merged with green CI yet: ${lines.join(". ")}. Wait for them with ` +
     `goal_wait`
   );
 }
@@ -143,6 +144,7 @@ export async function completeMergedWorktree(
       ref: parsed.ref,
       repository: parsed.repo,
       branch: pr.branch ?? worktree.branch,
+      ...(pr.head ? { head: pr.head } : {}),
     });
     if (!cleanupAllowed)
       return (
@@ -160,6 +162,17 @@ export async function completeMergedWorktree(
       `Its worktree could not be completed: ` +
       `${error instanceof Error ? error.message : String(error)}`
     );
+  }
+}
+
+/** The PR with the head it merged at, read again from the forge. The stored head may miss a
+ * push made before the watch started. If the forge can't be read, the head is unknown. */
+async function withMergedHead(pr: GoalPr, signal?: AbortSignal): Promise<GoalPr> {
+  try {
+    const check = await checkPr(pr.ref, false, signal);
+    return withHead(pr, check.head);
+  } catch {
+    return withHead(pr, undefined);
   }
 }
 
@@ -317,15 +330,16 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
         const goalId = goal?.id;
         const cleanupAllowed = goal?.status === "active" || goal?.status === "complete";
         const guard = ctx ? runtime.mergedWorktreeGuard?.(ctx) : undefined;
+        const signal = ctx ? runtime.mergedWorktreeSignal?.() : undefined;
         const worktree =
           event.event === "merged"
             ? await completeMergedWorktree(
                 ctx,
-                pr,
+                await withMergedHead(pr, signal),
                 goalId,
                 cleanupAllowed,
                 guard,
-                ctx ? runtime.mergedWorktreeSignal?.() : undefined,
+                signal,
               )
             : undefined;
         guard?.();

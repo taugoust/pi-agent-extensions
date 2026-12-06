@@ -235,7 +235,7 @@ async function scanSupervised(file, now, read) {
     if (recordReadLease(w, asked, lease)) {
       emit("lease-limit", {
         text:
-          `AgentSH's read lease limit${lease.limit ? ` (${lease.limit})` : ""} is reached; ` +
+          `AgentSH's read lease limit${lease.limit ? ` (${lease.limit})` : ""} is reached. ` +
           "Pi's own grant covers this watch instead",
       });
     }

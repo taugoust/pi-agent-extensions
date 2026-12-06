@@ -146,10 +146,10 @@ export function createDelegatedChildGoalService(
     current();
     if (binding && binding !== entry.id) throw new Error("Dedicated child belongs to another goal");
     if (binding) {
-      throw new Error("Dedicated child is already bound; existing sessions require Resume");
+      throw new Error("Dedicated child is already bound. Existing sessions require Resume");
     }
     if (runtime.activeGoal) {
-      throw new Error("Dedicated child already has a goal; inspect or resume it");
+      throw new Error("Dedicated child already has a goal. Inspect or resume it");
     }
     if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Dedicated child is not idle");
     pi.appendEntry(BINDING, { goalId: entry.id });

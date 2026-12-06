@@ -1231,7 +1231,7 @@ export class BackgroundSubagentManager {
       throw new Error("Legacy subagent belongs to another Pi session");
     if (current.backend !== "native")
       throw new Error(
-        "AgentSH groups cannot be reaped here; use AgentSH's supported lifecycle controls. " +
+        "AgentSH groups cannot be reaped here. Use AgentSH's supported lifecycle controls. " +
           "No state was removed.",
       );
     if (
@@ -1254,8 +1254,8 @@ export class BackgroundSubagentManager {
       this.runtime.reaping.has(directory)
     ) {
       throw new Error(
-        "Legacy native group is active or its retained storage is busy; " +
-          "wait for terminal completion and retry reap. Reap never cancels work.",
+        "Legacy native group is active or its retained storage is busy. " +
+          "Wait for terminal completion and retry reap. Reap never cancels work.",
       );
     }
     const privateEntry = (file: string, directory = false) => {
@@ -1299,7 +1299,7 @@ export class BackgroundSubagentManager {
       persisted.updatedAt !== current.updatedAt
     ) {
       throw new Error(
-        "Legacy native state changed or ownership does not match; no state was removed",
+        "Legacy native state changed or ownership does not match. No state was removed",
       );
     }
     // Another live executor can still write the record even after reporting a
@@ -1331,7 +1331,7 @@ export class BackgroundSubagentManager {
         }
         if (alive)
           throw new Error(
-            "Legacy executor may still be alive; reap refused. " +
+            "Legacy executor may still be alive. Reap refused. " +
               "Stop/exit that executor separately, then restart Pi and retry. " +
               "No process was signalled or state removed.",
           );
@@ -1345,7 +1345,7 @@ export class BackgroundSubagentManager {
     >();
     for (const file of files) {
       if (!/^(?:state\.json|notified|result-[1-8]\.md)$/.test(file))
-        throw new Error("Unexpected legacy storage entry; no state was removed");
+        throw new Error("Unexpected legacy storage entry. No state was removed");
       const info = privateEntry(join(directory, file));
       fileSnapshots.set(file, {
         dev: info.dev,
@@ -1359,8 +1359,8 @@ export class BackgroundSubagentManager {
     );
     if (optedIn.length && options.force !== true) {
       throw new Error(
-        "Legacy coordinator worktree cleanup cannot be proven by this subprocess manager; " +
-          "retain the coordinator or retry with force:true " +
+        "Legacy coordinator worktree cleanup cannot be proven by this subprocess manager. " +
+          "Retain the coordinator or retry with force:true " +
           "and a reason to durably audit known leftovers and inventory uncertainty. " +
           "No worktrees or retained records were removed.",
       );
@@ -1368,7 +1368,7 @@ export class BackgroundSubagentManager {
     if (options.force === true && !optedIn.length)
       throw new Error(
         "Forced legacy reap is unsupported unless a retained child opted into " +
-          "cleanupWorktreesOnReap; no state was removed.",
+          "cleanupWorktreesOnReap. No state was removed.",
       );
 
     this.runtime.reaping.add(directory);
@@ -1377,7 +1377,7 @@ export class BackgroundSubagentManager {
       if (optedIn.length) {
         const uncertainty = [
           "Legacy subprocess records do not retain authenticated recursive " +
-            "child-session ancestry; no complete worktree inventory " +
+            "child-session ancestry. No complete worktree inventory " +
             "or cleanup proof is available.",
         ];
         let inventory: LegacyWorktreeReapInventory = {};
@@ -1459,7 +1459,7 @@ export class BackgroundSubagentManager {
           ) {
             uncertainty.push(
               "Registry observer returned a worktree that could not be tied " +
-                "to an opted-in child identity; omitted from known leftovers.",
+                "to an opted-in child identity. Omitted from known leftovers.",
             );
             continue;
           }
@@ -1505,8 +1505,8 @@ export class BackgroundSubagentManager {
         const auditDocument = `${JSON.stringify(audit)}\n`;
         if (Buffer.byteLength(auditDocument) > MAX_STATE_BYTES)
           throw new Error(
-            "Legacy worktree reap audit exceeds its durable size bound; " +
-              "no retained storage was removed",
+            "Legacy worktree reap audit exceeds its durable size bound. " +
+              "No retained storage was removed",
           );
         const auditPath = join(
           this.root,
@@ -1531,7 +1531,7 @@ export class BackgroundSubagentManager {
         !this.runtime.reaping.has(directory)
       ) {
         throw new Error(
-          "Legacy native state or activity changed during reap; retained storage was not removed",
+          "Legacy native state or activity changed during reap. Retained storage was not removed",
         );
       }
       const sameEntry = (
@@ -1542,7 +1542,7 @@ export class BackgroundSubagentManager {
         const actual = privateEntry(path, isDirectory);
         if (actual.dev !== expected.dev || actual.ino !== expected.ino)
           throw new Error(
-            "Legacy native storage identity changed during reap; retained storage was not removed",
+            "Legacy native storage identity changed during reap. Retained storage was not removed",
           );
       };
       sameEntry(this.root, rootInfo, true);
@@ -1554,7 +1554,7 @@ export class BackgroundSubagentManager {
         finalFiles.some((file) => !fileSnapshots.has(file))
       ) {
         throw new Error(
-          "Legacy native storage contents changed during reap; retained storage was not removed",
+          "Legacy native storage contents changed during reap. Retained storage was not removed",
         );
       }
       for (const file of files) {
@@ -1567,7 +1567,7 @@ export class BackgroundSubagentManager {
           info.mtimeMs !== expected.mtimeMs
         ) {
           throw new Error(
-            "Legacy native storage file changed during reap; retained storage was not removed",
+            "Legacy native storage file changed during reap. Retained storage was not removed",
           );
         }
       }
@@ -1578,7 +1578,7 @@ export class BackgroundSubagentManager {
         finalStateInfo.size > MAX_STATE_BYTES
       ) {
         throw new Error(
-          "Legacy native state identity changed during reap; retained storage was not removed",
+          "Legacy native state identity changed during reap. Retained storage was not removed",
         );
       }
       const finalFd = openSync(
@@ -1590,7 +1590,7 @@ export class BackgroundSubagentManager {
         const opened = fstatSync(finalFd);
         if (opened.dev !== stateInfo.dev || opened.ino !== stateInfo.ino)
           throw new Error(
-            "Legacy native state identity changed during reap; retained storage was not removed",
+            "Legacy native state identity changed during reap. Retained storage was not removed",
           );
         finalText = readFileSync(finalFd, "utf8");
       } finally {
@@ -1598,8 +1598,8 @@ export class BackgroundSubagentManager {
       }
       if (finalText !== persistedText)
         throw new Error(
-          "Legacy native owner/backend/status/contents changed during reap; " +
-            "retained storage was not removed",
+          "Legacy native owner/backend/status/contents changed during reap. " +
+            "Retained storage was not removed",
         );
       // Also repeat the liveness proof after the asynchronous interval.
       verifyExecutorStopped();
@@ -1626,7 +1626,7 @@ export class BackgroundSubagentManager {
     if (!controller) {
       record.status = "lost";
       record.updatedAt = new Date().toISOString();
-      record.error = "The owning executor is unavailable; cancellation could not be confirmed.";
+      record.error = "The owning executor is unavailable. Cancellation could not be confirmed.";
       await this.persist(record);
       return structuredClone(record);
     }
@@ -1724,7 +1724,7 @@ export class BackgroundSubagentManager {
     await this.get(id);
     const directory = this.jobDir(id);
     if (this.runtime.reaping.has(directory) || this.runtime.reaped.has(directory))
-      throw new Error("Legacy group reap is reserved; notification state was not changed");
+      throw new Error("Legacy group reap is reserved. Notification state was not changed");
     try {
       const fd = openSync(
         this.notifiedPath(id),
