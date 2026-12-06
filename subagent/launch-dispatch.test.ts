@@ -796,6 +796,20 @@ test("a large headless chain task resumes within the unchanged launch limit", as
   }
 });
 
+test("a fresh headless retry sends its saved parent instruction with the task", async () => {
+  const f = await fixture(true);
+  try {
+    f.child.resumeMessage = "NEW_PARENT_INSTRUCTION";
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => f.messages.length === 1);
+    assert.equal(f.messages[0].includes(f.child.spec.task), true);
+    assert.equal(f.messages[0].includes(f.child.resumeMessage), true);
+  } finally {
+    await f.close();
+  }
+});
+
 test("Goal dispatch stays explicit and does not send a generic task prompt", async () => {
   const f = await fixture();
   try {
