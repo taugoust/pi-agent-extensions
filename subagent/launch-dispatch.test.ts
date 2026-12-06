@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -662,6 +662,97 @@ test("headless no-effect resume keeps its own source and instruction", async () 
     assert.equal(fresh.sessionFile, undefined);
     assert.equal(fresh.spec.task, f.child.spec.task);
   } finally {
+    await f.close();
+  }
+});
+
+async function beforeHeadlessSpawn(directory = true, logExists = false) {
+  const f = await fixture(true);
+  const closing = f.worker.close();
+  f.release();
+  await closing;
+  rmSync(f.child.directory, { recursive: true });
+  if (directory) new TuiWorkerStore(f.child.directory, true);
+  if (logExists) writeFileSync(join(f.child.directory, "rpc.stderr.log"), "", { mode: 0o600 });
+  f.child.launch.epoch = "99999999:1";
+  f.child.launch.deadline = 0;
+  f.child.launching = true;
+  f.manager.persist(f.group);
+  const restored: any = new HeadlessForegroundManager(
+    f.root,
+    () => "native",
+    () => true,
+  );
+  const group = restored.groups.get(f.group.id);
+  assert.ok(group);
+  return { ...f, restored, group, child: group.children[0] };
+}
+
+test("a restarted headless parent fences an attempt that never spawned", async () => {
+  const f = await beforeHeadlessSpawn();
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.child.status, "failed");
+    assert.equal(f.child.launching, false);
+    assert.equal(existsSync(join(f.child.directory, "rpc.stderr.log")), true);
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("an existing spawn reservation keeps a headless attempt uncertain", async () => {
+  const f = await beforeHeadlessSpawn(true, true);
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.equal(f.child.launch.rec, "launching");
+    assert.equal(f.child.started, false);
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("the old headless spawn path refuses the recovery reservation", async () => {
+  const f = await beforeHeadlessSpawn();
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.throws(() => f.manager.reserveLaunchStderr(f.child), { code: "EEXIST" });
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("explicit cancel can fence a legacy headless attempt without a directory", async () => {
+  const f = await beforeHeadlessSpawn(false);
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.equal(f.child.launch.rec, "launching");
+    assert.equal(existsSync(f.child.directory), false);
+    await f.restored.stopGroup(f.group);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.child.status, "cancelled");
+    assert.equal(f.child.launching, false);
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("cancel falls back to stopping when a headless spawn reservation already exists", async () => {
+  const f = await beforeHeadlessSpawn(true, true);
+  try {
+    let stops = 0;
+    f.restored.failLaunch = async () => {
+      stops++;
+    };
+    await assert.rejects(f.restored.stopGroup(f.group));
+    assert.equal(stops, 1);
+    assert.equal(f.child.launch.rec, "launching");
+  } finally {
+    await f.restored.shutdown(false);
     await f.close();
   }
 });

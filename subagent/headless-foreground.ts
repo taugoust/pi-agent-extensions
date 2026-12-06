@@ -653,6 +653,7 @@ export class HeadlessForegroundManager {
     let processRequested = false;
     setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
     try {
+      const store = new TuiWorkerStore(child.directory, true);
       if (signal?.aborted || !this.ready() || this.closed)
         throw new Error("Parent authority is not active. Refusing headless launch");
       const contract = tuiWorkerLaunchContract(this.disposition());
@@ -681,7 +682,6 @@ export class HeadlessForegroundManager {
       child.activityCwd = activityCwd;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
-      const store = new TuiWorkerStore(child.directory, true);
       await writeFileSync(store.path("launch.lock"), "committed\n", { flag: "wx", mode: 0o600 });
       const sessionFile = store.path("session.jsonl"),
         fifoPath = store.path("stdin.fifo"),
@@ -789,15 +789,7 @@ export class HeadlessForegroundManager {
       let stderrFd: number | undefined;
       let childProc: ReturnType<typeof spawn>;
       try {
-        stderrFd = openSync(
-          store.path("rpc.stderr.log"),
-          constants.O_WRONLY |
-            constants.O_CREAT |
-            constants.O_EXCL |
-            constants.O_NOFOLLOW |
-            constants.O_APPEND,
-          0o600,
-        );
+        stderrFd = this.reserveLaunchStderr(child);
         processRequested = true;
         childProc = spawn(
           shell,
@@ -1027,6 +1019,28 @@ export class HeadlessForegroundManager {
             "Process death is unverified and task will not be replayed"
         : "Headless Pi startup timed out. Launch artifacts retained and task will not be replayed",
     );
+  }
+  private reserveLaunchStderr(child: Child, createDirectory = false): number {
+    const store = new TuiWorkerStore(child.directory, createDirectory);
+    return openSync(
+      store.path("rpc.stderr.log"),
+      constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_NOFOLLOW |
+        constants.O_APPEND,
+      0o600,
+    );
+  }
+  private fenceUnspawnedLaunch(child: Child, createDirectory = false): boolean {
+    if (this.manifest(child) || child.launcherPid || child.launcherToken) return false;
+    try {
+      closeSync(this.reserveLaunchStderr(child, createDirectory));
+      return true;
+    } catch (error) {
+      if (["ENOENT", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+      throw error;
+    }
   }
   private async stopUnreleasedLauncher(child: Child): Promise<boolean> {
     if (!child.launcherPid || !child.launcherToken) return false;
@@ -1901,7 +1915,9 @@ export class HeadlessForegroundManager {
         child.launcherToken &&
         !existsSync(new TuiWorkerStore(child.directory).path("launch-ready")) &&
         !(await processIsAlive(child.launcherPid, child.launcherToken));
-      if (runtimeGone || gateGone) {
+      const neverSpawned =
+        !manifest && !child.launcherPid && !child.launcherToken && this.fenceUnspawnedLaunch(child);
+      if (runtimeGone || gateGone || neverSpawned) {
         try {
           this.confirmLaunch(group, child, true);
         } catch {
@@ -2021,9 +2037,16 @@ export class HeadlessForegroundManager {
       if (onlyChild && child !== onlyChild) continue;
       this.bumpGeneration(child);
       if (child.launch?.rec === "launching") {
-        await this.failLaunch(group, child, new Error("Launch cancelled"));
+        if (this.fenceUnspawnedLaunch(child, true)) {
+          if (child.launch.epoch === parentEpoch())
+            await this.failLaunch(group, child, new LaunchFailedBeforeProcess("Launch cancelled"));
+          else this.confirmLaunch(group, child, true);
+        } else await this.failLaunch(group, child, new Error("Launch cancelled"));
         if ((child.launch as LaunchRecord)?.rec !== "failed") throw new Error(child.error);
         child.status = "cancelled";
+        child.launching = false;
+        child.initialPromptDispatching = false;
+        child.workerAlive = false;
         this.persist(group);
         continue;
       }
