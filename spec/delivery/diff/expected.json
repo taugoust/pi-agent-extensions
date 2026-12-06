@@ -13,13 +13,6 @@
     "issue": "#399"
   },
   {
-    "adapter": "hub",
-    "rule": "reply:retry-refused",
-    "bug": "reply retry refused after reload",
-    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact retry after reload",
-    "issue": "#399"
-  },
-  {
     "adapter": "hub-trunk",
     "rule": "restart:uncertain-dispatch",
     "design": "uncertain dispatch waits for the operator",
@@ -30,28 +23,6 @@
     "rule": "escalateAbort:link-kept",
     "bug": "escalation link survives abort",
     "why": "an aborted escalate leaves forwarded set on a record that waits again",
-    "issue": "#399"
-  },
-  {
-    "adapter": "broker",
-    "rule": "reply:retry-refused",
-    "bug": "reply retry refused after reload",
-    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact retry after reload",
-    "issue": "#399"
-  },
-  {
-    "adapter": "broker-steady",
-    "rule": "reply:retry-refused",
-    "bug": "reply retry refused after reload",
-    "why": "the same after a restart. Rare with the default seed, since this step has no reload",
-    "issue": "#399",
-    "optional": true
-  },
-  {
-    "adapter": "guidance",
-    "rule": "reply:retry-refused",
-    "bug": "reply retry refused after reload",
-    "why": "handleTarget keeps the old owner epoch, so locate refuses an exact retry after reload",
     "issue": "#399"
   },
   {

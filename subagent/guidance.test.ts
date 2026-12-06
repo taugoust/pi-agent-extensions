@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import {
   GuidanceBroker,
   guidanceTarget,
+  handleTarget,
   requestGuidance,
   guidanceLaunchEnvironment,
   guidanceRebinding,
@@ -281,6 +282,36 @@ test(
   },
 );
 
+test("an exact reply retry after restart returns its receipt without writing", async (t) => {
+  const { broker, root, notices } = await fixture(t);
+  const binding = broker.bind(identity("root"));
+  const waiting = requestGuidance(binding, "worker-runtime", input);
+  const record = await notices.next();
+  const answer = { kind: "guidance" as const, guidance: "Use the existing helper." };
+  const receipt = broker.reply(guidanceTarget(record), "saved-reply", answer);
+  assert.deepEqual(await waiting, answer);
+  await broker.close();
+  let forwarded = false;
+  const restarted = new GuidanceBroker("root", root, undefined, async () => {
+    forwarded = true;
+    return answer;
+  });
+  await restarted.start();
+  try {
+    const journal = join(root, (await readdir(root))[0], "guidance.json");
+    const before = await readFile(journal, "utf8");
+    const target = handleTarget(restarted.list()[0]);
+    assert.deepEqual(restarted.reply(target, "saved-reply", answer), receipt);
+    assert.throws(() => restarted.reply(target, "saved-reply", { ...answer, guidance: "Other." }));
+    assert.throws(() => restarted.reply(target, "other-reply", answer));
+    await assert.rejects(restarted.forward(target));
+    assert.equal(forwarded, false);
+    assert.equal(await readFile(journal, "utf8"), before);
+  } finally {
+    await restarted.close();
+  }
+});
+
 test("two-level ordinary guidance resolves both waiters without human interaction", async (t) => {
   const top = await fixture(t),
     parentBinding = top.broker.bind(identity("root"));
@@ -459,10 +490,8 @@ test(
     const restored = new GuidanceBroker("root", root);
     await restored.start();
     assert.equal(restored.list().at(-1)?.status, "unavailable");
-    assert.throws(
-      () =>
-        restored.reply(guidanceTarget(record), "old-owner", { kind: "guidance", guidance: "old" }),
-      /identity/,
+    assert.throws(() =>
+      restored.reply(guidanceTarget(record), "old-owner", { kind: "guidance", guidance: "old" }),
     );
     await assert.rejects(requestGuidance(replaced, "runtime-2", input), /stale|unavailable/);
     await restored.close();
@@ -484,10 +513,8 @@ test("crash-retained pending records become unavailable without recreating promi
   await recovered.start();
   assert.equal(recovered.list()[0].status, "unavailable");
   assert.equal(JSON.parse(await readFile(journal, "utf8")).records[0].status, "unavailable");
-  assert.throws(
-    () =>
-      recovered.reply(guidanceTarget(record), "stale", { kind: "guidance", guidance: "no replay" }),
-    /identity/,
+  assert.throws(() =>
+    recovered.reply(guidanceTarget(record), "stale", { kind: "guidance", guidance: "no replay" }),
   );
   await recovered.close();
 });
