@@ -131,7 +131,7 @@ import {
   validateRetainedConversationFile,
 } from "./retained-conversation.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
-import type { QuietUpdate } from "../shared/quiet-state.ts";
+import { QUIET_STATE_RECEIPT_CUSTOM_TYPE, type QuietUpdate } from "../shared/quiet-state.ts";
 import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
@@ -562,6 +562,29 @@ const terminalToken = (child: Child) => {
   const verification = (child.verification as any)?.status ?? "unavailable";
   return `${run}:verification:${verification}`;
 };
+const terminalNotificationId = (group: { id: string }, child: Child) => {
+  const identity = createHash("sha256").update(terminalToken(child)).digest("hex").slice(0, 24);
+  return `${group.id}:${child.childId}:terminal:${identity}`;
+};
+
+/** Enqueue acknowledgement is not delivery. Only the exact saved completion receipt counts. */
+export function completionWasDelivered(entries: readonly unknown[], id: string): boolean {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index] as any;
+    if (entry?.type !== "custom" || entry.customType !== QUIET_STATE_RECEIPT_CUSTOM_TYPE) continue;
+    const receipt = entry.data;
+    if (receipt?.key !== `subagent:${id}`) continue;
+    return (
+      receipt.v === 1 &&
+      receipt.update?.kind === "subagent" &&
+      receipt.update.id === id &&
+      receipt.update.completion === true &&
+      (receipt.state === "delivered" || receipt.state === "consumed")
+    );
+  }
+  return false;
+}
+
 /** Retry transient parent unavailability for a little over a minute. */
 function terminalRetryDelay(attempts: number): number | undefined {
   return [1000, 5000, 15000, 60000][attempts - 1];
@@ -659,6 +682,7 @@ export class TuiNativeManager {
   private reapReserved = false;
   private owner?: string;
   private notify?: (update: QuietUpdate) => boolean;
+  private completionDelivered?: (id: string) => boolean;
   private reportTerminalFailure?: (message: string) => void;
   private foregroundWaits = new Set<string>();
   private generation = 0;
@@ -1178,8 +1202,10 @@ export class TuiNativeManager {
     owner: string,
     notify?: (update: QuietUpdate) => boolean,
     reportTerminalFailure?: (message: string) => void,
+    completionDelivered?: (id: string) => boolean,
   ): void {
     this.reportTerminalFailure = reportTerminalFailure;
+    this.completionDelivered = completionDelivered;
     const lease = this.tryOwnerLease(owner);
     if (!lease) {
       this.closed = true;
@@ -3465,6 +3491,7 @@ export class TuiNativeManager {
     // appending another full-group scan to the serialized mutation queue.
     if (this.refreshFlight) return this.refreshFlight;
     const autoReap: Group[] = [];
+    const autoReapChildren: { group: Group; child: Child }[] = [];
     const flight = this.serial(async () => {
       if (this.closed) return;
       for (const g of this.groups.values()) {
@@ -3590,8 +3617,9 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
-        if (this.reapsOnItsOwn(owner, g) || (await this.goalAttemptReapsOnItsOwn(owner, g)))
-          autoReap.push(g);
+        for (const c of g.children)
+          if (this.reapsOnItsOwn(owner, g, c)) autoReapChildren.push({ group: g, child: c });
+        if (await this.goalAttemptReapsOnItsOwn(owner, g)) autoReap.push(g);
       }
       if (
         [...this.groups.values()].some(
@@ -3609,6 +3637,8 @@ export class TuiNativeManager {
     }
     // Outside the shared queue, since reap takes it too. A failed reap leaves the group for
     // an explicit reap later.
+    for (const { group, child } of autoReapChildren)
+      await this.reapSettledChild(owner, group, child).catch(() => undefined);
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
@@ -3705,19 +3735,45 @@ export class TuiNativeManager {
       return `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
     }
   }
-  /** A background group whose workers all finished, reported and exited has nothing left to do,
-   * so it is reaped without a model call. Reap keeps worktrees and the saved reports. */
-  private reapsOnItsOwn(owner: string, g: Group): boolean {
-    if (!g.background || g.reaping || g.cancelled || this.reapReserved) return false;
-    const done = g.children.every(
-      (c) => c.exited === true && !c.reaped && c.state === "completed" && reapableKind(c),
-    );
-    if (!done) return false;
-    return this.withoutDescendants(owner, g);
-  }
-  private withoutDescendants(owner: string, g: Group): boolean {
+  /** A delivered, ended child is cleaned up independently of its siblings and outcome. */
+  private reapsOnItsOwn(owner: string, g: Group, c: Child): boolean {
+    if (!g.background || g.reaping || this.reapReserved || c.reaped || active(c)) return false;
+    if (!reapableKind(c) || c.terminalNotification !== terminalToken(c)) return false;
     try {
-      return this.descendantGroups(owner, [g], undefined, false, false).length === 0;
+      const neverLaunched =
+        launchDidNothing(c.launch) || (!c.started && !c.launch && !this.manifest(c));
+      if (!c.exited && !neverLaunched) return false;
+      if (this.completionDelivered?.(terminalNotificationId(g, c)) !== true) return false;
+    } catch {
+      return false;
+    }
+    return this.descendantsReaped(owner, { ...g, children: [c] });
+  }
+  private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
+    let reserved = false;
+    await this.serial(async () => {
+      if (this.closed || this.owner !== owner || !this.reapsOnItsOwn(owner, g, c)) return;
+      g.reaping = true;
+      reserved = true;
+      this.save(g);
+    });
+    if (!reserved) return;
+    try {
+      await this.reapChild(g, c);
+    } finally {
+      await this.serial(async () => {
+        delete g.reaping;
+        if (g.children.every((child) => child.reaped)) g.retainedAt ??= new Date().toISOString();
+        this.save(g);
+        this.evictRetainedGroups(owner);
+      });
+    }
+  }
+  private descendantsReaped(owner: string, g: Group): boolean {
+    try {
+      return this.descendantGroups(owner, [g], undefined, false, false).every((group) =>
+        group.children.every((child) => child.reaped === true),
+      );
     } catch {
       return false;
     }
@@ -3725,9 +3781,8 @@ export class TuiNativeManager {
   /** Whether a completion notice may say the worker is reaped on its own. Coordinators,
    * workers with checks or cleanup, and waiting workers wait for an explicit reap. */
   private reapsAfterExit(g: Group, c: Child): boolean {
-    if (!g.background || g.cancelled || c.reaped || c.state !== "completed") return false;
-    if (!g.children.every(reapableKind)) return false;
-    return this.withoutDescendants(g.owner, g);
+    if (!g.background || c.reaped || active(c) || !reapableKind(c)) return false;
+    return this.descendantsReaped(g.owner, { ...g, children: [c] });
   }
   /** Assignment waits retain reap safety, but final answers still finish a run. */
   private finishedRun(c: Child): boolean {
@@ -3915,14 +3970,13 @@ export class TuiNativeManager {
       c.terminalNotification = token;
       return;
     }
-    const identity = createHash("sha256").update(token).digest("hex").slice(0, 24);
     let accepted = false;
     let error = "Parent did not accept the notification";
     try {
       accepted =
         this.notify?.({
           kind: "subagent",
-          id: `${g.id}:${c.childId}:terminal:${identity}`,
+          id: terminalNotificationId(g, c),
           job_id: g.id,
           child_id: c.childId,
           displayName: this.canonicalTitle(c),
@@ -4482,10 +4536,9 @@ export class TuiNativeManager {
   }
   private finishedWorkerCanExit(g: Group, c: Child): boolean {
     return (
-      c.state === "completed" &&
+      !active(c) &&
       !c.reaped &&
       !c.exited &&
-      !g.cancelled &&
       !g.reaping &&
       // A coordinator ends too once its Goal left it; the dead attempt is then reaped on its own.
       (!c.spec.assignedGoal || this.goalLeftAttempt(g, c)) &&
