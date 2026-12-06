@@ -10,7 +10,8 @@ import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { doBegin, readInitialDispatch } from "./launch-record.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
-import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
+import { callTuiWorker } from "./tui-worker-client.ts";
 import { processIdentity } from "./tui-worker-tmux.ts";
 
 async function until(check: () => boolean) {
@@ -196,6 +197,201 @@ for (const headless of [false, true]) {
     }
   });
 }
+
+test("startup prompts follow the initial task and its embedded instructions", async () => {
+  const f = await fixture();
+  try {
+    f.manager.owner = "parent";
+    f.manager.refresh = async () => {};
+    f.manager.tmux.inspect = async () => ({ dead: false });
+    f.child.state = "pending";
+    f.manager.holdPrompt(f.group, f.child, "HELD_WITH_TASK", false);
+    f.child.state = "launching";
+    const result = await f.manager.operation(
+      { operation: "prompt", child_id: f.child.childId, message: "AFTER_START" },
+      "parent",
+    );
+    assert.equal(result.details.prompt_receipt, "held");
+    assert.equal(Object.keys(f.store.readState(false).receipts).length, 0);
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    assert.equal(f.messages.length, 1);
+    await f.manager.observe(f.group, f.child);
+    await until(() => f.messages.length === 2);
+    assert.ok(f.messages[0].indexOf("fixture task") < f.messages[0].indexOf("HELD_WITH_TASK"));
+    assert.equal(f.messages[0].includes("AFTER_START"), false);
+    assert.equal(f.messages[1], "AFTER_START");
+    assert.equal(f.child.heldPrompts, undefined);
+    assert.equal(f.child.promptsAfterStart, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test("parallel startup flushes share one flight", async () => {
+  const f = await fixture();
+  try {
+    f.manager.holdPromptAfterStart(f.group, f.child, "prompt", "AFTER_START", false);
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    f.manager.confirmLaunch(f.group, f.child);
+    const handle = f.worker.handle.bind(f.worker);
+    let requests = 0;
+    f.worker.handle = async (request) => {
+      if (request.operation === "prompt" && request.requestId.startsWith("after-start:"))
+        requests++;
+      return await handle(request);
+    };
+    await Promise.all([
+      f.manager.sendPromptsAfterStart(f.group, f.child, f.manifest),
+      f.manager.sendPromptsAfterStart(f.group, f.child, f.manifest),
+    ]);
+    await until(() => f.messages.length === 2);
+    assert.equal(requests, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a startup prompt keeps its request id across an unacknowledged send", async () => {
+  const f = await fixture();
+  let restored: any;
+  try {
+    f.manager.holdPromptAfterStart(f.group, f.child, "prompt", "AFTER_START", false);
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    f.manager.confirmLaunch(f.group, f.child);
+    const handle = f.worker.handle.bind(f.worker);
+    const ids: string[] = [];
+    f.worker.handle = async (request) => {
+      const response = await handle(request);
+      if (request.operation === "prompt" && request.requestId.startsWith("after-start:")) {
+        ids.push(request.requestId);
+        if (ids.length === 1) return { ...response, ok: false, code: "unavailable" };
+      }
+      return response;
+    };
+    await assert.rejects(f.manager.sendPromptsAfterStart(f.group, f.child, f.manifest));
+    assert.equal(f.child.promptsAfterStart.length, 1);
+    restored = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    const group = restored.groups.get(f.group.id);
+    await restored.sendPromptsAfterStart(group, group.children[0], f.manifest);
+    await until(() => f.messages.length === 2);
+    assert.equal(ids.length, 2);
+    assert.equal(ids[0], ids[1]);
+    assert.equal(group.children[0].promptsAfterStart, undefined);
+  } finally {
+    await restored?.shutdown(false);
+    await f.close();
+  }
+});
+
+test("read-only launch confirmation neither saves nor emits activity", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    let writes = 0;
+    let activity = 0;
+    f.manager.persistenceWriter = () => {
+      writes++;
+    };
+    f.manager.notifyActivity = () => {
+      activity++;
+    };
+    await f.manager.observe(f.group, f.child, true);
+    assert.equal(f.child.started, true);
+    assert.equal(writes, 0);
+    assert.equal(activity, 0);
+    const saved = readPrivateJson(join(f.root, "groups", `${f.group.id}.json`)) as any;
+    assert.equal(saved.children[0].launch.rec, "launching");
+  } finally {
+    await f.close();
+  }
+});
+
+test("a successful started-worker cancel discards and reports unsent startup prompts", async () => {
+  const f = await fixture();
+  try {
+    f.manager.owner = "parent";
+    f.manager.refresh = async () => {};
+    f.manager.tmux.inspect = async () => ({ dead: false });
+    f.manager.holdPromptAfterStart(f.group, f.child, "prompt", "DISCARD_ME", false);
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+    f.manager.confirmLaunch(f.group, f.child);
+    const result = await f.manager.operation({ operation: "cancel", job_id: f.group.id }, "parent");
+    assert.equal(result.details.prompts_discarded, 1);
+    assert.equal(f.child.promptsAfterStart, undefined);
+    await f.manager.operation(
+      { operation: "prompt", child_id: f.child.childId, message: "NEW_PROMPT" },
+      "parent",
+    );
+    await until(() => f.messages.length === 2);
+    assert.equal(f.messages[1], "NEW_PROMPT");
+  } finally {
+    await f.close();
+  }
+});
+
+test("a no-effect cancel keeps startup prompts for the new attempt's held list", async () => {
+  const f = await fixture();
+  const launcher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const mode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  try {
+    process.env.PI_TUI_WORKER_LAUNCHER = "/nix/store/fixture-launcher";
+    process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+    f.manager.owner = "parent";
+    f.manager.refresh = async () => {};
+    f.manager.tmux.inspect = async () => ({ dead: false });
+    f.manager.holdPromptAfterStart(f.group, f.child, "prompt", "KEEP_ME", false);
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.manager.tmux.stopFailedStartup = async () => {
+      const closing = f.worker.close();
+      f.release();
+      await closing;
+    };
+    const result = await f.manager.operation({ operation: "cancel", job_id: f.group.id }, "parent");
+    assert.equal(result.details.prompts_discarded, 0);
+    assert.equal(f.child.promptsAfterStart.length, 1);
+    f.child.spec.worktree = false;
+    f.manager.tmux.resolveCaller = async () => f.manifest.placement;
+    const resumed = await f.manager.relaunchUnstarted("parent", f.group, f.child, {});
+    const child = f.manager.groups.get(resumed.details.job_id).children[0];
+    assert.deepEqual(child.heldPrompts, ["KEEP_ME"]);
+    assert.equal(child.promptsAfterStart, undefined);
+  } finally {
+    if (launcher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = launcher;
+    if (mode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = mode;
+    await f.close();
+  }
+});
+
+test("a worker's cancellation marker does not recover its initial task automatically", async () => {
+  const f = await fixture();
+  try {
+    f.release();
+    const result = await callTuiWorker(f.manifest, { operation: "cancel", idleOnly: true });
+    assert.equal(result.ok, true);
+    await f.manager.observe(f.group, f.child);
+    assert.equal(f.messages.length, 0);
+    assert.equal(f.child.state, "cancelled");
+  } finally {
+    await f.close();
+  }
+});
 
 test("initial activity is reported only after dispatch is confirmed", async () => {
   const f = await fixture();

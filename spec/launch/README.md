@@ -101,7 +101,13 @@ What a new attempt gets:
 Both managers save the record alongside the old `started` field. The initial prompt returns at queue
 time without setting `started`. Observe confirms from the saved dispatch receipt, even after the
 worker ended. Old started attempts stay started. Old stopped attempts without a start stay undecided
-during migration.
+during migration. Read-only confirmation changes only its in-memory view. A leased observer may save
+that view. Only the owner reports activity.
+
+Pending parent instructions stay in `heldPrompts` and are part of the initial task. Instructions
+that arrive during launch stay in `promptsAfterStart`. After confirmation they are queued in order
+with stable request IDs. A no-effect retry embeds them in its new initial task. A successful cancel
+of a started worker discards unsent startup instructions and reports their count.
 
 `failing` is not saved. A failed record requires proof that the process has stopped and a fresh
 receipt read after that stop. If stopping fails, the attempt stays launching and does not send its
