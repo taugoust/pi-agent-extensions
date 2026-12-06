@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { TuiNativeManager } from "./tui-native.ts";
+import { completionWasDelivered, TuiNativeManager } from "./tui-native.ts";
 import { nativeTuiStateRoot } from "./state-root.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { installGuidance } from "./guidance-extension.ts";
@@ -3016,6 +3016,7 @@ export default function (pi: ExtensionAPI) {
           if (ctx.hasUI) ctx.ui.notify(message, "error");
           pi.appendEntry("subagent-notification-failure", { message });
         },
+        (id) => completionWasDelivered(ctx.sessionManager.getBranch(), id),
       );
       // Cache only after activation succeeds. A failed manager stays closed, so the next call
       // must build a new one and retry the owner lease.

@@ -135,6 +135,46 @@ async function evaluate(
   }
 }
 
+test("a stop during the last gate cleanup cancels verification", async () => {
+  const controller = new AbortController();
+  const s = supervisor();
+  const execute = s.jobs.execute;
+  s.jobs.execute = async (...args) => {
+    if (args[1].action === "reap") controller.abort();
+    return execute(...args);
+  };
+  const { record } = await evaluate([{ command: "pass" }], s, controller.signal);
+  assert.equal(s.reaped, true);
+  assert.equal(record.runs[0].dispatchState, "cleaned");
+  assert.equal(record.runs[0].status, "passed");
+  assert.equal(record.status, "cancelled");
+  assert.equal(
+    currentVerification(record, record.identity, [{ command: "pass" }]).status,
+    "cancelled",
+  );
+});
+
+test("a stop between gates preserves the completed gate without another dispatch", async () => {
+  const controller = new AbortController();
+  const s = supervisor();
+  const execute = s.jobs.execute;
+  s.jobs.execute = async (...args) => {
+    if (args[1].action === "reap") controller.abort();
+    return execute(...args);
+  };
+  const { record } = await evaluate(
+    [{ command: "first" }, { command: "second" }],
+    s,
+    controller.signal,
+  );
+  assert.equal(s.starts, 1);
+  assert.deepEqual(
+    record.runs.map((run) => run.status),
+    ["passed", "cancelled"],
+  );
+  assert.equal(record.status, "cancelled");
+});
+
 test("explicit gate parser rejects unsupported authority overrides and invalid schemas", () => {
   assert.deepEqual(validateVerification(undefined), []);
   for (const gate of [
@@ -407,6 +447,84 @@ test(
   },
 );
 
+test("recovery keeps saved evidence when the supervisor proves the job is gone", async () => {
+  const cwd = temp();
+  const gates = [{ command: "check" }];
+  const record = initialVerification(identity(cwd), gates);
+  record.status = "checking";
+  record.runs = [
+    {
+      gate: gates[0],
+      status: "passed",
+      startedAt: new Date().toISOString(),
+      dispatchId: `verify:${record.identity.workerEpoch}:${"f".repeat(24)}`,
+      jobId,
+      dispatchState: "cleanup-pending",
+      evidenceCaptured: true,
+      exitCode: 0,
+      stdout: "durable evidence\n",
+      stderr: "",
+      truncated: false,
+    },
+  ];
+  const s = supervisor();
+  s.jobs.resolve = async () => null;
+  s.jobs.execute = async () => {
+    throw new Error("gone jobs must not be replayed or polled");
+  };
+  try {
+    await recoverVerification(record, s.jobs, () => {});
+    assert.equal(record.runs[0].dispatchState, "cleaned");
+    assert.equal(record.runs[0].stdout, "durable evidence\n");
+    assert.equal(record.status, "interrupted");
+    assert.equal(s.starts, 0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+for (const dispatchState of ["not-dispatched", "observed"] as const) {
+  for (const withBackend of [false, true]) {
+    const name = `recovery stops checking runs with ${dispatchState} and backend ${withBackend}`;
+    test(name, async () => {
+      const cwd = temp();
+      const gates = [{ command: "never replay" }];
+      const s = supervisor({ running: true });
+      try {
+        const record = initialVerification(identity(cwd), gates);
+        record.status = "checking";
+        record.runs.push({
+          gate: gates[0],
+          status: "checking",
+          startedAt: new Date().toISOString(),
+          dispatchState,
+          ...(dispatchState === "observed"
+            ? { jobId, dispatchId: `verify:${"c".repeat(32)}:${"a".repeat(24)}` }
+            : {}),
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          truncated: false,
+        });
+        const snapshots: string[] = [];
+        await recoverVerification(record, withBackend ? s.jobs : undefined, () => {
+          snapshots.push(JSON.stringify(record));
+        });
+        assert.equal(record.status, "interrupted");
+        assert.equal(record.runs[0].status, "interrupted");
+        assert.ok(record.runs[0].finishedAt);
+        assert.ok(snapshots.length > 0);
+        assert.equal(JSON.parse(snapshots.at(-1)!).runs[0].status, "interrupted");
+        assert.equal(s.starts, 0);
+        if (dispatchState === "not-dispatched") assert.deepEqual(s.calls, []);
+        if (!withBackend) assert.equal(record.runs[0].dispatchState, dispatchState);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
 function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerManifest {
   return {
     protocol: 1,
@@ -429,6 +547,51 @@ function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerMan
     verification: gates,
   };
 }
+for (const replacement of ["turn", "verify"] as const) {
+  test(`a new ${replacement} retains verification dispatches awaiting cleanup`, async () => {
+    const directory = temp();
+    const cwd = temp();
+    const gates = [{ command: "test gate" }];
+    const store = new TuiWorkerStore(directory);
+    const manifest = manifestAt(directory, gates);
+    store.writeManifest(manifest);
+    const s = supervisor({ cleanupFail: true });
+    const worker = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      verificationCwd: () => cwd,
+      verificationJobs: () => s.jobs,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      await worker.verify();
+      const prior = store.readState().verification!;
+      assert.equal(prior.runs[0].dispatchState, "cleanup-pending");
+      if (replacement === "turn") {
+        worker.running(true);
+        prior.status = "interrupted";
+      } else await worker.verify().catch(() => undefined);
+      assert.deepEqual(store.readState().verification, prior);
+      assert.equal(s.starts, 1);
+      worker.settled({ assistant: { content: "interim report" } });
+      const reply = await worker.handle(
+        workerRequest(
+          manifest,
+          { operation: "prepare_reap", force: true, reason: "abandon failed check" },
+          "retain",
+        ),
+      );
+      assert.equal(reply.ok, false);
+      assert.equal(reply.code, "verification_cleanup_incomplete");
+    } finally {
+      await worker.close();
+      rmSync(directory, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+}
+
 const delivered = {
   version: 1,
   state: "delivered",

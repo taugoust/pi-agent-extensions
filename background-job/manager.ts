@@ -1861,6 +1861,46 @@ export class BackgroundJobManager {
     return missing && !(await this.store.exists(this.store.jobDir(id)));
   }
 
+  /** The caller must first prove the worker dead. A resumed session's live owner blocks cleanup. */
+  async cancelDeadSession(sessionId: string): Promise<void> {
+    await this.store.withSessionLock(sessionId, () => this.cancelDeadSessionLocked(sessionId));
+  }
+
+  private async cancelDeadSessionLocked(sessionId: string): Promise<void> {
+    const records = await this.sessionInventory(sessionId);
+    // Check the whole inventory before stopping anything. Adoption never grants host cleanup.
+    for (const record of records) {
+      if (record.metadata.pane || record.metadata.observed)
+        throw new Error("Adopted jobs need explicit user cleanup before worker reap.");
+      if (await this.ownerIsAlive(record.metadata))
+        throw new Error("A live job owner blocks dead worker cleanup.");
+    }
+    for (const record of records) {
+      await this.store.withJobLock(record.metadata.id, async () => {
+        const current = await this.sessionRecord(record.metadata.id, sessionId);
+        if (!current) return;
+        if (
+          current.metadata.pane ||
+          current.metadata.observed ||
+          (await this.ownerIsAlive(current.metadata))
+        )
+          throw new Error("Job ownership changed during dead worker cleanup.");
+        await this.cancel(record.metadata.id);
+      });
+    }
+  }
+
+  /** A proven dead worker cannot read its jobs. Retain their output before removing them. */
+  async reapDeadSession(
+    sessionId: string,
+    preserve: (records: unknown) => Promise<void>,
+  ): Promise<void> {
+    await this.store.withSessionLock(sessionId, async () => {
+      await this.cancelDeadSessionLocked(sessionId);
+      await this.reapSessionLocked(sessionId, preserve, () => {});
+    });
+  }
+
   /** Caller must reserve local creators, including watch recovery, throughout. */
   async reapSession(
     sessionId: string,

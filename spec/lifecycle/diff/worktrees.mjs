@@ -19,7 +19,7 @@
 //   removeStart                guarded removal. Merged PR cleanup if completed, else reap
 //   removeDone, rollback       no real call. Both happen inside one real call
 //   deleteBranch               merged PR cleanup, which deletes the branch
-//   forget                     no real call exists. The record must be gone
+//   forget                     prunes finished records with attempt-liveness proof
 //   parentCrash                leaves the record lock a crashed holder would leave
 //   takeOver                   tries to take that lock
 //
@@ -158,6 +158,7 @@ export async function setup() {
     reap: await load("shared/worktree-reap.ts"),
     host: await load("shared/worktree-completion-host.ts"),
     completion: await load("shared/worktree-completion.ts"),
+    processOwner: await load("shared/process-owner.ts"),
     base: await fs.mkdtemp(join(tmpdir(), "lifecycle-diff-worktrees-")),
   };
 }
@@ -665,18 +666,21 @@ const MOVES = {
       return fail(refusal("delete-branch-refused", result.blockedReason), result.blockedReason);
   },
 
-  // No real code deletes a registry record.
   async forget(world, st) {
     const w = pickTree(st);
     const record = await world.record(w);
-    if (record)
+    await world.m.worktrees.pruneOwnedWorktrees(
+      async (candidate) =>
+        candidate.taskId === record?.taskId && !(await world.activity(st.before, w)()),
+    );
+    if (await world.record(w))
       return fail(
         "registry-record-not-forgotten",
         `${w} is removed and has nothing left to clean up, but its registry record stays`,
       );
   },
 
-  // A crashed holder leaves its lock directory behind. The real code never takes it over.
+  // A crashed holder leaves its published identity behind.
   async parentCrash(world, st) {
     for (const w of TREES) {
       if (lockEpoch(st.before.trees[w]) === undefined) continue;
@@ -686,6 +690,18 @@ const MOVES = {
         .catch((error) => {
           if (error.code !== "EEXIST") throw error;
         });
+      const nonce = "a".repeat(32);
+      const holder = {
+        ...world.m.processOwner.processOwnerIdentity(),
+        pid: 2147483000,
+        processToken: "2147483000:1",
+        nonce,
+      };
+      await fs.writeFile(
+        join(world.lockPath(ROOT, taskId(creatorTask(w))), `owner-${nonce}`),
+        JSON.stringify(holder),
+        { mode: 0o600 },
+      );
     }
   },
 
