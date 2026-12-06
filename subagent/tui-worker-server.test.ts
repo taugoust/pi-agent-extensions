@@ -1058,6 +1058,64 @@ test("initial enqueue preserves routine continuation", async () => {
   }
 });
 
+for (const idleOnly of [false, true]) {
+  test(`cancelled worker refuses killed-job exit wakes with idleOnly ${idleOnly}`, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-worker-cancel-wake-"));
+    const store = new TuiWorkerStore(directory);
+    const manifest = manifestAt(directory);
+    store.writeManifest(manifest);
+    let duringCleanup: boolean | undefined;
+    let sends = 0;
+    const adapter = {
+      isIdle: () => true,
+      send() {
+        sends++;
+      },
+      abort() {},
+      shutdown() {},
+      async cancelOwnedJobs() {
+        duringCleanup = server.running(true, true);
+        return 1;
+      },
+    };
+    let server = new TuiWorkerServer(store, adapter);
+    try {
+      server.running(true);
+      server.settled({ final: "retained report" });
+      const report = server.state.lastReport;
+      const response = await server.handle(
+        workerRequest(
+          manifest,
+          { operation: "cancel", ...(idleOnly ? { idleOnly: true as const } : {}) },
+          "cancel-before-exit",
+        ),
+      );
+      assert.equal(response.ok, true);
+      const sequence = server.state.sequence;
+      assert.equal(server.running(true, true), false);
+      assert.equal(duringCleanup, false);
+      assert.equal(server.state.sequence, sequence);
+      assert.equal(server.state.active, false);
+      assert.equal(server.state.lastReport, report);
+      assert.equal(server.state.parentCancelledIdle, true);
+      await server.close();
+      server = new TuiWorkerServer(store, adapter);
+      assert.equal(server.running(true, true), false, "reload must retain cancellation");
+      const resumed = await server.handle(
+        workerRequest(manifest, { operation: "user_prompt", message: "Continue" }, "resume"),
+      );
+      assert.equal(resumed.ok, true);
+      assert.equal(sends, 1);
+      assert.equal(server.state.active, true);
+      assert.equal(server.state.parentCancelledIdle, undefined);
+      assert.equal(server.running(true, true), true);
+    } finally {
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}
+
 test("worker cancellation waits for owned-job cleanup and reports its count", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-cancel-jobs-"));
   const store = new TuiWorkerStore(directory);
@@ -2048,7 +2106,7 @@ test(
       assert.ok(retained);
       // Human turn starts after completion: the live idle check defeats stale parent status.
       idle = false;
-      server.running();
+      server.explicitInput();
       assert.equal((await callTuiWorker(manifest, { operation: "prepare_reap" })).ok, false);
       idle = true;
       server.settled({ final: "second report" });
@@ -2431,7 +2489,7 @@ test(
       assert.equal(store.readState().active, false);
 
       idle = false;
-      server.running();
+      server.explicitInput();
       assert.equal((await callTuiWorker(manifest, { operation: "prepare_reap" })).code, "busy");
       idle = true;
       server.settled({ final: "human turn settled" });

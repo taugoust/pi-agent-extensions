@@ -833,7 +833,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       fail(ctx, error);
     }
   });
-  pi.on("input", (_event, ctx) => {
+  pi.on("input", (event, ctx) => {
     if (!allowed()) {
       if (worker?.preparingReap && ctx.hasUI)
         ctx.ui.notify(
@@ -845,7 +845,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     }
     try {
       if (worker!.state.phase !== "ready") worker!.inhibitAutoContinuation();
-      worker!.running();
+      const accepted = event.source === "extension" ? worker!.running() : worker!.explicitInput();
+      if (!accepted) return { action: "handled" as const };
     } catch (error) {
       fail(ctx, error);
       return { action: "handled" as const };
