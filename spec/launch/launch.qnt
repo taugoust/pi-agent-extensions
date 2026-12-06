@@ -176,8 +176,11 @@ module launch {
     not(procAlive(att(s, n))),
   }
 
-  pure def doAdopt(s: S, n: int): S =
-    setAtt(s, n, att(s, n).with("rec", RecFailed).with("noEffect", true))
+  // Recovery fences a gate that may exist before asking tmux.
+  pure def doAdopt(s: S, n: int): S = {
+    val a = att(s, n)
+    setAtt(s, n, a.with("rec", RecFailed).with("noEffect", true).with("abort", a.abort or a.intent))
+  }
 
   // ---------------------------------------------------------------- Processes
   // The parent dies. Gate shells of its unreleased launches see it gone and exit. A
@@ -186,11 +189,8 @@ module launch {
   pure def doParentCrash(s: S): S = {
     val atts = s.atts.keys().fold(s.atts, (m, n) => {
       val a = m.get(n)
-      if (a.epoch != s.epoch) m
-      else {
-        val orphanGate = a.pane == PaneGate and not(a.ready)
-        m.set(n, a.with("failing", false).with("pane", if (orphanGate) PaneDead else a.pane))
-      }
+      val orphanGate = a.epoch == s.epoch and a.pane == PaneGate and not(a.ready)
+      m.set(n, a.with("failing", false).with("pane", if (orphanGate) PaneDead else a.pane))
     })
     s.with("up", false).with("atts", atts)
   }

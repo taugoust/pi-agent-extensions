@@ -5,12 +5,12 @@
 // directory layout, and then asks the real code what it concludes from them:
 //   claim          TaskNameStore.claim for the attempt that takes the name. It must accept
 //   manifest       TuiWorkerStore.writeManifest, which validates it
-//   a Failed attempt   TuiNativeManager.neverStarted, the proof that it did nothing
+//   confirm/fail/stop/adopt   launch-record transitions read real fixture receipts
 //   begin          the resume path's choice of session for the successor. Without a
 //                  manifest the real relaunchUnstarted decides, with launchSuccessor stubbed.
 //                  With one it is the manifest's session, as in the operation's dead branch
 //   every step     the task name record names the attempt the model says
-// Processes, receipts and the order of the launcher's own writes are covered by tui.mjs.
+// Process behavior and the order of the launcher's own writes are covered by tui.mjs.
 //
 // After a known mismatch the trace goes on. The diverged field of that attempt is masked for
 // the rest of the trace, and a successor of an attempt with a masked field starts the way the
@@ -48,10 +48,11 @@ export async function setup() {
   const { TuiNativeManager } = await import(join(repo, "subagent/tui-native.ts"));
   const { TuiWorkerStore } = await import(join(repo, "subagent/tui-worker-store.ts"));
   const { TaskNameStore } = await import(join(repo, "subagent/task-name-store.ts"));
+  const launch = await import(join(repo, "subagent/launch-record.ts"));
   const manager = Object.create(TuiNativeManager.prototype);
   // relaunchUnstarted ends in launchSuccessor. Return what it was asked to resume.
   manager.launchSuccessor = async (_owner, _group, _child, _signal, resume) => resume;
-  real = { manager, TuiWorkerStore, TaskNameStore };
+  real = { manager, TuiWorkerStore, TaskNameStore, launch };
   return { scratch: mkdtempSync(join(tmpdir(), "lf-")) };
 }
 
@@ -116,8 +117,16 @@ class Trace {
       spec: { task: TASK, cwd: this.root, tools: ["read"], acceptance: [] },
       operatorCapability: "0".repeat(64),
       notifiedSequence: 0,
+      started: false,
+      launch: real.launch.doBegin(String(a.epoch), 30_000).launch,
+      failing: false,
     };
-    return Object.assign(this.children[n], { state: STATE[a.rec], started: a.started });
+    const child = this.children[n];
+    child.state =
+      STATE[
+        { launching: "RecLaunching", started: "RecStarted", failed: "RecFailed" }[child.launch.rec]
+      ];
+    return child;
   }
 
   // Bring the files of attempt n up to the model state. Files are only ever added.
@@ -126,7 +135,7 @@ class Trace {
     const file = (name) => join(dir, name);
     const write = (name, text) =>
       existsSync(file(name)) || writeFileSync(file(name), text, { mode: 0o600 });
-    if (a.lock && !existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
+    if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
     if (a.lock) write("launch.lock", "allocated\n");
     if (a.session && !existsSync(file("session.jsonl"))) {
       const source = a.source > 0 ? join(this.dir(a.source), "session.jsonl") : undefined;
@@ -143,6 +152,21 @@ class Trace {
       write("dispatched", "");
       appendFileSync(file("session.jsonl"), `${JSON.stringify({ fakeTurn: a.prompt })}\n`);
     }
+    const workerState = new real.TuiWorkerStore(dir).readState(false);
+    if (a.queued) {
+      const requestId = `initial:${childId(n)}`;
+      workerState.receipts[`model:${requestId}`] = {
+        digest: "fixture",
+        response: {
+          protocol: 1,
+          requestId,
+          workerEpoch: hex(n, 32),
+          ok: true,
+          receipt: a.dispatched ? "accepted" : "queued",
+        },
+      };
+    }
+    new real.TuiWorkerStore(dir).writeState(workerState);
     if (state.name === n && this.name !== n) {
       const identity = manifestOf(dir, n);
       return new real.TaskNameStore(dir, identity).claim(TASK).then(() => {
@@ -151,8 +175,31 @@ class Trace {
     }
   }
 
-  neverStarted(n, a) {
-    return real.manager.neverStarted(this.child(n, a));
+  transition(step) {
+    if (step.move === "parentCrash") {
+      for (const child of Object.values(this.children)) child.failing = false;
+      return;
+    }
+    if (!["confirm", "fail", "stopFailed", "adopt"].includes(step.move)) return;
+    const n = step.arg;
+    const child = this.child(n, step.state.atts[n]);
+    const state = { launch: child.launch, failing: child.failing };
+    const evidence = {
+      epoch: String(step.state.epoch),
+      dispatch: real.launch.readInitialDispatch(child.directory, child.childId),
+      processAlive: ["PaneGate", "PaneWorker"].includes(
+        (step.move === "fail" ? step.before : step.state).atts[n].pane,
+      ),
+    };
+    const action = {
+      confirm: "doConfirm",
+      fail: "doFail",
+      stopFailed: "doStopFailed",
+      adopt: "doAdopt",
+    }[step.move];
+    const result = real.launch[action](state, evidence);
+    child.failing = result.failing;
+    real.launch.setLaunchRecord(child, result.launch);
   }
 
   // The dead worker branch of the prompt/resume operation: which session the successor
@@ -160,7 +207,11 @@ class Trace {
   async successor(p, a) {
     const c = this.child(p, a);
     const manifest = real.manager.manifest(c);
-    if (manifest) return { sessionFile: manifest.sessionFile };
+    if (!real.launch.launchDidNothing(c.launch)) {
+      if (real.launch.launchStarted(c.launch) && manifest)
+        return { sessionFile: manifest.sessionFile };
+      return { refused: "Launch effect is undecided" };
+    }
     const group = { id: `subagent-job-${hex(p)}`, owner: OWNER, children: [c] };
     try {
       const resume = await real.manager.relaunchUnstarted(OWNER, group, c, {});
@@ -222,8 +273,12 @@ async function compare(trace, step, outcome) {
       if (!outcome.report(step, "claim-refused", detail, n, "name")) return false;
       trace.name = state.name;
     }
+  }
+  trace.transition(step);
+  for (const [key, a] of Object.entries(state.atts)) {
+    const n = Number(key);
     if (a.rec !== "RecFailed" || outcome.isMasked(n, "noEffect")) continue;
-    if (trace.neverStarted(n, a) === a.noEffect) continue;
+    if (real.launch.launchDidNothing(trace.child(n, a).launch) === a.noEffect) continue;
     // B1 is about attempts with a manifest. Any other divergence must not hide behind it.
     const rule = `noEffect-after-${step.move}${a.manifest ? "" : "-no-manifest"}`;
     if (!outcome.report(step, rule, { attempt: n, model: a.noEffect }, n, "noEffect")) return false;
