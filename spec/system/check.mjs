@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runRefinement } from "./refines/check.mjs";
+import { checkActionCoverage } from "./refines/coverage.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -48,7 +49,7 @@ const SAFETY = [
   "goalRestartsBounded",
   "crashedGoalRecovers",
   "goalForceRecorded",
-  "treeOwnership",
+  "treeCreatorExists",
   "treeUsers",
   "treeRemovalSafe",
 ];
@@ -60,12 +61,11 @@ const WITNESSES = [
   "w_goalRecovered",
   "w_goalGaveUp",
   "w_waitingWokenByJob",
-  "w_waitingWokenIdle",
+  "w_waitingWokenByUserEnd",
   "w_cancelledResumed",
   "w_reapedResumed",
   "w_paseoArchiveBusy",
   "w_orphanStopped",
-  "w_keptAtRest",
   "w_dirtyTreeKept",
   "w_mergedTreeRemoved",
   "w_restAfterWork",
@@ -84,7 +84,11 @@ function simulate(invariant, cwd = here, initializer = "init") {
       "--invariant",
       invariant,
       "--init",
-      invariant === "w_orphanStopped" ? "orphanWitnessInit" : initializer,
+      invariant === "w_orphanStopped"
+        ? "orphanWitnessInit"
+        : invariant === "w_waitingWokenByUserEnd"
+          ? "userEndWitnessInit"
+          : initializer,
       "--max-steps",
       steps,
       "--max-samples",
@@ -117,6 +121,21 @@ for (const file of readdirSync(here)
   const result = quint(["typecheck", file]);
   record("typecheck", file, "ok", result.status === 0 ? "ok" : result.output.trim());
 }
+
+report.actionCoverage = checkActionCoverage(here);
+record(
+  "refines",
+  "system action branches",
+  "covered",
+  report.actionCoverage.ok ? "covered" : JSON.stringify(report.actionCoverage),
+);
+const relationTypes = quint(["typecheck", "refines/step.qnt"]);
+record(
+  "typecheck",
+  "refines/step.qnt",
+  "ok",
+  relationTypes.status === 0 ? "ok" : relationTypes.output.trim(),
+);
 
 const tests = quint(["test", "systemScenarios.qnt", "--backend", "rust"]);
 record("test", "systemScenarios.qnt", "ok", tests.status === 0 ? "ok" : tests.output.slice(-4000));

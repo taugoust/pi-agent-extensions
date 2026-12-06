@@ -10,6 +10,7 @@ module lifecycleRefinement {
   import goals as g from "../../lifecycle/goals"
   import worktrees as tr from "../../lifecycle/worktrees"
   import systemState as sys from "../systemState"
+  import refinementStep as rs from "./step"
 
   pure def worker(t: str): str = if (t == "t1") "w1" else if (t == "t2") "w2" else "w3"
   pure def task(w: str): str = if (w == "w1") "t1" else if (w == "w2") "t2" else "t3"
@@ -54,11 +55,10 @@ module lifecycleRefinement {
   // Removing still has a checkout. Only a merged PR covering the tip means merged.
   pure def tree(s: ls::S, t: str): sys::Tree = {
     val checkout = q::tree(s, ls::treeOf(t))
-    val creator = worker(t)
     if (not(ls::createsTree(t)) or not(Set(ls::Ready, ls::Removing).contains(checkout.phase)))
-      sys::NO_TREE.with("owner", creator)
+      sys::NO_TREE
     else {
-      present: true, dirty: checkout.dirty, owner: creator,
+      present: true, dirty: checkout.dirty,
       users: ls::TASKS.filter(u => ls::treeOf(u) == ls::treeOf(t)
         and q::latest(s, u) > 0 and q::phaseOf(s, (u, q::latest(s, u))) != ls::Reaped)
         .map(u => worker(u)),
@@ -107,7 +107,7 @@ module lifecycleRefinement {
       pane: Set(sys::JobRunning, sys::JobEnded).contains(p) }
   }
 
-  pure def abs(s: ls::S): sys::S = sys::view({
+  pure def abs(s: ls::S): sys::S = rs::view({
     workers: sys::WORKERS.mapBy(w => abstractWorker(s, task(w))),
     jobs: ls::JOBS.mapBy(j => abstractJob(s.jobs.get(j))),
     trees: sys::TREES.mapBy(id => tree(s, task(id))),
@@ -134,7 +134,7 @@ module lifecycleRefinement {
   }
   action snapshot = all {
     lc::s' = lc::s, lc::last' = lc::last, before' = before,
-    allowed' = sys::stepAllowed(abs(before), abs(lc::s)), observed' = true,
+    allowed' = rs::stepAllowed(abs(before), abs(lc::s)), observed' = true,
     abstractBefore' = abs(before), abstractAfter' = abs(lc::s),
   }
 
@@ -180,6 +180,6 @@ module lifecycleRefinement {
   action attemptFocus = all { any { lc::attemptStepFocus, idle }, capture }.then(snapshot)
 
   // This is the unqualified refinement invariant. The runner classifies every false edge.
-  val refinement = sys::stepAllowed(abs(before), abs(lc::s))
+  val refinement = rs::stepAllowed(abs(before), abs(lc::s))
   val observationAccurate = observed implies (allowed == refinement)
 }

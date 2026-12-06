@@ -14,7 +14,7 @@ checks with `nix develop .#quint --command node spec/system/check.mjs`.
 
 - **The user** may do anything after confirming. No guard blocks the user.
 - **A session** is the root chat or a worker during a turn. It launches workers, starts jobs, reads
-  their output, and cancels, resumes, keeps and reaps its own children.
+  their output, and cancels, resumes and reaps its own children.
 - **The harness** does background work nobody asks for: it starts workers, delivers results, wakes
   waiting sessions, stops orphans and cleans up.
 - **Paseo** shows workers in its pill. Archiving one there goes through the harness.
@@ -29,42 +29,47 @@ new attempt from its saved conversation. A retained ended or waiting worker can 
 deliberate prompt. A recorded launch can acquire its checkout later and can fail before its first
 turn.
 
+Phase changes do not silently change a Goal. Moves that stop a coordinator explicitly use
+`goalAfterStop`. Resume, prompt and crash recovery share the same Goal bookkeeping. Resuming a
+paused Goal is simply a user resume. Paseo keeps a separate action tag only for its archive witness.
+
 ## Rules
 
 1. Only a session in a turn starts work. A waiting, stopped or gone worker launches nothing.
 2. A turn that ends while its jobs or children still run makes the worker wait. An active Goal's
    coordinator also waits for outside events. A job exit, child's result or Goal event gives it a
    new turn.
-3. A waiting worker with nothing left to wait for gets a new turn, unless its Goal awaits an event.
-   This happens when the user ends its last child or job.
+3. Ending a child yourself immediately wakes its waiting parent. Reaping a running job wakes its
+   waiting owner. These give the same new turn as a result or job exit. No separate idle wake is
+   needed. A cancelled worker still stays stopped.
 4. Cancelling a worker cancels everything under it and stops their jobs.
 5. A cancelled worker stays stopped until someone resumes or prompts it. A stopped job's exit
    doesn't wake it.
 6. A worker whose parent is gone stops itself and everything under it.
 7. A dead worker's running jobs are stopped.
-8. The final result goes to the parent. Once the parent has it, or the parent is gone, the worker is
-   reaped on its own, whatever its outcome. The parent may keep it instead, until the parent itself
-   is gone.
+8. The final result goes to the parent. Once the parent has it, or the parent is gone, every ended
+   worker is reaped on its own, whatever its outcome.
 9. Reaping leaves nothing behind: the pane closes, the Paseo agent is archived and its jobs are
    reaped. A worker is only reaped once its children are.
 10. A job's output is kept until its owner reads it, or until its owner can't read it anymore.
-11. A worktree has one creator and can be lent to children that creator launches directly. A running
-    borrower can edit and commit without changing ownership. Automatic removal requires the creator
-    reaped, no live users, and clean, merged work. The user can remove any tree after confirming,
-    even if dirty, unmerged or used by live workers. Those workers then have no tree.
+11. A worktree's key is the worker that created it. It can be lent to children that creator launches
+    directly. A running borrower can edit and commit without changing ownership. Automatic removal
+    requires the creator reaped, no live users, and clean, merged work. The user can remove any tree
+    after confirming, even if dirty, unmerged or used by live workers. Those workers then have no
+    tree.
 12. A Goal runs only while its coordinator does. Stopping the coordinator pauses the Goal, and
     resuming the Goal resumes the coordinator. If the coordinator crashes, the harness restarts it
     up to twice, then pauses the Goal and tells the user. A Goal completes only with its work merged
     and clean, unless the coordinator or user explicitly passes force. Forced completion is recorded
-    on the Goal as `goalForced`. Clean but unmerged work still needs force. The user can clear a
-    paused Goal. Only the root chat starts Goals.
+    on the Goal as `goalForced`. Clean but unmerged work still needs force. Completing an Active
+    Goal ends its running or waiting turn. User completion of a Paused or Recovering Goal leaves the
+    worker as it is. The user can clear a paused Goal. Only the root chat starts Goals.
 13. Ending a worker from Paseo's pill is the same as the user ending it in Pi: it and everything
     under it are cancelled and reaped through the harness.
 14. Paseo's pill shows what each worker is doing: working while it launches, runs or waits, done
     once it ended, and nothing once it's reaped.
 15. **Nothing left over.** Once the harness and Paseo have nothing left to do, the only things
-    remaining are live work, children their parent kept, unread job output and worktrees with
-    unmerged or uncommitted work.
+    remaining are live work, unread job output and worktrees with unmerged or uncommitted work.
 
 ## How it's checked
 
@@ -82,9 +87,12 @@ turn.
 
 `refines/lifecycle.qnt` imports the unchanged lifecycle model and maps its tasks to workers. Its
 ghost `before` stores the state before each lifecycle move. The raw invariant is
-`systemState::stepAllowed(abs(before), abs(s))`. `stepAllowed` enumerates every guarded system move
-and stutter in one place. Equality goes through `view`, which omits Paseo, retention choices,
-restart counters and outcomes outside Finished. A Finished outcome is never hidden.
+`refinementStep::stepAllowed(abs(before), abs(s))`. `refines/step.qnt` contains that relation and
+its `view`. The core model contains neither. Every guarded system move has a named branch, plus
+stutter. Equality omits Paseo, restart counters and outcomes outside Finished. A Finished outcome is
+never hidden. The action coverage check rejects missing branches and newly added moves without a
+branch, including actions with no parameters. Initialization and composition are explicitly listed
+separately. Its sensitivity checks remove a branch and add a new action.
 
 The mapping comments explain attempt phases, parentage, Goal launch intents, jobs and trees. The
 saved Goal becomes visible with its coordinator. Trees are separate creator-keyed entities with
@@ -116,6 +124,7 @@ random walks are finite coverage, not a proof or a liveness refinement.
 
 ## Not in the model yet
 
-Guidance questions and answers, verification gates, accounts and models, several hosts, a restart of
-the root Pi process and Paseo's detach. Tree lending is limited to a creator's direct children. The
-delivery and launch internals stay in their own models.
+Guidance waits (a worker blocked on a question to its parent or the user), guidance questions and
+answers, verification gates, accounts and models, several hosts, a restart of the root Pi process
+and Paseo's detach. Tree lending is limited to a creator's direct children. The delivery and launch
+internals stay in their own models.

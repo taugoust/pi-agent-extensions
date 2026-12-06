@@ -7,6 +7,7 @@ module refinementScenarios {
   import goals as g from "../../lifecycle/goals"
   import worktrees as tr from "../../lifecycle/worktrees"
   import systemState as sys from "../systemState"
+  import refinementStep as rs from "./step"
 
   pure val id = ("t3", 1)
   // Capture before the lifecycle action. Snapshot after it, just as the random walks do.
@@ -95,7 +96,7 @@ module refinementScenarios {
         tr::doEdit(model::s, ("t2", 1)))).then(snapshot)
       .expect(refinement and abstractBefore != abstractAfter)
       .expect(abstractAfter.workers.get("w1").phase == sys::Waiting)
-      .expect(abstractAfter.trees.get("w1").owner == "w1")
+      .expect(abstractAfter.trees.get("w1").present and not(abstractAfter.trees.get("w2").present))
       .expect(abstractAfter.trees.get("w1").users == Set("w1", "w2"))
       .then(move("commitWork", tr::canCommitWork(model::s, ("t2", 1)),
         tr::doCommitWork(model::s, ("t2", 1)))).then(snapshot)
@@ -121,11 +122,11 @@ module refinementScenarios {
 
   // A mapping that hid every outcome or worker phase would fail these checks.
   run visibleFieldsMatterTest = init.expect(and {
-    not(sys::stepAllowed(sys::initialState,
+    not(rs::stepAllowed(sys::initialState,
       sys::setWorker(sys::initialState, "w3", sys::UNBORN.with("phase", sys::Running)))),
-    sys::view(sys::setWorker(sys::initialState, "w3",
+    rs::view(sys::setWorker(sys::initialState, "w3",
       sys::UNBORN.with("phase", sys::Finished).with("outcome", sys::Completed)))
-      != sys::view(sys::setWorker(sys::initialState, "w3",
+      != rs::view(sys::setWorker(sys::initialState, "w3",
         sys::UNBORN.with("phase", sys::Finished).with("outcome", sys::Failed))),
   })
 }

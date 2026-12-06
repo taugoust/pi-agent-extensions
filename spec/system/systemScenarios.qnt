@@ -55,7 +55,7 @@ module systemScenarios {
     init.then(launch(ROOT, "w1", false, true)).then(start("w1"))
       .then(endTurn("w1", Failed))
       .expect(wk(s, "w1").phase == Waiting and wk(s, "w1").goal == Active)
-      .expect(not(canWakeIdle(s, "w1")))
+      .expect(not(waitsForNothing(s, "w1")))
       .then(goalWake("w1"))
       .expect(wk(s, "w1").phase == Running)
       .then(launch("w1", "w2", false, false))
@@ -92,6 +92,11 @@ module systemScenarios {
       .expect(wk(s, "w1").phase == Cancelled)
       .expect(goalCompletesMerged and goalForceRecorded and safety)
 
+  run userCompletesWaitingGoalTest =
+    waitingGoalWitnessInit.then(goalComplete(USER, "w1", true))
+      .expect(wk(s, "w1").goal == Complete and wk(s, "w1").phase == Finished)
+      .expect(wk(s, "w1").outcome == Completed and goalForceRecorded and safety)
+
   run userCompletesRecoveringGoalTest =
     forcedGoalWitnessInit.then(crash("w1"))
       .then(goalComplete(USER, "w1", true))
@@ -105,7 +110,7 @@ module systemScenarios {
       .expect(wk(s, "w1").goal == NoGoal and safety)
 
   run strandedOrphanIsNotCleanTest =
-    orphanWitnessInit.then(crash("w1")).then(deliver("w1")).then(keep(ROOT, "w1"))
+    orphanWitnessInit.then(crash("w1")).then(deliver("w1"))
       .then(paseoSync("w1")).then(paseoSync("w2"))
       .expect(not(workerSettled(s, "w2")) and not(clean(s)))
       .then(orphanStop("w2"))
@@ -132,6 +137,7 @@ module systemScenarios {
       .expect(wk(s, "w2").phase == Running)
       .then(readJob("j1"))
       .then(endTurn("w2", Completed))
+      .expect(wk(s, "w1").phase == Waiting and canDeliver(s, "w2"))
       .then(deliver("w2"))
       .expect(wk(s, "w1").phase == Running)
       .then(autoReap("w2"))
@@ -154,8 +160,7 @@ module systemScenarios {
       .then(autoReap("w1"))
       .expect(wk(s, "w1").phase == Reaped and job(s, "j1").phase == JobReaped)
 
-  // A coordinator waits for its only worker. The user ends that worker, so no result will
-  // come. The coordinator gets a new turn instead of waiting forever.
+  // Ending a child yourself delivers its result and immediately gives its parent a turn.
   run parentWakesWhenUserEndsLastChildTest =
     init
       .then(launch(ROOT, "w1", false, false)).then(start("w1"))
@@ -163,9 +168,8 @@ module systemScenarios {
       .then(endTurn("w1", Completed))
       .expect(wk(s, "w1").phase == Waiting)
       .then(userEnd("w2"))
-      .expect(wk(s, "w2").phase == Reaped and canWakeIdle(s, "w1"))
-      .then(wakeIdle("w1"))
-      .expect(wk(s, "w1").phase == Running)
+      .expect(wk(s, "w2").phase == Reaped and wk(s, "w1").phase == Running)
+      .expect(last == "userEnd" and liveChildren(s, "w1").size() == 0)
 
   // Pausing a Goal stops its coordinator. Resuming it starts a new attempt.
   run goalPausesAndResumesTest =
@@ -173,7 +177,7 @@ module systemScenarios {
       .then(launch(ROOT, "w1", true, true)).then(start("w1"))
       .then(userPauseGoal("w1"))
       .expect(wk(s, "w1").phase == Cancelled and wk(s, "w1").goal == Paused)
-      .then(userResumeGoal("w1"))
+      .then(resume(USER, "w1"))
       .expect(wk(s, "w1").phase == Launching and wk(s, "w1").goal == Active)
 
   // Archiving a busy worker from Paseo's pill ends it through the harness. Its job, pane and
@@ -193,7 +197,7 @@ module systemScenarios {
       .then(work("w1")).then(commit("w1"))
       .then(endTurn("w1", Completed)).then(deliver("w1")).then(autoReap("w1"))
       .expect(tr(s, "w1").present and not(canTreeAutoRemove(s, "w1")))
-      .expect(tr(s, "w1").owner == "w1" and tr(s, "w1").users.size() == 0)
+      .expect(tr(s, "w1").users.size() == 0 and not(tr(s, "w2").present))
       .then(merge("w1"))
       .then(treeAutoRemove("w1"))
       .expect(not(tr(s, "w1").present))
@@ -202,7 +206,7 @@ module systemScenarios {
   run borrowerEditsAndKeepsOwnerTest =
     sharedTreeWitnessInit.then(endTurn("w1", Completed))
       .then(work("w2"))
-      .expect(tr(s, "w1").dirty and tr(s, "w1").owner == "w1")
+      .expect(tr(s, "w1").dirty and not(tr(s, "w2").present))
       .expect(tr(s, "w1").users == Set("w1", "w2") and not(tr(s, "w2").present))
       .then(commit("w2"))
       .expect(not(tr(s, "w1").dirty) and not(tr(s, "w1").merged))
@@ -217,7 +221,7 @@ module systemScenarios {
   run borrowerResumesInCreatorsTreeTest =
     sharedTreeWitnessInit.then(endTurn("w2", Completed)).then(deliver("w2"))
       .then(autoReap("w2"))
-      .expect(tr(s, "w1").owner == "w1" and tr(s, "w1").users == Set("w1"))
+      .expect(tr(s, "w1").users == Set("w1") and not(tr(s, "w2").present))
       .then(resume(USER, "w2")).then(start("w2")).then(work("w2"))
       .expect(tr(s, "w1").users == Set("w1", "w2") and safety)
 
@@ -228,7 +232,27 @@ module systemScenarios {
       .then(endTurn("w1", Completed)).then(deliver("w1")).then(autoReap("w1"))
       .expect(tr(s, "w1").present and tr(s, "w1").users.size() == 0)
       .then(treeAutoRemove("w1"))
-      .expect(not(tr(s, "w1").present) and tr(s, "w1").owner == "w1" and safety)
+      .expect(not(tr(s, "w1").present) and not(tr(s, "w2").present) and safety)
+
+  run deadWorkerJobsStopBeforeCleanupTest =
+    deadJobWitnessInit.then(stopJob("j1"))
+      .expect(job(s, "j1").phase == JobEnded and wk(s, "w1").phase == Lost)
+      .then(deliver("w1")).then(autoReap("w1"))
+      .expect(job(s, "j1").phase == JobReaped and wk(s, "w1").phase == Reaped)
+      .expect(safety)
+
+  run userReapsRunningJobAndWakesOwnerTest =
+    userJobReapWitnessInit.then(userReapJob("j1"))
+      .expect(job(s, "j1").phase == JobReaped and wk(s, "w1").phase == Running)
+      .expect(safety)
+
+  run paseoArchiveWakesParentTest =
+    userEndWitnessInit.then(paseoArchive("w2"))
+      .expect(wk(s, "w2").phase == Reaped and wk(s, "w1").phase == Running)
+      .expect(safety)
+
+  run phaseSetterDoesNotChangeGoalTest = init.expect(
+    withPhase(UNBORN.with("goal", Active), Lost).goal == Active)
 
   // A Goal's coordinator crashes. The harness restarts it twice, then pauses the Goal.
   run goalRecoversAfterCrashTest =

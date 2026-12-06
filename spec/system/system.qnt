@@ -40,8 +40,6 @@ module system {
     canGoalComplete(s, actor, c, force), s' = doGoalComplete(s, c, force),
     prev' = s, last' = "goalComplete", requestedForce' = force,
   }
-  action keep(p: str, c: str): bool = move("keep", canKeep(s, p, c), doKeep(s, c))
-  action release(p: str, c: str): bool = move("release", canRelease(s, p, c), doRelease(s, c))
   action parentReap(p: str, c: str): bool = move("parentReap", canParentReap(s, p, c), doReap(s, c))
 
   // ---------------------------------------------------------------- Parent or user
@@ -51,23 +49,19 @@ module system {
 
   // ---------------------------------------------------------------- User
   action userEnd(c: str): bool = move("userEnd", canUserEnd(s, c), doUserEnd(s, c))
-  // Archiving from Paseo's pill is the same as the user ending the worker in Pi.
+  // Same effect as userEnd. Keep this tag for w_paseoArchiveBusy.
   action paseoArchive(c: str): bool = move("paseoArchive", canUserEnd(s, c), doUserEnd(s, c))
   action userReapJob(j: str): bool = move("userReapJob", canUserReapJob(s, j), doUserReapJob(s, j))
   action userRemoveTree(c: str): bool =
     move("userRemoveTree", canUserRemoveTree(s, c), doRemoveTree(s, c))
   action userPauseGoal(c: str): bool =
     move("userPauseGoal", canUserPauseGoal(s, c), doPauseGoal(s, c))
-  action userResumeGoal(c: str): bool =
-    move("userResumeGoal", canUserResumeGoal(s, c), doResume(s, c))
-
   action userClearGoal(c: str): bool =
     move("userClearGoal", canUserClearGoal(s, c), doUserClearGoal(s, c))
 
   // ---------------------------------------------------------------- Harness
   action start(c: str): bool = move("start", canStart(s, c), doStart(s, c))
   action deliver(c: str): bool = move("deliver", canDeliver(s, c), doDeliver(s, c))
-  action wakeIdle(c: str): bool = move("wakeIdle", canWakeIdle(s, c), doWakeIdle(s, c))
   action goalRecover(c: str): bool = move("goalRecover", canGoalRecover(s, c), doGoalRecover(s, c))
   action goalGiveUp(c: str): bool = move("goalGiveUp", canGoalGiveUp(s, c), doGoalGiveUp(s, c))
   action orphanStop(c: str): bool = move("orphanStop", canOrphanStop(s, c), doOrphanStop(s, c))
@@ -95,7 +89,7 @@ module system {
     nondet force = Set(true, false).oneOf()
     any {
       launch(p, c, tree, goal), startJob(p, j), readJob(j), work(c), commit(c), endTurn(c, o),
-      goalComplete(c, c, force), keep(p, c), release(p, c), parentReap(p, c),
+      goalComplete(c, c, force), parentReap(p, c),
       cancel(p, c), resume(p, c), prompt(p, c), borrowLaunch(p, c),
     }
   }
@@ -106,7 +100,7 @@ module system {
     nondet force = Set(true, false).oneOf()
     any {
       cancel(USER, c), resume(USER, c), userEnd(c), paseoArchive(c), userReapJob(j),
-      userRemoveTree(c), userPauseGoal(c), userResumeGoal(c), prompt(USER, c),
+      userRemoveTree(c), userPauseGoal(c), prompt(USER, c),
       goalComplete(USER, c, force), userClearGoal(c),
     }
   }
@@ -115,7 +109,7 @@ module system {
     nondet c = WORKERS.oneOf()
     nondet j = JOBS.oneOf()
     any {
-      start(c), prepareTree(c), launchFail(c), deliver(c), wakeIdle(c),
+      start(c), prepareTree(c), launchFail(c), deliver(c),
       goalRecover(c), goalGiveUp(c), orphanStop(c),
       autoReap(c), stopJob(j), jobAutoReap(j),
       treeAutoRemove(c), paseoSync(c),
@@ -133,19 +127,25 @@ module system {
     sessionStep, sessionStep, harnessStep, harnessStep, environmentStep, userStep,
   }
 
-  // A guarded reachable prefix gives the rare orphan-stop witness a live nested pair.
-  // Safety and rest checks still start from the empty initial state.
+  // Guarded prefixes focus rare checks. Safety and rest still start from the empty state.
   action orphanWitnessInit = init
     .then(launch(ROOT, "w1", false, false)).then(start("w1"))
     .then(launch("w1", "w2", false, false)).then(start("w2"))
-
-  // Guarded prefixes focus force and sharing mutations on the behavior they must protect.
   action forcedGoalWitnessInit = init
     .then(launch(ROOT, "w1", true, true)).then(start("w1")).then(work("w1"))
   action sharedTreeWitnessInit = init
     .then(launch(ROOT, "w1", true, false)).then(start("w1"))
     .then(borrowLaunch("w1", "w2")).then(start("w2"))
+  action waitingGoalWitnessInit = forcedGoalWitnessInit.then(endTurn("w1", Completed))
+  action goalRecoveryLimitInit = forcedGoalWitnessInit
+    .then(crash("w1")).then(goalRecover("w1")).then(start("w1"))
+    .then(crash("w1")).then(goalRecover("w1")).then(start("w1")).then(crash("w1"))
   action sharedCleanupWitnessInit = sharedTreeWitnessInit.then(merge("w1"))
+  action userEndWitnessInit = orphanWitnessInit.then(endTurn("w1", Completed))
+  action userJobReapWitnessInit = init
+    .then(launch(ROOT, "w1", false, false)).then(start("w1"))
+    .then(startJob("w1", "j1")).then(endTurn("w1", Completed))
+  action deadJobWitnessInit = userJobReapWitnessInit.then(crash("w1"))
 
   // ---------------------------------------------------------------- Safety
   pure def was(x: S, c: str): Phase = x.workers.get(c).phase
@@ -170,7 +170,7 @@ module system {
     was(prev, c) == Cancelled implies or {
       was(s, c) == Cancelled,
       was(s, c) == Reaped,
-      was(s, c) == Launching and Set("resume", "userResumeGoal").contains(last),
+      was(s, c) == Launching and last == "resume",
       was(s, c) == Running and last == "prompt",
     },
   })
@@ -220,18 +220,16 @@ module system {
       implies last == "userRemoveTree"
   })
 
-  // A tree has one immutable creator. Borrowing never transfers ownership.
-  val treeOwnership = TREES.forall(id => and {
-    tr(s, id).owner == id,
-    tr(s, id).present implies wk(s, tr(s, id).owner).phase != Unborn,
-  })
+  // The key is the creator. A present tree requires that creator to have launched.
+  val treeCreatorExists = TREES.forall(id =>
+    tr(s, id).present implies wk(s, id).phase != Unborn)
   val treeUsers = and {
     WORKERS.forall(c => treesOf(s, c).size() <= 1),
     TREES.forall(id => and {
       not(tr(s, id).present) implies tr(s, id).users.size() == 0,
       tr(s, id).users.forall(c => and {
         isPresent(wk(s, c).phase),
-        c == tr(s, id).owner or wk(s, c).parent == tr(s, id).owner,
+        c == id or wk(s, c).parent == id,
       }),
     }),
   }
@@ -243,32 +241,34 @@ module system {
   val safety = and {
     goalNeedsCoordinator, goalCompletesMerged, cancelledStaysStopped, reapedLeavesNothing,
     panesMatch, parentExists, onlyTurnsStartWork, treeKeepsWork, goalRestartsBounded,
-    crashedGoalRecovers, goalForceRecorded, treeOwnership, treeUsers, treeRemovalSafe,
+    crashedGoalRecovers, goalForceRecorded, treeCreatorExists, treeUsers, treeRemovalSafe,
   }
 
   // ---------------------------------------------------------------- Nothing left over
-  // When the harness and Paseo are at rest, the only things left are live work, children their
-  // parent kept, unread job output and unmerged or dirty worktrees. The pill shows the truth.
+  // When the harness and Paseo are at rest, the only things left are live work,
+  // unread job output and unmerged or dirty worktrees. The pill shows the truth.
   val atRestClean = atRest(s) implies clean(s)
 
   // ---------------------------------------------------------------- Witnesses
   val w_grandchildReaped = not(WORKERS.exists(c =>
     was(s, c) == Reaped and wk(s, c).parent != ROOT and was(s, wk(s, c).parent) == Reaped))
   val w_goalComplete = not(WORKERS.exists(c => wk(s, c).goal == Complete))
-  val w_goalPausedAndResumed = not(last == "userResumeGoal")
+  val w_goalPausedAndResumed = not(last == "resume" and WORKERS.exists(c =>
+    wk(prev, c).goal == Paused and wk(s, c).goal == Active))
   val w_goalRecovered = not(last == "goalRecover")
   val w_goalGaveUp = not(last == "goalGiveUp")
   val w_waitingWokenByJob = not(last == "jobExit" and WORKERS.exists(c =>
     was(prev, c) == Waiting and was(s, c) == Running))
-  val w_waitingWokenIdle = not(last == "wakeIdle")
+  val w_waitingWokenByUserEnd = not(Set("userEnd", "paseoArchive").contains(last)
+    and WORKERS.exists(c => was(prev, c) == Waiting and was(s, c) == Running
+      and liveChildren(prev, c).size() > 0 and liveChildren(s, c).size() == 0))
   val w_cancelledResumed =
     not(WORKERS.exists(c => was(prev, c) == Cancelled and was(s, c) == Launching))
   val w_reapedResumed = not(WORKERS.exists(c => was(prev, c) == Reaped and was(s, c) == Launching))
   val w_paseoArchiveBusy = not(last == "paseoArchive" and WORKERS.exists(c =>
     was(prev, c) == Running and was(s, c) == Reaped))
   val w_orphanStopped = not(last == "orphanStop")
-  val w_keptAtRest = not(atRest(s) and WORKERS.exists(c => isEnded(was(s, c)) and wk(s, c).keep))
-  val w_dirtyTreeKept = not(TREES.exists(id => was(s, tr(s, id).owner) == Reaped
+  val w_dirtyTreeKept = not(TREES.exists(id => was(s, id) == Reaped
     and tr(s, id).present and tr(s, id).dirty))
   val w_mergedTreeRemoved = not(last == "treeAutoRemove")
   val w_restAfterWork = not(atRest(s) and JOBS.exists(j => job(s, j).phase == JobReaped)
