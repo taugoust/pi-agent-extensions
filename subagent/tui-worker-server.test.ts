@@ -223,7 +223,11 @@ test("stopped worker status reads its saved record after cancel", async () => {
       undefined,
     );
     await assert.rejects(
-      callTuiWorker(manifest, { operation: "prompt", message: "Do not replay" }),
+      callTuiWorker(manifest, {
+        operation: "prompt",
+        mode: "follow_up",
+        message: "Do not replay",
+      }),
       { code: "ENOENT" },
     );
     await assert.rejects(
