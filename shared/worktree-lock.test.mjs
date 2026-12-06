@@ -1,7 +1,7 @@
 import { registerHooks } from "node:module";
-import { promises as fs, readFileSync, readlinkSync } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -32,11 +32,9 @@ registerHooks({
 });
 const { serialized, withRepositoryAllocations } = await import("./subagent-worktrees.ts");
 const { tryWorktreeLock } = await import("./worktree-lock.ts");
+const { processOwnerEnvironment } = await import("./process-owner.ts");
 const owner = {
-  hostname: hostname(),
-  machineId: readFileSync("/etc/machine-id", "utf8").trim(),
-  bootId: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
-  pidNamespace: readlinkSync("/proc/self/ns/pid"),
+  ...processOwnerEnvironment(),
   pid: 2147483000,
   processToken: "2147483000:1",
   nonce: "a".repeat(32),
