@@ -80,6 +80,7 @@ import {
   tuiWorkerLaunchContract,
   prepareReapBudget,
   verificationBudget,
+  runningWorkerJobs,
 } from "./tui-worker-tmux.ts";
 import { deliverMode, type ModeDelivery, type ModeTarget } from "./operator-mode.ts";
 import {
@@ -87,6 +88,7 @@ import {
   atomicPrivateJson,
   privateDirectory,
   readPrivateJson,
+  type WorkerState,
 } from "./tui-worker-store.ts";
 import { physicalPath } from "./physical-path.ts";
 import {
@@ -168,6 +170,7 @@ type Child = {
   workerAlive?: boolean;
   requiresCompaction?: boolean;
   notifiedSequence?: number;
+  promptCompletion?: { previousReport?: string };
   launcherPid?: number;
   launcherToken?: string;
   ownerToken: string;
@@ -202,6 +205,20 @@ type Group = {
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
 const active = (c: Child) =>
   ["pending", "running", "waiting-input", "waiting-permission"].includes(c.status);
+function unfinishedRun(state: WorkerState): boolean {
+  if (state.active) return true;
+  return Object.entries(state.receipts).some(([key, { response }]) => {
+    if (response) {
+      const data = response.data as { operation?: string } | undefined;
+      return response.ok && response.receipt === "queued" && data?.operation === "prompt";
+    }
+    // Dispatch replaces the queued receipt with intent before it marks the run active.
+    return state.events.some((event) => {
+      const data = event.data as { requestId?: string } | undefined;
+      return event.kind === "prompt_queued" && key === `model:${data?.requestId}`;
+    });
+  });
+}
 /** How long one startup status call may take: 1, 2, 5, then 10 seconds. */
 const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, 10_000];
 function startupStatusTimeout(tries: number): number {
@@ -498,7 +515,7 @@ export class HeadlessForegroundManager {
         .flatMap((group) => group.children.map((child) => this.observe(group, child))),
     ).then(() => {
       for (const group of this.groups.values())
-        if (group.owner === owner) this.notifyGuidanceCompletion(group);
+        if (group.owner === owner) this.notifyCompletion(group);
     });
     this.observerFlight = flight;
     try {
@@ -1298,6 +1315,12 @@ export class HeadlessForegroundManager {
             tombstone.runtimeProcessToken === manifest.runtimeProcessToken
           ) {
             child.status = "reaped";
+          } else if (unfinishedRun(state)) {
+            child.status = "lost";
+            child.report = undefined;
+            child.outcome = undefined;
+            child.requiresCompaction = false;
+            child.error = "Pi exited while a run was still active";
           } else {
             const reportPath = this.artifactPath(child, state.lastReport, "report");
             child.report = reportPath;
@@ -1400,7 +1423,7 @@ export class HeadlessForegroundManager {
       signal?.removeEventListener("abort", abort);
       if (yielded)
         for (const group of this.groups.values())
-          if (group.owner === owner) this.notifyGuidanceCompletion(group);
+          if (group.owner === owner) this.notifyCompletion(group);
     });
     return Promise.race([settled, guidance]);
   }
@@ -1662,8 +1685,17 @@ export class HeadlessForegroundManager {
       throw error;
     }
   }
-  private notifyGuidanceCompletion(group: Group): void {
-    if (this.closed || !group.guidanceYielded || group.children.some(active)) return;
+  private notifyCompletion(group: Group): void {
+    const prompted = group.children.filter((child) => child.promptCompletion);
+    if (this.closed || (!group.guidanceYielded && !prompted.length)) return;
+    if (group.children.some(active)) return;
+    if (
+      prompted.some(
+        (child) =>
+          child.workerAlive !== false && child.report === child.promptCompletion!.previousReport,
+      )
+    )
+      return;
     const token = createHash("sha256")
       .update(
         JSON.stringify(
@@ -1695,6 +1727,7 @@ export class HeadlessForegroundManager {
         })
       ) {
         group.guidanceCompletion = token;
+        for (const child of prompted) child.promptCompletion = undefined;
         this.persist(group);
       }
     } catch {
@@ -2175,15 +2208,33 @@ export class HeadlessForegroundManager {
     await this.observerFlight?.catch(() => undefined);
     await this.queue.catch(() => undefined);
     await Promise.allSettled([...this.activeLaunches, ...this.inFlight]);
-    if (cancelForeground && this.owner)
-      for (const group of this.groups.values())
-        if (group.owner === this.owner) await this.stopGroup(group, true);
-    if (this.ownerLock) {
-      try {
-        const lock = readPrivateJson(this.ownerLock) as any;
-        if (lock.pid === process.pid && lock.token === this.ownerToken) unlinkSync(this.ownerLock);
-      } catch {}
-      this.ownerLock = undefined;
+    try {
+      if (cancelForeground && this.owner)
+        for (const group of this.groups.values()) {
+          if (group.owner !== this.owner) continue;
+          group.cancelled = true;
+          for (const child of group.children) {
+            try {
+              await this.stopGroup(group, true, child);
+            } catch (error) {
+              child.error = String(error).slice(0, 2000);
+              try {
+                this.persist(group);
+              } catch {
+                // A failed state write must not strand the other workers or owner lock.
+              }
+            }
+          }
+        }
+    } finally {
+      if (this.ownerLock) {
+        try {
+          const lock = readPrivateJson(this.ownerLock) as any;
+          if (lock.pid === process.pid && lock.token === this.ownerToken)
+            unlinkSync(this.ownerLock);
+        } catch {}
+        this.ownerLock = undefined;
+      }
     }
   }
   private task(group: Group, child: Child): ForegroundTask {
@@ -2679,7 +2730,9 @@ export class HeadlessForegroundManager {
       if ((await this.runtimeState(manifest)) !== "dead")
         throw new Error("Headless Pi runtime exit could not be verified");
     }
-    this.verifyCleanupProof(child, manifest);
+    stopWorkerLeftovers(child.childId);
+    if (runtime === "dead") await this.verifyDeadCleanup(child, manifest, options);
+    else this.verifyCleanupProof(child, manifest);
     if (child.spec.cleanupWorktreesOnReap === true || child.cleanupWorktreeRequested === true)
       await this.reconcileWorktrees(group, child, options);
     atomicPrivateJson(new TuiWorkerStore(child.directory).path("reaped.json"), {
@@ -2690,7 +2743,6 @@ export class HeadlessForegroundManager {
       runtimeProcessToken: manifest.runtimeProcessToken,
       reapedAt: new Date().toISOString(),
     });
-    stopWorkerLeftovers(child.childId);
     child.status = child.stopRequested ? "cancelled" : "reaped";
     child.reaped = true;
     child.workerAlive = false;
@@ -2738,6 +2790,25 @@ export class HeadlessForegroundManager {
         /* Retain the original refusal even when evidence storage fails. */
       }
       throw error;
+    }
+  }
+  private async verifyDeadCleanup(
+    child: Child,
+    manifest: HeadlessWorkerManifest,
+    options: { force?: true },
+  ): Promise<void> {
+    try {
+      this.verifyCleanupProof(child, manifest);
+    } catch (error) {
+      const state = new TuiWorkerStore(child.directory).readState(false);
+      const noCleanupRecord =
+        !state.sealed && state.reapReservation === undefined && state.jobCleanup === undefined;
+      if (!options.force && !noCleanupRecord) throw error;
+      const running = await runningWorkerJobs(manifest.sessionFile, true);
+      if (running?.length)
+        throw new Error(
+          `Worker still owns running jobs (${running.join(", ")}). Resolve them before reap`,
+        );
     }
   }
   private verifyCleanupProof(child: Child, manifest: HeadlessWorkerManifest): void {
@@ -3665,6 +3736,8 @@ export class HeadlessForegroundManager {
             throw new Error(`Resume compaction failed: ${compacted.code}: ${compacted.message}`);
         }
         this.bumpGeneration(child);
+        const previousReport =
+          new TuiWorkerStore(child.directory).readState(false).lastReport ?? child.report;
         let sent = await callTuiWorker(
           manifest,
           {
@@ -3685,6 +3758,8 @@ export class HeadlessForegroundManager {
         child.status = "running";
         child.workerAlive = true;
         child.updatedAt = new Date().toISOString();
+        if (op === "prompt" && !params.wait_for_response)
+          child.promptCompletion = { previousReport };
         this.persist(group);
         if (params.wait_for_response)
           while (active(child)) {
