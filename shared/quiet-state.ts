@@ -78,6 +78,8 @@ export type QuietStateReceipt = {
 };
 
 type DeliveryCallback = () => void | Promise<void>;
+type DeliveryDecision = "send" | "retry later" | "already delivered";
+type BeforeSend = () => DeliveryDecision | Promise<DeliveryDecision>;
 
 /** A queued update plus its identity, content hash and size. */
 type Item = { key: string; revision: string; bytes: number; data: QuietUpdate; queuedAt: number };
@@ -134,6 +136,8 @@ type Hub = {
   wakeItems?: Map<string, string>;
   pending: Map<string, Item>;
   onDelivered?: Map<string, DeliveryCallback>;
+  beforeSend?: Map<string, BeforeSend>;
+  claimingCompletions?: boolean;
   inFlight: Map<string, Item>;
   receipts: Map<string, QuietStateReceipt>;
   /** Activity receipts that failed to persist and must be retried. */
@@ -592,6 +596,7 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
 function markDelivered(hub: Hub, item: Item, key = item.key): void {
   if (!appendReceipt(hub, item, "delivered"))
     hub.receipts.set(key, deliveredReceipt(key, item, Date.now()));
+  hub.beforeSend?.delete(key);
   acknowledgeProducer(hub, key);
 }
 /** A failed producer write is retried when it offers the saved delivery again. */
@@ -719,7 +724,10 @@ function restore(hub: Hub, ctx: any, restarting = false) {
     if (restarting && receipt.state === "dispatching" && isIdleWake(receipt.update))
       requeueUnsent(hub, toItem(receipt.update, receipt.at));
     if (receipt.state === "delivered") acknowledgeProducer(hub, receipt.key);
-    if (receipt.state === "consumed") hub.onDelivered?.delete(receipt.key);
+    if (receipt.state === "consumed") {
+      hub.onDelivered?.delete(receipt.key);
+      hub.beforeSend?.delete(receipt.key);
+    }
     restoreGuidancePacing(hub, receipt);
     requeueOpenReceipt(hub, receipt);
   }
@@ -1362,6 +1370,7 @@ function wakesHeld(hub: Hub): boolean {
 function completionTimerBlocked(hub: Hub): boolean {
   return (
     !!hub.completionTimer ||
+    hub.claimingCompletions ||
     wakesHeld(hub) ||
     !!hub.wakeAdmission ||
     hub.ui ||
@@ -1395,7 +1404,8 @@ function completionSendBlocked(hub: Hub): boolean {
 /** One run of the completion timer: pick the latest wake per worker, admit and send. */
 async function runCompletionTimer(hub: Hub, delayMs: number) {
   hub.completionTimer = undefined;
-  if (hub.ui || hub.compacting || !hub.pi || !hub.ctx || disabled(hub)) return;
+  if (hub.claimingCompletions || hub.ui || hub.compacting || !hub.pi || !hub.ctx || disabled(hub))
+    return;
   // Let existing queued messages drain; never abort or interrupt active tools.
   if (hub.ctx.hasPendingMessages?.() || !hub.ctx.isIdle()) {
     scheduleCompletions(hub, nextPollMs(delayMs));
@@ -1419,7 +1429,7 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     schedule(hub, nextPollMs(delayMs));
     return;
   }
-  if (completionSendBlocked(hub)) {
+  if (hub.claimingCompletions || completionSendBlocked(hub)) {
     schedule(hub, nextPollMs(delayMs));
     return;
   }
@@ -1431,7 +1441,51 @@ async function runCompletionTimer(hub: Hub, delayMs: number) {
     schedule(hub, nextPollMs(delayMs));
     return;
   }
-  dispatch(hub, "completion", admitted, delayMs);
+  const writer = hub.writer;
+  hub.claimingCompletions = true;
+  let claimed: Item[];
+  try {
+    claimed = await claimCompletions(hub, admitted);
+  } finally {
+    if (hub.writer === writer) hub.claimingCompletions = false;
+  }
+  if (hub.writer !== writer) return;
+  claimed = claimed.filter(
+    (item) => isStillPending(hub, item) && !completionSuperseded(hub, item.data),
+  );
+  if (!claimed.length || completionSendBlocked(hub)) {
+    schedule(hub, nextPollMs(delayMs));
+    return;
+  }
+  dispatch(hub, "completion", claimed, delayMs);
+}
+
+/** A producer may own delivery in another process, or have already finished it. */
+async function claimCompletions(hub: Hub, items: Item[]): Promise<Item[]> {
+  const writer = hub.writer;
+  const claimed: Item[] = [];
+  for (const item of items) {
+    const beforeSend = hub.beforeSend?.get(item.key);
+    if (!beforeSend) {
+      claimed.push(item);
+      continue;
+    }
+    let decision: DeliveryDecision;
+    try {
+      decision = await beforeSend();
+    } catch {
+      continue;
+    }
+    if (hub.writer !== writer) return [];
+    if (!isStillPending(hub, item)) continue;
+    if (decision === "send") claimed.push(item);
+    if (decision === "already delivered" && appendReceipt(hub, item, "consumed")) {
+      hub.pending.delete(item.key);
+      hub.onDelivered?.delete(item.key);
+      hub.beforeSend?.delete(item.key);
+    }
+  }
+  return claimed;
 }
 /** How much longer to wait so notices arriving close together share one wake. Zero once the
  * newest has settled for a moment, or the oldest has waited long enough. */
@@ -1845,6 +1899,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
     hub.delayMs = delayMs;
     hub.guidanceSource = source ?? hub.guidanceSource;
     hub.dispatching = false;
+    hub.claimingCompletions = false;
     hub.ui = false;
     hub.compacting = false;
     const restarting = !hub.started;
@@ -1909,7 +1964,12 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
       hub.guidanceSource = source;
       schedule(hub, delayMs);
     },
-    enqueue(ctx: ExtensionContext, data: QuietUpdate, onDelivered?: DeliveryCallback): boolean {
+    enqueue(
+      ctx: ExtensionContext,
+      data: QuietUpdate,
+      onDelivered?: DeliveryCallback,
+      beforeSend?: BeforeSend,
+    ): boolean {
       const hub = hubFor(ctx);
       hub.pi = pi;
       hub.ctx = ctx;
@@ -1918,9 +1978,13 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
       if (isControlResolution(data)) return recordControlResolution(hub, data, delayMs);
       if (data.activity === true) return recordWorkerActivity(hub, data, delayMs);
       const accepted = enqueueUpdate(hub, data, delayMs);
-      if (accepted && onDelivered) {
+      if (accepted) {
         const key = keyOf(data);
-        if (hub.pending.has(key) || latestReceipt(hub, key)?.state === "delivered") {
+        if (beforeSend && hub.pending.has(key)) (hub.beforeSend ??= new Map()).set(key, beforeSend);
+        if (
+          onDelivered &&
+          (hub.pending.has(key) || latestReceipt(hub, key)?.state === "delivered")
+        ) {
           (hub.onDelivered ??= new Map()).set(key, onDelivered);
           if (latestReceipt(hub, key)?.state === "delivered") acknowledgeProducer(hub, key);
         }
@@ -1976,6 +2040,7 @@ export function installQuietState(pi: ExtensionAPI, delayMs = 1000) {
       if (item && coveredByThrough && appendReceipt(hub, item, "consumed")) {
         hub.pending.delete(key);
         hub.onDelivered?.delete(key);
+        hub.beforeSend?.delete(key);
       }
       revokeConsumedWake(hub);
       refreshStatus(hub);

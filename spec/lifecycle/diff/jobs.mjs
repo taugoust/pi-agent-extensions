@@ -186,6 +186,7 @@ async function build(root) {
     store: await load("store.js"),
     tmux: await load("tmux.js"),
     watchRunner: await load("watch-runner.mjs"),
+    completionRace: await load("completion-race.mjs"),
   };
 }
 
@@ -837,6 +838,13 @@ const moves = {
   // it. The model's notified flag is the job's durable notified marker.
   async jobNotify(t, step) {
     const j = step.picks.j;
+    if (!t.context.completionRaceChecked) {
+      t.context.completionRaceChecked = true;
+      const race = await t.modules.completionRace.completionRace();
+      console.log(`jobs two-Pi completion check took ${race.elapsedMs} ms`);
+      if (race.saved > 1)
+        throw new Refused("completion-delivered-twice", { job: j, deliveries: race.saved });
+    }
     const job = t.jobs.get(j);
     const inst = t.instances.get(job.owner);
     const delivered = () =>

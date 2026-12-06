@@ -17,6 +17,7 @@ JobStore.prototype.initialize = async () => {};
 JobStore.prototype.withLock = async (operation) => operation(async () => {});
 JobStore.prototype.withRetentionLock = async (operation) => operation();
 JobStore.prototype.markRetrieved = async () => {};
+JobStore.prototype.claimDelivery = async (id) => (notified.has(id) ? "already delivered" : "send");
 JobStore.prototype.readRetrieved = async () => undefined;
 JobStore.prototype.listIds = async () => records.map((record) => record.metadata.id);
 JobStore.prototype.isNotified = async function (id) {

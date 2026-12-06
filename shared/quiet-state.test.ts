@@ -1317,4 +1317,88 @@ assert.equal(acknowledgements, 2);
 assert.equal(acceptedMessages.length, 1);
 await producer.emit("session_shutdown", { reason: "exit" });
 
+// A slow claim is not started twice, and reload fences its eventual answer.
+{
+  entries = [];
+  idle = true;
+  pending = false;
+  sessionName = "quiet-claim-reload";
+  const first = fixture();
+  const quiet = installQuietState(first.pi, 5);
+  await first.emit("session_start");
+  let release: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let attempts = 0;
+  const update = {
+    kind: "job" as const,
+    id: "job-222222222222222222222222",
+    state: "completed",
+    completion: true,
+  };
+  const beforeSend = async () => {
+    attempts++;
+    await held;
+    return "send" as const;
+  };
+  quiet.enqueue(ctx, update, undefined, beforeSend);
+  for (let waited = 0; waited < 1000 && attempts === 0; waited += 5) {
+    await pause(5);
+  }
+  assert.equal(attempts, 1);
+  quiet.enqueue(ctx, update, undefined, beforeSend);
+  await pause(50);
+  assert.equal(attempts, 1);
+  await first.emit("session_shutdown", { reason: "reload" });
+  const restarted = fixture();
+  const restored = installQuietState(restarted.pi, 5);
+  await restarted.emit("session_start", { reason: "reload" });
+  let decision: "send" | "retry later" = "retry later";
+  restored.enqueue(ctx, update, undefined, () => decision);
+  release();
+  await pause(50);
+  assert.equal(first.messages.length, 0);
+  assert.equal(restarted.messages.length, 0);
+  decision = "send";
+  for (let waited = 0; waited < 2500 && restarted.messages.length === 0; waited += 10) {
+    await pause(10);
+  }
+  assert.equal(restarted.messages.length, 1);
+  await restarted.emit("session_shutdown", { reason: "exit" });
+}
+
+// A retry stays queued until another process confirms the saved delivery.
+{
+  entries = [];
+  idle = true;
+  pending = false;
+  sessionName = "quiet-claim-already-delivered";
+  const current = fixture();
+  const quiet = installQuietState(current.pi, 5);
+  await current.emit("session_start");
+  let decision: "retry later" | "already delivered" = "retry later";
+  quiet.enqueue(
+    ctx,
+    {
+      kind: "job",
+      id: "job-333333333333333333333333",
+      state: "completed",
+      completion: true,
+    },
+    undefined,
+    () => decision,
+  );
+  await pause(50);
+  assert.equal(current.messages.length, 0);
+  assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 1);
+  decision = "already delivered";
+  const hub = (globalThis as any).__paeQuietHarnessStateV2.get(sessionName);
+  for (let waited = 0; waited < 2500 && hub.pending.size > 0; waited += 10) {
+    await pause(10);
+  }
+  assert.equal(current.messages.length, 0);
+  assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 0);
+  await current.emit("session_shutdown", { reason: "exit" });
+}
 console.log("quiet-state remediation tests passed");

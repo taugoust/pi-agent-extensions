@@ -888,6 +888,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
       /* No log is reported as no output. */
     }
     const message = completionMessage(record.result, output);
+    const claimDelivery = () =>
+      service.store.claimDelivery(id, ctx.sessionManager.getSessionFile?.());
     if (sessionContext === ctx)
       quietState.enqueue(
         ctx,
@@ -895,6 +897,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
         async () => {
           await service.store.markNotified(id);
         },
+        claimDelivery,
       );
   };
 
