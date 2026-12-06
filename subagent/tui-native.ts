@@ -2229,7 +2229,21 @@ export class TuiNativeManager {
         stopWorkerLeftovers(c.childId);
       } else if (c.started)
         throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
-      else if (cleanup) await reconcile();
+      else {
+        if (cleanup) await reconcile();
+        if (!c.launch && existsSync(c.directory)) {
+          new TuiWorkerStore(c.directory);
+          const expected = join(this.root, "workers", c.childId.replace(/^subagent-child-/, ""));
+          if (
+            c.directory !== expected ||
+            realpathSync(c.directory) !== c.directory ||
+            readdirSync(c.directory).length
+          )
+            throw new Error("Unlaunched worker directory is not empty or has changed");
+          await this.tmux.stopUncommittedStartup(c.directory);
+          rmdirSync(c.directory);
+        }
+      }
       // Audit only after all worker cleanup and ownership checks have succeeded.
       if (options.force && c.spec.verification?.length) {
         c.verificationBypasses ??= [];

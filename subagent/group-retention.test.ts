@@ -178,6 +178,29 @@ test("restoration indexes retained summaries and target lookup loads only its gr
   }
 });
 
+test("cancelled pending children leave no directory after reap and retention", async () => {
+  const { root, manager } = fixture();
+  try {
+    const record = group(root, 1, { child: { state: "pending", reaped: false } });
+    const child = record.children[0];
+    mkdirSync(child.directory, { mode: 0o700 });
+    manager.groups.set(record.id, record);
+    manager.owner = record.owner;
+    await manager.cancelGroup(record);
+    await manager.reapChild(record, child);
+    record.retainedAt = old;
+    manager.save(record);
+    allowOwnerObservation(manager);
+    const removed = await manager.cleanupExpiredGroups(expiry);
+    assert.deepEqual(removed, [record.id]);
+    assert.equal(existsSync(child.directory), false);
+    assert.equal(existsSync(join(root, "groups", `${record.id}.json`)), false);
+  } finally {
+    await manager.shutdown(false);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("removed group files release both cached payloads and sparse identities", () => {
   for (const event of [true, false]) {
     const { root } = fixture();
