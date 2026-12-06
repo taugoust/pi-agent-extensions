@@ -152,6 +152,12 @@ Move `reap` now makes every owned job JobReaped, matching system rule 9. Native 
 cancels jobs after proven death and retains their output before reaping their records and panes. The
 two D3 expected fingerprints are removed.
 
+Reaping an older attempt can leave the projected current worker unchanged while cleaning up several
+old jobs. This exact atomic batch refines a sequence of guarded system job reaps. Every intermediate
+state must pass the original one-move relation. The complete result must equal the projected
+post-state. Workers, trees and unrelated job fields cannot change. A planted mutation that hides an
+extra worker change is rejected by the scenario tests.
+
 ### D4. A first turn can settle before the Goal launch commits
 
 Move `settle`. A coordinator whose first turn ends before the launch commit leaves its Goal paused,
