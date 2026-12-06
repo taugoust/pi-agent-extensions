@@ -1,4 +1,10 @@
 import { resultPage } from "./result-page.ts";
+import {
+  doBegin,
+  restoreLaunchRecord,
+  setLaunchRecord,
+  type LaunchRecord,
+} from "./launch-record.ts";
 import type { SubagentControlMode } from "./control.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
@@ -125,6 +131,7 @@ type Spec = {
   worktreeInfo?: WorktreeInfo;
 };
 type Child = {
+  launch?: LaunchRecord;
   taskId: string;
   childId: string;
   attempt: number;
@@ -390,6 +397,12 @@ export class HeadlessForegroundManager {
           )
         ) {
           for (const child of group.children) {
+            restoreLaunchRecord(
+              child,
+              group.ownerToken || "legacy",
+              Date.now() + 45_000,
+              child.launching === true,
+            );
             child.spec.cleanupWorktreesOnReap ??= false;
             child.spec.automaticWorktrees ??= false;
           }
@@ -621,6 +634,7 @@ export class HeadlessForegroundManager {
         "Current launcher authority does not match committed task. Refusing fallback",
       );
     child.launching = true;
+    setLaunchRecord(child, doBegin(group.ownerToken, Date.now() + 45_000).launch);
     child.updatedAt = new Date().toISOString();
     this.persist(group);
     const launcher = await import("node:fs/promises").then((fs) => fs.realpath(contract.launcher));
@@ -892,7 +906,7 @@ export class HeadlessForegroundManager {
     );
     child.initialPromptDispatching = false;
     if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
-    child.started = true;
+    setLaunchRecord(child, { rec: "started", confirmedBy: "queued" });
     child.initialPromptDispatching = false;
     child.workerAlive = true;
     child.updatedAt = new Date().toISOString();
@@ -1389,6 +1403,7 @@ export class HeadlessForegroundManager {
         status: "pending",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
+        launch: { rec: "failed", started: false, noEffect: false },
         started: false,
         ownerToken: this.ownerToken!,
         operatorCapability: randomBytes(32).toString("hex"),

@@ -1,4 +1,10 @@
 import { resultPage } from "./result-page.ts";
+import {
+  doBegin,
+  restoreLaunchRecord,
+  setLaunchRecord,
+  type LaunchRecord,
+} from "./launch-record.ts";
 import { JobStore } from "../background-job/store.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import {
@@ -300,6 +306,7 @@ type Child = {
     | "lost"
     | "skipped";
   operatorCapability: string;
+  launch?: LaunchRecord;
   started: boolean;
   /** The worker finished, its report is saved, and its process ended on request. */
   /** The terminal token of the last exit attempt, so a refused exit isn't retried. */
@@ -721,6 +728,12 @@ export class TuiNativeManager {
   private restoreGroup(group: Group): void {
     delete group.reaping;
     for (const child of group.children) {
+      restoreLaunchRecord(
+        child,
+        group.parentOwnerToken || "legacy",
+        Date.now() + 30_000,
+        child.state === "launching",
+      );
       child.spec.cleanupWorktreesOnReap ??= false;
       child.spec.automaticWorktrees ??= false;
       if (child.terminalNotification === undefined)
@@ -3216,7 +3229,7 @@ export class TuiNativeManager {
     if (c.spec.assignedGoal) {
       // The same managed worker owns the task. Its authenticated Goal engine,
       // not an additional generic task prompt, performs the initial dispatch.
-      c.started = true;
+      setLaunchRecord(c, { rec: "started", confirmedBy: "goal" });
       c.state = "waiting";
       this.save(g);
       return;
@@ -3256,7 +3269,7 @@ export class TuiNativeManager {
     if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
     this.notifyActivity(g, c, accepted.sequence);
     delete c.heldPrompts;
-    c.started = true;
+    setLaunchRecord(c, { rec: "started", confirmedBy: "queued" });
     c.state = "running";
     this.save(g);
   }
@@ -3322,6 +3335,7 @@ export class TuiNativeManager {
               }
             }
             c.state = "launching";
+            setLaunchRecord(c, doBegin(g.parentOwnerToken, Date.now() + 30_000).launch);
             this.save(g);
             try {
               const existing = g.children.map((child) => this.manifest(child)).find(Boolean);
@@ -3768,6 +3782,7 @@ export class TuiNativeManager {
         spec,
         state: "pending",
         operatorCapability: randomBytes(32).toString("hex"),
+        launch: { rec: "failed", started: false, noEffect: false },
         started: false,
         notifiedSequence: 0,
         terminalNotification: "",
