@@ -118,7 +118,7 @@ export const ProgressParameters = Type.Object(
               maxLength: MAX_ID_LENGTH,
               description:
                 "Existing task ID belonging to this goal. " +
-                "Retain when refining wording; omit to create a new task.",
+                "Retain when refining wording. Omit to create a new task.",
             }),
           ),
           text: progressTextSchema,
@@ -129,8 +129,8 @@ export const ProgressParameters = Type.Object(
       {
         maxItems: MAX_PROGRESS_STEPS,
         description:
-          "Tasks to create or update. Omitted existing tasks remain unchanged; " +
-          "an empty array does not clear the checklist.",
+          "Tasks to create or update. Omitted existing tasks remain unchanged. " +
+          "An empty array does not clear the checklist.",
       },
     ),
   },
@@ -199,7 +199,7 @@ function validateCreate(
     rejectProgress("start must be boolean.");
   }
   if (steps.some((step) => step.id !== undefined)) {
-    rejectProgress("create allocates task IDs; omit supplied IDs.");
+    rejectProgress("create allocates task IDs. Omit supplied IDs.");
   }
   return {
     action: "create",

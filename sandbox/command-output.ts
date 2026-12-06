@@ -200,7 +200,7 @@ function agentSHOutputWarnings(result: ExecResult | undefined, artifact?: Remote
     if (artifact?.path && artifact.complete)
       hint = " Complete output is available in the remote artifact.";
     else if (artifact?.path)
-      hint = " The remote artifact is also bounded; its byte counts are shown above.";
+      hint = " The remote artifact is also bounded. Its byte counts are shown above.";
     else if (sessionID && commandID)
       hint =
         ` The retained AgentSH prefix can be paged with: agentsh output ${sessionID} ` +

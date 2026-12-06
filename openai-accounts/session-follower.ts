@@ -12,7 +12,7 @@ export async function installSessionFollower(
   if (!isInheritedSessionRouting(ctx)) return () => {};
   if (!ctx.model || ctx.model.api === "pi-virtual")
     throw new Error(
-      "Inherited worker requires a native physical role model; no fallback is allowed",
+      "Inherited worker requires a native physical role model. No fallback is allowed",
     );
   const profile = await prepareSessionRoutingRequest(ctx);
   const physical = profile && ctx.modelRegistry.find(profile.providerId, ctx.model.id);

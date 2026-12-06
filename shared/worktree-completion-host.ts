@@ -152,7 +152,7 @@ export async function currentOwnerWorktreeSafety(ctx: CompletionContext, record:
     cursor = snapshot.nextCursor;
     if (!cursor) break;
   }
-  throw new Error("Worker activity/evidence record unavailable; cleanup requires owner review");
+  throw new Error("Worker activity/evidence record unavailable. Cleanup requires owner review");
 }
 export type CompletionSafety = (
   record: OwnedWorktree,

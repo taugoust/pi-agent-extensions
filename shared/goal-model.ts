@@ -139,7 +139,7 @@ export function mergeGoalChecklist(
     throw new Error("Duplicate task ID");
   const known = new Set(previous.map((step) => step.id));
   if ([...supplied, ...removals].some((id) => !known.has(id)))
-    throw new Error("Unknown or foreign task ID; use this goal's current checklist");
+    throw new Error("Unknown or foreign task ID. Use this goal's current checklist");
   if (supplied.some((id) => removals.includes(id)))
     throw new Error("Cannot update and remove the same task");
   const byId = new Map(updates.filter((step) => step.id).map((step) => [step.id, step]));

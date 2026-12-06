@@ -188,13 +188,13 @@ export class GoalCommandController {
       `${existingGoal ? "Goal replaced" : "Goal started"}: ${objective}. ${
         startedGoal.tokenBudget === undefined
           ? ""
-          : `Token budget: ${formatTokenCount(startedGoal.tokenBudget)} cumulative; the final ` +
+          : `Token budget: ${formatTokenCount(startedGoal.tokenBudget)} cumulative. The final ` +
             `model call may exceed it. `
       }${
         automaticLimit === null
-          ? "Automatic work is Unlimited; tool loops may consume substantial tokens and provider " +
+          ? "Automatic work is Unlimited. Tool loops may consume substantial tokens and provider " +
             "cost. Open /goal to monitor."
-          : `Automatic work pauses after ${automaticLimit} responses; open /goal to monitor ` +
+          : `Automatic work pauses after ${automaticLimit} responses. Open /goal to monitor ` +
             `progress.`
       }`,
       automaticLimit === null ? "warning" : "info",
@@ -209,7 +209,7 @@ export class GoalCommandController {
     if (this.runtime.activeGoal.status !== "active") {
       notifyTerminal(
         ctx.ui,
-        `Goal is ${this.runtime.activeGoal.status}; only active goals can be paused.`,
+        `Goal is ${this.runtime.activeGoal.status}. Only active goals can be paused.`,
         "warning",
       );
       return;
@@ -233,7 +233,7 @@ export class GoalCommandController {
     if (!isResumableGoalStatus(this.runtime.activeGoal.status)) {
       notifyTerminal(
         ctx.ui,
-        `Goal is ${this.runtime.activeGoal.status}; only paused, blocked, usage-limited, or ` +
+        `Goal is ${this.runtime.activeGoal.status}. Only paused, blocked, usage-limited, or ` +
           `budget-limited goals can be resumed.`,
         "warning",
       );
@@ -310,9 +310,9 @@ export class GoalCommandController {
       ctx.ui,
       `Goal resumed from ${stoppedStatusLabel(stoppedStatus)}: ${resumedGoal.text}. ${
         automaticLimit === null
-          ? "Automatic work remains Unlimited; goal progress and cumulative usage are preserved."
+          ? "Automatic work remains Unlimited. Goal progress and cumulative usage are preserved."
           : `The automatic-work counter will reset to 0 of ${automaticLimit} when the resumed ` +
-            `prompt starts; goal progress and cumulative usage are preserved.`
+            `prompt starts. Goal progress and cumulative usage are preserved.`
       }`,
       automaticLimit === null ? "warning" : "info",
     );
@@ -377,7 +377,7 @@ export class GoalCommandController {
     this.runtime.clearActiveGoal(ctx);
     // Like pause, stop the turn so the model does not keep working on the cleared goal.
     abortCurrentTurn(ctx);
-    notifyTerminal(ctx.ui, "Goal cleared and retained in history; not marked complete.", "info");
+    notifyTerminal(ctx.ui, "Goal cleared and retained in history. Not marked complete.", "info");
   }
 
   async editGoal(objective: string, tokenBudget: number | undefined, ctx: StatusContext) {
@@ -539,7 +539,7 @@ export class GoalCommandController {
         `${legacy.retainedGoals === 1 ? "goal" : "goals"} will not run automatically.`,
       "Use /goal edit to reprioritize an active objective, start /goal <objectives>, or use " +
         "/goal clear to discard the old queue state.",
-      'Example objective: "task b is complete; do task a next, then task c and task d."',
+      'Example objective: "task b is complete. Do task a next, then task c and task d."',
     ].join("\n");
   }
 

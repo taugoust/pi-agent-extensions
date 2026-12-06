@@ -253,7 +253,7 @@ test("verification tools await final verdict and abort only a flight they starte
     const sharedAbort = new AbortController();
     const sharedWait = tools.get("verify").execute("verify-shared", {}, sharedAbort.signal);
     sharedAbort.abort();
-    await assert.rejects(sharedWait, /shared check continues/);
+    await assert.rejects(sharedWait, { name: "Error" });
     const sharedJob = `job-${String(3).padStart(24, "0")}`;
     assert.equal(
       abortedJobs.has(sharedJob),

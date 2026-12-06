@@ -171,7 +171,7 @@ export const JobParameters = Type.Object({
     Type.String({
       pattern: "^job-[0-9a-f]{24}$",
       description:
-        "Owned job ID. Optional for yield: omit to snapshot this agent's jobs; unknown or " +
+        "Owned job ID. Optional for yield: omit to snapshot this agent's jobs. Unknown or " +
         "unowned IDs fail.",
     }),
   ),
@@ -181,7 +181,7 @@ export const JobParameters = Type.Object({
   pid: Type.Optional(
     Type.Integer({
       minimum: 1,
-      description: "Existing process to observe (adopt only; no control authority is acquired).",
+      description: "Existing process to observe (adopt only. No control authority is acquired).",
     }),
   ),
   pane_id: Type.Optional(
@@ -193,7 +193,7 @@ export const JobParameters = Type.Object({
   tmux_socket: Type.Optional(
     Type.String({
       maxLength: 4096,
-      description: "adopt pane: explicit tmux socket; defaults to the current/default tmux server.",
+      description: "adopt pane: explicit tmux socket. Defaults to the current/default tmux server.",
     }),
   ),
   log_path: Type.Optional(

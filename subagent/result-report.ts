@@ -28,7 +28,7 @@ export function nativeResultReport(
     options.reportText ||
       (typeof report?.error === "string" ? report.error : "(no visible terminal report)"),
   ];
-  if (options.retained) lines.push("Worker status unavailable; retained result may be stale.");
+  if (options.retained) lines.push("Worker status unavailable. Retained result may be stale.");
   if (options.checkpoint)
     lines.push(
       "Checkpoint report. The worker still waits on its background jobs, so this is not its " +
@@ -49,7 +49,7 @@ export function nativeResultReport(
         `Accepted delivery: ${options.acceptedDelivery === true}`,
         "Retained command evidence: historical only",
         `Assistant stop reason: ${scalar(report?.assistant?.stopReason)}`,
-        "Full private report retained in the result artifact; structured verification is " +
+        "Full private report retained in the result artifact. Structured verification is " +
           "available in details.",
       ].join("\n"),
     );

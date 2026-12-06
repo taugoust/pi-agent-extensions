@@ -543,7 +543,8 @@ test("goal_complete waits for every PR to merge with green CI", async () => {
 
   forge(2, { verdict: "closed", state: "closed" });
   result = await f.call("goal_complete", { summary: "Verified the change and its tests" });
-  assert.match(result.content[0].text, /closed without merging; report the goal blocked/);
+  assert.equal(result.details.accepted, undefined);
+  assert.equal(f.runtime.activeGoal.status, "active");
 
   assert.deepEqual(
     f.runtime.activeGoal.checks.map((check) => [check.command, check.verdict, check.detail]),
