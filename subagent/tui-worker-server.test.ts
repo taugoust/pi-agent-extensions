@@ -2222,7 +2222,8 @@ for (const change of ["authority", "activity"] as const) {
 }
 
 for (const operation of ["prompt", "user_prompt"] as const) {
-  test(`idle admission preserves ${operation} authority when the assigned Goal pauses`, async () => {
+  const name = `idle admission preserves ${operation} authority when the assigned Goal pauses`;
+  test(name, async () => {
     const directory = await mkdtemp(join(tmpdir(), "pi-worker-admission-goal-"));
     const assignment = {
       entryId: "11111111-1111-4111-8111-111111111111",
