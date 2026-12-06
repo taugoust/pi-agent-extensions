@@ -251,6 +251,18 @@ reports `launch-lost-on-parent-restart` for a still live launch with a pending S
 attempts adapter startup timeout (`launch-failed`) from the original run did not reproduce on
 replay.
 
+Seed `0x039cf5293e0b` exposed an attempts adapter mistake, `cancelled-status-sticks`. The saved
+trace cancels at step 23, prompts at step 24 and fails at step 25. Prompt sets the parent's status
+to running before observing the turn (`subagent/headless-foreground.ts:3432`). A refresh can still
+read the previous cancelled report (`headless-foreground.ts:1079-1113`). The adapter used to treat
+that idle view as the new settlement. Loaded replays also reached the same race at step 20, after
+the earlier cancel and prompt. At step 25 the parent still held cancellation report 26 while the
+worker had settled failure report 32. A refresh 500 ms later showed failed with report 32.
+Settlement now waits for a new worker report and for the parent to observe that exact report before
+comparing status and outcome. A fresh report that stays cancelled is still a mismatch, not a known
+difference. The freshness regression tests run with
+`node --test spec/lifecycle/diff/attempts/settlement.test.mjs`.
+
 Before this round the tests caught 8 of the first 19 bugs. They now catch 17 of 18. The one they
 miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a
 receipt for each delivered completion in the session and drops a second copy
