@@ -404,6 +404,10 @@ export class GuidanceBroker {
     for (const key of ["taskId", "childId", "workerEpoch"] as const) text(input[key], 256);
     if (!Number.isSafeInteger(input.attempt) || input.attempt < 1)
       throw new Error("Invalid guidance attempt");
+    const scope = { ...input, ownerRuntimeEpoch: this.epoch };
+    for (const [token, binding] of this.bindings)
+      if (canonical(binding.scope) === canonical(scope))
+        return { socket: join(this.socketDirectory!, "owner.sock"), token, scope };
     for (const [token, binding] of this.bindings)
       if (binding.scope.taskId === input.taskId) {
         this.bindings.delete(token);
@@ -411,8 +415,7 @@ export class GuidanceBroker {
           if (record.status === "pending" && record.taskId === input.taskId)
             this.cancel(record.requestId, "Worker attempt replaced", "cancelled");
       }
-    const scope = { ...input, ownerRuntimeEpoch: this.epoch },
-      token = randomBytes(32).toString("hex");
+    const token = randomBytes(32).toString("hex");
     this.bindings.set(token, { scope });
     return { socket: join(this.socketDirectory!, "owner.sock"), token, scope };
   }
