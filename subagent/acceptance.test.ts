@@ -135,6 +135,46 @@ async function evaluate(
   }
 }
 
+test("a stop during the last gate cleanup cancels verification", async () => {
+  const controller = new AbortController();
+  const s = supervisor();
+  const execute = s.jobs.execute;
+  s.jobs.execute = async (...args) => {
+    if (args[1].action === "reap") controller.abort();
+    return execute(...args);
+  };
+  const { record } = await evaluate([{ command: "pass" }], s, controller.signal);
+  assert.equal(s.reaped, true);
+  assert.equal(record.runs[0].dispatchState, "cleaned");
+  assert.equal(record.runs[0].status, "passed");
+  assert.equal(record.status, "cancelled");
+  assert.equal(
+    currentVerification(record, record.identity, [{ command: "pass" }]).status,
+    "cancelled",
+  );
+});
+
+test("a stop between gates preserves the completed gate without another dispatch", async () => {
+  const controller = new AbortController();
+  const s = supervisor();
+  const execute = s.jobs.execute;
+  s.jobs.execute = async (...args) => {
+    if (args[1].action === "reap") controller.abort();
+    return execute(...args);
+  };
+  const { record } = await evaluate(
+    [{ command: "first" }, { command: "second" }],
+    s,
+    controller.signal,
+  );
+  assert.equal(s.starts, 1);
+  assert.deepEqual(
+    record.runs.map((run) => run.status),
+    ["passed", "cancelled"],
+  );
+  assert.equal(record.status, "cancelled");
+});
+
 test("explicit gate parser rejects unsupported authority overrides and invalid schemas", () => {
   assert.deepEqual(validateVerification(undefined), []);
   for (const gate of [
@@ -406,6 +446,48 @@ test(
     }
   },
 );
+
+for (const dispatchState of ["not-dispatched", "observed"] as const) {
+  for (const withBackend of [false, true]) {
+    const name = `recovery stops checking runs with ${dispatchState} and backend ${withBackend}`;
+    test(name, async () => {
+      const cwd = temp();
+      const gates = [{ command: "never replay" }];
+      const s = supervisor({ running: true });
+      try {
+        const record = initialVerification(identity(cwd), gates);
+        record.status = "checking";
+        record.runs.push({
+          gate: gates[0],
+          status: "checking",
+          startedAt: new Date().toISOString(),
+          dispatchState,
+          ...(dispatchState === "observed"
+            ? { jobId, dispatchId: `verify:${"c".repeat(32)}:${"a".repeat(24)}` }
+            : {}),
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          truncated: false,
+        });
+        const snapshots: string[] = [];
+        await recoverVerification(record, withBackend ? s.jobs : undefined, () => {
+          snapshots.push(JSON.stringify(record));
+        });
+        assert.equal(record.status, "interrupted");
+        assert.equal(record.runs[0].status, "interrupted");
+        assert.ok(record.runs[0].finishedAt);
+        assert.ok(snapshots.length > 0);
+        assert.equal(JSON.parse(snapshots.at(-1)!).runs[0].status, "interrupted");
+        assert.equal(s.starts, 0);
+        if (dispatchState === "not-dispatched") assert.deepEqual(s.calls, []);
+        if (!withBackend) assert.equal(record.runs[0].dispatchState, dispatchState);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+}
 
 function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerManifest {
   return {

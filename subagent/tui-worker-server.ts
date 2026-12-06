@@ -881,6 +881,7 @@ export class TuiWorkerServer {
         this.state.phase === "settled" &&
         !this.state.active &&
         !queuedPrompts &&
+        this.idleDecisions.size === 0 &&
         (!this.manifest.verification?.length || verification?.status === "passed") &&
         (activeJobs ?? 0) <= 0 &&
         !this.state.waitingReport &&

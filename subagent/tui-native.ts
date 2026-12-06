@@ -1134,7 +1134,7 @@ export class TuiNativeManager {
             return { owner, lock, ownerFile, contents };
         } catch {}
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        if (!existsSync(lock)) throw error;
+        if (!existsSync(lock)) continue;
       }
       const legacy = this.legacyOwnerLock(lock);
       if (legacy !== undefined) {
