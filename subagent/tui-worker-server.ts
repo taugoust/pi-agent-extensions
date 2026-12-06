@@ -270,6 +270,14 @@ export class TuiWorkerServer {
     this.state.events = this.state.events.slice(-256);
     this.persist();
   }
+  /** Only deliberate input can release a parent's cancellation. */
+  explicitInput(newTurn = false): boolean {
+    if (!this.cancelInProgress && !this.sealed && !this.preparingReap) {
+      delete this.state.parentCancelledIdle;
+      delete this.state.turnsCancelled;
+    }
+    return this.running(newTurn);
+  }
   private hasOpenVerificationDispatch(): boolean {
     return !!this.state.verification?.runs.some(
       (run) =>
@@ -284,7 +292,12 @@ export class TuiWorkerServer {
       void this.adapter.abort();
       return false;
     }
-    if (this.sealed) {
+    if (
+      this.sealed ||
+      this.cancelInProgress ||
+      this.state.turnsCancelled ||
+      this.state.parentCancelledIdle
+    ) {
       void this.adapter.abort();
       return false;
     }
@@ -322,7 +335,6 @@ export class TuiWorkerServer {
       this.state.verificationReport = undefined;
     }
     this.state.active = true;
-    delete this.state.parentCancelledIdle;
     this.state.phase = "running";
     this.event("running");
     return true;
@@ -1399,7 +1411,7 @@ export class TuiWorkerServer {
         // through the TUI before_agent_start hook. Invalidate the previous turn's
         // checkpoint immediately before sending, after interrupt/authority checks
         // so a known refusal preserves the old terminal report and outcome.
-        this.running(true);
+        this.explicitInput(true);
         this.adapter.send(
           r.message,
           r.operation === "user_prompt" ? "steer" : r.mode === "follow_up" ? "follow_up" : "steer",
@@ -1453,22 +1465,29 @@ export class TuiWorkerServer {
             this.queuedPromptInFlight.size > 0
           )
             return fail("busy", "Idle-only cancellation refused while worker needs attention");
-          this.cancelPendingIdleDecisions();
-          let cancelledJobs: number;
+          this.cancelInProgress = true;
           try {
-            cancelledJobs = await cancelOwnedJobs();
-          } catch (error) {
-            return cancellationFailure(error);
+            this.state.parentCancelledIdle = true;
+            this.state.turnsCancelled = true;
+            this.inhibitAutoContinuation();
+            this.cancelPendingIdleDecisions();
+            let cancelledJobs: number;
+            try {
+              cancelledJobs = await cancelOwnedJobs();
+            } catch (error) {
+              return cancellationFailure(error);
+            }
+            this.event("cancelled");
+            data = { ...(await this.snapshot()), idleOnly: true, cancelledJobs };
+          } finally {
+            this.cancelInProgress = false;
           }
-          this.inhibitAutoContinuation();
-          this.state.parentCancelledIdle = true;
-          this.event("cancelled");
-          data = { ...(await this.snapshot()), idleOnly: true, cancelledJobs };
           break;
         }
         this.cancelInProgress = true;
         try {
           this.failQueuedPrompts();
+          this.state.turnsCancelled = true;
           this.inhibitAutoContinuation();
           const verificationCancellationPending = !!this.verificationFlight;
           this.verificationAbort?.abort();
