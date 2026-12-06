@@ -3,7 +3,7 @@
 This is a Quint model of how a subagent worker launch should commit, so that a crash at any point
 leaves something the harness can decide. It covers the launch in `subagent/tui-worker-tmux.ts`
 (`launch` and `commitLaunch`), the parts of `subagent/tui-native.ts` around it (the scheduling loop,
-`startPrompt`, `stopFailedLaunch`, `observe`, `launchGateNotReleased`, `neverStarted`,
+`startPrompt`, `failLaunch`, `observe`, the receipt decisions in `launch-record.ts`,
 `relaunchUnstarted`, `launchSuccessor`), `subagent/task-name-store.ts`, and the same pipeline in
 `subagent/headless-foreground.ts` `launchWorker`. It describes the target, not the code. When they
 disagree, the model is the reference, unless the disagreement shows the model is wrong.
@@ -95,6 +95,56 @@ What a new attempt gets:
 - **When is `started` true?** When the first prompt was dispatched, not merely queued. A restarted
   parent reads the receipt from disk, so it can record it after the worker died.
 
+## Launch record implementation
+
+`subagent/launch-record.ts` defines the record and pure confirm, fail, stop and adopt transitions.
+Both managers save the record alongside the old `started` field. The initial prompt returns at queue
+time without setting `started`. Observe confirms from the saved dispatch receipt, even after the
+worker ended. Old started attempts stay started. Old stopped attempts without a start stay undecided
+during migration. Read-only confirmation changes only its in-memory view. A leased observer may save
+that view. Only the owner reports activity.
+
+Chain steps save their resolved task before dispatch, so a no-effect retry keeps the original
+predecessor report even if the report later changes. The raw task specification stays unchanged.
+Resumes carry the resolved text separately and keep the existing launch limits.
+
+Pending parent instructions stay in `heldPrompts` and are part of the initial task. Instructions
+that arrive during launch stay in `promptsAfterStart`. After confirmation they are queued in order
+with stable request IDs. A no-effect retry embeds them in its new initial task. A successful cancel
+of a started worker discards unsent startup instructions and reports their count.
+
+`failing` is not saved. A failed record requires proof that the process has stopped and a fresh
+receipt read after that stop. If stopping fails, the attempt stays launching and does not send its
+prompt again.
+
+Both managers enforce the saved deadline even if reading the receipt fails. A later parent never
+stops a launch while its original parent still runs. If stopping is proven but the receipt is
+unreadable, the result is failed and undecided. Resume refuses and reap can proceed. If stopping
+itself is uncertain, it stays launching.
+
+Both managers select a resume source from the launch record. A no-effect failure keeps its own
+source and task. An undecided effect refuses resume. Accepted receipts can also recover old running
+records whose `started` field was lost. Old started records are never downgraded.
+
+New `launch-pane.json` files also hold the gate PID and its process start token. The same stop
+helper handles an unreleased gate and a worker with a manifest. Old pane files without a process
+identity do not prove that the process stopped. A live launch can separately report that it failed
+before it asked tmux to create any process.
+
+The intent is an atomic write-ahead fence before all pane requests. Creation tags the new pane in
+the same tmux command list. Recovery without a saved PID fences the gate, then asks the recorded
+server for the tag. A missing tag on that server proves no process was created. A changed or
+unavailable server stays undecided. A readable attempt directory without an intent also proves no
+pane request was made. New attempt directories exist before the group is saved. Adopt writes the
+abort marker when an intent exists, including the create/save gap.
+
+The offline reader uses `TuiWorkerStore.readState(false)`. State publication writes and fsyncs a
+private temporary file, renames it atomically, then fsyncs the directory. Readers see a complete old
+or new snapshot. The protocol request ID is `initial:<childId>`, but the server stores it under
+`model:initial:<childId>`. There is no receipt eviction. The server refuses new mutations when its
+4096 receipts are full. Missing evidence is distinct from corrupt or ambiguous evidence, which
+refuses a decision.
+
 ## What is checked
 
 `node spec/launch/check.mjs` (inside `nix develop .#quint`) runs everything below. It is also the
@@ -129,8 +179,8 @@ worker. Three more name states the differential test needs for its probes: a res
 launcher took the lock, a restarted parent that finds a worker running but not ready, and a launch
 that fails after its commit point because its process died before the prompt.
 
-**Scenarios.** `quint test scenarios.qnt` walks 20 stories move by move. A refused guard fails the
-run.
+**Scenarios.** `quint test scenarios.qnt` walks the launch stories move by move. A refused guard
+fails the run.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named invariant or scenario must
 then fail.
@@ -146,55 +196,44 @@ step. The traces come from three sources: random runs, one trace per scenario, a
 a trace that ends in the rare state the witness names (`quint run --invariant w_...`). Every
 mismatch rule must be listed in `diff/expected.json` with its explanation.
 
-A known rule doesn't stop the trace. The adapter masks the field that diverged for that attempt and
-keeps comparing everything else. A successor of an attempt with a masked field starts from the
-session the model chose, since the real choice already diverged in a known way. A launch the
-restarted parent can't give up on (L1) is given up by the adapter with the real `stopFailedLaunch`.
-An unknown rule still stops the trace. The report says per rule how many traces hit it and how many
-steps were replayed after it. A known bug only explains a divergence of its own shape. B1 covers a
-`noEffect` divergence only with a manifest, for example. Any other divergence of that field gets a
-longer rule name, so a new bug can't hide behind a known one.
+There are no expected mismatches. Any difference stops its trace and fails the run. The report names
+the field and the action, so one kind of bug cannot explain a different kind of mismatch.
+
+The model has no clock. Its fail move expires the saved deadline, then the real observer starts
+`failLaunch`. The driver pauses before stopping, so fail and stopFailed are checked separately. A
+failure after dispatch uses the failure helper directly because observe would confirm instead.
 
 `--long` replays ten times the random traces, twice as long, and ten traces per witness, under a
 fresh random seed that is printed first. Replay a failure with `--seed`. Under `--long` or any seed
 but the default, a known rule that no trace hit is only a warning.
 
-| Adapter | Real code it drives                                                                                                                                                                                                                                          | Sandbox |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `files` | `TaskNameStore.claim` and the name record, `TuiWorkerStore.writeManifest`, `neverStarted`, `relaunchUnstarted` and the resume path's choice of session, on the files the model says exist                                                                    | yes     |
-| `tui`   | the real `TuiWorkerTmux.launch` on a private tmux server, the real gate shell waiting on a real parent process, `waitReady`, `startPrompt`, `stopFailedLaunch`, `observe`, `workerGone`, `stopFailedStartup`, `relaunchUnstarted` and the decision functions | no      |
+| Adapter | Real code it drives                                                                                                                                                                                                                                    | Sandbox |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `files` | `TaskNameStore.claim` and the name record, `TuiWorkerStore.writeManifest`, the launch record transitions, `relaunchUnstarted` and the resume path's choice of session, on the files the model says exist                                               | yes     |
+| `tui`   | the real `TuiWorkerTmux.launch` on a private tmux server, the real gate shell waiting on a real parent process, `waitReady`, `startPrompt`, `failLaunch`, `observe`, `workerGone`, `stopFailedStartup`, `relaunchUnstarted` and the decision functions | no      |
 
 The `tui` adapter runs each parent epoch as its own process (`diff/launcher.mjs`). It stops the real
 launch after each write by hooking `fs` and blocking, so a crash is a real SIGKILL at that point,
-and a failure is a real exception there. The worker is a stand-in (`diff/fake-worker.mjs`) that the
-real gate execs through a launcher in the Nix store. It answers the real control socket protocol and
-keeps one receipt per request id. The pipeline around the real calls mirrors the scheduling loop of
-`TuiNativeManager.refresh`. Guidance and verification are stubbed out. Under `--sandbox` the `tui`
-adapter is skipped, because it needs tmux and `nix store add`.
+and a failure is a real exception there. The test fake (`diff/fake-worker.mjs`) is what the real
+gate execs through a launcher in the Nix store. It answers the real control socket protocol and
+keeps one receipt per request id. It also writes `state.json` with the server's `model:` keys, so
+recovery tests read the same receipt shape as a real worker. A fixture test checks queue, dispatch,
+replay and offline reads after worker death. The pipeline around the real calls mirrors the
+scheduling loop of `TuiNativeManager.refresh`. Guidance and verification are stubbed out. Under
+`--sandbox` the `tui` adapter is skipped, because it needs tmux and `nix store add`.
 
 Processes the environment changes get up to three seconds to settle. What a parent move did must be
 done when the real call returns, so a stop that isn't awaited shows. The `tui` adapter also probes
 the real code where the model decides without a move:
 
-| Probe         | When                                                            | Must hold                                    |
-| ------------- | --------------------------------------------------------------- | -------------------------------------------- |
-| startup wait  | `boot`, while the worker runs but isn't ready                   | `waitReady` doesn't let the prompt out       |
-| relaunch      | `parentRestart`, for each launch the dead parent left           | the real launch stops at `launch.lock`       |
-| refresh tick  | any step, for a launch of an older epoch with an unready worker | `observe` changes nothing                    |
-| startup death | `fail` after the commit point, with the process already dead    | the real startup wait fails on its own, soon |
+| Probe         | When                                                           | Must hold                                    |
+| ------------- | -------------------------------------------------------------- | -------------------------------------------- |
+| startup wait  | `boot`, while the worker runs but isn't ready                  | `waitReady` doesn't let the prompt out       |
+| relaunch      | `parentRestart`, for each launch the dead parent left          | the real launch stops at `launch.lock`       |
+| refresh tick  | before the deadline, for an older epoch with an unready worker | `observe` changes nothing                    |
+| startup death | `fail` after the commit point, with the process already dead   | the real startup wait fails on its own, soon |
 
-All 20 moves are covered by both adapters. The mismatch rules:
-
-| Rule                         | Adapter    | Explanation                                                              |
-| ---------------------------- | ---------- | ------------------------------------------------------------------------ |
-| `noEffect-after-stopFailed`  | files, tui | B1. A failed launch with a manifest is never proven to have done nothing |
-| `noEffect-after-adopt`       | files, tui | B1. The same after a parent crash                                        |
-| `started-after-confirm`      | tui        | B3. A restarted parent never records `started` for a dispatched prompt   |
-| `rec-after-confirm`          | tui        | B3. The same when the worker died too. The attempt ends up lost          |
-| `rec-running-before-confirm` | tui        | B3. `observe` takes a dispatched prompt as running, without `started`    |
-| `started-before-dispatch`    | tui        | L2. `started` is saved on the queued receipt, before dispatch            |
-| `rec-before-dispatch`        | tui        | L2. The same, when the queued prompt was lost with its worker            |
-| `fail-refused-after-restart` | tui        | L1. A restarted parent can never give up on a launch                     |
+All 20 moves are covered by both adapters. `diff/expected.json` is empty.
 
 ## Planted bugs
 
@@ -266,6 +305,8 @@ state, which a crash forgets, so the next parent decides again from the files.
 
 - Random simulation and bounded runs are not proofs. They check what they reach.
 - No time. Timeouts are moves that may or may not happen.
+- Receipts are valid in the model. Unit tests cover the failed, undecided error path after a proven
+  stop with unreadable receipt data.
 - One task. Name contention between tasks and attempt number reuse (`launchNoEffect` frees a number
   for reuse, `tui-native.ts:2218`) are not modelled. The model never reuses a number.
 - The Goal path, where `startPrompt` records `started` without a prompt, is left out.

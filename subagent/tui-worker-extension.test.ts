@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { mkdtemp, readFile, rm, mkdir, writeFile } from "node:fs/promises";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
@@ -703,6 +704,75 @@ async function profileToolsManifest(
     foregroundOwner: { pid: process.pid, token: await processIdentity(process.pid) },
   };
 }
+
+test(
+  "an unreadable parent identity does not abort a foreground worker",
+  {
+    skip: process.platform !== "linux",
+  },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "worker-owner-read-"));
+    const store = new TuiWorkerStore(root);
+    const manifest = await profileToolsManifest(root, ["read"], true);
+    store.writeManifest(manifest);
+    const previous = process.env.PI_TUI_WORKER_MANIFEST;
+    process.env.PI_TUI_WORKER_MANIFEST = store.path("manifest.json");
+    const handlers = new Map<string, Function>();
+    let tools = ["read"];
+    let aborts = 0;
+    let shutdowns = 0;
+    let ownerReads = 0;
+    const pi = {
+      registerTool() {},
+      on: (name: string, handler: Function) => handlers.set(name, handler),
+      getActiveTools: () => tools,
+      setActiveTools: (names: string[]) => {
+        tools = names;
+      },
+    };
+    const ctx = {
+      mode: "rpc",
+      hasUI: false,
+      isIdle: () => false,
+      hasPendingMessages: () => false,
+      abort() {
+        aborts++;
+      },
+      shutdown() {
+        shutdowns++;
+      },
+      sessionManager: {
+        getSessionFile: () => manifest.sessionFile,
+        getSessionId: () => "owner-read-child",
+      },
+    };
+    const nativeFs = createRequire(import.meta.url)("node:fs/promises");
+    const readFile = nativeFs.readFile;
+    try {
+      await workerExtension(pi as any);
+      await handlers.get("session_start")!({}, ctx);
+      nativeFs.readFile = async (path: unknown, ...args: unknown[]) => {
+        if (path === `/proc/${process.pid}/stat`) {
+          ownerReads++;
+          throw Object.assign(new Error("Unreadable fixture owner"), { code: "EACCES" });
+        }
+        return readFile(path, ...args);
+      };
+      syncBuiltinESMExports();
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      assert.ok(ownerReads > 0);
+      assert.equal(aborts, 0);
+      assert.equal(shutdowns, 0);
+    } finally {
+      nativeFs.readFile = readFile;
+      syncBuiltinESMExports();
+      await handlers.get("session_shutdown")?.({}, ctx);
+      if (previous === undefined) delete process.env.PI_TUI_WORKER_MANIFEST;
+      else process.env.PI_TUI_WORKER_MANIFEST = previous;
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("profile tools activate extensions without bypassing headless limits", async () => {
   const profile = {
