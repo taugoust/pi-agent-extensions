@@ -32,11 +32,6 @@
     "explanation": "a watch left running by a job reap blocks its worker's later seal"
   },
   {
-    "adapter": "jobs",
-    "rule": "worker-death-leaves-job-running",
-    "issue": "#378"
-  },
-  {
     "adapter": "attempts",
     "rule": "crashed-headless-worker-not-reapable",
     "issue": "#370"

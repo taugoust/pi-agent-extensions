@@ -105,20 +105,6 @@
     "disagreement": "D2"
   },
   {
-    "move": "reap",
-    "fields": [".trees.*.users", ".workers.*.pane", ".workers.*.phase"],
-    "workers": ["Cancelled/NoGoal->Reaped/NoGoal"],
-    "class": "design change",
-    "disagreement": "D3"
-  },
-  {
-    "move": "reap",
-    "fields": [".trees.*.users", ".workers.*.outcome", ".workers.*.pane", ".workers.*.phase"],
-    "workers": ["Finished/NoGoal->Reaped/NoGoal"],
-    "class": "design change",
-    "disagreement": "D3"
-  },
-  {
     "move": "goalLimit",
     "fields": [".workers.*.goal"],
     "workers": ["Running/Active->Running/Paused"],

@@ -100,7 +100,6 @@ import {
 } from "./tui-names.ts";
 import {
   TuiWorkerTmux,
-  runningWorkerJobs,
   tuiWorkerLaunchContract,
   processIdentity,
   processIsAlive,
@@ -3123,7 +3122,7 @@ export class TuiNativeManager {
       );
       c.observationError = `Worker unavailable: ${String(error).slice(0, 300)}`;
       try {
-        if ((await this.tmux.inspect(m)).dead) this.workerGone(g, c, observationOnly);
+        if ((await this.tmux.inspect(m)).dead) await this.workerGone(g, c, observationOnly);
       } catch {
         /* Retain the causal error and the separate observation failure. */
       }
@@ -3132,7 +3131,11 @@ export class TuiNativeManager {
   }
   /** The worker's process is provably gone, so its saved state is final and a failed
    * observation no longer means it might still run. */
-  private workerGone(g: Group, c: Child, observationOnly = false): void {
+  private async workerGone(g: Group, c: Child, observationOnly = false): Promise<void> {
+    if (!observationOnly || this.ownsObserverLease(g.owner)) {
+      const manifest = this.manifest(c);
+      if (manifest) await this.tmux.cancelDeadJobs(manifest);
+    }
     this.confirmLaunch(g, c, true, observationOnly);
     if (active(c)) {
       // A worker that settled and saved its report before it ended finished its work.
@@ -3629,7 +3632,7 @@ export class TuiNativeManager {
         ) {
           if (!(await this.tmux.inspect(manifest)).dead) return false;
           stopped = true;
-          this.workerGone(g, c, observationOnly);
+          await this.workerGone(g, c, observationOnly);
         }
       } catch (error) {
         if (!stopped) {
@@ -4535,12 +4538,7 @@ export class TuiNativeManager {
         if ((await this.tmux.inspect(m)).dead) {
           // A gone worker runs nothing more. Its Goal stop is proven by the same
           // inspection, so only jobs it left running can still need cancelling.
-          const running = await runningWorkerJobs(m.sessionFile, true);
-          if (running?.length)
-            throw new Error(
-              `Worker is gone, but its jobs are still running (${running.join(", ")}).\n` +
-                "Cancel them with background_job.",
-            );
+          await this.tmux.cancelDeadJobs(m);
           c.state = "cancelled";
           delete c.error;
           discarded += this.discardPromptsAfterStart(c);
@@ -6149,7 +6147,7 @@ export class TuiNativeManager {
             throw new Error("Old worker death is not verified");
         } else {
           // Its process is proven gone above, so its saved state is final.
-          this.workerGone(g, c);
+          await this.workerGone(g, c);
           this.save(g);
         }
         return await this.launchSuccessor(owner, g, c, signal, {

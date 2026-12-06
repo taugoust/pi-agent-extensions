@@ -9,6 +9,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
+import { BackgroundJobManager, resolveExecutable } from "../background-job/manager.ts";
+import { JobStore } from "../background-job/store.ts";
+import { TmuxBackend } from "../background-job/tmux.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
@@ -222,10 +225,10 @@ const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<voi
 /** Best-effort presentation: coalesce edits, retry unchanged desired aliases, stop on reload. */
 /** Running background jobs a worker session started. Workers share the parent's
  * agent directory, so its job store holds them. Used to verify child jobs before reap. */
-export async function runningWorkerJobs(
+async function workerJobSessionId(
   sessionFile: string,
   workerDead: boolean,
-): Promise<string[] | undefined> {
+): Promise<string | undefined> {
   let content: string;
   try {
     content = await readFile(sessionFile, "utf8");
@@ -249,6 +252,15 @@ export async function runningWorkerJobs(
   }
   if (header?.type !== "session" || typeof header.id !== "string")
     throw new Error("Worker session identity unavailable. Refusing reap.");
+  return header.id;
+}
+
+export async function runningWorkerJobs(
+  sessionFile: string,
+  workerDead: boolean,
+): Promise<string[] | undefined> {
+  const sessionId = await workerJobSessionId(sessionFile, workerDead);
+  if (sessionId === undefined) return undefined;
   const jobStore = join(getAgentDir(), "state", "background-jobs-v1");
   const jobs = join(jobStore, "jobs");
   let ids: string[];
@@ -275,7 +287,7 @@ export async function runningWorkerJobs(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw new Error("Worker job inventory is unknown. Refusing reap.");
     }
-    if (metadata.sessionId !== header.id) continue;
+    if (metadata.sessionId !== sessionId) continue;
     try {
       await access(join(jobs, id, "result.json"));
     } catch (error) {
@@ -1586,6 +1598,49 @@ export class TuiWorkerTmux {
     if (current !== undefined) return await this.proveRestartedWorkerGone(manifest, true);
     return await this.proveRestartedWorkerGone(manifest, false);
   }
+  private async jobManager(): Promise<BackgroundJobManager> {
+    const root = join(getAgentDir(), "state", "background-jobs-v1");
+    const key = createHash("sha256").update(root).digest("hex").slice(0, 16);
+    const suffix = `pi-bg-${process.getuid?.() ?? process.pid}-${key}`;
+    const configured = process.env.XDG_RUNTIME_DIR;
+    const preferred = configured && isAbsolute(configured) ? configured : "/tmp";
+    const candidate = join(preferred, suffix);
+    const runtime =
+      Buffer.byteLength(join(candidate, "tmux.sock")) <= 100 ? candidate : join("/tmp", suffix);
+    const store = new JobStore(root, runtime);
+    await store.initialize();
+    const tmux = await resolveExecutable("tmux");
+    const runner = fileURLToPath(new URL("../background-job/runner.mjs", import.meta.url));
+    return new BackgroundJobManager(store, new TmuxBackend(store, tmux, process.execPath, runner));
+  }
+
+  /** Called only after inspection proves this worker dead. Its retained output is not reaped. */
+  async cancelDeadJobs(manifest: TuiWorkerManifest): Promise<void> {
+    await runningWorkerJobs(manifest.sessionFile, true);
+    const sessionId = await workerJobSessionId(manifest.sessionFile, true);
+    if (sessionId) await (await this.jobManager()).cancelDeadSession(sessionId);
+  }
+
+  private async reapDeadJobs(manifest: TuiWorkerManifest): Promise<void> {
+    await runningWorkerJobs(manifest.sessionFile, true);
+    const sessionId = await workerJobSessionId(manifest.sessionFile, true);
+    if (!sessionId) return;
+    const store = new TuiWorkerStore(dirname(manifest.sessionFile));
+    await (
+      await this.jobManager()
+    ).reapDeadSession(sessionId, async (report) => {
+      // Retain every pass separately, including a partial cleanup retried after a crash.
+      const artifact = store.artifact("job-cleanup", store.readState().sequence, {
+        workerEpoch: manifest.workerEpoch,
+        report,
+      });
+      atomicPrivateJson(store.path("dead-job-cleanup.json"), {
+        workerEpoch: manifest.workerEpoch,
+        artifact,
+      });
+    });
+  }
+
   async reap(
     manifest: TuiWorkerManifest,
     timeoutMs = verificationBudget(manifest),
@@ -1638,12 +1693,7 @@ export class TuiWorkerTmux {
     const verifyGoneCleanup = async () => {
       // This call is reached only after inspect proves the worker placement is gone.
       // TuiNativeManager separately gates descendants and worktrees before this boundary.
-      const running = await runningWorkerJobs(manifest.sessionFile, true);
-      if (running?.length)
-        throw new Error(
-          `Worker still owns running jobs (${running.join(", ")}). ` +
-            "Recover or cancel them before reap.",
-        );
+      await this.cancelDeadJobs(manifest);
     };
     /** A worker that died before sealing requires explicit force unless its placement vanished. */
     const verifyCleanupOrForce = async () => {
@@ -1656,15 +1706,11 @@ export class TuiWorkerTmux {
           noCleanupRecord =
             !state.sealed && state.reapReservation === undefined && state.jobCleanup === undefined;
         }
-        const running = await runningWorkerJobs(manifest.sessionFile, true);
-        if (running?.length)
-          throw new Error(
-            `Worker still owns running jobs (${running.join(", ")}). Resolve them before reap.`,
-          );
+        await this.cancelDeadJobs(manifest);
         // A hard-killed worker never writes a cleanup record. Its pane proves it
-        // exited, so with no jobs left running a normal reap may finish it.
+        // exited, so after cancelling its jobs a normal reap may finish it.
         // Descendants and worktrees are checked before this boundary.
-        if (!options.force && !(noCleanupRecord && !running?.length)) throw error;
+        if (!options.force && !noCleanupRecord) throw error;
       }
     };
     let info;
@@ -1683,6 +1729,7 @@ export class TuiWorkerTmux {
         if (!options.force || !(await this.paneIsGone(manifest))) throw error;
         await verifyCleanupOrForce();
         await options.beforeRemove?.();
+        await this.reapDeadJobs(manifest);
         atomicPrivateJson(store.path("reaped.json"), {
           workerEpoch: manifest.workerEpoch,
           paneId: requiredPlacement(manifest).paneId,
@@ -1710,6 +1757,7 @@ export class TuiWorkerTmux {
       if (panes.includes(requiredPlacement(manifest).paneId)) throw error;
       verifyCleanup();
       await options.beforeRemove?.();
+      await this.reapDeadJobs(manifest);
       atomicPrivateJson(store.path("reaped.json"), {
         ...intent,
         reapedAt: new Date().toISOString(),
@@ -1725,6 +1773,7 @@ export class TuiWorkerTmux {
       if (options.force) await verifyCleanupOrForce();
       else await verifyGoneCleanup();
       await options.beforeRemove?.();
+      await this.reapDeadJobs(manifest);
       atomicPrivateJson(store.path("reaped.json"), {
         workerEpoch: manifest.workerEpoch,
         paneId: requiredPlacement(manifest).paneId,
@@ -1779,15 +1828,14 @@ export class TuiWorkerTmux {
           "Worker has not exited after idle cleanup reservation. Refusing to kill a live Pi",
         );
     }
-    // A dead worker cannot delegate cleanup. Never infer an empty job inventory
-    // from death (or inspect another session's job store using parent authority).
-    // Only a child-written seal + cleanup receipt proves pre-reap verification,
-    // unless an audited force finds the dead worker has no running jobs.
+    // A dead worker cannot delegate cleanup. Its exact placement proves death, and its
+    // saved session scopes job cleanup. Verification and recursive cleanup remain separate.
     if (info.dead) await verifyCleanupOrForce();
     else verifyCleanup();
     // Guarded worktree reconciliation must finish (or audit a forced bypass)
     // while the retained coordinator pane is still available on failure.
     await options.beforeRemove?.();
+    await this.reapDeadJobs(manifest);
     // Reverify immediately before the sole destructive tmux operation.
     info = await this.inspect(manifest);
     if (!info.dead) throw new Error("Worker is active. Refusing reap");
