@@ -151,7 +151,7 @@ export async function teardown(ctx) {
 }
 
 // ---------------------------------------------------------------- One trace
-class Trace {
+export class Trace {
   constructor(ctx) {
     this.ctx = ctx;
     this.root = mkdtempSync(join(ctx.scratch, "t"));
@@ -162,7 +162,6 @@ class Trace {
     this.inflight = undefined; // { n, point } of the launch the live launcher is paused in
     this.caller = undefined;
     this.cmdSeq = 0;
-    this.givenUp = new Set(); // attempts the model gave up on after a restart (L1)
     this.probed = new Set(); // attempts whose startup wait was probed
     this.probes = new Set(); // which probes ran, reported with the covered moves
   }
@@ -287,8 +286,8 @@ class Trace {
     if (inspected.error) return { refused: inspected.error };
     const dead = !decision.manifest || c.reaped || inspected.result.dead;
     if (!dead) return { refused: "Worker is still live" };
-    // No manifest: the real relaunchUnstarted, which needs neverStarted.
-    if (!decision.manifest) {
+    // A recorded no-effect failure keeps its own source even with a manifest.
+    if (!decision.manifest || decision.noEffect) {
       if (decision.unstarted.refused) return { refused: decision.unstarted.refused };
       return { sessionFile: decision.unstarted.sessionFile ?? undefined };
     }
@@ -376,25 +375,15 @@ class Trace {
       case "release":
         return expectPoint({ action: "go" }, LAUNCH_POINTS[move]);
       case "prompt":
-        // A resend within the launcher's own wait changes nothing at the worker.
-        if (mine && this.inflight.point === "confirm") return;
-        if (mine) return expectPoint({ action: "go" }, "confirm");
-        // A restarted parent resends only to a worker that isn't busy yet. One that already
-        // dispatched the prompt is busy, and observe takes it as running (B3).
-        if (step.before.atts[n].dispatched)
-          return expectPoint({ action: "observe", group: groupId(n) }, "idle");
-        return expectPoint({ action: "observe", group: groupId(n) }, "confirm");
+        // A prompt already dispatched is an unchanged resend, not a confirm step.
+        if (step.before.atts[n].dispatched) return;
+        if (mine) return expectPoint({ action: "go" }, "idle");
+        return expectPoint({ action: "observe", group: groupId(n) }, "idle");
       case "confirm":
-        if (mine && this.inflight.point === "confirm") return expectPoint({ action: "go" }, "idle");
         return expectPoint({ action: "observe", group: groupId(n) }, "idle");
       case "fail":
         return this.fail(step, mine, ownLaunch);
       case "stopFailed":
-        if (this.givenUp.delete(n)) {
-          const status = await this.command({ action: "giveUp", group: groupId(n) });
-          if (status.error) return { rule: "stopFailed-threw", detail: status.error };
-          return;
-        }
         return expectPoint({ action: "go" }, "idle");
       case "adopt": {
         // A resend paused before its save finishes first. Its worker is gone by now.
@@ -417,22 +406,11 @@ class Trace {
       return expectPoint({ action: "go" }, "failing", 8000);
     }
     if (ownLaunch) return expectPoint({ action: "fail" }, "failing");
-    // The restarted parent has no way to give up on a launch. An error in its resend is
-    // swallowed by observe. Let a paused resend finish, or run one observe tick. A tick on a
-    // ready worker would send the prompt instead, which is the model's prompt move, not this.
-    let settled;
-    if (mine) settled = await expectPoint({ action: "go" }, "idle");
-    else if (!step.before.atts[n].booted)
-      settled = await expectPoint({ action: "observe", group: groupId(n) }, "idle");
-    if (settled) return settled;
-    const state = this.group(n)?.children[0].state;
-    if (state !== "launching" && !(mine && state === "running")) return;
-    // The adapter gives up for it at stopFailed, so the trace can go on. A paused resend
-    // that finished went on with the launch instead, so its record and `started` differ
-    // because of the same refusal.
-    this.givenUp.add(n);
-    const mask = state === "running" ? ["rec", "started"] : [];
-    return { rule: "fail-refused-after-restart", detail: { state }, mask };
+    if (step.before.atts[n].epoch === step.before.epoch)
+      return expectPoint({ action: "beginFail", group: groupId(n) }, "failing");
+    if (step.before.atts[n].dispatched)
+      return expectPoint({ action: "beginFail", group: groupId(n) }, "failing");
+    return expectPoint({ action: "expire", group: groupId(n) }, "failing");
   }
 
   // Before the worker is ready, the real startup wait must not let the first prompt out.
@@ -559,7 +537,21 @@ class Trace {
       ? Number.parseInt(c.resumeSessionFile.split("/").at(-2), 16)
       : 0;
     const view = {
-      rec: { launching: "RecLaunching", running: "RecStarted", waiting: "RecStarted" }[c?.state],
+      rec: { launching: "RecLaunching", started: "RecStarted", failed: "RecFailed" }[
+        c?.launch?.rec
+      ],
+      managerPhase: ["pending", "launching"].includes(c?.state)
+        ? "RecLaunching"
+        : c?.launch?.rec === "started"
+          ? "RecStarted"
+          : ({
+              running: "RecStarted",
+              waiting: "RecStarted",
+              completed: "RecStarted",
+              failed: "RecFailed",
+              cancelled: "RecFailed",
+              lost: "RecFailed",
+            }[c?.state] ?? `real:${c?.state}`),
       started: c?.started === true,
       lock: exists("launch.lock"),
       session: exists("session.jsonl"),
@@ -579,18 +571,19 @@ class Trace {
       dispatched: initial?.status === "accepted",
       deliveries: Object.values(receipts).filter((r) => r.status === "accepted").length,
       hasTask: session.split("\n").some((line) => line.includes('"fakeTurn":"task"')),
-      failing: (this.inflight?.n === n && this.inflight.point === "failing") || this.givenUp.has(n),
+      failing: this.inflight?.n === n && this.inflight.point === "failing",
       prompt: c?.resumeSessionFile ? "PromptContinue" : "PromptTask",
       source,
     };
     // A started worker that died later is still the model's Started attempt with a dead
     // pane. What happened after the start belongs to the lifecycle model.
-    if (["lost", "cancelled"].includes(c?.state)) view.rec = c.started ? "RecStarted" : "RecFailed";
+    if (!c?.launch && ["lost", "cancelled"].includes(c?.state))
+      view.rec = c.started ? "RecStarted" : "RecFailed";
     view.rec ??= { completed: "RecStarted", failed: "RecFailed" }[c?.state];
     view.rec ??= `real:${c?.state}`;
     // A failed attempt: can the real code prove it did nothing?
     if (model.rec === "RecFailed" && this.proc && !this.inflight)
-      view.noEffect = (await this.decide(n)).neverStarted;
+      view.noEffect = (await this.decide(n)).noEffect;
     return view;
   }
 
@@ -612,6 +605,7 @@ class Trace {
       const n = Number(key);
       const model = {
         ...a,
+        managerPhase: a.rec,
         hasTask: a.sessionTask || (a.dispatched && a.prompt === "PromptTask"),
       };
       const real = await this.view(n, model);
