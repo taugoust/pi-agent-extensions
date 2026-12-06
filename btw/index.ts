@@ -54,7 +54,7 @@ export default function btw(pi: ExtensionAPI) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         if (ctx.hasUI)
           ctx.ui.notify(
-            "Paseo BTW settings are invalid; Paseo side conversations are disabled.",
+            "Paseo BTW settings are invalid. Paseo side conversations are disabled.",
             "error",
           );
         return;

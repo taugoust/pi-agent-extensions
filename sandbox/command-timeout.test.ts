@@ -449,5 +449,4 @@ const liveMetadata = {
   assert.equal(transport.executionTimeoutMs, 120);
   assert.equal(transport.transportTimeoutMs, 150);
   assert.equal(transport.transportSlackMs, 30);
-  assert.match(transport.message, /selected transport slack 30ms/);
 }

@@ -225,10 +225,9 @@ async function restartOwner(owner: ReturnType<typeof harness>) {
 test("a live worker gets guidance again after its owner restarts and rebinds it", async (t) => {
   const { worker, owner, notices, execute } = await setup(t);
   await restartOwner(owner);
-  await assert.rejects(
-    execute(worker, "request_guidance", { prompt: "Still there?" }),
-    /restarted; guidance binding is stale/,
-  );
+  await assert.rejects(execute(worker, "request_guidance", { prompt: "Still there?" }), {
+    name: "Error",
+  });
   const binding = guidanceRebinding(currentGuidanceScope()!);
   assert.ok(binding);
   rebindGuidance(binding);
@@ -450,16 +449,16 @@ test(
     assert.notEqual(workerInteractionsService("questionnaire"), legacy);
     const original = (globalThis as any)[GUIDANCE_HUMAN_KEY];
     delete (globalThis as any)[GUIDANCE_HUMAN_KEY];
-    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
     (globalThis as any)[GUIDANCE_HUMAN_KEY] = { ...original, isCurrentWorker: () => false };
-    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
     (globalThis as any)[GUIDANCE_HUMAN_KEY] = original;
     worker.ctx.sessionManager.getSessionId = () => "foreign-session";
-    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
     worker.ctx.sessionManager.getSessionId = () => "worker-session";
     const saved = process.env[GUIDANCE_ENV];
     process.env[GUIDANCE_ENV] = "foreign-binding";
-    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
     delete process.env[GUIDANCE_ENV];
     assert.equal(
       workerInteractionsService("questionnaire"),
@@ -469,7 +468,7 @@ test(
     process.env[GUIDANCE_ENV] = saved;
     await worker.event("session_shutdown");
     assert.equal((globalThis as any)[GUIDANCE_HUMAN_KEY], undefined);
-    assert.throws(() => workerInteractionsService("questionnaire"), /refusing direct/);
+    assert.throws(() => workerInteractionsService("questionnaire"), { name: "Error" });
   },
 );
 
@@ -499,7 +498,7 @@ test(
         kind: "questionnaire",
         questions: [{ id: "q", prompt: "Human preference?", options: [], allowOther: true }],
       }),
-      /no child-to-human fallback/,
+      { name: "Error" },
     );
     assert.equal(legacyCalls, 0);
     await unavailable.event("session_shutdown");

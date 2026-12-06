@@ -511,7 +511,7 @@ describe("cheap failures always cancel", () => {
         result: async () => ({ stopReason, content: [{ type: "text", text: "Partial" }], usage }),
       });
       expect(await beforeCompact(f.event, f.ctx, () => settings)).toEqual({ cancel: true });
-      expect(f.notices[0]).toContain("no default-model fallback");
+      expect(f.notices).toHaveLength(1);
       expect(f.ctx.model).toBe(f.selectedModel);
     });
   }

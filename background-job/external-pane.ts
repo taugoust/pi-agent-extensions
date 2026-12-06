@@ -235,7 +235,7 @@ export function requireSamePane(expected: PaneIdentity, actual: PaneObservation)
     (expected.controlToken !== undefined && expected.controlToken !== got.controlToken)
   ) {
     throw new PaneGoneError(
-      "Saved tmux server/pane identity changed; refusing to target replacement work.",
+      "Saved tmux server/pane identity changed. Refusing to target replacement work.",
     );
   }
 }
@@ -274,7 +274,7 @@ export async function requireAvailablePane(pane: PaneObservation): Promise<void>
       current &&
       createHash("sha256").update(current).digest("hex") === match[2]
     )
-      throw new Error("Pane is managed by another live Pi process; it was not interrupted");
+      throw new Error("Pane is managed by another live Pi process. It was not interrupted");
   } else if (pane.identity.controlToken) throw new Error("Pane management metadata is incomplete");
 }
 async function guardedPaneCommand(tmux: string, id: PaneIdentity, command: string): Promise<void> {
@@ -300,7 +300,7 @@ async function guardedPaneCommand(tmux: string, id: PaneIdentity, command: strin
     id.socket,
   );
   if (output.includes("pi-job-identity-mismatch"))
-    throw new PaneGoneError("Pane management identity changed; command was not sent");
+    throw new PaneGoneError("Pane management identity changed. Command was not sent");
 }
 export async function claimPane(
   tmux: string,
@@ -352,7 +352,7 @@ export async function reapPane(tmux: string, id: PaneIdentity): Promise<void> {
     return;
   }
   requireSamePane(id, pane);
-  if (!pane.dead) throw new Error("Pane is still running; cancel it before reap");
+  if (!pane.dead) throw new Error("Pane is still running. Cancel it before reap");
   await guardedPaneCommand(tmux, id, `kill-pane -t ${id.paneId}`);
 }
 /**
@@ -415,7 +415,7 @@ export async function cancelPane(tmux: string, id: PaneIdentity): Promise<void> 
   }
   pane = await inspectPane(tmux, id.paneId, id.socket);
   requireSamePane(id, pane);
-  if (!pane.dead) throw new Error("Pane did not stop; retained for inspection");
+  if (!pane.dead) throw new Error("Pane did not stop. Retained for inspection");
 }
 export async function signalPane(
   tmux: string,
@@ -515,7 +515,7 @@ export async function requireSameJob(id: PaneIdentity): Promise<void> {
 }
 export function jobEnded(): JobEndedError {
   return new JobEndedError(
-    "The adopted foreground job ended or left the foreground; the adoption ended with it " +
+    "The adopted foreground job ended or left the foreground. The adoption ended with it " +
       "(exit status unavailable)",
   );
 }

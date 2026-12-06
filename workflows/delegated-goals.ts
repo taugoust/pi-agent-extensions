@@ -712,7 +712,7 @@ function verifiedTaskEvidence(
   }
   if (entry.tasks.some((task) => task.status !== "completed" && !verified.has(task.id))) {
     throw new Error(
-      "Required tasks remain unfinished; supply explicit verification evidence for each",
+      "Required tasks remain unfinished. Supply explicit verification evidence for each",
     );
   }
   return verified;
@@ -1210,7 +1210,7 @@ export class DelegatedGoalRegistry {
       throw new Error("Start requires an unstarted paused goal");
     }
     if (nextStatus(entry, "active") !== "active") {
-      throw new Error("Goal token budget is still reached; edit or remove the cap before Start");
+      throw new Error("Goal token budget is still reached. Edit or remove the cap before Start");
     }
     entry.child = await effect(() => this.executor.start(copy(entry)));
     entry.status = nextStatus(entry, "active");
@@ -1221,7 +1221,7 @@ export class DelegatedGoalRegistry {
       throw new Error("Resume requires an inactive linked goal");
     }
     if (nextStatus(entry, "active") !== "active") {
-      throw new Error("Goal token budget is still reached; edit or remove the cap before Resume");
+      throw new Error("Goal token budget is still reached. Edit or remove the cap before Resume");
     }
     const previous = entry.child;
     const child = await effect(() => this.executor.resume(copy(entry)));

@@ -164,7 +164,7 @@ export function workerInteractionsService(
   )
     return guidance;
   if (kind === "questionnaire" && process.env.PI_SUBAGENT_GUIDANCE_V1)
-    throw new Error("Owning guidance worker unavailable; refusing direct child-to-human fallback");
+    throw new Error("Owning guidance worker unavailable. Refusing direct child-to-human fallback");
   const value = (globalThis as any)[WORKER_INTERACTIONS_KEY];
   if (kind && Array.isArray(value?.supportedKinds) && !value.supportedKinds.includes(kind))
     return undefined;

@@ -63,7 +63,7 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
   const show = async (ctx: ExtensionCommandContext, title: string, body: string) => {
     const content = uiText(body, 24000);
     if (ctx.mode === "tui" && !remoteTaskUiConnected()) {
-      await ctx.ui.editor(`${title} — view only; edits are not saved`, content);
+      await ctx.ui.editor(`${title} — view only. Edits are not saved`, content);
       return;
     }
     pi.sendMessage(
@@ -121,7 +121,7 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
         await show(
           ctx,
           "Build cancellation",
-          result.content?.[0]?.text ?? "Cancellation requested; pane and output retained.",
+          result.content?.[0]?.text ?? "Cancellation requested. Pane and output retained.",
         );
       }
     } else if (action?.startsWith("Reap job")) {
@@ -236,8 +236,8 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
               await show(
                 ctx,
                 "Cannot resume yet",
-                "The parent is busy. Wait until it is idle; " +
-                  "existing work has not been interrupted.",
+                "The parent is busy. Wait until it is idle. " +
+                  "Existing work has not been interrupted.",
               );
               continue;
             }

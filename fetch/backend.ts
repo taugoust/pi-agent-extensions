@@ -58,7 +58,7 @@ export function selectFetchBackend(
     kind: "unavailable",
     message:
       `AgentSH is configured but supervised fetch is ` +
-      `unavailable${protocolDetail}${detail}; native fallback is disabled`,
+      `unavailable${protocolDetail}${detail}. Native fallback is disabled`,
   };
 }
 
@@ -244,7 +244,7 @@ ${finalStatus}`;
   const tooLarge = bodyLength > request.maxBodyBytes;
   if (tooLarge && outputPath)
     throw new Error(
-      `Response exceeded maxBodyBytes (${request.maxBodyBytes}); output file was not replaced`,
+      `Response exceeded maxBodyBytes (${request.maxBodyBytes}). Output file was not replaced`,
     );
   if (curlStatus !== 0 && !(curlStatus === 23 && tooLarge)) {
     throw new Error(

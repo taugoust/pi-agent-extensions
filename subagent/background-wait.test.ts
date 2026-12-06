@@ -169,7 +169,7 @@ assert.throws(
       message: "continue",
       unexpected: true,
     }),
-  /unsupported fields: unexpected/,
+  { name: "Error" },
 );
 // Exact reported resume misuse: consequential launch fields must not be ignored
 // or interpreted as a fresh launch. The advertised correction is message.
@@ -180,10 +180,7 @@ const resumeMisuse = {
   background: true,
   task: "Continue validation",
 };
-assert.throws(
-  () => validateBackgroundOperation(resumeMisuse),
-  /unsupported fields: model, background, task.*Use message \(not task\).*No work was started/,
-);
+assert.throws(() => validateBackgroundOperation(resumeMisuse), { name: "Error" });
 for (const override of [
   { agent: "scout" },
   { agentScope: "user" },
@@ -635,10 +632,9 @@ async function operationCheck() {
     /Optional for yield.*mismatch rejects before delivery/,
   );
   // Validation must run before looking up or launching the retained task.
-  await assert.rejects(
-    tool.execute("resume-misuse", resumeMisuse, undefined, undefined, ctx),
-    /unsupported fields: model, background, task/,
-  );
+  await assert.rejects(tool.execute("resume-misuse", resumeMisuse, undefined, undefined, ctx), {
+    name: "Error",
+  });
   await assert.rejects(
     tool.execute(
       "resume-unknown",

@@ -137,7 +137,7 @@ export function requestGoalWorker(
       error ? reject(error) : resolve(result);
     };
     socket.setTimeout(timeoutMs, () =>
-      finish(new Error("Goal workflow request timed out; inspect before retrying")),
+      finish(new Error("Goal workflow request timed out. Inspect before retrying")),
     );
     socket.on("error", (error) => finish(error));
     socket.on("connect", () => socket.write(encoded));
