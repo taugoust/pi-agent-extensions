@@ -40,10 +40,5 @@
     "adapter": "attempts",
     "rule": "headless-worker-exits-when-parent-dies",
     "design": "A headless worker ends with its parent on purpose. The model keeps it alive"
-  },
-  {
-    "adapter": "attempts",
-    "rule": "prompted-run-completion-not-notified",
-    "issue": "#379"
   }
 ]

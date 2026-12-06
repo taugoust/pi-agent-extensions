@@ -1419,6 +1419,10 @@ test("headless nonwaiting prompt reports acceptance instead of a missing result"
   await writeFile(manifest.sessionFile, "", { mode: 0o600 });
   await writeFile(manifest.fifoPath, "", { mode: 0o600 });
   store.writeManifest(manifest);
+  const previousReport = store.report(1, { assistant: { stopReason: "stop" } });
+  const initialState = store.readState();
+  initialState.lastReport = previousReport;
+  store.writeState(initialState);
   let workerIdle = false;
   let rejectNextInterrupt = false;
   const sentPrompts: Array<{ message: string; mode: string; origin: string }> = [];
@@ -1436,10 +1440,17 @@ test("headless nonwaiting prompt reports acceptance instead of a missing result"
     },
     shutdown() {},
   });
+  const notifications: any[] = [];
+  let acceptNotification = false;
   const manager: any = new HeadlessForegroundManager(
     root,
     () => "native",
     () => true,
+    16,
+    (update) => {
+      notifications.push(update);
+      return acceptNotification;
+    },
   );
   manager.activate(owner);
   manifest.foregroundOwner.token = manager.ownerToken;
@@ -1450,6 +1461,7 @@ test("headless nonwaiting prompt reports acceptance instead of a missing result"
     attempt: 1,
     spec: { task: "fixture task", cwd: root },
     status: "running",
+    report: previousReport,
     started: true,
     workerAlive: true,
   };
@@ -1505,6 +1517,25 @@ test("headless nonwaiting prompt reports acceptance instead of a missing result"
 
     assert.equal(sentPrompts.length, 3);
     assert.equal(Object.keys(store.readState().receipts).length, 3);
+    await manager.refresh(owner);
+    assert.equal(notifications.length, 0, "an earlier report cannot settle an accepted prompt");
+    child.report = store.report(2, { assistant: { stopReason: "stop" } });
+    await manager.refresh(owner);
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].completion, true);
+    assert.equal(notifications[0].state, "completed");
+    assert.equal(notifications[0].job_id, group.id);
+    acceptNotification = true;
+    await manager.refresh(owner);
+    assert.equal(notifications.length, 2, "unaccepted completion is retried");
+    assert.equal(notifications[1].id, notifications[0].id);
+    await manager.refresh(owner);
+    assert.equal(notifications.length, 2, "accepted completion is not repeated");
+    const restoredGroup = JSON.parse(JSON.stringify(group));
+    manager.groups.set(group.id, restoredGroup);
+    await manager.refresh(owner);
+    assert.equal(notifications.length, 2, "saved completion remains deduplicated after restore");
+    manager.groups.set(group.id, group);
 
     child.status = "running";
     const waited = await prompt({ wait_for_response: true });
