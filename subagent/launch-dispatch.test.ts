@@ -412,6 +412,40 @@ test("read-only observation cannot expire a launch without its owner's lease", a
   }
 });
 
+test("headless observation retries a failed stop after its error clears", async () => {
+  const f = await fixture(true);
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    const token = await processIdentity(process.pid);
+    f.manager.manifest = () => ({
+      ...f.manifest,
+      execution: "rpc-headless",
+      processPid: process.pid,
+      processToken: token,
+      runtimePid: process.pid,
+      runtimeProcessToken: token,
+    });
+    let stops = 0;
+    f.manager.stopUnreleasedLauncher = async () => {
+      stops++;
+      if (stops === 1) throw new Error("Temporary stop failure");
+      const closing = f.worker.close();
+      f.release();
+      await closing;
+      return true;
+    };
+    await f.manager.failLaunch(f.group, f.child, new Error("Startup failed"));
+    assert.equal(f.child.launch.rec, "launching");
+    await f.manager.observe(f.group, f.child);
+    assert.equal(stops, 2);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.manager.failingLaunches.has(f.child), false);
+    assert.equal(f.sends(), 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test("initial activity is reported only after dispatch is confirmed", async () => {
   const f = await fixture();
   const sequences: number[] = [];
@@ -900,6 +934,20 @@ test("a large headless chain task resumes within the unchanged launch limit", as
     else process.env.PI_TUI_WORKER_LAUNCH_MODE = mode;
     await f.close();
     await next.close();
+  }
+});
+
+test("a fresh headless retry sends its saved parent instruction with the task", async () => {
+  const f = await fixture(true);
+  try {
+    f.child.resumeMessage = "NEW_PARENT_INSTRUCTION";
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.release();
+    await until(() => f.messages.length === 1);
+    assert.equal(f.messages[0].includes(f.child.spec.task), true);
+    assert.equal(f.messages[0].includes(f.child.resumeMessage), true);
+  } finally {
+    await f.close();
   }
 });
 

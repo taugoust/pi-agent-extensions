@@ -151,7 +151,7 @@ export async function teardown(ctx) {
 }
 
 // ---------------------------------------------------------------- One trace
-class Trace {
+export class Trace {
   constructor(ctx) {
     this.ctx = ctx;
     this.root = mkdtempSync(join(ctx.scratch, "t"));
@@ -540,6 +540,18 @@ class Trace {
       rec: { launching: "RecLaunching", started: "RecStarted", failed: "RecFailed" }[
         c?.launch?.rec
       ],
+      managerPhase: ["pending", "launching"].includes(c?.state)
+        ? "RecLaunching"
+        : c?.started
+          ? "RecStarted"
+          : ({
+              running: "RecStarted",
+              waiting: "RecStarted",
+              completed: "RecStarted",
+              failed: "RecFailed",
+              cancelled: "RecFailed",
+              lost: "RecFailed",
+            }[c?.state] ?? `real:${c?.state}`),
       started: c?.started === true,
       lock: exists("launch.lock"),
       session: exists("session.jsonl"),
@@ -593,6 +605,7 @@ class Trace {
       const n = Number(key);
       const model = {
         ...a,
+        managerPhase: a.rec,
         hasTask: a.sessionTask || (a.dispatched && a.prompt === "PromptTask"),
       };
       const real = await this.view(n, model);

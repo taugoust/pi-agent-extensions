@@ -943,6 +943,7 @@ export class HeadlessForegroundManager {
         `Delivered outcomes trigger gates, and failures require correction. ` +
         `This is a flat foreground helper: do not delegate further.`
       : `Task: ${child.resolvedTask ?? child.spec.task}\n\n` +
+        (child.resumeMessage ? `${child.resumeMessage}\n\n` : "") +
         `Acceptance criteria: ${JSON.stringify(child.spec.acceptance ?? [])}\n` +
         `Report useful findings with notify_parent and your outcome with task_outcome. ` +
         `Use verify to explicitly start configured gates. ` +
@@ -1135,7 +1136,11 @@ export class HeadlessForegroundManager {
     }
   }
   private async observeOnce(group: Group, child: Child, generation: number): Promise<void> {
-    if (this.failingLaunches.has(child)) return;
+    if (this.failingLaunches.has(child)) {
+      const reason = child.error?.split("\n")[0] || "Launch stop is pending";
+      await this.failLaunch(group, child, new Error(reason));
+      return;
+    }
     try {
       this.confirmLaunch(group, child);
     } catch (error) {
