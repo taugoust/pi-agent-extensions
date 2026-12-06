@@ -64,7 +64,7 @@ const DECISION_TOOL = {
       decision: {
         type: "string",
         enum: ["approve", "ask"],
-        description: "approve = safe to allow once; ask = let the user decide.",
+        description: "approve = safe to allow once. ask = let the user decide.",
       },
       reason: { type: "string", description: "One short sentence." },
     },
@@ -385,7 +385,7 @@ export function createModelClassifier(options: ModelClassifierOptions): Classify
     }
     return {
       decision: "ask",
-      reason: `classifier unavailable (${failures.join("; ") || "no time left"})`,
+      reason: `classifier unavailable (${failures.join(". ") || "no time left"})`,
       failure: "infrastructure",
     } satisfies ClassifierVerdict;
   };

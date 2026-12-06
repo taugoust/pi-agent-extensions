@@ -112,7 +112,7 @@ export async function reapOwnedWorktrees(
         )
       : [];
   if (borrowed.length > 1)
-    throw new Error("Ambiguous worktree attachment ownership; refusing reap");
+    throw new Error("Ambiguous worktree attachment ownership. Refusing reap");
   const borrowedRoot = borrowed[0];
   const retainBorrowedRoot = !!borrowedRoot && !supplied.cleanupBorrowedRoot && !supplied.force;
   const request: WorktreeReapRequest = borrowedRoot
@@ -197,7 +197,7 @@ export async function reapOwnedWorktrees(
       ...identity(borrowedRoot),
       requestedRoot: supplied.root,
       reason:
-        "Borrowed worktree creator/supervisor remains attached; retain the shared tree and reap " +
+        "Borrowed worktree creator/supervisor remains attached. Retain the shared tree and reap " +
         "its owner instead",
     });
   const rootRecord = rootCandidate?.childId === request.root?.childId ? rootCandidate : undefined;
@@ -207,7 +207,7 @@ export async function reapOwnedWorktrees(
       ...identity(rootCandidate!),
       requestedRoot: request.root,
       reason:
-        "Manifest root identity does not match the current registry child; refusing to remove a " +
+        "Manifest root identity does not match the current registry child. Refusing to remove a " +
         "newer or replaced attempt",
     });
   for (const record of records) {
@@ -310,7 +310,7 @@ export async function reapOwnedWorktrees(
           if (audits.some((entry) => auditIdentity(entry) === auditIdentity(audit))) return;
           if (audits.length >= 32)
             throw new Error(
-              "Durable worktree reap audit history is full; operator review/archive required",
+              "Durable worktree reap audit history is full. Operator review/archive required",
             );
           await saveOwnedWorktree({ ...latest, reapAudits: [...audits, audit] });
         });
@@ -486,8 +486,8 @@ async function reconcileFinalInventory(
       report.blocked.push({
         ...identity(row),
         reason: known
-          ? "Registered owned worktree remains after cleanup; retry guarded reconciliation"
-          : "Attributable worktree inventory changed during reap; retry to reconcile or audit " +
+          ? "Registered owned worktree remains after cleanup. Retry guarded reconciliation"
+          : "Attributable worktree inventory changed during reap. Retry to reconcile or audit " +
             "its exact identity",
       });
   }
