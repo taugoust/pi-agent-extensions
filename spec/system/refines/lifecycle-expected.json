@@ -306,5 +306,19 @@
     "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Active->Cancelled/Active"],
     "class": "design change",
     "disagreement": "D5"
+  },
+  {
+    "move": "abandon",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Active->Finished/Active"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "abandon",
+    "fields": [".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Complete->Cancelled/Complete"],
+    "class": "design change",
+    "disagreement": "D5"
   }
 ]

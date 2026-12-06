@@ -185,6 +185,13 @@ change was needed for that decision. These cases are lifecycle design changes. E
 `spec/system/systemState.qnt:222`, `spec/system/systemState.qnt:333` and
 `spec/system/systemState.qnt:403`.
 
+Correcting the lifecycle worktree cleanup guards exposed two more D5 contexts in the default walks.
+An abandoned launching child can also finish a Waiting parent with an Active Goal, or cancel a
+Waiting parent with a Complete Goal. The expected file records only those two exact `abandon`
+fingerprints. The same parent transitions were already reviewed for `launchFail`, and other Goal
+contexts were already reviewed for `abandon`. They still require the parent's new turn in the system
+model. This adds no new design exception.
+
 ### D6. Unmerged or uncommitted work needs explicit recorded force
 
 Previously Q3. Move `goalComplete`. Before `Running, Active, tree = unmerged` or dirty. After
