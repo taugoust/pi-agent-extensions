@@ -646,6 +646,7 @@ export async function runVerification(
       : (record.runs.find((r) => r.status !== "passed")?.status ?? "interrupted");
   if (record.status === "passed" && new Set(record.runs.map((r) => r.workspaceAfter)).size !== 1)
     record.status = "stale";
+  if (record.status === "passed" && signal?.aborted) record.status = "cancelled";
   persist();
   if (
     record.status === "passed" &&

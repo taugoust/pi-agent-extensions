@@ -1,11 +1,6 @@
 [
   {
     "adapter": "worker",
-    "rule": "pass-after-stop",
-    "issue": "#381"
-  },
-  {
-    "adapter": "worker",
     "rule": "new-turn-drops-open-dispatch",
     "issue": "#382"
   },

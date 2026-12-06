@@ -135,6 +135,46 @@ async function evaluate(
   }
 }
 
+test("a stop during the last gate cleanup cancels verification", async () => {
+  const controller = new AbortController();
+  const s = supervisor();
+  const execute = s.jobs.execute;
+  s.jobs.execute = async (...args) => {
+    if (args[1].action === "reap") controller.abort();
+    return execute(...args);
+  };
+  const { record } = await evaluate([{ command: "pass" }], s, controller.signal);
+  assert.equal(s.reaped, true);
+  assert.equal(record.runs[0].dispatchState, "cleaned");
+  assert.equal(record.runs[0].status, "passed");
+  assert.equal(record.status, "cancelled");
+  assert.equal(
+    currentVerification(record, record.identity, [{ command: "pass" }]).status,
+    "cancelled",
+  );
+});
+
+test("a stop between gates preserves the completed gate without another dispatch", async () => {
+  const controller = new AbortController();
+  const s = supervisor();
+  const execute = s.jobs.execute;
+  s.jobs.execute = async (...args) => {
+    if (args[1].action === "reap") controller.abort();
+    return execute(...args);
+  };
+  const { record } = await evaluate(
+    [{ command: "first" }, { command: "second" }],
+    s,
+    controller.signal,
+  );
+  assert.equal(s.starts, 1);
+  assert.deepEqual(
+    record.runs.map((run) => run.status),
+    ["passed", "cancelled"],
+  );
+  assert.equal(record.status, "cancelled");
+});
+
 test("explicit gate parser rejects unsupported authority overrides and invalid schemas", () => {
   assert.deepEqual(validateVerification(undefined), []);
   for (const gate of [
