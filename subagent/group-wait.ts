@@ -27,7 +27,7 @@ export async function waitForGroupSnapshot(
 ) {
   const deadline = Date.now() + timeoutMs;
   const check = () => {
-    if (signal?.aborted) throw signal.reason ?? new Error("Wait cancelled; work remains running");
+    if (signal?.aborted) throw signal.reason ?? new Error("Wait cancelled. Work remains running");
   };
   check();
   const initial = (await read()).filter((g) => waitable(g) && active(g.status));

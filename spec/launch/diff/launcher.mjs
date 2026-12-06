@@ -176,6 +176,7 @@ Object.assign(manager, {
   verificationObservations: new WeakMap(),
   verificationObservationTurns: new WeakMap(),
   failingLaunches: new WeakSet(),
+  promptsAfterStartFlights: new WeakMap(),
   save,
   // Guidance and verification are outside the launch protocol.
   rebindStaleGuidance: async () => undefined,

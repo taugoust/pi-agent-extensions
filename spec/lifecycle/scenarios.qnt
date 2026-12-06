@@ -24,7 +24,7 @@ module scenarios {
 
   // ---------------------------------------------------------------- Building blocks
   // Launch a coordinator for the Goal, up to its first turn.
-  run goalRunningTest =
+  run goalLaunchingTest =
     init
       .then(move("goalCreate", canCreate(s), doCreate(s)))
       .then(move("goalStart", canStart(s), doWriteIntent(s)))
@@ -33,6 +33,10 @@ module scenarios {
       .then(move("commit", canCommit(s, c1), doCommit(s, c1)))
       .then(move("releaseGate", canReleaseGate(s, c1), doReleaseGate(s, c1)))
       .then(move("firstPrompt", canFirstPrompt(s, c1), doFirstPrompt(s, c1)))
+      .expect(s.goal.intent == LaunchIntent(1) and phaseOf(s, c1) == Running and att(s, c1).proc)
+
+  run goalRunningTest =
+    goalLaunchingTest
       .then(move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)))
       .expect(s.goal.status == GoalActive and s.goal.recorded == 1 and coordinatorRunning(s))
 
@@ -241,6 +245,33 @@ module scenarios {
       .then(move("firstPrompt", canFirstPrompt(s, c2), doFirstPrompt(s, c2)))
       .then(move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)))
       .expect(s.goal.recorded == 2 and coordinatorRunning(s) and tree(s, "w1").attached == Set(c2))
+
+  // A launch can't commit a coordinator that died while the parent was down. Death is
+  // observed as Lost, and the intent is reconciled so Start can try again (#367).
+  run launchDiesAcrossRestartTest =
+    goalLaunchingTest
+      .then(move("parentCrash", s.up, s.with("up", false)))
+      .then(move("workerCrash", canCrash(s, c1), doCrash(s, c1)))
+      .then(move("parentRestart", not(s.up), s.with("up", true).with("epoch", s.epoch + 1)))
+      .then(refused(canCommitLaunch(s)))
+      .expect(s.goal.status == GoalPaused and s.goal.recorded == 0
+        and s.goal.intent == LaunchIntent(1) and clean(recover(s)))
+      .then(move("observeDeath", canObserveDeath(s, c1), doObserveDeath(s, c1)))
+      .expect(att(s, c1).outcome == Lost)
+      .then(move("goalReconcile", canReconcile(s), doReconcile(s)))
+      .expect(s.goal.intent == NoIntent and s.goal.status == GoalPaused and s.goal.recorded == 0)
+      .then(move("goalStart", canStart(s), doWriteIntent(s)))
+      .expect(s.goal.intent == LaunchIntent(2))
+
+  // A still running coordinator can be recovered and committed after the restart.
+  run liveLaunchAcrossRestartTest =
+    goalLaunchingTest
+      .then(move("parentCrash", s.up, s.with("up", false)))
+      .then(move("parentRestart", not(s.up), s.with("up", true).with("epoch", s.epoch + 1)))
+      .then(refused(canReconcile(s)))
+      .then(move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)))
+      .expect(s.goal.status == GoalActive and s.goal.recorded == 1
+        and s.goal.intent == NoIntent and coordinatorRunning(s) and safety)
 
   // #368: a paused Goal can't be completed by a tool call that was already in flight,
   // because pause ends the run in the same step.

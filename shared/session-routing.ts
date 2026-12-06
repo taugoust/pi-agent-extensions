@@ -144,7 +144,7 @@ export function validateRoutingProfile(value: unknown, expectedOwner?: string): 
     p.revision! < 0
   ) {
     throw new Error(
-      "Invalid or mismatched session routing profile; no provider/account fallback is allowed",
+      "Invalid or mismatched session routing profile. No provider/account fallback is allowed",
     );
   }
   return {
@@ -282,7 +282,7 @@ function inheritedIdentity(env: Environment): { file: string; owner: string } | 
     if (!env.AGENTSH_SUBAGENT_ID || !requestId?.startsWith("pi-route-")) return undefined;
     const agentDir = env.PI_CODING_AGENT_DIR;
     if (!agentDir)
-      throw new Error("Bound AgentSH helper has no shared agent directory; refusing fallback");
+      throw new Error("Bound AgentSH helper has no shared agent directory. Refusing fallback");
     const binding = readPrivateRoutingDocument(agentSHBindingPath(agentDir, requestId)) as {
       version?: number;
       ownerSessionId?: string;
@@ -300,7 +300,7 @@ function inheritedIdentity(env: Environment): { file: string; owner: string } | 
     return { file: binding.file, owner: binding.ownerSessionId };
   }
   if (!file || !isAbsolute(file) || !owner)
-    throw new Error("Incomplete inherited session routing identity; refusing fallback");
+    throw new Error("Incomplete inherited session routing identity. Refusing fallback");
   return { file, owner };
 }
 
@@ -336,7 +336,7 @@ export function readInheritedSessionRoutingProfile(
         (profile.providerId !== previous.providerId || profile.accountId !== previous.accountId)))
   ) {
     throw new Error(
-      "Session routing revision regressed or changed without a new revision; refusing fallback",
+      "Session routing revision regressed or changed without a new revision. Refusing fallback",
     );
   }
   registry.seen.set(ctx.sessionManager, profile);
@@ -391,7 +391,7 @@ export function sessionRoutingEnvironment(
   if (local) {
     const profile = getSessionRoutingProfile(ctx, env);
     if (!profile)
-      throw new Error("Session routing is not ready; refusing an unbound helper launch");
+      throw new Error("Session routing is not ready. Refusing an unbound helper launch");
     readSessionRoutingProfile(local.file, ctx.sessionManager.getSessionId());
     return {
       [SESSION_ROUTING_FILE_ENV]: local.file,
@@ -409,7 +409,7 @@ export function sessionRoutingEnvironment(
   const registration = registry.owners.get(ctx.sessionManager);
   if (!registration) return {};
   const profile = getSessionRoutingProfile(ctx, env);
-  if (!profile) throw new Error("Session routing is not ready; refusing an unbound helper launch");
+  if (!profile) throw new Error("Session routing is not ready. Refusing an unbound helper launch");
   return {
     [SESSION_ROUTING_FILE_ENV]: registration.file,
     [SESSION_ROUTING_OWNER_ENV]: profile.ownerSessionId,
@@ -430,11 +430,11 @@ export function resolveSessionProvider(ctx: RoutingContext, fallbackProvider?: s
   if (physical) return physical;
   const profile = getSessionRoutingProfile(ctx);
   if (registry.owners.has(ctx.sessionManager) && !profile)
-    throw new Error("Session routing is unavailable; refusing provider fallback");
+    throw new Error("Session routing is unavailable. Refusing provider fallback");
   if (profile) return profile.providerId;
   if (fallbackProvider && !virtualProviders.has(fallbackProvider)) return fallbackProvider;
   throw new Error(
-    "No effective physical session provider; select a provider/model before starting helper work",
+    "No effective physical session provider. Select a provider/model before starting helper work",
   );
 }
 
@@ -453,7 +453,7 @@ export function resolveSessionPhysicalModelReference(
   const reference = getConfiguredSessionModelReference(ctx);
   if (!reference)
     throw new Error(
-      "The selected virtual model has no physical session role; refusing helper fallback",
+      "The selected virtual model has no physical session role. Refusing helper fallback",
     );
   const provider =
     physicalSessionProvider(ctx) ??

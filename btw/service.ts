@@ -73,7 +73,7 @@ export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") 
   }
   function current() {
     if (!closed && ctx.sessionManager.getSessionId() !== sessionId) dispose();
-    if (closed) throw new Error("BTW session changed; refresh.");
+    if (closed) throw new Error("BTW session changed. Refresh.");
   }
   function snapshot(selectedId?: string) {
     current();
@@ -108,7 +108,7 @@ export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") 
           }
         })(),
         context: t.context,
-        contextTruncated: t.thread.conversationContext.startsWith("[Earlier context omitted;"),
+        contextTruncated: t.thread.conversationContext.startsWith("[Earlier context omitted."),
         state: t.state,
         question: t.id === selectedId ? t.question : t.question.slice(0, 120),
         partial: t.id === selectedId ? t.partial : "",
@@ -232,7 +232,7 @@ export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") 
         throw new Error("Request ID reused with different intent");
       return snapshot(r.threadId);
     }
-    if (requests.size >= 2048) throw new Error("BTW request limit reached; reload Pi");
+    if (requests.size >= 2048) throw new Error("BTW request limit reached. Reload Pi");
     let t = threads.get(r.threadId);
     if (r.operation === "start" || r.operation === "send") {
       if (typeof r.question !== "string" || !r.question.trim() || r.question.length > 8000)
@@ -244,15 +244,15 @@ export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") 
           throw new Error("Choose a context source");
         const requestedModel = r.model ?? defaultModel;
         if (typeof requestedModel !== "string" || requestedModel.length > 512)
-          throw new Error("Selected side model is unavailable; no fallback was made");
+          throw new Error("Selected side model is unavailable. No fallback was made");
         let model = requestedModel;
         try {
           model = resolveSessionModelSelector(ctx, requestedModel);
         } catch {
-          throw new Error("Selected side model is unavailable; no fallback was made");
+          throw new Error("Selected side model is unavailable. No fallback was made");
         }
         if (typeof model !== "string" || model.length > 512 || !snapshot().models.includes(model))
-          throw new Error("Selected side model is unavailable; no fallback was made");
+          throw new Error("Selected side model is unavailable. No fallback was made");
         t = {
           id: r.threadId,
           model,

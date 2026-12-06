@@ -557,7 +557,7 @@ export default function stampExtension(
       }
       if (action) throw new Error("Usage: /stamp [show|hide]");
       if (ctx.mode === "print" || ctx.mode === "json") {
-        throw new Error(`/stamp is unavailable in ${ctx.mode} mode; use TUI or RPC mode.`);
+        throw new Error(`/stamp is unavailable in ${ctx.mode} mode. Use TUI or RPC mode.`);
       }
       const commandGeneration = generation;
       const commandController = sessionController;

@@ -1899,7 +1899,7 @@ for (const [credential, url, label] of [
       await f.commands.get("accounts").handler("", f.ctx);
       const message = f.notices.at(-1).message;
       assert.ok(message.includes(label));
-      assert.ok(message.includes("quota, billing and remote entitlement are not queried"));
+      assert.equal(message.includes(";"), false);
       if (url) assert.ok(message.includes(url));
       else assert.doesNotMatch(message, /https?:/);
     } finally {

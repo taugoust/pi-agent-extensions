@@ -144,7 +144,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       () => {
         if (context?.hasUI)
           context.ui.notify(
-            "Name saved; tmux alias update unavailable. Retrying while this worker remains active.",
+            "Name saved. Tmux alias update unavailable. Retrying while this worker remains active.",
             "warning",
           );
       },
@@ -205,7 +205,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       if (!worker || worker.sealed) return;
       const message =
         "No assistant stream progress for 5 minutes while awaiting the model. Work has not been " +
-        "cancelled; inspect the child and steer or cancel explicitly if needed.";
+        "cancelled. Inspect the child and steer or cancel explicitly if needed.";
       try {
         worker.notification({ message, requires_guidance: true });
       } catch {
@@ -541,7 +541,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
             !controller.prepareReap
           )
             throw new Error(
-              "Child-local job cleanup controller unavailable for this session; reload/recover " +
+              "Child-local job cleanup controller unavailable for this session. Reload/recover " +
                 "the child before reaping",
             );
           // Flat RPC helpers enforce a subagent tool-call prohibition below and
@@ -568,7 +568,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
                     : subagents.sessionId !== session.sessionManager.getSessionId()
                       ? "session changed"
                       : "unsupported contract"
-                }); reload/recover the child before reaping`,
+                }). Reload/recover the child before reaping`,
             );
           let subagentReport: unknown;
           const releaseSubagents = await subagents.prepareReap(async (report: unknown) => {
@@ -608,7 +608,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
               typeof subagents.worktreeReapActivity !== "function")
           )
             throw new Error(
-              "Authenticated managed-worker activity inventory unavailable; recover the child " +
+              "Authenticated managed-worker activity inventory unavailable. Recover the child " +
                 "controller",
             );
           const descendants =
@@ -837,7 +837,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     if (!allowed()) {
       if (worker?.preparingReap && ctx.hasUI)
         ctx.ui.notify(
-          "Child job cleanup in progress; retry input after cleanup finishes",
+          "Child job cleanup in progress. Retry input after cleanup finishes",
           "warning",
         );
       else if (worker?.sealed || failed) stop(ctx);
@@ -899,7 +899,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       return {
         block: true,
         reason:
-          "This headless worker has no tmux pane; child-local background job operations are " +
+          "This headless worker has no tmux pane. Child-local background job operations are " +
           "unavailable",
       };
     return allowed()
@@ -1151,7 +1151,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       notificationTimes = notificationTimes.filter((time) => time > Date.now() - 60_000);
       if (notificationTimes.length >= 5)
         throw new Error(
-          "At most five findings per minute; batch updates or retain them for the final report",
+          "At most five findings per minute. Batch updates or retain them for the final report",
         );
       notificationTimes.push(Date.now());
       const requires_guidance = params.requires_guidance === true;
@@ -1159,7 +1159,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       // Same receipt as the RPC path. Accepted means recorded, not delivered to or answered by the
       // parent.
       return {
-        content: [{ type: "text", text: "Queued for the parent; no reply yet." }],
+        content: [{ type: "text", text: "Queued for the parent. No reply yet." }],
         details: { notification_id, accepted: true, requires_guidance },
       };
     },
@@ -1169,7 +1169,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     label: "Verify task",
     description:
       "Run and await the configured runtime verification gates. Aborting cancels only a " +
-      "verification flight this tool started; joining an existing check stops only this wait. " +
+      "verification flight this tool started. Joining an existing check stops only this wait. " +
       "Does not authorize or imply accepted delivery.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     async execute(_id, _params, signal?: AbortSignal) {
@@ -1182,7 +1182,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           {
             type: "text",
             text:
-              `Verification ${result.status}; this operation does not confer accepted ` +
+              `Verification ${result.status}. This operation does not confer accepted ` +
               `delivery.`,
           },
         ],
@@ -1195,13 +1195,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     name: "task_outcome",
     label: "Report task outcome",
     description:
-      "Report delivery with evidence. Delivered outcomes await configured runtime verification; " +
+      "Report delivery with evidence. Delivered outcomes await configured runtime verification. " +
       "abort cancels only a verification flight this tool started. Incomplete outcomes require " +
       "remaining work and next_action. For partial only, continuation=routine explicitly " +
       "attests that all remaining work is routine and already authorized, with no external " +
-      "dependency, failed check, safety decision or user input needed; permits at most " +
-      "one automatic continuation. Otherwise omit continuation or use needs_input; " +
-      "genuine blockers must use blocked. This is not new authority.",
+      "dependency, failed check, safety decision or user input needed. Permits at most " +
+      "one automatic continuation. Otherwise omit continuation or use needs_input. " +
+      "Genuine blockers must use blocked. This is not new authority.",
     parameters: {
       type: "object",
       properties: {
@@ -1276,10 +1276,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           {
             type: "text",
             text: failed
-              ? `Recorded the delivered claim, but runtime verification ${verification!.status}; ` +
+              ? `Recorded the delivered claim, but runtime verification ${verification!.status}. ` +
                 `accepted_delivery=false. Correct the issue and report again.`
-              : `Recorded ${outcome.state}; execution completion and explicit reap remain ` +
-                `separate${verification ? `; verification ${verification.status}` : ""}.`,
+              : `Recorded ${outcome.state}. Execution completion and explicit reap remain ` +
+                `separate${verification ? `. Verification ${verification.status}` : ""}.`,
           },
         ],
         details: {
