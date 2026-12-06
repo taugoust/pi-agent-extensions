@@ -48,6 +48,7 @@ import {
   provisionWorktrees,
   releaseWorktree,
   ownedWorktrees,
+  pruneOwnedWorktrees,
   worktreeOption,
   type WorktreeOption,
   type WorktreeInfo,
@@ -1589,6 +1590,48 @@ export class TuiNativeManager {
   }
   private async hasWorktreeRegistryDependency(group: Group): Promise<boolean> {
     try {
+      const groups = [...this.groupIndex.keys()].map((id) => this.readGroupFromDisk(id));
+      await pruneOwnedWorktrees(async (record) => {
+        if (!this.ownsObserverLease(group.owner)) return false;
+        const current = this.readGroupFromDisk(group.id);
+        if (!this.cleanupCandidateEligible(current)) return false;
+        const creator = current.children.find(
+          (child) => child.taskId === record.taskId && child.childId === record.childId,
+        );
+        if (!creator || creator.reaped !== true) return false;
+        const users = [record, ...(record.borrowers ?? [])];
+        const hasReapedProof = (user: WorktreeIdentity) =>
+          groups.some(
+            (other) =>
+              other.owner === user.ownerSessionId &&
+              other.children.some(
+                (child) =>
+                  child.taskId === user.taskId &&
+                  child.childId === user.childId &&
+                  child.reaped === true &&
+                  !active(child),
+              ),
+          );
+        if (users.some((user) => !hasReapedProof(user))) return false;
+        return !groups.some((other) =>
+          other.children.some((child) => {
+            if (child.reaped === true && !active(child)) return false;
+            const identity = {
+              ownerSessionId: other.owner,
+              taskId: child.taskId,
+              childId: child.childId,
+            };
+            const referenced = [record, ...(record.borrowers ?? [])].some(
+              (user) =>
+                user.ownerSessionId === identity.ownerSessionId &&
+                user.taskId === identity.taskId &&
+                user.childId === identity.childId,
+            );
+            const cwd = child.spec.worktreeInfo?.path ?? child.spec.cwd;
+            return referenced || !cwd || pathWithin(record.path, resolve(cwd));
+          }),
+        );
+      }, group.owner);
       const records = await ownedWorktrees();
       return records.some((record) =>
         group.children.some(

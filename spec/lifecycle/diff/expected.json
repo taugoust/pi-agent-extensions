@@ -1,11 +1,6 @@
 [
   {
     "adapter": "worktrees",
-    "rule": "registry-record-not-forgotten",
-    "issue": "#365"
-  },
-  {
-    "adapter": "worktrees",
     "rule": "borrow-refused",
     "issue": "#376"
   },

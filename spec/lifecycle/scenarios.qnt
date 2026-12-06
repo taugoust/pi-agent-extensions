@@ -242,6 +242,7 @@ module scenarios {
       .then(move("removeDone", canRemoveDone(s, "w1"), doRemoveDone(s, "w1")))
       .then(move("markComplete", canMarkComplete(s, "w1"), doMarkComplete(s, "w1")))
       .then(refused(canDeleteBranch(s, "w1")))
+      .then(refused(canForget(s, "w1")))
       .expect(tree(s, "w1").phase == Removed and tree(s, "w1").branch and safety)
 
   // #367: a Start whose launch fails is reconciled, and the Goal can start again.
