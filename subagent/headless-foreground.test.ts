@@ -254,6 +254,125 @@ for (const stopReason of ["stop", "aborted", "error"]) {
   }
 }
 
+test("crashed headless reap kills leftovers and waits for its job inventory", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-crash-reap-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  const store = new TuiWorkerStore(root, true);
+  const manifest: any = { ...identity, sessionFile: store.path("session.jsonl") };
+  await writeFile(manifest.sessionFile, JSON.stringify({ type: "session", id: "crashed" }) + "\n");
+  const job = join(root, "agent", "state", "background-jobs-v1", "jobs", `job-${"7".repeat(24)}`);
+  await mkdir(job, { recursive: true });
+  await writeFile(join(job, "metadata.json"), JSON.stringify({ sessionId: "crashed" }));
+  const leftover = spawn(
+    process.execPath,
+    ["-e", 'process.stdout.write("ready"); setInterval(() => {}, 1000)'],
+    {
+      env: { ...process.env, PI_SUBAGENT_ID: identity.childId },
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+  const exited = once(leftover, "exit");
+  await once(leftover.stdout!, "data");
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  const child: any = {
+    directory: root,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    spec: { task: "fixture", cwd: root },
+    status: "lost",
+    started: true,
+  };
+  const group: any = { id: identity.groupId, children: [child] };
+  manager.ensureRuntimeIdentity = async () => manifest;
+  manager.runtimeState = async () => "dead";
+  manager.persist = () => {};
+  try {
+    await assert.rejects(manager.sealAndReap(group, child, manifest));
+    const [code, signal] = await Promise.race([
+      exited,
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("Leftover process survived reap")), 2000);
+        timer.unref();
+      }),
+    ]);
+    assert.equal(code, null);
+    assert.equal(signal, "SIGKILL");
+    await assert.rejects(readFile(store.path("reaped.json")), { code: "ENOENT" });
+    await assert.rejects(
+      manager.sealAndReap(group, child, manifest, {
+        force: true,
+        reason: "fixture audit",
+      }),
+    );
+    await writeFile(join(job, "result.json"), "{}");
+    const state = store.readState();
+    state.sealed = true;
+    store.writeState(state);
+    await assert.rejects(manager.sealAndReap(group, child, manifest));
+    state.sealed = false;
+    store.writeState(state);
+    await manager.sealAndReap(group, child, manifest);
+    assert.equal(child.status, "reaped");
+    assert.equal(child.reaped, true);
+    assert.equal(child.workerAlive, false);
+    const tombstone = JSON.parse(await readFile(store.path("reaped.json"), "utf8"));
+    assert.equal(tombstone.workerEpoch, manifest.workerEpoch);
+  } finally {
+    leftover.kill("SIGKILL");
+    await exited;
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless shutdown survives a child reap failure and releases its lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-shutdown-reap-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  const owner = "shutdown-owner";
+  manager.activate(owner);
+  const lock = manager.ownerLock;
+  const children: any[] = [1, 2].map((number) => ({
+    childId: `subagent-child-${String(number).repeat(24)}`,
+    status: "completed",
+    started: true,
+  }));
+  const group: any = { id: identity.groupId, owner, children };
+  manager.groups.set(group.id, group);
+  manager.manifest = () => ({});
+  manager.persist = () => {};
+  const reaps: string[] = [];
+  manager.sealAndReap = async (_group: any, child: any) => {
+    reaps.push(child.childId);
+    if (child === children[0]) throw new Error("fixture cleanup refusal");
+    child.reaped = true;
+  };
+  try {
+    await manager.shutdown(true);
+    assert.deepEqual(
+      reaps,
+      children.map((child) => child.childId),
+    );
+    assert.equal(typeof children[0].error, "string");
+    assert.equal(children[1].reaped, true);
+    await assert.rejects(readFile(lock), { code: "ENOENT" });
+    manager.activate(owner);
+    await manager.shutdown(false);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("headless reap RPC budget includes configured verification and job cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-reap-budget-"));
   const cwd = join(root, "workspace");
