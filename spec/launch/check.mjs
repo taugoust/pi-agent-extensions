@@ -105,6 +105,21 @@ function record(kind, name, expected, actual) {
   if (!ok) failed = true;
 }
 
+const workerFixture = spawnSync(
+  process.execPath,
+  ["--test", join(here, "diff/fake-worker.test.mjs"), join(here, "diff/tui.test.mjs")],
+  {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+  },
+);
+record(
+  "test",
+  "launch adapter fixtures",
+  "ok",
+  workerFixture.status === 0 ? "ok" : `${workerFixture.stdout}${workerFixture.stderr}`.trim(),
+);
+
 for (const file of readdirSync(here)
   .filter((name) => name.endsWith(".qnt"))
   .sort()) {
