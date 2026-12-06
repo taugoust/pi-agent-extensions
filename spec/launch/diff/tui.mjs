@@ -562,7 +562,7 @@ export class Trace {
       ],
       managerPhase: ["pending", "launching"].includes(c?.state)
         ? "RecLaunching"
-        : c?.started
+        : c?.launch?.rec === "started"
           ? "RecStarted"
           : ({
               running: "RecStarted",
