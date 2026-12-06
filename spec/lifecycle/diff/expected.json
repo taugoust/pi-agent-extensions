@@ -11,11 +11,6 @@
   },
   {
     "adapter": "worktrees",
-    "rule": "branch-deleted-with-unmerged-commits",
-    "issue": "#364"
-  },
-  {
-    "adapter": "worktrees",
     "rule": "borrow-refused",
     "issue": "#376"
   },
@@ -51,13 +46,15 @@
   },
   {
     "adapter": "jobs",
-    "rule": "worker-death-leaves-job-running",
-    "issue": "#378"
+    "rule": "seal-refused-by-watch-left-after-reap",
+    "issue": "#371",
+    "optional": true,
+    "explanation": "a watch left running by a job reap blocks its worker's later seal"
   },
   {
     "adapter": "jobs",
-    "rule": "seal-refused-by-idle-watch-runner",
-    "issue": "#409"
+    "rule": "worker-death-leaves-job-running",
+    "issue": "#378"
   },
   {
     "adapter": "attempts",

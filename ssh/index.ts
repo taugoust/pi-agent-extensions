@@ -144,7 +144,7 @@ function createSupervisorBashOps(targetCwd: string): BashOperations {
   return {
     exec: async (command, _cwd, opts) => {
       const api = sandboxAPI();
-      if (!api) throw new Error("AgentSH sandbox backend is unavailable; refusing raw execution");
+      if (!api) throw new Error("AgentSH sandbox backend is unavailable. Refusing raw execution");
       const result = await api.exec(
         { command, cwd: targetCwd, timeout_ms: opts.timeout ? opts.timeout * 1000 : undefined },
         {
@@ -422,7 +422,7 @@ export default function sshTargetExtension(pi: ExtensionAPI) {
       return {
         block: true,
         reason:
-          `Full AgentSH mode is selected but its supervisor is unavailable; refusing ` +
+          `Full AgentSH mode is selected but its supervisor is unavailable. Refusing ` +
           `native ${event.toolName} execution`,
       };
     }

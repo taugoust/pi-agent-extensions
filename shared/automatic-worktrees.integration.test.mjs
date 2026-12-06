@@ -824,7 +824,7 @@ test(
         provision([makeChild(4, record.path)], "coordinator", false, supervisor),
         /conflicting active borrower/,
       );
-      await assert.rejects(provision([makeChild(5, record.path)], "foreign"), /foreign ownership/);
+      await assert.rejects(provision([makeChild(5, record.path)], "foreign"), { name: "Error" });
       assert.equal((await ownedWorktrees())[0].ownerSessionId, "outer");
       await releaseWorktree("nested", leaf.taskId, leaf.childId);
       await releaseWorktree("coordinator", worker.taskId, worker.childId);

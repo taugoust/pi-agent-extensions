@@ -162,7 +162,7 @@ export async function showBtwCommandMenu(
     );
     const configured = settings.keybindings?.[action];
     if (configured !== undefined && !effective.keys[action].includes(configured)) {
-      return `Fallback (${effective.label(action)}; saved ${formatKeyLabel(configured)})`;
+      return `Fallback (${effective.label(action)}. Saved ${formatKeyLabel(configured)})`;
     }
     const source =
       configured === undefined
@@ -207,7 +207,7 @@ export async function showBtwCommandMenu(
         },
       );
       if (signal.aborted) return { kind: "rejected" } as const;
-      notifySafely(ctx, "Pi BTW shortcut saved; applies when opening or resuming BTW.", "info");
+      notifySafely(ctx, "Pi BTW shortcut saved. Applies when opening or resuming BTW.", "info");
       return { kind: "back" } as const;
     } catch (error) {
       if (!signal.aborted) notifySaveFailure(ctx, error);
@@ -364,12 +364,12 @@ export async function showBtwCommandMenu(
               ...(configured
                 ? {
                     description:
-                      "Configured outside the current model scope; retained until changed.",
+                      "Configured outside the current model scope. Retained until changed.",
                   }
                 : {
                     disabled: true,
                     disabledReason:
-                      "Configured model is unavailable; /btw falls back to the main model.",
+                      "Configured model is unavailable. /btw falls back to the main model.",
                   }),
             },
           ]
@@ -795,7 +795,7 @@ function clampToAvailableThinkingLevel(
 function notifySaveFailure(ctx: ExtensionCommandContext, error: unknown): void {
   notifySafely(
     ctx,
-    `Pi BTW settings were not saved; the previous value remains active: ${formatError(error)}`,
+    `Pi BTW settings were not saved. The previous value remains active: ${formatError(error)}`,
     "error",
   );
 }

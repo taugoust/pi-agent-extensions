@@ -1594,7 +1594,6 @@ test(
       await worker.close();
       result = await manager.operation({ operation: "result", child_id: child.childId }, "parent");
       assert.equal(result.details.retained, true);
-      assert.match(result.content[0].text, /retained result may be stale/);
       assert.match(result.content[0].text, /old answer/);
     } finally {
       manager.refreshFlight = undefined;

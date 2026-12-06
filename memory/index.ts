@@ -253,7 +253,7 @@ async function reviewPending(
   if (item.label.startsWith("lesson:")) {
     const id = item.label.slice("lesson:".length);
     if (action === "accept" && !store.setLessonStatus(id, "accepted", item.expected)) {
-      notify(ctx, "Memory changed during review; review it again before accepting.", "warning");
+      notify(ctx, "Memory changed during review. Review it again before accepting.", "warning");
       return;
     }
     if (action === "reject") store.setLessonStatus(id, "rejected", item.expected);
@@ -265,7 +265,7 @@ async function reviewPending(
   } else {
     const key = item.label.slice("fact:".length);
     if (action === "accept" && !store.setSemanticStatus(key, "accepted", item.expected)) {
-      notify(ctx, "Memory changed during review; review it again before accepting.", "warning");
+      notify(ctx, "Memory changed during review. Review it again before accepting.", "warning");
       return;
     }
     if (action === "reject") store.setSemanticStatus(key, "rejected", item.expected);
@@ -384,7 +384,7 @@ export default function memoryExtension(
       .catch((error) => {
         if (!isCurrent()) return;
         const message = timedOut
-          ? "Memory learning timed out; inputs remain available to retry."
+          ? "Memory learning timed out. Inputs remain available to retry."
           : `Memory learning failed.\n${error instanceof Error ? error.message : String(error)}`;
         notify(ctx, message, "error");
       })

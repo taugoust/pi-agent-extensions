@@ -41,8 +41,8 @@ async function safeNativeOutputPath(cwd: string, requested: string): Promise<str
   const lexicalRoot = resolve(tmpdir());
   if (outputPath !== lexicalRoot && !outputPath.startsWith(lexicalRoot + sep)) {
     throw new Error(
-      `Without AgentSH, fetch saves only under ${lexicalRoot}${sep}; ` +
-        `choose an outputPath there, for example ${join(lexicalRoot, "download")}`,
+      `Without AgentSH, fetch saves only under ${lexicalRoot}${sep}. ` +
+        `Choose an outputPath there, for example ${join(lexicalRoot, "download")}`,
     );
   }
   const root = await realpath(lexicalRoot);
@@ -108,7 +108,7 @@ export async function executeNativeFetch(request: {
     if (request.outputPath) {
       if (body.truncated)
         throw new Error(
-          `Response exceeded maxBodyBytes (${request.maxBodyBytes}); output file was not replaced`,
+          `Response exceeded maxBodyBytes (${request.maxBodyBytes}). Output file was not replaced`,
         );
       outputPath = await safeNativeOutputPath(request.cwd, request.outputPath);
       const temporary = join(

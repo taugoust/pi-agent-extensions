@@ -105,8 +105,8 @@ const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 export const HEADLESS_WORKER_RUNTIME_POLICY = [
   "Headless foreground execution policy (runtime-enforced): " +
     "you are a flat helper and MUST NOT call the subagent tool or create further agents.",
-  "There is no tmux pane. Do work synchronously with bash; " +
-    "if a task requires tmux-backed pane/job operations, explain that limitation " +
+  "There is no tmux pane. Do work synchronously with bash. " +
+    "If a task requires tmux-backed pane/job operations, explain that limitation " +
     "and return to the parent rather than delegating or creating a pane.",
   "Parent guidance arrives as harness-control and may describe model work, " +
     "but is not slash-command authorization.",
@@ -282,7 +282,7 @@ export function pageHeadlessHistory(
     )
       throw new Error("Invalid history cursor");
     end = messages.findIndex((message) => message.id === decoded.before);
-    if (end < 0) throw new Error("History cursor expired; refresh the latest task view");
+    if (end < 0) throw new Error("History cursor expired. Refresh the latest task view");
   }
   let start = end,
     bytes = 0;
@@ -534,7 +534,7 @@ export class HeadlessForegroundManager {
       (manifest.runtimePid !== runtimePid || manifest.runtimeProcessToken !== runtimeProcessToken)
     ) {
       throw new Error(
-        "Headless Pi runtime identity changed; refusing to control or recover another process",
+        "Headless Pi runtime identity changed. Refusing to control or recover another process",
       );
     }
     if (manifest.runtimePid !== undefined) return manifest;
@@ -557,8 +557,8 @@ export class HeadlessForegroundManager {
       await pause(100);
     }
     throw new Error(
-      "Actual Pi runtime identity was never authenticated; " +
-        "launcher death is not proof of worker death, refusing reap/recovery",
+      "Actual Pi runtime identity was never authenticated. " +
+        "Launcher death is not proof of worker death, refusing reap/recovery",
     );
   }
   private canonicalTitle(child: Child): string {
@@ -644,11 +644,11 @@ export class HeadlessForegroundManager {
     setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
     try {
       if (signal?.aborted || !this.ready() || this.closed)
-        throw new Error("Parent authority is not active; refusing headless launch");
+        throw new Error("Parent authority is not active. Refusing headless launch");
       const contract = tuiWorkerLaunchContract(this.disposition());
       if (group.launchMode !== contract.launchMode)
         throw new Error(
-          "Current launcher authority does not match committed task; refusing fallback",
+          "Current launcher authority does not match committed task. Refusing fallback",
         );
       child.launching = true;
       child.updatedAt = new Date().toISOString();
@@ -930,14 +930,14 @@ export class HeadlessForegroundManager {
           }\n\n` +
           `Do not replay the original task. ` +
           `Report useful findings with notify_parent and your outcome with task_outcome. ` +
-          `Use verify to explicitly start configured gates; ` +
-          `delivered outcomes trigger gates, and failures require correction. ` +
+          `Use verify to explicitly start configured gates. ` +
+          `Delivered outcomes trigger gates, and failures require correction. ` +
           `This is a flat foreground helper: do not delegate further.`
         : `Task: ${child.spec.task}\n\n` +
           `Acceptance criteria: ${JSON.stringify(child.spec.acceptance ?? [])}\n` +
           `Report useful findings with notify_parent and your outcome with task_outcome. ` +
-          `Use verify to explicitly start configured gates; ` +
-          `delivered outcomes trigger gates, and failures require correction. ` +
+          `Use verify to explicitly start configured gates. ` +
+          `Delivered outcomes trigger gates, and failures require correction. ` +
           `This is a flat foreground helper: do not delegate further. ` +
           `Report a concise final answer.`;
     const accepted = await callTuiWorker(
@@ -1008,9 +1008,9 @@ export class HeadlessForegroundManager {
     }
     throw new Error(
       manifest.runtimePid === undefined
-        ? "Headless Pi startup timed out before authenticated runtime identity; " +
-            "process death is unverified and task will not be replayed"
-        : "Headless Pi startup timed out; launch artifacts retained and task will not be replayed",
+        ? "Headless Pi startup timed out before authenticated runtime identity. " +
+            "Process death is unverified and task will not be replayed"
+        : "Headless Pi startup timed out. Launch artifacts retained and task will not be replayed",
     );
   }
   private async stopUnreleasedLauncher(child: Child): Promise<boolean> {
@@ -1140,8 +1140,8 @@ export class HeadlessForegroundManager {
         child.status = "lost";
         child.workerAlive = false;
         child.error = released
-          ? "Uncommitted launcher stopped before Pi exec; no replay attempted"
-          : "No committed worker manifest; automatic replay refused";
+          ? "Uncommitted launcher stopped before Pi exec. No replay attempted"
+          : "No committed worker manifest. Automatic replay refused";
         child.updatedAt = new Date().toISOString();
         this.persist(group);
       }
@@ -1193,8 +1193,8 @@ export class HeadlessForegroundManager {
       ) {
         nextStatus = "failed";
         nextError =
-          `Runtime verification ${state.verification?.status ?? "unavailable"}; ` +
-          `accepted delivery blocked`;
+          `Runtime verification ${state.verification?.status ?? "unavailable"}. ` +
+          `Accepted delivery blocked`;
       }
       const outcomePath = this.artifactPath(child, state.lastOutcome, "outcome");
       const outcome = outcomePath ? readPrivateJson(outcomePath) : undefined;
@@ -1227,7 +1227,7 @@ export class HeadlessForegroundManager {
       if (await this.stopUnreleasedLauncher(child)) {
         child.status = "lost";
         child.workerAlive = false;
-        child.error = "Uncommitted launcher stopped before Pi exec; no replay attempted";
+        child.error = "Uncommitted launcher stopped before Pi exec. No replay attempted";
         child.updatedAt = new Date().toISOString();
         this.persist(group);
         return;
@@ -1235,8 +1235,8 @@ export class HeadlessForegroundManager {
       const runtimeState = await this.runtimeState(manifest);
       if (runtimeState === "unknown") {
         child.error =
-          "Actual Pi runtime identity is not yet authenticated; " +
-          "refusing to infer death from launcher PID";
+          "Actual Pi runtime identity is not yet authenticated. " +
+          "Refusing to infer death from launcher PID";
         return;
       }
       if (runtimeState === "dead") {
@@ -1267,7 +1267,7 @@ export class HeadlessForegroundManager {
                   : undefined;
             if (child.spec.verification?.length)
               child.error =
-                "Runtime verification unavailable in headless execution; accepted delivery blocked";
+                "Runtime verification unavailable in headless execution. Accepted delivery blocked";
             child.status =
               report?.assistant?.stopReason === "aborted" || group.cancelled
                 ? "cancelled"
@@ -1343,7 +1343,7 @@ export class HeadlessForegroundManager {
             ...value.content,
             {
               type: "text",
-              text: "Coordinator guidance is waiting; use guidance list. Workers remain live.",
+              text: "Coordinator guidance is waiting. Use guidance list. Workers remain live.",
             },
           ],
           details: { ...value.details, guidance_waiting: true },
@@ -1441,7 +1441,7 @@ export class HeadlessForegroundManager {
     });
     if (specs.length > 8) throw new Error("At most eight subagent children are allowed");
     if (!this.ready())
-      throw new Error("Parent AgentSH authority is not active; refusing headless worker launch");
+      throw new Error("Parent AgentSH authority is not active. Refusing headless worker launch");
     const contract = tuiWorkerLaunchContract(this.disposition());
     const group: Group = {
       version: 1,
@@ -1939,7 +1939,7 @@ export class HeadlessForegroundManager {
         } else if (shutdownAll && !manifest) {
           const released = await this.stopUnreleasedLauncher(child);
           if (!released)
-            child.error = "No committed worker manifest; launcher ownership is not verified";
+            child.error = "No committed worker manifest. Launcher ownership is not verified";
           this.persist(group);
         }
         continue;
@@ -1952,7 +1952,7 @@ export class HeadlessForegroundManager {
           child.workerAlive = false;
           child.error = released
             ? "Uncommitted launcher stopped before Pi exec"
-            : "No committed worker manifest; process is not safely controllable";
+            : "No committed worker manifest. Process is not safely controllable";
         }
         continue;
       }
@@ -1987,7 +1987,7 @@ export class HeadlessForegroundManager {
           await pause(100);
         }
         if (active(child)) {
-          child.error = "Stop was not confirmed; the worker is still active and was not reaped";
+          child.error = "Stop was not confirmed. The worker is still active and was not reaped";
           child.workerAlive = true;
           child.updatedAt = new Date().toISOString();
           this.persist(group);
@@ -2343,8 +2343,8 @@ export class HeadlessForegroundManager {
       if (runtimeState === "alive") throw error;
       if (runtimeState === "unknown")
         throw new Error(
-          "Actual Pi runtime identity is unverified; " +
-            "refusing to treat an unavailable socket as worker death",
+          "Actual Pi runtime identity is unverified. " +
+            "Refusing to treat an unavailable socket as worker death",
         );
       const state = new TuiWorkerStore(child.directory).readState(false);
       const reportPath = this.artifactPath(child, state.lastReport, "report");
@@ -2424,13 +2424,13 @@ export class HeadlessForegroundManager {
       if (request.operation === "prompt") {
         if (manifest.foregroundOwner?.token !== this.ownerToken)
           throw new Error(
-            "Foreground worker belongs to the previous parent owner; " +
-              "stop/reap it before resuming under this process",
+            "Foreground worker belongs to the previous parent owner. " +
+              "Stop/reap it before resuming under this process",
           );
         if (!child.started)
           throw new Error(
-            "Foreground worker is still starting; " +
-              "user input is not accepted until the initial prompt is confirmed",
+            "Foreground worker is still starting. " +
+              "User input is not accepted until the initial prompt is confirmed",
           );
         this.bumpGeneration(child);
         const answer = await callTuiWorker(
@@ -2452,12 +2452,12 @@ export class HeadlessForegroundManager {
       if (request.operation === "respond") {
         if (manifest.foregroundOwner?.token !== this.ownerToken)
           throw new Error(
-            "Foreground worker belongs to the previous parent owner; " +
-              "its pending request cannot be answered by this process",
+            "Foreground worker belongs to the previous parent owner. " +
+              "Its pending request cannot be answered by this process",
           );
         if (!child.started)
           throw new Error(
-            "Foreground worker is still starting; no user interaction can be resolved yet",
+            "Foreground worker is still starting. No user interaction can be resolved yet",
           );
         this.bumpGeneration(child);
         const answer = await callTuiWorker(
@@ -2484,7 +2484,7 @@ export class HeadlessForegroundManager {
         if (!child.started) {
           if (child.initialPromptDispatching)
             throw new Error(
-              "Initial prompt dispatch is being confirmed; retry Stop after launch settles",
+              "Initial prompt dispatch is being confirmed. Retry Stop after launch settles",
             );
           this.bumpGeneration(child);
           child.stopRequested = true;
@@ -2619,7 +2619,7 @@ export class HeadlessForegroundManager {
       !this.artifactPath(child, artifact, "job-cleanup")
     )
       throw new Error(
-        "Headless worker lacks a verified child-local job cleanup seal; refusing reap",
+        "Headless worker lacks a verified child-local job cleanup seal. Refusing reap",
       );
     const report = readPrivateJson(artifact!) as any;
     if (
@@ -2627,7 +2627,7 @@ export class HeadlessForegroundManager {
       typeof report.retainedAt !== "string" ||
       report.report === undefined
     )
-      throw new Error("Headless cleanup receipt identity is invalid; refusing reap");
+      throw new Error("Headless cleanup receipt identity is invalid. Refusing reap");
   }
   /**
    * Normalize execution outcome from durable manager/state/report data, never reap lifecycle
@@ -3229,8 +3229,8 @@ export class HeadlessForegroundManager {
     if (!group || !child) return undefined;
     if (op === "promote")
       throw new Error(
-        "Headless foreground workers cannot be promoted without restarting or replaying; " +
-          "promotion is unsupported",
+        "Headless foreground workers cannot be promoted without restarting or replaying. " +
+          "Promotion is unsupported",
       );
     if (op === "verify") {
       const targets = params.child_id
@@ -3297,7 +3297,7 @@ export class HeadlessForegroundManager {
     }
     if (op === "jobs")
       throw new Error(
-        "Child-local tmux job control is unavailable for headless workers; no pane was created",
+        "Child-local tmux job control is unavailable for headless workers. No pane was created",
       );
     let manifest = this.manifest(child);
     if (op === "cancel") {
@@ -3306,7 +3306,7 @@ export class HeadlessForegroundManager {
     }
     if (op === "reap") {
       if (group.children.some(active))
-        throw new Error("Headless worker group is busy; reap never cancels active work");
+        throw new Error("Headless worker group is busy. reap never cancels active work");
       for (const targetChild of group.children) {
         if (params.cleanup_worktree === true && !targetChild.cleanupWorktreeRequested) {
           targetChild.cleanupWorktreeRequested = true;
@@ -3345,7 +3345,7 @@ export class HeadlessForegroundManager {
             continue;
           }
           throw new Error(
-            "Headless worker manifest is missing; process death and job cleanup cannot be verified",
+            "Headless worker manifest is missing. Process death and job cleanup cannot be verified",
           );
         }
         await this.sealAndReap(
@@ -3375,7 +3375,7 @@ export class HeadlessForegroundManager {
       if (retained.length)
         result.content[0].text +=
           `\nRetained parent-owned worktrees ` +
-          `(borrower detached; original owner remains responsible): ` +
+          `(borrower detached. Original owner remains responsible): ` +
           `${retained.map((row) => row.path).join(", ")}`;
       return result;
     }
@@ -3413,7 +3413,7 @@ export class HeadlessForegroundManager {
       await this.observe(group, child);
       if (unavailable && !child.report)
         return {
-          content: [{ type: "text", text: "Worker status unavailable; no retained result." }],
+          content: [{ type: "text", text: "Worker status unavailable. No retained result." }],
           details: {
             tui_subagent: true,
             backend: "native",
@@ -3437,20 +3437,20 @@ export class HeadlessForegroundManager {
         throw new Error("Invalid wait_ms: expected 0–86400000 milliseconds");
       const deadline = Date.now() + waitMs;
       while (group.children.some(active) && Date.now() < deadline) {
-        if (signal?.aborted) throw new Error("Wait cancelled; worker continues");
+        if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
         await Promise.all(group.children.map((item) => this.observe(group!, item)));
-        if (signal?.aborted) throw new Error("Wait cancelled; worker continues");
+        if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
         if (!group.children.some(active)) break;
         await pause(Math.min(100, Math.max(0, deadline - Date.now())));
       }
-      if (signal?.aborted) throw new Error("Wait cancelled; worker continues");
+      if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
       return this.result(group);
     }
     if (op === "prompt" || op === "resume") {
       if (op === "prompt" && !child.started)
         throw new Error(
-          "Foreground worker is still starting; " +
-            "controls are unavailable until initial prompt acceptance",
+          "Foreground worker is still starting. " +
+            "Controls are unavailable until initial prompt acceptance",
         );
       const acquireResume = op === "resume";
       if (acquireResume) {
@@ -3459,7 +3459,7 @@ export class HeadlessForegroundManager {
           .filter((item) => item.taskId === child!.taskId)
           .sort((left, right) => right.attempt - left.attempt)[0];
         if (latest !== child)
-          throw new Error("A newer task attempt already exists; resume the latest child only");
+          throw new Error("A newer task attempt already exists. resume the latest child only");
         if (this.resuming.has(child.taskId))
           throw new Error("A resume is already in progress for this task");
         if (
@@ -3470,7 +3470,7 @@ export class HeadlessForegroundManager {
           )
         ) {
           throw new Error(
-            "Another attempt for this task is still active; duplicate resume refused",
+            "Another attempt for this task is still active. Duplicate resume refused",
           );
         }
         this.resuming.add(child.taskId);
@@ -3478,20 +3478,20 @@ export class HeadlessForegroundManager {
       try {
         if (!child.started)
           throw new Error(
-            "Foreground worker is still starting; " +
+            "Foreground worker is still starting. " +
               "resume is unavailable until initial prompt acceptance",
           );
         if (!manifest)
           throw new Error(
-            "Worker has no committed endpoint; use explicit resume to start a new attempt",
+            "Worker has no committed endpoint. Use explicit resume to start a new attempt",
           );
         if (manifest.runtimePid === undefined)
           manifest = await this.ensureRuntimeIdentity(manifest);
         const runtimeState = await this.runtimeState(manifest);
         if (manifest.foregroundOwner?.token !== this.ownerToken && runtimeState !== "dead") {
           throw new Error(
-            "Foreground worker is still owned by the previous parent; " +
-              "wait for verified worker exit before a new attempt",
+            "Foreground worker is still owned by the previous parent. " +
+              "Wait for verified worker exit before a new attempt",
           );
         }
         const requiresCompaction = child.requiresCompaction === true;
@@ -3499,13 +3499,13 @@ export class HeadlessForegroundManager {
           throw new Error("High-context continuation requires compaction");
         const live = runtimeState === "alive";
         if (runtimeState === "unknown")
-          throw new Error("Actual Pi process death is unverified; refusing duplicate resume");
+          throw new Error("Actual Pi process death is unverified. Refusing duplicate resume");
         if (!live) {
           await this.observe(group, child);
           if (op !== "resume")
             throw new Error(
-              "Headless worker is closed; " +
-                "use explicit operation=resume after reviewing the retained session",
+              "Headless worker is closed. " +
+                "Use explicit operation=resume after reviewing the retained session",
             );
           if (
             await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 }).then(
@@ -3513,7 +3513,7 @@ export class HeadlessForegroundManager {
               () => false,
             )
           )
-            throw new Error("Prior worker endpoint is still live; new attempt refused");
+            throw new Error("Prior worker endpoint is still live. New attempt refused");
           atomicPrivateJson(new TuiWorkerStore(child.directory).path("dead-verified.json"), {
             workerEpoch: manifest.workerEpoch,
             processPid: manifest.processPid,
@@ -3574,7 +3574,7 @@ export class HeadlessForegroundManager {
         this.persist(group);
         if (params.wait_for_response)
           while (active(child)) {
-            if (signal?.aborted) throw new Error("Prompt observation cancelled; worker continues");
+            if (signal?.aborted) throw new Error("Prompt observation cancelled. Worker continues");
             await this.observe(group, child);
             await pause(100);
           }

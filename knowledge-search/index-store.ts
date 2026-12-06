@@ -499,7 +499,7 @@ export class KnowledgeIndex {
             throwIfAborted(signal);
             if (process.env.KNOWLEDGE_SEARCH_DEBUG) {
               console.error(
-                "knowledge-search: embedding batch failed; preserving keyword index: " +
+                "knowledge-search: embedding batch failed. Preserving keyword index: " +
                   (err as Error).message,
               );
             }
@@ -781,7 +781,7 @@ export class KnowledgeIndex {
       } catch (err) {
         if (process.env.KNOWLEDGE_SEARCH_DEBUG) {
           console.error(
-            "knowledge-search: embedding failed; preserving keyword index: " +
+            "knowledge-search: embedding failed. Preserving keyword index: " +
               (err as Error).message,
           );
         }

@@ -363,8 +363,8 @@ export default function fetchExtension(pi: ExtensionAPI) {
             "Save response body to this file path instead of returning it. " +
             "Useful for binary downloads (images, archives, etc.). " +
             "Parent directories are created automatically. " +
-            `Without AgentSH the path must be under ${tmpdir()}; ` +
-            "with AgentSH, its write policy decides.",
+            `Without AgentSH the path must be under ${tmpdir()}. ` +
+            "With AgentSH, its write policy decides.",
         }),
       ),
       textOnly: Type.Optional(

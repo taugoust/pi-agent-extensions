@@ -105,6 +105,7 @@ function view(group: any, child: any) {
     reaped: child.reaped === true,
     workerAlive: child.workerAlive,
     error: child.error,
+    report: child.report,
     outcome: child.outcome?.state ?? child.outcome?.task_outcome?.state,
   };
 }

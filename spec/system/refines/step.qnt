@@ -1,0 +1,70 @@
+// The lifecycle observation boundary and one-move system relation live outside the core model.
+module refinementStep {
+  import systemState.* from "../systemState"
+
+  // Paseo and restart counters are invisible to lifecycle.
+  // Only Finished has an observable outcome. Waiting can retain a partial report.
+  pure def view(s: S): S = s.with("workers", WORKERS.mapBy(c =>
+    wk(s, c).with("pill", NotListed).with("agent", NoAgent)
+      .with("crashes", 0)
+      .with("outcome", if (wk(s, c).phase == Finished) wk(s, c).outcome else NoOutcome)))
+
+  // The name ties an actual guarded branch to its core action for the coverage check.
+  pure def allows(name: str, guard: bool, after: S, target: S): bool =
+    guard and view(after) == target
+
+  // Every core move has a named branch here. Parameters are existential, not actor-preserving.
+  pure def stepAllowed(a: S, b: S): bool = {
+    val target = view(b)
+    or {
+      view(a) == target,
+      WORKERS.exists(c => or {
+        SESSIONS.exists(p => or {
+          Set(false, true).exists(tree => Set(false, true).exists(goal =>
+            allows("launch", canLaunch(a, p, c, goal), doLaunch(a, p, c, tree, goal), target))),
+          allows("borrowLaunch", canBorrowLaunch(a, p, c), doBorrowLaunch(a, p, c), target),
+          allows("parentReap", canParentReap(a, p, c), doReap(a, c), target),
+        }),
+        SESSIONS.union(Set(USER)).exists(actor => or {
+          allows("cancel", canCancel(a, actor, c), cancelTree(a, c), target),
+          allows("resume", canResume(a, actor, c), doResume(a, c), target),
+          allows("prompt", canPrompt(a, actor, c), doPrompt(a, c), target),
+        }),
+        allows("prepareTree", canPrepareTree(a, c), doPrepareTree(a, c), target),
+        allows("launchFail", canLaunchFail(a, c), doLaunchFail(a, c), target),
+        allows("work", canWork(a, c), doWork(a, c), target),
+        allows("commit", canCommit(a, c), doCommit(a, c), target),
+        Set(Completed, Failed).exists(o =>
+          allows("endTurn", canEndTurn(a, c), doEndTurn(a, c, o), target)),
+        Set(c, USER).exists(actor => Set(false, true).exists(force =>
+          allows("goalComplete", canGoalComplete(a, actor, c, force),
+            doGoalComplete(a, c, force), target))),
+        allows("userEnd", canUserEnd(a, c), doUserEnd(a, c), target),
+        // The separate tag is retained because the Paseo witness exercises that entry point.
+        allows("paseoArchive", canUserEnd(a, c), doUserEnd(a, c), target),
+        allows("userRemoveTree", canUserRemoveTree(a, c), doRemoveTree(a, c), target),
+        allows("userPauseGoal", canUserPauseGoal(a, c), doPauseGoal(a, c), target),
+        allows("userClearGoal", canUserClearGoal(a, c), doUserClearGoal(a, c), target),
+        allows("start", canStart(a, c), doStart(a, c), target),
+        allows("deliver", canDeliver(a, c), doDeliver(a, c), target),
+        allows("goalRecover", canGoalRecover(a, c), doGoalRecover(a, c), target),
+        allows("goalGiveUp", canGoalGiveUp(a, c), doGoalGiveUp(a, c), target),
+        allows("orphanStop", canOrphanStop(a, c), doOrphanStop(a, c), target),
+        allows("autoReap", canAutoReap(a, c), doReap(a, c), target),
+        allows("treeAutoRemove", canTreeAutoRemove(a, c), doRemoveTree(a, c), target),
+        allows("paseoSync", canPaseoSync(a, c), doPaseoSync(a, c), target),
+        allows("goalWake", canGoalWake(a, c), doGoalWake(a, c), target),
+        allows("crash", canCrash(a, c), doCrash(a, c), target),
+        allows("merge", canMerge(a, c), doMerge(a, c), target),
+      }),
+      JOBS.exists(j => or {
+        SESSIONS.exists(o => allows("startJob", canStartJob(a, o, j), doStartJob(a, o, j), target)),
+        allows("readJob", canReadJob(a, j), doReadJob(a, j), target),
+        allows("userReapJob", canUserReapJob(a, j), doUserReapJob(a, j), target),
+        allows("stopJob", canStopJob(a, j), doStopJob(a, j), target),
+        allows("jobAutoReap", canJobAutoReap(a, j), doUserReapJob(a, j), target),
+        allows("jobExit", canJobExit(a, j), doJobExit(a, j), target),
+      }),
+    }
+  }
+}

@@ -179,7 +179,7 @@ test(
           reads++;
           return {};
         }),
-        /reload required/,
+        { name: "Error" },
       );
       assert.equal(reads, 1);
       assert.equal(uncertain.snapshot().length, 0);

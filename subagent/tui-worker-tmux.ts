@@ -480,7 +480,7 @@ export function tuiWorkerLaunchContract(
     parentDisposition === "unavailable" ||
     launchMode !== (parentDisposition === "guard-only" ? "guard-only" : "none")
   ) {
-    throw new Error("Missing or mismatched trusted TUI worker launcher; native fallback disabled");
+    throw new Error("Missing or mismatched trusted TUI worker launcher. Native fallback disabled");
   }
   return { launcher, launchMode };
 }
@@ -734,7 +734,7 @@ export class TuiWorkerTmux {
         input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none")
       )
         throw new Error(
-          "Worker launcher mode does not match parent authority; native fallback disabled",
+          "Worker launcher mode does not match parent authority. Native fallback disabled",
         );
       if (!isAbsolute(input.launcher))
         throw new Error("Worker launcher must be an absolute trusted executable");
@@ -1531,9 +1531,9 @@ export class TuiWorkerTmux {
         typeof state.jobCleanup.artifact !== "string"
       ) {
         throw new Error(
-          "Worker exited without verified child-local job cleanup; job inventory is unknown. " +
+          "Worker exited without verified child-local job cleanup. Job inventory is unknown. " +
             "Recover the child controller or explicitly inspect/adopt its retained jobs with " +
-            "user authorization before recovery; refusing reap",
+            "user authorization before recovery. Refusing reap",
         );
       }
       const artifactName = state.jobCleanup.artifact.slice(store.directory.length + 1);
@@ -1544,10 +1544,10 @@ export class TuiWorkerTmux {
         report?: { subagents?: unknown };
       };
       if (cleanup.workerEpoch !== manifest.workerEpoch)
-        throw new Error("Child job cleanup receipt identity mismatch; refusing reap");
+        throw new Error("Child job cleanup receipt identity mismatch. Refusing reap");
       if (!cleanup.report?.subagents)
         throw new Error(
-          "Worker lacks verified recursive subagent cleanup; recover its controller before reap",
+          "Worker lacks verified recursive subagent cleanup. Recover its controller before reap",
         );
     };
     const verifyGoneCleanup = async () => {
@@ -1633,7 +1633,7 @@ export class TuiWorkerTmux {
     }
     if (info.dead && manifest.verification?.length && !options.force)
       throw new Error(
-        "Configured verification cannot be freshly run on a dead worker; use force:true with an " +
+        "Configured verification cannot be freshly run on a dead worker. Use force:true with an " +
           "audited reason to bypass verification only",
       );
     if (info.gone) {
@@ -1657,7 +1657,7 @@ export class TuiWorkerTmux {
       );
       if (!status.ok)
         throw new Error(
-          `Worker cleanup capability query failed (${status.code}); recover its controller ` +
+          `Worker cleanup capability query failed (${status.code}). Recover its controller ` +
             `before retrying reap. No pane was killed`,
         );
       if ((status.data as any)?.recursiveCleanup !== true)
@@ -1665,7 +1665,7 @@ export class TuiWorkerTmux {
           "Worker lacks recursive subagent cleanup support. A legacy worker may be pinned to an " +
             "old immutable --extension entrypoint, so ordinary reload/resume may not upgrade it. " +
             "Preserve the pane and recover a current child-local controller with verified " +
-            "job/subagent cleanup before reaping; no pane was killed",
+            "job/subagent cleanup before reaping. No pane was killed",
         );
       const response = await callTuiWorker(
         manifest,
@@ -1691,7 +1691,7 @@ export class TuiWorkerTmux {
       }
       if (!info.dead)
         throw new Error(
-          "Worker has not exited after idle cleanup reservation; refusing to kill a live Pi",
+          "Worker has not exited after idle cleanup reservation. Refusing to kill a live Pi",
         );
     }
     // A dead worker cannot delegate cleanup. Never infer an empty job inventory
@@ -1705,7 +1705,7 @@ export class TuiWorkerTmux {
     await options.beforeRemove?.();
     // Reverify immediately before the sole destructive tmux operation.
     info = await this.inspect(manifest);
-    if (!info.dead) throw new Error("Worker is active; refusing reap");
+    if (!info.dead) throw new Error("Worker is active. Refusing reap");
     const placement = requiredPlacement(manifest);
     atomicPrivateJson(store.path("reap-intent.json"), {
       workerEpoch: manifest.workerEpoch,

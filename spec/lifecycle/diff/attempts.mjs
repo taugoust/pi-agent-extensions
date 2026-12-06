@@ -41,7 +41,9 @@ import {
   killAllWorkers,
   killWorker,
   makeHome,
+  observedNewReport,
   pause,
+  readWorkerState,
   piBinary,
   removeHome,
   workerAlive,
@@ -245,13 +247,23 @@ class Trace {
       case "commit":
         return await this.commit(n);
       case "settle": {
+        const previousReport = readWorkerState(real.directory).lastReport;
         real.commands++;
         writeCommand(real.directory, real.commands, { settle: picks.o });
         // The worker settles on its own. Without a parent there is no belief to wait for.
         if (!this.parentUp) return await pause(1_000);
-        const child = await this.settleOn(n, (c) => !ACTIVE.includes(c.status));
+        // A prompt receipt sets running optimistically. A concurrent refresh can still read
+        // the cancelled run's report. Wait for this settlement's report, not any idle view.
+        const observed = (c) =>
+          observedNewReport(c, readWorkerState(real.directory), previousReport);
+        const child = await this.settleOn(n, (c) => observed(c) && !ACTIVE.includes(c.status));
         if (child && ACTIVE.includes(child.status))
           throw new Mismatch("settled-run-still-active", `status ${child.status}`);
+        if (!child || !observed(child))
+          throw new Mismatch(
+            "settled-report-not-observed",
+            `attempt ${n} after command ${real.commands}`,
+          );
         return;
       }
       case "prompt": {
