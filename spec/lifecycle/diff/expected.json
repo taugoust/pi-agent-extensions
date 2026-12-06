@@ -16,11 +16,6 @@
   },
   {
     "adapter": "jobs",
-    "rule": "completion-not-marked-notified",
-    "issue": "#373"
-  },
-  {
-    "adapter": "jobs",
     "rule": "watch-never-completes-after-reap",
     "issue": "#371"
   },

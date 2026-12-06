@@ -63,7 +63,7 @@ function fixture(t: any, retained: any[] = []) {
       if (transport === "ok") persist(message);
     },
   };
-  const quiet = installQuietState(pi, 5);
+  const quiet = installQuietState(pi, 5, () => "send");
   quiet.setGuidanceSource(() => live);
   const emit = async (name: string, event: any = {}) => {
     for (const fn of handlers.get(name) ?? []) await fn(event, ctx);

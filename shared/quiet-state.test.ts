@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {
   holdWakes,
-  installQuietState,
+  installQuietState as installRealQuietState,
+  type JobClaimSource,
   notifyParent,
   QUIET_STATE_RECEIPT_CUSTOM_TYPE,
   releaseHeldWakes,
@@ -34,6 +35,10 @@ const ctx: any = {
     getEntries: () => entries,
   },
 };
+// Stand in for the jobs extension unless a test supplies its own claim source.
+function installQuietState(pi: any, delayMs = 1000, claim: JobClaimSource = () => "send") {
+  return installRealQuietState(pi, delayMs, claim);
+}
 function fixture(failReceipt: boolean | (() => boolean) = false, failSends = 0) {
   const handlers = new Map<string, any[]>();
   const messages: any[] = [];
@@ -1282,4 +1287,138 @@ for (const boundary of ["restart", "reload"]) {
   await resumed.emit("session_shutdown", { reason: "exit" });
 }
 
+// Producer acknowledgements follow the saved message, not acceptance by Pi.
+entries = [];
+idle = true;
+pending = false;
+sessionName = `quiet-producer-ack-${process.pid}`;
+const producer = fixture();
+const acceptedMessages: any[] = [];
+producer.pi.sendMessage = (message: any) => acceptedMessages.push(message);
+const producerQuiet = installQuietState(producer.pi, 5);
+await producer.emit("session_start");
+const producerUpdate = { kind: "job" as const, id: "producer-ack", completion: true };
+let acknowledgements = 0;
+producerQuiet.enqueue(ctx, producerUpdate, () => {
+  acknowledgements++;
+});
+await pause(80);
+assert.equal(acceptedMessages.length, 1);
+assert.equal(acknowledgements, 0);
+const savedMessage = { role: "custom", ...acceptedMessages[0] };
+entries.push({ type: "message", message: savedMessage });
+await producer.emit("message_end", { message: savedMessage });
+assert.equal(acknowledgements, 1);
+await producer.emit("message_end", { message: savedMessage });
+assert.equal(acknowledgements, 1);
+producerQuiet.enqueue(ctx, producerUpdate, async () => {
+  throw new Error("producer write failed");
+});
+await pause();
+producerQuiet.enqueue(ctx, producerUpdate, () => {
+  acknowledgements++;
+});
+assert.equal(acknowledgements, 2);
+assert.equal(acceptedMessages.length, 1);
+await producer.emit("session_shutdown", { reason: "exit" });
+
+// A slow claim is not started twice, and reload fences its eventual answer.
+{
+  entries = [];
+  idle = true;
+  pending = false;
+  sessionName = "quiet-claim-reload";
+  const first = fixture();
+  let release: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let attempts = 0;
+  const update = {
+    kind: "job" as const,
+    id: "job-222222222222222222222222",
+    state: "completed",
+    completion: true,
+  };
+  const beforeSend = async () => {
+    attempts++;
+    await held;
+    return "send" as const;
+  };
+  const quiet = installQuietState(first.pi, 5, beforeSend);
+  await first.emit("session_start");
+  quiet.enqueue(ctx, update);
+  for (let waited = 0; waited < 1000 && attempts === 0; waited += 5) {
+    await pause(5);
+  }
+  assert.equal(attempts, 1);
+  quiet.enqueue(ctx, update);
+  await pause(50);
+  assert.equal(attempts, 1);
+  await first.emit("session_shutdown", { reason: "reload" });
+  const restarted = fixture();
+  let decision: "send" | "retry later" = "retry later";
+  const restored = installQuietState(restarted.pi, 5, () => decision);
+  await restarted.emit("session_start", { reason: "reload" });
+  restored.enqueue(ctx, update);
+  release();
+  await pause(50);
+  assert.equal(first.messages.length, 0);
+  assert.equal(restarted.messages.length, 0);
+  decision = "send";
+  for (let waited = 0; waited < 2500 && restarted.messages.length === 0; waited += 10) {
+    await pause(10);
+  }
+  assert.equal(restarted.messages.length, 1);
+  await restarted.emit("session_shutdown", { reason: "exit" });
+}
+
+// A retry stays queued until another process confirms the saved delivery.
+{
+  entries = [];
+  idle = true;
+  pending = false;
+  sessionName = "quiet-claim-already-delivered";
+  const current = fixture();
+  let decision: "retry later" | "already delivered" = "retry later";
+  const quiet = installQuietState(current.pi, 5, () => decision);
+  await current.emit("session_start");
+  quiet.enqueue(ctx, {
+    kind: "job",
+    id: "job-333333333333333333333333",
+    state: "completed",
+    completion: true,
+  });
+  await pause(50);
+  assert.equal(current.messages.length, 0);
+  assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 1);
+  decision = "already delivered";
+  const hub = (globalThis as any).__paeQuietHarnessStateV2.get(sessionName);
+  for (let waited = 0; waited < 2500 && hub.pending.size > 0; waited += 10) {
+    await pause(10);
+  }
+  assert.equal(current.messages.length, 0);
+  assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 0);
+  await current.emit("session_shutdown", { reason: "exit" });
+}
+// Quiet state alone must keep job completions queued until their producer registers a claim.
+{
+  entries = [];
+  idle = true;
+  pending = false;
+  sessionName = "quiet-job-claim-missing";
+  const current = fixture();
+  const quiet = installRealQuietState(current.pi, 5);
+  await current.emit("session_start");
+  quiet.enqueue(ctx, {
+    kind: "job",
+    id: "job-444444444444444444444444",
+    state: "completed",
+    completion: true,
+  });
+  await pause(50);
+  assert.equal(current.messages.length, 0);
+  assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 1);
+  await current.emit("session_shutdown", { reason: "exit" });
+}
 console.log("quiet-state remediation tests passed");

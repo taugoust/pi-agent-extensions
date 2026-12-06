@@ -34,7 +34,7 @@ background_sources=(
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
   startup.test.mjs completion.test.mjs reap-server.test.mjs failed-launch.test.mjs
-  unlaunched-pane.test.mjs
+  completion-process.mjs completion-race.mjs completion-delivery.test.mjs unlaunched-pane.test.mjs
   readonly-descendants.test.mjs yield.test.mjs identity-race.test.mjs output-hints.ts
   output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
@@ -73,7 +73,7 @@ background_tests=(
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
   startup.test.mjs completion.test.mjs reap-server.test.mjs failed-launch.test.mjs
-  unlaunched-pane.test.mjs
+  completion-process.mjs completion-race.mjs completion-delivery.test.mjs unlaunched-pane.test.mjs
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs reap-watch.test.mjs
@@ -140,6 +140,7 @@ substituteInPlace "$outdir/background-job/yield.test.mjs" \
 node "$outdir/background-job/yield.test.mjs"
 node "$outdir/shared/quiet-state.test.js"
 PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/completion.test.mjs"
+node "$outdir/background-job/completion-delivery.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-races-agent" \
   node "$outdir/background-job/retention-races.test.mjs"
