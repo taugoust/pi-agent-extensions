@@ -2247,6 +2247,7 @@ test("a worker that settled before it ended counts as completed, not lost", asyn
     delete child.active;
   }
   manager.manifest = (child: any) => ({
+    sessionFile: join(child.directory, "session.jsonl"),
     controlSocket: join(child.directory, "control.sock"),
     workerEpoch: "e".repeat(32),
     placement: { paneId: "%1" },

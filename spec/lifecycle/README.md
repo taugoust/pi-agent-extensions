@@ -144,6 +144,8 @@ request blocks settling, prompting and exit. Cancelling the run ends it. So does
 
 ## What is checked
 
+Guard-only snapshots live in `worktreeGuards.qnt` and are not replayed against the real code.
+
 `nix run .#spec -- lifecycle` runs everything below, then the differential tests. The flake checks
 `spec-lifecycle` and `spec-lifecycle-diff` run the same in the nix sandbox.
 

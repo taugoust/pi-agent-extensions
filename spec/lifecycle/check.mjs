@@ -139,6 +139,13 @@ const tests = quint(["test", "scenarios.qnt", "--backend", "rust"]);
 const passing = tests.output.match(/(\d+) passing/);
 record("test", "scenarios.qnt", "ok", tests.status === 0 ? "ok" : tests.output.slice(-4000));
 report.scenarios = passing ? Number(passing[1]) : 0;
+const guardTests = quint(["test", "worktreeGuards.qnt", "--backend", "rust"]);
+record(
+  "test",
+  "worktreeGuards.qnt",
+  "ok",
+  guardTests.status === 0 ? "ok" : guardTests.output.slice(-4000),
+);
 
 // One run checks every safety rule. Only a violation is worth naming rule by rule.
 const safety = simulate("safety");
@@ -188,7 +195,14 @@ for (const mutation of mutations) {
     let caught;
     if (mutation.test) {
       const result = quint(
-        ["test", "scenarios.qnt", "--match", mutation.test, "--backend", "rust"],
+        [
+          "test",
+          mutation.testFile ?? "scenarios.qnt",
+          "--match",
+          mutation.test,
+          "--backend",
+          "rust",
+        ],
         copy,
       );
       caught = result.status === 0 ? "missed" : "caught";

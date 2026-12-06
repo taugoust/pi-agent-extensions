@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { prepareReapBudget, TuiWorkerTmux, verificationBudget } from "./tui-worker-tmux.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
+import { BackgroundJobManager } from "../background-job/manager.ts";
+import { JobStore } from "../background-job/store.ts";
+import { TuiNativeManager } from "./tui-native.ts";
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "worker-reap-policy-"));
@@ -295,51 +298,218 @@ async function crashedWorker() {
   delete state.reapReservation;
   delete state.jobCleanup;
   f.store.writeState(state);
-  const { writeFile, mkdir } = await import("node:fs/promises");
+  const { writeFile } = await import("node:fs/promises");
   await writeFile(
     f.manifest.sessionFile,
     JSON.stringify({ type: "session", id: "worker-session" }) + "\n",
   );
-  const agentDir = join(f.root, "agent"),
-    jobs = join(agentDir, "state", "background-jobs-v1", "jobs");
+  const agentDir = join(f.root, "agent");
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const job = async (id: string, finished: boolean) => {
-    await mkdir(join(jobs, id), { recursive: true });
-    await writeFile(
-      join(jobs, id, "metadata.json"),
-      JSON.stringify({ id, sessionId: "worker-session" }),
+    const jobs = new JobStore(join(agentDir, "state", "background-jobs-v1"));
+    await jobs.initialize();
+    await jobs.create(
+      {
+        schemaVersion: 1,
+        id,
+        sessionId: "worker-session",
+        ownerPid: 2147483000,
+        ownerToken: "2147483000:1",
+        command: "fixture",
+        cwd: f.root,
+        shell: "/bin/sh",
+        createdAt: new Date().toISOString(),
+      },
+      "fixture",
+      "",
     );
-    if (finished) await writeFile(join(jobs, id, "result.json"), "{}");
+    await writeFile(jobs.path(id, "output.log"), "", { mode: 0o600 });
+    if (finished)
+      await jobs.publishResult(id, {
+        schemaVersion: 1,
+        status: "completed",
+        exitCode: 0,
+        finishedAt: new Date().toISOString(),
+      });
   };
   return { ...f, job };
 }
 
-test("a crashed worker reaps normally once it owns no running jobs, never before", async () => {
+async function deadJobFixture(finished: boolean) {
   const f = await crashedWorker();
+  const store = new JobStore(join(f.root, "agent", "state", "background-jobs-v1"));
+  await store.initialize();
+  const id = `job-${"3".repeat(24)}`;
+  const foreign = `job-${"4".repeat(24)}`;
+  const launch = {
+    schemaVersion: 1 as const,
+    windowId: "@2",
+    paneId: "%2",
+    panePid: 2147483000,
+    paneStartToken: "2147483000:1",
+    launchedAt: new Date().toISOString(),
+  };
+  for (const [jobId, sessionId] of [
+    [id, "worker-session"],
+    [foreign, "parent"],
+  ]) {
+    await store.create(
+      {
+        schemaVersion: 1,
+        id: jobId,
+        sessionId,
+        ownerPid: 2147483000,
+        ownerToken: "2147483000:1",
+        command: "fixture",
+        cwd: f.root,
+        shell: "/bin/sh",
+        createdAt: new Date().toISOString(),
+      },
+      "fixture",
+      "",
+    );
+    await store.writeLaunch(jobId, launch);
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(store.path(jobId, "output.log"), "retained output\n", { mode: 0o600 });
+    if (finished)
+      await store.publishResult(jobId, {
+        schemaVersion: 1,
+        status: "completed",
+        exitCode: 0,
+        finishedAt: new Date().toISOString(),
+      });
+  }
+  const manager = new BackgroundJobManager(store, {
+    async launch() {
+      return launch;
+    },
+    async paneState() {
+      return { exists: true, dead: finished };
+    },
+    async capture() {
+      return "retained output\n";
+    },
+    async signal(jobId) {
+      f.calls.push(`cancel:${jobId}`);
+      await store.publishResult(jobId, {
+        schemaVersion: 1,
+        status: "cancelled",
+        exitCode: null,
+        finishedAt: new Date().toISOString(),
+      });
+    },
+    async kill() {},
+    async reap(jobId) {
+      f.calls.push(`reap:${jobId}`);
+    },
+  });
+  (f.tmux as any).jobManager = async () => manager;
+  return { ...f, manager, jobs: store, id, foreign };
+}
+
+test("#436 dead worker reap removes finished jobs and panes and keeps their output", async () => {
+  const f = await deadJobFixture(true);
   try {
-    await f.job(`job-${"1".repeat(24)}`, true);
-    await f.job(`job-${"2".repeat(24)}`, false);
-    await assert.rejects(f.tmux.reap(f.manifest), /running jobs \(job-2+\)/);
-    await assert.rejects(
-      f.tmux.reap(f.manifest, undefined, { force: true, reason: "audit" }),
-      /still owns running jobs \(job-2+\)/,
+    await f.tmux.reap(f.manifest);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
+    assert.ok(f.calls.indexOf(`reap:${f.id}`) < f.calls.indexOf("kill-pane"));
+    assert.ok(f.calls.includes(`reap:${f.id}`));
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.foreign)), true);
+    const cleanup = JSON.parse(await readFile(f.store.path("dead-job-cleanup.json"), "utf8"));
+    const receipt: any = JSON.parse(await readFile(cleanup.artifact, "utf8"));
+    assert.equal(receipt.report.jobs[0].output, "retained output\n");
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("#378 dead worker observation cancels its jobs before reap removes them", async () => {
+  const f = await deadJobFixture(false);
+  const native: any = Object.create(TuiNativeManager.prototype);
+  native.tmux = f.tmux;
+  native.confirmLaunch = () => {};
+  native.settleFromRetained = () => false;
+  native.manifest = () => f.manifest;
+  const child: any = { state: "running", spec: {} };
+  try {
+    await native.workerGone({}, child);
+    assert.equal((await f.manager.get(f.id)).status, "cancelled");
+    assert.equal((await f.manager.get(f.foreign)).status, "running");
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
+    await f.tmux.reap(f.manifest);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
+    assert.equal(child.state, "lost");
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("dead worker cleanup refuses a live job owner before cancelling anything", async () => {
+  const f = await deadJobFixture(false);
+  try {
+    const { processStartToken } = await import("../background-job/tmux.ts");
+    const { writeFile } = await import("node:fs/promises");
+    const metadata = await f.jobs.readMetadata(f.id);
+    await writeFile(
+      f.jobs.path(f.id, "metadata.json"),
+      JSON.stringify({
+        ...metadata,
+        ownerPid: process.pid,
+        ownerToken: await processStartToken(process.pid),
+      }),
+    );
+    await assert.rejects(f.tmux.reap(f.manifest));
+    assert.equal(
+      f.calls.some((call) => call.startsWith("cancel:")),
+      false,
     );
     assert.equal(f.calls.includes("kill-pane"), false);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("dead worker cleanup keeps adopted jobs for explicit cleanup", async () => {
+  const f = await deadJobFixture(true);
+  try {
     const { writeFile } = await import("node:fs/promises");
+    const metadata = await f.jobs.readMetadata(f.id);
     await writeFile(
-      join(
-        f.root,
-        "agent",
-        "state",
-        "background-jobs-v1",
-        "jobs",
-        `job-${"2".repeat(24)}`,
-        "result.json",
-      ),
-      "{}",
+      f.jobs.path(f.id, "metadata.json"),
+      JSON.stringify({
+        ...metadata,
+        observed: {
+          pid: 2147483000,
+          startToken: "2147483000:1",
+          logPath: f.jobs.path(f.id, "output.log"),
+          logDevice: 1,
+          logInode: 1,
+        },
+      }),
     );
-    await f.tmux.reap(f.manifest);
-    assert.ok(f.calls.includes("kill-pane"));
+    await assert.rejects(f.tmux.reap(f.manifest));
+    assert.equal(f.calls.includes("kill-pane"), false);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("dead worker reap retains jobs when saving their output fails", async () => {
+  const f = await deadJobFixture(true);
+  try {
+    const reap = f.manager.reapDeadSession.bind(f.manager);
+    f.manager.reapDeadSession = async (sessionId) =>
+      reap(sessionId, async () => {
+        throw new Error("output unavailable");
+      });
+    await assert.rejects(f.tmux.reap(f.manifest));
+    assert.equal(f.calls.includes("kill-pane"), false);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
   } finally {
     delete process.env.PI_CODING_AGENT_DIR;
     await rm(f.root, { recursive: true, force: true });
@@ -564,12 +734,15 @@ test("normal reap preserves the replacement server", async () => {
   }
 });
 
-test("no-force reap refuses a vanished coordinator with active child jobs", async () => {
+test("no-force reap cancels a vanished coordinator's unlaunched child jobs", async () => {
   const f = await afterTmuxRestart([]);
   try {
     await f.job(`job-${"1".repeat(24)}`, false);
-    await assert.rejects(f.tmux.reap(f.manifest));
+    await f.tmux.reap(f.manifest);
     assert.equal(f.calls.includes("kill-pane"), false);
+    const cleanup = JSON.parse(await readFile(f.store.path("dead-job-cleanup.json"), "utf8"));
+    const receipt = JSON.parse(await readFile(cleanup.artifact, "utf8"));
+    assert.equal(receipt.report.jobs[0].status, "cancelled");
   } finally {
     delete process.env.PI_CODING_AGENT_DIR;
     await rm(f.root, { recursive: true, force: true });

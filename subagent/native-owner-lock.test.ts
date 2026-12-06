@@ -231,6 +231,34 @@ if (childMode) {
     }
   });
 
+  test("acquisition retries when an owner releases after a failed publish", () => {
+    const { root, manager } = fixture();
+    const owner = "release-during-publish";
+    const prior = manager.tryOwnerLease(owner);
+    const publish = manager.publishOwnerCandidate.bind(manager);
+    let collisions = 0;
+    manager.publishOwnerCandidate = (candidate: string, lock: string) => {
+      try {
+        publish(candidate, lock);
+      } catch (error) {
+        assert.equal((error as NodeJS.ErrnoException).code, "ENOTEMPTY");
+        collisions++;
+        manager.releaseOwnerLease(prior);
+        throw error;
+      }
+    };
+    try {
+      const lease = manager.tryOwnerLease(owner);
+      assert.equal(collisions, 1);
+      assert.ok(lease);
+      assert.notEqual(lease.ownerFile, prior.ownerFile);
+      manager.releaseOwnerLease(lease);
+      assert.equal(existsSync(lockPath(manager, owner)), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("a stale local new-format owner is recovered", () => {
     const { root, manager } = fixture();
     const owner = "stale-local-session";
@@ -382,6 +410,18 @@ if (childMode) {
       return child;
     });
     try {
+      await Promise.all(
+        childPaths.map(async (path) => {
+          try {
+            await waitForFile(`${path}.ready`);
+          } catch (error) {
+            const detail = existsSync(path) ? readFileSync(path, "utf8") : "no child result";
+            const diagnostics = children.map((child) => child.failureOutput).join("\n");
+            throw new Error(`${String(error)}. Child result ${detail}. ${diagnostics}`);
+          }
+        }),
+      );
+      // Ready means env has exec'd Node. Both children still hold at the snapshot barrier.
       for (const child of children) {
         assert.ok(child.pid);
         const environment = readFileSync(`/proc/${child.pid}/environ`, "utf8");
@@ -394,17 +434,6 @@ if (childMode) {
           assert.ok(environment.split("\0").includes(`${key}=${child.isolationEnvironment[key]}`));
         }
       }
-      await Promise.all(
-        childPaths.map(async (path) => {
-          try {
-            await waitForFile(`${path}.ready`);
-          } catch (error) {
-            const detail = existsSync(path) ? readFileSync(path, "utf8") : "no child result";
-            const diagnostics = children.map((child) => child.failureOutput).join("\n");
-            throw new Error(`${String(error)}. Child result ${detail}. ${diagnostics}`);
-          }
-        }),
-      );
       writeFileSync(join(barrier, "release-snapshot"), "go", { mode: 0o600 });
       await Promise.all(childPaths.map((path) => waitForFile(path)));
       const results = childPaths.map((path) => JSON.parse(readFileSync(path, "utf8")));

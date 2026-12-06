@@ -18,8 +18,8 @@
   {
     "id": "lock-kept-after-error",
     "file": "shared/subagent-worktrees.ts",
-    "find": "return await action();\n      } finally {\n        await fs.rmdir(lock);",
-    "replace": "const v = await action();\nawait fs.rmdir(lock);\nreturn v;\n} finally {",
+    "find": "return await action();\n      } finally {\n        await release();",
+    "replace": "const v = await action();\nawait release();\nreturn v;\n} finally {",
     "adapters": ["worktrees"],
     "why": "A refused tree operation keeps its lock, so every later change of that tree fails."
   },
@@ -95,6 +95,22 @@
     "replace": "\"failed\", \"lost\"].includes(r.status)",
     "adapters": ["jobs"],
     "why": "A watch on a cancelled job never completes, so its wake never comes."
+  },
+  {
+    "id": "worker-death-skips-running-jobs",
+    "file": "subagent/tui-native.ts",
+    "find": "if (manifest) await this.tmux.cancelDeadJobs(manifest);",
+    "replace": "",
+    "adapters": ["jobs"],
+    "why": "A dead worker leaves its jobs running until somebody reaps it."
+  },
+  {
+    "id": "worker-reap-leaves-jobs",
+    "file": "subagent/tui-worker-tmux.ts",
+    "find": "private async reapDeadJobs(manifest: TuiWorkerManifest): Promise<void> {",
+    "replace": "private async reapDeadJobs(manifest: TuiWorkerManifest): Promise<void> { return;",
+    "adapters": ["jobs"],
+    "why": "A reaped worker leaves its finished job panes and records behind."
   },
   {
     "id": "worker-cancel-skips-running-jobs",
