@@ -157,15 +157,15 @@ const WORKTREE_STATE_READ_MS = 30_000;
 // worktree refreshes; it only affects which goal a worktree is shown under.
 const ANCESTRY_CACHE_MS = 30_000;
 const WORKTREE_TIMEOUT_MESSAGE =
-  "Still loading some worktrees; showing what was found so far. " +
+  "Still loading some worktrees. Showing what was found so far. " +
   "Open a repository directly for a narrower view.";
 const EXECUTION_UNAVAILABLE =
   "Dedicated goal execution is unavailable: " +
   "required child goal/progress tools or execution policy are not enabled. " +
   "Paused metadata remains available.";
 const EXECUTOR_UNAVAILABLE =
-  "Dedicated goal child execution is unavailable for this session; " +
-  "paused goal metadata remains available.";
+  "Dedicated goal child execution is unavailable for this session. " +
+  "Paused goal metadata remains available.";
 
 /** Confirmation text for starting or resuming a dedicated goal child. */
 function dedicatedLaunchMessage(
@@ -177,13 +177,13 @@ function dedicatedLaunchMessage(
     entry.text,
     "",
     `Workspace: ${workspace}`,
-    "Role: coordinator (default gpt-6.1-sol; Resume retains the recorded model)",
-    "Execution: independent dedicated child; the parent never executes this goal.",
+    "Role: coordinator (default gpt-6.1-sol. Resume retains the recorded model)",
+    "Execution: independent dedicated child. The parent never executes this goal.",
     "It may edit this workspace and make paid model calls.",
     `Dedicated automatic limit: ${limits.automaticTurns ?? "unlimited"} responses.`,
     `Dedicated no-progress limit: ${limits.noProgressTurns ?? "unlimited"} repeated runs.`,
-    "Unset limits inherit the configured defaults; this execution uses the values shown above.",
-    `Token budget: ${entry.tokenBudget ?? "unlimited"}; the final request can exceed it.`,
+    "Unset limits inherit the configured defaults. This execution uses the values shown above.",
+    `Token budget: ${entry.tokenBudget ?? "unlimited"}. The final request can exceed it.`,
   ].join("\n");
 }
 
@@ -263,7 +263,7 @@ export function createWorkflowService(
       updateLimits: (entry) => {
         const executor = childExecutor();
         if (!executor.updateLimits) {
-          throw new Error("Worker does not support limit editing; reload required");
+          throw new Error("Worker does not support limit editing. Reload required");
         }
         return executor.updateLimits(withResolvedLimits(entry));
       },
@@ -600,13 +600,13 @@ export function createWorkflowService(
         const warnings = [...discovered.warnings];
         if (!ancestry || ancestry.unavailable) {
           warnings.push(
-            "Some Goal worktree ancestry is unavailable; only verified associations are shown.",
+            "Some Goal worktree ancestry is unavailable. Only verified associations are shown.",
           );
         }
         if (discovered.limited || roots.size > 64)
           warnings.push(
-            "Repository discovery is limited to two directory levels and 64 repository roots; " +
-              "open a repository directly to inspect more.",
+            "Repository discovery is limited to two directory levels and 64 repository roots. " +
+              "Open a repository directly to inspect more.",
           );
         const repositoryPaths = new Set<string>();
         const service = harnessReadOnlyRegistry()?.subagents;
@@ -746,7 +746,7 @@ export function createWorkflowService(
           warnings.push(WORKTREE_TIMEOUT_MESSAGE);
         if (rows.length >= 100)
           warnings.push(
-            "Showing the first 100 worktrees; open a repository directly to inspect more.",
+            "Showing the first 100 worktrees. Open a repository directly to inspect more.",
           );
         rows.sort(
           (a, b) =>
@@ -882,7 +882,7 @@ export function createWorkflowService(
   ) {
     current(op);
     if (title.length + message.length + options.join("").length > 48_000 || options.length > 200)
-      throw new Error("Preview too large for remote confirmation; use the terminal");
+      throw new Error("Preview too large for remote confirmation. Use the terminal");
     return new Promise<unknown>((resolve, reject) => {
       op.dialog = {
         id: randomUUID(),
@@ -984,7 +984,7 @@ export function createWorkflowService(
       `Uses ${model} with ${ctx.thinkingLevel ?? "current"} thinking and its active tools. ` +
       "It may edit this workspace and make paid model calls. " +
       `Automatic limit: ${automatic} responses. ` +
-      `Token budget: ${budget}; the final request can exceed it.`
+      `Token budget: ${budget}. The final request can exceed it.`
     );
   }
   async function run(op: Operation, r: any) {
@@ -1008,7 +1008,7 @@ export function createWorkflowService(
                 )
               )
                 throw new Error(
-                  "Worktree still has an attached worker; reap the worker before removal",
+                  "Worktree still has an attached worker. Reap the worker before removal",
                 );
               current(op);
             }
@@ -1019,7 +1019,7 @@ export function createWorkflowService(
               !args.includes("--dry-run") &&
               (!ctx.isIdle() || ctx.hasPendingMessages() || runtime.activeGoal?.status === "active")
             )
-              throw new Error("Pi or Goal became active; worktree mutation refused");
+              throw new Error("Pi or Goal became active. Worktree mutation refused");
             return target.exec(command, args, options);
           };
         return Reflect.get(target, key, target);
@@ -1072,7 +1072,7 @@ export function createWorkflowService(
         const checkGoal = () => {
           current(op);
           if ((runtime.activeGoal?.id ?? null) !== expected)
-            throw new Error("Goal changed; refresh before acting");
+            throw new Error("Goal changed. Refresh before acting");
         };
         checkGoal();
         if (["goal.start", "goal.edit", "goal.resume"].includes(r.action)) {
@@ -1113,7 +1113,7 @@ export function createWorkflowService(
           if (policy() !== approvedPolicy)
             throw new Error("The model, thinking, tools or limits changed. Review the goal again.");
           if (needsIdle && (!ctx.isIdle() || ctx.hasPendingMessages()))
-            throw new Error("Pi became busy; review again when idle");
+            throw new Error("Pi became busy. Review again when idle");
         }
         if (r.action === "goal.start")
           await commands.startGoal(
@@ -1179,7 +1179,7 @@ export function createWorkflowService(
     const entry = findDelegatedEntry(r.expectedGoalId);
     const sameRevision = entry && entry.revision === r.expectedEntryRevision;
     if (!sameRevision || typeof r.referenceId !== "string") {
-      throw new Error("Goal review changed; refresh");
+      throw new Error("Goal review changed. Refresh");
     }
     const executor = childExecutor();
     if (!executor.reviewRoot) throw new Error("Goal review requires a newer runtime");
@@ -1187,7 +1187,7 @@ export function createWorkflowService(
     const preview = await previewGoalReview(root, entry, r.referenceId, r.question);
     current();
     if (findDelegatedEntry(entry.id)?.revision !== entry.revision) {
-      throw new Error("Goal review changed; refresh");
+      throw new Error("Goal review changed. Refresh");
     }
     return { sessionId, serviceEpoch, preview };
   }
@@ -1275,14 +1275,14 @@ export function createWorkflowService(
       if (requests.get(r.requestId) !== fingerprint) throw new Error("Request ID conflict");
       return snapshot();
     }
-    if (requests.size >= MAX_REQUESTS) throw new Error("Workflow request limit reached; reload Pi");
+    if (requests.size >= MAX_REQUESTS) throw new Error("Workflow request limit reached. Reload Pi");
     if (r.operation === "cancel") {
       if (!operation || r.operationId !== operation.id) throw new Error("Operation changed");
       requests.set(r.requestId, fingerprint);
       cancel();
       notice =
-        "Operation cancelled. Refresh and inspect the current state before retrying; " +
-        "an applied change is retained.";
+        "Operation cancelled. Refresh and inspect the current state before retrying. " +
+        "An applied change is retained.";
       return snapshot();
     }
     if (r.operation === "send") {
@@ -1315,7 +1315,7 @@ export function createWorkflowService(
     // This chat's goal can be paused, resumed, edited or cleared from the UI. Pi
     // asks for confirmation in the chat. New goals start as delegated goals.
     if (["goal.start", "goal.create_paused"].includes(r.action))
-      throw new Error("Use dedicated delegated goals; legacy parent goal execution is read-only");
+      throw new Error("Use dedicated delegated goals. Legacy parent goal execution is read-only");
     if (["worktree.complete", "worktree.cleanup"].includes(r.action)) {
       validateWorktreeCompletionRequest(r);
     }
@@ -1331,7 +1331,7 @@ export function createWorkflowService(
         throw new Error("Goal identity, activation or revision changed");
       if (r.action === "goal.create_paused") {
         if (runtime.activeGoal)
-          throw new Error("A goal already exists; clear it before creating another");
+          throw new Error("A goal already exists. Clear it before creating another");
         if (!ctx.isIdle() || ctx.hasPendingMessages())
           throw new Error("Wait until Pi is idle before saving a goal");
         const budget = r.tokenBudget;
@@ -1505,7 +1505,7 @@ export function createWorkflowService(
     const view = seenSaved(savedGoalView(entry, false));
     throw new Error(
       `Saved goal ${action} rejected: the goal changed since you last saw it ` +
-        `(now: ${JSON.stringify(view)}); check it still applies and call again`,
+        `(now: ${JSON.stringify(view)}). Check it still applies and call again`,
     );
   }
   async function manageSavedGoal(

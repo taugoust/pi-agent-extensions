@@ -302,11 +302,11 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       "active and progress depends on an arranged external wake event or one safety deadline.",
       "Tool visibility alone does not activate Goal mode.",
       "Call goal_wait alone.",
-      "Repeated calls succeed; omitting resume_after_ms preserves an existing absolute deadline,",
+      "Repeated calls succeed. Omitting resume_after_ms preserves an existing absolute deadline,",
       "while supplying it replaces the deadline from now.",
       "Reason text does not create a subscription.",
       "Delivered non-Goal custom messages, user input, explicit resume or the optional deadline",
-      "clear the wait; routine progress does not wake the model.",
+      "clear the wait. Routine progress does not wake the model.",
       `Requests below ${MIN_GOAL_WAIT_DELAY_MS}ms are clamped to ${MIN_GOAL_WAIT_DELAY_MS}ms.`,
       "Never call for ordinary unfinished work.",
     ].join(" "),
@@ -500,7 +500,7 @@ export function goalWaitText(
   const kept = deadline === "preserved" ? "earlier deadline kept" : "deadline set";
   const clamp =
     requestedMs !== undefined && clampedMs !== undefined
-      ? ` Requested ${hours(requestedMs)}; clamped to ${hours(clampedMs)}.`
+      ? ` Requested ${hours(requestedMs)}. Clamped to ${hours(clampedMs)}.`
       : "";
   return `Waiting. Continues by itself at ${at} UTC (${kept}) if nothing wakes it sooner.${clamp}`;
 }

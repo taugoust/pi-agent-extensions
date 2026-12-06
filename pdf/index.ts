@@ -139,7 +139,7 @@ function parsePageSpec(spec: string | undefined, maxPage?: number): number[] {
   if (maxPage !== undefined) {
     const outOfRange = result.find((page) => page > maxPage);
     if (outOfRange !== undefined) {
-      throw new Error(`Page ${outOfRange} is out of range; PDF has ${maxPage} pages.`);
+      throw new Error(`Page ${outOfRange} is out of range. PDF has ${maxPage} pages.`);
     }
   }
   return result;
@@ -674,7 +674,7 @@ export default function pdfExtension(pi: ExtensionAPI) {
         content: [
           {
             type: "text",
-            text: notices.length > 0 ? text.slice(0, limit) + `\n\n[${notices.join("; ")}]` : text,
+            text: notices.length > 0 ? text.slice(0, limit) + `\n\n[${notices.join(". ")}]` : text,
           },
         ],
         details: {

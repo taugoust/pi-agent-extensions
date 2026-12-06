@@ -17,7 +17,7 @@ export const GOAL_WAIT_WAKE_SEMANTICS = {
     "A delivered non-Goal custom message (including admitted harness completion/guidance) clears " +
     "the wait. Reason text does not subscribe to events or identify owned workers.",
   user:
-    "User input interrupts the wait; an already-active goal may continue. Paused goals are " +
+    "User input interrupts the wait. An already-active goal may continue. Paused goals are " +
     "not resumed.",
   deadline:
     "An optional absolute deadline requests one continuation at an idle safe boundary, with one " +
