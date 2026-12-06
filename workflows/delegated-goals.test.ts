@@ -14,6 +14,7 @@ import {
   DelegatedGoalLaunchFailure,
   DelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
+import { createDelegatedGoalExecutor } from "../subagent/goal-executor.ts";
 
 function fixture() {
   const calls: string[] = [];
@@ -862,6 +863,77 @@ test("failed start records the exact launched attempt for intent reconciliation"
   assert.equal(retried.entries[0].status, "active");
   assert.equal(retried.entries[0].child?.childId, "child:retry");
   assert.equal(f.registry.blockedReason(initial.id), null);
+});
+
+test("stale start intent uses the real executor absence verifier", async () => {
+  const f = fixture();
+  await f.create("resume a parent-crashed launch");
+  const initial = f.registry.snapshot();
+  const entry = initial.entries[0];
+  let verified = 0;
+  const handle = {
+    model: "fixture/model",
+    identity: {
+      sessionId: "parent",
+      runtimeId: "runtime",
+      taskId: "task-1",
+      childId: "child-1",
+      jobId: "job-1",
+      attempt: 1,
+      workerEpoch: "worker-epoch",
+    },
+    async start() {
+      return {
+        goalId: "logical-goal",
+        activationId: "activation-1",
+        status: "active" as const,
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async resume() {
+      throw new Error("unexpected resume");
+    },
+    async pause() {
+      throw new Error("unexpected pause");
+    },
+    async observe() {
+      throw new Error("unexpected observation");
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "parent",
+    runtimeId: "runtime",
+    async launch() {
+      return handle;
+    },
+    async verifyLaunchAbsent(observed) {
+      assert.equal(observed.id, entry.id);
+      verified++;
+    },
+  });
+  const restored = new DelegatedGoalRegistry("parent", executor, () => {}, initial, {
+    initial: {
+      requestId: "crashed-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "previous-parent-epoch",
+    },
+    save() {},
+  });
+
+  const result = await restored.mutate("parent", {
+    action: "goals.start",
+    requestId: "retry-start",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+  });
+  assert.equal(verified, 1);
+  assert.equal(result.entries[0].status, "active");
+  assert.equal(restored.blockedReason(entry.id), null);
 });
 
 test("certified no-effect errors retain their brand across extension entrypoints", async () => {

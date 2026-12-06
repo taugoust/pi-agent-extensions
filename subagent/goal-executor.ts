@@ -75,6 +75,7 @@ export function createDelegatedGoalExecutor(options: {
   ): Promise<GoalChildHandle>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  verifyLaunchAbsent?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   retainedCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<ChildGoalSnapshot | null>;
   executionUnavailableReason?(): string | null;
   reviewRoot?(entry: Readonly<DelegatedGoalEntry>): Promise<string>;
@@ -345,6 +346,12 @@ export function createDelegatedGoalExecutor(options: {
       options.executionUnavailableReason?.() ??
       null,
     verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
+    verifyLaunchAbsent: (entry: Readonly<DelegatedGoalEntry>) =>
+      serialize(async () => {
+        if (!options.verifyLaunchAbsent)
+          throw new Error("Dedicated Goal launch absence verification is unavailable");
+        await options.verifyLaunchAbsent(entry);
+      }),
     reviewRoot: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
         if (!entry.child || !options.reviewRoot) throw new Error("Goal review access unavailable");
