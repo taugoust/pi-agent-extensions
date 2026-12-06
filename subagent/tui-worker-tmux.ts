@@ -230,6 +230,7 @@ const aliasQueues = (aliasGlobals[aliasQueueKey] ??= new Map<string, Promise<voi
 async function workerJobSessionId(
   sessionFile: string,
   workerDead: boolean,
+  noHeaderMeansNoJobs = false,
 ): Promise<string | undefined> {
   let content: string;
   try {
@@ -250,10 +251,13 @@ async function workerJobSessionId(
   try {
     header = JSON.parse(firstLine);
   } catch {
+    if (workerDead && noHeaderMeansNoJobs) return undefined;
     throw new Error("Worker session identity is malformed. Refusing reap.");
   }
-  if (header?.type !== "session" || typeof header.id !== "string")
+  if (header?.type !== "session" || typeof header.id !== "string") {
+    if (workerDead && noHeaderMeansNoJobs) return undefined;
     throw new Error("Worker session identity unavailable. Refusing reap.");
+  }
   return header.id;
 }
 
@@ -1586,9 +1590,11 @@ export class TuiWorkerTmux {
 
   /** Called only after inspection proves this worker dead. Its retained output is not reaped. */
   async cancelDeadJobs(manifest: TuiWorkerManifest): Promise<void> {
+    // Without a session header, a proven-dead worker could not have registered jobs.
+    const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
+    if (!sessionId) return;
     await runningWorkerJobs(manifest.sessionFile, true);
-    const sessionId = await workerJobSessionId(manifest.sessionFile, true);
-    if (sessionId) await (await this.jobManager()).cancelDeadSession(sessionId);
+    await (await this.jobManager()).cancelDeadSession(sessionId);
   }
 
   private async reapDeadJobs(manifest: TuiWorkerManifest): Promise<void> {

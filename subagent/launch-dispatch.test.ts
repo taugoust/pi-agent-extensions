@@ -13,7 +13,7 @@ import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
-import { processIdentity } from "./tui-worker-tmux.ts";
+import { processIdentity, runningWorkerJobs } from "./tui-worker-tmux.ts";
 
 async function until(check: () => boolean) {
   const deadline = Date.now() + 2000;
@@ -131,6 +131,78 @@ async function fixture(headless = false) {
     },
   };
 }
+
+for (const content of ['{"type":"message"}\n', "unfinished header\n"]) {
+  test(`TUI records death without a session header ${JSON.stringify(content)}`, async () => {
+    const f = await fixture();
+    try {
+      writeFileSync(f.manifest.sessionFile, content);
+      f.child.launch.epoch = "previous-parent";
+      await assert.rejects(runningWorkerJobs(f.manifest.sessionFile, false));
+      await assert.doesNotReject(f.manager.workerGone(f.group, f.child));
+      assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+      assert.equal(f.child.state, "failed");
+      assert.equal(f.child.exited, true);
+      assert.equal(f.child.observationError, undefined);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test("TUI observation waits for dead worker cleanup before returning", async () => {
+  const f = await fixture();
+  let releaseCleanup!: () => void;
+  try {
+    f.release();
+    await f.worker.close();
+    f.manifest.paneProcessToken = "previous-process";
+    f.store.writeManifest(f.manifest);
+    f.child.launch.epoch = "previous-parent";
+    let cleanupStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      cleanupStarted = resolve;
+    });
+    const cleanup = new Promise<void>((resolve) => {
+      releaseCleanup = resolve;
+    });
+    f.manager.tmux.cancelDeadJobs = async () => {
+      cleanupStarted();
+      await cleanup;
+    };
+    let observed = false;
+    const observation = f.manager.observe(f.group, f.child).then(() => {
+      observed = true;
+    });
+    await started;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(observed, false);
+    releaseCleanup();
+    await observation;
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.child.exited, true);
+  } finally {
+    releaseCleanup?.();
+    await f.close();
+  }
+});
+
+test("TUI records death even when cancelling jobs fails and retains the error", async () => {
+  const f = await fixture();
+  try {
+    f.child.launch.epoch = "previous-parent";
+    const failure = new Error("Job cleanup fixture failure");
+    f.manager.tmux.cancelDeadJobs = async () => {
+      throw failure;
+    };
+    await assert.doesNotReject(f.manager.workerGone(f.group, f.child));
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.child.exited, true);
+    assert.equal(f.child.observationError, String(failure));
+  } finally {
+    await f.close();
+  }
+});
 
 for (const headless of [false, true]) {
   test(`${headless ? "headless" : "TUI"} keeps failure intent on a read error`, async () => {
