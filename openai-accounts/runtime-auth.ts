@@ -630,7 +630,7 @@ export class RuntimeAuthCoordinator {
       if (applied === "stale") return { status: "inactive", providerId: this.provider.id };
       if (applied === "unavailable") suffix += " Pi did not accept the fail-closed credential.";
     } catch {
-      suffix += " Pi could not apply the fail-closed credential; provider turns will be aborted.";
+      suffix += " Pi could not apply the fail-closed credential. Provider turns will be aborted.";
     }
     const availableModelIds = credential ? safelyReadAvailableModelIds(credential) : undefined;
     this.availableModelIds = availableModelIds ? new Set(availableModelIds) : undefined;

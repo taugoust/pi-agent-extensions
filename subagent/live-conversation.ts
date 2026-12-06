@@ -104,7 +104,7 @@ export function validateLiveEvents(
   )
     throw new Error("Malformed live event page");
   if (data.oldestSequence > afterSequence + 1)
-    throw new Error("Live event history gap; partial tool state is not authoritative");
+    throw new Error("Live event history gap. Partial tool state is not authoritative");
   let previous = afterSequence;
   for (const event of data.events) {
     if (

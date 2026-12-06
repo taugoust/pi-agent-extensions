@@ -143,7 +143,7 @@ function reportNotice(
 }
 
 function taskSummary(tasks: Array<[unknown, unknown, unknown]>): string {
-  const summary = tasks.map(([, text, status]) => `${String(text)} (${String(status)})`).join("; ");
+  const summary = tasks.map(([, text, status]) => `${String(text)} (${String(status)})`).join(". ");
   return clippedHead(`Coordinator checklist changed: ${summary}`, ACTION_BUDGET_BYTES);
 }
 

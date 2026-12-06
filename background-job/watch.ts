@@ -226,7 +226,7 @@ export class WatchManager {
       const all = await this.list();
       if (all.length >= 256)
         throw new Error(
-          "Retained watch limit reached (256); archive old watch records before creating more",
+          "Retained watch limit reached (256). Archive old watch records before creating more",
         );
       if (all.filter((w) => w.status === "running").length >= 64)
         throw new Error("Watch limit reached");
@@ -327,7 +327,7 @@ export class WatchManager {
         Date.now() - Date.parse(previous.result.finishedAt) < 30000
       )
         throw new Error(
-          "Watch runner exited during startup; automatic restart is delayed 30 seconds",
+          "Watch runner exited during startup. Automatic restart is delayed 30 seconds",
         );
     }
     const node = await resolveExecutable("node");

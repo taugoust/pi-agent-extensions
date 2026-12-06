@@ -107,8 +107,8 @@ export function tierModel(tiers: ModelTierTable, provider: string, tier: ModelTi
   const model = tiers[provider]?.[tier];
   if (!model) {
     throw new Error(
-      `No ${tier} model is configured for provider ${provider}; ` +
-        `set programs.pi.modelTiers.${provider}.${tier} (or model-tiers.json)`,
+      `No ${tier} model is configured for provider ${provider}. ` +
+        `Set programs.pi.modelTiers.${provider}.${tier} (or model-tiers.json)`,
     );
   }
   return model;

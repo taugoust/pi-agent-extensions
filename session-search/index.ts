@@ -106,7 +106,7 @@ export function registerSessionSearchExtension(
         .load()
         .then(() => {
           if (currentGeneration !== generation || stopped) return;
-          error = "Session index is warming; retry shortly.";
+          error = "Session index is warming. Retry shortly.";
           return service.sync((message) => {
             if (currentGeneration === generation && !stopped && ctx.hasUI) {
               ctx.ui.setStatus("session-search", message);

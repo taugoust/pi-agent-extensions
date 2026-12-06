@@ -28,7 +28,7 @@ export async function showProgressSettings(
         signal: state.signal,
       });
     else if (key === "maxVisibleItems") {
-      const text = await ctx.ui.input("Maximum visible steps (1–50; blank for automatic)", "", {
+      const text = await ctx.ui.input("Maximum visible steps (1–50. Blank for automatic)", "", {
         signal: state.signal,
       });
       value = text === undefined ? undefined : text.trim() === "" ? null : Number(text);

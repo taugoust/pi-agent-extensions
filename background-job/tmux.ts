@@ -139,7 +139,7 @@ export async function resolveLocalPlacement(tmux: string): Promise<JobPlacement>
   const pane = process.env.TMUX_PANE;
   if (!socket || !pane)
     throw new Error(
-      "background_job start requires Pi to run inside tmux (TMUX and TMUX_PANE); no private " +
+      "background_job start requires Pi to run inside tmux (TMUX and TMUX_PANE). No private " +
         "visible-job fallback is permitted",
     );
   return await placementAt(tmux, socket, pane);
@@ -153,7 +153,7 @@ export async function validatePlacement(tmux: string, expected: JobPlacement): P
     )
   )
     throw new Error(
-      "Trusted caller tmux placement is stale; refusing to launch in replacement work",
+      "Trusted caller tmux placement is stale. Refusing to launch in replacement work",
     );
 }
 
@@ -667,7 +667,7 @@ export class TmuxBackend implements JobProcessBackend {
     // A dead tmux server took the job's pane with it, so the job is lost (#323).
     if (savedServer === "gone") return { exists: false };
     if (savedServer === "replaced")
-      throw new Error("Saved tmux server identity changed; refusing replacement work");
+      throw new Error("Saved tmux server identity changed. Refusing replacement work");
     const result = await this.run(
       [
         "display-message",
@@ -705,7 +705,7 @@ export class TmuxBackend implements JobProcessBackend {
         window !== launch.windowId ||
         Number(server) !== launch.serverPid)
     )
-      throw new Error("Saved tmux pane ownership/placement changed; refusing replacement work");
+      throw new Error("Saved tmux pane ownership/placement changed. Refusing replacement work");
     if (!tag && !deadRaw && !pidRaw) return { exists: false };
     if (tag !== id)
       throw new Error(
@@ -725,7 +725,7 @@ export class TmuxBackend implements JobProcessBackend {
     }
     const panePid = Number(pidRaw);
     if (!Number.isSafeInteger(panePid))
-      throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+      throw new Error("Saved tmux pane start identity changed. Refusing replacement work");
     if (panePid !== launch.panePid) {
       // A dead pane runs nothing. With every ownership token matched above and
       // the saved process gone, a different PID cannot be replacement work.
@@ -734,13 +734,13 @@ export class TmuxBackend implements JobProcessBackend {
         launch.ownershipToken !== undefined &&
         (await this.identityGone(launch.panePid, launch.paneStartToken));
       if (!ownedDeadPane)
-        throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+        throw new Error("Saved tmux pane start identity changed. Refusing replacement work");
       return { exists: true, dead: true, panePid };
     }
     if (deadRaw === "0") {
       if (exitRecheck)
         throw new Error(
-          "Saved tmux pane start identity unavailable after exit recheck; refusing replacement " +
+          "Saved tmux pane start identity unavailable after exit recheck. Refusing replacement " +
             "work",
         );
       let current: string;
@@ -754,7 +754,7 @@ export class TmuxBackend implements JobProcessBackend {
         return this.inspect(id, launch, true);
       }
       if (current !== launch.paneStartToken)
-        throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+        throw new Error("Saved tmux pane start identity changed. Refusing replacement work");
     }
     return { exists: true, dead: deadRaw === "1", panePid };
   }
@@ -925,9 +925,9 @@ export class TmuxBackend implements JobProcessBackend {
       state = await this.inspect(id, launch);
     }
     if (!state.exists) return;
-    if (!state.dead) throw new Error(`Background job ${id} pane is still running; cancel it first`);
+    if (!state.dead) throw new Error(`Background job ${id} pane is still running. Cancel it first`);
     if (!launch.ownershipToken)
-      throw new Error("Legacy pane lacks a reap ownership token; refusing automatic cleanup");
+      throw new Error("Legacy pane lacks a reap ownership token. Refusing automatic cleanup");
     // Check pane-local ownership inside tmux immediately before mutation.
     const checks = [
       `#{==:#{@pi_background_job_token},${launch.ownershipToken}}`,
@@ -955,7 +955,7 @@ export class TmuxBackend implements JobProcessBackend {
       launch.socketPath ?? this.store.socketPath,
     );
     if (result.stdout.includes("pi-job-identity-mismatch"))
-      throw new Error("Pane ownership changed; reap refused");
+      throw new Error("Pane ownership changed. Reap refused");
   }
 
   /**
@@ -971,7 +971,7 @@ export class TmuxBackend implements JobProcessBackend {
       panes = await this.panesOfJob(id, socket);
     }
     if (panes.some((pane) => !pane.dead))
-      throw new Error(`Background job ${id} pane is still running; cancel it first`);
+      throw new Error(`Background job ${id} pane is still running. Cancel it first`);
     const guard = `#{&&:#{==:#{@pi_background_job_id},${id}},#{pane_dead}}`;
     for (const pane of panes) {
       const result = await this.run(
@@ -988,7 +988,7 @@ export class TmuxBackend implements JobProcessBackend {
         socket,
       );
       if (result.stdout.includes("pi-job-identity-mismatch"))
-        throw new Error("Pane ownership changed; reap refused");
+        throw new Error("Pane ownership changed. Reap refused");
     }
   }
 

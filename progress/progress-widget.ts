@@ -178,7 +178,7 @@ export default function progressWidgetExtension(
       "user changes the scope.",
     promptSnippet: "Show users what has been done, what is happening now, and what is planned next",
     promptGuidelines: [
-      "Use update_progress for multi-step work when meaningful progress changes; skip simple " +
+      "Use update_progress for multi-step work when meaningful progress changes. Skip simple " +
         "tasks and avoid redundant updates.",
       "Report actual progress. Use blocked when work depends on an external action or condition, " +
         "include what is needed to continue in the step text, and do not mark blocked work " +
@@ -187,7 +187,7 @@ export default function progressWidgetExtension(
         "create a replacement to bypass a paused goal, permissions or workflow ownership. " +
         "Resuming a paused goal still requires fresh user authorization.",
       "Maintain required tasks and mark completed only with evidence. Keep existing task IDs " +
-        "when refining wording or blockers; omit IDs for new tasks. Omitted tasks remain " +
+        "when refining wording or blockers. Omit IDs for new tasks. Omitted tasks remain " +
         "unchanged. goal_complete verifies completion separately. Historical standalone " +
         "checklists are read-only.",
     ],
@@ -215,7 +215,7 @@ export default function progressWidgetExtension(
       if (blocked > 0) counts.push(`⊘ ${blocked} blocked`);
       if (remaining > 0) counts.push(`… ${remaining} remaining`);
       return new Text(
-        theme.fg("toolTitle", theme.bold("update_progress: ")) + counts.join("; "),
+        theme.fg("toolTitle", theme.bold("update_progress: ")) + counts.join(". "),
         0,
         0,
       );
@@ -276,7 +276,7 @@ export default function progressWidgetExtension(
       if (blocked > 0) counts.push(`⊘ ${blocked} blocked`);
       if (pending > 0) counts.push(`… ${pending} remaining`);
       return {
-        content: [{ type: "text", text: `update_progress: ${counts.join("; ")}\n${modelView}` }],
+        content: [{ type: "text", text: `update_progress: ${counts.join(". ")}\n${modelView}` }],
         details,
       };
     },
@@ -290,7 +290,7 @@ export default function progressWidgetExtension(
     if (signal.aborted || !isCurrent()) return "stale";
     if (ctx.mode !== "tui") {
       ctx.ui.notify(
-        sanitizeProgressText(`Edit settings manually: ${progressSettingsPath()}; then /reload.`),
+        sanitizeProgressText(`Edit settings manually: ${progressSettingsPath()}. Then /reload.`),
         "info",
       );
       return "back";
@@ -464,7 +464,7 @@ export default function progressWidgetExtension(
     if (loaded.kind === "invalid" && ctx.hasUI) {
       ctx.ui.notify(
         sanitizeProgressText(
-          `Invalid progress settings at ${loaded.path}; using defaults. ${loaded.issue}`,
+          `Invalid progress settings at ${loaded.path}. Using defaults. ${loaded.issue}`,
         ),
         "warning",
       );

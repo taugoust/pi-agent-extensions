@@ -154,7 +154,7 @@ export class TuiWorkerServer {
         this.state.verificationQuarantine = this.store.report(this.state.sequence + 1, {
           untrustedRuntimeVerification: prior,
           error:
-            "Verification identity/contract changed; retained for inspection only, never " +
+            "Verification identity/contract changed. Retained for inspection only, never " +
             "authorizes command replay or job cleanup",
         });
       }
@@ -177,7 +177,7 @@ export class TuiWorkerServer {
             code: "unavailable",
             receipt: "failed",
             message:
-              "Verification was interrupted by worker reload; inspect status and explicitly retry",
+              "Verification was interrupted by worker reload. Inspect status and explicitly retry",
           } as TuiWorkerResponse;
         }
       }
@@ -501,10 +501,10 @@ export class TuiWorkerServer {
             acknowledged = true;
             check();
           },
-          () => finish("Abort request failed; cancellation may have occurred"),
+          () => finish("Abort request failed. Cancellation may have occurred"),
         );
       } catch {
-        finish("Abort request failed; cancellation may have occurred");
+        finish("Abort request failed. Cancellation may have occurred");
       }
     });
   }
@@ -605,7 +605,7 @@ export class TuiWorkerServer {
   }
   async outcome(data: unknown, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted)
-      throw new Error("Outcome tool cancelled before recording; worker state is unchanged");
+      throw new Error("Outcome tool cancelled before recording. Worker state is unchanged");
     const artifact = this.store.artifact("outcome", this.state.sequence + 1, data);
     this.state.lastOutcome = artifact;
     if (!this.state.reportWake || !this.state.reportOutcome) this.state.reportOutcome = artifact;
@@ -668,7 +668,7 @@ export class TuiWorkerServer {
         await Promise.race([
           lease.flight,
           cancelled.then(() => {
-            throw new Error("Verification wait cancelled; shared check continues");
+            throw new Error("Verification wait cancelled. Shared check continues");
           }),
         ]);
     } finally {
@@ -771,7 +771,7 @@ export class TuiWorkerServer {
       "One automatic continuation of the same assignment. Continue only the routine remaining " +
       "work already authorized by the original task and acceptance criteria. No additional " +
       "authority is granted. Stop and report blocked if external input, permissions, safety " +
-      "decisions or scope changes are needed. This budget is now exhausted; report an " +
+      "decisions or scope changes are needed. This budget is now exhausted. Report an " +
       "updated task_outcome before returning. Recorded next action (model-reported): " +
       outcome.next_action
     );
@@ -1110,7 +1110,7 @@ export class TuiWorkerServer {
           setTimeout(() => this.adapter.shutdown(), 25);
         return (
           prior.response ??
-          fail("ambiguous", "Prior dispatch has no confirmed receipt; do not replay automatically")
+          fail("ambiguous", "Prior dispatch has no confirmed receipt. Do not replay automatically")
         );
       }
     }
@@ -1223,7 +1223,7 @@ export class TuiWorkerServer {
     )
       return fail(
         "busy",
-        "Worker is active or awaiting a parent idle decision; reap never cancels work",
+        "Worker is active or awaiting a parent idle decision. reap never cancels work",
       );
     if (r.operation === "promote") {
       if (this.manifest.execution === "rpc-headless" || !this.manifest.placement)
@@ -1280,7 +1280,7 @@ export class TuiWorkerServer {
     )
       return fail(
         "verification_cleanup_incomplete",
-        "Unresolved verification dispatch/evidence blocks recursive reap; recover the supervised " +
+        "Unresolved verification dispatch/evidence blocks recursive reap. Recover the supervised " +
           "job output before removing its worker",
       );
     if (r.operation === "prepare_reap" && r.force !== true && this.manifest.verification?.length) {
@@ -1312,7 +1312,7 @@ export class TuiWorkerServer {
         )
           return fail(
             "unavailable",
-            "Current configured verification has not passed; worker retained",
+            "Current configured verification has not passed. Worker retained",
           );
       }
     }
@@ -1379,7 +1379,7 @@ export class TuiWorkerServer {
               receipt: "failed",
               sequence: this.state.sequence,
               message:
-                `${incomplete}. Cancellation was requested; replacement was not ` +
+                `${incomplete}. Cancellation was requested. Replacement was not ` +
                 `dispatched. Same request ID returns this receipt without retrying. Inspect ` +
                 `worker state, then use a new request ID to explicitly retry.`,
               data: { abortRequested: true, replacementDispatched: false },
@@ -1739,7 +1739,7 @@ export class TuiWorkerServer {
     try {
       if (!this.adapter.prepareJobReap)
         throw new Error(
-          "Child-local job cleanup controller unavailable; keep worker alive and reload/recover " +
+          "Child-local job cleanup controller unavailable. Keep worker alive and reload/recover " +
             "its controller",
         );
       const goal = this.adapter.goalState?.();
@@ -1763,12 +1763,12 @@ export class TuiWorkerServer {
       if (!artifact)
         throw new Error("Child-local job cleanup did not preserve a verification report");
       if (this.reapNoLongerIdle()) {
-        throw new Error("Worker activity changed during job cleanup; refusing reap");
+        throw new Error("Worker activity changed during job cleanup. Refusing reap");
       }
       if (this.manifest.cleanupWorktreesOnReap === true) {
         if (!this.adapter.prepareWorktreeReap)
           throw new Error(
-            "Policy requires guarded worktree cleanup; recover the child controller before reaping",
+            "Policy requires guarded worktree cleanup. Recover the child controller before reaping",
           );
         worktreeCleanupStarted = true;
         const worktrees = await this.adapter.prepareWorktreeReap(
@@ -1780,7 +1780,7 @@ export class TuiWorkerServer {
           report: { ...(readPrivateJson(artifact) as any).report, worktrees },
         });
         if (this.reapNoLongerIdle())
-          throw new Error("Worker activity changed during worktree cleanup; refusing reap");
+          throw new Error("Worker activity changed during worktree cleanup. Refusing reap");
       }
       if (r.force === true && this.manifest.verification?.length) {
         this.state.verificationBypasses ??= [];
@@ -1833,7 +1833,7 @@ export class TuiWorkerServer {
         code: "cleanup_failed",
         message:
           bytes.subarray(0, end).toString("utf8") +
-          (end < bytes.length ? " [truncated; inspect retained cleanup report/inventory]" : "") +
+          (end < bytes.length ? " [truncated. Inspect retained cleanup report/inventory]" : "") +
           (failureArtifact ? ` Full worktree cleanup failure report: ${failureArtifact}` : ""),
         ...(failureArtifact ? { data: { worktreeCleanupFailure: failureArtifact } } : {}),
       });
@@ -2036,7 +2036,7 @@ export class TuiWorkerServer {
                   this.response(request, {
                     ok: false,
                     code: "ambiguous",
-                    message: "Worker dispatch failed; inspect retained state before retrying",
+                    message: "Worker dispatch failed. Inspect retained state before retrying",
                   }),
                 )}\n`,
               );

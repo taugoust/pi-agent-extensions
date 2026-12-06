@@ -107,7 +107,7 @@ export async function readGoalSessionActivity(ctx: Context) {
   };
   const [jobs, subagents] = await Promise.all([read("jobs"), read("subagents")]);
   return {
-    scope: "session-owned activity; goal assignment is not established",
+    scope: "session-owned activity. Goal assignment is not established",
     jobs,
     subagents,
     instructions:
@@ -115,6 +115,6 @@ export async function readGoalSessionActivity(ctx: Context) {
       "its status/result/prompt operations as appropriate. Inspect stale records before " +
       "relying on them. Pending guidance reflects queued delivery, not all unanswered " +
       "requests. Read further inventory with those tools when truncated. Activity alone is " +
-      "not a reason to wait; preserve independent goal work.",
+      "not a reason to wait. Preserve independent goal work.",
   };
 }

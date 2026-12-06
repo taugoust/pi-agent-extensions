@@ -62,7 +62,7 @@ test(
       role: "toolResult",
       toolName: "notify_parent",
       toolCallId: "call",
-      content: [{ type: "text", text: "Queued for the parent; no reply yet." }],
+      content: [{ type: "text", text: "Queued for the parent. No reply yet." }],
       isError: false,
       sessionFile: "/PRIVATE_SESSION",
     };
