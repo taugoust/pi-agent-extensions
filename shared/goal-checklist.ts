@@ -23,7 +23,7 @@ export function validateProgressArguments(value: unknown): {
     reject("goal_id must be the exact current goal ID or null.");
   if (!Array.isArray(value.steps)) reject("steps must be an array.");
   if (value.steps.length > MAX_PROGRESS_STEPS)
-    reject(`steps contains ${value.steps.length} items; the maximum is ${MAX_PROGRESS_STEPS}.`);
+    reject(`steps contains ${value.steps.length} items. The maximum is ${MAX_PROGRESS_STEPS}.`);
   const steps: ProgressStep[] = [];
   for (const [index, entry] of value.steps.entries()) {
     const item = index + 1;

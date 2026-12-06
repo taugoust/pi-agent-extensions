@@ -442,7 +442,7 @@ function captureEvidence(run: VerificationRun, response: any): void {
     Buffer.byteLength(d.streams.stdout) > 50 * 1024 ||
     Buffer.byteLength(d.streams.stderr) > 50 * 1024
   )
-    throw new Error("Literal terminal verification evidence unavailable/invalid; retain job logs");
+    throw new Error("Literal terminal verification evidence unavailable/invalid. Retain job logs");
   run.stdout = d.streams.stdout;
   run.stderr = d.streams.stderr;
   run.truncated = !!(d.streams.stdout_truncated || d.streams.stderr_truncated);
@@ -458,7 +458,7 @@ async function cleanupVerificationRun(
 ): Promise<void> {
   if (run.dispatchState === "cleaned" || run.dispatchState === "not-dispatched") return;
   if (!run.dispatchId || !jobs.resolve)
-    throw new Error("Supervised dispatch resolution unavailable; retain intent and job logs");
+    throw new Error("Supervised dispatch resolution unavailable. Retain intent and job logs");
   // Even an unavailable/throwing start may have launched a durable process. Resolve
   // by trusted backend metadata, never by a persisted arbitrary job ID alone.
   const resolved = await jobs.resolve(run.dispatchId, run.gate.command, run.jobId);
@@ -468,7 +468,7 @@ async function cleanupVerificationRun(
     return;
   }
   if (!resolved)
-    throw new Error("Dispatch outcome unconfirmed; retain intent for later recovery, never replay");
+    throw new Error("Dispatch outcome unconfirmed. Retain intent for later recovery, never replay");
   if (!/^job-[a-f0-9]{24}$/.test(resolved)) throw new Error("Invalid resolved verification job");
   run.jobId = resolved;
   run.dispatchState = "cleanup-pending";
@@ -489,9 +489,9 @@ async function cleanupVerificationRun(
   const output = await jobs.execute(run.dispatchId, { action: "output", job_id: resolved });
   captureEvidence(run, output);
   if (!jobs.attest || !(await jobs.attest(run, identity)))
-    throw new Error("Verification cleanup evidence attestation unavailable; retain logs");
+    throw new Error("Verification cleanup evidence attestation unavailable. Retain logs");
   run.evidenceCaptured = true;
-  if (!durable) throw new Error("Evidence persistence failed; terminal job retained for recovery");
+  if (!durable) throw new Error("Evidence persistence failed. Terminal job retained for recovery");
   persist(); // Literal supervisor evidence is durable BEFORE any destructive removal.
   const reaped = await jobs.execute(run.dispatchId, { action: "reap", job_id: resolved });
   if (reaped?.isError) throw new Error("Verification job cleanup refused");
@@ -550,8 +550,8 @@ export async function runVerification(
       const details = result?.details;
       if (result?.isError || !/^job-[a-f0-9]{24}$/.test(details?.job_id ?? ""))
         throw new Error(
-          "Verification job start unavailable or ambiguous; " +
-            "inspect owned jobs, never replay automatically",
+          "Verification job start unavailable or ambiguous. " +
+            "Inspect owned jobs, never replay automatically",
         );
       run.jobId = details.job_id;
       run.dispatchState = "observed";
@@ -588,7 +588,7 @@ export async function runVerification(
         throw new Error("Live supervisor attestation unavailable or evidence mismatched");
       run.evidenceCaptured = true;
       if (run.truncated)
-        run.error = "Literal verification streams were truncated; verification cannot pass";
+        run.error = "Literal verification streams were truncated. Verification cannot pass";
       if (signal?.aborted) run.status = "cancelled";
       else if (timeout.signal.aborted) run.status = "timed-out";
       if (run.status === "checking")
@@ -633,8 +633,8 @@ export async function runVerification(
       }
       if (!durable)
         throw new Error(
-          `Verification evidence persistence failed; ` +
-            `inspect retained job ${run.jobId ?? "(dispatch unconfirmed)"}`,
+          `Verification evidence persistence failed. ` +
+            `Inspect retained job ${run.jobId ?? "(dispatch unconfirmed)"}`,
         );
     }
     if (run.status !== "passed") break;

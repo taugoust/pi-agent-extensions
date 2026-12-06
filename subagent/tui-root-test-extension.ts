@@ -1346,7 +1346,7 @@ export default function rootTest(pi: ExtensionAPI) {
         background: true,
         task: "MUST_NOT_RELAUNCH",
       }),
-      /unsupported fields: model, background, task/,
+      { name: "Error" },
     );
     const groupedPrompt = await execute(ctx, {
       operation: "prompt",

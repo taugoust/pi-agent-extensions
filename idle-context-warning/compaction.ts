@@ -77,7 +77,7 @@ export function restoreFileTracking(event: SessionBeforeCompactEvent): void {
 }
 function reportFailure(ctx: ExtensionContext, error: unknown): void {
   try {
-    const message = `Compaction cancelled; no default-model fallback: ${String(
+    const message = `Compaction cancelled. No default-model fallback: ${String(
       error instanceof Error ? error.message : error,
     )
       .replace(/[\r\n]+/g, " ")
@@ -137,7 +137,7 @@ export async function beforeCompact(
           !sameRoutingProfile(requestProfile, profile)
         )
           throw new Error(
-            "Session routing changed during compaction; cancel and retry so native chunk " +
+            "Session routing changed during compaction. Cancel and retry so native chunk " +
               "planning uses matching model limits",
           );
       };

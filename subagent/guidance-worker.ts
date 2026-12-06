@@ -22,7 +22,7 @@ function physicalRuntimeEpoch(): string {
 }
 const runtimeEpoch = physicalRuntimeEpoch();
 const UNAVAILABLE =
-  "Owning coordinator guidance unavailable; no child-to-human fallback or answer replay";
+  "Owning coordinator guidance unavailable. No child-to-human fallback or answer replay";
 
 /** A rebind keeps the worker identity. Any other change makes the service stale. */
 function sameBinding(launchScope: GuidanceScope | undefined): boolean {
@@ -111,8 +111,8 @@ export default function guidanceWorker(pi: ExtensionAPI) {
         "with request_guidance, not questionnaire. " +
         "A nested coordinator uses guidance escalate when a decision exceeds its assignment. " +
         "Only genuine human preferences use questionnaire, which routes to the top-level human. " +
-        "Neither guidance nor questionnaire grants permission consent; " +
-        "use the existing permission channel.",
+        "Neither guidance nor questionnaire grants permission consent. " +
+        "Use the existing permission channel.",
     ],
     parameters: Type.Object(
       {

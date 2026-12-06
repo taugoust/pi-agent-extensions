@@ -535,7 +535,7 @@ export function registerGoalLifecycle(
       abortCurrentTurn(ctx);
       return {
         block: true,
-        reason: "Goal token budget is exhausted; only goal_complete is allowed during wrap-up.",
+        reason: "Goal token budget is exhausted. Only goal_complete is allowed during wrap-up.",
       };
     }
     if (!runtime.staleGoalToolCallsBlocked) return;
