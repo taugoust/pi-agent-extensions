@@ -142,8 +142,15 @@
   {
     "name": "the gate ignores its parent's death",
     "file": "launch.qnt",
-    "find": ["        val orphanGate = a.pane == PaneGate and not(a.ready)"],
-    "replace": ["        val orphanGate = false"],
+    "find": ["val orphanGate = a.epoch == s.epoch and a.pane == PaneGate and not(a.ready)"],
+    "replace": ["val orphanGate = false"],
     "test": "crashAfterManifestTest"
+  },
+  {
+    "name": "a later parent's failure survives its crash",
+    "file": "launch.qnt",
+    "find": ["m.set(n, a.with(\"failing\", false).with(\"pane\","],
+    "replace": ["m.set(n, a.with(\"failing\", a.failing).with(\"pane\","],
+    "test": "laterFailureCrashTest"
   }
 ]

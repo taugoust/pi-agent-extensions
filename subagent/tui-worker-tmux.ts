@@ -1,4 +1,5 @@
 import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
+import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -108,6 +109,7 @@ const STARTUP_READY_GRACE_MS = 60_000;
 const STARTUP_INSPECT_INTERVAL_MS = 2000;
 /** How long a failed worker gets to end after each stop step. */
 const STARTUP_STOP_GRACE_MS = 5000;
+
 type StartupProbe = { tries: number; answered: boolean; reportedReady: boolean };
 type StartupTimeoutReason =
   | "no-ready-report"
@@ -180,6 +182,22 @@ async function processEnds(pid: number, token: string, timeoutMs: number): Promi
   }
   return true;
 }
+/** Stop the exact launch process, not another process that reused its PID. */
+export async function stopLaunchProcess(
+  pid: number,
+  token: string,
+  graceMs = STARTUP_STOP_GRACE_MS,
+  exitAccepted = false,
+): Promise<void> {
+  if (!(await processIsAlive(pid, token))) return;
+  const steps = exitAccepted ? [undefined] : [];
+  for (const signal of [...steps, "SIGTERM", "SIGKILL"] as const) {
+    if (signal) await signalPaneGroup(pid, token, signal);
+    if (await processEnds(pid, token, graceMs)) return;
+  }
+  throw new Error("Worker did not exit after SIGKILL.");
+}
+
 /** Extra reads of a partial pane reply before inspection fails. */
 const PANE_REPLY_RETRIES = 3;
 const PANE_REPLY_RETRY_MS = 50;
@@ -346,13 +364,20 @@ export async function processIdentity(pid: number): Promise<string> {
 }
 /** Unlike identity reads used to verify tmux snapshots, a zombie is not live work. */
 export async function processIsAlive(pid: number, expectedToken: string): Promise<boolean> {
-  if (process.platform !== "linux") return false;
+  if (process.platform !== "linux")
+    throw new Error("Process identity is unavailable on this platform");
   try {
     const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const end = stat.lastIndexOf(")");
+    if (end < 0 || !stat.startsWith(`${pid} (`))
+      throw new Error("Process identity could not be read");
+    const fields = stat.slice(end + 2).split(" ");
+    if (!/^[A-Za-z]$/.test(fields[0] ?? "") || !/^\d+$/.test(fields[19] ?? ""))
+      throw new Error("Process identity could not be read");
     return fields[0] !== "Z" && fields[0] !== "X" && `${pid}:${fields[19]}` === expectedToken;
-  } catch {
-    return false;
+  } catch (error) {
+    if (processEntryGone(error)) return false;
+    throw error;
   }
 }
 
@@ -689,212 +714,232 @@ export class TuiWorkerTmux {
     return (await processIdentityStatus(placement.serverEpoch)) === "gone";
   }
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
-    const windowName = input.windowName ?? subagentTmuxName("");
-    const paneTitle = input.paneTitle ?? windowName;
-    if (
-      ![windowName, paneTitle].every(
-        (name) =>
-          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.trim() === name && name.length <= 32,
-      )
-    )
-      throw new Error("Invalid native TUI display name");
-    if (
-      input.parentDisposition === "full" ||
-      input.parentDisposition === "unavailable" ||
-      input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none")
-    )
-      throw new Error(
-        "Worker launcher mode does not match parent authority. Native fallback disabled",
-      );
-    if (!isAbsolute(input.launcher))
-      throw new Error("Worker launcher must be an absolute trusted executable");
-    const launcher = await realpath(input.launcher);
-    if (!launcher.startsWith("/nix/store/"))
-      throw new Error("Worker launcher must resolve to immutable Nix store executable");
-    await access(launcher, constants.X_OK);
-    const cwd = await realpath(input.cwd);
-    const worktreeRoot =
-      input.worktreeRoot === undefined ? undefined : await realpath(input.worktreeRoot);
-    if (input.worktreeRoot !== undefined && worktreeRoot !== resolve(input.worktreeRoot))
-      throw new Error("Provisioned worktree root physical identity changed before launch");
-    const activityCwd =
-      worktreeRoot ??
-      (input.activityCwd === undefined || input.activityCwd === input.cwd
-        ? cwd
-        : await realpath(input.activityCwd));
-    if (!pathWithin(activityCwd, cwd))
-      throw new Error("Worker launch cwd is outside its trusted effective checkout");
-    const store = new TuiWorkerStore(input.directory, true);
-    // Never reuse a committed launch gate or spawn a second Pi for an attempt.
-    // Reconnect through the existing manifest instead of retrying launch.
-    await writeFile(store.path("launch.lock"), "allocated\n", { flag: "wx", mode: 0o600 });
-    const caller = input.caller;
-    if ((await this.epoch(caller.socketPath)) !== caller.serverEpoch)
-      throw new Error("Calling tmux server changed");
-    const currentCaller = await this.locate(
-      caller.socketPath,
-      caller.paneId,
-      caller.ownershipNonce,
-    );
-    if (currentCaller.sessionId !== caller.sessionId)
-      throw new Error("Calling pane moved before launch");
-    const nonce = randomBytes(32).toString("hex");
-    const runtimeId = `tui-${randomBytes(12).toString("hex")}`;
-    const workerEpoch = randomBytes(16).toString("hex");
-    const controlSocket = join(store.directory, "control.sock");
-    const sessionFile = join(store.directory, "session.jsonl");
-    if (input.resumeSessionFile) {
-      await copyFile(input.resumeSessionFile, sessionFile, constants.COPYFILE_EXCL);
-      await chmod(sessionFile, 0o600);
-    } else {
-      // Pi preserves permissions when opening an existing --session path; if
-      // left absent, its default create mode may be group/world-readable.
-      await writeFile(sessionFile, "", { flag: "wx", mode: 0o600 });
-    }
-    const manifestPath = store.path("manifest.json");
-    const extension =
-      input.workerExtension ?? fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
-    const argv = [launcher, "--session", sessionFile, "--extension", extension];
-    // New tasks arrive with their configured model resolved by the router.
-    // Legacy resumes without a recorded model must retain Pi's session choice.
-    if (input.model) argv.push("--model", input.model);
-    if (input.systemPrompt) {
-      const promptPath = store.path("system-prompt.txt");
-      await writeFile(promptPath, input.systemPrompt, { flag: "wx", mode: 0o600 });
-      argv.push("--append-system-prompt", promptPath);
-    }
-    if (input.tools)
-      argv.push(
-        "--tools",
-        [
-          ...new Set([
-            ...input.tools,
-            "notify_parent",
-            "task_outcome",
-            "request_guidance",
-            "guidance",
-          ]),
-        ].join(","),
-      );
-    // Fresh child-local authority is supplied by immutable launcher. Never reuse
-    // parent's relay capability or accidentally inherit full supervisor markers.
-    const stateEnvironment = workerStateEnvironment();
-    const remove = [
-      ...stateEnvironment.remove,
-      "AGENTSH_PERMISSION_GATE_SOCKET",
-      "PI_SUBAGENT_PERMISSION_SOCKET",
-      "PI_SUBAGENT_PERMISSION_TOKEN",
-      "PI_SUBAGENT_OUTCOME_PATH",
-      "AGENTSH_SESSION_SUPERVISOR",
-      "AGENTSH_CHILD_CAPABILITY",
-      "AGENTSH_APPROVAL_UI_SOCKET",
-      "PI_AGENTSH_ENABLE",
-      "PI_AGENTSH_MOCK_SUPERVISOR",
-      "PI_SUPERVISED",
-      "PI_AUTO",
-      "PI_AGENTSH_REMOTE",
-      "PI_AGENTSH_READ_MODE",
-      "PI_SESSION_ROUTING_FILE",
-      "PI_SESSION_ROUTING_OWNER_SESSION",
-      "PI_DEDICATED_GOAL_BINDING",
-    ];
-    const routing = input.routingEnvironment ?? {};
-    if (
-      Object.keys(routing).some(
-        (key) => !["PI_SESSION_ROUTING_FILE", "PI_SESSION_ROUTING_OWNER_SESSION"].includes(key),
-      )
-    )
-      throw new Error("Invalid private routing environment");
-    const identityEnv: Record<string, string> = {
-      ...guidanceLaunchEnvironment({
-        ownerSessionId: input.ownerSessionId,
-        taskId: input.taskId,
-        childId: input.childId,
-        attempt: input.attempt,
-        workerEpoch,
-      }),
-      // Use caller state roots, not values retained by the tmux server.
-      ...stateEnvironment.forward,
-      // Lets this worker's prompts reach the main session instead of its unwatched pane.
-      ...rootPromptEnvironment(),
-      ...routing,
-      [TUI_WORKER_MANIFEST_ENV]: manifestPath,
-      PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,
-      PI_TUI_WORKER_LAUNCHER: launcher,
-      PI_SUBAGENT_ID: input.childId,
-      PI_DEDICATED_GOAL_CHILD: input.assignedGoal ? "1" : "0",
-      PI_SUBAGENT_CANONICAL_NAMES: input.displayName ? "1" : "",
-      PI_SUBAGENT_NAME_WINDOW: input.nameWindow === false ? "0" : "1",
-      PI_SUBAGENT_NAME:
-        input.displayName ??
-        paneTitle.replace(/^agt-/, "").replace(/-/g, " ").split(/\s+/).slice(0, 4).join(" "),
+    let paneRequested = false;
+    const requestPane = () => {
+      paneRequested = true;
     };
-    const identity = { ...input, runtimeId, controlSocket };
-    for (const [key, name] of Object.entries(TUI_WORKER_DISCOVERY_ENV))
-      identityEnv[name] = String(identity[key as keyof typeof identity]);
-    const command = [
-      "env",
-      ...remove.flatMap((name) => ["-u", name]),
-      ...Object.entries(identityEnv).map(([k, v]) => `${k}=${v}`),
-      ...argv,
-    ]
-      .map(quote)
-      .join(" ");
-    const gate = store.path("launch-ready");
-    // No Pi executes until its manifest and pane ownership are committed. Parent
-    // death before commit leaves a bounded, non-executing launch shell.
-    // The marker is part of tmux's initial pane_start_command, unlike options
-    // written after new-window. Paseo can classify the gate shell before Pi imports.
-    const intentPath = store.path("launch-intent.json");
-    const marker = `${Buffer.from(intentPath).toString("base64url")}.${nonce}`;
-    const abort = store.path("launch-abort");
-    const shell = launchGateShell({
-      marker,
-      ready: gate,
-      abort,
-      ownerPid: process.pid,
-      command,
-    });
-    atomicPrivateJson(intentPath, {
-      schemaVersion: 1,
-      command: shell,
-      groupId: input.groupId,
-      childId: input.childId,
-      nonce,
-      runtimeId,
-      socketPath: caller.socketPath,
-      serverEpoch: caller.serverEpoch,
-      ownerPid: process.pid,
-      ownerToken: await processIdentity(process.pid),
-      presentation: input.foreground ? "foreground-staged" : "background",
-    });
     try {
-      return await this.commitLaunch(input, {
-        caller,
-        store,
-        gate,
-        shell,
-        cwd,
+      const windowName = input.windowName ?? subagentTmuxName("");
+      const paneTitle = input.paneTitle ?? windowName;
+      if (
+        ![windowName, paneTitle].every(
+          (name) =>
+            /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.trim() === name && name.length <= 32,
+        )
+      )
+        throw new Error("Invalid native TUI display name");
+      if (
+        input.parentDisposition === "full" ||
+        input.parentDisposition === "unavailable" ||
+        input.launchMode !== (input.parentDisposition === "guard-only" ? "guard-only" : "none")
+      )
+        throw new Error(
+          "Worker launcher mode does not match parent authority. Native fallback disabled",
+        );
+      if (!isAbsolute(input.launcher))
+        throw new Error("Worker launcher must be an absolute trusted executable");
+      const launcher = await realpath(input.launcher);
+      if (!launcher.startsWith("/nix/store/"))
+        throw new Error("Worker launcher must resolve to immutable Nix store executable");
+      await access(launcher, constants.X_OK);
+      const cwd = await realpath(input.cwd);
+      const worktreeRoot =
+        input.worktreeRoot === undefined ? undefined : await realpath(input.worktreeRoot);
+      if (input.worktreeRoot !== undefined && worktreeRoot !== resolve(input.worktreeRoot))
+        throw new Error("Provisioned worktree root physical identity changed before launch");
+      const activityCwd =
+        worktreeRoot ??
+        (input.activityCwd === undefined || input.activityCwd === input.cwd
+          ? cwd
+          : await realpath(input.activityCwd));
+      if (!pathWithin(activityCwd, cwd))
+        throw new Error("Worker launch cwd is outside its trusted effective checkout");
+      const store = new TuiWorkerStore(input.directory, true);
+      // Never reuse a committed launch gate or spawn a second Pi for an attempt.
+      // Reconnect through the existing manifest instead of retrying launch.
+      await writeFile(store.path("launch.lock"), "allocated\n", { flag: "wx", mode: 0o600 });
+      const caller = input.caller;
+      if ((await this.epoch(caller.socketPath)) !== caller.serverEpoch)
+        throw new Error("Calling tmux server changed");
+      const currentCaller = await this.locate(
+        caller.socketPath,
+        caller.paneId,
+        caller.ownershipNonce,
+      );
+      if (currentCaller.sessionId !== caller.sessionId)
+        throw new Error("Calling pane moved before launch");
+      const nonce = randomBytes(32).toString("hex");
+      const runtimeId = `tui-${randomBytes(12).toString("hex")}`;
+      const workerEpoch = randomBytes(16).toString("hex");
+      const controlSocket = join(store.directory, "control.sock");
+      const sessionFile = join(store.directory, "session.jsonl");
+      if (input.resumeSessionFile) {
+        await copyFile(input.resumeSessionFile, sessionFile, constants.COPYFILE_EXCL);
+        await chmod(sessionFile, 0o600);
+      } else {
+        // Pi preserves permissions when opening an existing --session path; if
+        // left absent, its default create mode may be group/world-readable.
+        await writeFile(sessionFile, "", { flag: "wx", mode: 0o600 });
+      }
+      const manifestPath = store.path("manifest.json");
+      const extension =
+        input.workerExtension ??
+        fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
+      const argv = [launcher, "--session", sessionFile, "--extension", extension];
+      // New tasks arrive with their configured model resolved by the router.
+      // Legacy resumes without a recorded model must retain Pi's session choice.
+      if (input.model) argv.push("--model", input.model);
+      if (input.systemPrompt) {
+        const promptPath = store.path("system-prompt.txt");
+        await writeFile(promptPath, input.systemPrompt, { flag: "wx", mode: 0o600 });
+        argv.push("--append-system-prompt", promptPath);
+      }
+      if (input.tools)
+        argv.push(
+          "--tools",
+          [
+            ...new Set([
+              ...input.tools,
+              "notify_parent",
+              "task_outcome",
+              "request_guidance",
+              "guidance",
+            ]),
+          ].join(","),
+        );
+      // Fresh child-local authority is supplied by immutable launcher. Never reuse
+      // parent's relay capability or accidentally inherit full supervisor markers.
+      const stateEnvironment = workerStateEnvironment();
+      const remove = [
+        ...stateEnvironment.remove,
+        "AGENTSH_PERMISSION_GATE_SOCKET",
+        "PI_SUBAGENT_PERMISSION_SOCKET",
+        "PI_SUBAGENT_PERMISSION_TOKEN",
+        "PI_SUBAGENT_OUTCOME_PATH",
+        "AGENTSH_SESSION_SUPERVISOR",
+        "AGENTSH_CHILD_CAPABILITY",
+        "AGENTSH_APPROVAL_UI_SOCKET",
+        "PI_AGENTSH_ENABLE",
+        "PI_AGENTSH_MOCK_SUPERVISOR",
+        "PI_SUPERVISED",
+        "PI_AUTO",
+        "PI_AGENTSH_REMOTE",
+        "PI_AGENTSH_READ_MODE",
+        "PI_SESSION_ROUTING_FILE",
+        "PI_SESSION_ROUTING_OWNER_SESSION",
+        "PI_DEDICATED_GOAL_BINDING",
+      ];
+      const routing = input.routingEnvironment ?? {};
+      if (
+        Object.keys(routing).some(
+          (key) => !["PI_SESSION_ROUTING_FILE", "PI_SESSION_ROUTING_OWNER_SESSION"].includes(key),
+        )
+      )
+        throw new Error("Invalid private routing environment");
+      const identityEnv: Record<string, string> = {
+        ...guidanceLaunchEnvironment({
+          ownerSessionId: input.ownerSessionId,
+          taskId: input.taskId,
+          childId: input.childId,
+          attempt: input.attempt,
+          workerEpoch,
+        }),
+        // Use caller state roots, not values retained by the tmux server.
+        ...stateEnvironment.forward,
+        // Lets this worker's prompts reach the main session instead of its unwatched pane.
+        ...rootPromptEnvironment(),
+        ...routing,
+        [TUI_WORKER_MANIFEST_ENV]: manifestPath,
+        PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,
+        PI_TUI_WORKER_LAUNCHER: launcher,
+        PI_SUBAGENT_ID: input.childId,
+        PI_DEDICATED_GOAL_CHILD: input.assignedGoal ? "1" : "0",
+        PI_SUBAGENT_CANONICAL_NAMES: input.displayName ? "1" : "",
+        PI_SUBAGENT_NAME_WINDOW: input.nameWindow === false ? "0" : "1",
+        PI_SUBAGENT_NAME:
+          input.displayName ??
+          paneTitle.replace(/^agt-/, "").replace(/-/g, " ").split(/\s+/).slice(0, 4).join(" "),
+      };
+      const identity = { ...input, runtimeId, controlSocket };
+      for (const [key, name] of Object.entries(TUI_WORKER_DISCOVERY_ENV))
+        identityEnv[name] = String(identity[key as keyof typeof identity]);
+      const command = [
+        "env",
+        ...remove.flatMap((name) => ["-u", name]),
+        ...Object.entries(identityEnv).map(([k, v]) => `${k}=${v}`),
+        ...argv,
+      ]
+        .map(quote)
+        .join(" ");
+      const gate = store.path("launch-ready");
+      // No Pi executes until its manifest and pane ownership are committed. Parent
+      // death before commit leaves a bounded, non-executing launch shell.
+      // The marker is part of tmux's initial pane_start_command, unlike options
+      // written after new-window. Paseo can classify the gate shell before Pi imports.
+      const intentPath = store.path("launch-intent.json");
+      const marker = `${Buffer.from(intentPath).toString("base64url")}.${nonce}`;
+      const abort = store.path("launch-abort");
+      const shell = launchGateShell({
+        marker,
+        ready: gate,
+        abort,
+        ownerPid: process.pid,
+        command,
+      });
+      atomicPrivateJson(intentPath, {
+        schemaVersion: 1,
+        launchToken: nonce,
+        command: shell,
+        groupId: input.groupId,
+        childId: input.childId,
         nonce,
         runtimeId,
-        workerEpoch,
-        controlSocket,
-        sessionFile,
-        windowName,
-        paneTitle,
-        activityCwd,
+        socketPath: caller.socketPath,
+        serverEpoch: caller.serverEpoch,
+        ownerPid: process.pid,
+        ownerToken: await processIdentity(process.pid),
+        presentation: input.foreground ? "foreground-staged" : "background",
       });
+      try {
+        return await this.commitLaunch(
+          input,
+          {
+            caller,
+            store,
+            gate,
+            shell,
+            cwd,
+            nonce,
+            runtimeId,
+            workerEpoch,
+            controlSocket,
+            sessionFile,
+            windowName,
+            paneTitle,
+            activityCwd,
+          },
+          requestPane,
+        );
+      } catch (error) {
+        // Release the gate shell now instead of leaving it to wait for the ceiling.
+        await writeFile(abort, "abort\n", { mode: 0o600 }).catch(() => undefined);
+        throw error;
+      }
     } catch (error) {
-      // Release the gate shell now instead of leaving it to wait for the ceiling.
-      await writeFile(abort, "abort\n", { mode: 0o600 }).catch(() => undefined);
+      if (!paneRequested && (error as NodeJS.ErrnoException)?.code !== "EEXIST")
+        throw new LaunchFailedBeforeProcess(error);
       throw error;
     }
   }
-  private async commitLaunch(input: TuiWorkerLaunch, launch: LaunchCommit) {
+  private async commitLaunch(
+    input: TuiWorkerLaunch,
+    launch: LaunchCommit,
+    requestPane: () => void,
+  ) {
     const { caller, store, gate, shell, cwd, nonce, runtimeId, workerEpoch } = launch;
     const { controlSocket, sessionFile, windowName, paneTitle, activityCwd } = launch;
     let paneId: string;
-    const format = "#{pane_id}";
+    const format = "#{pane_id} #{pane_pid}";
     if (input.groupWindowId) {
       if (!/^@[0-9]+$/.test(input.groupWindowId)) throw new Error("Invalid group window");
       const group = await this.run(caller.socketPath, [
@@ -905,9 +950,9 @@ export class TuiWorkerTmux {
         GROUP,
       ]);
       if (group !== input.groupId) throw new Error("Refusing foreign group window");
+      requestPane();
       paneId = await this.run(caller.socketPath, [
         "split-window",
-        "-d",
         "-P",
         "-F",
         format,
@@ -916,6 +961,17 @@ export class TuiWorkerTmux {
         "-c",
         cwd,
         shell,
+        ";",
+        "set-option",
+        "-p",
+        "-t",
+        input.groupWindowId,
+        "@pi-launch",
+        nonce,
+        ";",
+        "last-pane",
+        "-t",
+        input.groupWindowId,
       ]);
     } else if (input.foreground) {
       const occupied = new Set(
@@ -928,6 +984,7 @@ export class TuiWorkerTmux {
           occupied,
         );
         try {
+          requestPane();
           paneId = await this.run(caller.socketPath, [
             "new-session",
             "-d",
@@ -945,6 +1002,13 @@ export class TuiWorkerTmux {
             "-y",
             "35",
             shell,
+            ";",
+            "set-option",
+            "-p",
+            "-t",
+            `=${sessionName}:`,
+            "@pi-launch",
+            nonce,
           ]);
           break;
         } catch (error) {
@@ -954,6 +1018,9 @@ export class TuiWorkerTmux {
       }
       if (!paneId) throw new Error("Tmux readable session alias collisions exhausted");
     } else {
+      const temporaryName = `pi-launch-${nonce}`;
+      const target = `${caller.sessionId}:${temporaryName}`;
+      requestPane();
       paneId = await this.run(caller.socketPath, [
         "new-window",
         "-d",
@@ -963,21 +1030,39 @@ export class TuiWorkerTmux {
         "-t",
         `${caller.sessionId}:`,
         "-n",
-        windowName,
+        temporaryName,
         "-c",
         cwd,
         shell,
+        ";",
+        "set-option",
+        "-p",
+        "-t",
+        target,
+        "@pi-launch",
+        nonce,
+        ";",
+        "rename-window",
+        "-t",
+        target,
+        windowName,
       ]);
     }
+    const [createdPaneId, createdPid] = paneId.split(" ");
+    paneId = createdPaneId;
     if (!/^%[0-9]+$/.test(paneId)) throw new Error("Invalid launched pane identity");
+    const panePid = Number(createdPid);
+    if (!Number.isSafeInteger(panePid) || panePid < 1)
+      throw new Error("Invalid launched process identity");
     const placement = await this.locate(caller.socketPath, paneId, nonce);
     if (placement.serverEpoch !== caller.serverEpoch)
       throw new Error("Tmux server changed during worker launch");
-    const panePid = Number(
-      await this.run(caller.socketPath, ["display-message", "-p", "-t", paneId, "#{pane_pid}"]),
-    );
     const paneProcessToken = await processIdentity(panePid);
-    atomicPrivateJson(store.path("launch-pane.json"), placement);
+    atomicPrivateJson(store.path("launch-pane.json"), {
+      ...placement,
+      panePid,
+      paneProcessToken,
+    });
     // Freeze only newly allocated presentation; never rename joined/live windows.
     if (!input.groupWindowId) {
       await this.run(caller.socketPath, [
@@ -1289,25 +1374,83 @@ export class TuiWorkerTmux {
         "Launch artifacts were retained.",
     );
   }
-  /**
-   * Ends a worker whose launch failed, so no Pi is left running without an owner.
-   * Such a worker never accepted a task. It is asked to exit, then its pane's process
-   * group is signalled, and its dead pane is removed. Liveness comes from /proc, not
-   * tmux, because a slow tmux server is a common cause of the failed start.
-   */
+  /** Stop a failed launch and wait for its process to end before reading its receipt. */
   async stopFailedStartup(manifest: TuiWorkerManifest, graceMs = STARTUP_STOP_GRACE_MS) {
     const { panePid, paneProcessToken } = manifest;
     if (!panePid || !paneProcessToken) throw new Error("Worker process identity is unknown.");
-    if (await processIsAlive(panePid, paneProcessToken)) {
-      // A worker that accepted the exit request gets time to end on its own.
-      const steps = (await requestWorkerExit(manifest)) ? [undefined] : [];
-      for (const signal of [...steps, "SIGTERM", "SIGKILL"] as const) {
-        if (signal) await signalPaneGroup(panePid, paneProcessToken, signal);
-        if (await processEnds(panePid, paneProcessToken, graceMs)) break;
-        if (signal === "SIGKILL") throw new Error("Worker did not exit after SIGKILL.");
-      }
-    }
+    const exitAccepted =
+      (await processIsAlive(panePid, paneProcessToken)) && (await requestWorkerExit(manifest));
+    await stopLaunchProcess(panePid, paneProcessToken, graceMs, exitAccepted);
     await this.removeDeadPane(manifest).catch(() => undefined);
+  }
+  async stopUncommittedStartup(directory: string): Promise<void> {
+    const store = new TuiWorkerStore(directory);
+    await readdir(directory);
+    let pane: { panePid?: number; paneProcessToken?: string } | undefined;
+    try {
+      pane = readPrivateJson(store.path("launch-pane.json")) as typeof pane;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (pane?.panePid !== undefined || pane?.paneProcessToken !== undefined) {
+      if (
+        !Number.isSafeInteger(pane.panePid) ||
+        (pane.panePid ?? 0) < 1 ||
+        typeof pane.paneProcessToken !== "string" ||
+        !/^[a-zA-Z0-9:._-]{1,256}$/.test(pane.paneProcessToken)
+      )
+        throw new Error("Launch process identity is unknown");
+      await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
+      await stopLaunchProcess(pane.panePid!, pane.paneProcessToken);
+      return;
+    }
+    let intent: unknown;
+    try {
+      intent = readPrivateJson(store.path("launch-intent.json"));
+    } catch (error) {
+      // Intent is a durable fence before every pane request, not a record made afterward.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !pane) return;
+      throw error;
+    }
+    await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
+    const found = await this.findLaunchPane(intent);
+    if (found) await stopLaunchProcess(found.pid, found.token);
+  }
+  private async findLaunchPane(
+    value: unknown,
+  ): Promise<{ pid: number; token: string } | undefined> {
+    const intent = value as { launchToken?: string; socketPath?: string; serverEpoch?: string };
+    if (
+      !intent ||
+      typeof intent.launchToken !== "string" ||
+      !/^[a-f0-9]{64}$/.test(intent.launchToken) ||
+      typeof intent.socketPath !== "string" ||
+      !isAbsolute(intent.socketPath) ||
+      typeof intent.serverEpoch !== "string"
+    )
+      throw new Error("Launch server identity is unknown");
+    if ((await this.epoch(intent.socketPath)) !== intent.serverEpoch)
+      throw new Error("Launch server identity changed");
+    const panes = await this.run(intent.socketPath, [
+      "list-panes",
+      "-a",
+      "-F",
+      "#{@pi-launch} #{pane_pid} #{pane_dead}",
+    ]);
+    if ((await this.epoch(intent.socketPath)) !== intent.serverEpoch)
+      throw new Error("Launch server identity changed");
+    const matches = panes
+      .split("\n")
+      .map((line) => line.split(" "))
+      .filter(([token]) => token === intent.launchToken);
+    if (matches.length === 0) return;
+    if (matches.length !== 1) throw new Error("Launch pane identity is not unique");
+    const [, pidText, dead] = matches[0];
+    if (dead === "1") return;
+    const pid = Number(pidText);
+    if (dead !== "0" || !Number.isSafeInteger(pid) || pid < 1)
+      throw new Error("Launch pane process identity is unknown");
+    return { pid, token: await processIdentity(pid) };
   }
   /** Removes an owned pane only after its process ended. Best effort. */
   private async removeDeadPane(manifest: TuiWorkerManifest) {

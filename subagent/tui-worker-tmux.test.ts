@@ -62,22 +62,22 @@ for (const foreground of [false, true]) {
           assert.equal(intent.ownerToken, await processIdentity(process.pid));
           assert.equal(intent.serverEpoch, "1:2");
           assert.equal(intent.socketPath, "/tmp/fake");
+          const command = args[args.indexOf(";") - 1];
+          assert.equal(intent.launchToken, intent.nonce);
           assert.equal(
             intent.command,
-            args.at(-1),
+            command,
             "intent binds the entire shell command, not only its marker",
           );
           assert.ok(
-            args
-              .at(-1)
-              ?.startsWith(
-                `PASEO_MANAGED_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.` +
-                  `${intent.nonce}; `,
-              ),
+            command?.startsWith(
+              `PASEO_MANAGED_LAUNCH=${Buffer.from(intentPath).toString("base64url")}.` +
+                `${intent.nonce}; `,
+            ),
             "initial tmux command carries the already-published launch identity",
           );
           await assert.rejects(readFile(join(root, "manifest.json")), { code: "ENOENT" });
-          return "%42";
+          return `%42 ${process.pid}`;
         }
         if (args.at(-1) === "#{pane_pid}") return String(process.pid);
         if (args.at(-1) === "#{pid}") return String(process.pid);
@@ -131,6 +131,9 @@ for (const foreground of [false, true]) {
         assert.match(command, /PI_TUI_WORKER_STATE_ROOT=\/parent\/workers/);
         assert.doesNotMatch(command, /stale\/tmux|stale-owner/);
         assert.equal(manifest.ownerSessionId, "owner");
+        const savedPane = JSON.parse(await readFile(join(root, "launch-pane.json"), "utf8"));
+        assert.equal(savedPane.panePid, manifest.panePid);
+        assert.equal(savedPane.paneProcessToken, manifest.paneProcessToken);
         const before = calls.length;
         await assert.rejects(
           backend.launch({
@@ -190,7 +193,7 @@ test(
       if (args[0] === "new-window") {
         await unlink(alias);
         await symlink(retarget, alias);
-        return "%42";
+        return `%42 ${process.pid}`;
       }
       if (args.at(-1) === "#{pane_pid}" || args.at(-1) === "#{pid}") return String(process.pid);
       return "";
@@ -589,8 +592,8 @@ test("worker launch commands override stale roots and retain nested inheritance"
     });
     (backend as any).run = async (_socket: string, args: string[]) => {
       if (args[0] === "new-window") {
-        commands.push(args.at(-1)!);
-        return "%42";
+        commands.push(args[args.indexOf(";") - 1]);
+        return `%42 ${process.pid}`;
       }
       if (args[0] === "display-message") return String(process.pid);
       return "";
