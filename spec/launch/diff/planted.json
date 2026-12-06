@@ -72,11 +72,12 @@
     "why": "A no-effect resume copies the empty failed session instead of its original source."
   },
   {
-    "id": "adopt-keeps-launching",
-    "file": "subagent/launch-record.ts",
-    "find": "launch: { rec: \"failed\", started: false, noEffect: true }, failing: false",
-    "replace": "launch: state.launch, failing: false",
-    "why": "Adopt leaves a stopped launch undecided."
+    "id": "observe-keeps-uncommitted",
+    "file": "subagent/tui-native.ts",
+    "find": "if (!c.started) {\n      c.state = \"failed\";",
+    "replace": "if (!c.started) {\n      c.state = \"launching\";",
+    "adapters": ["tui"],
+    "why": "A stopped child remains launching in its manager after its record says it failed."
   },
   {
     "id": "observe-resends-unready",
