@@ -1609,7 +1609,7 @@ export class TuiWorkerTmux {
     await (await this.jobManager()).cancelDeadSessionWithAdoptedCleanup(sessionId, confirm);
   }
 
-  private async reapDeadJobs(
+  private async reapDeadJobsWithAdoptedCleanup(
     manifest: TuiWorkerManifest,
     confirmAdoptedCleanup?: NonNullable<
       Parameters<BackgroundJobManager["cancelDeadSessionWithAdoptedCleanup"]>[1]
@@ -1617,6 +1617,10 @@ export class TuiWorkerTmux {
   ): Promise<void> {
     if (confirmAdoptedCleanup)
       await this.cancelDeadJobsWithAdoptedCleanup(manifest, confirmAdoptedCleanup);
+    await this.reapDeadJobs(manifest);
+  }
+
+  private async reapDeadJobs(manifest: TuiWorkerManifest): Promise<void> {
     await runningWorkerJobs(manifest.sessionFile, true);
     const sessionId = await workerJobSessionId(manifest.sessionFile, true);
     if (!sessionId) return;
@@ -1739,7 +1743,7 @@ export class TuiWorkerTmux {
         if (!options.force || !(await this.paneIsGone(manifest))) throw error;
         await verifyCleanupOrForce();
         await options.beforeRemove?.();
-        await this.reapDeadJobs(manifest, options.confirmAdoptedCleanup);
+        await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
         atomicPrivateJson(store.path("reaped.json"), {
           workerEpoch: manifest.workerEpoch,
           paneId: requiredPlacement(manifest).paneId,
@@ -1767,7 +1771,7 @@ export class TuiWorkerTmux {
       if (panes.includes(requiredPlacement(manifest).paneId)) throw error;
       verifyCleanup();
       await options.beforeRemove?.();
-      await this.reapDeadJobs(manifest, options.confirmAdoptedCleanup);
+      await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
       atomicPrivateJson(store.path("reaped.json"), {
         ...intent,
         reapedAt: new Date().toISOString(),
@@ -1783,7 +1787,7 @@ export class TuiWorkerTmux {
       if (options.force) await verifyCleanupOrForce();
       else await verifyGoneCleanup();
       await options.beforeRemove?.();
-      await this.reapDeadJobs(manifest, options.confirmAdoptedCleanup);
+      await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
       atomicPrivateJson(store.path("reaped.json"), {
         workerEpoch: manifest.workerEpoch,
         paneId: requiredPlacement(manifest).paneId,
@@ -1847,7 +1851,7 @@ export class TuiWorkerTmux {
     // Guarded worktree reconciliation must finish (or audit a forced bypass)
     // while the retained coordinator pane is still available on failure.
     await options.beforeRemove?.();
-    await this.reapDeadJobs(manifest, options.confirmAdoptedCleanup);
+    await this.reapDeadJobsWithAdoptedCleanup(manifest, options.confirmAdoptedCleanup);
     // Reverify immediately before the sole destructive tmux operation.
     info = await this.inspect(manifest);
     if (!info.dead) throw new Error("Worker is active. Refusing reap");
