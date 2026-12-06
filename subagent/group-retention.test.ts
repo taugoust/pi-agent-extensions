@@ -181,7 +181,9 @@ test("restoration indexes retained summaries and target lookup loads only its gr
 test("cancelled pending children leave no directory after reap and retention", async () => {
   const { root, manager } = fixture();
   try {
-    const record = group(root, 1, { child: { state: "pending", reaped: false } });
+    const record = group(root, 1, {
+      child: { state: "pending", reaped: false, directory: join(root, "workers", "c".repeat(24)) },
+    });
     const child = record.children[0];
     mkdirSync(child.directory, { mode: 0o700 });
     manager.groups.set(record.id, record);
