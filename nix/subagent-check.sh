@@ -159,7 +159,16 @@ TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
 # Native TUI tests need TS transformation, including constructor parameter properties.
 # The real Pi, when supplied, uses a local provider: no model/API requests.
 mkdir -p "$workdir/tui-runtime"
-runtimeSources=(subagent shared workflows progress permission-gate background-job questionnaire)
+runtimeSources=(
+  subagent
+  shared
+  workflows
+  progress
+  permission-gate
+  background-job
+  questionnaire
+  idle-context-warning
+)
 for dir in "${runtimeSources[@]}"; do
   cp -R "$srcRoot/$dir" "$workdir/tui-runtime/"
 done
@@ -225,6 +234,7 @@ runtimeTests=(
   subagent/goal-attempt-reap.test.ts
   subagent/tui-worker-tmux-reap-policy.test.ts
   subagent/tui-worker-extension.test.ts
+  subagent/tui-worker-idle.test.ts
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/headless-foreground.test.ts

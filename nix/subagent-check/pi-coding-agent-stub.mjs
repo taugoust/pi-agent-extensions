@@ -6,6 +6,9 @@ export function getAgentDir() {
     throw new Error("Tests must pass an isolated agent directory");
   return process.env.PI_SUBAGENT_TEST_AGENT_DIR;
 }
+export async function compact() {
+  throw new Error("Native compaction is not available in the test double");
+}
 export class ProjectTrustStore {
   constructor(agentDir) {
     this.path = join(agentDir, "trust.json");

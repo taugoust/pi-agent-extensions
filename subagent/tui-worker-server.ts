@@ -40,6 +40,7 @@ export type TuiWorkerAdapter = {
   verificationJobs?(): VerificationJobs | undefined;
   canRun?(): boolean;
   permissionMode?(): boolean | undefined;
+  admitPrompt?(): Promise<"continue" | "cancel">;
   send(message: string, mode: "steer" | "follow_up", source?: "parent" | "user"): void;
   clearQueue?(): void | Promise<void>;
   abort(): void | Promise<void>;
@@ -112,6 +113,7 @@ export class TuiWorkerServer {
   private activityGeneration = 0;
   private runningGeneration = 0;
   private idleWaiters = new Set<() => void>();
+  private compactedPromptGeneration: number | undefined;
   preparingReap = false;
   private reapInterrupted = false;
   readonly store: TuiWorkerStore;
@@ -923,6 +925,9 @@ export class TuiWorkerServer {
   }
   async handle(r: TuiWorkerRequest): Promise<TuiWorkerResponse> {
     if (r.operation === "prompt" && r.acknowledgment === "enqueue") return this.enqueuePrompt(r);
+    // Admission holds the prompt queue until the parent answers this decision.
+    if (r.operation === "idle_decision" && this.idleDecisions.has(r.decisionRequestId))
+      return await this.dispatch(r);
     // Status/events always bypass mutation serialization. Cancellation also
     // bypasses while checks/reap are pending, including the interval before a
     // reap-triggered verification flight is installed.
@@ -1084,6 +1089,25 @@ export class TuiWorkerServer {
       this.failed = true;
     });
     return queued;
+  }
+  private async promptAdmissionBlocker(): Promise<string | undefined> {
+    const generation = this.runningGeneration;
+    const compacted = this.compactedPromptGeneration === generation;
+    this.compactedPromptGeneration = undefined;
+    if (!this.adapter.admitPrompt || !this.adapter.isIdle() || compacted) return;
+    try {
+      const admission = await this.adapter.admitPrompt();
+      if (admission !== "continue") return "Parent declined idle prompt admission";
+      if (this.closing || this.failed || this.cancelInProgress || this.sealed || this.preparingReap)
+        return "Worker control changed during idle prompt admission";
+      if (this.adapter.canRun?.() === false)
+        return "Worker command authority unavailable after idle prompt admission";
+      if (generation !== this.runningGeneration || !this.adapter.isIdle())
+        return "New worker activity started during idle prompt admission";
+      return this.assignedGoalPromptBlocker();
+    } catch (error) {
+      return `Idle prompt admission failed. ${promptFailureDetail(error)}`;
+    }
   }
   private async dispatch(r: TuiWorkerRequest, queuedPrompt = false): Promise<TuiWorkerResponse> {
     const fail = (code: string, message: string) => this.response(r, { ok: false, code, message });
@@ -1348,7 +1372,19 @@ export class TuiWorkerServer {
         await this.observeJobResult(r.params.action, (data as any)?.details);
         break;
       case "user_prompt":
-      case "prompt":
+      case "prompt": {
+        const blocker = await this.promptAdmissionBlocker();
+        if (blocker) {
+          const response = this.response(r, {
+            ok: false,
+            code: "unavailable",
+            receipt: "failed",
+            message: blocker,
+          });
+          this.state.receipts[receiptKey].response = response;
+          this.persist();
+          return response;
+        }
         if (r.operation === "user_prompt" || this.state.phase !== "ready")
           this.inhibitAutoContinuation();
         this.state.active = true;
@@ -1400,12 +1436,18 @@ export class TuiWorkerServer {
           r.operation === "user_prompt" ? "user" : "parent",
         );
         break;
+      }
       case "compact": {
+        const generation = this.runningGeneration;
+        this.compactedPromptGeneration = undefined;
         const reconcileActivity = this.reserveForCompaction();
         try {
           const compactResult = await this.adapter.compact!();
           if (compactResult?.compaction === "not-needed") data = compactResult;
           reconcileActivity();
+          // An explicit resume compaction already expresses the parent's choice.
+          if (generation === this.runningGeneration && this.adapter.isIdle())
+            this.compactedPromptGeneration = generation;
         } catch (error) {
           // A reported compaction failure is definitive: release the reservation
           // from live activity, and persist the failure as the terminal receipt.
