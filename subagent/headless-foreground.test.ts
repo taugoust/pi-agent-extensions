@@ -63,8 +63,8 @@ async function scaleLongTimeouts(run: () => Promise<void>) {
 }
 
 for (const stopReason of ["stop", "aborted", "error"]) {
-  for (const active of [true, false]) {
-    test(`dead unfinished run ignores ${stopReason} report (active=${active})`, async () => {
+  for (const phase of ["active", "queued", "dispatching"]) {
+    test(`dead ${phase} run ignores its earlier ${stopReason} report`, async () => {
       const root = await mkdtemp(join(tmpdir(), "headless-crashed-run-"));
       const store = new TuiWorkerStore(root, true);
       const manager: any = new HeadlessForegroundManager(
@@ -83,8 +83,8 @@ for (const stopReason of ["stop", "aborted", "error"]) {
       const report = store.report(1, { assistant: { stopReason } });
       const state = store.readState();
       state.lastReport = report;
-      state.active = active;
-      if (!active)
+      state.active = phase === "active";
+      if (phase !== "active")
         state.receipts["model:next-prompt"] = {
           digest: "fixture",
           response: {
@@ -95,6 +95,17 @@ for (const stopReason of ["stop", "aborted", "error"]) {
             data: { operation: "prompt", status: "queued" },
           },
         };
+      if (phase === "dispatching") {
+        delete state.receipts["model:next-prompt"].response;
+        state.events.push({
+          protocol: 1,
+          workerEpoch: identity.workerEpoch,
+          sequence: 2,
+          timestamp: new Date().toISOString(),
+          kind: "prompt_queued",
+          data: { requestId: "next-prompt" },
+        });
+      }
       store.writeState(state);
       const child: any = {
         directory: root,
@@ -124,7 +135,7 @@ for (const stopReason of ["stop", "aborted", "error"]) {
           stopReason,
         );
         state.active = false;
-        state.receipts = {};
+        state.receipts = { "model:unrelated-mutation": { digest: "fixture" } };
         store.writeState(state);
         await manager.observe(group, child);
         const expected =

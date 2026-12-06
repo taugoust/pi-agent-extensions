@@ -204,9 +204,16 @@ const active = (c: Child) =>
   ["pending", "running", "waiting-input", "waiting-permission"].includes(c.status);
 function unfinishedRun(state: WorkerState): boolean {
   if (state.active) return true;
-  return Object.values(state.receipts).some(({ response }) => {
-    const data = response?.data as { operation?: string } | undefined;
-    return response?.ok === true && response.receipt === "queued" && data?.operation === "prompt";
+  return Object.entries(state.receipts).some(([key, { response }]) => {
+    if (response) {
+      const data = response.data as { operation?: string } | undefined;
+      return response.ok && response.receipt === "queued" && data?.operation === "prompt";
+    }
+    // Dispatch replaces the queued receipt with intent before it marks the run active.
+    return state.events.some((event) => {
+      const data = event.data as { requestId?: string } | undefined;
+      return event.kind === "prompt_queued" && key === `model:${data?.requestId}`;
+    });
   });
 }
 /** How long one startup status call may take: 1, 2, 5, then 10 seconds. */
