@@ -1,0 +1,310 @@
+[
+  {
+    "move": "observeDeath",
+    "fields": [".workers.*.goal", ".workers.*.phase"],
+    "workers": ["Launching/Active->Lost/Paused"],
+    "class": "design change",
+    "disagreement": "D1"
+  },
+  {
+    "move": "observeDeath",
+    "fields": [".workers.*.phase"],
+    "workers": ["Running/Active->Lost/Active"],
+    "class": "design change",
+    "disagreement": "D1"
+  },
+  {
+    "move": "observeDeath",
+    "fields": [".workers.*.goal", ".workers.*.phase"],
+    "workers": ["Running/Active->Lost/Paused"],
+    "class": "design change",
+    "disagreement": "D1"
+  },
+  {
+    "move": "observeDeath",
+    "fields": [".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/Active->Finished/Active"],
+    "class": "design change",
+    "disagreement": "D1"
+  },
+  {
+    "move": "requestExit",
+    "fields": [".workers.*.phase"],
+    "workers": ["Waiting/Active->Cancelled/Active"],
+    "class": "design change",
+    "disagreement": "D1"
+  },
+  {
+    "move": "requestExit",
+    "fields": [".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/Active->Finished/Active"],
+    "class": "design change",
+    "disagreement": "D1"
+  },
+  {
+    "move": "goalBlock",
+    "fields": [".workers.*.goal", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Running/Active->Finished/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalBlock",
+    "fields": [".workers.*.goal", ".workers.*.phase"],
+    "workers": ["Running/Active->Waiting/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalLimit",
+    "fields": [".workers.*.goal", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Running/Active->Finished/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalLimit",
+    "fields": [".workers.*.goal", ".workers.*.phase"],
+    "workers": ["Running/Active->Waiting/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalLimit",
+    "fields": [".workers.*.goal", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/Active->Finished/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalLimit",
+    "fields": [".workers.*.goal"],
+    "workers": ["Waiting/Active->Waiting/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalPause",
+    "fields": [".workers.*.goal", ".workers.*.phase"],
+    "workers": ["Running/Active->Waiting/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalPause",
+    "fields": [".workers.*.goal", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/Active->Finished/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "goalPause",
+    "fields": [".workers.*.goal"],
+    "workers": ["Waiting/Active->Waiting/Paused"],
+    "class": "design change",
+    "disagreement": "D2"
+  },
+  {
+    "move": "reap",
+    "fields": [".trees.*.users", ".workers.*.pane", ".workers.*.phase"],
+    "workers": ["Cancelled/NoGoal->Reaped/NoGoal"],
+    "class": "design change",
+    "disagreement": "D3"
+  },
+  {
+    "move": "reap",
+    "fields": [".trees.*.users", ".workers.*.outcome", ".workers.*.pane", ".workers.*.phase"],
+    "workers": ["Finished/NoGoal->Reaped/NoGoal"],
+    "class": "design change",
+    "disagreement": "D3"
+  },
+  {
+    "move": "goalLimit",
+    "fields": [".workers.*.goal"],
+    "workers": ["Running/Active->Running/Paused"],
+    "class": "mapping limit",
+    "disagreement": "L1"
+  },
+  {
+    "move": "goalPause",
+    "fields": [".workers.*.goal"],
+    "workers": ["Running/Active->Running/Paused"],
+    "class": "mapping limit",
+    "disagreement": "L1"
+  },
+  {
+    "move": "abandon",
+    "fields": [".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/NoGoal->Cancelled/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "abandon",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Paused->Finished/Paused"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "jobFinish",
+    "fields": [".jobs.*.phase", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/NoGoal->Finished/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "jobNotify",
+    "fields": [".jobs.*.read"],
+    "workers": [],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "launchFail",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Active->Finished/Active"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "launchFail",
+    "fields": [".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Complete->Cancelled/Complete"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "launchFail",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Complete->Finished/Complete"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "launchFail",
+    "fields": [".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/NoGoal->Cancelled/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "launchFail",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/NoGoal->Finished/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "launchFail",
+    "fields": [".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Paused->Cancelled/Paused"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "notify",
+    "fields": [".workers.*.delivered"],
+    "workers": ["Waiting/Active->Waiting/Active"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "notify",
+    "fields": [".workers.*.delivered"],
+    "workers": ["Waiting/Complete->Waiting/Complete"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "notify",
+    "fields": [".workers.*.delivered"],
+    "workers": ["Waiting/NoGoal->Waiting/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "notify",
+    "fields": [".workers.*.delivered"],
+    "workers": ["Waiting/Paused->Waiting/Paused"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "observeDeath",
+    "fields": [".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/Complete->Finished/Complete"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "observeDeath",
+    "fields": [".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/NoGoal->Finished/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "goalComplete",
+    "fields": [".workers.*.goal", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Running/Active->Finished/Complete"],
+    "class": "design change",
+    "disagreement": "D6"
+  },
+  {
+    "move": "settle",
+    "fields": [".workers.*.goal", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Running/Active->Finished/Paused"],
+    "class": "design change",
+    "disagreement": "D4"
+  },
+  {
+    "move": "abandon",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/NoGoal->Finished/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "jobFinish",
+    "fields": [".jobs.*.phase"],
+    "workers": [],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "cancel",
+    "fields": [".jobs.*.phase", ".workers.*.outcome", ".workers.*.phase"],
+    "workers": ["Waiting/NoGoal->Finished/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "launchFail",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Paused->Finished/Paused"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "notify",
+    "fields": [".workers.*.delivered"],
+    "workers": ["Finished/NoGoal->Finished/NoGoal"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "abandon",
+    "fields": [".workers.*.outcome", ".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Complete->Finished/Complete"],
+    "class": "design change",
+    "disagreement": "D5"
+  },
+  {
+    "move": "abandon",
+    "fields": [".workers.*.outcome", ".workers.*.phase", ".workers.*.phase"],
+    "workers": ["Launching/NoGoal->Finished/NoGoal", "Waiting/Active->Cancelled/Active"],
+    "class": "design change",
+    "disagreement": "D5"
+  }
+]
