@@ -2233,14 +2233,19 @@ export class TuiNativeManager {
         if (cleanup) await reconcile();
         if (!c.launch && existsSync(c.directory)) {
           new TuiWorkerStore(c.directory);
-          const expected = join(this.root, "workers", c.childId.replace(/^subagent-child-/, ""));
+          const name = basename(c.directory);
+          const directory = lstatSync(c.directory);
           if (
-            c.directory !== expected ||
+            !/^[a-f0-9]{24}$/.test(name) ||
+            c.directory !== join(this.root, "workers", name) ||
             realpathSync(c.directory) !== c.directory ||
             readdirSync(c.directory).length
           )
             throw new Error("Unlaunched worker directory is not empty or has changed");
           await this.tmux.stopUncommittedStartup(c.directory);
+          const current = lstatSync(c.directory);
+          if (current.dev !== directory.dev || current.ino !== directory.ino)
+            throw new Error("Unlaunched worker directory changed before removal");
           rmdirSync(c.directory);
         }
       }
