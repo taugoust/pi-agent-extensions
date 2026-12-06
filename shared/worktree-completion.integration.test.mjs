@@ -918,6 +918,46 @@ test("empty untracked directory names its blocking path and late ignored output 
     assert.equal((await cleanup(f.host, task)).phase, "cleaned");
     await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
+test("reaped failed and cancelled attempts do not retain a ready checkout", () =>
+  fixture(async (f) => {
+    let status = "failed";
+    let reaped = true;
+    globalThis.__paeHarnessReadOnlyV1 = {
+      protocol: 1,
+      subagents: {
+        protocol: 1,
+        sessionId: owner,
+        list: async () => ({
+          state: "available",
+          sessionId: owner,
+          items: [{ taskId: task, childId: f.row.childId, attempt: 1, runtimeId: "runtime" }],
+        }),
+        sessionSource: async () => ({
+          taskId: task,
+          childId: f.row.childId,
+          attempt: 1,
+          runtimeId: "runtime",
+          cwd: f.path,
+          status,
+          reaped,
+        }),
+      },
+    };
+    try {
+      for (status of ["failed", "cancelled"])
+        assert.deepEqual(await currentOwnerWorktreeSafety(f.ctx, f.row), {
+          active: false,
+          retained: false,
+        });
+      reaped = false;
+      status = "failed";
+      const safety = await currentOwnerWorktreeSafety(f.ctx, f.row);
+      assert.equal(safety.active, true);
+      assert.equal(safety.retained, false);
+    } finally {
+      delete globalThis.__paeHarnessReadOnlyV1;
+    }
+  }));
 test("failed worker/crash evidence and unavailable verified source remain retained", () =>
   fixture(async (f) => {
     await mark(f.host, task, "Reviewed");
@@ -984,6 +1024,22 @@ const branchTip = async (f) =>
   (
     await git(["for-each-ref", "--format=%(objectname)", `refs/heads/${f.row.branch}`], f.repo)
   ).trim();
+test("merged cleanup retries after an advanced current tip reaches the default branch", () =>
+  fixture(async (f) => {
+    const head = await commitFile(f.path, "first");
+    await mark(f.host, task, "PR merged");
+    await requestMergedPrCleanup(f.host, task, { ...mergedPr(f.row.branch), head });
+    const tip = await commitFile(f.path, "later");
+    assert.ok((await cleanup(f.host, task)).blockedReason);
+    assert.ok(await fs.stat(f.path));
+    await git(["update-ref", "refs/remotes/origin/main", tip], f.repo);
+    await git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], f.repo);
+    const result = await cleanup(f.host, task);
+    assert.equal(result.phase, "cleaned");
+    assert.equal(result.branchOid, tip);
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+    assert.equal(await branchTip(f), "");
+  }));
 test("merged PR cleanup keeps a branch with commits past the merged head", () =>
   fixture(async (f) => {
     const head = await commitFile(f.path, "pushed");

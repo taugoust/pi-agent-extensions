@@ -68,6 +68,33 @@ test("explicit completion is required and completion alone never deletes", async
   assert.ok(blocked.blockedReason);
   assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
 });
+test("merged cleanup refreshes an advanced tip only after its current commits merge", async () => {
+  const f = fixture();
+  f.state.branchName = "feature/fixture";
+  f.state.branchIdentity = "c".repeat(64);
+  await markWorktreeComplete(f.host, "task", "Reviewed");
+  await requestMergedPrCleanup(f.host, "task", {
+    goalId: "goal",
+    repository: "github.com/o/r",
+    ref: "github.com/o/r#1",
+    branch: "feature/fixture",
+    head: "a".repeat(40),
+  });
+  f.state.branchOid = "b".repeat(40);
+  f.state.branchIdentity = "d".repeat(64);
+  let merged = false;
+  f.host.commitMerged = async (_owner, _task, oid, head) => {
+    if (head) return oid === "a".repeat(40);
+    return merged && oid === "b".repeat(40);
+  };
+  assert.ok((await cleanupCompletedWorktree(f.host, "task")).blockedReason);
+  assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
+  merged = true;
+  const result = await cleanupCompletedWorktree(f.host, "task");
+  assert.equal(result.phase, "cleaned");
+  assert.equal(result.branchOid, "b".repeat(40));
+  assert.deepEqual(f.counts(), { removed: 1, deleted: 1 });
+});
 test("completion adopts exact cleaned reap identity after the checkout is gone", async () => {
   const f = fixture();
   const snapshot = {
@@ -246,14 +273,14 @@ test("an old merged PR record without a head still loads and learns the head", a
   await assert.rejects(requestMergedPrCleanup(f.host, "task", { ...intent, head: "b".repeat(40) }));
   await assert.rejects(requestMergedPrCleanup(f.host, "task", { ...intent, head: "not-a-commit" }));
 });
-test("merged PR cleanup keeps a branch that is not in the merged head", async () => {
+test("automatic cleanup keeps the checkout and branch until all commits merge", async () => {
   const f = fixture();
   await markWorktreeComplete(f.host, "task", "PR merged");
   await requestMergedPrCleanup(f.host, "task", { ...intent, head: "c".repeat(40) });
   const kept = await cleanupCompletedWorktree(f.host, "task");
-  assert.equal(kept.phase, "worktree-removed");
+  assert.equal(kept.phase, "marked");
   assert.ok(kept.blockedReason);
-  assert.deepEqual(f.counts(), { removed: 1, deleted: 0 });
+  assert.deepEqual(f.counts(), { removed: 0, deleted: 0 });
 });
 test("cleanup without a merged PR does not ask whether the branch merged", async () => {
   const f = fixture();
