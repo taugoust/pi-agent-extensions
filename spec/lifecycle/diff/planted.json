@@ -18,8 +18,8 @@
   {
     "id": "lock-kept-after-error",
     "file": "shared/subagent-worktrees.ts",
-    "find": "return await action();\n      } finally {\n        await fs.rmdir(lock);",
-    "replace": "const v = await action();\nawait fs.rmdir(lock);\nreturn v;\n} finally {",
+    "find": "return await action();\n      } finally {\n        await release();",
+    "replace": "const v = await action();\nawait release();\nreturn v;\n} finally {",
     "adapters": ["worktrees"],
     "why": "A refused tree operation keeps its lock, so every later change of that tree fails."
   },

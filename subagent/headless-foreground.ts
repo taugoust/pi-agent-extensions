@@ -1223,19 +1223,17 @@ export class HeadlessForegroundManager {
         } else if (report.assistant?.stopReason === "aborted" || group.cancelled)
           nextStatus = "cancelled";
       }
-      if (
-        !state.active &&
-        state.lastReport &&
-        child.spec.verification?.length &&
-        state.verification?.status !== "passed"
-      ) {
-        nextStatus = "failed";
-        nextError =
-          `Runtime verification ${state.verification?.status ?? "unavailable"}. ` +
-          `Accepted delivery blocked`;
-      }
       const outcomePath = this.artifactPath(child, state.lastOutcome, "outcome");
       const outcome = outcomePath ? readPrivateJson(outcomePath) : undefined;
+      if (!state.active && nextStatus === "completed" && child.spec.verification?.length) {
+        if ((outcome as any)?.state !== "delivered") nextStatus = "waiting-input";
+        else if (state.verification?.status !== "passed") {
+          nextStatus = "failed";
+          nextError =
+            "Runtime verification is unavailable in headless execution. " +
+            "Use a native background task to run gates. Accepted delivery is blocked";
+        }
+      }
       const report = reportPath ? (readPrivateJson(reportPath) as any) : undefined;
       const requiresCompaction =
         Number.isFinite(report?.contextTokens) &&

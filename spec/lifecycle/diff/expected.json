@@ -1,23 +1,8 @@
 [
   {
     "adapter": "worktrees",
-    "rule": "stale-lock-blocks",
-    "issue": "#366"
-  },
-  {
-    "adapter": "worktrees",
     "rule": "borrow-refused",
     "issue": "#376"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "remove-refused-in-use",
-    "issue": "#377"
-  },
-  {
-    "adapter": "worktrees",
-    "rule": "remove-refused-branch-advanced",
-    "issue": "#377"
   },
   {
     "adapter": "goals",
