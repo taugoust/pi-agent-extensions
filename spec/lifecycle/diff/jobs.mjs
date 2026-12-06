@@ -186,6 +186,7 @@ async function build(root) {
     store: await load("store.js"),
     tmux: await load("tmux.js"),
     watchRunner: await load("watch-runner.mjs"),
+    completionRace: await load("completion-race.mjs"),
   };
 }
 
@@ -837,6 +838,20 @@ const moves = {
   // it. The model's notified flag is the job's durable notified marker.
   async jobNotify(t, step) {
     const j = step.picks.j;
+    if (!t.context.completionRaceChecked) {
+      t.context.completionRaceChecked = true;
+      const race = await t.modules.completionRace.completionRace();
+      if (race.saved > 1)
+        throw new Refused("completion-delivered-twice", { job: j, deliveries: race.saved });
+      const restored = await t.modules.completionRace.completionRace("restore");
+      console.log(`jobs two-Pi completion checks took ${race.elapsedMs + restored.elapsedMs} ms`);
+      if (restored.saved > 1)
+        throw new Refused("completion-delivered-twice", {
+          job: j,
+          deliveries: restored.saved,
+          restored: true,
+        });
+    }
     const job = t.jobs.get(j);
     const inst = t.instances.get(job.owner);
     const delivered = () =>
@@ -854,9 +869,9 @@ const moves = {
       return;
     }
     await pollOnce(inst);
-    // A completion delivered before won't come again, so only the marker can still appear.
+    // The producer writes its marker after the saved message acknowledges the wake.
     await waitFor(
-      () => delivered() > before || fs.existsSync(jobPath(t, job.id, "notified")),
+      () => fs.existsSync(jobPath(t, job.id, "notified")),
       before > 0 ? 1_000 : 12_000,
       50,
     );

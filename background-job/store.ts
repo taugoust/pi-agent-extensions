@@ -50,6 +50,12 @@ function isLockContention(error: unknown): boolean {
   );
 }
 
+type CompletionClaim = {
+  version: 1;
+  owner: LockOwner;
+  sessionFile?: string;
+};
+
 type LockOwner = {
   hostname: string;
   machineId: string;
@@ -376,6 +382,41 @@ async function writeAtomic(path: string, value: unknown): Promise<void> {
   }
 }
 
+async function savedCompletion(
+  sessionFile: string | undefined,
+  id: string,
+): Promise<boolean | undefined> {
+  if (!sessionFile) return undefined;
+  try {
+    const contents = await readFile(sessionFile, "utf8");
+    for (const line of contents.split("\n")) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line);
+      if (
+        entry.type === "custom_message" &&
+        entry.customType === "harness-state" &&
+        Array.isArray(entry.details?.updates) &&
+        entry.details.updates.some(
+          (update: any) => update.kind === "job" && update.id === id && update.completion === true,
+        )
+      )
+        return true;
+      if (
+        entry.type === "custom" &&
+        entry.customType === "harness-state-receipt" &&
+        ["delivered", "consumed"].includes(entry.data?.state) &&
+        entry.data?.update?.kind === "job" &&
+        entry.data.update.id === id &&
+        entry.data.update.completion === true
+      )
+        return true;
+    }
+    return false;
+  } catch {
+    return undefined;
+  }
+}
+
 export class JobStore {
   readonly runtimeRoot: string;
 
@@ -417,6 +458,7 @@ export class JobStore {
       | "stdout.log"
       | "stderr.log"
       | "notified"
+      | "delivery-claim.json"
       | "retrieved-at"
       | "read-lease.json"
       | "terminal.json",
@@ -637,6 +679,67 @@ export class JobStore {
   ): Promise<T> {
     const hash = createHash("sha256").update(key).digest("hex");
     return await this.withOwnedLockAt(join(this.jobsRoot, `.pane-lock-${hash}`), "pane", operation);
+  }
+
+  async claimDelivery(
+    id: string,
+    sessionId: string,
+    sessionFile: string | undefined,
+  ): Promise<"send" | "retry later" | "already delivered"> {
+    const root = globalThis as { __paeJobDeliveryTokenV1?: string };
+    const token = (root.__paeJobDeliveryTokenV1 ??= randomBytes(16).toString("hex"));
+    const owner = await this.createLockOwner();
+    owner.token = token;
+    return await this.withJobLock(id, async (assertOwned) => {
+      try {
+        await access(this.jobDir(id), constants.F_OK);
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ENOENT"
+          ? "already delivered"
+          : "retry later";
+      }
+      if (await this.isNotified(id)) return "already delivered";
+      const metadata = await this.readMetadata(id);
+      if (metadata.sessionId !== sessionId) return "already delivered";
+      let prior: CompletionClaim | undefined;
+      try {
+        const value = await readJson(this.path(id, "delivery-claim.json"));
+        if (!value || typeof value !== "object") return "retry later";
+        prior = value as CompletionClaim;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "retry later";
+      }
+      if (prior) {
+        if (
+          prior.version !== 1 ||
+          typeof prior.owner?.token !== "string" ||
+          (prior.sessionFile !== undefined && typeof prior.sessionFile !== "string")
+        )
+          return "retry later";
+        const ours =
+          prior.owner.token === token &&
+          prior.owner.hostname === owner.hostname &&
+          prior.owner.machineId === owner.machineId &&
+          prior.owner.bootId === owner.bootId &&
+          prior.owner.pidNamespace === owner.pidNamespace &&
+          prior.owner.pid === owner.pid &&
+          prior.owner.startToken === owner.startToken;
+        const saved = await savedCompletion(prior.sessionFile, id);
+        if (saved === true) {
+          await assertOwned();
+          await this.markNotified(id);
+          return "already delivered";
+        }
+        if (!ours) {
+          if (!(await this.lockOwnerIsDead(JSON.stringify(prior.owner), prior.owner.token)))
+            return "retry later";
+          if (saved !== false) return "retry later";
+        }
+      }
+      await assertOwned();
+      await writeAtomic(this.path(id, "delivery-claim.json"), { version: 1, owner, sessionFile });
+      return "send";
+    });
   }
 
   async isNotified(id: string): Promise<boolean> {

@@ -220,7 +220,9 @@ intent that outlived a parent restart. The scenarios add deep stories.
 
 Some checks look past the model state. The worktrees adapter gives a second Pi session a worktree
 under the same task and child ids as `t1`, which nothing may touch, and checks that no record lock
-outlives its holder. The jobs adapter counts the completions each job delivered.
+outlives its holder. The jobs adapter counts the completions each job delivered. It also queues the
+same completion in two Pis before either saves it and checks for one delivery. It checks a restored
+Pi with a delayed producer poll too.
 
 ```sh
 nix run .#spec -- lifecycle --diff
@@ -263,10 +265,10 @@ comparing status and outcome. A fresh report that stays cancelled is still a mis
 difference. The freshness regression tests run with
 `node --test spec/lifecycle/diff/attempts/settlement.test.mjs`.
 
-Before this round the tests caught 8 of the first 19 bugs. They now catch 17 of 18. The one they
+Before this round the tests caught 8 of the first 19 bugs. They now catch 18 of 19. The one they
 miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a
 receipt for each delivered completion in the session and drops a second copy
-(`shared/quiet-state.ts:1765`), so the agent still sees the completion once. Catching it would mean
+(`shared/quiet-state.ts:1818`), so the agent still sees the completion once. Catching it would mean
 counting the poll's enqueue calls instead of what reaches the agent.
 
 ## Running it by hand
