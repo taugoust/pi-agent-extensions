@@ -382,6 +382,18 @@ if (childMode) {
       return child;
     });
     try {
+      await Promise.all(
+        childPaths.map(async (path) => {
+          try {
+            await waitForFile(`${path}.ready`);
+          } catch (error) {
+            const detail = existsSync(path) ? readFileSync(path, "utf8") : "no child result";
+            const diagnostics = children.map((child) => child.failureOutput).join("\n");
+            throw new Error(`${String(error)}. Child result ${detail}. ${diagnostics}`);
+          }
+        }),
+      );
+      // Ready means env has exec'd Node. Both children still hold at the snapshot barrier.
       for (const child of children) {
         assert.ok(child.pid);
         const environment = readFileSync(`/proc/${child.pid}/environ`, "utf8");
@@ -394,17 +406,6 @@ if (childMode) {
           assert.ok(environment.split("\0").includes(`${key}=${child.isolationEnvironment[key]}`));
         }
       }
-      await Promise.all(
-        childPaths.map(async (path) => {
-          try {
-            await waitForFile(`${path}.ready`);
-          } catch (error) {
-            const detail = existsSync(path) ? readFileSync(path, "utf8") : "no child result";
-            const diagnostics = children.map((child) => child.failureOutput).join("\n");
-            throw new Error(`${String(error)}. Child result ${detail}. ${diagnostics}`);
-          }
-        }),
-      );
       writeFileSync(join(barrier, "release-snapshot"), "go", { mode: 0o600 });
       await Promise.all(childPaths.map((path) => waitForFile(path)));
       const results = childPaths.map((path) => JSON.parse(readFileSync(path, "utf8")));
