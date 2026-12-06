@@ -117,6 +117,11 @@ of a started worker discards unsent startup instructions and reports their count
 receipt read after that stop. If stopping fails, the attempt stays launching and does not send its
 prompt again.
 
+Both managers enforce the saved deadline even if reading the receipt fails. A later parent never
+stops a launch while its original parent still runs. If stopping is proven but the receipt is
+unreadable, the result is failed and undecided. Resume refuses and reap can proceed. If stopping
+itself is uncertain, it stays launching.
+
 Both managers select a resume source from the launch record. A no-effect failure keeps its own
 source and task. An undecided effect refuses resume. Accepted receipts can also recover old running
 records whose `started` field was lost. Old started records are never downgraded.
@@ -174,8 +179,8 @@ worker. Three more name states the differential test needs for its probes: a res
 launcher took the lock, a restarted parent that finds a worker running but not ready, and a launch
 that fails after its commit point because its process died before the prompt.
 
-**Scenarios.** `quint test scenarios.qnt` walks 21 stories move by move. A refused guard fails the
-run.
+**Scenarios.** `quint test scenarios.qnt` walks the launch stories move by move. A refused guard
+fails the run.
 
 **Mutations.** Each entry in `mutations.json` breaks one guard. The named invariant or scenario must
 then fail.
@@ -191,14 +196,12 @@ step. The traces come from three sources: random runs, one trace per scenario, a
 a trace that ends in the rare state the witness names (`quint run --invariant w_...`). Every
 mismatch rule must be listed in `diff/expected.json` with its explanation.
 
-A known rule doesn't stop the trace. The adapter masks the field that diverged for that attempt and
-keeps comparing everything else. A successor of an attempt with a masked field starts from the
-session the model chose, since the real choice already diverged in a known way. A launch the
-restarted parent can't give up on (L1) is given up by the adapter with the real `failLaunch`. An
-unknown rule still stops the trace. The report says per rule how many traces hit it and how many
-steps were replayed after it. A known bug only explains a divergence of its own shape. B1 covers a
-`noEffect` divergence only with a manifest, for example. Any other divergence of that field gets a
-longer rule name, so a new bug can't hide behind a known one.
+There are no expected mismatches. Any difference stops its trace and fails the run. The report names
+the field and the action, so one kind of bug cannot explain a different kind of mismatch.
+
+The model has no clock. Its fail move expires the saved deadline, then the real observer starts
+`failLaunch`. The driver pauses before stopping, so fail and stopFailed are checked separately. A
+failure after dispatch uses the failure helper directly because observe would confirm instead.
 
 `--long` replays ten times the random traces, twice as long, and ten traces per witness, under a
 fresh random seed that is printed first. Replay a failure with `--seed`. Under `--long` or any seed
@@ -211,8 +214,8 @@ but the default, a known rule that no trace hit is only a warning.
 
 The `tui` adapter runs each parent epoch as its own process (`diff/launcher.mjs`). It stops the real
 launch after each write by hooking `fs` and blocking, so a crash is a real SIGKILL at that point,
-and a failure is a real exception there. The worker is a stand-in (`diff/fake-worker.mjs`) that the
-real gate execs through a launcher in the Nix store. It answers the real control socket protocol and
+and a failure is a real exception there. The test fake (`diff/fake-worker.mjs`) is what the real
+gate execs through a launcher in the Nix store. It answers the real control socket protocol and
 keeps one receipt per request id. It also writes `state.json` with the server's `model:` keys, so
 recovery tests read the same receipt shape as a real worker. A fixture test checks queue, dispatch,
 replay and offline reads after worker death. The pipeline around the real calls mirrors the
@@ -223,18 +226,14 @@ Processes the environment changes get up to three seconds to settle. What a pare
 done when the real call returns, so a stop that isn't awaited shows. The `tui` adapter also probes
 the real code where the model decides without a move:
 
-| Probe         | When                                                            | Must hold                                    |
-| ------------- | --------------------------------------------------------------- | -------------------------------------------- |
-| startup wait  | `boot`, while the worker runs but isn't ready                   | `waitReady` doesn't let the prompt out       |
-| relaunch      | `parentRestart`, for each launch the dead parent left           | the real launch stops at `launch.lock`       |
-| refresh tick  | any step, for a launch of an older epoch with an unready worker | `observe` changes nothing                    |
-| startup death | `fail` after the commit point, with the process already dead    | the real startup wait fails on its own, soon |
+| Probe         | When                                                           | Must hold                                    |
+| ------------- | -------------------------------------------------------------- | -------------------------------------------- |
+| startup wait  | `boot`, while the worker runs but isn't ready                  | `waitReady` doesn't let the prompt out       |
+| relaunch      | `parentRestart`, for each launch the dead parent left          | the real launch stops at `launch.lock`       |
+| refresh tick  | before the deadline, for an older epoch with an unready worker | `observe` changes nothing                    |
+| startup death | `fail` after the commit point, with the process already dead   | the real startup wait fails on its own, soon |
 
-All 20 moves are covered by both adapters. The mismatch rules:
-
-| Rule                         | Adapter | Explanation                                          |
-| ---------------------------- | ------- | ---------------------------------------------------- |
-| `fail-refused-after-restart` | tui     | L1. A restarted parent can never give up on a launch |
+All 20 moves are covered by both adapters. `diff/expected.json` is empty.
 
 ## Planted bugs
 
@@ -306,6 +305,8 @@ state, which a crash forgets, so the next parent decides again from the files.
 
 - Random simulation and bounded runs are not proofs. They check what they reach.
 - No time. Timeouts are moves that may or may not happen.
+- Receipts are valid in the model. Unit tests cover the failed, undecided error path after a proven
+  stop with unreadable receipt data.
 - One task. Name contention between tasks and attempt number reuse (`launchNoEffect` frees a number
   for reuse, `tui-native.ts:2218`) are not modelled. The model never reuses a number.
 - The Goal path, where `startPrompt` records `started` without a prompt, is left out.

@@ -39,6 +39,7 @@ import {
   chmodSync,
   closeSync,
   fstatSync,
+  existsSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -652,6 +653,7 @@ export class HeadlessForegroundManager {
     let processRequested = false;
     setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
     try {
+      const store = new TuiWorkerStore(child.directory, true);
       if (signal?.aborted || !this.ready() || this.closed)
         throw new Error("Parent authority is not active. Refusing headless launch");
       const contract = tuiWorkerLaunchContract(this.disposition());
@@ -680,7 +682,6 @@ export class HeadlessForegroundManager {
       child.activityCwd = activityCwd;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
-      const store = new TuiWorkerStore(child.directory, true);
       await writeFileSync(store.path("launch.lock"), "committed\n", { flag: "wx", mode: 0o600 });
       const sessionFile = store.path("session.jsonl"),
         fifoPath = store.path("stdin.fifo"),
@@ -788,15 +789,7 @@ export class HeadlessForegroundManager {
       let stderrFd: number | undefined;
       let childProc: ReturnType<typeof spawn>;
       try {
-        stderrFd = openSync(
-          store.path("rpc.stderr.log"),
-          constants.O_WRONLY |
-            constants.O_CREAT |
-            constants.O_EXCL |
-            constants.O_NOFOLLOW |
-            constants.O_APPEND,
-          0o600,
-        );
+        stderrFd = this.reserveLaunchStderr(child);
         processRequested = true;
         childProc = spawn(
           shell,
@@ -1027,6 +1020,28 @@ export class HeadlessForegroundManager {
         : "Headless Pi startup timed out. Launch artifacts retained and task will not be replayed",
     );
   }
+  private reserveLaunchStderr(child: Child, createDirectory = false): number {
+    const store = new TuiWorkerStore(child.directory, createDirectory);
+    return openSync(
+      store.path("rpc.stderr.log"),
+      constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_NOFOLLOW |
+        constants.O_APPEND,
+      0o600,
+    );
+  }
+  private fenceUnspawnedLaunch(child: Child, createDirectory = false): boolean {
+    if (this.manifest(child) || child.launcherPid || child.launcherToken) return false;
+    try {
+      closeSync(this.reserveLaunchStderr(child, createDirectory));
+      return true;
+    } catch (error) {
+      if (["ENOENT", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+      throw error;
+    }
+  }
   private async stopUnreleasedLauncher(child: Child): Promise<boolean> {
     if (!child.launcherPid || !child.launcherToken) return false;
     try {
@@ -1142,6 +1157,11 @@ export class HeadlessForegroundManager {
     }
     try {
       this.confirmLaunch(group, child);
+    } catch (error) {
+      child.error = String(error).slice(0, 1000);
+    }
+    try {
+      if (await this.expireLaunch(group, child)) return;
     } catch (error) {
       child.error = String(error).slice(0, 1000);
       return;
@@ -1881,6 +1901,38 @@ export class HeadlessForegroundManager {
       },
     };
   }
+  private async expireLaunch(group: Group, child: Child): Promise<boolean> {
+    if (child.launch?.rec !== "launching" || Date.now() < child.launch.deadline) return false;
+    const epoch = child.launch.epoch;
+    if (epoch !== parentEpoch()) {
+      if (!/^[1-9][0-9]*:[0-9]+$/.test(epoch)) return false;
+      if (await processIsAlive(Number(epoch.split(":")[0]), epoch)) return false;
+      const manifest = this.manifest(child);
+      const runtimeGone = manifest && (await this.runtimeState(manifest)) === "dead";
+      const gateGone =
+        !manifest &&
+        child.launcherPid &&
+        child.launcherToken &&
+        !existsSync(new TuiWorkerStore(child.directory).path("launch-ready")) &&
+        !(await processIsAlive(child.launcherPid, child.launcherToken));
+      const neverSpawned =
+        !manifest && !child.launcherPid && !child.launcherToken && this.fenceUnspawnedLaunch(child);
+      if (runtimeGone || gateGone || neverSpawned) {
+        try {
+          this.confirmLaunch(group, child, true);
+        } catch {
+          setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+          child.error = "The launch was stopped. Its first prompt could not be read.";
+        }
+        child.status = "failed";
+        child.launching = false;
+        this.persist(group);
+        return true;
+      }
+    }
+    await this.failLaunch(group, child, new Error("Launch deadline passed"));
+    return true;
+  }
   private async resumeAttempt(
     child: Child,
     manifest: HeadlessWorkerManifest | undefined,
@@ -1909,6 +1961,7 @@ export class HeadlessForegroundManager {
   private async failLaunch(group: Group, child: Child, error: unknown): Promise<void> {
     if (child.launch?.rec !== "launching") return;
     const reason = error instanceof Error ? error.message : String(error);
+    let stopped = false;
     try {
       const manifest = this.manifest(child);
       const epoch = parentEpoch();
@@ -1917,9 +1970,16 @@ export class HeadlessForegroundManager {
         epoch,
         dispatch: "none" as InitialDispatch,
         processAlive:
-          needsLiveProcess && manifest
-            ? await processIsAlive(manifest.processPid, manifest.processToken)
-            : false,
+          needsLiveProcess &&
+          !!(
+            (manifest && (await processIsAlive(manifest.processPid, manifest.processToken))) ||
+            (manifest?.runtimePid &&
+              manifest.runtimeProcessToken &&
+              (await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken))) ||
+            (child.launcherPid &&
+              child.launcherToken &&
+              (await processIsAlive(child.launcherPid, child.launcherToken)))
+          ),
       };
       const failing = this.failingLaunches.has(child)
         ? { launch: child.launch, failing: true }
@@ -1935,6 +1995,7 @@ export class HeadlessForegroundManager {
           await stopLaunchProcess(manifest.runtimePid, manifest.runtimeProcessToken);
         }
       }
+      stopped = true;
       const dispatch =
         error instanceof LaunchFailedBeforeProcess
           ? "none"
@@ -1950,8 +2011,16 @@ export class HeadlessForegroundManager {
       child.status = "failed";
       child.error = reason;
     } catch (stopError) {
-      child.launching = true;
-      child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
+      if (stopped) {
+        setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+        this.failingLaunches.delete(child);
+        child.launching = false;
+        child.status = "failed";
+        child.error = "The launch was stopped. Its first prompt could not be read.";
+      } else {
+        child.launching = true;
+        child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
+      }
     }
     child.updatedAt = new Date().toISOString();
     this.persist(group);
@@ -1968,9 +2037,16 @@ export class HeadlessForegroundManager {
       if (onlyChild && child !== onlyChild) continue;
       this.bumpGeneration(child);
       if (child.launch?.rec === "launching") {
-        await this.failLaunch(group, child, new Error("Launch cancelled"));
+        if (this.fenceUnspawnedLaunch(child, true)) {
+          if (child.launch.epoch === parentEpoch())
+            await this.failLaunch(group, child, new LaunchFailedBeforeProcess("Launch cancelled"));
+          else this.confirmLaunch(group, child, true);
+        } else await this.failLaunch(group, child, new Error("Launch cancelled"));
         if ((child.launch as LaunchRecord)?.rec !== "failed") throw new Error(child.error);
         child.status = "cancelled";
+        child.launching = false;
+        child.initialPromptDispatching = false;
+        child.workerAlive = false;
         this.persist(group);
         continue;
       }

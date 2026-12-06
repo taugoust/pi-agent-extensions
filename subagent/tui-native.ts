@@ -2854,6 +2854,15 @@ export class TuiNativeManager {
       dispatch = this.confirmLaunch(g, c, false, observationOnly);
     } catch (error) {
       c.observationError = String(error).slice(0, 300);
+    }
+    try {
+      if (
+        (!observationOnly || this.ownsObserverLease(g.owner)) &&
+        (await this.expireLaunch(g, c, observationOnly))
+      )
+        return;
+    } catch (error) {
+      c.observationError = String(error).slice(0, 300);
       return;
     }
     let m: TuiWorkerManifest | undefined;
@@ -3616,10 +3625,52 @@ export class TuiNativeManager {
     // an explicit reap later.
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
+  private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
+    if (c.launch?.rec !== "launching" || Date.now() < c.launch.deadline) return false;
+    const epoch = c.launch.epoch;
+    const current = parentEpoch();
+    if (epoch !== current) {
+      if (!/^[1-9][0-9]*:[0-9]+$/.test(epoch)) return false;
+      if (await processIsAlive(Number(epoch.split(":")[0]), epoch)) return false;
+      const manifest = this.manifest(c);
+      let stopped = false;
+      try {
+        if (!manifest) {
+          await this.tmux.stopUncommittedStartup(c.directory);
+          stopped = true;
+          this.confirmLaunch(g, c, true, observationOnly);
+        } else if (
+          !manifest.panePid ||
+          !manifest.paneProcessToken ||
+          !(await processIsAlive(manifest.panePid, manifest.paneProcessToken))
+        ) {
+          if (!(await this.tmux.inspect(manifest)).dead) return false;
+          stopped = true;
+          this.workerGone(g, c, observationOnly);
+        }
+      } catch (error) {
+        if (!stopped) {
+          c.observationError = String(error).slice(0, 300);
+          return false;
+        }
+        setLaunchRecord(c, { rec: "failed", started: false, noEffect: false });
+        c.state = "failed";
+        c.error = "The launch was stopped. Its first prompt could not be read.";
+      }
+      if (stopped) {
+        this.save(g);
+        return true;
+      }
+    }
+    c.error = await this.failLaunch(c, new Error("Launch deadline passed"));
+    this.save(g);
+    return true;
+  }
   /** Keep an unconfirmed launch tracked until its process has ended. */
   private async failLaunch(c: Child, error: unknown): Promise<string> {
     const reason = error instanceof Error ? error.message : String(error);
     if (c.launch?.rec !== "launching") return reason;
+    let stopped = false;
     try {
       const m = this.manifest(c);
       const epoch = parentEpoch();
@@ -3644,6 +3695,7 @@ export class TuiNativeManager {
         await this.tmux.stopFailedStartup(m);
       } else if (!(error instanceof LaunchFailedBeforeProcess))
         await this.tmux.stopUncommittedStartup(c.directory);
+      stopped = true;
       // The worker can dispatch while it stops. Only this read decides what it did.
       const dispatch =
         error instanceof LaunchFailedBeforeProcess
@@ -3657,6 +3709,12 @@ export class TuiNativeManager {
       c.state = "failed";
       return `${reason}\nThe worker was stopped.`;
     } catch (stopError) {
+      if (stopped) {
+        setLaunchRecord(c, { rec: "failed", started: false, noEffect: false });
+        this.failingLaunches.delete(c);
+        c.state = "failed";
+        return "The launch was stopped. Its first prompt could not be read.";
+      }
       c.state = "launching";
       return `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
     }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -394,6 +394,24 @@ test("a worker's cancellation marker does not recover its initial task automatic
   }
 });
 
+test("read-only observation cannot expire a launch without its owner's lease", async () => {
+  const f = await fixture();
+  try {
+    f.child.launch.deadline = 0;
+    let expirations = 0;
+    f.manager.expireLaunch = async () => {
+      expirations++;
+      return false;
+    };
+    await f.manager.observe(f.group, f.child, true);
+    assert.equal(expirations, 0);
+    assert.equal(f.messages.length, 0);
+    assert.equal(f.child.launch.rec, "launching");
+  } finally {
+    await f.close();
+  }
+});
+
 test("headless observation retries a failed stop after its error clears", async () => {
   const f = await fixture(true);
   try {
@@ -644,6 +662,220 @@ test("headless no-effect resume keeps its own source and instruction", async () 
     assert.equal(fresh.sessionFile, undefined);
     assert.equal(fresh.spec.task, f.child.spec.task);
   } finally {
+    await f.close();
+  }
+});
+
+async function beforeHeadlessSpawn(directory = true, logExists = false) {
+  const f = await fixture(true);
+  const closing = f.worker.close();
+  f.release();
+  await closing;
+  rmSync(f.child.directory, { recursive: true });
+  if (directory) new TuiWorkerStore(f.child.directory, true);
+  if (logExists) writeFileSync(join(f.child.directory, "rpc.stderr.log"), "", { mode: 0o600 });
+  f.child.launch.epoch = "99999999:1";
+  f.child.launch.deadline = 0;
+  f.child.launching = true;
+  f.manager.persist(f.group);
+  const restored: any = new HeadlessForegroundManager(
+    f.root,
+    () => "native",
+    () => true,
+  );
+  const group = restored.groups.get(f.group.id);
+  assert.ok(group);
+  return { ...f, restored, group, child: group.children[0] };
+}
+
+test("a restarted headless parent fences an attempt that never spawned", async () => {
+  const f = await beforeHeadlessSpawn();
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.child.status, "failed");
+    assert.equal(f.child.launching, false);
+    assert.equal(existsSync(join(f.child.directory, "rpc.stderr.log")), true);
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("an existing spawn reservation keeps a headless attempt uncertain", async () => {
+  const f = await beforeHeadlessSpawn(true, true);
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.equal(f.child.launch.rec, "launching");
+    assert.equal(f.child.started, false);
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("the old headless spawn path refuses the recovery reservation", async () => {
+  const f = await beforeHeadlessSpawn();
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.throws(() => f.manager.reserveLaunchStderr(f.child), { code: "EEXIST" });
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("explicit cancel can fence a legacy headless attempt without a directory", async () => {
+  const f = await beforeHeadlessSpawn(false);
+  try {
+    await f.restored.observe(f.group, f.child);
+    assert.equal(f.child.launch.rec, "launching");
+    assert.equal(existsSync(f.child.directory), false);
+    await f.restored.stopGroup(f.group);
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.child.status, "cancelled");
+    assert.equal(f.child.launching, false);
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("cancel falls back to stopping when a headless spawn reservation already exists", async () => {
+  const f = await beforeHeadlessSpawn(true, true);
+  try {
+    let stops = 0;
+    f.restored.failLaunch = async () => {
+      stops++;
+    };
+    await assert.rejects(f.restored.stopGroup(f.group));
+    assert.equal(stops, 1);
+    assert.equal(f.child.launch.rec, "launching");
+  } finally {
+    await f.restored.shutdown(false);
+    await f.close();
+  }
+});
+
+test("a restored parent expires a queued launch from its saved deadline", async () => {
+  const f = await fixture();
+  let restored: any;
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.child.launch.epoch = "99999999:1";
+    f.child.launch.deadline = 0;
+    f.manager.save(f.group);
+    restored = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    const group = restored.groups.get(f.group.id);
+    const child = group.children[0];
+    assert.equal(child.launch.deadline, 0);
+    let stops = 0;
+    restored.tmux.stopFailedStartup = async () => {
+      stops++;
+      const closing = f.worker.close();
+      f.release();
+      await closing;
+    };
+    await restored.observe(group, child);
+    assert.equal(stops, 1);
+    assert.equal(child.state, "failed");
+    assert.deepEqual(child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.sends(), 0);
+  } finally {
+    await restored?.shutdown(false);
+    await f.close();
+  }
+});
+
+test("an expired launch does not stop a still-live older parent", async () => {
+  const f = await fixture();
+  const parent = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const exited = once(parent, "exit");
+  try {
+    f.child.launch.epoch = await processIdentity(parent.pid!);
+    f.child.launch.deadline = 0;
+    let stops = 0;
+    f.manager.tmux.stopFailedStartup = async () => {
+      stops++;
+    };
+    assert.equal(await f.manager.expireLaunch(f.group, f.child), false);
+    assert.equal(stops, 0);
+    assert.equal(f.child.launch.rec, "launching");
+  } finally {
+    parent.kill("SIGKILL");
+    await exited;
+    await f.close();
+  }
+});
+
+test("a corrupt receipt cannot hide a stopped launch behind its deadline", async () => {
+  const f = await fixture();
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    const closing = f.worker.close();
+    f.release();
+    await closing;
+    writeFileSync(f.store.path("state.json"), "{", { mode: 0o600 });
+    f.child.launch.deadline = 0;
+    let stops = 0;
+    f.manager.tmux.stopFailedStartup = async () => {
+      stops++;
+    };
+    await f.manager.observe(f.group, f.child);
+    assert.equal(stops, 1);
+    assert.equal(f.child.state, "failed");
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: false });
+    assert.equal(f.sends(), 0);
+    await assert.rejects(f.manager.relaunchUnstarted("parent", f.group, f.child, {}));
+    let reaps = 0;
+    f.manager.descendantGroups = () => [];
+    f.manager.reapStoppedDescendants = async () => {};
+    f.manager.reapChild = async (_group: unknown, child: any) => {
+      child.reaped = true;
+      reaps++;
+    };
+    await f.manager.reapGroup(f.group, "parent", [], {});
+    assert.equal(reaps, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("headless observe expires a queued launch after its parent ended", async () => {
+  const f = await fixture(true);
+  const runtime = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const exited = once(runtime, "exit");
+  try {
+    await f.manager.startPrompt(f.group, f.child, f.manifest);
+    f.child.launch.epoch = "99999999:1";
+    f.child.launch.deadline = 0;
+    const token = await processIdentity(runtime.pid!);
+    f.manager.manifest = () => ({
+      ...f.manifest,
+      execution: "rpc-headless",
+      processPid: runtime.pid,
+      processToken: token,
+      runtimePid: runtime.pid,
+      runtimeProcessToken: token,
+    });
+    await f.manager.observe(f.group, f.child);
+    await exited;
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
+    assert.equal(f.sends(), 0);
+  } finally {
+    if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill("SIGKILL");
+    await exited;
     await f.close();
   }
 });
