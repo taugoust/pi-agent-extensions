@@ -115,6 +115,36 @@ test("released borrowers and completed cleanup remain required", async () => {
     }
   });
 });
+test("pending branch cleanup survives until the user deletes its unmerged branch", async () => {
+  await fixture(async (root) => {
+    await worktrees.worktreeGit(["init", "-b", "main"], root);
+    await worktrees.worktreeGit(["config", "user.name", "Fixture"], root);
+    await worktrees.worktreeGit(["config", "user.email", "fixture@example.invalid"], root);
+    await worktrees.worktreeGit(["commit", "--allow-empty", "-m", "base"], root);
+    const row = record(root);
+    await worktrees.worktreeGit(["checkout", "-b", row.branch], root);
+    await worktrees.worktreeGit(["commit", "--allow-empty", "-m", "unmerged"], root);
+    const tip = (await worktrees.worktreeGit(["rev-parse", "HEAD"], root)).trim();
+    await worktrees.worktreeGit(["checkout", "main"], root);
+    await assert.rejects(worktrees.worktreeGit(["merge-base", "--is-ancestor", tip, "main"], root));
+    row.completion = {
+      version: 1,
+      ownerSessionId: row.ownerSessionId,
+      taskId: row.taskId,
+      decidedBySessionId: row.ownerSessionId,
+      reason: "Merged earlier work",
+      completedAt: new Date().toISOString(),
+      branchOid: tip,
+      phase: "worktree-removed",
+    };
+    await worktrees.saveOwnedWorktree(row);
+    await worktrees.pruneOwnedWorktrees(async () => true);
+    assert.equal((await worktrees.ownedWorktrees()).length, 1);
+    await worktrees.worktreeGit(["branch", "-D", row.branch], root);
+    await worktrees.pruneOwnedWorktrees(async () => true);
+    assert.equal((await worktrees.ownedWorktrees()).length, 0);
+  });
+});
 test("a registry above the old limit stays readable and shrinks in one sweep", async () => {
   await fixture(async (root) => {
     for (let n = 1; n <= 1001; n++) await worktrees.saveOwnedWorktree(record(root, n));

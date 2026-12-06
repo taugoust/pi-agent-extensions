@@ -221,7 +221,7 @@ module scenarios {
       .then(move("removeStart", canRemoveStart(s, "w1"), doRemoveStart(s, "w1")))
       .then(move("removeDone", canRemoveDone(s, "w1"), doRemoveDone(s, "w1")))
       .then(refused(canDeleteBranch(s, "w1")))
-      .then(move("forget", canForget(s, "w1"), doForget(s, "w1")))
+      .then(refused(canForget(s, "w1")))
       .expect(tree(s, "w1").branch and tree(s, "w1").tip == 2 and mergedHead(s, "w1") == 1)
 
   // #367: a Start whose launch fails is reconciled, and the Goal can start again.

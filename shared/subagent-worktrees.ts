@@ -420,7 +420,7 @@ export async function pruneOwnedWorktrees(
       record.retain ||
       record.error ||
       record.state !== "ready" ||
-      (record.completion && record.completion.phase !== "cleaned") ||
+      (record.completion && !["cleaned", "worktree-removed"].includes(record.completion.phase)) ||
       (record.reap && record.reap.phase !== "cleaned")
     )
       continue;
@@ -449,6 +449,14 @@ export async function pruneOwnedWorktrees(
         return;
       } catch (error: any) {
         if (error.code !== "ENOENT") throw error;
+      }
+      if (record.completion && record.completion.phase !== "cleaned") {
+        if (typeof record.branch !== "string" || !record.branch) return;
+        const refs = await worktreeGit(
+          ["for-each-ref", "--format=%(refname)", `refs/heads/${record.branch}`],
+          record.commonDir,
+        );
+        if (refs.split("\n").includes(`refs/heads/${record.branch}`)) return;
       }
       await fs.unlink(file);
       const directory = await fs.open(registry(), "r");
