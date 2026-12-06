@@ -156,6 +156,8 @@ test("missing old pane is a no-effect launch and the next explicit attempt succe
     directory: join(root, "failed-worker"),
     state: "failed",
     error: "tmux set-option -p failed: no such pane %759",
+    launch: { rec: "failed", started: false, noEffect: true },
+    started: false,
   };
   const failedGroup: any = { id: failedGroupId, owner, children: [failedChild] };
   const nextGroupId = `subagent-job-${"f".repeat(24)}`;
@@ -166,6 +168,8 @@ test("missing old pane is a no-effect launch and the next explicit attempt succe
     attempt: 2,
     directory: join(root, "next-worker"),
     spec: { task: "resumed goal coordinator", model: "fixture/model" },
+    launch: { rec: "started", confirmedBy: "goal" },
+    started: true,
     state: "waiting",
     error: undefined,
   };
@@ -2200,6 +2204,7 @@ test("resume restarts an attempt that failed before writing its manifest", async
     directory: join(root, "workers", "c".repeat(24)),
     state: "failed",
     error: "Error: Invalid tmux server PID",
+    launch: { rec: "failed", started: false, noEffect: true },
     started: false,
     reaped: false,
     spec: { task: "unstarted task", cwd: root, acceptance: ["done"] },
@@ -2233,7 +2238,8 @@ test("resume restarts an attempt that failed before writing its manifest", async
     assert.equal(resume.child, child);
     assert.equal(resume.sessionFile, undefined, "no session existed to resume");
 
-    // A released launch gate means Pi may have run, so it is not restarted.
+    // Files do not decide an unknown effect. Resume needs a decided record.
+    child.launch = { rec: "failed", started: false, noEffect: false };
     await writeFile(join(child.directory, "launch-ready"), "", { mode: 0o600 });
     await assert.rejects(manager.operation({ operation: "resume", task_id: child.taskId }, owner));
     assert.equal(launches.length, 1);
@@ -2397,7 +2403,7 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
   }
 });
 
-test("a launch whose worker never got ready stops it and stays failed", async () => {
+test("a launch stays tracked when its worker cannot be stopped", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-failed-startup-"));
   const previousLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
   const previousMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
@@ -2498,18 +2504,19 @@ test("a launch whose worker never got ready stops it and stays failed", async ()
   try {
     await manager.refresh(owner);
     assert.deepEqual(stopped, [child.childId], "the failed launch stops its worker");
-    assert.equal(child.state, "failed");
+    assert.equal(child.state, "launching");
+    assert.equal(child.launch.rec, "launching");
     assert.match(child.error, /status-unanswered/);
     assert.match(child.error, /could not be stopped/);
     await manager.refresh(owner);
     await manager.refresh(owner);
-    assert.equal(child.state, "failed", "a live worker of a failed launch is not started later");
-    assert.equal(child.started, undefined);
+    assert.equal(child.state, "launching");
+    assert.equal(child.started, false);
     assert.deepEqual(prompts, [], "the task never reaches the worker of a failed launch");
     const states = notices
       .filter((update) => update.child_id === child.childId && update.state)
       .map((update) => update.state);
-    assert.deepEqual(states, ["failed"], "the notice and the status agree");
+    assert.deepEqual(states, []);
   } finally {
     if (previousLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
     else process.env.PI_TUI_WORKER_LAUNCHER = previousLauncher;

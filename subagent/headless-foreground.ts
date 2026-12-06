@@ -1,4 +1,22 @@
 import { resultPage } from "./result-page.ts";
+import {
+  LaunchFailedBeforeProcess,
+  HEADLESS_LAUNCH_DEADLINE_MS,
+  parentEpoch,
+  doBegin,
+  doConfirm,
+  doAdopt,
+  launchDidNothing,
+  launchStarted,
+  recoverLegacyLaunch,
+  doFail,
+  doStopFailed,
+  readInitialDispatch,
+  restoreLaunchRecord,
+  type InitialDispatch,
+  setLaunchRecord,
+  type LaunchRecord,
+} from "./launch-record.ts";
 import type { SubagentControlMode } from "./control.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
 import { reapOwnedWorktrees, type ReapReport } from "../shared/worktree-reap.ts";
@@ -21,6 +39,7 @@ import {
   chmodSync,
   closeSync,
   fstatSync,
+  existsSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -36,6 +55,7 @@ import { TUI_WORKER_CANCEL_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
 import {
   TUI_WORKER_DISCOVERY_ENV,
   TUI_WORKER_MANIFEST_ENV,
+  TUI_WORKER_MAX_MESSAGE_BYTES,
   type HeadlessWorkerManifest,
   type TuiWorkerEvent,
 } from "../shared/tui-worker-protocol.ts";
@@ -56,6 +76,7 @@ import {
 import {
   processIdentity,
   processIsAlive,
+  stopLaunchProcess,
   tuiWorkerLaunchContract,
   prepareReapBudget,
   verificationBudget,
@@ -125,6 +146,7 @@ type Spec = {
   worktreeInfo?: WorktreeInfo;
 };
 type Child = {
+  launch?: LaunchRecord;
   taskId: string;
   childId: string;
   attempt: number;
@@ -150,6 +172,8 @@ type Child = {
   ownerToken: string;
   operatorCapability: string;
   resumeMessage?: string;
+  resolvedTask?: string;
+  resumeSessionFile?: string;
   compactBeforePrompt?: boolean;
   stopRequested?: boolean;
   initialPromptDispatching?: boolean;
@@ -330,6 +354,7 @@ export class HeadlessForegroundManager {
   private observerTimer?: ReturnType<typeof setInterval>;
   private observerFlight?: Promise<void>;
   private observeFlights = new Map<string, Promise<void>>();
+  private failingLaunches = new WeakSet<Child>();
   private generations = new Map<string, number>();
   private resuming = new Set<string>();
   private readonly extension = fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
@@ -390,6 +415,14 @@ export class HeadlessForegroundManager {
           )
         ) {
           for (const child of group.children) {
+            if (child.resolvedTask !== undefined && typeof child.resolvedTask !== "string")
+              throw new Error("Invalid saved resolved task");
+            restoreLaunchRecord(
+              child,
+              group.ownerToken || "legacy",
+              Date.now() + HEADLESS_LAUNCH_DEADLINE_MS,
+              child.launching === true,
+            );
             child.spec.cleanupWorktreesOnReap ??= false;
             child.spec.automaticWorktrees ??= false;
           }
@@ -488,9 +521,13 @@ export class HeadlessForegroundManager {
     manifest: HeadlessWorkerManifest,
   ): Promise<"alive" | "dead" | "unknown"> {
     if (manifest.runtimePid === undefined || !manifest.runtimeProcessToken) return "unknown";
-    return (await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken))
-      ? "alive"
-      : "dead";
+    try {
+      return (await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken))
+        ? "alive"
+        : "dead";
+    } catch {
+      return "unknown";
+    }
   }
   private async recordRuntimeIdentity(
     manifest: HeadlessWorkerManifest,
@@ -613,140 +650,135 @@ export class HeadlessForegroundManager {
     resumeSessionFile?: string,
     signal?: AbortSignal,
   ): Promise<HeadlessWorkerManifest> {
-    if (signal?.aborted || !this.ready() || this.closed)
-      throw new Error("Parent authority is not active. Refusing headless launch");
-    const contract = tuiWorkerLaunchContract(this.disposition());
-    if (group.launchMode !== contract.launchMode)
-      throw new Error(
-        "Current launcher authority does not match committed task. Refusing fallback",
-      );
-    child.launching = true;
-    child.updatedAt = new Date().toISOString();
-    this.persist(group);
-    const launcher = await import("node:fs/promises").then((fs) => fs.realpath(contract.launcher));
-    if (!launcher.startsWith("/nix/store/"))
-      throw new Error("Worker launcher must resolve inside immutable Nix store");
-    const fs = await import("node:fs/promises");
-    const cwd = await fs.realpath(child.spec.cwd);
-    const worktreeRoot = child.spec.worktreeInfo
-      ? await fs.realpath(child.spec.worktreeInfo.path)
-      : undefined;
-    if (child.spec.worktreeInfo && worktreeRoot !== resolve(child.spec.worktreeInfo.path))
-      throw new Error("Provisioned worktree root physical identity changed before launch");
-    const activityCwd = worktreeRoot ?? cwd;
-    if (!pathWithin(activityCwd, cwd))
-      throw new Error("Worker launch cwd is outside its trusted effective checkout");
-    child.activityCwd = activityCwd;
-    child.updatedAt = new Date().toISOString();
-    this.persist(group);
-    const store = new TuiWorkerStore(child.directory, true);
-    await writeFileSync(store.path("launch.lock"), "committed\n", { flag: "wx", mode: 0o600 });
-    const sessionFile = store.path("session.jsonl"),
-      fifoPath = store.path("stdin.fifo"),
-      gate = store.path("launch-ready");
-    if (resumeSessionFile) {
-      const source = await import("node:fs/promises").then((fs) => fs.realpath(resumeSessionFile));
-      await import("node:fs/promises").then((fs) => fs.copyFile(source, sessionFile, 1));
-      chmodSync(sessionFile, 0o600);
-    } else writeFileSync(sessionFile, "", { flag: "wx", mode: 0o600 });
-    await exec(process.env.TEST_MKFIFO ?? "mkfifo", [fifoPath], { timeout: 5000 });
-    chmodSync(fifoPath, 0o600);
-    const fifoStat = lstatSync(fifoPath);
-    if (
-      !fifoStat.isFIFO() ||
-      (fifoStat.mode & 0o077) !== 0 ||
-      (process.getuid && fifoStat.uid !== process.getuid())
-    )
-      throw new Error("Unsafe worker stdin FIFO");
-    const runtimeId = `rpc-${randomBytes(12).toString("hex")}`;
-    const workerEpoch = randomBytes(16).toString("hex");
-    const controlSocket = store.path("control.sock");
-    const manifestPath = store.path("manifest.json");
-    const capability = child.operatorCapability;
-    const args = ["--mode", "rpc", "--session", sessionFile, "--extension", this.extension];
-    const roleModel = this.resolveRoleModel(child.spec.model);
-    if (roleModel) args.push("--model", roleModel);
-    const promptPath = store.path("system-prompt.txt");
-    const runtimePrompt = [child.spec.systemPrompt, HEADLESS_WORKER_RUNTIME_POLICY]
-      .filter(Boolean)
-      .join("\n\n");
-    writeFileSync(promptPath, runtimePrompt, { flag: "wx", mode: 0o600 });
-    args.push("--append-system-prompt", promptPath);
-    if (child.spec.tools)
-      args.push(
-        "--tools",
-        [
-          ...new Set([...child.spec.tools, "notify_parent", "task_outcome", "request_guidance"]),
-        ].join(","),
-      );
-    const childEnv: Record<string, string> = {
-      ...guidanceLaunchEnvironment({
-        ownerSessionId: group.owner,
-        taskId: child.taskId,
-        childId: child.childId,
-        attempt: child.attempt,
-        workerEpoch,
-      }),
-      // Headless workers share the caller's selected config/defaults root.
-      PI_CODING_AGENT_DIR: getAgentDir(),
-      ...this.routingEnvironment(roleModel),
-      [TUI_WORKER_MANIFEST_ENV]: manifestPath,
-      PI_TUI_WORKER_LAUNCH_MODE: contract.launchMode,
-      PI_TUI_WORKER_LAUNCHER: launcher,
-      PI_SUBAGENT_ID: child.childId,
-      PI_SUBAGENT_CANONICAL_NAMES: "1",
-      PI_SUBAGENT_NAME:
-        child.spec.displayName ??
-        canonicalSubagentName(child.spec.task, undefined, child.spec.name),
-      [TUI_WORKER_DISCOVERY_ENV.ownerSessionId]: group.owner,
-      [TUI_WORKER_DISCOVERY_ENV.taskId]: child.taskId,
-      [TUI_WORKER_DISCOVERY_ENV.groupId]: group.id,
-      [TUI_WORKER_DISCOVERY_ENV.childId]: child.childId,
-      [TUI_WORKER_DISCOVERY_ENV.attempt]: String(child.attempt),
-      [TUI_WORKER_DISCOVERY_ENV.runtimeId]: runtimeId,
-      [TUI_WORKER_DISCOVERY_ENV.controlSocket]: controlSocket,
-    };
-    const env = { ...process.env };
-    for (const key of [
-      "AGENTSH_PERMISSION_GATE_SOCKET",
-      "PI_SUBAGENT_PERMISSION_SOCKET",
-      "PI_SUBAGENT_PERMISSION_TOKEN",
-      "PI_SUBAGENT_OUTCOME_PATH",
-      "AGENTSH_SESSION_SUPERVISOR",
-      "AGENTSH_CHILD_CAPABILITY",
-      "AGENTSH_APPROVAL_UI_SOCKET",
-      "PI_AGENTSH_ENABLE",
-      "PI_AGENTSH_MOCK_SUPERVISOR",
-      "PI_SUPERVISED",
-      "PI_AUTO",
-      "PI_AGENTSH_REMOTE",
-      "PI_AGENTSH_READ_MODE",
-      "TMUX",
-      "TMUX_PANE",
-      "PI_SESSION_ROUTING_FILE",
-      "PI_SESSION_ROUTING_OWNER_SESSION",
-    ])
-      delete env[key];
-    for (const key of Object.keys(env)) if (key.startsWith("PI_PASEO_")) delete env[key];
-    env.PI_PASEO_BRIDGE_NO_IMPORT = "1";
-    Object.assign(env, childEnv);
-    // The FIFO is opened O_RDWR by this child launcher and retained as Pi stdin.
-    // No parent descriptor or FIFO writer participates in worker lifetime/control.
-    const shell = "/bin/sh";
-    const stdoutFd = openSync(
-      store.path("rpc.stdout.log"),
-      constants.O_WRONLY |
-        constants.O_CREAT |
-        constants.O_EXCL |
-        constants.O_NOFOLLOW |
-        constants.O_APPEND,
-      0o600,
-    );
-    let stderrFd: number | undefined;
-    let childProc: ReturnType<typeof spawn>;
+    let processRequested = false;
+    setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
     try {
-      stderrFd = openSync(
-        store.path("rpc.stderr.log"),
+      const store = new TuiWorkerStore(child.directory, true);
+      if (signal?.aborted || !this.ready() || this.closed)
+        throw new Error("Parent authority is not active. Refusing headless launch");
+      const contract = tuiWorkerLaunchContract(this.disposition());
+      if (group.launchMode !== contract.launchMode)
+        throw new Error(
+          "Current launcher authority does not match committed task. Refusing fallback",
+        );
+      child.launching = true;
+      child.updatedAt = new Date().toISOString();
+      this.persist(group);
+      const launcher = await import("node:fs/promises").then((fs) =>
+        fs.realpath(contract.launcher),
+      );
+      if (!launcher.startsWith("/nix/store/"))
+        throw new Error("Worker launcher must resolve inside immutable Nix store");
+      const fs = await import("node:fs/promises");
+      const cwd = await fs.realpath(child.spec.cwd);
+      const worktreeRoot = child.spec.worktreeInfo
+        ? await fs.realpath(child.spec.worktreeInfo.path)
+        : undefined;
+      if (child.spec.worktreeInfo && worktreeRoot !== resolve(child.spec.worktreeInfo.path))
+        throw new Error("Provisioned worktree root physical identity changed before launch");
+      const activityCwd = worktreeRoot ?? cwd;
+      if (!pathWithin(activityCwd, cwd))
+        throw new Error("Worker launch cwd is outside its trusted effective checkout");
+      child.activityCwd = activityCwd;
+      child.updatedAt = new Date().toISOString();
+      this.persist(group);
+      await writeFileSync(store.path("launch.lock"), "committed\n", { flag: "wx", mode: 0o600 });
+      const sessionFile = store.path("session.jsonl"),
+        fifoPath = store.path("stdin.fifo"),
+        gate = store.path("launch-ready");
+      if (resumeSessionFile) {
+        const source = await import("node:fs/promises").then((fs) =>
+          fs.realpath(resumeSessionFile),
+        );
+        await import("node:fs/promises").then((fs) => fs.copyFile(source, sessionFile, 1));
+        chmodSync(sessionFile, 0o600);
+      } else writeFileSync(sessionFile, "", { flag: "wx", mode: 0o600 });
+      await exec(process.env.TEST_MKFIFO ?? "mkfifo", [fifoPath], { timeout: 5000 });
+      chmodSync(fifoPath, 0o600);
+      const fifoStat = lstatSync(fifoPath);
+      if (
+        !fifoStat.isFIFO() ||
+        (fifoStat.mode & 0o077) !== 0 ||
+        (process.getuid && fifoStat.uid !== process.getuid())
+      )
+        throw new Error("Unsafe worker stdin FIFO");
+      const runtimeId = `rpc-${randomBytes(12).toString("hex")}`;
+      const workerEpoch = randomBytes(16).toString("hex");
+      const controlSocket = store.path("control.sock");
+      const manifestPath = store.path("manifest.json");
+      const capability = child.operatorCapability;
+      const args = ["--mode", "rpc", "--session", sessionFile, "--extension", this.extension];
+      const roleModel = this.resolveRoleModel(child.spec.model);
+      if (roleModel) args.push("--model", roleModel);
+      const promptPath = store.path("system-prompt.txt");
+      const runtimePrompt = [child.spec.systemPrompt, HEADLESS_WORKER_RUNTIME_POLICY]
+        .filter(Boolean)
+        .join("\n\n");
+      writeFileSync(promptPath, runtimePrompt, { flag: "wx", mode: 0o600 });
+      args.push("--append-system-prompt", promptPath);
+      if (child.spec.tools)
+        args.push(
+          "--tools",
+          [
+            ...new Set([...child.spec.tools, "notify_parent", "task_outcome", "request_guidance"]),
+          ].join(","),
+        );
+      const childEnv: Record<string, string> = {
+        ...guidanceLaunchEnvironment({
+          ownerSessionId: group.owner,
+          taskId: child.taskId,
+          childId: child.childId,
+          attempt: child.attempt,
+          workerEpoch,
+        }),
+        // Headless workers share the caller's selected config/defaults root.
+        PI_CODING_AGENT_DIR: getAgentDir(),
+        ...this.routingEnvironment(roleModel),
+        [TUI_WORKER_MANIFEST_ENV]: manifestPath,
+        PI_TUI_WORKER_LAUNCH_MODE: contract.launchMode,
+        PI_TUI_WORKER_LAUNCHER: launcher,
+        PI_SUBAGENT_ID: child.childId,
+        PI_SUBAGENT_CANONICAL_NAMES: "1",
+        PI_SUBAGENT_NAME:
+          child.spec.displayName ??
+          canonicalSubagentName(child.spec.task, undefined, child.spec.name),
+        [TUI_WORKER_DISCOVERY_ENV.ownerSessionId]: group.owner,
+        [TUI_WORKER_DISCOVERY_ENV.taskId]: child.taskId,
+        [TUI_WORKER_DISCOVERY_ENV.groupId]: group.id,
+        [TUI_WORKER_DISCOVERY_ENV.childId]: child.childId,
+        [TUI_WORKER_DISCOVERY_ENV.attempt]: String(child.attempt),
+        [TUI_WORKER_DISCOVERY_ENV.runtimeId]: runtimeId,
+        [TUI_WORKER_DISCOVERY_ENV.controlSocket]: controlSocket,
+      };
+      const env = { ...process.env };
+      for (const key of [
+        "AGENTSH_PERMISSION_GATE_SOCKET",
+        "PI_SUBAGENT_PERMISSION_SOCKET",
+        "PI_SUBAGENT_PERMISSION_TOKEN",
+        "PI_SUBAGENT_OUTCOME_PATH",
+        "AGENTSH_SESSION_SUPERVISOR",
+        "AGENTSH_CHILD_CAPABILITY",
+        "AGENTSH_APPROVAL_UI_SOCKET",
+        "PI_AGENTSH_ENABLE",
+        "PI_AGENTSH_MOCK_SUPERVISOR",
+        "PI_SUPERVISED",
+        "PI_AUTO",
+        "PI_AGENTSH_REMOTE",
+        "PI_AGENTSH_READ_MODE",
+        "TMUX",
+        "TMUX_PANE",
+        "PI_SESSION_ROUTING_FILE",
+        "PI_SESSION_ROUTING_OWNER_SESSION",
+      ])
+        delete env[key];
+      for (const key of Object.keys(env)) if (key.startsWith("PI_PASEO_")) delete env[key];
+      env.PI_PASEO_BRIDGE_NO_IMPORT = "1";
+      Object.assign(env, childEnv);
+      // The FIFO is opened O_RDWR by this child launcher and retained as Pi stdin.
+      // No parent descriptor or FIFO writer participates in worker lifetime/control.
+      const shell = "/bin/sh";
+      const stdoutFd = openSync(
+        store.path("rpc.stdout.log"),
         constants.O_WRONLY |
           constants.O_CREAT |
           constants.O_EXCL |
@@ -754,150 +786,191 @@ export class HeadlessForegroundManager {
           constants.O_APPEND,
         0o600,
       );
-      childProc = spawn(
-        shell,
-        [
-          "-c",
-          'i=0; while [ ! -f "$1" ]; do i=$((i+1)); ' +
-            '[ "$i" -lt 400 ] || exit 125; sleep 0.05; done; ' +
-            'exec 0<>"$2"; shift 2; exec "$@"',
-          "headless-worker",
-          gate,
-          fifoPath,
-          launcher,
-          ...args,
-        ],
-        { cwd, env, detached: true, stdio: ["ignore", stdoutFd, stderrFd] },
-      );
-    } finally {
-      closeSync(stdoutFd);
-      if (stderrFd !== undefined) closeSync(stderrFd);
-    }
-    childProc.on("error", () => undefined);
-    childProc.unref();
-    if (!Number.isSafeInteger(childProc.pid) || !childProc.pid)
-      throw new Error("Failed to create headless worker launcher");
-    const processToken = await processIdentity(childProc.pid);
-    child.launcherPid = childProc.pid;
-    child.launcherToken = processToken;
-    child.updatedAt = new Date().toISOString();
-    this.persist(group);
-    let manifest: HeadlessWorkerManifest = {
-      protocol: 1,
-      ownerSessionId: group.owner,
-      taskId: child.taskId,
-      runtimeId,
-      groupId: group.id,
-      childId: child.childId,
-      attempt: child.attempt,
-      workerEpoch,
-      controlSocket,
-      controlToken: randomBytes(32).toString("hex"),
-      operatorCapabilityHash:
-        contract.launchMode === "guard-only"
-          ? createHash("sha256").update(capability).digest("hex")
-          : undefined,
-      launchMode: contract.launchMode,
-      foregroundOwner: { pid: process.pid, token: this.ownerToken! },
-      acceptance: child.spec.acceptance ?? [],
-      tools: child.spec.tools,
-      verification: child.spec.verification,
-      cleanupWorktreesOnReap: child.spec.cleanupWorktreesOnReap === true,
-      automaticWorktrees: child.spec.automaticWorktrees === true,
-      ...(child.spec.worktreeInfo?.identity
-        ? { worktreeIdentity: child.spec.worktreeInfo.identity }
-        : {}),
-      activityCwd,
-      sessionFile,
-      presentation: "headless-foreground",
-      execution: "rpc-headless",
-      processPid: childProc.pid,
-      processToken,
-      fifoPath,
-    };
-    store.writeManifest(manifest);
-    await new TaskNameStore(child.directory, manifest).claim(
-      child.spec.displayName ?? canonicalSubagentName(child.spec.task, undefined, child.spec.name),
-    );
-    child.launching = false;
-    atomicPrivateJson(store.path("launch-intent.json"), {
-      groupId: group.id,
-      childId: child.childId,
-      runtimeId,
-      workerEpoch,
-      fifoPath,
-    });
-    await import("node:fs/promises").then((fs) =>
-      fs.writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 }),
-    );
-    if (!child.stopRequested) child.status = "running";
-    child.workerAlive = true;
-    child.updatedAt = new Date().toISOString();
-    this.persist(group);
-    manifest = await this.waitReady(manifest, 45_000, signal);
-    if (contract.launchMode === "guard-only") {
-      const applied = await applyTuiWorkerOperatorMode(
-        manifest,
-        capability,
-        this.liveOperatorMode(group.owner),
-      );
-      if (!applied.ok) throw new Error(`Child operator mode rejected: ${applied.code}`);
-    }
-    if (child.stopRequested || group.cancelled) {
-      await this.sealAndReap(group, child, manifest);
-      child.status = "cancelled";
+      let stderrFd: number | undefined;
+      let childProc: ReturnType<typeof spawn>;
+      try {
+        stderrFd = this.reserveLaunchStderr(child);
+        processRequested = true;
+        childProc = spawn(
+          shell,
+          [
+            "-c",
+            'i=0; while [ ! -f "$1" ]; do i=$((i+1)); ' +
+              '[ "$i" -lt 400 ] || exit 125; sleep 0.05; done; ' +
+              'exec 0<>"$2"; shift 2; exec "$@"',
+            "headless-worker",
+            gate,
+            fifoPath,
+            launcher,
+            ...args,
+          ],
+          { cwd, env, detached: true, stdio: ["ignore", stdoutFd, stderrFd] },
+        );
+      } finally {
+        closeSync(stdoutFd);
+        if (stderrFd !== undefined) closeSync(stderrFd);
+      }
+      childProc.on("error", () => undefined);
+      childProc.unref();
+      if (!Number.isSafeInteger(childProc.pid) || !childProc.pid)
+        throw new Error("Failed to create headless worker launcher");
+      const processToken = await processIdentity(childProc.pid);
+      child.launcherPid = childProc.pid;
+      child.launcherToken = processToken;
+      child.updatedAt = new Date().toISOString();
       this.persist(group);
-      return manifest;
-    }
-    if (child.compactBeforePrompt) {
-      const compacted = await callTuiWorker(
-        manifest,
-        { operation: "compact" },
-        { requestId: `resume-compact:${child.childId}`, timeoutMs: 300_000, signal },
+      let manifest: HeadlessWorkerManifest = {
+        protocol: 1,
+        ownerSessionId: group.owner,
+        taskId: child.taskId,
+        runtimeId,
+        groupId: group.id,
+        childId: child.childId,
+        attempt: child.attempt,
+        workerEpoch,
+        controlSocket,
+        controlToken: randomBytes(32).toString("hex"),
+        operatorCapabilityHash:
+          contract.launchMode === "guard-only"
+            ? createHash("sha256").update(capability).digest("hex")
+            : undefined,
+        launchMode: contract.launchMode,
+        foregroundOwner: { pid: process.pid, token: this.ownerToken! },
+        acceptance: child.spec.acceptance ?? [],
+        tools: child.spec.tools,
+        verification: child.spec.verification,
+        cleanupWorktreesOnReap: child.spec.cleanupWorktreesOnReap === true,
+        automaticWorktrees: child.spec.automaticWorktrees === true,
+        ...(child.spec.worktreeInfo?.identity
+          ? { worktreeIdentity: child.spec.worktreeInfo.identity }
+          : {}),
+        activityCwd,
+        sessionFile,
+        presentation: "headless-foreground",
+        execution: "rpc-headless",
+        processPid: childProc.pid,
+        processToken,
+        fifoPath,
+      };
+      store.writeManifest(manifest);
+      await new TaskNameStore(child.directory, manifest).claim(
+        child.spec.displayName ??
+          canonicalSubagentName(child.spec.task, undefined, child.spec.name),
       );
-      if (!compacted.ok)
-        throw new Error(`Resume compaction not confirmed: ${compacted.code}: ${compacted.message}`);
-    }
-    if (child.stopRequested || group.cancelled) {
-      await this.sealAndReap(group, child, manifest);
-      child.status = "cancelled";
+      child.launching = false;
+      atomicPrivateJson(store.path("launch-intent.json"), {
+        groupId: group.id,
+        childId: child.childId,
+        runtimeId,
+        workerEpoch,
+        fifoPath,
+      });
+      await import("node:fs/promises").then((fs) =>
+        fs.writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 }),
+      );
+      if (!child.stopRequested) child.status = "running";
+      child.workerAlive = true;
+      child.updatedAt = new Date().toISOString();
       this.persist(group);
+      manifest = await this.waitReady(manifest, 45_000, signal);
+      if (contract.launchMode === "guard-only") {
+        const applied = await applyTuiWorkerOperatorMode(
+          manifest,
+          capability,
+          this.liveOperatorMode(group.owner),
+        );
+        if (!applied.ok) throw new Error(`Child operator mode rejected: ${applied.code}`);
+      }
+      if (child.stopRequested || group.cancelled) {
+        await this.sealAndReap(group, child, manifest);
+        child.status = "cancelled";
+        this.persist(group);
+        return manifest;
+      }
+      if (child.compactBeforePrompt) {
+        const compacted = await callTuiWorker(
+          manifest,
+          { operation: "compact" },
+          { requestId: `resume-compact:${child.childId}`, timeoutMs: 300_000, signal },
+        );
+        if (!compacted.ok)
+          throw new Error(
+            `Resume compaction not confirmed: ${compacted.code}: ${compacted.message}`,
+          );
+      }
+      if (child.stopRequested || group.cancelled) {
+        await this.sealAndReap(group, child, manifest);
+        child.status = "cancelled";
+        this.persist(group);
+        return manifest;
+      }
+      await this.startPrompt(group, child, manifest, signal);
       return manifest;
+    } catch (error) {
+      const failure =
+        !processRequested && (error as NodeJS.ErrnoException)?.code !== "EEXIST"
+          ? new LaunchFailedBeforeProcess(error)
+          : error;
+      await this.failLaunch(group, child, failure);
+      throw failure;
     }
+  }
+  private async startPrompt(
+    group: Group,
+    child: Child,
+    manifest: HeadlessWorkerManifest,
+    signal?: AbortSignal,
+  ): Promise<void> {
     child.initialPromptDispatching = true;
     child.updatedAt = new Date().toISOString();
     this.bumpGeneration(child);
     this.persist(group);
-    const prompt =
-      child.attempt > 1
-        ? `Continue the retained session, not a new assignment. Latest parent instruction: ${
-            child.resumeMessage ?? "Continue from the saved checkpoint."
-          }\n\n` +
-          `Do not replay the original task. ` +
-          `Report useful findings with notify_parent and your outcome with task_outcome. ` +
-          `Use verify to explicitly start configured gates. ` +
-          `Delivered outcomes trigger gates, and failures require correction. ` +
-          `This is a flat foreground helper: do not delegate further.`
-        : `Task: ${child.spec.task}\n\n` +
-          `Acceptance criteria: ${JSON.stringify(child.spec.acceptance ?? [])}\n` +
-          `Report useful findings with notify_parent and your outcome with task_outcome. ` +
-          `Use verify to explicitly start configured gates. ` +
-          `Delivered outcomes trigger gates, and failures require correction. ` +
-          `This is a flat foreground helper: do not delegate further. ` +
-          `Report a concise final answer.`;
+    const prompt = child.resumeSessionFile
+      ? `Continue the retained session, not a new assignment. Latest parent instruction: ${
+          child.resumeMessage ?? "Continue from the saved checkpoint."
+        }\n\n` +
+        `Do not replay the original task. ` +
+        `Report useful findings with notify_parent and your outcome with task_outcome. ` +
+        `Use verify to explicitly start configured gates. ` +
+        `Delivered outcomes trigger gates, and failures require correction. ` +
+        `This is a flat foreground helper: do not delegate further.`
+      : `Task: ${child.resolvedTask ?? child.spec.task}\n\n` +
+        (child.resumeMessage ? `${child.resumeMessage}\n\n` : "") +
+        `Acceptance criteria: ${JSON.stringify(child.spec.acceptance ?? [])}\n` +
+        `Report useful findings with notify_parent and your outcome with task_outcome. ` +
+        `Use verify to explicitly start configured gates. ` +
+        `Delivered outcomes trigger gates, and failures require correction. ` +
+        `This is a flat foreground helper: do not delegate further. ` +
+        `Report a concise final answer.`;
     const accepted = await callTuiWorker(
       manifest,
       { operation: "prompt", mode: "steer", message: prompt },
       { requestId: `initial:${child.childId}`, signal, enqueueAck: true },
     );
-    child.initialPromptDispatching = false;
     if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
-    child.started = true;
-    child.initialPromptDispatching = false;
+    if (!["queued", "accepted"].includes(accepted.receipt ?? ""))
+      throw new Error("Initial prompt dispatch is undecided");
     child.workerAlive = true;
     child.updatedAt = new Date().toISOString();
     this.persist(group);
-    return manifest;
+  }
+  private confirmLaunch(group: Group, child: Child, processGone = false): void {
+    if (!child.launch || this.failingLaunches.has(child)) return;
+    const legacy = child.launch.rec === "failed" && !child.launch.started && !child.launch.noEffect;
+    if (child.launch.rec !== "launching" && !legacy) return;
+    const dispatch = readInitialDispatch(child.directory, child.childId);
+    const evidence = { epoch: parentEpoch(), dispatch, processAlive: !processGone };
+    let launch = child.launch;
+    if (legacy) launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
+    else if (dispatch === "dispatched")
+      launch = doConfirm({ launch, failing: false }, evidence).launch;
+    else if (processGone && launch.rec === "launching" && launch.epoch !== evidence.epoch)
+      launch = doAdopt({ launch, failing: false }, evidence).launch;
+    if (launch === child.launch) return;
+    setLaunchRecord(child, launch);
+    child.initialPromptDispatching = false;
+    child.updatedAt = new Date().toISOString();
+    this.persist(group);
   }
   private async waitReady(
     initial: HeadlessWorkerManifest,
@@ -947,13 +1020,35 @@ export class HeadlessForegroundManager {
         : "Headless Pi startup timed out. Launch artifacts retained and task will not be replayed",
     );
   }
+  private reserveLaunchStderr(child: Child, createDirectory = false): number {
+    const store = new TuiWorkerStore(child.directory, createDirectory);
+    return openSync(
+      store.path("rpc.stderr.log"),
+      constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_NOFOLLOW |
+        constants.O_APPEND,
+      0o600,
+    );
+  }
+  private fenceUnspawnedLaunch(child: Child, createDirectory = false): boolean {
+    if (this.manifest(child) || child.launcherPid || child.launcherToken) return false;
+    try {
+      closeSync(this.reserveLaunchStderr(child, createDirectory));
+      return true;
+    } catch (error) {
+      if (["ENOENT", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+      throw error;
+    }
+  }
   private async stopUnreleasedLauncher(child: Child): Promise<boolean> {
-    if (
-      !child.launcherPid ||
-      !child.launcherToken ||
-      !(await processIsAlive(child.launcherPid, child.launcherToken))
-    )
+    if (!child.launcherPid || !child.launcherToken) return false;
+    try {
+      if (!(await processIsAlive(child.launcherPid, child.launcherToken))) return false;
+    } catch {
       return false;
+    }
     const gate = new TuiWorkerStore(child.directory).path("launch-ready");
     try {
       lstatSync(gate);
@@ -964,7 +1059,7 @@ export class HeadlessForegroundManager {
     try {
       const args = readFileSync(`/proc/${child.launcherPid}/cmdline`).toString("utf8").split("\0");
       if (!args.includes("headless-worker") || !args.includes(gate)) return false;
-      process.kill(child.launcherPid, "SIGTERM");
+      await stopLaunchProcess(child.launcherPid, child.launcherToken);
       return true;
     } catch {
       return false;
@@ -1055,6 +1150,22 @@ export class HeadlessForegroundManager {
     }
   }
   private async observeOnce(group: Group, child: Child, generation: number): Promise<void> {
+    if (this.failingLaunches.has(child)) {
+      const reason = child.error?.split("\n")[0] || "Launch stop is pending";
+      await this.failLaunch(group, child, new Error(reason));
+      return;
+    }
+    try {
+      this.confirmLaunch(group, child);
+    } catch (error) {
+      child.error = String(error).slice(0, 1000);
+    }
+    try {
+      if (await this.expireLaunch(group, child)) return;
+    } catch (error) {
+      child.error = String(error).slice(0, 1000);
+      return;
+    }
     let manifest = this.manifest(child);
     if (!manifest) {
       if (
@@ -1168,6 +1279,7 @@ export class HeadlessForegroundManager {
       }
       if (runtimeState === "dead") {
         try {
+          this.confirmLaunch(group, child, true);
           const store = new TuiWorkerStore(child.directory),
             state = store.readState(false);
           let tombstone: any;
@@ -1229,11 +1341,12 @@ export class HeadlessForegroundManager {
     update?: (value: any) => void,
     resume?: {
       taskId: string;
-      sessionFile: string;
+      sessionFile?: string;
       attempt: number;
       spec: Spec;
       previousChildId?: string;
       message?: string;
+      resolvedTask?: string;
       compact?: boolean;
     },
   ): Promise<any> {
@@ -1295,11 +1408,12 @@ export class HeadlessForegroundManager {
     update?: (value: any) => void,
     resume?: {
       taskId: string;
-      sessionFile: string;
+      sessionFile?: string;
       attempt: number;
       spec: Spec;
       previousChildId?: string;
       message?: string;
+      resolvedTask?: string;
       compact?: boolean;
     },
     yieldGuidance?: (value: any) => void,
@@ -1389,10 +1503,13 @@ export class HeadlessForegroundManager {
         status: "pending",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
+        launch: { rec: "failed", started: false, noEffect: false },
         started: false,
         ownerToken: this.ownerToken!,
         operatorCapability: randomBytes(32).toString("hex"),
         resumeMessage: resume?.message,
+        resolvedTask: resume?.resolvedTask,
+        resumeSessionFile: resume?.sessionFile,
         compactBeforePrompt: resume?.compact,
         notifiedSequence: 0,
       })),
@@ -1487,7 +1604,10 @@ export class HeadlessForegroundManager {
               this.readMessages(prior, false)
                 .filter((message) => message.role === "assistant")
                 .at(-1)?.text ?? "";
-            child.spec.task = child.spec.task.replaceAll("{previous}", priorText);
+            const task = child.resolvedTask ?? child.spec.task.replaceAll("{previous}", priorText);
+            if (Buffer.byteLength(task) > TUI_WORKER_MAX_MESSAGE_BYTES)
+              throw new Error("Resolved task exceeds the worker prompt limit");
+            child.resolvedTask = task;
           }
           await this.launchWorker(group, child, resume?.sessionFile, signal);
           while (active(child)) {
@@ -1506,11 +1626,16 @@ export class HeadlessForegroundManager {
       }
       return this.result(group);
     } catch (error) {
-      for (const child of group.children) child.launching = false;
+      for (const child of group.children) {
+        if (child.launch?.rec === "launching")
+          await this.failLaunch(group, child, new Error("Another worker launch failed"));
+        else child.launching = false;
+      }
       await this.stopGroup(group, true).catch(() => undefined);
       if (!signal?.aborted && !this.closed) {
         const message = error instanceof Error ? error.message : String(error);
         for (const child of group.children) {
+          if (child.launch?.rec === "launching") continue;
           // A parallel sibling may have completed and committed its authenticated
           // report before another launch/readiness promise rejects. Group cleanup
           // must not replace that settled result with the unrelated startup error.
@@ -1776,6 +1901,130 @@ export class HeadlessForegroundManager {
       },
     };
   }
+  private async expireLaunch(group: Group, child: Child): Promise<boolean> {
+    if (child.launch?.rec !== "launching" || Date.now() < child.launch.deadline) return false;
+    const epoch = child.launch.epoch;
+    if (epoch !== parentEpoch()) {
+      if (!/^[1-9][0-9]*:[0-9]+$/.test(epoch)) return false;
+      if (await processIsAlive(Number(epoch.split(":")[0]), epoch)) return false;
+      const manifest = this.manifest(child);
+      const runtimeGone = manifest && (await this.runtimeState(manifest)) === "dead";
+      const gateGone =
+        !manifest &&
+        child.launcherPid &&
+        child.launcherToken &&
+        !existsSync(new TuiWorkerStore(child.directory).path("launch-ready")) &&
+        !(await processIsAlive(child.launcherPid, child.launcherToken));
+      const neverSpawned =
+        !manifest && !child.launcherPid && !child.launcherToken && this.fenceUnspawnedLaunch(child);
+      if (runtimeGone || gateGone || neverSpawned) {
+        try {
+          this.confirmLaunch(group, child, true);
+        } catch {
+          setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+          child.error = "The launch was stopped. Its first prompt could not be read.";
+        }
+        child.status = "failed";
+        child.launching = false;
+        this.persist(group);
+        return true;
+      }
+    }
+    await this.failLaunch(group, child, new Error("Launch deadline passed"));
+    return true;
+  }
+  private async resumeAttempt(
+    child: Child,
+    manifest: HeadlessWorkerManifest | undefined,
+    owner: string,
+    params: any,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    const noEffect = launchDidNothing(child.launch);
+    if (!noEffect && (!child.launch || !launchStarted(child.launch) || !manifest))
+      throw new Error("Launch effect is undecided. Resume is refused");
+    const sessionFile = noEffect ? child.resumeSessionFile : manifest!.sessionFile;
+    return await this.launch({ task: child.spec.task }, owner, child.spec.cwd, signal, undefined, {
+      taskId: child.taskId,
+      sessionFile,
+      attempt: child.attempt + 1,
+      spec: child.spec,
+      resolvedTask: child.resolvedTask,
+      previousChildId: child.childId,
+      message:
+        params.message ??
+        (noEffect ? child.resumeMessage : "Continue from the saved task context."),
+      compact:
+        sessionFile !== undefined && (params.compact === true || child.requiresCompaction === true),
+    });
+  }
+  private async failLaunch(group: Group, child: Child, error: unknown): Promise<void> {
+    if (child.launch?.rec !== "launching") return;
+    const reason = error instanceof Error ? error.message : String(error);
+    let stopped = false;
+    try {
+      const manifest = this.manifest(child);
+      const epoch = parentEpoch();
+      const needsLiveProcess = !this.failingLaunches.has(child) && child.launch.epoch !== epoch;
+      const evidence = {
+        epoch,
+        dispatch: "none" as InitialDispatch,
+        processAlive:
+          needsLiveProcess &&
+          !!(
+            (manifest && (await processIsAlive(manifest.processPid, manifest.processToken))) ||
+            (manifest?.runtimePid &&
+              manifest.runtimeProcessToken &&
+              (await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken))) ||
+            (child.launcherPid &&
+              child.launcherToken &&
+              (await processIsAlive(child.launcherPid, child.launcherToken)))
+          ),
+      };
+      const failing = this.failingLaunches.has(child)
+        ? { launch: child.launch, failing: true }
+        : doFail({ launch: child.launch, failing: false }, evidence);
+      this.failingLaunches.add(child);
+      if (!(error instanceof LaunchFailedBeforeProcess)) {
+        const gateStopped = await this.stopUnreleasedLauncher(child);
+        if (!gateStopped) {
+          if (!manifest) throw new Error("Launch process identity is unknown");
+          await stopLaunchProcess(manifest.processPid, manifest.processToken);
+          if (manifest.runtimePid === undefined || !manifest.runtimeProcessToken)
+            throw new Error("Pi runtime identity is unknown");
+          await stopLaunchProcess(manifest.runtimePid, manifest.runtimeProcessToken);
+        }
+      }
+      stopped = true;
+      const dispatch =
+        error instanceof LaunchFailedBeforeProcess
+          ? "none"
+          : readInitialDispatch(child.directory, child.childId);
+      setLaunchRecord(
+        child,
+        doStopFailed(failing, { ...evidence, dispatch, processAlive: false }).launch,
+      );
+      this.failingLaunches.delete(child);
+      child.launching = false;
+      child.initialPromptDispatching = false;
+      child.workerAlive = false;
+      child.status = "failed";
+      child.error = reason;
+    } catch (stopError) {
+      if (stopped) {
+        setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+        this.failingLaunches.delete(child);
+        child.launching = false;
+        child.status = "failed";
+        child.error = "The launch was stopped. Its first prompt could not be read.";
+      } else {
+        child.launching = true;
+        child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
+      }
+    }
+    child.updatedAt = new Date().toISOString();
+    this.persist(group);
+  }
   private async stopGroup(
     group: Group,
     shutdownAll = false,
@@ -1787,6 +2036,20 @@ export class HeadlessForegroundManager {
     for (const child of group.children) {
       if (onlyChild && child !== onlyChild) continue;
       this.bumpGeneration(child);
+      if (child.launch?.rec === "launching") {
+        if (this.fenceUnspawnedLaunch(child, true)) {
+          if (child.launch.epoch === parentEpoch())
+            await this.failLaunch(group, child, new LaunchFailedBeforeProcess("Launch cancelled"));
+          else this.confirmLaunch(group, child, true);
+        } else await this.failLaunch(group, child, new Error("Launch cancelled"));
+        if ((child.launch as LaunchRecord)?.rec !== "failed") throw new Error(child.error);
+        child.status = "cancelled";
+        child.launching = false;
+        child.initialPromptDispatching = false;
+        child.workerAlive = false;
+        this.persist(group);
+        continue;
+      }
       const manifest = this.manifest(child);
       if (!child.started && !child.initialPromptDispatching) {
         child.stopRequested = true;
@@ -2385,7 +2648,9 @@ export class HeadlessForegroundManager {
     options: { force?: true; reason?: string } = {},
   ): Promise<void> {
     const manifest = await this.ensureRuntimeIdentity(initial);
-    if ((await this.runtimeState(manifest)) === "alive") {
+    const runtime = await this.runtimeState(manifest);
+    if (runtime === "unknown") throw new Error("Runtime death is unverified. Reap is refused");
+    if (runtime === "alive") {
       const response = await callTuiWorker(
         manifest,
         {
@@ -2406,8 +2671,8 @@ export class HeadlessForegroundManager {
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline && (await this.runtimeState(manifest)) === "alive")
         await pause(100);
-      if ((await this.runtimeState(manifest)) === "alive")
-        throw new Error("Headless Pi runtime did not exit after sealed cleanup");
+      if ((await this.runtimeState(manifest)) !== "dead")
+        throw new Error("Headless Pi runtime exit could not be verified");
     }
     this.verifyCleanupProof(child, manifest);
     if (child.spec.cleanupWorktreesOnReap === true || child.cleanupWorktreeRequested === true)
@@ -3309,6 +3574,7 @@ export class HeadlessForegroundManager {
       return this.result(group);
     }
     if (op === "prompt" || op === "resume") {
+      this.confirmLaunch(group, child);
       if (op === "prompt" && !child.started)
         throw new Error(
           "Foreground worker is still starting. " +
@@ -3338,11 +3604,10 @@ export class HeadlessForegroundManager {
         this.resuming.add(child.taskId);
       }
       try {
-        if (!child.started)
-          throw new Error(
-            "Foreground worker is still starting. " +
-              "resume is unavailable until initial prompt acceptance",
-          );
+        if (!child.started && !launchDidNothing(child.launch))
+          throw new Error("Launch effect is undecided. Resume is refused");
+        if (launchDidNothing(child.launch))
+          return await this.resumeAttempt(child, manifest, owner, params, signal);
         if (!manifest)
           throw new Error(
             "Worker has no committed endpoint. Use explicit resume to start a new attempt",
@@ -3382,25 +3647,7 @@ export class HeadlessForegroundManager {
             processToken: manifest.processToken,
             verifiedAt: new Date().toISOString(),
           });
-          return await this.launch(
-            { task: child.spec.task },
-            owner,
-            child.spec.cwd,
-            signal,
-            undefined,
-            {
-              taskId: child.taskId,
-              sessionFile: manifest.sessionFile,
-              attempt: child.attempt + 1,
-              spec: child.spec,
-              previousChildId: child.childId,
-              message:
-                typeof params.message === "string"
-                  ? params.message
-                  : "Continue from the saved task context.",
-              compact: params.compact === true || requiresCompaction,
-            },
-          );
+          return await this.resumeAttempt(child, manifest, owner, params, signal);
         }
         if (op === "resume" && (params.compact === true || requiresCompaction)) {
           this.bumpGeneration(child);
