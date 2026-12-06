@@ -407,6 +407,42 @@ test(
   },
 );
 
+test("recovery keeps saved evidence when the supervisor proves the job is gone", async () => {
+  const cwd = temp();
+  const gates = [{ command: "check" }];
+  const record = initialVerification(identity(cwd), gates);
+  record.status = "checking";
+  record.runs = [
+    {
+      gate: gates[0],
+      status: "passed",
+      startedAt: new Date().toISOString(),
+      dispatchId: `verify:${record.identity.workerEpoch}:${"f".repeat(24)}`,
+      jobId,
+      dispatchState: "cleanup-pending",
+      evidenceCaptured: true,
+      exitCode: 0,
+      stdout: "durable evidence\n",
+      stderr: "",
+      truncated: false,
+    },
+  ];
+  const s = supervisor();
+  s.jobs.resolve = async () => null;
+  s.jobs.execute = async () => {
+    throw new Error("gone jobs must not be replayed or polled");
+  };
+  try {
+    await recoverVerification(record, s.jobs, () => {});
+    assert.equal(record.runs[0].dispatchState, "cleaned");
+    assert.equal(record.runs[0].stdout, "durable evidence\n");
+    assert.equal(record.status, "interrupted");
+    assert.equal(s.starts, 0);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerManifest {
   return {
     protocol: 1,
