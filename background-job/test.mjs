@@ -953,9 +953,13 @@ try {
   );
 
   // A job whose tmux server died is lost, and must not block new starts (#323).
-  // A dying server takes the pane and its command with it.
-  const stranded = await manager.start({ command: "sleep 60", cwd: root });
+  // Let the runner reap the command before removing its pane. Pane removal alone
+  // does not prove command exit. Remove the result to model lost terminal evidence.
+  const stranded = await manager.start({ command: ":", cwd: root });
+  const strandedDone = await manager.wait(stranded.metadata.id, 5000);
+  assert(strandedDone.record.status === "completed", "stranded command did not finish");
   await tmuxCall("kill-pane", "-t", stranded.launch.paneId);
+  fs.unlinkSync(store.path(stranded.metadata.id, "result.json"));
   const deadServerPid = await deadProcessPid();
   await store.writeLaunch(stranded.metadata.id, { ...stranded.launch, serverPid: deadServerPid });
   const afterDeadServer = await manager.start({ command: ":", cwd: root });

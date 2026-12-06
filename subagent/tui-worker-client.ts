@@ -1,5 +1,8 @@
 import net from "node:net";
 import { randomBytes } from "node:crypto";
+import { dirname } from "node:path";
+import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { processIsAlive } from "./process-identity.ts";
 import {
   TUI_WORKER_MAX_FRAME_BYTES,
   parseTuiWorkerRequest,
@@ -65,7 +68,79 @@ export async function callTuiWorker(
     }
   }
   const request = workerRequest(manifest, selectedOperation, requestId);
-  return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, options);
+  try {
+    return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, options);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (operation.operation === "status" && ["ENOENT", "ECONNREFUSED"].includes(code ?? "")) {
+      const retained = await retainedStatus(manifest, request).catch(() => undefined);
+      if (options.signal?.aborted)
+        throw options.signal.reason ?? new Error("Worker observation cancelled");
+      if (retained) return retained;
+    }
+    throw error;
+  }
+}
+
+export function isRetainedWorkerStatus(response: TuiWorkerResponse): boolean {
+  return response.ok && (response.data as { retained?: unknown } | undefined)?.retained === true;
+}
+
+async function retainedStatus(
+  manifest: TuiWorkerManifest,
+  request: ReturnType<typeof workerRequest>,
+): Promise<TuiWorkerResponse | undefined> {
+  const store = new TuiWorkerStore(dirname(manifest.controlSocket));
+  const saved = store.readManifest();
+  const expected = workerRequest(saved, { operation: "status" }, request.requestId);
+  if (JSON.stringify(expected) !== JSON.stringify(request)) return undefined;
+  const pid = saved.execution === "rpc-headless" ? saved.runtimePid : saved.panePid;
+  const token =
+    saved.execution === "rpc-headless" ? saved.runtimeProcessToken : saved.paneProcessToken;
+  if (!pid || !token || (await processIsAlive(pid, token))) return undefined;
+  const state = store.readState();
+  const events: typeof state.events = [];
+  const response: TuiWorkerResponse = {
+    protocol: 1,
+    requestId: request.requestId,
+    workerEpoch: saved.workerEpoch,
+    ok: true,
+    receipt: "applied",
+    sequence: state.sequence,
+    data: {
+      ownerSessionId: saved.ownerSessionId,
+      taskId: saved.taskId,
+      runtimeId: saved.runtimeId,
+      groupId: saved.groupId,
+      childId: saved.childId,
+      attempt: saved.attempt,
+      workerEpoch: saved.workerEpoch,
+      sessionFile: saved.sessionFile,
+      presentation: saved.presentation,
+      sequence: state.sequence,
+      retained: true,
+      active: false,
+      readyForPrompts: false,
+      accepted_delivery: false,
+      activeJobs: null,
+      phase: state.phase,
+      sealed: state.sealed,
+      lastReport: state.lastReport,
+      lastOutcome: state.lastOutcome,
+      reportOutcome: state.reportOutcome,
+      events,
+    },
+  };
+  const maxBytes = 96 * 1024;
+  if (Buffer.byteLength(JSON.stringify(response)) > maxBytes) return undefined;
+  for (const event of [...state.events].reverse()) {
+    events.unshift(event);
+    if (Buffer.byteLength(JSON.stringify(response)) > maxBytes) {
+      events.shift();
+      break;
+    }
+  }
+  return response;
 }
 
 /** Authenticated read-only lookup of a worker's durable dispatch receipt. */
