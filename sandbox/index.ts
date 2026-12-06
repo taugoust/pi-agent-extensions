@@ -660,8 +660,8 @@ class SupervisorUnavailableError extends Error {
     const cause = asError(detail);
     super(
       `AgentSH supervisor is unavailable. Timed out waiting ` +
-        `${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for safe reconnection; ` +
-        `the request was not completed`,
+        `${SUPERVISOR_RECONNECT_TIMEOUT_MS}ms for safe reconnection. ` +
+        `The request was not completed`,
     );
     this.name = "SupervisorUnavailableError";
     this.diagnostic = cause.message;
@@ -2438,7 +2438,7 @@ export class RestSupervisorClient {
                   Math.max(1, Math.min(recoveryTimeoutMs(), deadline - Date.now())),
                 );
                 lastError = new Error(
-                  "wrapper recovery completed; waiting for the exact supervisor incarnation",
+                  "wrapper recovery completed. Waiting for the exact supervisor incarnation",
                 );
                 continue;
               } catch (recoveryError) {
@@ -2861,8 +2861,8 @@ export class RestSupervisorClient {
   toolPath(op: string) {
     if (!this.#sessionId)
       throw new Error(
-        "AgentSH REST supervisor session id is unknown; " +
-          "set AGENTSH_SESSION_ID or start through PI_AGENTSH_ENABLE=1",
+        "AgentSH REST supervisor session id is unknown. " +
+          "Set AGENTSH_SESSION_ID or start through PI_AGENTSH_ENABLE=1",
       );
     return `/api/v1/sessions/${encodeURIComponent(this.#sessionId)}/tools/${op}`;
   }
@@ -3069,7 +3069,7 @@ export class RestSupervisorClient {
           (error.statusCode === 404 && !restHTTPErrorIsSessionNotFound(error)))
       )
         throw new Error(
-          `The AgentSH supervisor can't ask for ${request.kind} approvals; update AgentSH`,
+          `The AgentSH supervisor can't ask for ${request.kind} approvals. Update AgentSH`,
         );
       if (error instanceof SupervisorSessionLostError)
         throw new Error(
@@ -3080,7 +3080,7 @@ export class RestSupervisorClient {
       // shortly after a denial (429 approval_request_limited). Say why; never retry on our own.
       if (error instanceof RestHTTPError && error.statusCode === 429)
         throw new Error(
-          `AgentSH is limiting ${request.kind} approval requests (${refusal(error)}); ` +
+          `AgentSH is limiting ${request.kind} approval requests (${refusal(error)}). ` +
             "Pi won't retry on its own",
         );
       if (error instanceof RestHTTPError && error.statusCode >= 400 && error.statusCode < 500)
@@ -3231,8 +3231,8 @@ export class RestSupervisorClient {
     } catch (error) {
       if (error instanceof RestHTTPError && error.domainCode === "unsupported_endpoint") {
         throw new Error(
-          "AgentSH supervisor does not support spawn_subagent; " +
-            "rebuild/deploy a newer AgentSH or disable sandbox subagent registration.",
+          "AgentSH supervisor does not support spawn_subagent. " +
+            "Rebuild/deploy a newer AgentSH or disable sandbox subagent registration.",
         );
       }
       throw error;
@@ -3838,7 +3838,7 @@ async function autoApproveOrPrompt(state: SupervisorState, approval: ApprovalReq
           recordAutoDecision(state, approval, record);
           removePending(state, approval.id);
           const failure =
-            `Draft egress denial could not be relayed; request remains blocked. ` +
+            `Draft egress denial could not be relayed. Request remains blocked. ` +
             `${decision.reason} (${asError(error).message})`;
           notify(ctx, failure, "error");
           if (standaloneWorkerEgress && unattendedDenialState) {
@@ -4194,8 +4194,8 @@ async function attachToSocket(
       if (state.client !== client || state.terminalError) return;
       state.status = "connecting";
       state.lastError =
-        `Supervisor tunnel unavailable (${supervisorErrorCode(error) || error.name}); ` +
-        `retrying until ${new Date(deadline).toISOString()}`;
+        `Supervisor tunnel unavailable (${supervisorErrorCode(error) || error.name}). ` +
+        `Retrying until ${new Date(deadline).toISOString()}`;
       setStatus(state);
     },
     onReconnected(metadata) {
@@ -4711,7 +4711,7 @@ async function spawnRecovery(
     } catch (error) {
       throw new Error(
         `Wrapper recovery spawn failed ` +
-          `(${supervisorErrorCode(error) || "unknown"}; executable validated; cwd validated)`,
+          `(${supervisorErrorCode(error) || "unknown"}. Executable validated. Cwd validated)`,
       );
     }
     // Capture the group identity once. Never re-read child.pid after close: on
@@ -4805,7 +4805,7 @@ async function spawnRecovery(
           terminationError ||
             new Error(
               `Wrapper recovery spawn failed ` +
-                `(${supervisorErrorCode(error) || "unknown"}; executable validated; cwd validated)`,
+                `(${supervisorErrorCode(error) || "unknown"}. Executable validated. Cwd validated)`,
             ),
         ),
       ),
@@ -4922,8 +4922,8 @@ function helperLifecycleLines(report?: NetworkEnforcement) {
       helper.unit_name ? ` / unit ${lifecycleIdentity(helper.unit_name)}` : ""
     }${generations ? ` / ${generations}` : ""}`,
     `Expiry:   soft ${lifecycleIdentity(helper.soft_expires_at)} ` +
-      `(${remaining(helper.soft_remaining_seconds)} remaining); ` +
-      `hard ${lifecycleIdentity(helper.hard_expires_at)} ` +
+      `(${remaining(helper.soft_remaining_seconds)} remaining). ` +
+      `Hard ${lifecycleIdentity(helper.hard_expires_at)} ` +
       `(${remaining(helper.hard_remaining_seconds)} remaining)`,
     helper.terminal_reason ? `Helper reason: ${lifecycleIdentity(helper.terminal_reason)}` : "",
   ].filter(Boolean);
@@ -5004,7 +5004,7 @@ function grantGuidance(kind: string, target: string, reason: string, state: Supe
     ? `attached to ${state.source} supervisor ${state.sessionId || state.socketPath}`
     : "inactive (missing supervisor socket/start env)";
   return [
-    `AgentSH owns ${kind} grants; this extension does not mutate local sandbox policy.`,
+    `AgentSH owns ${kind} grants. This extension does not mutate local sandbox policy.`,
     `Supervisor client: ${active}`,
     target ? `Target: ${target}` : "",
     reason ? `Reason: ${reason}` : "",
@@ -5493,7 +5493,7 @@ export default function sandbox(pi: ExtensionAPI) {
       label: "bash",
       description:
         "Execute a bash command through the AgentSH session supervisor. " +
-        "A positive timeout is in seconds; omission uses the AgentSH operator default/maximum. " +
+        "A positive timeout is in seconds. Omission uses the AgentSH operator default/maximum. " +
         "Real REST exec_bash is buffered, not live-streamed.",
       parameters: BashParams,
       async execute(toolCallId, params, signal, onUpdate, ctx) {

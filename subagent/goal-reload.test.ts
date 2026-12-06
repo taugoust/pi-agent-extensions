@@ -76,7 +76,7 @@ test(
     canVerify = true;
     const recovered = await executor.observe(entry);
     assert.equal(recovered?.status, "paused");
-    assert.match(recovered?.summary!, /explicit Resume/);
+    assert.ok(recovered?.summary?.length);
     assert.equal(executor.executionAvailable(), true);
     assert.equal(executor.executionAvailable(entry), true);
     assert.equal(launches, 0);

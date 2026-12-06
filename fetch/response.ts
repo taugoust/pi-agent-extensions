@@ -24,7 +24,7 @@ export async function truncationNotes(
   const notes: string[] = [];
   if (downloadTruncated)
     notes.push(
-      `[Download stopped at maxBodyBytes (${maxBodyBytes} bytes); the response is incomplete. ` +
+      `[Download stopped at maxBodyBytes (${maxBodyBytes} bytes). The response is incomplete. ` +
         "A larger maxBodyBytes would request it again.]",
     );
   if (!presentationTruncated) return { notes };

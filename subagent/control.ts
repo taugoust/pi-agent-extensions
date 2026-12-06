@@ -229,7 +229,7 @@ export async function controlSubagentChild(
       throw new SubagentControlError(
         "capability",
         "This child was launched with an older control implementation. " +
-          "Non-blocking prompts are unavailable; " +
+          "Non-blocking prompts are unavailable. " +
           "wait_for_response=true retains the old blocking behavior. " +
           "Do not relaunch its work.",
         "native",

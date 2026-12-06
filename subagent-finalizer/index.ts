@@ -18,7 +18,7 @@ export const SUBAGENT_FINALIZE_MESSAGE =
   "task immediately. " +
   "Stop investigating and making work/tool calls, except: if task_outcome is available and you " +
   "have not reported the current outcome, make one truthful task_outcome call, then return. " +
-  "Use partial, blocked, or checkpointed when work is incomplete; never claim delivered just to " +
+  "Use partial, blocked, or checkpointed when work is incomplete. Never claim delivered just to " +
   "finish. Report only evidence already obtained and any remaining work before automatic " +
   "compaction.";
 
@@ -27,7 +27,7 @@ export const SUBAGENT_DEADLINE_FINALIZE_MESSAGE =
   "task immediately. " +
   "Stop investigating and making work/tool calls, except: if task_outcome is available and you " +
   "have not reported the current outcome, make one truthful task_outcome call, then return. " +
-  "Use partial, blocked, or checkpointed when work is incomplete; never claim delivered just to " +
+  "Use partial, blocked, or checkpointed when work is incomplete. Never claim delivered just to " +
   "finish. Report only evidence already obtained and any remaining work before the supervisor " +
   "ends this subagent.";
 

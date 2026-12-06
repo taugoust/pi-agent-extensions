@@ -249,8 +249,8 @@ function resolveShortcutSnapshot(
     const selected = candidates[action];
     if (override !== undefined && !selected)
       warnings.push(
-        `${action}: configured shortcut is invalid or conflicts with a reserved action; ` +
-          `using an available default.`,
+        `${action}: configured shortcut is invalid or conflicts with a reserved action. ` +
+          `Using an available default.`,
       );
     const effective = selected
       ? [selected]
@@ -262,7 +262,7 @@ function resolveShortcutSnapshot(
         );
     keys[action] = action === "exit" ? [...new Set([...effective, "ctrl+c"])] : effective;
     if (!keys[action].length && (override !== undefined || defaults[action].length > 0))
-      warnings.push(`${action}: no usable shortcut; change Pi BTW Settings or Pi keybindings.`);
+      warnings.push(`${action}: no usable shortcut. Change Pi BTW Settings or Pi keybindings.`);
   }
   return {
     keys,

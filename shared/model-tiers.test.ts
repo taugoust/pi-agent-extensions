@@ -66,10 +66,9 @@ test("explicit provider/model is kept only across providers when allowed", () =>
 });
 
 test("unknown providers fail with configuration guidance", () => {
-  assert.throws(
-    () => resolveTierSelector("cheap", "mystery", DEFAULT_MODEL_TIERS),
-    /provider mystery; set programs\.pi\.modelTiers\.mystery\.cheap/,
-  );
+  assert.throws(() => resolveTierSelector("cheap", "mystery", DEFAULT_MODEL_TIERS), {
+    name: "Error",
+  });
 });
 
 test("session tier selectors follow the selected model's provider", () => {

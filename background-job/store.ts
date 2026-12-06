@@ -1109,7 +1109,7 @@ export class JobStore {
       if (names.length === 1) {
         const oldFormat = /^owner-([0-9]+)-[a-f0-9]{32}$/.exec(names[0]);
         if (oldFormat)
-          return `old-format owner pid=${oldFormat[1]}; verify it is gone before removing ${lock}`;
+          return `old-format owner pid=${oldFormat[1]}. Verify it is gone before removing ${lock}`;
       }
       return "owner=unknown";
     } catch {
@@ -1162,11 +1162,11 @@ export class JobStore {
       }
     } catch {}
     const action = legacyToken
-      ? `; legacy token=${JSON.stringify(legacyToken)} host=unknown; ` +
-        "verify the old owner is not running before manually clearing this lock"
+      ? `. legacy token=${JSON.stringify(legacyToken)} host=unknown. ` +
+        "Verify the old owner is not running before manually clearing this lock"
       : "";
     return new Error(
-      `Timed out acquiring the background-job state lock at ${lock}; ` +
+      `Timed out acquiring the background-job state lock at ${lock}. ` +
         `blocking owner host=${host} pid=${pid} age=${age}${action}`,
     );
   }

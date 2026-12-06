@@ -208,6 +208,21 @@ export function readManifest(directory) {
   }
 }
 
+export function readWorkerState(directory) {
+  return JSON.parse(readFileSync(join(directory, "state.json"), "utf8"));
+}
+
+// A settled model move needs a new worker report and the parent's view of that same report.
+// This checks freshness only. The caller still compares status and outcome against the model.
+export function observedNewReport(child, state, previousReport) {
+  return Boolean(
+    !state.active &&
+    state.lastReport &&
+    state.lastReport !== previousReport &&
+    child.report === state.lastReport,
+  );
+}
+
 // Whether any process of the worker exists: the launcher or the Pi runtime it became.
 export function workerAlive(directory) {
   const manifest = readManifest(directory);

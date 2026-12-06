@@ -55,6 +55,8 @@ export interface JobProcessBackend {
   /** Ask the runner to kill its command, leaving escalation to the caller. */
   requestKill?(id: string, launch: JobLaunch): Promise<void>;
   reap?(id: string, launch: JobLaunch): Promise<void>;
+  /** Close the dead pane of a launch that never wrote launch.json. */
+  reapUnlaunched?(id: string, jobDir: string): Promise<void>;
   attachCommand(launch?: JobLaunch): string;
 }
 
@@ -137,7 +139,7 @@ export async function resolveLocalPlacement(tmux: string): Promise<JobPlacement>
   const pane = process.env.TMUX_PANE;
   if (!socket || !pane)
     throw new Error(
-      "background_job start requires Pi to run inside tmux (TMUX and TMUX_PANE); no private " +
+      "background_job start requires Pi to run inside tmux (TMUX and TMUX_PANE). No private " +
         "visible-job fallback is permitted",
     );
   return await placementAt(tmux, socket, pane);
@@ -151,7 +153,7 @@ export async function validatePlacement(tmux: string, expected: JobPlacement): P
     )
   )
     throw new Error(
-      "Trusted caller tmux placement is stale; refusing to launch in replacement work",
+      "Trusted caller tmux placement is stale. Refusing to launch in replacement work",
     );
 }
 
@@ -469,9 +471,15 @@ export class TmuxBackend implements JobProcessBackend {
       pid < 1
     )
       return;
-    const guard =
-      `#{&&:#{==:#{@pi_background_job_id},${id}},#{&&:#{==:#{@pi_background_job_token` +
-      `},${ownershipToken}},#{&&:#{==:#{pane_pid},${pid}},#{==:#{window_id},${windowId}}}}}`;
+    // tmux 3.8 empties pane_pid once the pane is dead. A dead pane runs nothing, so its job
+    // id, token and window are enough to know it is the pane this launch created.
+    const runnerPane = `#{||:#{==:#{pane_pid},${pid}},#{&&:#{pane_dead},#{==:#{pane_pid},}}}`;
+    const guard = [
+      `#{==:#{@pi_background_job_id},${id}}`,
+      `#{==:#{@pi_background_job_token},${ownershipToken}}`,
+      runnerPane,
+      `#{==:#{window_id},${windowId}}`,
+    ].reduce((left, right) => `#{&&:${left},${right}}`);
     await this.run(
       [
         "if-shell",
@@ -659,7 +667,7 @@ export class TmuxBackend implements JobProcessBackend {
     // A dead tmux server took the job's pane with it, so the job is lost (#323).
     if (savedServer === "gone") return { exists: false };
     if (savedServer === "replaced")
-      throw new Error("Saved tmux server identity changed; refusing replacement work");
+      throw new Error("Saved tmux server identity changed. Refusing replacement work");
     const result = await this.run(
       [
         "display-message",
@@ -697,7 +705,7 @@ export class TmuxBackend implements JobProcessBackend {
         window !== launch.windowId ||
         Number(server) !== launch.serverPid)
     )
-      throw new Error("Saved tmux pane ownership/placement changed; refusing replacement work");
+      throw new Error("Saved tmux pane ownership/placement changed. Refusing replacement work");
     if (!tag && !deadRaw && !pidRaw) return { exists: false };
     if (tag !== id)
       throw new Error(
@@ -717,7 +725,7 @@ export class TmuxBackend implements JobProcessBackend {
     }
     const panePid = Number(pidRaw);
     if (!Number.isSafeInteger(panePid))
-      throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+      throw new Error("Saved tmux pane start identity changed. Refusing replacement work");
     if (panePid !== launch.panePid) {
       // A dead pane runs nothing. With every ownership token matched above and
       // the saved process gone, a different PID cannot be replacement work.
@@ -726,13 +734,13 @@ export class TmuxBackend implements JobProcessBackend {
         launch.ownershipToken !== undefined &&
         (await this.identityGone(launch.panePid, launch.paneStartToken));
       if (!ownedDeadPane)
-        throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+        throw new Error("Saved tmux pane start identity changed. Refusing replacement work");
       return { exists: true, dead: true, panePid };
     }
     if (deadRaw === "0") {
       if (exitRecheck)
         throw new Error(
-          "Saved tmux pane start identity unavailable after exit recheck; refusing replacement " +
+          "Saved tmux pane start identity unavailable after exit recheck. Refusing replacement " +
             "work",
         );
       let current: string;
@@ -746,7 +754,7 @@ export class TmuxBackend implements JobProcessBackend {
         return this.inspect(id, launch, true);
       }
       if (current !== launch.paneStartToken)
-        throw new Error("Saved tmux pane start identity changed; refusing replacement work");
+        throw new Error("Saved tmux pane start identity changed. Refusing replacement work");
     }
     return { exists: true, dead: deadRaw === "1", panePid };
   }
@@ -917,9 +925,9 @@ export class TmuxBackend implements JobProcessBackend {
       state = await this.inspect(id, launch);
     }
     if (!state.exists) return;
-    if (!state.dead) throw new Error(`Background job ${id} pane is still running; cancel it first`);
+    if (!state.dead) throw new Error(`Background job ${id} pane is still running. Cancel it first`);
     if (!launch.ownershipToken)
-      throw new Error("Legacy pane lacks a reap ownership token; refusing automatic cleanup");
+      throw new Error("Legacy pane lacks a reap ownership token. Refusing automatic cleanup");
     // Check pane-local ownership inside tmux immediately before mutation.
     const checks = [
       `#{==:#{@pi_background_job_token},${launch.ownershipToken}}`,
@@ -947,7 +955,84 @@ export class TmuxBackend implements JobProcessBackend {
       launch.socketPath ?? this.store.socketPath,
     );
     if (result.stdout.includes("pi-job-identity-mismatch"))
-      throw new Error("Pane ownership changed; reap refused");
+      throw new Error("Pane ownership changed. Reap refused");
+  }
+
+  /**
+   * A starter that crashed or failed after its launch leaves no launch.json, so only the pane's
+   * job id tag finds it (#394). A dead pane runs nothing, and the id is set only by our launch.
+   */
+  async reapUnlaunched(id: string, jobDir: string): Promise<void> {
+    const socket = await this.unlaunchedServer(jobDir);
+    if (!socket) return;
+    let panes = await this.panesOfJob(id, socket);
+    for (let attempt = 0; panes.some((pane) => !pane.dead) && attempt < 20; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      panes = await this.panesOfJob(id, socket);
+    }
+    if (panes.some((pane) => !pane.dead))
+      throw new Error(`Background job ${id} pane is still running. Cancel it first`);
+    const guard = `#{&&:#{==:#{@pi_background_job_id},${id}},#{pane_dead}}`;
+    for (const pane of panes) {
+      const result = await this.run(
+        [
+          "if-shell",
+          "-F",
+          "-t",
+          pane.paneId,
+          guard,
+          `kill-pane -t ${pane.paneId}`,
+          "display-message -p pi-job-identity-mismatch",
+        ],
+        true,
+        socket,
+      );
+      if (result.stdout.includes("pi-job-identity-mismatch"))
+        throw new Error("Pane ownership changed. Reap refused");
+    }
+  }
+
+  /**
+   * The socket of the server an unlaunched job used, if that server still runs. A caller-pane
+   * launch records its server in launch-intent.json before the split. Infrastructure jobs use
+   * the private server.
+   */
+  private async unlaunchedServer(jobDir: string): Promise<string | undefined> {
+    let intent: { socketPath?: unknown; serverEpoch?: unknown };
+    try {
+      intent = JSON.parse(await readFile(`${jobDir}/launch-intent.json`, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return this.store.socketPath;
+      // A torn intent means the starter died before the split. There is no pane.
+      if (error instanceof SyntaxError) return undefined;
+      throw error;
+    }
+    const socket = intent.socketPath;
+    const epoch = /^([0-9]+):([0-9]+)$/.exec(String(intent.serverEpoch));
+    if (typeof socket !== "string" || !socket.startsWith("/") || !epoch) return undefined;
+    const server = await this.run(["list-sessions", "-F", "#{pid}"], true, socket);
+    const serverPid = server.stdout.split("\n")[0];
+    if (server.code !== 0 || serverPid !== epoch[1]) return undefined;
+    // A server that replaced the saved one never ran this job.
+    if (await this.identityGone(Number(serverPid), `linux-proc:${epoch[2]}`)) return undefined;
+    return socket;
+  }
+
+  private async panesOfJob(
+    id: string,
+    socket: string,
+  ): Promise<{ paneId: string; dead: boolean }[]> {
+    const result = await this.run(
+      ["list-panes", "-a", "-F", "#{pane_id}|#{pane_dead}|#{@pi_background_job_id}"],
+      true,
+      socket,
+    );
+    if (result.code !== 0) return [];
+    return result.stdout
+      .split("\n")
+      .map((line) => line.split("|"))
+      .filter(([, , tag]) => tag === id)
+      .map(([paneId, dead]) => ({ paneId: paneId!, dead: dead === "1" }));
   }
 
   attachCommand(launch?: JobLaunch): string {

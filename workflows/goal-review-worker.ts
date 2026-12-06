@@ -130,7 +130,7 @@ export function createWorkerGoalReview(options: {
    * still the same goal and activation a registration started on. */
   function activeGoal(expected?: WorkerReviewState) {
     if (closed) throw Error("Goal reference worker closed");
-    if (uncertain) throw Error("Goal reference receipt durability uncertain; reload required");
+    if (uncertain) throw Error("Goal reference receipt durability uncertain. Reload required");
     const state = options.current();
     const active =
       state.entryId === options.entryId &&

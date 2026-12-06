@@ -9,8 +9,8 @@ export default function parentOwnedJobs(pi: ExtensionAPI) {
       "Start and observe durable jobs through the parent harness. " +
       "Jobs remain visible to the parent and survive this child's exit. " +
       "You may inspect/control only jobs belonging to this task. " +
-      "adopt pane_id links an existing tmux pane as a managed job without restarting it; " +
-      "cancellation closes that pane. pid+log_path adoption remains observation-only. " +
+      "adopt pane_id links an existing tmux pane as a managed job without restarting it. " +
+      "Cancellation closes that pane. pid+log_path adoption remains observation-only. " +
       "Use this instead of handwritten tmux runners.",
     parameters: JobParameters,
     async execute(toolCallId, params, signal, _update, ctx) {
@@ -24,7 +24,7 @@ export default function parentOwnedJobs(pi: ExtensionAPI) {
       const response = await ctx.ui.input(JOB_REQUEST_TITLE, request, { signal });
       if (!response)
         throw new Error(
-          "Parent job service unavailable or request cancelled; do not relaunch automatically",
+          "Parent job service unavailable or request cancelled. Do not relaunch automatically",
         );
       const parsed = JSON.parse(response);
       if (parsed.error) throw new Error(String(parsed.error));

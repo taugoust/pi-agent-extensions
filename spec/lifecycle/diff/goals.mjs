@@ -409,6 +409,16 @@ class Replay {
     return true;
   }
 
+  liveLaunchAfterRestart(n) {
+    return (
+      !this.inflightHere() &&
+      this.intentCause === "parent-crash" &&
+      this.attempt(n)?.phase === "Running" &&
+      this.attempt(n)?.proc === true &&
+      ["goals.start", "goals.resume"].includes(this.pendingAction())
+    );
+  }
+
   async refresh() {
     try {
       await this.registry.refresh();
@@ -492,8 +502,14 @@ class Replay {
       case "goalCommitLaunch": {
         this.covered.add(move);
         if (!this.inflightHere()) {
-          return this.mismatch(stepInfo, "launch-lost-on-parent-restart", {
-            n: intentNumber(before.goal),
+          const n = intentNumber(before.goal);
+          const rule = this.liveLaunchAfterRestart(n)
+            ? "launch-lost-on-parent-restart"
+            : "goalCommitLaunch-without-live-launch";
+          return this.mismatch(stepInfo, rule, {
+            n,
+            attempt: this.attempt(n),
+            cause: this.intentCause,
             pending: this.pendingAction(),
           });
         }
