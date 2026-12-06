@@ -186,9 +186,11 @@ The `tui` adapter runs each parent epoch as its own process (`diff/launcher.mjs`
 launch after each write by hooking `fs` and blocking, so a crash is a real SIGKILL at that point,
 and a failure is a real exception there. The worker is a stand-in (`diff/fake-worker.mjs`) that the
 real gate execs through a launcher in the Nix store. It answers the real control socket protocol and
-keeps one receipt per request id. The pipeline around the real calls mirrors the scheduling loop of
-`TuiNativeManager.refresh`. Guidance and verification are stubbed out. Under `--sandbox` the `tui`
-adapter is skipped, because it needs tmux and `nix store add`.
+keeps one receipt per request id. It also writes `state.json` with the server's `model:` keys, so
+recovery tests read the same receipt shape as a real worker. A fixture test checks queue, dispatch,
+replay and offline reads after worker death. The pipeline around the real calls mirrors the
+scheduling loop of `TuiNativeManager.refresh`. Guidance and verification are stubbed out. Under
+`--sandbox` the `tui` adapter is skipped, because it needs tmux and `nix store add`.
 
 Processes the environment changes get up to three seconds to settle. What a parent move did must be
 done when the real call returns, so a stop that isn't awaited shows. The `tui` adapter also probes

@@ -10,8 +10,10 @@
 // It reports through files too:
 //   fake.pid             written once it started
 //   fake-receipts.json   { requestId: { status: "queued" | "accepted", kind } }
+//   state.json           the real offline receipt shape, with model: request keys
 //   session.jsonl        one { fakeTurn: kind } line per dispatched prompt
 import { createServer } from "node:net";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -30,10 +32,31 @@ let receipts = existsSync(receiptsPath) ? JSON.parse(readFileSync(receiptsPath, 
 let sequence = 0;
 let active = false;
 
+function writeJson(path, value) {
+  const temporary = `${path}.tmp`;
+  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
+  renameSync(temporary, path);
+}
+
 function persist() {
-  const temporary = `${receiptsPath}.tmp`;
-  writeFileSync(temporary, JSON.stringify(receipts), { mode: 0o600 });
-  renameSync(temporary, receiptsPath);
+  writeJson(file("state.json"), {
+    version: 1,
+    sequence,
+    active,
+    sealed: false,
+    phase: active ? "running" : "ready",
+    receipts: Object.fromEntries(
+      Object.entries(receipts).map(([requestId, receipt]) => [
+        `model:${requestId}`,
+        {
+          digest: receipt.digest,
+          response: { ...receipt.response, receipt: receipt.status },
+        },
+      ]),
+    ),
+    events: [],
+  });
+  writeJson(receiptsPath, receipts);
 }
 
 // The real startPrompt words a resume as a continue prompt. Anything else carries the task.
@@ -76,7 +99,9 @@ function handle(request) {
       if (prior) return { ...prior.response, receipt: prior.status };
       sequence++;
       const response = reply(request, { receipt: "queued" });
+      const { token: _secret, ...publicRequest } = request;
       receipts[request.requestId] = {
+        digest: createHash("sha256").update(JSON.stringify(publicRequest)).digest("hex"),
         status: "queued",
         kind: kindOf(request.message),
         response,
@@ -121,6 +146,7 @@ const server = createServer((socket) => {
   });
   socket.on("error", () => undefined);
 });
+persist();
 server.listen(manifest.controlSocket, () => writeFileSync(file("fake.pid"), `${process.pid}\n`));
 
 // Dispatch on request. A dispatched prompt reaches the session and starts a turn.
