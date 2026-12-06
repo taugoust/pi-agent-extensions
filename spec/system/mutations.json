@@ -1,0 +1,165 @@
+[
+  {
+    "name": "only completed workers are reaped on their own (pae#437)",
+    "file": "systemState.qnt",
+    "replace": [
+      [
+        "reapable(s, c) and (parentGone(s, c) or",
+        "reapable(s, c) and wk(s, c).outcome == Completed and (parentGone(s, c) or"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "reaping a worker leaves its jobs behind (pae#436)",
+    "file": "systemState.qnt",
+    "replace": [["if (ids.contains(job(s, j).owner) and job(s, j).phase != NoJob)", "if (false)"]],
+    "invariant": "reapedLeavesNothing"
+  },
+  {
+    "name": "a killed job's exit wakes its cancelled worker (pae#435)",
+    "file": "systemState.qnt",
+    "replace": [
+      ["if (sub.contains(job(s, j).owner) and job(s, j).phase == JobRunning)", "if (false)"],
+      [
+        "if (id != ROOT and wk(s, id).phase == Waiting)",
+        "if (id != ROOT and Set(Waiting, Cancelled).contains(wk(s, id).phase))"
+      ]
+    ],
+    "invariant": "cancelledStaysStopped"
+  },
+  {
+    "name": "Paseo's pill only adds rows and never updates them (paseo#46)",
+    "file": "systemState.qnt",
+    "replace": [
+      [
+        ".pill != pillTruth(wk(s, c).phase)",
+        ".pill == NotListed and pillTruth(wk(s, c).phase) != NotListed"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "a parent waits forever after the user ends its last child",
+    "file": "systemState.qnt",
+    "init": "userEndWitnessInit",
+    "replace": [
+      [
+        "wake(reapAll(stopped, subtree(stopped, c)), wk(s, c).parent)",
+        "reapAll(stopped, subtree(stopped, c))"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "reaping a running job fails to wake its owner",
+    "file": "systemState.qnt",
+    "init": "userJobReapWitnessInit",
+    "replace": [
+      ["if (job(s, j).phase == JobRunning) wake(reaped, job(s, j).owner)", "if (false) s"]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "a dead worker's jobs keep running",
+    "file": "systemState.qnt",
+    "init": "deadJobWitnessInit",
+    "replace": [
+      ["job(s, j).phase == JobRunning and o != ROOT and not(isAlive(wk(s, o).phase))", "false"]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "orphans keep running after their parent is gone",
+    "file": "systemState.qnt",
+    "init": "orphanWitnessInit",
+    "replace": [
+      [
+        "pure def canOrphanStop(s: S, c: str): bool = isAlive(wk(s, c).phase) and parentGone(s, c)",
+        "pure def canOrphanStop(s: S, c: str): bool = false"
+      ]
+    ],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "a Goal keeps running after its coordinator stops",
+    "file": "systemState.qnt",
+    "replace": [
+      ["    else if (g == Active and not(isAlive(p))) Paused\n", "    else if (false) Paused\n"]
+    ],
+    "invariant": "goalNeedsCoordinator"
+  },
+  {
+    "name": "a Goal completes with unmerged work",
+    "file": "systemState.qnt",
+    "init": "forcedGoalWitnessInit",
+    "replace": [["mayComplete and (force or goalWorkMerged(s, c))", "mayComplete"]],
+    "invariant": "goalCompletesMerged"
+  },
+  {
+    "name": "a dirty worktree is removed on its own",
+    "file": "systemState.qnt",
+    "replace": [
+      [
+        "t.present and wk(s, id).phase == Reaped and t.merged and not(t.dirty)",
+        "t.present and wk(s, id).phase == Reaped"
+      ]
+    ],
+    "invariant": "treeKeepsWork"
+  },
+  {
+    "name": "forced completion loses its explicit receipt",
+    "file": "systemState.qnt",
+    "init": "forcedGoalWitnessInit",
+    "replace": [[".with(\"goalForced\", force)", ".with(\"goalForced\", false)"]],
+    "invariant": "goalForceRecorded"
+  },
+  {
+    "name": "completing a waiting Goal strands its coordinator",
+    "file": "systemState.qnt",
+    "init": "waitingGoalWitnessInit",
+    "replace": [["doEndTurn(completed, c, Completed)", "completed"]],
+    "invariant": "atRestClean"
+  },
+  {
+    "name": "a borrower steals its creator's worktree",
+    "file": "systemState.qnt",
+    "init": "sharedTreeWitnessInit",
+    "replace": [
+      [
+        "setTree(s, id, tr(s, id).with(\"users\",",
+        "setTree(setTree(s, id, NO_TREE), c, tr(s, id).with(\"users\","
+      ]
+    ],
+    "invariant": "treeUsers"
+  },
+  {
+    "name": "automatic tree cleanup ignores live users",
+    "file": "systemState.qnt",
+    "init": "sharedCleanupWitnessInit",
+    "replace": [
+      ["wk(s, id).phase == Reaped and t.merged and not(t.dirty)", "t.merged and not(t.dirty)"],
+      ["      and not(treeBusy(s, id))", ""]
+    ],
+    "invariant": "treeRemovalSafe"
+  },
+  {
+    "name": "the harness restarts a crashing Goal forever",
+    "file": "systemState.qnt",
+    "init": "goalRecoveryLimitInit",
+    "replace": [["wk(s, c).crashes < GOAL_RESTARTS and stopped", "stopped"]],
+    "invariant": "goalRestartsBounded"
+  },
+  {
+    "name": "a cancelled recovery restarts on its own",
+    "file": "systemState.qnt",
+    "replace": [["    else if (g == Recovering and p == Cancelled) Paused\n", ""]],
+    "invariant": "cancelledStaysStopped"
+  },
+  {
+    "name": "a crashed Goal is never restarted",
+    "file": "systemState.qnt",
+    "replace": [["    if (g == Active and p == Lost) Recovering\n", "    if (false) Recovering\n"]],
+    "invariant": "crashedGoalRecovers"
+  }
+]
