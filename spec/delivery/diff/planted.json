@@ -98,8 +98,8 @@
   {
     "id": "restart-keeps-revision",
     "file": "subagent/guidance.ts",
-    "find": "old waiter cannot be recovered\";\n          record.revision++;",
-    "replace": "old waiter cannot be recovered\";",
+    "find": "          record.revision++;\n        }\n      this.persist();",
+    "replace": "        }\n      this.persist();",
     "adapters": ["broker"],
     "why": "After a restart a lost request keeps its revision, so the fence doesn't mark it ended."
   },
