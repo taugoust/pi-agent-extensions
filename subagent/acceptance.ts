@@ -637,7 +637,6 @@ export async function runVerification(
             `Inspect retained job ${run.jobId ?? "(dispatch unconfirmed)"}`,
         );
     }
-    if (signal && signal.aborted) run.status = "cancelled";
     if (run.status !== "passed") break;
   }
   record.status = !gates.length
@@ -647,6 +646,7 @@ export async function runVerification(
       : (record.runs.find((r) => r.status !== "passed")?.status ?? "interrupted");
   if (record.status === "passed" && new Set(record.runs.map((r) => r.workspaceAfter)).size !== 1)
     record.status = "stale";
+  if (record.status === "passed" && signal?.aborted) record.status = "cancelled";
   persist();
   if (
     record.status === "passed" &&
