@@ -231,6 +231,34 @@ if (childMode) {
     }
   });
 
+  test("acquisition retries when an owner releases after a failed publish", () => {
+    const { root, manager } = fixture();
+    const owner = "release-during-publish";
+    const prior = manager.tryOwnerLease(owner);
+    const publish = manager.publishOwnerCandidate.bind(manager);
+    let collisions = 0;
+    manager.publishOwnerCandidate = (candidate: string, lock: string) => {
+      try {
+        publish(candidate, lock);
+      } catch (error) {
+        assert.equal((error as NodeJS.ErrnoException).code, "ENOTEMPTY");
+        collisions++;
+        manager.releaseOwnerLease(prior);
+        throw error;
+      }
+    };
+    try {
+      const lease = manager.tryOwnerLease(owner);
+      assert.equal(collisions, 1);
+      assert.ok(lease);
+      assert.notEqual(lease.ownerFile, prior.ownerFile);
+      manager.releaseOwnerLease(lease);
+      assert.equal(existsSync(lockPath(manager, owner)), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("a stale local new-format owner is recovered", () => {
     const { root, manager } = fixture();
     const owner = "stale-local-session";
