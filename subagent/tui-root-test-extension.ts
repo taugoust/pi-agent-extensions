@@ -143,9 +143,10 @@ export default function rootTest(pi: ExtensionAPI) {
   };
   const auditGoalReportFreshness = async (
     manifest: TuiWorkerManifest,
-    managedWaits: number,
-    waitUpdates: unknown[] = [],
+    priorReportIds: ReadonlySet<string>,
+    waitUpdates: unknown[],
   ) => {
+    const managedWaits = waitUpdates.length;
     const childEntries = (await readFile(manifest.sessionFile, "utf8"))
       .split("\n")
       .filter(Boolean)
@@ -162,7 +163,7 @@ export default function rootTest(pi: ExtensionAPI) {
                 .map((part: any) => String(part.text ?? ""))
                 .join("\n")
             : "";
-      return text.includes("MANAGED_GOAL_WAIT_REPORT");
+      return text.includes("MANAGED_GOAL_WAIT_REPORT") && !priorReportIds.has(`entry:${entry.id}`);
     });
     const reportSourceIds = reportSourceEntries.map((entry) => {
       assert.equal(typeof entry.id, "string", "Assistant report entry must have a stable ID");
@@ -201,8 +202,8 @@ export default function rootTest(pi: ExtensionAPI) {
       waitUpdates,
     });
     assert.ok(
-      reportStateKeys.size >= 2,
-      `Fixture must create distinct equal-text reports. ${evidence}`,
+      reportStateKeys.size > 0,
+      `Fixture must create a report for this attempt. ${evidence}`,
     );
     assert.equal(
       managedWaits,
@@ -224,6 +225,48 @@ export default function rootTest(pi: ExtensionAPI) {
       deliveryCounts: Object.fromEntries(deliveryCounts),
       managedWaits,
     };
+  };
+  const waitForGoalReports = async (ctx: any, childId: string, count: number) => {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const updates = (await readFile(ctx.sessionManager.getSessionFile()!, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((entry) => entry.type === "custom_message" && entry.customType === "harness-state")
+        .flatMap((entry) => entry.details?.updates ?? [])
+        .filter(
+          (update: any) =>
+            update.kind === "notification" &&
+            update.wake_parent === true &&
+            update.requires_guidance !== true &&
+            update.child_id === childId &&
+            update.message.includes("MANAGED_GOAL_WAIT_REPORT"),
+        );
+      if (updates.length >= count) return updates;
+      assert.ok(Date.now() < deadline, "Coordinator reports did not reach their parent");
+      await sleep(250);
+    }
+  };
+  const auditGoalAttempts = async (
+    attempts: { childId: string; sessionFile: string }[],
+    updates: any[],
+  ) => {
+    const reports = [];
+    const priorReportIds = new Set<string>();
+    for (const attempt of attempts) {
+      const manifest = new TuiWorkerStore(dirname(attempt.sessionFile)).readManifest();
+      const waits = updates.filter((update) => update.child_id === attempt.childId);
+      const report = await auditGoalReportFreshness(manifest, priorReportIds, waits);
+      reports.push(report);
+      for (const id of report.reportSourceIds) priorReportIds.add(id);
+    }
+    const first = reports[0];
+    assert.ok(
+      first && first.reportSourceIds.length >= 2,
+      "Fixture must create distinct equal-text reports in its first attempt",
+    );
+    return reports;
   };
   const waitForWaitingJob = async (ctx: any, job: string) => {
     const initial = await execute(ctx, { operation: "status", job_id: job });
@@ -662,6 +705,7 @@ export default function rootTest(pi: ExtensionAPI) {
       dashboard.items.some((item: any) => item.taskId === saved.child.taskId),
       "Reload lost normal Agents visibility",
     );
+    await waitForGoalReports(ctx, saved.child.childId, 1);
     const prompt = await execute(ctx, {
       operation: "prompt",
       child_id: state.child.childId,
@@ -676,14 +720,25 @@ export default function rootTest(pi: ExtensionAPI) {
       await sleep(100);
     }
     state = await goalState(ctx, saved.id, (goal) => !!goal.waiting);
+    await waitForGoalReports(ctx, saved.child.childId, 2);
     const paused = await goalCall(ctx, { scope: "saved", action: "pause", goal_id: saved.id });
     assert.equal(paused.goal.status, "paused");
     const resumed = await goalCall(ctx, { scope: "saved", action: "resume", goal_id: saved.id });
     assert.equal(resumed.goal.child.taskId, saved.child.taskId);
     // Pause ends the coordinator, so resume runs the same task in a fresh attempt.
     const attemptChildIds = [saved.child.childId, resumed.goal.child.childId];
-    await writeFile(`${output}.goal`, JSON.stringify({ ...saved, attemptChildIds }));
+    const resumedGroup = await execute(ctx, {
+      operation: "status",
+      job_id: resumed.goal.child.jobId,
+    });
+    const resumedManifest = manifestFor(resumedGroup.details.group);
+    const attempts = [
+      { childId: saved.child.childId, sessionFile: saved.sessionFile },
+      { childId: resumed.goal.child.childId, sessionFile: resumedManifest.sessionFile },
+    ];
+    await writeFile(`${output}.goal`, JSON.stringify({ ...saved, attemptChildIds, attempts }));
     await goalState(ctx, saved.id, (goal) => goal.status === "active" && !!goal.waiting);
+    await waitForGoalReports(ctx, resumed.goal.child.childId, 1);
     await execute(ctx, {
       operation: "prompt",
       child_id: resumed.goal.child.childId,
@@ -694,29 +749,11 @@ export default function rootTest(pi: ExtensionAPI) {
     const final = await wait(ctx, resumed.goal.child.jobId);
     assert.equal(final.children[0].task_outcome.state, "delivered");
     await execute(ctx, { operation: "reap", job_id: resumed.goal.child.jobId });
-    const readGoalWaits = async () =>
-      (await readFile(ctx.sessionManager.getSessionFile()!, "utf8"))
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line))
-        .filter((entry) => entry.type === "custom_message" && entry.customType === "harness-state")
-        .flatMap((entry) => entry.details?.updates ?? [])
-        .filter(
-          (update: any) =>
-            update.kind === "notification" &&
-            update.wake_parent === true &&
-            update.requires_guidance !== true &&
-            attemptChildIds.includes(update.child_id) &&
-            update.message.includes("MANAGED_GOAL_WAIT_REPORT"),
-        );
-    // Notices settle for a few seconds so close ones share a wake; wait for them to land.
-    let goalWaits = await readGoalWaits();
-    for (const waitDeadline = Date.now() + 20_000; Date.now() < waitDeadline; ) {
-      if (goalWaits.length >= 2) break;
-      await sleep(250);
-      goalWaits = await readGoalWaits();
-    }
-    const reportFreshness = await auditGoalReportFreshness(manifest, goalWaits.length);
+    const goalWaits = [
+      ...(await waitForGoalReports(ctx, saved.child.childId, 2)),
+      ...(await waitForGoalReports(ctx, resumed.goal.child.childId, 1)),
+    ];
+    const reportFreshness = await auditGoalAttempts(attempts, goalWaits);
     return {
       managedGoal: true,
       ordinarySteering: true,
@@ -2139,7 +2176,6 @@ export default function rootTest(pi: ExtensionAPI) {
     assert.ok(notifications.length > 0, "background completion must notify the parent");
     const goalFile = `${process.env.PI_TUI_ROOT_RESULT!}.goal`;
     const managedGoal = JSON.parse(await readFile(goalFile, "utf8"));
-    const manifest = new TuiWorkerStore(dirname(managedGoal.sessionFile)).readManifest();
     function isManagedGoalProgress(update: any): boolean {
       return (
         update.kind === "notification" &&
@@ -2171,16 +2207,7 @@ export default function rootTest(pi: ExtensionAPI) {
     const managedWaits = notifications
       .flatMap((entry) => entry.details.updates)
       .filter(isManagedGoalWait);
-    const waitUpdates = managedWaits.map((update: any) => ({
-      id: update.id,
-      child: update.child_id,
-      message: String(update.message).slice(0, 160),
-    }));
-    const reportFreshness = await auditGoalReportFreshness(
-      manifest,
-      managedWaits.length,
-      waitUpdates,
-    );
+    const reportFreshness = await auditGoalAttempts(managedGoal.attempts, managedWaits);
     assert.ok(
       entries.some(
         (entry) => entry.type === "custom" && entry.customType === "harness-state-receipt",
