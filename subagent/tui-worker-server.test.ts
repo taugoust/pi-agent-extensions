@@ -114,6 +114,54 @@ test("mixed yield and terminal read leave a tool-only delivered outcome complete
   }
 });
 
+test("accepted delivery waits for the parent's idle decision", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-accepted-idle-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = { ...manifestAt(directory), acceptance: ["finish"] };
+  store.writeManifest(manifest);
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    send() {},
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    worker.running(true);
+    await worker.outcome({
+      version: 1,
+      state: "delivered",
+      summary: "Finished",
+      acceptance: [{ criterion: "finish", status: "passed", evidence: "done" }],
+      artifacts: [],
+      remaining: [],
+    });
+    worker.settled({ assistant: { stopReason: "stop", content: [] } });
+    const status = () => worker.handle(workerRequest(manifest, { operation: "status" }));
+    assert.equal((await status()).data.accepted_delivery, true);
+    const decision = worker.requestIdleDecision({
+      model: "provider/model",
+      idleMinutes: 31,
+      contextPercent: 70,
+    });
+    void decision.catch(() => undefined);
+    const pending = (await status()).data;
+    assert.equal(pending.active, true);
+    assert.equal(pending.accepted_delivery, false);
+    await worker.handle(
+      workerRequest(manifest, {
+        operation: "idle_decision",
+        decisionRequestId: pending.idleDecision.requestId,
+        choice: "ignore",
+      }),
+    );
+    assert.equal(await decision, "ignore");
+    assert.equal((await status()).data.accepted_delivery, true);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a delivered Goal outcome after tool-use settlement is not latched waiting", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-goal-settlement-"));
   const store = new TuiWorkerStore(directory);

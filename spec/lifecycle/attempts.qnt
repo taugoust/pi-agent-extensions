@@ -263,7 +263,11 @@ module attempts {
   pure def canReapBy(s: S, a: AttemptId): bool = canReap(s, a) and controllable(s, a)
 
   pure def doReap(s: S, a: AttemptId): S = {
-    val s2 = cancelJobsOf(setAttempt(s, a, att(s, a).with("phase", Reaped)), ByAttempt(a))
+    val stopped = setAttempt(s, a, att(s, a).with("phase", Reaped))
+    val s2 = stopped.with("jobs", stopped.jobs.keys().mapBy(j => {
+      val x = stopped.jobs.get(j)
+      if (x.owner == ByAttempt(a) and x.phase != NoJob) x.with("phase", JobReaped) else x
+    }))
     val s3 = s2.with("watches", s2.watches.keys().mapBy(j => {
       val wt = s2.watches.get(j)
       if (s2.jobs.get(j).owner == ByAttempt(a) and wt.phase == Watching)

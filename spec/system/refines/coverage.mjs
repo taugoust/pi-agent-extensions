@@ -24,6 +24,8 @@ const COMPOSITION = new Set([
   "deadJobWitnessInit",
 ]);
 
+const COMPOSITES = new Set(["jobReapBatch"]);
+
 const source = (text) => text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
 
 export function actionCoverage(core, relation) {
@@ -34,9 +36,27 @@ export function actionCoverage(core, relation) {
   const extra = branches.filter((name) => !moves.includes(name));
   const stale = [...COMPOSITION].filter((name) => !actions.includes(name));
   const duplicate = branches.filter((name, index) => branches.indexOf(name) !== index);
+  const composites = [...source(relation).matchAll(/\bcomposes\(\s*"(\w+)"/g)].map((m) => m[1]);
+  const missingComposites = [...COMPOSITES].filter((name) => !composites.includes(name));
+  const extraComposites = composites.filter((name) => !COMPOSITES.has(name));
+  const duplicateComposites = composites.filter(
+    (name, index) => composites.indexOf(name) !== index,
+  );
   return {
-    ok: ![missing, extra, stale, duplicate].some((xs) => xs.length),
+    ok: ![
+      missing,
+      extra,
+      stale,
+      duplicate,
+      missingComposites,
+      extraComposites,
+      duplicateComposites,
+    ].some((xs) => xs.length),
     moves,
+    composites,
+    missingComposites,
+    extraComposites,
+    duplicateComposites,
     branches,
     missing,
     extra,
@@ -57,5 +77,11 @@ export function checkActionCoverage(here) {
   assert.ok(missingBranch.extra.includes("unknownCrash"));
   const newMove = actionCoverage(`${core}\naction surprise = userEnd("w1")`, relation);
   assert.ok(newMove.missing.includes("surprise"));
+  const missingComposite = actionCoverage(
+    core,
+    relation.replace('composes("jobReapBatch",', 'composes("unknownBatch",'),
+  );
+  assert.ok(missingComposite.missingComposites.includes("jobReapBatch"));
+  assert.ok(missingComposite.extraComposites.includes("unknownBatch"));
   return actionCoverage(core, relation);
 }

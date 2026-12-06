@@ -48,6 +48,7 @@ import {
   provisionWorktrees,
   releaseWorktree,
   ownedWorktrees,
+  pruneOwnedWorktrees,
   worktreeOption,
   type WorktreeOption,
   type WorktreeInfo,
@@ -58,7 +59,6 @@ import {
   watch,
   existsSync,
   readFileSync,
-  readlinkSync,
   writeFileSync,
   unlinkSync,
   openSync,
@@ -75,7 +75,12 @@ import {
   rmdirSync,
 } from "node:fs";
 import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "node:path";
-import { hostname } from "node:os";
+import {
+  processOwnerEnvironment,
+  processOwnerIdentity,
+  processOwnerIsLive,
+  processStartToken,
+} from "../shared/process-owner.ts";
 import { validateAcceptance, validateTaskOutcome } from "./outcome.ts";
 import {
   validateVerification,
@@ -95,7 +100,6 @@ import {
 } from "./tui-names.ts";
 import {
   TuiWorkerTmux,
-  runningWorkerJobs,
   tuiWorkerLaunchContract,
   processIdentity,
   processIsAlive,
@@ -128,7 +132,7 @@ import {
   validateRetainedConversationFile,
 } from "./retained-conversation.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
-import type { QuietUpdate } from "../shared/quiet-state.ts";
+import { QUIET_STATE_RECEIPT_CUSTOM_TYPE, type QuietUpdate } from "../shared/quiet-state.ts";
 import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
@@ -559,6 +563,29 @@ const terminalToken = (child: Child) => {
   const verification = (child.verification as any)?.status ?? "unavailable";
   return `${run}:verification:${verification}`;
 };
+const terminalNotificationId = (group: { id: string }, child: Child) => {
+  const identity = createHash("sha256").update(terminalToken(child)).digest("hex").slice(0, 24);
+  return `${group.id}:${child.childId}:terminal:${identity}`;
+};
+
+/** Enqueue acknowledgement is not delivery. Only the exact saved completion receipt counts. */
+export function completionWasDelivered(entries: readonly unknown[], id: string): boolean {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index] as any;
+    if (entry?.type !== "custom" || entry.customType !== QUIET_STATE_RECEIPT_CUSTOM_TYPE) continue;
+    const receipt = entry.data;
+    if (receipt?.key !== `subagent:${id}`) continue;
+    return (
+      receipt.v === 1 &&
+      receipt.update?.kind === "subagent" &&
+      receipt.update.id === id &&
+      receipt.update.completion === true &&
+      (receipt.state === "delivered" || receipt.state === "consumed")
+    );
+  }
+  return false;
+}
+
 /** Retry transient parent unavailability for a little over a minute. */
 function terminalRetryDelay(attempts: number): number | undefined {
   return [1000, 5000, 15000, 60000][attempts - 1];
@@ -656,6 +683,7 @@ export class TuiNativeManager {
   private reapReserved = false;
   private owner?: string;
   private notify?: (update: QuietUpdate) => boolean;
+  private completionDelivered?: (id: string) => boolean;
   private reportTerminalFailure?: (message: string) => void;
   private foregroundWaits = new Set<string>();
   private generation = 0;
@@ -663,12 +691,7 @@ export class TuiNativeManager {
   private observerLeases = new Map<string, NativeOwnerLock>();
   private resuming = new Set<string>();
   private processToken(pid: number): string | undefined {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      return `${pid}:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`;
-    } catch {
-      return undefined;
-    }
+    return processStartToken(pid);
   }
   private groupLimit: number;
   private routingEnvironment: (model?: string) => Record<string, string>;
@@ -1018,78 +1041,19 @@ export class TuiNativeManager {
     );
   }
   private ownerRecord(owner: string) {
-    const processToken = this.processToken(process.pid);
-    const machineId = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
-      .map((path) => {
-        try {
-          return readFileSync(path, "utf8").trim();
-        } catch {
-          return "";
-        }
-      })
-      .find(Boolean);
-    const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    const pidNamespace = readlinkSync("/proc/self/ns/pid");
-    const hostIdentity = machineId || (bootId ? `boot:${bootId}` : "");
-    if (!processToken || !hostIdentity || !bootId || !pidNamespace)
-      throw new Error("Native owner identity unavailable");
     return {
+      ...processOwnerIdentity(),
       ownerKey: basename(this.ownerLockPath(owner)).slice("owner-".length, -".lock".length),
-      hostname: hostname(),
-      machineId: hostIdentity,
-      bootId,
-      pidNamespace,
-      pid: process.pid,
-      processToken,
       nonce: randomBytes(16).toString("hex"),
     };
   }
   private ownerProcessIsLive(record: any): boolean {
-    const current = this.ownerRecordEnvironment();
-    if (
-      !record ||
-      record.hostname !== current.hostname ||
-      record.machineId !== current.machineId ||
-      !record.machineId ||
-      !record.bootId ||
-      !record.pidNamespace ||
-      !Number.isSafeInteger(record.pid) ||
-      typeof record.processToken !== "string"
-    )
-      return true;
-    if (record.bootId !== current.bootId) return false;
-    if (record.pidNamespace !== current.pidNamespace) return true;
-    const observed = this.processToken(record.pid);
-    if (observed) return observed === record.processToken;
-    try {
-      process.kill(record.pid, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code !== "ESRCH";
-    }
+    return processOwnerIsLive(record, this.ownerRecordEnvironment(), (pid) =>
+      this.processToken(pid),
+    );
   }
   private ownerRecordEnvironment() {
-    let machineId = "";
-    for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-      try {
-        machineId = readFileSync(path, "utf8").trim();
-      } catch {}
-      if (machineId) break;
-    }
-    let bootId = "";
-    let pidNamespace = "";
-    try {
-      bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-      pidNamespace = readlinkSync("/proc/self/ns/pid");
-    } catch {}
-    // Matching boot UUIDs identify the same running kernel even in sandboxes
-    // without machine-id. A different boot remains unknown and is never reclaimed.
-    return {
-      hostname: hostname(),
-      machineId: machineId || (bootId ? `boot:${bootId}` : ""),
-      bootId,
-      pidNamespace,
-    };
+    return processOwnerEnvironment();
   }
   private ownerLockSnapshot(lock: string): { name: string; record: any; contents: string } {
     const info = lstatSync(lock);
@@ -1135,7 +1099,7 @@ export class TuiNativeManager {
             return { owner, lock, ownerFile, contents };
         } catch {}
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        if (!existsSync(lock)) throw error;
+        if (!existsSync(lock)) continue;
       }
       const legacy = this.legacyOwnerLock(lock);
       if (legacy !== undefined) {
@@ -1239,8 +1203,10 @@ export class TuiNativeManager {
     owner: string,
     notify?: (update: QuietUpdate) => boolean,
     reportTerminalFailure?: (message: string) => void,
+    completionDelivered?: (id: string) => boolean,
   ): void {
     this.reportTerminalFailure = reportTerminalFailure;
+    this.completionDelivered = completionDelivered;
     const lease = this.tryOwnerLease(owner);
     if (!lease) {
       this.closed = true;
@@ -1650,6 +1616,48 @@ export class TuiNativeManager {
   }
   private async hasWorktreeRegistryDependency(group: Group): Promise<boolean> {
     try {
+      const groups = [...this.groupIndex.keys()].map((id) => this.readGroupFromDisk(id));
+      await pruneOwnedWorktrees(async (record) => {
+        if (!this.ownsObserverLease(group.owner)) return false;
+        const current = this.readGroupFromDisk(group.id);
+        if (!this.cleanupCandidateEligible(current)) return false;
+        const creator = current.children.find(
+          (child) => child.taskId === record.taskId && child.childId === record.childId,
+        );
+        if (!creator || creator.reaped !== true) return false;
+        const users = [record, ...(record.borrowers ?? [])];
+        const hasReapedProof = (user: WorktreeIdentity) =>
+          groups.some(
+            (other) =>
+              other.owner === user.ownerSessionId &&
+              other.children.some(
+                (child) =>
+                  child.taskId === user.taskId &&
+                  child.childId === user.childId &&
+                  child.reaped === true &&
+                  !active(child),
+              ),
+          );
+        if (users.some((user) => !hasReapedProof(user))) return false;
+        return !groups.some((other) =>
+          other.children.some((child) => {
+            if (child.reaped === true && !active(child)) return false;
+            const identity = {
+              ownerSessionId: other.owner,
+              taskId: child.taskId,
+              childId: child.childId,
+            };
+            const referenced = [record, ...(record.borrowers ?? [])].some(
+              (user) =>
+                user.ownerSessionId === identity.ownerSessionId &&
+                user.taskId === identity.taskId &&
+                user.childId === identity.childId,
+            );
+            const cwd = child.spec.worktreeInfo?.path ?? child.spec.cwd;
+            return referenced || !cwd || pathWithin(record.path, resolve(cwd));
+          }),
+        );
+      }, group.owner);
       const records = await ownedWorktrees();
       return records.some((record) =>
         group.children.some(
@@ -3146,7 +3154,7 @@ export class TuiNativeManager {
       );
       c.observationError = `Worker unavailable: ${String(error).slice(0, 300)}`;
       try {
-        if ((await this.tmux.inspect(m)).dead) this.workerGone(g, c, observationOnly);
+        if ((await this.tmux.inspect(m)).dead) await this.workerGone(g, c, observationOnly);
       } catch {
         /* Retain the causal error and the separate observation failure. */
       }
@@ -3155,7 +3163,11 @@ export class TuiNativeManager {
   }
   /** The worker's process is provably gone, so its saved state is final and a failed
    * observation no longer means it might still run. */
-  private workerGone(g: Group, c: Child, observationOnly = false): void {
+  private async workerGone(g: Group, c: Child, observationOnly = false): Promise<void> {
+    if (!observationOnly || this.ownsObserverLease(g.owner)) {
+      const manifest = this.manifest(c);
+      if (manifest) await this.tmux.cancelDeadJobs(manifest);
+    }
     this.confirmLaunch(g, c, true, observationOnly);
     if (active(c)) {
       // A worker that settled and saved its report before it ended finished its work.
@@ -3485,6 +3497,7 @@ export class TuiNativeManager {
     // appending another full-group scan to the serialized mutation queue.
     if (this.refreshFlight) return this.refreshFlight;
     const autoReap: Group[] = [];
+    const autoReapChildren: { group: Group; child: Child }[] = [];
     const flight = this.serial(async () => {
       if (this.closed) return;
       for (const g of this.groups.values()) {
@@ -3610,8 +3623,9 @@ export class TuiNativeManager {
         }
         for (const c of g.children) this.notifyTerminal(g, c);
         this.save(g);
-        if (this.reapsOnItsOwn(owner, g) || (await this.goalAttemptReapsOnItsOwn(owner, g)))
-          autoReap.push(g);
+        for (const c of g.children)
+          if (this.reapsOnItsOwn(owner, g, c)) autoReapChildren.push({ group: g, child: c });
+        if (await this.goalAttemptReapsOnItsOwn(owner, g)) autoReap.push(g);
       }
       if (
         [...this.groups.values()].some(
@@ -3629,6 +3643,8 @@ export class TuiNativeManager {
     }
     // Outside the shared queue, since reap takes it too. A failed reap leaves the group for
     // an explicit reap later.
+    for (const { group, child } of autoReapChildren)
+      await this.reapSettledChild(owner, group, child).catch(() => undefined);
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
@@ -3652,7 +3668,7 @@ export class TuiNativeManager {
         ) {
           if (!(await this.tmux.inspect(manifest)).dead) return false;
           stopped = true;
-          this.workerGone(g, c, observationOnly);
+          await this.workerGone(g, c, observationOnly);
         }
       } catch (error) {
         if (!stopped) {
@@ -3725,19 +3741,45 @@ export class TuiNativeManager {
       return `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
     }
   }
-  /** A background group whose workers all finished, reported and exited has nothing left to do,
-   * so it is reaped without a model call. Reap keeps worktrees and the saved reports. */
-  private reapsOnItsOwn(owner: string, g: Group): boolean {
-    if (!g.background || g.reaping || g.cancelled || this.reapReserved) return false;
-    const done = g.children.every(
-      (c) => c.exited === true && !c.reaped && c.state === "completed" && reapableKind(c),
-    );
-    if (!done) return false;
-    return this.withoutDescendants(owner, g);
-  }
-  private withoutDescendants(owner: string, g: Group): boolean {
+  /** A delivered, ended child is cleaned up independently of its siblings and outcome. */
+  private reapsOnItsOwn(owner: string, g: Group, c: Child): boolean {
+    if (!g.background || g.reaping || this.reapReserved || c.reaped || active(c)) return false;
+    if (!reapableKind(c) || c.terminalNotification !== terminalToken(c)) return false;
     try {
-      return this.descendantGroups(owner, [g], undefined, false, false).length === 0;
+      const neverLaunched =
+        launchDidNothing(c.launch) || (!c.started && !c.launch && !this.manifest(c));
+      if (!c.exited && !neverLaunched) return false;
+      if (this.completionDelivered?.(terminalNotificationId(g, c)) !== true) return false;
+    } catch {
+      return false;
+    }
+    return this.descendantsReaped(owner, { ...g, children: [c] });
+  }
+  private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
+    let reserved = false;
+    await this.serial(async () => {
+      if (this.closed || this.owner !== owner || !this.reapsOnItsOwn(owner, g, c)) return;
+      g.reaping = true;
+      reserved = true;
+      this.save(g);
+    });
+    if (!reserved) return;
+    try {
+      await this.reapChild(g, c);
+    } finally {
+      await this.serial(async () => {
+        delete g.reaping;
+        if (g.children.every((child) => child.reaped)) g.retainedAt ??= new Date().toISOString();
+        this.save(g);
+        this.evictRetainedGroups(owner);
+      });
+    }
+  }
+  private descendantsReaped(owner: string, g: Group): boolean {
+    try {
+      return this.descendantGroups(owner, [g], undefined, false, false).every((group) =>
+        group.children.every((child) => child.reaped === true),
+      );
     } catch {
       return false;
     }
@@ -3745,9 +3787,8 @@ export class TuiNativeManager {
   /** Whether a completion notice may say the worker is reaped on its own. Coordinators,
    * workers with checks or cleanup, and waiting workers wait for an explicit reap. */
   private reapsAfterExit(g: Group, c: Child): boolean {
-    if (!g.background || g.cancelled || c.reaped || c.state !== "completed") return false;
-    if (!g.children.every(reapableKind)) return false;
-    return this.withoutDescendants(g.owner, g);
+    if (!g.background || c.reaped || active(c) || !reapableKind(c)) return false;
+    return this.descendantsReaped(g.owner, { ...g, children: [c] });
   }
   /** Assignment waits retain reap safety, but final answers still finish a run. */
   private finishedRun(c: Child): boolean {
@@ -3935,14 +3976,13 @@ export class TuiNativeManager {
       c.terminalNotification = token;
       return;
     }
-    const identity = createHash("sha256").update(token).digest("hex").slice(0, 24);
     let accepted = false;
     let error = "Parent did not accept the notification";
     try {
       accepted =
         this.notify?.({
           kind: "subagent",
-          id: `${g.id}:${c.childId}:terminal:${identity}`,
+          id: terminalNotificationId(g, c),
           job_id: g.id,
           child_id: c.childId,
           displayName: this.canonicalTitle(c),
@@ -4502,10 +4542,9 @@ export class TuiNativeManager {
   }
   private finishedWorkerCanExit(g: Group, c: Child): boolean {
     return (
-      c.state === "completed" &&
+      !active(c) &&
       !c.reaped &&
       !c.exited &&
-      !g.cancelled &&
       !g.reaping &&
       // A coordinator ends too once its Goal left it; the dead attempt is then reaped on its own.
       (!c.spec.assignedGoal || this.goalLeftAttempt(g, c)) &&
@@ -4558,12 +4597,7 @@ export class TuiNativeManager {
         if ((await this.tmux.inspect(m)).dead) {
           // A gone worker runs nothing more. Its Goal stop is proven by the same
           // inspection, so only jobs it left running can still need cancelling.
-          const running = await runningWorkerJobs(m.sessionFile, true);
-          if (running?.length)
-            throw new Error(
-              `Worker is gone, but its jobs are still running (${running.join(", ")}).\n` +
-                "Cancel them with background_job.",
-            );
+          await this.tmux.cancelDeadJobs(m);
           c.state = "cancelled";
           delete c.error;
           discarded += this.discardPromptsAfterStart(c);
@@ -6173,7 +6207,7 @@ export class TuiNativeManager {
             throw new Error("Old worker death is not verified");
         } else {
           // Its process is proven gone above, so its saved state is final.
-          this.workerGone(g, c);
+          await this.workerGone(g, c);
           this.save(g);
         }
         return await this.launchSuccessor(owner, g, c, signal, {

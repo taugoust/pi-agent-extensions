@@ -11,8 +11,8 @@
 //   gateReap, gateReapFail    the open reap call succeeds or is refused
 //
 // Every other supervisor call answers at once from the scripted job table. resolve follows the
-// real background-job controller (background-job/index.ts:1204-1216): it knows a refused start
-// only in the process that started it, and it finds jobs by dispatch ID otherwise.
+// real background-job controller. A live unresolved launch stays uncertain. After a restart,
+// the complete supervisor inventory proves absence. A missing reaped job also resolves as gone.
 //
 // A crash abandons the server object: its open calls never answer, its socket closes and its
 // lock goes, the way a killed process leaves them. restart builds a new server on the same
@@ -233,12 +233,13 @@ class Supervisor {
         if (!jobId && known && !known.launching && known.command === command) return null;
         if (jobId) {
           const job = this.byId.get(jobId);
-          if (!job || job.removed || job.callId !== callId)
-            throw new Error("Background job not found");
+          if (!job || job.removed) return null;
+          if (job.callId !== callId) throw new Error("Verification job metadata/owner mismatch");
           return job.id;
         }
         const job = this.jobs.get(callId);
-        return job && !job.removed ? job.id : undefined;
+        if (job && !job.removed) return job.id;
+        return known?.launching ? undefined : null;
       },
       attest: async (run) => {
         if (this.inc !== inc) return frozen();
