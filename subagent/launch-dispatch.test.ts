@@ -810,6 +810,38 @@ test("a fresh headless retry sends its saved parent instruction with the task", 
   }
 });
 
+for (const operation of ["prompt", "resume"]) {
+  test(`headless ${operation} confirms a dispatched task before checking started`, async () => {
+    const f = await fixture(true);
+    try {
+      await f.manager.startPrompt(f.group, f.child, f.manifest);
+      f.release();
+      await until(() => readInitialDispatch(f.child.directory, f.child.childId) === "dispatched");
+      assert.equal(f.child.started, false);
+      f.manager.owner = f.group.owner;
+      const token = await processIdentity(process.pid);
+      f.manager.manifest = () => ({
+        ...f.manifest,
+        execution: "rpc-headless",
+        processPid: process.pid,
+        processToken: token,
+        runtimePid: process.pid,
+        runtimeProcessToken: token,
+      });
+      f.manager.runtimeState = async () => "alive";
+      await f.manager.operation(
+        { operation, task_id: f.child.taskId, message: "NEW_INSTRUCTION_AFTER_DISPATCH" },
+        f.group.owner,
+      );
+      await until(() => f.messages.length === 2);
+      assert.equal(f.child.started, true);
+      assert.equal(f.messages[1], "NEW_INSTRUCTION_AFTER_DISPATCH");
+    } finally {
+      await f.close();
+    }
+  });
+}
+
 test("Goal dispatch stays explicit and does not send a generic task prompt", async () => {
   const f = await fixture();
   try {

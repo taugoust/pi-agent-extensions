@@ -3498,6 +3498,7 @@ export class HeadlessForegroundManager {
       return this.result(group);
     }
     if (op === "prompt" || op === "resume") {
+      this.confirmLaunch(group, child);
       if (op === "prompt" && !child.started)
         throw new Error(
           "Foreground worker is still starting. " +
