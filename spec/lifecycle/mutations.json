@@ -63,13 +63,23 @@
     "find": ["    tree(s, w).attached == Set(),", "    not(treeInUse(s, w)),"],
     "replace": ["    not(false),"],
     "invariant": "removedClean",
-    "step": "treeStepCalm"
+    "test": "reapedCreatorStillChecksBorrowerTest",
+    "testFile": "worktreeGuards.qnt"
   },
   {
     "name": "remove a dirty tree",
     "file": "worktrees.qnt",
-    "find": ["    tree(s, w).phase == Ready,", "    not(tree(s, w).dirty),"],
-    "replace": ["    tree(s, w).phase == Ready,"],
+    "find": [
+      "    tree(s, w).phase == Ready,",
+      "    phaseOf(s, (creatorTask(w), latest(s, creatorTask(w)))) == Reaped,",
+      "    not(tree(s, w).completed) or branchMerged(s, w),",
+      "    not(tree(s, w).dirty),"
+    ],
+    "replace": [
+      "    tree(s, w).phase == Ready,",
+      "    phaseOf(s, (creatorTask(w), latest(s, creatorTask(w)))) == Reaped,",
+      "    not(tree(s, w).completed) or branchMerged(s, w),"
+    ],
     "invariant": "removedClean",
     "step": "treeStepCalm"
   },
@@ -135,7 +145,7 @@
     ],
     "replace": ["    tree(s, w).completed,", "    tree(s, w).lock == Free,"],
     "invariant": "noLostCommits",
-    "test": "unmergedCommitsKeepTheBranchTest"
+    "test": "removedUnmergedBranchCannotBeDeletedTest"
   },
   {
     "name": "complete without merged PRs",
