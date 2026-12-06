@@ -1,12 +1,6 @@
 [
   {
     "adapter": "hub",
-    "rule": "crash:delivered-unsent",
-    "issue": "#373",
-    "why": "a completion is marked delivered when Pi accepts it, so a crash loses it"
-  },
-  {
-    "adapter": "hub",
     "rule": "restart:uncertain-dispatch",
     "design": "uncertain dispatch waits for the operator",
     "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
@@ -31,12 +25,6 @@
     "bug": "rebind strands token",
     "why": "a second rebind in one owner epoch issues a new token and drops the first",
     "issue": "#399"
-  },
-  {
-    "adapter": "hub-trunk",
-    "rule": "crash:delivered-unsent",
-    "issue": "#373",
-    "why": "a completion is marked delivered when Pi accepts it, so a crash loses it"
   },
   {
     "adapter": "hub-trunk",

@@ -113,6 +113,7 @@ for (const start of activityStarts)
         },
         sendMessage(message: any) {
           messages.push(message);
+          entries.push({ type: "custom_message", ...message });
         },
       };
       const quiet = installQuietState(pi, 5);
