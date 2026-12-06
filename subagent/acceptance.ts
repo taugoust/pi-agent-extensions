@@ -463,7 +463,7 @@ async function cleanupVerificationRun(
   // by trusted backend metadata, never by a persisted arbitrary job ID alone.
   const resolved = await jobs.resolve(run.dispatchId, run.gate.command, run.jobId);
   if (resolved === null) {
-    run.dispatchState = "not-dispatched";
+    run.dispatchState = run.jobId && run.evidenceCaptured ? "cleaned" : "not-dispatched";
     persist();
     return;
   }

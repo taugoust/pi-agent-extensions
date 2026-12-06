@@ -1,17 +1,1 @@
-[
-  {
-    "adapter": "worker",
-    "rule": "unlaunched-intent-never-resolves",
-    "issue": "#383"
-  },
-  {
-    "adapter": "worker",
-    "rule": "reaped-job-never-resolves",
-    "issue": "#383"
-  },
-  {
-    "adapter": "worker",
-    "rule": "reap-blocked-by-stuck-dispatch",
-    "issue": "#383"
-  }
-]
+[]
