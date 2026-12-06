@@ -683,6 +683,7 @@ export class JobStore {
 
   async claimDelivery(
     id: string,
+    sessionId: string,
     sessionFile: string | undefined,
   ): Promise<"send" | "retry later" | "already delivered"> {
     const root = globalThis as { __paeJobDeliveryTokenV1?: string };
@@ -698,6 +699,8 @@ export class JobStore {
           : "retry later";
       }
       if (await this.isNotified(id)) return "already delivered";
+      const metadata = await this.readMetadata(id);
+      if (metadata.sessionId !== sessionId) return "already delivered";
       let prior: CompletionClaim | undefined;
       try {
         const value = await readJson(this.path(id, "delivery-claim.json"));

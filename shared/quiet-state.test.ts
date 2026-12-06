@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {
   holdWakes,
-  installQuietState,
+  installQuietState as installRealQuietState,
+  type JobClaimSource,
   notifyParent,
   QUIET_STATE_RECEIPT_CUSTOM_TYPE,
   releaseHeldWakes,
@@ -34,6 +35,10 @@ const ctx: any = {
     getEntries: () => entries,
   },
 };
+// Stand in for the jobs extension unless a test supplies its own claim source.
+function installQuietState(pi: any, delayMs = 1000, claim: JobClaimSource = () => "send") {
+  return installRealQuietState(pi, delayMs, claim);
+}
 function fixture(failReceipt: boolean | (() => boolean) = false, failSends = 0) {
   const handlers = new Map<string, any[]>();
   const messages: any[] = [];
@@ -1324,8 +1329,6 @@ await producer.emit("session_shutdown", { reason: "exit" });
   pending = false;
   sessionName = "quiet-claim-reload";
   const first = fixture();
-  const quiet = installQuietState(first.pi, 5);
-  await first.emit("session_start");
   let release: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -1342,20 +1345,22 @@ await producer.emit("session_shutdown", { reason: "exit" });
     await held;
     return "send" as const;
   };
-  quiet.enqueue(ctx, update, undefined, beforeSend);
+  const quiet = installQuietState(first.pi, 5, beforeSend);
+  await first.emit("session_start");
+  quiet.enqueue(ctx, update);
   for (let waited = 0; waited < 1000 && attempts === 0; waited += 5) {
     await pause(5);
   }
   assert.equal(attempts, 1);
-  quiet.enqueue(ctx, update, undefined, beforeSend);
+  quiet.enqueue(ctx, update);
   await pause(50);
   assert.equal(attempts, 1);
   await first.emit("session_shutdown", { reason: "reload" });
   const restarted = fixture();
-  const restored = installQuietState(restarted.pi, 5);
-  await restarted.emit("session_start", { reason: "reload" });
   let decision: "send" | "retry later" = "retry later";
-  restored.enqueue(ctx, update, undefined, () => decision);
+  const restored = installQuietState(restarted.pi, 5, () => decision);
+  await restarted.emit("session_start", { reason: "reload" });
+  restored.enqueue(ctx, update);
   release();
   await pause(50);
   assert.equal(first.messages.length, 0);
@@ -1375,20 +1380,15 @@ await producer.emit("session_shutdown", { reason: "exit" });
   pending = false;
   sessionName = "quiet-claim-already-delivered";
   const current = fixture();
-  const quiet = installQuietState(current.pi, 5);
-  await current.emit("session_start");
   let decision: "retry later" | "already delivered" = "retry later";
-  quiet.enqueue(
-    ctx,
-    {
-      kind: "job",
-      id: "job-333333333333333333333333",
-      state: "completed",
-      completion: true,
-    },
-    undefined,
-    () => decision,
-  );
+  const quiet = installQuietState(current.pi, 5, () => decision);
+  await current.emit("session_start");
+  quiet.enqueue(ctx, {
+    kind: "job",
+    id: "job-333333333333333333333333",
+    state: "completed",
+    completion: true,
+  });
   await pause(50);
   assert.equal(current.messages.length, 0);
   assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 1);
@@ -1399,6 +1399,26 @@ await producer.emit("session_shutdown", { reason: "exit" });
   }
   assert.equal(current.messages.length, 0);
   assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 0);
+  await current.emit("session_shutdown", { reason: "exit" });
+}
+// Quiet state alone must keep job completions queued until their producer registers a claim.
+{
+  entries = [];
+  idle = true;
+  pending = false;
+  sessionName = "quiet-job-claim-missing";
+  const current = fixture();
+  const quiet = installRealQuietState(current.pi, 5);
+  await current.emit("session_start");
+  quiet.enqueue(ctx, {
+    kind: "job",
+    id: "job-444444444444444444444444",
+    state: "completed",
+    completion: true,
+  });
+  await pause(50);
+  assert.equal(current.messages.length, 0);
+  assert.equal((globalThis as any).__paeQuietHarnessStateV2.get(sessionName).pending.size, 1);
   await current.emit("session_shutdown", { reason: "exit" });
 }
 console.log("quiet-state remediation tests passed");

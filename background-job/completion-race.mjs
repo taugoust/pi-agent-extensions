@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobStore } from "./store.js";
 
-async function startPi(root, metadataFile, sessionFile, children) {
+async function startPi(root, metadataFile, sessionFile, children, mode = "fresh") {
   const child = fork(
     new URL("./completion-process.mjs", import.meta.url),
-    [metadataFile, sessionFile],
+    [metadataFile, sessionFile, mode],
     {
       env: { ...process.env, PI_CODING_AGENT_DIR: join(root, "agent"), XDG_RUNTIME_DIR: root },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -59,8 +59,10 @@ async function startPi(root, metadataFile, sessionFile, children) {
   };
 }
 
-/** Both Pis queue the same completion before either can save its message. */
-export async function completionRace(crash) {
+/** Replay delivery with two Pis that keep separate cached session logs. */
+export async function completionRace(scenario) {
+  const restoring = scenario === "restore" || scenario === "restore reaped";
+  const crash = scenario === "before save" || scenario === "after save";
   const started = Date.now();
   const children = [];
   const root = await mkdtemp(join(tmpdir(), "job-completion-delivery-"));
@@ -86,18 +88,22 @@ export async function completionRace(crash) {
     );
     const metadata = store.path(id, "metadata.json");
     const first = await startPi(root, metadata, sessionFile, children);
-    const second = await startPi(root, metadata, sessionFile, children);
-    if (first.sent + second.sent !== 0) throw new Error("Both Pis must queue before sending");
+    const queued = await readFile(sessionFile, "utf8");
+    let second;
+    let secondSessionFile = sessionFile;
+    if (!restoring) second = await startPi(root, metadata, sessionFile, children);
+    if (first.sent !== 0 || (second && second.sent !== 0))
+      throw new Error("Both Pis must queue before sending");
     await first.call("idle");
     await first.call("drain");
     let beforeSave;
-    if (!crash) {
+    if (!scenario) {
       await second.call("idle");
       beforeSave = await second.call("try-send");
     }
     if (crash) {
       const exited = once(first.child, "exit");
-      if (crash === "after save") {
+      if (scenario === "after save") {
         first.child.send({ id: 0, action: "save-and-crash" });
       } else {
         first.child.kill("SIGKILL");
@@ -106,14 +112,30 @@ export async function completionRace(crash) {
     } else {
       await first.call("save");
     }
+    if (restoring) {
+      let restoredMetadata = metadata;
+      if (scenario === "restore reaped") {
+        restoredMetadata = join(root, "reaped-metadata.json");
+        await writeFile(restoredMetadata, await readFile(metadata), { mode: 0o600 });
+        await rm(store.jobDir(id), { recursive: true });
+      }
+      secondSessionFile = join(root, "restored-session.jsonl");
+      await writeFile(secondSessionFile, queued, { mode: 0o600 });
+      second = await startPi(root, restoredMetadata, secondSessionFile, children, "restore");
+    }
     const notifiedBeforeSecond = await store.isNotified(id);
     await second.call("idle");
     const remaining = await second.call("drain");
     if (second.sent) await second.call("save");
-    const entries = (await readFile(sessionFile, "utf8"))
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
+    const files = restoring ? [sessionFile, secondSessionFile] : [sessionFile];
+    const entries = [];
+    for (const file of files) {
+      const saved = (await readFile(file, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      entries.push(...saved);
+    }
     return {
       elapsedMs: Date.now() - started,
       firstSent: first.sent,
@@ -121,6 +143,7 @@ export async function completionRace(crash) {
       beforeSaveSent: beforeSave?.sent,
       beforeSavePending: beforeSave?.pending,
       pending: remaining.pending,
+      producerPolled: remaining.producerPolled,
       saved: entries.filter((entry) => entry.type === "custom_message").length,
       notified: await store.isNotified(id),
       notifiedBeforeSecond,

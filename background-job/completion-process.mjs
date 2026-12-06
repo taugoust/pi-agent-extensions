@@ -20,18 +20,30 @@ if (originalClaim)
     return result;
   };
 
-const [metadataFile, sessionFile] = process.argv.slice(2);
+const [metadataFile, sessionFile, mode] = process.argv.slice(2);
+let producerPolled = false;
+const producerReady = mode === "restore" ? new Promise(() => {}) : Promise.resolve();
 const metadata = JSON.parse(readFileSync(metadataFile, "utf8"));
 const record = { metadata, status: "completed", result: { status: "completed", exitCode: 0 } };
 BackgroundJobManager.prototype.list = async () => [record];
-BackgroundJobManager.prototype.listSession = async () => [record];
+BackgroundJobManager.prototype.listSession = async () => {
+  await producerReady;
+  producerPolled = true;
+  return [record];
+};
 BackgroundJobManager.prototype.get = async () => record;
 WatchManager.prototype.recover = async () => {};
 WatchManager.prototype.list = async () => [];
 globalThis.setInterval = () => ({ unref() {} });
 globalThis.clearInterval = () => {};
 
-const entries = [];
+const entries =
+  mode === "restore"
+    ? readFileSync(sessionFile, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : [];
 const messages = [];
 const handlers = new Map();
 let idle = false;
@@ -91,7 +103,7 @@ async function command(action) {
     await waitFor(() => hub.pending.size === 0 || messages.length > 0);
   }
   const hub = globalThis.__paeQuietHarnessStateV2.get(metadata.sessionId);
-  return { sent: messages.length, pending: hub.pending.size };
+  return { sent: messages.length, pending: hub.pending.size, producerPolled };
 }
 let flight = Promise.resolve();
 process.on("message", (request) => {
@@ -103,6 +115,14 @@ process.on("message", (request) => {
     }
   });
 });
-await emit("session_start");
+const startup = emit("session_start");
+if (mode === "restore") {
+  void startup.catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+} else {
+  await startup;
+}
 await waitFor(() => entries.some((entry) => entry.data?.state === "queued"));
 process.send({ event: "ready" });

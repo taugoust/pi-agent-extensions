@@ -21,6 +21,17 @@ assert.equal(afterSave.secondSent, 0);
 assert.equal(afterSave.saved, 1);
 assert.equal(afterSave.pending, 0);
 assert.equal(afterSave.notified, true);
+const restored = await completionRace("restore");
+assert.equal(restored.notifiedBeforeSecond, true);
+assert.equal(restored.producerPolled, false);
+assert.equal(restored.secondSent, 0, "A restored Pi sent an already notified completion");
+assert.equal(restored.saved, 1);
+assert.equal(restored.pending, 0);
+const reaped = await completionRace("restore reaped");
+assert.equal(reaped.producerPolled, false);
+assert.equal(reaped.secondSent, 0);
+assert.equal(reaped.saved, 1);
+assert.equal(reaped.pending, 0);
 console.log(
   `cross-process completion delivery tests passed. Two-Pi case took ${saved.elapsedMs} ms`,
 );

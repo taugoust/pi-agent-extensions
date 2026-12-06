@@ -841,9 +841,16 @@ const moves = {
     if (!t.context.completionRaceChecked) {
       t.context.completionRaceChecked = true;
       const race = await t.modules.completionRace.completionRace();
-      console.log(`jobs two-Pi completion check took ${race.elapsedMs} ms`);
       if (race.saved > 1)
         throw new Refused("completion-delivered-twice", { job: j, deliveries: race.saved });
+      const restored = await t.modules.completionRace.completionRace("restore");
+      console.log(`jobs two-Pi completion checks took ${race.elapsedMs + restored.elapsedMs} ms`);
+      if (restored.saved > 1)
+        throw new Refused("completion-delivered-twice", {
+          job: j,
+          deliveries: restored.saved,
+          restored: true,
+        });
     }
     const job = t.jobs.get(j);
     const inst = t.instances.get(job.owner);

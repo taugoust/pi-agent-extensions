@@ -776,7 +776,6 @@ function toolResult(text: string, details: Record<string, unknown>, isError = fa
 }
 
 export default function backgroundJob(pi: ExtensionAPI) {
-  const quietState = installQuietState(pi);
   const startup = classifyAgentSHStartup(process.env);
   let managerPromise: Promise<BackgroundJobManager> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -841,6 +840,16 @@ export default function backgroundJob(pi: ExtensionAPI) {
     return managerPromise;
   };
 
+  const claimJobDelivery = async (ctx: ExtensionContext, id: string) => {
+    const service = await manager();
+    return await service.store.claimDelivery(
+      id,
+      sessionId(ctx),
+      ctx.sessionManager.getSessionFile?.(),
+    );
+  };
+  const quietState = installQuietState(pi, 1000, claimJobDelivery);
+
   const readonlyManager = async () => {
     if (managerPromise) return managerPromise;
     // A headless root may never have started a direct job. Discover descendant
@@ -888,8 +897,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
       /* No log is reported as no output. */
     }
     const message = completionMessage(record.result, output);
-    const claimDelivery = () =>
-      service.store.claimDelivery(id, ctx.sessionManager.getSessionFile?.());
     if (sessionContext === ctx)
       quietState.enqueue(
         ctx,
@@ -897,7 +904,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
         async () => {
           await service.store.markNotified(id);
         },
-        claimDelivery,
       );
   };
 

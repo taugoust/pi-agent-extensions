@@ -78,13 +78,13 @@
     "replace": "",
     "adapters": ["jobs"],
     "why": "A job's completion reaches the agent again after it was reported.",
-    "missed": "quiet-state.ts:1819 drops a completion already delivered, so it comes once."
+    "missed": "quiet-state.ts:1818 drops a completion already delivered, so it comes once."
   },
   {
     "id": "completion-claim-skipped",
     "file": "background-job/index.ts",
-    "find": "        claimDelivery,\n",
-    "replace": "",
+    "find": "installQuietState(pi, 1000, claimJobDelivery)",
+    "replace": "installQuietState(pi, 1000, () => \"send\")",
     "adapters": ["jobs"],
     "why": "Two Pis send the same job completion before either records its delivery."
   },
