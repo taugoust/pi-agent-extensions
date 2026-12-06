@@ -2,6 +2,7 @@
 module systemScenarios {
   import systemState.* from "./systemState"
   import system.* from "./system"
+  import refinementStep as rs from "./refines/step"
 
   // The launch record precedes checkout preparation. A failed launch pauses its Goal.
   run stagedLaunchFailsTest =
@@ -240,6 +241,31 @@ module systemScenarios {
       .then(deliver("w1")).then(autoReap("w1"))
       .expect(job(s, "j1").phase == JobReaped and wk(s, "w1").phase == Reaped)
       .expect(safety)
+
+  pure def batchCleanup(s: S): S = doUserReapJob(doUserReapJob(s, "j1"), "j2")
+
+  run atomicJobCleanupTest =
+    init.then(launch(ROOT, "w1", false, false)).then(start("w1"))
+      .then(startJob("w1", "j1")).then(startJob("w1", "j2"))
+      .then(jobExit("j1")).then(jobExit("j2"))
+      .expect(not(rs::stepAllowed(s, batchCleanup(s))))
+      .expect(rs::jobReapBatch(s, batchCleanup(s)))
+      .expect(rs::lifecycleStepAllowed(s, batchCleanup(s)))
+
+  run atomicJobCleanupRejectsOtherChangesTest =
+    init.then(launch(ROOT, "w1", false, false)).then(start("w1"))
+      .then(startJob("w1", "j1")).then(startJob("w1", "j2"))
+      .then(jobExit("j1")).then(jobExit("j2"))
+      .expect(not(rs::jobReapBatch(s,
+        setWorker(batchCleanup(s), "w1", wk(s, "w1").with("delivered", true)))))
+      .expect(not(rs::jobReapBatch(s,
+        setTree(batchCleanup(s), "w1", tr(s, "w1").with("dirty", true)))))
+      .expect(not(rs::jobReapBatch(s,
+        setJob(batchCleanup(s), "j1", job(batchCleanup(s), "j1").with("read", true)))))
+      .expect(not(rs::jobReapBatch(s,
+        setJob(batchCleanup(s), "j1", job(batchCleanup(s), "j1").with("owner", ROOT)))))
+      .expect(not(rs::jobReapBatch(
+        setJob(s, "j1", job(s, "j1").with("phase", JobRunning)), batchCleanup(s))))
 
   run userReapsRunningJobAndWakesOwnerTest =
     userJobReapWitnessInit.then(userReapJob("j1"))

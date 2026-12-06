@@ -27,6 +27,7 @@ import {
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { JobStore } from "../background-job/store.ts";
 import {
   readRetainedConversation,
   validateRetainedConversationFile,
@@ -355,7 +356,7 @@ function startupManifest(directory: string): TuiWorkerManifest {
 /** A worker control socket that answers status slowly, as a worker on a loaded host does. */
 async function slowStatusWorker(
   directory: string,
-  options: { delayMs: number; readyForPrompts: boolean; listenAfterMs?: number },
+  options: { delayMs: number; readyForPrompts: boolean; listenAfterMs?: number; retained?: true },
 ) {
   const net = await import("node:net");
   const manifest = startupManifest(directory);
@@ -372,7 +373,7 @@ async function slowStatusWorker(
           ok: true,
           sequence: 1,
           receipt: "applied",
-          data: { readyForPrompts: options.readyForPrompts },
+          data: { readyForPrompts: options.readyForPrompts, retained: options.retained },
         };
         if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);
       }, options.delayMs);
@@ -411,6 +412,22 @@ test("startup accepts a worker whose status answers slowly under load", async ()
     await liveBackend({ count: 0 }).waitReady(worker.manifest, 4000);
     assert.ok(worker.answered() >= 1);
     await assert.rejects(readFile(join(root, "startup-failure.json")), { code: "ENOENT" });
+  } finally {
+    await worker.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("startup refuses a retained status even if it says ready", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-startup-retained-"));
+  const worker = await slowStatusWorker(root, {
+    delayMs: 0,
+    readyForPrompts: true,
+    retained: true,
+  });
+  try {
+    await assert.rejects(liveBackend({ count: 0 }).waitReady(worker.manifest, 600));
+    assert.ok(worker.answered() >= 1);
   } finally {
     await worker.close();
     await rm(root, { recursive: true, force: true });
@@ -851,7 +868,7 @@ test(
         }
       });
       await t.test(
-        "hard-killed worker without cleanup proof reaps only once it owns no running jobs",
+        "hard-killed worker cancels and reaps its native jobs without a cleanup seal",
         async () => {
           await rm(join(root, "reaped.json"), { force: true });
           await rm(join(root, "state.json"), { force: true });
@@ -860,28 +877,32 @@ test(
             `${JSON.stringify({ type: "session", id: "known-session" })}\n`,
           );
           const agentDir = await mkdtemp(join(tmpdir(), "hard-killed-agent-"));
-          const job = join(
-            agentDir,
-            "state",
-            "background-jobs-v1",
-            "jobs",
-            `job-${"a".repeat(24)}`,
+          const jobs = new JobStore(join(agentDir, "state", "background-jobs-v1"));
+          await jobs.initialize();
+          const jobId = `job-${"a".repeat(24)}`;
+          await jobs.create(
+            {
+              schemaVersion: 1,
+              id: jobId,
+              sessionId: "known-session",
+              command: "fixture",
+              cwd: root,
+              shell: "/bin/sh",
+              ownerPid: vanishedPid,
+              ownerToken: `${vanishedPid}:123`,
+              createdAt: new Date().toISOString(),
+            },
+            "fixture",
+            "",
           );
-          await mkdir(job, { recursive: true });
-          await writeFile(
-            join(job, "metadata.json"),
-            JSON.stringify({ sessionId: "known-session" }),
-          );
+          await writeFile(jobs.path(jobId, "output.log"), "", { mode: 0o600 });
           const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
           process.env.PI_CODING_AGENT_DIR = agentDir;
           try {
             const running = fixture([dead]);
-            await assert.rejects(running.backend.reap(manifest), /running jobs/);
-            assert.equal(running.kills(), 0);
-            await writeFile(join(job, "result.json"), "{}");
-            const finished = fixture([dead]);
-            await finished.backend.reap(manifest);
-            assert.equal(finished.kills(), 1);
+            await running.backend.reap(manifest);
+            assert.equal(running.kills(), 1);
+            assert.equal(await jobs.exists(jobs.jobDir(jobId)), false);
           } finally {
             if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
             else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
