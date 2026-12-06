@@ -20,24 +20,10 @@
     "issue": "#399"
   },
   {
-    "adapter": "hub",
-    "rule": "rebind:token-reissued",
-    "bug": "rebind strands token",
-    "why": "a second rebind in one owner epoch issues a new token and drops the first",
-    "issue": "#399"
-  },
-  {
     "adapter": "hub-trunk",
     "rule": "restart:uncertain-dispatch",
     "design": "uncertain dispatch waits for the operator",
     "why": "a guidance dispatch lost in a crash stays uncertain until /harness-state retry-guidance"
-  },
-  {
-    "adapter": "broker",
-    "rule": "rebind:token-reissued",
-    "bug": "rebind strands token",
-    "why": "a second rebind in one owner epoch issues a new token and drops the first",
-    "issue": "#399"
   },
   {
     "adapter": "broker",
@@ -60,13 +46,6 @@
     "why": "the same after a restart. Rare with the default seed, since this step has no reload",
     "issue": "#399",
     "optional": true
-  },
-  {
-    "adapter": "guidance",
-    "rule": "rebind:token-reissued",
-    "bug": "rebind strands token",
-    "why": "a second rebind in one owner epoch issues a new token and drops the first",
-    "issue": "#399"
   },
   {
     "adapter": "guidance",
