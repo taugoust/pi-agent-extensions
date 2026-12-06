@@ -180,6 +180,6 @@ module lifecycleRefinement {
   action attemptFocus = all { any { lc::attemptStepFocus, idle }, capture }.then(snapshot)
 
   // This is the unqualified refinement invariant. The runner classifies every false edge.
-  val refinement = rs::stepAllowed(abs(before), abs(lc::s))
+  val refinement = rs::lifecycleStepAllowed(abs(before), abs(lc::s))
   val observationAccurate = observed implies (allowed == refinement)
 }
