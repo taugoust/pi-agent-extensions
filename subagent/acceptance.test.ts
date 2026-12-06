@@ -407,6 +407,48 @@ test(
   },
 );
 
+for (const dispatchState of ["not-dispatched", "observed"] as const) {
+  for (const withBackend of [false, true]) {
+    const name = `recovery stops checking runs with ${dispatchState} and backend ${withBackend}`;
+    test(name, async () => {
+      const cwd = temp();
+      const gates = [{ command: "never replay" }];
+      const s = supervisor({ running: true });
+      try {
+        const record = initialVerification(identity(cwd), gates);
+        record.status = "checking";
+        record.runs.push({
+          gate: gates[0],
+          status: "checking",
+          startedAt: new Date().toISOString(),
+          dispatchState,
+          ...(dispatchState === "observed"
+            ? { jobId, dispatchId: `verify:${"c".repeat(32)}:${"a".repeat(24)}` }
+            : {}),
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          truncated: false,
+        });
+        const snapshots: string[] = [];
+        await recoverVerification(record, withBackend ? s.jobs : undefined, () => {
+          snapshots.push(JSON.stringify(record));
+        });
+        assert.equal(record.status, "interrupted");
+        assert.equal(record.runs[0].status, "interrupted");
+        assert.ok(record.runs[0].finishedAt);
+        assert.ok(snapshots.length > 0);
+        assert.equal(JSON.parse(snapshots.at(-1)!).runs[0].status, "interrupted");
+        assert.equal(s.starts, 0);
+        if (dispatchState === "not-dispatched") assert.deepEqual(s.calls, []);
+        if (!withBackend) assert.equal(record.runs[0].dispatchState, dispatchState);
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
 function manifestAt(directory: string, gates?: VerificationGate[]): TuiWorkerManifest {
   return {
     protocol: 1,
