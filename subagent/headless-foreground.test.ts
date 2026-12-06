@@ -62,6 +62,112 @@ async function scaleLongTimeouts(run: () => Promise<void>) {
   return delays;
 }
 
+test("headless gated interim turns wait for guidance without failed delivery", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-interim-gates-"));
+  const owner = identity.ownerSessionId;
+  const store = new TuiWorkerStore(root, true);
+  const manifest: any = {
+    ...identity,
+    controlSocket: store.path("control.sock"),
+    controlToken: identity.token,
+    sessionFile: store.path("session.jsonl"),
+    execution: "rpc-headless",
+    presentation: "headless-foreground",
+    processPid: process.pid,
+    processToken: `${process.pid}:fixture`,
+    fifoPath: store.path("stdin.fifo"),
+    foregroundOwner: { pid: process.pid + 1, token: `${process.pid + 1}:fixture` },
+    verification: [{ command: "check" }],
+    acceptance: ["done"],
+  };
+  store.writeManifest(manifest);
+  const sent: string[] = [];
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    verificationCwd: () => root,
+    send(message) {
+      sent.push(message);
+    },
+    abort() {},
+    shutdown() {},
+  });
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  manager.activate(owner);
+  manifest.foregroundOwner.token = manager.ownerToken;
+  const child: any = {
+    directory: root,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    attempt: 1,
+    spec: { task: "fixture", cwd: root, verification: manifest.verification },
+    status: "running",
+    started: true,
+    workerAlive: true,
+  };
+  const group: any = { id: identity.groupId, owner, mode: "single", children: [child] };
+  manager.groups.set(group.id, group);
+  manager.manifest = () => manifest;
+  manager.ensureRuntimeIdentity = async () => manifest;
+  manager.runtimeState = async () => "alive";
+  manager.confirmLaunch = () => {};
+  manager.expireLaunch = async () => false;
+  manager.recordRuntimeIdentity = async () => manifest;
+  manager.deliverEvents = async () => {};
+  manager.persist = () => {};
+  try {
+    await worker.start();
+    for (const state of [undefined, "partial", "blocked", "checkpointed", "delivered"]) {
+      worker.running(true);
+      if (state)
+        await worker.outcome({
+          version: 1,
+          state,
+          summary: "fixture outcome",
+          acceptance: [{ criterion: "done", status: "passed", evidence: "fixture" }],
+          artifacts: [],
+          remaining: state === "delivered" ? [] : ["unfinished work"],
+          ...(state === "delivered" ? {} : { next_action: "continue with guidance" }),
+        });
+      worker.settled({ assistant: { content: "turn ended" } });
+      await manager.observe(group, child);
+      assert.equal(child.status, state === "delivered" ? "failed" : "waiting-input");
+      const task = manager.task(group, child);
+      if (state === "delivered") {
+        assert.equal(typeof child.error, "string");
+        assert.equal(store.readState().verification?.status, "unavailable");
+      } else {
+        assert.equal(task.canPrompt, true);
+        assert.equal(child.error, undefined);
+        const receipt = await manager.operation(
+          {
+            operation: "prompt",
+            child_id: child.childId,
+            message: "continue",
+            wait_for_response: false,
+          },
+          owner,
+        );
+        assert.equal(receipt.details.accepted, true);
+      }
+    }
+    assert.equal(sent.length, 4);
+    for (const stopReason of ["error", "aborted"]) {
+      worker.running(true);
+      worker.settled({ assistant: { content: "stopped", stopReason } });
+      await manager.observe(group, child);
+      assert.equal(child.status, stopReason === "error" ? "failed" : "cancelled");
+    }
+  } finally {
+    await worker.close();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("headless reap RPC budget includes configured verification and job cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-reap-budget-"));
   const cwd = join(root, "workspace");
