@@ -1,5 +1,11 @@
 [
   {
+    "name": "atomic job cleanup hides a worker change",
+    "file": "refines/step.qnt",
+    "replace": [["valid and result == target", "valid and result.jobs == target.jobs"]],
+    "test": "atomicJobCleanupRejectsOtherChangesTest"
+  },
+  {
     "name": "only completed workers are reaped on their own (pae#437)",
     "file": "systemState.qnt",
     "replace": [

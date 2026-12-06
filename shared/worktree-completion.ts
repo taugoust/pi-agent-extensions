@@ -35,6 +35,7 @@ export interface CompletionInspection {
   released: boolean;
   retained: boolean;
   active: boolean;
+  activeReason?: string;
   activityUnavailable?: string;
   /** Untracked/modified files, index flags and initialized submodules; excludes ignored output. */
   remainingFiles: boolean;
@@ -100,7 +101,8 @@ function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | 
   if (!s.owned) return "Harness ownership cannot be verified";
   if (s.retained) return "Explicit retention or retained evidence prevents cleanup";
   if (s.activityUnavailable) return s.activityUnavailable;
-  if (s.active || !s.released) return "An agent or user may still be using the worktree";
+  if (s.active || !s.released)
+    return s.activeReason ?? "An agent or user may still be using the worktree";
   if (s.identityChanged) return "Worktree or branch identity changed or is linked elsewhere";
   if (s.remainingFiles)
     return (
@@ -113,7 +115,10 @@ function blocker(s: CompletionInspection, marker: WorktreeCompletion): string | 
       "Check the branch and remove the worktree by hand."
     );
   if (s.branchOid && !sameWorktreeBranchIdentity(marker, s))
-    return "Branch reference history changed since completion";
+    return marker.mergedPr && s.branchOid !== marker.branchOid
+      ? "Branch history changed. Merge the current tip and retry cleanup. " +
+          "Replaced branches need owner review."
+      : "Branch reference history changed since completion";
   const externallyRemoved = !s.worktreeExists && !s.branchOid;
   if (
     s.branchOid !== marker.branchOid &&
@@ -206,12 +211,52 @@ async function unmergedBranch(
   const intent = marker.mergedPr;
   if (!intent) return undefined;
   if (await host.commitMerged(owner, task, marker.branchOid, intent.head)) return undefined;
-  if (intent.head)
-    return "The branch has commits that are not in the merged PR. The branch is kept.";
+  if (intent.head && (await host.commitMerged(owner, task, marker.branchOid))) return undefined;
+  if (intent.head) return "Merge the remaining commits before retrying automatic cleanup.";
   return (
-    "The merged PR head is unknown and the branch is not in the default branch. " +
-    "The branch is kept."
+    "The merged PR head is unknown. Refresh merge evidence or merge the current tip " +
+    "into the default branch before retrying cleanup."
   );
+}
+
+/** Recheck advanced merged work, not the old completion snapshot, under the record lock. */
+async function currentMergedSnapshot(
+  host: CompletionHost,
+  marker: WorktreeCompletion,
+  state: CompletionInspection,
+): Promise<WorktreeCompletion> {
+  if (
+    !marker.mergedPr ||
+    !state.branchOid ||
+    state.branchOid === marker.branchOid ||
+    !state.owned ||
+    !state.released ||
+    state.active ||
+    state.retained ||
+    state.activityUnavailable ||
+    state.identityChanged ||
+    state.remainingFiles ||
+    (marker.phase === "worktree-removed" && state.worktreeExists) ||
+    (marker.branchName !== undefined && marker.branchName !== state.branchName) ||
+    unverifiableLegacyNfsBranch(marker, state)
+  )
+    return marker;
+  const owner = marker.ownerSessionId;
+  const task = marker.taskId;
+  // An unrelated replacement branch must not inherit the old completion decision.
+  if (!(await host.commitMerged(owner, task, marker.branchOid, state.branchOid))) return marker;
+  const merged =
+    (await host.commitMerged(owner, task, state.branchOid, marker.mergedPr.head)) ||
+    (await host.commitMerged(owner, task, state.branchOid));
+  if (!merged) return marker;
+  return {
+    ...marker,
+    branchOid: state.branchOid,
+    branchIdentity: state.branchIdentity,
+    branchName: state.branchName,
+    branchFsType: state.branchFsType,
+    blockedReason: undefined,
+  };
 }
 
 export async function requestMergedPrCleanup(
@@ -328,9 +373,13 @@ export async function cleanupCompletedWorktree(
     };
     try {
       let state = await host.inspect(identity.ownerSessionId, task);
+      const refreshed = await currentMergedSnapshot(host, marker, state);
+      if (refreshed !== marker) await persist(refreshed);
       let blocked = blocker(state, marker);
       if (blocked) return await persist({ blockedReason: blocked });
       if (marker.phase !== "worktree-removed") {
+        const unmerged = await unmergedBranch(host, identity.ownerSessionId, task, marker);
+        if (unmerged) return await persist({ blockedReason: unmerged });
         await persist({ phase: "removal-pending", blockedReason: undefined });
         // Durable intent allows recovery when removal succeeds but the next save fails.
         state = await host.inspect(identity.ownerSessionId, task);

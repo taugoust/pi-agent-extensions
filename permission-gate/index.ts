@@ -333,6 +333,14 @@ function truncateUTF8(value: string, maximum: number): string {
   return "";
 }
 
+function oversizedCommand(command: string): AuthorizationResult | undefined {
+  if (byteLength(command) <= MAX_COMMAND_BYTES) return;
+  return {
+    allowed: false,
+    reason: "Command is longer than 32 KiB. Write large files with the write tool.",
+  };
+}
+
 function exactUTF8(value: string, field: string, maximum: number, allowEmpty = true): string {
   if (
     (!allowEmpty && value.length === 0) ||
@@ -686,6 +694,9 @@ class AgentSHPermissionGateClient {
       throw this.#protocolFailure("request limit exceeded");
     }
 
+    // A command size refusal is local input validation, not a broken transport.
+    const rejected = oversizedCommand(request.command);
+    if (rejected) return rejected;
     exactUTF8(request.command, "command", MAX_COMMAND_BYTES, false);
     exactUTF8(request.cwd, "cwd", MAX_CWD_BYTES);
     exactUTF8(request.toolCallId, "tool call ID", MAX_ID_BYTES, false);
@@ -1359,6 +1370,8 @@ export default function permissionGate(pi: ExtensionAPI) {
     exactUTF8(request.subagentId, "subagent ID", MAX_ID_BYTES - "subagent:".length, false);
     exactUTF8(request.label, "subagent label", MAX_ID_BYTES, false);
     exactUTF8(request.task, "subagent task", 2048, false);
+    const rejected = oversizedCommand(request.command);
+    if (rejected) return rejected;
     exactUTF8(request.command, "command", MAX_COMMAND_BYTES, false);
     exactUTF8(request.cwd, "cwd", MAX_CWD_BYTES);
     exactUTF8(request.toolCallId, "tool call ID", MAX_ID_BYTES, false);
