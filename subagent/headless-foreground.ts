@@ -1294,6 +1294,12 @@ export class HeadlessForegroundManager {
             tombstone.runtimeProcessToken === manifest.runtimeProcessToken
           ) {
             child.status = "reaped";
+          } else if (state.active) {
+            child.status = "lost";
+            child.report = undefined;
+            child.outcome = undefined;
+            child.requiresCompaction = false;
+            child.error = "Pi exited while a run was still active";
           } else {
             const reportPath = this.artifactPath(child, state.lastReport, "report");
             child.report = reportPath;

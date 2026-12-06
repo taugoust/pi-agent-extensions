@@ -62,6 +62,67 @@ async function scaleLongTimeouts(run: () => Promise<void>) {
   return delays;
 }
 
+for (const stopReason of ["stop", "aborted", "error"]) {
+  test(`dead active headless run ignores its earlier ${stopReason} report`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "headless-crashed-run-"));
+    const store = new TuiWorkerStore(root, true);
+    const manager: any = new HeadlessForegroundManager(
+      root,
+      () => "native",
+      () => true,
+    );
+    const manifest: any = {
+      ...identity,
+      sessionFile: store.path("session.jsonl"),
+      controlSocket: store.path("absent.sock"),
+      controlToken: identity.token,
+      runtimePid: 99999999,
+      runtimeProcessToken: "99999999:fixture",
+    };
+    const report = store.report(1, { assistant: { stopReason } });
+    const state = store.readState();
+    state.lastReport = report;
+    state.active = true;
+    store.writeState(state);
+    const child: any = {
+      directory: root,
+      taskId: identity.taskId,
+      childId: identity.childId,
+      attempt: 1,
+      spec: { task: "fixture", cwd: root },
+      status: "running",
+      started: true,
+      report,
+      outcome: { state: "delivered" },
+    };
+    const group: any = { id: identity.groupId, children: [child] };
+    manager.manifest = () => manifest;
+    manager.runtimeState = async () => "dead";
+    manager.persist = () => {};
+    try {
+      await manager.observe(group, child);
+      assert.equal(child.status, "lost");
+      assert.equal(child.workerAlive, false);
+      assert.equal(child.report, undefined);
+      assert.equal(child.outcome, undefined);
+      assert.equal(
+        await readFile(report, "utf8")
+          .then(JSON.parse)
+          .then((value) => value.assistant.stopReason),
+        stopReason,
+      );
+      state.active = false;
+      store.writeState(state);
+      await manager.observe(group, child);
+      const expected =
+        stopReason === "stop" ? "completed" : stopReason === "aborted" ? "cancelled" : "failed";
+      assert.equal(child.status, expected);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
 test("headless reap RPC budget includes configured verification and job cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-reap-budget-"));
   const cwd = join(root, "workspace");
