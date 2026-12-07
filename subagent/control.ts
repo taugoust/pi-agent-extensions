@@ -34,24 +34,11 @@ export type NativeSubagentControlHandle = {
   ): Promise<SubagentControlResult>;
 };
 
-type ChildControlState = "pending" | "active" | "terminal";
+import { step, type ChildControlState, type State, type Event } from "./child-control-machine.js";
 
-type ChildControlRecord = {
-  childId: string;
-  sessionId: string;
-  backend: SubagentChildBackend;
-  state: ChildControlState;
-  createdAt: number;
-  updatedAt: number;
-  handle?: NativeSubagentControlHandle;
-};
-
-type ChildControlRegistry = {
-  records: Map<string, ChildControlRecord>;
-};
+type ChildControlRegistry = State<NativeSubagentControlHandle>;
 
 const REGISTRY_KEY = "__paeSubagentChildControlV1";
-const MAX_TERMINAL_CHILDREN = 512;
 
 function registry(): ChildControlRegistry {
   const root = globalThis as Record<string, unknown>;
@@ -76,11 +63,11 @@ function requiredChildId(value: unknown): string {
   return value;
 }
 
-function pruneTerminalRecords(state: ChildControlRegistry): void {
-  const terminal = [...state.records.values()]
-    .filter((record) => record.state === "terminal")
-    .sort((a, b) => b.updatedAt - a.updatedAt);
-  for (const record of terminal.slice(MAX_TERMINAL_CHILDREN)) state.records.delete(record.childId);
+function apply(event: Event<NativeSubagentControlHandle>) {
+  const state = registry();
+  const result = step(state, event);
+  state.records = result.state.records;
+  return result;
 }
 
 export class SubagentControlError extends Error {
@@ -115,27 +102,9 @@ export function reserveSubagentChildren(
   children: readonly SubagentChildIdentity[],
 ): void {
   const sessionId = requiredSessionId(sessionIdValue);
-  const state = registry();
-  const now = Date.now();
-  const reserved = new Set<string>();
-  for (const child of children) {
-    const childId = requiredChildId(child.childId);
-    if (reserved.has(childId) || state.records.has(childId)) {
-      throw new Error(`subagent child identity collision: ${childId}`);
-    }
-    reserved.add(childId);
-  }
-  for (const child of children) {
-    state.records.set(child.childId, {
-      childId: child.childId,
-      sessionId,
-      backend,
-      state: "pending",
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-  pruneTerminalRecords(state);
+  const childIds = children.map((child) => requiredChildId(child.childId));
+  const result = apply({ type: "reserve", sessionId, backend, childIds, now: Date.now() });
+  if (result.rejection) throw new Error(`subagent child identity collision: ${result.childId}`);
 }
 
 /** Bind the one live RPC transport that owns this exact native child process. */
@@ -146,18 +115,13 @@ export function bindNativeSubagentControl(
 ): void {
   const sessionId = requiredSessionId(sessionIdValue);
   const childId = requiredChildId(childIdValue);
-  const state = registry();
-  const record = state.records.get(childId);
-  if (!record || record.sessionId !== sessionId || record.backend !== "native") {
+  const result = apply({ type: "bind", sessionId, childId, handle, now: Date.now() });
+  if (result.rejection === "unreserved")
     throw new Error(`cannot bind unreserved native subagent child: ${childId}`);
-  }
-  if (record.state === "terminal")
+  if (result.rejection === "terminal")
     throw new Error(`cannot bind terminal native subagent child: ${childId}`);
-  if (record.handle && record.handle !== handle)
+  if (result.rejection === "owner")
     throw new Error(`native subagent child already has a control owner: ${childId}`);
-  record.handle = handle;
-  record.state = "active";
-  record.updatedAt = Date.now();
 }
 
 export function completeSubagentChildren(
@@ -165,16 +129,12 @@ export function completeSubagentChildren(
   children: readonly SubagentChildIdentity[],
 ): void {
   const sessionId = requiredSessionId(sessionIdValue);
-  const state = registry();
-  const now = Date.now();
-  for (const child of children) {
-    const record = state.records.get(child.childId);
-    if (!record || record.sessionId !== sessionId) continue;
-    record.handle = undefined;
-    record.state = "terminal";
-    record.updatedAt = now;
-  }
-  pruneTerminalRecords(state);
+  apply({
+    type: "complete",
+    sessionId,
+    childIds: children.map((child) => child.childId),
+    now: Date.now(),
+  });
 }
 
 /**
@@ -192,16 +152,33 @@ export async function controlSubagentChild(
 ): Promise<SubagentControlResult> {
   const sessionId = requiredSessionId(sessionIdValue);
   const childId = requiredChildId(childIdValue);
-  const state = registry();
-  const record = state.records.get(childId);
+  const original = registry().records.get(childId);
+  // Observe only owned native transports, preserving ownership-before-capability ordering.
+  const handle =
+    original?.sessionId === sessionId && original.backend === "native"
+      ? original.handle
+      : undefined;
+  const active = original?.state === "active" && handle ? handle.isActive() : false;
+  const stillActive = original?.state === "active" && handle && active ? handle.isActive() : false;
+  const result = apply({
+    type: "control",
+    sessionId,
+    childId,
+    now: Date.now(),
+    active,
+    stillActive,
+    waitForResponse,
+    canAccept: !!handle?.acceptPrompt,
+  });
+  const record = result.state.records.get(childId);
   if (!record) throw new SubagentControlError("unknown", `Unknown subagent child: ${childId}`);
-  if (record.sessionId !== sessionId) {
+  if (result.rejection === "ownership") {
     throw new SubagentControlError(
       "ownership",
       `Subagent child ${childId} belongs to a different Pi session`,
     );
   }
-  if (record.backend !== "native") {
+  if (result.rejection === "capability") {
     throw new SubagentControlError(
       "capability",
       `Subagent child ${childId} uses the ${record.backend} backend, ` +
@@ -209,13 +186,7 @@ export async function controlSubagentChild(
       record.backend,
     );
   }
-  const handle = record.handle;
-  if (record.state === "active" && handle && !handle.isActive()) {
-    record.handle = undefined;
-    record.state = "terminal";
-    record.updatedAt = Date.now();
-  }
-  if (record.state !== "active" || !handle || !handle.isActive()) {
+  if (result.rejection === "inactive") {
     throw new SubagentControlError(
       "inactive",
       record.state === "pending"
@@ -225,7 +196,7 @@ export async function controlSubagentChild(
     );
   }
   if (!waitForResponse) {
-    if (!handle.acceptPrompt) {
+    if (result.rejection === "legacy") {
       throw new SubagentControlError(
         "capability",
         "This child was launched with an older control implementation. " +
@@ -235,18 +206,15 @@ export async function controlSubagentChild(
         "native",
       );
     }
-    return await handle.acceptPrompt(mode, message, signal);
+    return await handle!.acceptPrompt!(mode, message, signal);
   }
-  return await handle.control(mode, message, signal, onUpdate);
+  return await handle!.control(mode, message, signal, onUpdate);
 }
 
 /** Drop all identities when a Pi session really ends; reload deliberately keeps them. */
 export function removeSubagentControlSession(sessionIdValue: string): void {
   const sessionId = requiredSessionId(sessionIdValue);
-  const state = registry();
-  for (const [childId, record] of state.records) {
-    if (record.sessionId === sessionId) state.records.delete(childId);
-  }
+  apply({ type: "remove", sessionId });
 }
 
 /** Test/status helper that reveals no prompt transport or authority object. */
@@ -258,10 +226,16 @@ export function subagentChildControlState(
   const childId = requiredChildId(childIdValue);
   const record = registry().records.get(childId);
   if (!record || record.sessionId !== sessionId) return undefined;
-  if (record.state === "active" && record.handle && !record.handle.isActive()) {
-    record.handle = undefined;
-    record.state = "terminal";
-    record.updatedAt = Date.now();
-  }
-  return { backend: record.backend, state: record.state };
+  const result = apply({
+    type: "observe",
+    sessionId,
+    childId,
+    now: Date.now(),
+    active: record.state === "active" && record.handle ? record.handle.isActive() : false,
+    stillActive: false,
+    waitForResponse: true,
+    canAccept: false,
+  });
+  const observed = result.state.records.get(childId)!;
+  return { backend: observed.backend, state: observed.state };
 }
