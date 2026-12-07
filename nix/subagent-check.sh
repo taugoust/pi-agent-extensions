@@ -7,6 +7,7 @@ workdir="$TMPDIR/subagent-check"
 mkdir -p "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
+  subagent/child-control-machine.ts
   subagent/pi-invocation.ts
   subagent/pi-invocation.test.ts
   subagent/config.ts
@@ -40,6 +41,7 @@ sources=(
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
+  subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
   subagent/foreground-handoff-machine.ts
   subagent/foreground-handoff-machine.test.ts
@@ -81,6 +83,7 @@ compileSources=(
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
+  subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
   subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
@@ -146,6 +149,7 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
 node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
+node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
 cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
@@ -245,6 +249,7 @@ runtimeTests=(
   subagent/tui-worker-idle.test.ts
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
+  subagent/model-inactivity-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
