@@ -50,7 +50,7 @@ const {
   requestMergedPrCleanup,
 } = await import("./worktree-completion.ts");
 const { registerWorktreeCommand, removeFlow } = await import("../workflows/worktree/command.ts");
-const { listWorktrees } = await import("../workflows/worktree/git.ts");
+const { listWorktrees, removeWorktree } = await import("../workflows/worktree/git.ts");
 // Restrict process inventory to processes created by these fixtures. No live session is
 // inspected/deleted.
 const fixturePids = new Set([String(process.pid)]),
@@ -1054,6 +1054,181 @@ test("confirmed user removal keeps authority over clean unmerged unreaped work",
     await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
     assert.equal(await branchTip(f), tip);
   }));
+test("confirmed user removal previews dirty and untracked files before deleting", () =>
+  fixture(async (f) => {
+    await fs.writeFile(join(f.path, "local-note"), "not committed\n");
+    const pi = {
+      exec: async (_command, args, options) => ({
+        code: 0,
+        killed: false,
+        stderr: "",
+        stdout: await git(args, options.cwd),
+      }),
+    };
+    let confirmations = 0;
+    const ctx = {
+      ...f.ctx,
+      hasUI: true,
+      signal: new AbortController().signal,
+      ui: {
+        confirm: async (_title, message) => {
+          confirmations++;
+          assert.ok(message.includes("local-note"));
+          return true;
+        },
+        notify() {},
+      },
+    };
+    await removeFlow(
+      pi,
+      ctx,
+      await listWorktrees(pi, f.repo),
+      f.repo,
+      ctx.signal,
+      undefined,
+      f.path,
+    );
+    assert.equal(confirmations, 1);
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+  }));
+test("user removal accepts the fingerprint shown in the preview", () =>
+  fixture(async (f) => {
+    await fs.writeFile(join(f.path, "local-note"), "not committed\n");
+    const pi = {
+      exec: async (_command, args, options) => ({
+        code: 0,
+        killed: false,
+        stderr: "",
+        stdout: await git(args, options.cwd),
+      }),
+    };
+    let preview;
+    const ctx = {
+      ...f.ctx,
+      hasUI: true,
+      signal: new AbortController().signal,
+      ui: { confirm: async () => true, notify() {} },
+    };
+    await removeFlow(
+      pi,
+      ctx,
+      await listWorktrees(pi, f.repo),
+      f.repo,
+      ctx.signal,
+      undefined,
+      f.path,
+      {
+        onPreview: (value) => {
+          preview = value;
+        },
+        confirmedLoss: () => preview.lossFingerprint,
+      },
+    );
+    assert.ok(preview.untrackedFiles.includes("local-note"));
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+  }));
+test("removal preview does not read ignored trees", () =>
+  fixture(async (f) => {
+    await commitFile(f.path, ".gitignore");
+    await fs.writeFile(join(f.path, ".gitignore"), "ignored/\n");
+    await git(["add", ".gitignore"], f.path);
+    await git(["commit", "-m", "ignore generated files"], f.path);
+    await commitFile(f.path, "clean-file");
+    const ignored = join(f.path, "ignored");
+    await fs.mkdir(ignored);
+    await fs.writeFile(join(ignored, "large-output"), Buffer.alloc(1024 * 1024));
+    await fs.chmod(ignored, 0);
+    const pi = {
+      exec: async (_command, args, options) => ({
+        code: 0,
+        killed: false,
+        stderr: "",
+        stdout: await git(args, options.cwd),
+      }),
+    };
+    try {
+      const { removalPreview } = await import("../workflows/worktree/removal-preview.ts");
+      const preview = await removalPreview(pi, f.path);
+      assert.ok(preview.changedFiles.includes("!! ignored/"));
+      await fs.chmod(ignored, 0o700);
+      await fs.writeFile(join(ignored, "large-output"), "new ignored content");
+      await fs.chmod(ignored, 0);
+      assert.equal((await removalPreview(pi, f.path)).lossFingerprint, preview.lossFingerprint);
+    } finally {
+      await fs.chmod(ignored, 0o700);
+    }
+  }));
+for (const mutation of [
+  "file contents",
+  "commit history",
+  "untracked file",
+  "confirmed fingerprint",
+]) {
+  test(`user removal refreshes its preview when ${mutation} changes`, () =>
+    fixture(async (f) => {
+      await saveOwnedWorktree({ ...f.row, released: false });
+      await commitFile(f.path, "tracked");
+      await fs.writeFile(join(f.path, "tracked"), "first edit\n");
+      await fs.writeFile(join(f.path, "untracked"), "local data\n");
+      const pi = {
+        exec: async (_command, args, options) => ({
+          code: 0,
+          killed: false,
+          stderr: "",
+          stdout: await git(args, options.cwd),
+        }),
+      };
+      // Callers without explicit user consent still use Git's dirty data guard.
+      await assert.rejects(removeWorktree(pi, f.repo, f.path));
+      const previews = [];
+      let confirmedLoss;
+      let confirmations = 0;
+      const ctx = {
+        ...f.ctx,
+        hasUI: true,
+        signal: new AbortController().signal,
+        ui: {
+          confirm: async () => {
+            confirmations++;
+            if (confirmations === 2) {
+              assert.ok(await fs.stat(f.path));
+              return false;
+            }
+            confirmedLoss =
+              mutation === "confirmed fingerprint" ? "stale" : previews.at(-1).lossFingerprint;
+            if (mutation === "file contents")
+              await fs.writeFile(join(f.path, "tracked"), "later edit\n");
+            if (mutation === "commit history") await commitFile(f.path, "later-commit");
+            if (mutation === "untracked file")
+              await fs.writeFile(join(f.path, "later-untracked"), "new local data\n");
+            return true;
+          },
+          notify() {},
+        },
+      };
+      await removeFlow(
+        pi,
+        ctx,
+        await listWorktrees(pi, f.repo),
+        f.repo,
+        ctx.signal,
+        undefined,
+        f.path,
+        {
+          onPreview: (preview) => previews.push(preview),
+          confirmedLoss: () => confirmedLoss,
+        },
+      );
+      assert.equal(confirmations, 2);
+      assert.ok(previews[0].changedFiles.some((file) => file.includes("tracked")));
+      assert.ok(previews[0].untrackedFiles.includes("untracked"));
+      assert.ok(previews[0].unpushedCommits.some((commit) => commit.subject === "tracked"));
+      assert.ok(previews[0].activeWorkers.length > 0);
+      if (mutation !== "confirmed fingerprint")
+        assert.notEqual(previews[0].lossFingerprint, previews[1].lossFingerprint);
+      assert.ok(await fs.stat(f.path));
+    }));
+}
 test("merged cleanup retries after an advanced current tip reaches the default branch", () =>
   fixture(async (f) => {
     const head = await commitFile(f.path, "first");

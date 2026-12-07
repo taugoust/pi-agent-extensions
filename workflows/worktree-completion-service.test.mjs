@@ -14,7 +14,8 @@ const seams = {
     "globalThis.__worktreeCompletionFixtureCalls.push(" +
     "{owner:ctx.sessionManager.getSessionId(),action,task,reason})}",
   "./worktree/repositories.js":
-    "export async function workspaceRepositories(){return {roots:[],active:null,container:true}}",
+    "export async function workspaceRepositories(){return " +
+    "{roots:[],active:process.cwd(),container:true}}",
   "../shared/subagent-worktrees.ts":
     "export async function ownedWorktrees(){return []};export async function " +
     "worktreeGit(){return ''};export function recordedWorktreeOwner(){return undefined}",
@@ -23,9 +24,16 @@ const seams = {
     "export function readGoalTasks(){return []};export function addGoalTask(){}",
   "./goal/history.js": "export function readGoalHistory(){return []}",
   "./worktree/command.js":
-    "export function addFlow(){};export function removeFlow(){};export function pruneFlow(){}",
+    "export function addFlow(){};export async function removeFlow(...args){" +
+    "const consent=args[7];const preview={path:'/linked',changedFiles:['tracked']," +
+    "untrackedFiles:['note'],unpushedCommits:[{sha:'abc',subject:'local'}]," +
+    "activeWorkers:['worker'],lossFingerprint:'fingerprint'};consent.onPreview(preview);" +
+    "if(await args[1].ui.confirm('Remove','Losses'))" +
+    "globalThis.__worktreeCompletionFixtureCalls.push({confirmedLoss:consent.confirmedLoss()})" +
+    "};export function pruneFlow(){}",
   "./worktree/git.js":
-    "export function currentWorktreePath(){};export async function listWorktrees(){return " +
+    "export async function currentWorktreePath(){return process.cwd()};" +
+    "export async function listWorktrees(){return " +
     "[]};export function runGit(){};export const pathsEqual=(a,b)=>a===b;export const " +
     "pathIdentity=x=>x;export const stripTerminalControls=x=>x",
   "./goal/runtime.js":
@@ -112,6 +120,25 @@ test(
         /Stale workflow identity/,
       );
       assert.equal(runtime.activeGoal, null);
+      assert.equal(snapshot.worktreeRemovalPreview, null);
+      await request({ action: "worktree.remove" });
+      await new Promise((resolve) => setImmediate(resolve));
+      const preview = await service.handle({
+        sessionId: owner,
+        serviceEpoch: service.serviceEpoch,
+        operation: "snapshot",
+      });
+      assert.equal(preview.worktreeRemovalPreview.lossFingerprint, "fingerprint");
+      assert.deepEqual(preview.worktreeRemovalPreview.activeWorkers, ["worker"]);
+      await request({
+        operation: "send",
+        operationId: preview.operationId,
+        dialogId: preview.dialog.id,
+        value: true,
+        confirmedLoss: preview.worktreeRemovalPreview.lossFingerprint,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(calls.at(-1), { confirmedLoss: "fingerprint" });
     } finally {
       service.dispose();
       delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
