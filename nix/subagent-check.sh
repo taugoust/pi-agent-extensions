@@ -29,6 +29,8 @@ sources=(
   subagent/outcome.ts
   subagent/outcome.test.ts
   subagent/resume.ts
+  subagent/native-task-machine.ts
+  subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
   subagent/dashboard.test.ts
@@ -43,6 +45,8 @@ sources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
   subagent/parallel-result.ts
@@ -73,6 +77,8 @@ compileSources=(
   shared/model-tiers.test.ts
   subagent/outcome.test.ts
   subagent/resume.ts
+  subagent/native-task-machine.ts
+  subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
   subagent/dashboard.test.ts
@@ -83,6 +89,7 @@ compileSources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
   subagent/parallel-result.ts
@@ -145,6 +152,7 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
+node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
 node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
@@ -300,3 +308,5 @@ test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
 test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
   "$subagentOnlyBundle/package.json")" -eq 0
 touch "$out"
+
+node --test "$workdir/out/subagent/native-task-machine.test.js"
