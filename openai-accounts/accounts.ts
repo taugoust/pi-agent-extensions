@@ -1411,6 +1411,8 @@ export default function accountsExtension(
     if (getSessionModelRequestProfile(model)) return model;
     const role = getConfiguredSessionModelReference(owner.context);
     if (!role || role.provider !== model.provider || role.id !== model.id) return model;
+    const inherited = readInheritedSessionRoutingProfile(owner.context);
+    if (inherited && inherited.providerId !== role.provider) return model;
     const profile = await prepareSessionRoutingRequest(owner.context);
     if (!profile) throw new Error("Session routing unavailable. Request blocked.");
     const physical = owner.context.modelRegistry.find(profile.providerId, model.id);

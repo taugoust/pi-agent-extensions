@@ -67,6 +67,33 @@ export default async function fixture(pi: any) {
       ctx.ui.notify("current-role:done");
     },
   });
+  pi.registerCommand("routing-select-codex-role", {
+    handler: async (_args: string, ctx: any) => {
+      const model = ctx.modelRegistry.find(CODEX, "gpt-6-luna");
+      if (!model || !(await pi.setModel(model)))
+        throw new Error("Could not select the fixture Codex role model");
+      const result = await ctx.modelRegistry.complete(
+        ctx.model,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [{ type: "text", text: "fixture explicit role request" }],
+              timestamp: Date.now(),
+            },
+          ],
+        },
+        { maxTokens: 64, reasoningEffort: "low" },
+      );
+      await write({
+        role: "selected-codex-role-result",
+        provider: ctx.model.provider,
+        stopReason: result.stopReason,
+        errorMessage: result.errorMessage,
+      });
+      ctx.ui.notify("selected-codex-role:done");
+    },
+  });
   pi.registerCommand("routing-explicit-codex", {
     handler: async (_args: string, ctx: any) => {
       const model = ctx.modelRegistry.find(CODEX, "gpt-6-luna");
