@@ -60,8 +60,16 @@ export type Event =
     }
   | { type: "release"; identity: WorktreeIdentity }
   | { type: "prune"; canForget: boolean; pathAbsent: boolean; branchAbsent: boolean };
-const same = (a: WorktreeIdentity, b: WorktreeIdentity) =>
-  a.ownerSessionId === b.ownerSessionId && a.taskId === b.taskId && a.childId === b.childId;
+export const sameWorktreeIdentity = (
+  a: WorktreeIdentity | undefined,
+  b: WorktreeIdentity | undefined,
+) =>
+  !!a &&
+  !!b &&
+  a.ownerSessionId === b.ownerSessionId &&
+  a.taskId === b.taskId &&
+  a.childId === b.childId;
+const same = sameWorktreeIdentity;
 export const retained = (record: OwnedWorktree): State => ({ phase: record.state, record });
 export function step(state: State, event: Event): Result<State> {
   const reject = (): Result<State> => ({ ok: false, state });

@@ -1,5 +1,11 @@
 import { spawn } from "node:child_process";
-import { retained, step as provisionStep, transition } from "./worktree-provision-machine.ts";
+import {
+  retained,
+  step as provisionStep,
+  transition,
+  sameWorktreeIdentity,
+} from "./worktree-provision-machine.ts";
+export { sameWorktreeIdentity } from "./worktree-provision-machine.ts";
 import { tryWorktreeLock } from "./worktree-lock.ts";
 import { allocationStep, type AllocationState } from "./worktree-lock-machine.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -41,15 +47,6 @@ export type WorktreeBorrower = WorktreeIdentity & {
   released: boolean;
   supervisor?: WorktreeIdentity;
 };
-export const sameWorktreeIdentity = (
-  a: WorktreeIdentity | undefined,
-  b: WorktreeIdentity | undefined,
-) =>
-  !!a &&
-  !!b &&
-  a.ownerSessionId === b.ownerSessionId &&
-  a.taskId === b.taskId &&
-  a.childId === b.childId;
 const sameWorktreeTask = (a: WorktreeIdentity | undefined, b: WorktreeIdentity | undefined) =>
   !!a && !!b && a.ownerSessionId === b.ownerSessionId && a.taskId === b.taskId;
 import { validateWorktreeCompletion, type WorktreeCompletion } from "./worktree-completion.ts";
@@ -669,9 +666,7 @@ function validateBorrowers(value: OwnedWorktree["borrowers"]) {
 export async function releaseWorktree(owner: string, taskId: string, childId: string) {
   const identity = { ownerSessionId: owner, taskId, childId };
   const matches = (await ownedWorktrees()).filter(
-    (row) =>
-      sameWorktreeIdentity(row, identity) ||
-      row.borrowers?.some((b) => sameWorktreeIdentity(b, identity)),
+    (row) => provisionStep(retained(row), { type: "release", identity }).ok,
   );
   for (const match of matches)
     await serialized(match.ownerSessionId, match.taskId, async () => {
