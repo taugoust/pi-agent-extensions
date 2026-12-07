@@ -45,6 +45,8 @@ sources=(
   subagent/foreground-handoff.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -85,6 +87,7 @@ compileSources=(
   subagent/foreground-handoff.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -158,6 +161,7 @@ node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
+node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
