@@ -1866,6 +1866,44 @@ export class BackgroundJobManager {
     await this.store.withSessionLock(sessionId, () => this.cancelDeadSessionLocked(sessionId));
   }
 
+  /** A human may discard adopted records without granting authority over their pane/process. */
+  async cancelDeadSessionWithAdoptedCleanup(
+    sessionId: string,
+    confirm: (records: Array<{ id: string; kind: "pane" | "observed" }>) => Promise<boolean>,
+  ): Promise<void> {
+    await this.store.withSessionLock(sessionId, async () => {
+      const records = await this.sessionInventory(sessionId);
+      const adopted = records.filter((record) => record.metadata.pane || record.metadata.observed);
+      for (const record of records) {
+        if (
+          !record.metadata.pane &&
+          !record.metadata.observed &&
+          (await this.ownerIsAlive(record.metadata))
+        )
+          throw new Error("A live job owner blocks dead worker cleanup.");
+      }
+      if (adopted.length) {
+        const summary = adopted.map((record) => ({
+          id: record.metadata.id,
+          kind: record.metadata.pane ? ("pane" as const) : ("observed" as const),
+        }));
+        if (!(await confirm(summary)))
+          throw new Error("Adopted job record cleanup was not confirmed.");
+        for (const record of adopted) {
+          await this.store.withJobLock(record.metadata.id, async () => {
+            const current = await this.sessionRecord(record.metadata.id, sessionId);
+            if (!current) return;
+            if (current.metadata.pane || current.metadata.observed) {
+              if (current.metadata.observed) await this.endReadLease(current.metadata.id);
+              await this.withLegacyRetention(current, () => this.removeFiles(current));
+            }
+          });
+        }
+      }
+      await this.cancelDeadSessionLocked(sessionId);
+    });
+  }
+
   private async cancelDeadSessionLocked(sessionId: string): Promise<void> {
     const records = await this.sessionInventory(sessionId);
     // Check the whole inventory before stopping anything. Adoption never grants host cleanup.
