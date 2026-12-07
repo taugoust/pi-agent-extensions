@@ -451,18 +451,15 @@ try {
     PI_SESSION_ROUTING_FILE: bridgeProfile,
     PI_SESSION_ROUTING_OWNER_SESSION: "fixture-claude-parent",
   });
-  await command(bridgeRouted, "/routing-current-role", "explicit Codex role request");
-  const initialCodexRole = lines(log)
+  await command(bridgeRouted, "/routing-current-role", "Claude-profile Codex role request");
+  const blockedRole = lines(log)
     .filter((row) => row.role === "current-role-result")
     .at(-1);
-  assert.equal(initialCodexRole.stopReason, "stop", JSON.stringify(initialCodexRole));
-  const initialCodexRow = lines(log)
-    .filter((row) => row.role === "bridge-routed" && row.model === "gpt-6-luna")
-    .at(-1);
-  assert.deepEqual(
-    [initialCodexRow?.provider, initialCodexRow?.key],
-    [CODEX, alpha],
-    "the explicit worker provider wins over an inherited Claude profile",
+  assert.equal(blockedRole.stopReason, "error", "unavailable role routing fails closed");
+  assert.equal(
+    lines(log).filter((row) => row.role === "bridge-routed").length,
+    0,
+    "blocked role request dispatches to no provider",
   );
 
   await command(bridgeRouted, "/routing-bridge-role", "Claude bridge role selection");
