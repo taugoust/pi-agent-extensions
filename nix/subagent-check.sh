@@ -29,6 +29,8 @@ sources=(
   subagent/outcome.ts
   subagent/outcome.test.ts
   subagent/resume.ts
+  subagent/native-task-machine.ts
+  subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
   subagent/dashboard.test.ts
@@ -73,6 +75,8 @@ compileSources=(
   shared/model-tiers.test.ts
   subagent/outcome.test.ts
   subagent/resume.ts
+  subagent/native-task-machine.ts
+  subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
   subagent/dashboard.test.ts
@@ -301,3 +305,5 @@ test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
 test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
   "$subagentOnlyBundle/package.json")" -eq 0
 touch "$out"
+
+node --test "$workdir/out/subagent/native-task-machine.test.js"
