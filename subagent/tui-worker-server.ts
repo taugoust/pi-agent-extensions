@@ -21,6 +21,7 @@ import type {
 import { TuiWorkerStore, readPrivateJson } from "./tui-worker-store.ts";
 import { currentGuidanceScope, rebindGuidance } from "./guidance-binding.ts";
 import { readTaskOutcome, validateTaskOutcome } from "./outcome.ts";
+import { stepContinuationBudget } from "./continuation-budget-machine.ts";
 import {
   validateVerification,
   initialVerification,
@@ -145,6 +146,9 @@ export class TuiWorkerServer {
     this.adapter = adapter;
     this.manifest = store.readManifest();
     this.state = store.readState(true);
+    this.state.autoContinuation = stepContinuationBudget(this.state.autoContinuation, {
+      type: "reload",
+    }).state;
     if (this.manifest.verification?.length) {
       const prior = this.state.verification;
       this.state.verification = currentVerification(
@@ -766,29 +770,34 @@ export class TuiWorkerServer {
     return await this.awaitVerification(this.ensureVerificationFlight(), signal);
   }
   /** An external intervention closes this assignment's automatic-continuation window. */
-  inhibitAutoContinuation(): void {
-    this.state.autoContinuation = {
-      used: this.state.autoContinuation?.used ?? false,
-      inhibited: true,
-    };
+  inhibitAutoContinuation(type: "deliberate_input" | "cancellation" = "deliberate_input"): void {
+    this.state.autoContinuation = stepContinuationBudget(this.state.autoContinuation, {
+      type,
+    }).state;
     this.persist();
   }
   /** Synchronous reservation before Pi's final actionable boundary. No replay after
    * a crash between durable reservation and Pi accepting the continuation. */
   claimAutoContinuation(): string | undefined {
-    if (
-      this.sealed ||
-      this.preparingReap ||
-      this.state.phase !== "running" ||
-      this.state.autoContinuation?.used ||
-      this.state.autoContinuation?.inhibited ||
-      this.adapter.canRun?.() === false ||
-      !this.state.lastOutcome
-    )
-      return;
-    const outcome = readTaskOutcome(this.state.lastOutcome, this.manifest.acceptance ?? []);
-    if (outcome?.state !== "partial" || outcome.continuation !== "routine") return;
-    this.state.autoContinuation = { used: true, inhibited: false };
+    const runnable =
+      !this.sealed &&
+      !this.preparingReap &&
+      this.state.phase === "running" &&
+      this.adapter.canRun?.() !== false;
+    const outcome =
+      runnable &&
+      !this.state.autoContinuation?.used &&
+      !this.state.autoContinuation?.inhibited &&
+      this.state.lastOutcome
+        ? readTaskOutcome(this.state.lastOutcome, this.manifest.acceptance ?? [])
+        : undefined;
+    const transition = stepContinuationBudget(this.state.autoContinuation, {
+      type: "continue",
+      runnable,
+      outcome,
+    });
+    if (!transition.accepted) return;
+    this.state.autoContinuation = transition.state;
     this.state.lastOutcome = undefined;
     this.state.reportOutcome = undefined;
     this.state.lastReport = undefined;
@@ -799,7 +808,7 @@ export class TuiWorkerServer {
       "authority is granted. Stop and report blocked if external input, permissions, safety " +
       "decisions or scope changes are needed. This budget is now exhausted. Report an " +
       "updated task_outcome before returning. Recorded next action (model-reported): " +
-      outcome.next_action
+      outcome!.next_action
     );
   }
   private successfulSettlement(): boolean {
@@ -1048,14 +1057,10 @@ export class TuiWorkerServer {
       sequence: this.state.sequence + 1,
       data: { operation: "prompt", status: "queued" },
     });
-    if (this.state.phase === "ready" && this.state.autoContinuation === undefined) {
-      this.state.autoContinuation = { used: false, inhibited: false };
-    } else {
-      this.state.autoContinuation = {
-        used: this.state.autoContinuation?.used ?? false,
-        inhibited: true,
-      };
-    }
+    this.state.autoContinuation = stepContinuationBudget(this.state.autoContinuation, {
+      type: "prompt",
+      initial: this.state.phase === "ready",
+    }).state;
     this.state.receipts[receiptKey] = { digest, response: queued };
     this.queuedPromptInFlight.set(receiptKey, queued);
     try {
@@ -1514,7 +1519,7 @@ export class TuiWorkerServer {
           try {
             this.state.parentCancelledIdle = true;
             this.state.turnsCancelled = true;
-            this.inhibitAutoContinuation();
+            this.inhibitAutoContinuation("cancellation");
             this.cancelPendingIdleDecisions();
             let cancelledJobs: number;
             try {
@@ -1533,7 +1538,7 @@ export class TuiWorkerServer {
         try {
           this.failQueuedPrompts();
           this.state.turnsCancelled = true;
-          this.inhibitAutoContinuation();
+          this.inhibitAutoContinuation("cancellation");
           const verificationCancellationPending = !!this.verificationFlight;
           this.verificationAbort?.abort();
           // Cancellation acknowledges the abort request immediately. The gate
