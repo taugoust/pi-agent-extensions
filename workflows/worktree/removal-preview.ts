@@ -15,22 +15,64 @@ export type WorktreeRemovalPreview = {
   lossFingerprint: string;
 };
 
-// Include bytes, not just status labels. Editing an already dirty file invalidates consent.
-async function hashDirectory(path: string, hash: ReturnType<typeof createHash>, root = true) {
-  for (const name of (await readdir(path)).sort()) {
-    if (root && name === ".git") continue;
-    const entry = join(path, name);
-    const info = await lstat(entry);
-    hash.update(JSON.stringify([name, info.mode]));
-    if (info.isSymbolicLink()) hash.update(await readlink(entry));
-    else if (info.isDirectory()) await hashDirectory(entry, hash, false);
-    else if (info.isFile()) {
-      const content = createHash("sha256");
-      for await (const chunk of createReadStream(entry)) content.update(chunk);
-      hash.update(content.digest());
-    }
-    hash.update("\0");
+type LossEntry = { path: string; ignored: boolean; untracked: boolean };
+
+function lossEntries(status: string): LossEntry[] {
+  const entries = status.split("\0");
+  const losses: LossEntry[] = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (!entry) continue;
+    losses.push({
+      path: entry.slice(3).replace(/\/$/u, ""),
+      ignored: entry.startsWith("!! "),
+      untracked: entry.startsWith("?? "),
+    });
+    // Porcelain -z puts the rename destination first, then its old path.
+    if (entry.slice(0, 2).match(/[RC]/u)) index++;
   }
+  return losses;
+}
+
+// Only unrecoverable file bytes belong in consent. Never traverse ignored output.
+async function hashLossEntry(
+  root: string,
+  entry: LossEntry,
+  hash: ReturnType<typeof createHash>,
+  ignored: Set<string>,
+  pi: Pick<ExtensionAPI, "exec">,
+  signal?: AbortSignal,
+) {
+  const path = join(root, entry.path);
+  const info = await lstat(path).catch((error) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  const type = info ? info.mode & 0o170000 : null;
+  hash.update(JSON.stringify([entry.path, type]));
+  if (!info || entry.ignored || ignored.has(entry.path)) return;
+  hash.update(JSON.stringify(info.mode));
+  if (info.isSymbolicLink()) hash.update(await readlink(path));
+  else if (info.isFile()) {
+    const content = createHash("sha256");
+    for await (const chunk of createReadStream(path)) content.update(chunk);
+    hash.update(content.digest());
+  } else if (info.isDirectory() && entry.untracked) {
+    for (const name of (await readdir(path)).sort()) {
+      await hashLossEntry(
+        root,
+        { ...entry, path: join(entry.path, name) },
+        hash,
+        ignored,
+        pi,
+        signal,
+      );
+    }
+  } else if (info.isDirectory()) {
+    // A changed tracked directory is a submodule. Fingerprint its losses, not its clean files.
+    hash.update((await removalPreview(pi, path, signal)).lossFingerprint);
+  }
+  hash.update("\0");
 }
 
 export async function removalPreview(
@@ -74,7 +116,28 @@ export async function removalPreview(
     activeWorkers,
   };
   const hash = createHash("sha256").update(JSON.stringify(preview));
-  await hashDirectory(path, hash);
+  const status = await runGit(
+    pi,
+    [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--ignored=matching",
+      "--ignore-submodules=none",
+    ],
+    path,
+    signal,
+  );
+  const entries = lossEntries(status.stdout);
+  for (const line of inventory) {
+    if (!line.startsWith("index flag ")) continue;
+    entries.push({ path: line.slice(line.indexOf(": ") + 2), ignored: false, untracked: false });
+  }
+  const ignored = new Set(entries.filter((entry) => entry.ignored).map((entry) => entry.path));
+  for (const entry of entries.sort((left, right) => left.path.localeCompare(right.path))) {
+    await hashLossEntry(path, entry, hash, ignored, pi, signal);
+  }
   const index = await runGit(pi, ["diff", "--cached", "--binary"], path, signal);
   hash.update(index.stdout);
   return { ...preview, lossFingerprint: hash.digest("hex") };

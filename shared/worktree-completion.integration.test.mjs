@@ -1127,7 +1127,43 @@ test("user removal accepts the fingerprint shown in the preview", () =>
     assert.ok(preview.untrackedFiles.includes("local-note"));
     await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
   }));
-for (const mutation of ["file contents", "commit history", "confirmed fingerprint"]) {
+test("removal preview does not read ignored trees", () =>
+  fixture(async (f) => {
+    await commitFile(f.path, ".gitignore");
+    await fs.writeFile(join(f.path, ".gitignore"), "ignored/\n");
+    await git(["add", ".gitignore"], f.path);
+    await git(["commit", "-m", "ignore generated files"], f.path);
+    await commitFile(f.path, "clean-file");
+    const ignored = join(f.path, "ignored");
+    await fs.mkdir(ignored);
+    await fs.writeFile(join(ignored, "large-output"), Buffer.alloc(1024 * 1024));
+    await fs.chmod(ignored, 0);
+    const pi = {
+      exec: async (_command, args, options) => ({
+        code: 0,
+        killed: false,
+        stderr: "",
+        stdout: await git(args, options.cwd),
+      }),
+    };
+    try {
+      const { removalPreview } = await import("../workflows/worktree/removal-preview.ts");
+      const preview = await removalPreview(pi, f.path);
+      assert.ok(preview.changedFiles.includes("!! ignored/"));
+      await fs.chmod(ignored, 0o700);
+      await fs.writeFile(join(ignored, "large-output"), "new ignored content");
+      await fs.chmod(ignored, 0);
+      assert.equal((await removalPreview(pi, f.path)).lossFingerprint, preview.lossFingerprint);
+    } finally {
+      await fs.chmod(ignored, 0o700);
+    }
+  }));
+for (const mutation of [
+  "file contents",
+  "commit history",
+  "untracked file",
+  "confirmed fingerprint",
+]) {
   test(`user removal refreshes its preview when ${mutation} changes`, () =>
     fixture(async (f) => {
       await saveOwnedWorktree({ ...f.row, released: false });
@@ -1163,6 +1199,8 @@ for (const mutation of ["file contents", "commit history", "confirmed fingerprin
             if (mutation === "file contents")
               await fs.writeFile(join(f.path, "tracked"), "later edit\n");
             if (mutation === "commit history") await commitFile(f.path, "later-commit");
+            if (mutation === "untracked file")
+              await fs.writeFile(join(f.path, "later-untracked"), "new local data\n");
             return true;
           },
           notify() {},
