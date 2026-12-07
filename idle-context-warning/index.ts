@@ -151,6 +151,17 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
     }
   });
   registerCompaction(pi, settings);
+  const reportAutomaticCompactionPaused = (ctx: ExtensionContext) => {
+    const message =
+      "Automatic compaction failed and will not retry. Background updates stay queued until " +
+      "you send a message, run /compact, change the model or reload.";
+    try {
+      if (ctx.hasUI) ctx.ui.notify(message, "warning");
+      else process.stderr.write(`[idle-context-warning] ${message}\n`);
+    } catch {
+      /* Reporting cannot re-enable automatic retries. */
+    }
+  };
   let active: ExtensionContext | undefined;
   let epoch = 0,
     lifecycle = new AbortController();
@@ -242,7 +253,15 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
       /* Never write into a stale session; stderr is best-effort diagnostics. */
     }
   };
+  // A failed automatic compaction is never retried by a timer. Each retry is a paid or
+  // rate-limited request that fails the same way. A person or a changed context resumes it.
+  let automaticCompactionFailure: string | undefined;
+  const resumeAutomaticCompaction = () => {
+    automaticCompactionFailure = undefined;
+  };
+  pi.on("session_compact", resumeAutomaticCompaction);
   const invalidate = (preserveSubmission = false) => {
+    resumeAutomaticCompaction();
     if (submission && !preserveSubmission) persistSubmission(submission, "cancelled");
     submission = undefined;
     epoch++;
@@ -442,6 +461,12 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
       throw new DOMException(`Idle notification admission failed: ${String(error)}`, "AbortError");
     }
     if (!info) return "continue";
+    if (origin === "submission") resumeAutomaticCompaction();
+    else if (origin === "autonomous" && automaticCompactionFailure !== undefined)
+      throw new DOMException(
+        `Automatic compaction is paused after a failure: ${automaticCompactionFailure}`,
+        "AbortError",
+      );
     const initial = identity(ctx);
     let revision = contextRevision(ctx),
       compactFailed = false,
@@ -470,6 +495,10 @@ export default function (pi: ExtensionAPI, options: { readSettings?: () => Confi
       throw new DOMException("Idle notification admission invalidated", "AbortError");
     if (currentSignal.aborted || compactCancelled) return "cancel";
     if (compactFailed) {
+      if (origin === "autonomous") {
+        automaticCompactionFailure = compactFailure;
+        reportAutomaticCompactionPaused(ctx);
+      }
       if (origin === "submission")
         throw new Error(`Idle prompt compaction failed: ${compactFailure}`);
       throw new DOMException(

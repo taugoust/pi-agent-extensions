@@ -54,7 +54,7 @@ const { DelegatedGoalRegistry } = await import(new URL("workflows/delegated-goal
 const { delegatedGoalStore } = await import(
   new URL("workflows/delegated-goal-store.ts", root).href
 );
-const { DelegatedGoalNoEffectError } = await import(
+const { DelegatedGoalLaunchFailure, DelegatedGoalNoEffectError } = await import(
   new URL("shared/delegated-goal-errors.ts", root).href
 );
 
@@ -181,6 +181,11 @@ class Replay {
         return { status: status === "active" ? "paused" : status, executionStopped: true };
       },
       observe: async (entry) => this.observe(entry),
+      verifyLaunchAbsent: async () => {
+        const attempt = this.attempt(intentNumber(this.world.goal));
+        if (attempt && !["Stopped", "Reaped"].includes(attempt.phase))
+          throw new Error("Unrecorded launch attempt may still be live");
+      },
       verifyStopped: async (entry) => {
         if (!entry.child) return;
         const a = this.attempt(entry.child.attempt);
@@ -395,7 +400,12 @@ class Replay {
     } else if (how === "no-effect") {
       call.result.reject(new DelegatedGoalNoEffectError(`Attempt ${call.n} never started`));
     } else {
-      call.result.reject(new Error(`Attempt ${call.n} failed after its launch gate`));
+      call.result.reject(
+        new DelegatedGoalLaunchFailure(
+          `Attempt ${call.n} failed after its launch gate`,
+          identity(call.n),
+        ),
+      );
     }
     const result = await call.outcome;
     if (how === "commit" && !result.ok) {

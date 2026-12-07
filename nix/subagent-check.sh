@@ -193,6 +193,7 @@ node --experimental-transform-types --test \
   --test-name-pattern="direct and escalated guidance" \
   "$workdir/tui-runtime/subagent/guidance-integration.test.ts"
 runtimeTests=(
+  background-job/adopted-dead-cleanup.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
   subagent/guidance-handle.test.ts

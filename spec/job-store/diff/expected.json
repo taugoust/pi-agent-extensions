@@ -1,49 +1,9 @@
 [
   {
-    "adapter": "store",
-    "rule": "view-torn@readProbe",
-    "issue": "#393",
-    "explanation": "manager.get keeps inspect's record when only the removal intent is left"
-  },
-  {
-    "adapter": "store-calm",
-    "rule": "view-torn@readProbe",
-    "issue": "#393",
-    "explanation": "manager.get keeps inspect's record when only the removal intent is left",
-    "optional": true
-  },
-  {
-    "adapter": "store-tmux",
-    "rule": "view-torn@readProbe",
-    "issue": "#393",
-    "explanation": "manager.get keeps inspect's record when only the removal intent is left"
-  },
-  {
     "adapter": "store-tmux",
     "rule": "gate-race@startSpawn",
     "design": "the tmux launch can win against a runner giving up at its gate",
     "optional": true,
     "explanation": "the starter writes launch.json and kills the runner. A reap closes the pane"
-  },
-  {
-    "adapter": "store",
-    "rule": "view-torn@readEnd",
-    "issue": "#393",
-    "optional": true,
-    "explanation": "manager.get keeps inspect's record when only the removal intent is left"
-  },
-  {
-    "adapter": "store-calm",
-    "rule": "view-torn@readEnd",
-    "issue": "#393",
-    "optional": true,
-    "explanation": "manager.get keeps inspect's record when only the removal intent is left"
-  },
-  {
-    "adapter": "store-tmux",
-    "rule": "view-torn@readEnd",
-    "issue": "#393",
-    "optional": true,
-    "explanation": "manager.get keeps inspect's record when only the removal intent is left"
   }
 ]

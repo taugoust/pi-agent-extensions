@@ -1137,7 +1137,6 @@ export class TuiWorkerServer {
   private async dispatch(r: TuiWorkerRequest, queuedPrompt = false): Promise<TuiWorkerResponse> {
     const fail = (code: string, message: string) => this.response(r, { ok: false, code, message });
     if (!this.authenticated(r)) return fail("unauthorized", "Worker authentication failed");
-    if (this.closing || this.failed) return fail("unavailable", "Worker control unavailable");
     const { token: _secret, ...publicRequest } = r;
     const digest = createHash("sha256").update(JSON.stringify(publicRequest)).digest("hex");
     const mutation =
@@ -1163,6 +1162,8 @@ export class TuiWorkerServer {
         );
       }
     }
+    // Exact retries replay their receipt above, even while closing.
+    if (this.closing || this.failed) return fail("unavailable", "Worker control unavailable");
     if (r.operation === "capabilities")
       return this.response(r, {
         ok: true,
@@ -1565,6 +1566,7 @@ export class TuiWorkerServer {
           this.verificationFlight !== undefined
         )
           return fail("busy", "Exit refused while the worker is busy");
+        this.closing = true;
         this.event("closing");
         setTimeout(() => this.adapter.shutdown(), 25);
         break;

@@ -1,6 +1,6 @@
 # Offline idle-admission contracts
 
-Node integration suites require **stock Pi 1.4.0 and Node 24.21.0**. They register only synthetic
+Node integration suites require **stock Pi 1.4.0 and Node 24**. They register only synthetic
 providers, isolate all settings/session/auth roots, disable catalog networking/cache warming, and
 forbid fetch. They make no paid requests and do not open/mutate live sessions. Synthetic summaries
 exercise the public native compaction algorithm, not a real provider.

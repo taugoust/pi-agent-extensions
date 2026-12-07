@@ -1024,11 +1024,15 @@ export class BackgroundJobManager {
     authorize?: (metadata: JobMetadata) => void,
   ): Promise<JobRecord> {
     try {
-      const record = await this.inspect(id, reconcile, authorize);
+      let readLiveMetadata = false;
+      const record = await this.inspect(id, reconcile, authorize, () => {
+        readLiveMetadata = true;
+      });
       try {
         await this.store.readMetadata(id);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if (readLiveMetadata) throw new BackgroundJobNotFoundError();
         const intent = await this.store.readRemovalIntent(id);
         if (
           !intent?.result ||
@@ -1081,6 +1085,7 @@ export class BackgroundJobManager {
     id: string,
     reconcile: boolean,
     authorize?: (metadata: JobMetadata) => void,
+    onLiveMetadata?: () => void,
   ): Promise<JobRecord> {
     let metadata: JobMetadata;
     try {
@@ -1099,6 +1104,7 @@ export class BackgroundJobManager {
         status: intent.result.status,
       };
     }
+    onLiveMetadata?.();
     authorize?.(metadata);
     const terminal = await this.store.readResult(id);
     const launch = await this.store.readLaunch(id);
@@ -1131,7 +1137,8 @@ export class BackgroundJobManager {
           "Adopted pane root process finished. Task delivery is a separate outcome",
         );
         if (reconcile) await this.store.publishResult(id, ended);
-        return { metadata, result: ended, status: ended.status };
+        const final = reconcile ? ((await this.store.readResult(id)) ?? ended) : ended;
+        return { metadata, result: final, status: final.status };
       } catch (error) {
         if (!(error instanceof PaneGoneError))
           return { metadata, status: "unavailable", observationError: String(error) };
@@ -1140,7 +1147,8 @@ export class BackgroundJobManager {
         // Leave the pane free for others once the adopted job is gone.
         if (reconcile && error instanceof JobEndedError)
           await releasePane(await resolveExecutable("tmux"), metadata.pane).catch(() => undefined);
-        return { metadata, result: lost, status: "lost" };
+        const final = reconcile ? ((await this.store.readResult(id)) ?? lost) : lost;
+        return { metadata, result: final, status: final.status };
       }
     }
     if (metadata.observed) {
@@ -1864,6 +1872,44 @@ export class BackgroundJobManager {
   /** The caller must first prove the worker dead. A resumed session's live owner blocks cleanup. */
   async cancelDeadSession(sessionId: string): Promise<void> {
     await this.store.withSessionLock(sessionId, () => this.cancelDeadSessionLocked(sessionId));
+  }
+
+  /** A human may discard adopted records without granting authority over their pane/process. */
+  async cancelDeadSessionWithAdoptedCleanup(
+    sessionId: string,
+    confirm: (records: Array<{ id: string; kind: "pane" | "observed" }>) => Promise<boolean>,
+  ): Promise<void> {
+    await this.store.withSessionLock(sessionId, async () => {
+      const records = await this.sessionInventory(sessionId);
+      const adopted = records.filter((record) => record.metadata.pane || record.metadata.observed);
+      for (const record of records) {
+        if (
+          !record.metadata.pane &&
+          !record.metadata.observed &&
+          (await this.ownerIsAlive(record.metadata))
+        )
+          throw new Error("A live job owner blocks dead worker cleanup.");
+      }
+      if (adopted.length) {
+        const summary = adopted.map((record) => ({
+          id: record.metadata.id,
+          kind: record.metadata.pane ? ("pane" as const) : ("observed" as const),
+        }));
+        if (!(await confirm(summary)))
+          throw new Error("Adopted job record cleanup was not confirmed.");
+        for (const record of adopted) {
+          await this.store.withJobLock(record.metadata.id, async () => {
+            const current = await this.sessionRecord(record.metadata.id, sessionId);
+            if (!current) return;
+            if (current.metadata.pane || current.metadata.observed) {
+              if (current.metadata.observed) await this.endReadLease(current.metadata.id);
+              await this.withLegacyRetention(current, () => this.removeFiles(current));
+            }
+          });
+        }
+      }
+      await this.cancelDeadSessionLocked(sessionId);
+    });
   }
 
   private async cancelDeadSessionLocked(sessionId: string): Promise<void> {

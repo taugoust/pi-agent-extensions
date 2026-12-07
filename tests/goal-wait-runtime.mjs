@@ -87,7 +87,10 @@ async function fixture(directory, script, manager, options = {}) {
     progress(pi, {
       loadSettings: async () => ({ kind: "loaded", settings: DEFAULT_PROGRESS_SETTINGS }),
     });
-    quiet = installQuietState(pi, 1);
+    quiet = installQuietState(pi, 1, async (_ctx, id) => {
+      assert.equal(id, "fixture-job-result");
+      return "send";
+    });
     let unbind;
     pi.on("session_start", (_event, context) => {
       ctx = context;
@@ -133,6 +136,13 @@ async function fixture(directory, script, manager, options = {}) {
         contexts.push(context);
         assert.ok(calls < 30, "fixture runaway guard");
         const content = script({ calls, context, engine });
+        if (
+          !options.allowSilentWait &&
+          content.some((part) => part.type === "toolCall" && part.name === "goal_wait") &&
+          !content.some((part) => part.type === "text")
+        ) {
+          content.unshift({ type: "text", text: "Waiting for the arranged fixture result." });
+        }
         const message = {
           role: "assistant",
           provider: "goal-wait-test",
@@ -278,6 +288,38 @@ async function isolated(run) {
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+test("silent wait retries until the assistant supplies a visible reply", { timeout: 15000 }, () =>
+  isolated(async (directory) => {
+    const reply = "The check is still running. I will report its result.";
+    const f = await fixture(
+      directory,
+      (info) => {
+        if (info.calls <= 3) return startScript(info);
+        assert.equal(info.engine.activeGoal.waiting, undefined);
+        return [{ type: "text", text: reply }, call("goal_wait", waitArgs())];
+      },
+      undefined,
+      { allowSilentWait: true },
+    );
+    const visible = [];
+    const off = f.session.subscribe((event) => {
+      if (event.type === "message_end" && event.message.role === "assistant") {
+        visible.push(text(event.message));
+      }
+    });
+    try {
+      await f.session.prompt("Start the check and tell me its status before waiting.");
+      await f.session.waitForIdle();
+      assert.equal(f.calls, 4);
+      assert.ok(visible.includes(reply));
+      assert.ok(f.engine.activeGoal.waiting);
+    } finally {
+      off();
+      await f.dispose();
+    }
+  }),
+);
 
 test(
   "real Pi create/tasks/external work/wait; idempotent repeats preserve deadlines and authority",

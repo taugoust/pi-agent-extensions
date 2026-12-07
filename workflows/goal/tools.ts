@@ -10,6 +10,7 @@ import { Markdown } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   completeVerifiedGoal,
+  sameGoalCompletionState,
   completionSummaryRejection,
   MAX_COMPLETION_SUMMARY_LENGTH,
 } from "./completion.js";
@@ -63,6 +64,27 @@ const MAX_BLOCKER_EVIDENCE_LENGTH = 4_000;
 
 export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
   registerGoalManagement(pi, runtime);
+
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName !== GOAL_WAIT_TOOL) return;
+    const assistant = ctx.sessionManager.getBranch().findLast((entry) => {
+      if (entry.type !== "message" || entry.message.role !== "assistant") return false;
+      return entry.message.content.some(
+        (part) => part.type === "toolCall" && part.id === event.toolCallId,
+      );
+    });
+    const hasVisibleReply =
+      assistant?.type === "message" &&
+      assistant.message.role === "assistant" &&
+      assistant.message.content.some((part) => part.type === "text" && part.text.trim());
+    if (hasVisibleReply) return;
+    return {
+      block: true,
+      reason:
+        "Write a visible reply to the user before calling goal_wait. " +
+        "Include the reply as text in the same assistant message. Do not call sibling tools.",
+    };
+  });
   registerGoalPrTool(pi, runtime);
   const goalCompleteTool = defineTool({
     name: GOAL_COMPLETE_TOOL,
@@ -155,6 +177,7 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         };
       }
 
+      const validatedGoal = { ...completedGoal };
       // The merge gate: every PR the goal recorded is merged with green CI.
       const unmerged = await unmergedPrs(runtime, ctx, signal).catch(
         (error) =>
@@ -164,7 +187,7 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       const finalGoal = runtime.activeGoal;
       const prRejection =
         unmerged ??
-        (finalGoal?.id === completedGoal.id
+        (sameGoalCompletionState(validatedGoal, finalGoal)
           ? undefined
           : "the goal changed while its PRs were checked");
       if (prRejection) {
@@ -180,12 +203,7 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         ctx,
         () => {
           const currentGoal = runtime.activeGoal;
-          if (
-            !currentGoal ||
-            currentGoal.id !== finalGoal!.id ||
-            currentGoal.revision !== finalGoal!.revision ||
-            currentGoal.status !== finalGoal!.status
-          ) {
+          if (!currentGoal || !sameGoalCompletionState(validatedGoal, currentGoal)) {
             const rejection = "Goal completion rejected: the goal changed during worker cleanup.";
             notifyTerminal(ctx.ui, rejection, "warning");
             return {
@@ -301,7 +319,8 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       "Keep the current active goal quiet only when the latest Goal contract says Goal mode is",
       "active and progress depends on an arranged external wake event or one safety deadline.",
       "Tool visibility alone does not activate Goal mode.",
-      "Call goal_wait alone.",
+      "Write a visible reply to the user before calling goal_wait in the same assistant message.",
+      "Do not call sibling tools. Text before the call is required.",
       "Repeated calls succeed. Omitting resume_after_ms preserves an existing absolute deadline,",
       "while supplying it replaces the deadline from now.",
       "Reason text does not create a subscription.",
