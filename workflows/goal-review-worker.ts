@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { step, type State, type Event, type Receipt } from "./goal-review-registration-machine.ts";
 import {
   goalReviewFileVersion,
   isGoalReviewLink,
@@ -28,7 +29,6 @@ export type WorkerReviewState = {
   goal: { status: string } | null;
 };
 
-type Receipt = { fingerprint: string; referenceId: string };
 const MAX_REFERENCES = 16;
 const MAX_RECEIPTS = 256;
 const MAX_QUESTION_ATTACHMENTS = 8;
@@ -122,32 +122,32 @@ export function createWorkerGoalReview(options: {
 }) {
   let refs = readRecordedGoalReview(options.branch, options.entryId) ?? [];
   let receipts = readReceipts(options.branch, options.entryId, options.workerEpoch);
-  let closed = false;
-  let uncertain = false;
+  let machine: State = { refs, receipts, closed: false, uncertain: false, phase: "idle" };
+  function dispatch(event: Event) {
+    const result = step(machine, event);
+    if (result.rejection) throw Error(result.rejection);
+    machine = result.state;
+    return result;
+  }
   let lane: Promise<unknown> = Promise.resolve();
 
   /** The active goal this worker serves. With `expected`, also require it is
    * still the same goal and activation a registration started on. */
   function activeGoal(expected?: WorkerReviewState) {
-    if (closed) throw Error("Goal reference worker closed");
-    if (uncertain) throw Error("Goal reference receipt durability uncertain. Reload required");
     const state = options.current();
-    const active =
-      state.entryId === options.entryId &&
-      state.childGoalId &&
-      state.childActivationId &&
-      state.goal?.status === "active";
-    const same =
-      !expected ||
-      (state.childGoalId === expected.childGoalId &&
-        state.childActivationId === expected.childActivationId);
-    if (!active || !same) throw Error("Goal reference goal or activation changed");
-    if (!options.readEnabled()) throw Error("Goal reference read capability unavailable");
+    dispatch({
+      type: "check",
+      entryId: options.entryId,
+      current: state,
+      readEnabled: options.readEnabled(),
+      expected,
+    });
     return state;
   }
 
   function save(next: GoalReviewReference[], nextReceipts = receipts) {
     validateGoalReview(next, options.entryId);
+    dispatch({ type: "prepare", refs: next, receipts: nextReceipts });
     try {
       options.persist({
         entryId: options.entryId,
@@ -156,11 +156,12 @@ export function createWorkerGoalReview(options: {
         receipts: [...nextReceipts],
       });
     } catch (error) {
-      uncertain = true;
+      dispatch({ type: "persistenceFailed" });
       throw error;
     }
-    refs = next;
-    receipts = nextReceipts;
+    dispatch({ type: "persisted", refs: next, receipts: nextReceipts });
+    refs = machine.refs;
+    receipts = machine.receipts;
   }
 
   async function register(
@@ -176,15 +177,8 @@ export function createWorkerGoalReview(options: {
     };
     checkStill();
     const requestFingerprint = fingerprint(request);
-    const receipt = receipts.get(request.request_id);
-    if (receipt) {
-      if (receipt.fingerprint !== requestFingerprint) throw Error("Reference request ID conflict");
-      const ref = refs.find((ref) => ref.id === receipt.referenceId);
-      if (!ref) throw Error("Reference receipt no longer retained");
-      return structuredClone(ref);
-    }
-    if (refs.length >= MAX_REFERENCES || receipts.size >= MAX_RECEIPTS)
-      throw Error("Goal reference capacity reached");
+    const begun = dispatch({ type: "begin", request, fingerprint: requestFingerprint, goal });
+    if (begun.reference) return structuredClone(begun.reference);
 
     let version: GoalReviewFileVersion | undefined;
     if (!isGoalReviewLink(request.target)) {
@@ -193,7 +187,14 @@ export function createWorkerGoalReview(options: {
       const inspected = await goalReviewFileVersion(options.root, request.target);
       version = inspected.version;
       const result = await read(inspected.path, signal);
-      if (!result || result.isError) throw Error("Goal reference read was not authorized");
+      dispatch({
+        type: "authorized",
+        contained: true,
+        authorized: !!result && !result.isError,
+        version,
+      });
+    } else {
+      dispatch({ type: "authorized", contained: true, authorized: true });
     }
     checkStill();
     const entry = { id: options.entryId, child: options.child } as DelegatedGoalEntry;
@@ -228,7 +229,9 @@ export function createWorkerGoalReview(options: {
       signal?: AbortSignal,
     ): Promise<GoalReviewReference> {
       const next = lane.then(() => register(request, read, signal));
-      lane = next.catch(() => {});
+      lane = next.catch(() => {
+        dispatch({ type: "reset" });
+      });
       return next;
     },
     bindAttachments(
@@ -257,7 +260,7 @@ export function createWorkerGoalReview(options: {
       return attached.map((ref) => ref.id);
     },
     dispose() {
-      closed = true;
+      dispatch({ type: "close" });
     },
   };
 }
