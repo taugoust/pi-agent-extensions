@@ -17,6 +17,7 @@ for (const cleanup of [
   "reap",
   "multiple",
   "live-startup",
+  "bounded",
 ]) {
   const receipt = cleanup === "receipt";
   test(`reaped watch output is released by ${cleanup}`, async () => {
@@ -41,6 +42,19 @@ for (const cleanup of [
         Buffer.alloc(0),
       );
       await writeFile(store.path(id, "output.log"), "last line\n");
+      if (cleanup === "bounded") {
+        const info = await stat(store.path(id, "output.log"));
+        await writeFile(
+          store.path(id, "output-position.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            start: 100,
+            inode: info.ino,
+            size: info.size,
+          }),
+          { mode: 0o600 },
+        );
+      }
       await store.publishResult(id, {
         schemaVersion: 1,
         status: "completed",

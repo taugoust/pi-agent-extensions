@@ -479,16 +479,20 @@ export class JobStore {
   }
 
   async sweepWatchedOutput(): Promise<void> {
-    await sweepWatchedOutput(this.root, async (id: string) => {
-      if (await this.readResult(id)) return false;
-      const process = await this.readProcess(id);
-      if (!process) return false;
-      try {
-        return (await processStartToken(process.pid)) === process.startToken;
-      } catch {
-        return false;
-      }
-    });
+    await sweepWatchedOutput(
+      this.root,
+      async (id: string) => {
+        if (await this.readResult(id)) return false;
+        const process = await this.readProcess(id);
+        if (!process) return false;
+        try {
+          return (await processStartToken(process.pid)) === process.startToken;
+        } catch {
+          return false;
+        }
+      },
+      (id: string, operation: () => Promise<void>) => this.withJobLock(id, operation),
+    );
   }
 
   async initializeRuntime(): Promise<void> {

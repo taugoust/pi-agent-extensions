@@ -64,7 +64,12 @@ export function scanWatch(file, now = Date.now()) {
         // whole output and `start` is where this copy of the tail begins.
         let start = 0;
         if (w.jobOutput) {
-          const position = readJobOutputPosition(positionPath, s);
+          const retainedPosition = retained && path.join(retained, "output-position.json");
+          const currentPosition =
+            !fs.existsSync(positionPath) && retainedPosition && fs.existsSync(retainedPosition)
+              ? retainedPosition
+              : positionPath;
+          const position = readJobOutputPosition(currentPosition, s);
           if (!position) return finish(w, file, emit);
           start = position.start;
           if (w.offset < start) {
@@ -400,7 +405,8 @@ export function readJobOutputPosition(positionPath, stat) {
   }
   if (position?.schemaVersion !== 1 || !Number.isSafeInteger(position.start) || position.start < 0)
     throw new Error("Invalid job output position");
-  return position.inode === stat.ino && position.size === stat.size ? position : undefined;
+  const sameFile = position.inode === stat.ino || position.sourceInode === stat.ino;
+  return sameFile && position.size === stat.size ? position : undefined;
 }
 /** Bytes the job has written so far, for watches that start at the end. */
 export function jobOutputEnd(logPath, positionPath) {
