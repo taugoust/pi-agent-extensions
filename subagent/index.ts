@@ -3005,6 +3005,15 @@ export default function (pi: ExtensionAPI) {
             ctx,
             readInheritedSessionRoutingProfile(ctx),
           ),
+        async (records) => {
+          if (!ctx.hasUI) return false;
+          const list = records.map((record) => `${record.kind} ${record.id}`).join("\n");
+          return await ctx.ui.confirm(
+            "Remove adopted job records?",
+            `This removes only the retained records below. Their panes and processes remain ` +
+              `untouched.\n\n${list}`,
+          );
+        },
       );
       manager.activate(
         stableSessionId(ctx),
@@ -3402,6 +3411,17 @@ export default function (pi: ExtensionAPI) {
             }
             const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
             await store.verifyStopped(sessionId, child.taskId, child.childId, child.attempt);
+          },
+          async verifyLaunchAbsent(entry) {
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Managed Goal inventory is unavailable");
+            manager.verifyGoalLaunchAbsent(sessionId, entry.id);
           },
           async reviewRoot(entry) {
             if (!entry.child || !pi.getActiveTools().includes("read"))

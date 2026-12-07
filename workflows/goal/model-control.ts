@@ -24,7 +24,11 @@ import {
 import { readGoalTasks } from "../../shared/goal-progress.ts";
 import { ProgressParameters } from "../../progress/progress-state.js";
 import { mergeGoalTasks } from "./mutations.ts";
-import { completeVerifiedGoal, MAX_COMPLETION_SUMMARY_LENGTH } from "./completion.js";
+import {
+  completeVerifiedGoal,
+  MAX_COMPLETION_SUMMARY_LENGTH,
+  sameGoalCompletionState,
+} from "./completion.js";
 import { unmergedPrs } from "./pr-tool.ts";
 import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
@@ -195,15 +199,16 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
         "Explicit completion requires a paused goal. Active autonomous completion uses " +
           "goal_complete",
       );
+    const validatedGoal = { ...goal };
     // The same merge gate as goal_complete: every recorded PR is merged with green CI.
     const unmerged = await unmergedPrs(runtime, ctx, signal).catch(
       (error) =>
         `its PRs could not be checked (${error instanceof Error ? error.message : String(error)})`,
     );
     if (unmerged) throw new Error(`Goal completion rejected: ${unmerged}.`);
-    if (runtime.activeGoal?.id !== goal.id)
+    if (!sameGoalCompletionState(validatedGoal, runtime.activeGoal))
       throw new Error("Goal completion rejected: the goal changed while its PRs were checked.");
-    goal = runtime.activeGoal;
+    goal = runtime.activeGoal!;
     completeVerifiedGoal(runtime, ctx, goal, summary);
     runtime.ensureInactiveGoalContextContract(ctx);
     runtime.markGoalSeen();
@@ -415,7 +420,8 @@ function goalContext(goal: ActiveGoal, tasks: unknown) {
     goal.status === "active"
       ? "Keep working toward the outcome. Don't call goal_complete while a required task is " +
         "unfinished. If only delegated results or external work remain, arrange for them to " +
-        "notify you and call goal_wait alone. Ending a turn with only a progress update starts " +
+        "notify you. Write a visible reply before goal_wait in the same assistant message and " +
+        "do not call sibling tools. Ending a turn with only a progress update starts " +
         "another turn automatically. Having a child running is not by itself a reason to wait."
       : "The goal is not running. Only the user can resume it. If the user asks to complete a " +
         "verified paused goal, use goal_manage complete with a summary. Don't resume it first.";

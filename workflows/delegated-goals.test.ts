@@ -10,7 +10,11 @@ import {
 } from "./delegated-goals.ts";
 import { delegatedGoalStore } from "./delegated-goal-store.ts";
 import { resolveGoalLimits, DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  DelegatedGoalLaunchFailure,
+  DelegatedGoalNoEffectError,
+} from "../shared/delegated-goal-errors.ts";
+import { createDelegatedGoalExecutor } from "../subagent/goal-executor.ts";
 
 function fixture() {
   const calls: string[] = [];
@@ -830,6 +834,107 @@ test(
     }
   },
 );
+
+test("failed start records the exact launched attempt for intent reconciliation", async () => {
+  const f = fixture();
+  await f.create("start must reconcile its attempted child");
+  const initial = f.registry.snapshot().entries[0];
+  const failedChild = {
+    taskId: "task:failed-start",
+    childId: "child:failed-start:1",
+    jobId: "job:failed-start:1",
+    attempt: 1,
+    model: "fixture",
+  };
+  f.executor.start = async () => {
+    throw new DelegatedGoalLaunchFailure("Worker readiness timed out", failedChild);
+  };
+
+  await assert.rejects(f.act(initial, "goals.start"), /readiness timed out/);
+  assert.deepEqual(f.registry.snapshot().entries[0].child, failedChild);
+  assert.ok(f.registry.blockedReason(initial.id));
+
+  f.executor.observe = async (entry) => {
+    assert.deepEqual(entry.child, failedChild);
+    return { status: "paused", executionStopped: true, waiting: null };
+  };
+  f.executor.start = async () => ({ ...failedChild, attempt: 2, childId: "child:retry" });
+  const retried = await f.act(f.registry.snapshot().entries[0], "goals.start");
+  assert.equal(retried.entries[0].status, "active");
+  assert.equal(retried.entries[0].child?.childId, "child:retry");
+  assert.equal(f.registry.blockedReason(initial.id), null);
+});
+
+test("stale start intent uses the real executor absence verifier", async () => {
+  const f = fixture();
+  await f.create("resume a parent-crashed launch");
+  const initial = f.registry.snapshot();
+  const entry = initial.entries[0];
+  let verified = 0;
+  const handle = {
+    model: "fixture/model",
+    identity: {
+      sessionId: "parent",
+      runtimeId: "runtime",
+      taskId: "task-1",
+      childId: "child-1",
+      jobId: "job-1",
+      attempt: 1,
+      workerEpoch: "worker-epoch",
+    },
+    async start() {
+      return {
+        goalId: "logical-goal",
+        activationId: "activation-1",
+        status: "active" as const,
+        executionStopped: false,
+        waiting: null,
+      };
+    },
+    async resume() {
+      throw new Error("unexpected resume");
+    },
+    async pause() {
+      throw new Error("unexpected pause");
+    },
+    async observe() {
+      throw new Error("unexpected observation");
+    },
+    async stop() {},
+  };
+  const executor = createDelegatedGoalExecutor({
+    sessionId: "parent",
+    runtimeId: "runtime",
+    async launch() {
+      return handle;
+    },
+    async verifyLaunchAbsent(observed) {
+      assert.equal(observed.id, entry.id);
+      verified++;
+    },
+  });
+  const restored = new DelegatedGoalRegistry("parent", executor, () => {}, initial, {
+    initial: {
+      requestId: "crashed-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "previous-parent-epoch",
+    },
+    save() {},
+  });
+
+  const result = await restored.mutate("parent", {
+    action: "goals.start",
+    requestId: "retry-start",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+  });
+  assert.equal(verified, 1);
+  assert.equal(result.entries[0].status, "active");
+  assert.equal(restored.blockedReason(entry.id), null);
+});
 
 test("certified no-effect errors retain their brand across extension entrypoints", async () => {
   const duplicatedModule = await import(

@@ -7,6 +7,15 @@ import { formatFooterStatus, STATUS_KEY, transitionGoal, type GoalRuntime } from
 import { completionSummaryRejection } from "./completion-summary.ts";
 export { completionSummaryRejection, MAX_COMPLETION_SUMMARY_LENGTH } from "./completion-summary.ts";
 
+export function sameGoalCompletionState(expected: ActiveGoal, current?: ActiveGoal): boolean {
+  return (
+    current?.id === expected.id &&
+    current.activationId === expected.activationId &&
+    current.revision === expected.revision &&
+    current.status === expected.status
+  );
+}
+
 /** Callers must authorize the lifecycle transition before invoking shared verification/cleanup. */
 export function completeVerifiedGoal(
   runtime: GoalRuntime,

@@ -147,8 +147,8 @@ function goalModeRules(goalLabel: string) {
     "- After a blocked goal is resumed, start a fresh three-turn blocker audit before using " +
       "goal_blocked again.",
     "- Continue useful independent work while delegated work runs. When only delegated results " +
-      "remain, explicitly call goal_wait alone rather than finish with another progress-only " +
-      "response. Child existence alone is not a reason to sleep. Harness completion and " +
+      "remain, write a visible reply then call goal_wait without sibling tools. " +
+      "Child existence alone is not a reason to sleep. Harness completion and " +
       "guidance messages can wake you when delivery is enabled and admitted. Ordinary " +
       "progress receipts do not.",
     "- When progress genuinely depends on a later external event, first arrange a non-goal wake " +
@@ -160,8 +160,10 @@ function goalModeRules(goalLabel: string) {
       `if none). An explicit delay replaces the deadline from now. Repeated waits succeed. ` +
       `Reason text does not register a subscription. A delivered non-Goal custom message, user ` +
       `interruption, explicit resume or deadline clears the wait.`,
-    "- Call goal_wait alone because parallel sibling tools can prevent immediate turn " +
-      "termination. Do not use it for ordinary unfinished work, and do not use goal_blocked for " +
+    "- Before goal_wait, write the reply or status the user should see as visible text in the " +
+      "same assistant message. Thinking and the tool reason are not a reply. Do not call sibling " +
+      "tools because they can prevent immediate turn termination. Do not use goal_wait for " +
+      "ordinary unfinished work, and do not use goal_blocked for " +
       "a recoverable external wait.",
     "- If the goal is incomplete at the end of a turn and goal_wait was not accepted, expect " +
       "automatic continuation and keep working from the current state.",

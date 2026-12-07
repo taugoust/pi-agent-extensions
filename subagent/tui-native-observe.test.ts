@@ -9,7 +9,10 @@ import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { TuiNativeManager } from "./tui-native.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  DelegatedGoalLaunchFailure,
+  DelegatedGoalNoEffectError,
+} from "../shared/delegated-goal-errors.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 
 async function stopFixture(stopAfter: number, timeoutMs = 1000) {
@@ -120,6 +123,62 @@ test("stopGoal enforces its bounded deadline and retries only known pending proo
     await fixture.worker.close();
     await fixture.manager.shutdown(false);
     await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("refresh failure after worker creation reports its exact Goal attempt", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-goal-refresh-failure-"));
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  const owner = "parent";
+  const entryId = "11111111-1111-1111-1111-111111111111";
+  const jobId = `subagent-job-${"a".repeat(24)}`;
+  const child = {
+    taskId: `subagent-task-${"b".repeat(24)}`,
+    childId: `subagent-child-${"c".repeat(24)}`,
+    attempt: 2,
+    spec: { task: "saved goal coordinator", model: "fixture/model" },
+    state: "running",
+  };
+  const group = { id: jobId, owner, children: [child] };
+  manager.ready = () => true;
+  manager.disposition = () => "native";
+  manager.launch = async () => ({ details: { job_id: jobId } });
+  manager.refresh = async () => {
+    throw new Error("refresh failed after launch");
+  };
+  manager.owned = (_owner: string, id: string) => (id === jobId ? group : undefined);
+  try {
+    await assert.rejects(
+      manager.launchGoal(
+        owner,
+        root,
+        { task: "saved goal coordinator" },
+        {
+          entryId,
+          policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+          goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+        },
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof DelegatedGoalLaunchFailure);
+        assert.deepEqual(error.child, {
+          taskId: child.taskId,
+          childId: child.childId,
+          jobId,
+          attempt: 2,
+          model: "fixture/model",
+        });
+        return true;
+      },
+    );
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
   }
 });
 

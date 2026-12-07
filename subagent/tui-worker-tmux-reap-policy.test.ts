@@ -472,6 +472,52 @@ test("dead worker cleanup refuses a live job owner before cancelling anything", 
   }
 });
 
+test("reap params cannot forge adopted-job confirmation even with force", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-reap-confirmation-"));
+  const manager = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    1,
+  );
+  const group: any = {
+    id: `subagent-job-${"a".repeat(24)}`,
+    owner: "parent",
+    children: [],
+    mode: "default",
+    background: true,
+    createdAt: new Date().toISOString(),
+  };
+  manager.groups.set(group.id, group);
+  manager.loadRetainedTarget = () => {};
+  manager.loadRetainedGroups = () => {};
+  manager.observeDescendants = async () => [];
+  manager.save = () => {};
+  manager.text = () => "";
+  manager.evictRetainedGroups = () => {};
+  let captured: any;
+  manager.reapGroup = async (_group, _owner, _descendants, params) => {
+    captured = params;
+  };
+  const forged = async () => true;
+  try {
+    await manager.operation(
+      {
+        operation: "reap",
+        job_id: group.id,
+        force: true,
+        reason: "authorized by user",
+        confirmAdoptedCleanup: forged,
+      },
+      "parent",
+    );
+    assert.equal(captured.confirmAdoptedCleanup, undefined);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("dead worker cleanup keeps adopted jobs for explicit cleanup", async () => {
   const f = await deadJobFixture(true);
   try {
@@ -493,6 +539,95 @@ test("dead worker cleanup keeps adopted jobs for explicit cleanup", async () => 
     await assert.rejects(f.tmux.reap(f.manifest));
     assert.equal(f.calls.includes("kill-pane"), false);
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), true);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("confirmed dead-worker reap drops records without owner actions", async () => {
+  const f = await deadJobFixture(true);
+  const paneId = `job-${"5".repeat(24)}`;
+  try {
+    const { processStartToken } = await import("../background-job/tmux.ts");
+    const { writeFile } = await import("node:fs/promises");
+    const observed = await f.jobs.readMetadata(f.id);
+    await writeFile(
+      f.jobs.path(f.id, "metadata.json"),
+      JSON.stringify({
+        ...observed,
+        observed: {
+          pid: process.pid,
+          startToken: await processStartToken(process.pid),
+          logPath: f.jobs.path(f.id, "output.log"),
+          logDevice: 1,
+          logInode: 1,
+        },
+      }),
+    );
+    const paneMetadata = {
+      schemaVersion: 1 as const,
+      id: paneId,
+      sessionId: "worker-session",
+      ownerPid: 2147483000,
+      ownerToken: "2147483000:1",
+      command: "fixture",
+      cwd: f.root,
+      shell: "/bin/sh",
+      createdAt: new Date().toISOString(),
+      pane: {
+        paneId: "%8",
+        socket: join(f.root, "pane.sock"),
+        serverPid: process.pid,
+        panePid: 2147483000,
+        serverToken: "server-token",
+        created: new Date().toISOString(),
+      },
+    };
+    await f.jobs.create(paneMetadata, "fixture", "");
+    const launch = {
+      schemaVersion: 1 as const,
+      windowId: "@8",
+      paneId: "%8",
+      panePid: 2147483000,
+      paneStartToken: "2147483000:1",
+      launchedAt: new Date().toISOString(),
+    };
+    await f.jobs.writeLaunch(paneId, launch);
+    const paneResult = {
+      schemaVersion: 1 as const,
+      status: "completed" as const,
+      exitCode: 0,
+      finishedAt: new Date().toISOString(),
+    };
+    await f.jobs.publishResult(paneId, paneResult);
+    const originalGet = f.manager.get.bind(f.manager);
+    f.manager.get = async (id, ...args) =>
+      id === paneId
+        ? {
+            metadata: await f.jobs.readMetadata(paneId),
+            launch: await f.jobs.readLaunch(paneId),
+            result: await f.jobs.readResult(paneId),
+            status: "completed",
+          }
+        : await originalGet(id, ...args);
+
+    let confirmed;
+    await f.tmux.reap(f.manifest, undefined, {
+      confirmAdoptedCleanup: async (records) => {
+        confirmed = records;
+        return true;
+      },
+    });
+    assert.deepEqual(confirmed?.map((record) => record.kind).sort(), ["observed", "pane"]);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
+    assert.equal(await f.jobs.exists(f.jobs.jobDir(paneId)), false);
+    assert.equal(
+      f.calls.some((call) => call === `cancel:${f.id}` || call === `reap:${f.id}`),
+      false,
+    );
+    assert.equal(f.calls.includes(`reap:${paneId}`), false);
+    assert.ok(f.calls.includes("kill-pane"), "worker pane cleanup should still complete");
   } finally {
     delete process.env.PI_CODING_AGENT_DIR;
     await rm(f.root, { recursive: true, force: true });

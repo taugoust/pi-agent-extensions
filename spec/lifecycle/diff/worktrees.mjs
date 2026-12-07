@@ -903,6 +903,43 @@ async function leakedLock(world, s, masked) {
   }
 }
 
+async function checkFailedOperationReleasesLock(world) {
+  const creator = {
+    taskId: taskId("t3"),
+    childId: childId("t3", 1),
+    spec: { task: "Lock cleanup probe", cwd: world.repo, worktree: true },
+  };
+  await world.provision([creator], ROOT, false, undefined, undefined, async () => false);
+  await world.m.worktrees.releaseWorktree(ROOT, creator.taskId, creator.childId);
+  const borrower = {
+    taskId: taskId("t2"),
+    childId: childId("t2", 1),
+    spec: {
+      task: "Refused lock cleanup probe",
+      cwd: creator.spec.worktreeInfo.path,
+      worktree: true,
+      worktreeInfo: { ...creator.spec.worktreeInfo, borrowed: true },
+    },
+  };
+  let refused = false,
+    activityChecked = false;
+  try {
+    await world.provision([borrower], ROOT, true, undefined, undefined, async () => {
+      activityChecked = true;
+      return true;
+    });
+  } catch {
+    refused = true;
+  }
+  if (!refused || !activityChecked)
+    return fail("lock-probe-not-refused", "the conflicting borrower operation was not refused");
+  try {
+    await world.m.worktrees.releaseWorktree(ROOT, creator.taskId, creator.childId);
+  } catch (error) {
+    return fail("lock-leaked", `follow-up release failed after refusal: ${message(error)}`);
+  }
+}
+
 export async function replay(steps, context, options = {}) {
   const known = options.known ?? new Set();
   const world = await World.create(context);
@@ -912,6 +949,18 @@ export async function replay(steps, context, options = {}) {
   const masked = new Set();
   let lastStep = 0;
   try {
+    if (!context.failedOperationLockChecked) {
+      context.failedOperationLockChecked = true;
+      const probeWorld = await World.create(context);
+      let failure;
+      try {
+        failure = await checkFailedOperationReleasesLock(probeWorld);
+      } finally {
+        await probeWorld.dispose();
+        process.env[AGENT_ENV] = world.agent;
+      }
+      if (failure) mismatches.push({ ...failure, step: 0, move: "failed-operation-lock-probe" });
+    }
     for (const st of steps.slice(1)) {
       const move = MOVES[st.move];
       if (!move) continue;

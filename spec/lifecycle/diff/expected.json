@@ -1,20 +1,5 @@
 [
   {
-    "adapter": "worktrees",
-    "rule": "borrow-refused",
-    "issue": "#376"
-  },
-  {
-    "adapter": "goals",
-    "rule": "start-blocked-after-failed-launch",
-    "issue": "#367"
-  },
-  {
-    "adapter": "goals",
-    "rule": "start-blocked-after-parent-crash",
-    "issue": "#367"
-  },
-  {
     "adapter": "attempts",
     "rule": "headless-worker-exits-when-parent-dies",
     "design": "A headless worker ends with its parent on purpose. The model keeps it alive"

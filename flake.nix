@@ -262,6 +262,10 @@
                 inherit self pkgs;
                 piPackage = self.packages.${system}.pi;
               };
+              idle-context-runtime = import ./nix/idle-context-runtime-check.nix {
+                inherit self;
+                piPackage = self.packages.${system}.pi;
+              };
             }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           background-job = import ./nix/background-job-check.nix { inherit self pkgs; };
