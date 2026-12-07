@@ -202,6 +202,7 @@ runtimeTests=(
   subagent/acceptance-manager.test.ts
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
+  subagent/launch-record-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
   subagent/launch-pane-recovery.test.ts
