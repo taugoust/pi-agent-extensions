@@ -21,6 +21,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { BackgroundJobManager } from "../background-job/manager.ts";
+import { JobStore } from "../background-job/store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { processIdentity, processIsAlive } from "./tui-worker-tmux.ts";
@@ -309,7 +311,29 @@ test("crashed headless reap kills leftovers and waits for its job inventory", as
         reason: "fixture audit",
       }),
     );
-    await writeFile(join(job, "result.json"), "{}");
+    const jobs = new JobStore(join(root, "agent", "state", "background-jobs-v1"));
+    for (const path of [jobs.root, join(jobs.root, "jobs"), job]) await chmod(path, 0o700);
+    await writeFile(
+      join(job, "metadata.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: `job-${"7".repeat(24)}`,
+        sessionId: "crashed",
+        ownerPid: 2147483000,
+        ownerToken: "2147483000:1",
+        command: "fixture",
+        cwd: root,
+        shell: "/bin/sh",
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    await chmod(join(job, "metadata.json"), 0o600);
+    await jobs.publishResult(`job-${"7".repeat(24)}`, {
+      schemaVersion: 1,
+      status: "completed",
+      exitCode: 0,
+      finishedAt: new Date().toISOString(),
+    });
     const state = store.readState();
     state.sealed = true;
     store.writeState(state);
@@ -327,6 +351,108 @@ test("crashed headless reap kills leftovers and waits for its job inventory", as
     await exited;
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("#469 dead headless reap cancels owned jobs and retains their output", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-dead-jobs-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  const store = new TuiWorkerStore(root, true);
+  const manifest: any = { ...identity, sessionFile: store.path("session.jsonl") };
+  await writeFile(manifest.sessionFile, JSON.stringify({ type: "session", id: "dead" }) + "\n");
+  const jobs = new JobStore(join(root, "agent", "state", "background-jobs-v1"));
+  await jobs.initialize();
+  const id = `job-${"7".repeat(24)}`;
+  const foreign = `job-${"8".repeat(24)}`;
+  const launch = {
+    schemaVersion: 1 as const,
+    windowId: "@2",
+    paneId: "%2",
+    panePid: 2147483000,
+    paneStartToken: "2147483000:1",
+    launchedAt: new Date().toISOString(),
+  };
+  for (const [jobId, sessionId] of [
+    [id, "dead"],
+    [foreign, "parent"],
+  ]) {
+    await jobs.create(
+      {
+        schemaVersion: 1,
+        id: jobId,
+        sessionId,
+        ownerPid: 2147483000,
+        ownerToken: "2147483000:1",
+        command: "fixture",
+        cwd: root,
+        shell: "/bin/sh",
+        createdAt: new Date().toISOString(),
+      },
+      "fixture",
+      "",
+    );
+    await jobs.writeLaunch(jobId, launch);
+    await writeFile(jobs.path(jobId, "output.log"), "retained output\n");
+  }
+  const cancelled: string[] = [];
+  const jobManager = new BackgroundJobManager(jobs, {
+    async launch() {
+      return launch;
+    },
+    async paneState() {
+      return { exists: true, dead: false };
+    },
+    async capture() {
+      return "retained output\n";
+    },
+    async signal(jobId) {
+      cancelled.push(jobId);
+      await jobs.publishResult(jobId, {
+        schemaVersion: 1,
+        status: "cancelled",
+        exitCode: null,
+        finishedAt: new Date().toISOString(),
+      });
+    },
+    async kill() {},
+    async reap() {
+      assert.fail("Dead headless cleanup must retain job output");
+    },
+  });
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  // Use the real cancellation and ownership logic without a host tmux server.
+  const { TuiWorkerTmux } = await import("./tui-worker-tmux.ts");
+  const original = (TuiWorkerTmux.prototype as any).jobManager;
+  (TuiWorkerTmux.prototype as any).jobManager = async () => jobManager;
+  const child: any = {
+    directory: root,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    spec: { task: "fixture", cwd: root },
+    status: "lost",
+    started: true,
+  };
+  const group: any = { id: identity.groupId, children: [child] };
+  manager.ensureRuntimeIdentity = async () => manifest;
+  manager.runtimeState = async () => "dead";
+  manager.persist = () => {};
+  try {
+    await manager.sealAndReap(group, child, manifest);
+    assert.equal(child.status, "reaped");
+    assert.deepEqual(cancelled, [id]);
+    assert.equal((await jobManager.get(id)).status, "cancelled");
+    assert.equal((await jobManager.get(foreign)).status, "running");
+    assert.equal(await readFile(jobs.path(id, "output.log"), "utf8"), "retained output\n");
+  } finally {
+    (TuiWorkerTmux.prototype as any).jobManager = original;
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
     await rm(root, { recursive: true, force: true });
   }
 });
