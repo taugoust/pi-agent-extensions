@@ -1,4 +1,10 @@
 import { constants } from "node:fs";
+import {
+  step as lockStep,
+  ownerIsDead,
+  type State as LockState,
+  type OwnerProof,
+} from "./owned-lock-machine.ts";
 import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { processStartToken } from "./tmux.ts";
@@ -1165,6 +1171,7 @@ export class JobStore {
     const ownerPath = join(lock, ownerName);
     const candidate = join(parent, `${lockName}-candidate-${owner.token}`);
     const deadline = Date.now() + LOCK_WAIT_MS;
+    let lockState: LockState = "free";
     let acquired = false;
     try {
       await mkdir(candidate, { mode: 0o700 });
@@ -1172,10 +1179,16 @@ export class JobStore {
         mode: 0o600,
         flag: "wx",
       });
+      lockState = lockStep(lockState, { type: "prepare" }).state;
       while (!acquired) {
         try {
           acquired = await this.publishLockCandidate(lock, candidate);
-          if (!acquired && (await this.hasLockOwner(ownerPath, owner))) acquired = true;
+          lockState = lockStep(lockState, {
+            type: "publish",
+            published: acquired,
+            exactOwner: !acquired && (await this.hasLockOwner(ownerPath, owner)),
+          }).state;
+          acquired = lockState === "held";
         } catch (error) {
           if (!isLockContention(error)) throw error;
         }
@@ -1192,7 +1205,12 @@ export class JobStore {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       const assertOwned = async () => {
-        if (!(await this.hasLockOwner(ownerPath, owner)))
+        if (
+          !lockStep(lockState, {
+            type: "assert",
+            exactOwner: await this.hasLockOwner(ownerPath, owner),
+          }).accepted
+        )
           throw new Error(`Background-job ${label} lock ownership lost`);
       };
       await assertOwned();
@@ -1212,9 +1230,11 @@ export class JobStore {
             !(await this.retireLockOwner(lock, ownerName, retiredPrefix))
           )
             throw new Error(`Background-job ${label} lock ownership lost`);
+          lockState = lockStep(lockState, { type: "retire", renamed: true }).state;
         }
       } finally {
         await rm(candidate, { recursive: true, force: true });
+        lockState = lockStep(lockState, { type: "release" }).state;
       }
     }
   }
@@ -1448,9 +1468,15 @@ export class JobStore {
       return;
     }
     const token = names[0].slice("owner-".length);
-    if (!(await this.lockOwnerIsDead(contents, token))) return;
+    const dead = await this.lockOwnerIsDead(contents, token);
+    if (!dead) return;
     if ((await readFile(ownerPath, "utf8").catch(() => "")) !== contents) return;
-    await this.retireLockOwner(lock, names[0], retiredPrefix);
+    const proof = lockStep("held", { type: "prove-dead", dead, unchanged: true });
+    if (!proof.accepted) return;
+    lockStep(proof.state, {
+      type: "retire",
+      renamed: await this.retireLockOwner(lock, names[0], retiredPrefix),
+    });
   }
 
   /** True only when the recorded owner provably ran on this host and has exited. */
@@ -1467,11 +1493,26 @@ export class JobStore {
     if (owner.hostname !== hostname()) return false;
     const bootId = await readFile("/proc/sys/kernel/random/boot_id", "utf8").catch(() => "");
     if (!bootId.trim()) return false;
-    if (owner.bootId !== bootId.trim()) return true;
+    const proof: OwnerProof = {
+      valid: true,
+      machineId,
+      ownerMachineId: owner.machineId,
+      hostname: hostname(),
+      ownerHostname: owner.hostname,
+      bootId: bootId.trim(),
+      ownerBootId: owner.bootId,
+      pidNamespace: "",
+      ownerPidNamespace: owner.pidNamespace,
+      process: "unknown",
+    };
+    if (ownerIsDead(proof)) return true;
     const pidNamespace = await readlink("/proc/self/ns/pid").catch(() => "");
     if (!pidNamespace || owner.pidNamespace !== pidNamespace) return false;
+    proof.pidNamespace = pidNamespace;
     try {
-      return (await processStartToken(owner.pid)) !== owner.startToken;
+      const different = (await processStartToken(owner.pid)) !== owner.startToken;
+      proof.process = different ? "different" : "same";
+      return ownerIsDead(proof);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ESRCH") return false;
@@ -1479,7 +1520,9 @@ export class JobStore {
         process.kill(owner.pid, 0);
         return false;
       } catch (probeError) {
-        return (probeError as NodeJS.ErrnoException).code === "ESRCH";
+        proof.process =
+          (probeError as NodeJS.ErrnoException).code === "ESRCH" ? "absent" : "unknown";
+        return ownerIsDead(proof);
       }
     }
   }
