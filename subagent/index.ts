@@ -77,6 +77,8 @@ import {
   sharedBackgroundSubagentChildTracker,
   sharedBackgroundSubagentManager,
   sharedBackgroundSubagentNotificationState,
+  applyBackgroundNotificationEvent,
+  backgroundNotificationNeedsMarker,
   type BackgroundSubagentChild,
   type BackgroundSubagentChildDescriptor,
   type BackgroundSubagentChildProgress,
@@ -3162,7 +3164,14 @@ export default function (pi: ExtensionAPI) {
     const durableOperations = deliveredOperationIds(entries);
     for (const id of new Set([...idlePending, ...idleInFlight])) {
       if (!current()) return;
-      if (!consumed.has(id) && durableNotifications.has(id)) {
+      if (
+        backgroundNotificationNeedsMarker(
+          notificationState,
+          id,
+          "notification",
+          durableNotifications.has(id),
+        )
+      ) {
         try {
           await manager.markNotified(id);
         } catch {
@@ -3170,23 +3179,34 @@ export default function (pi: ExtensionAPI) {
         }
         if (!current()) return;
       }
-      idlePending.delete(id);
-      idleInFlight.delete(id);
+      applyBackgroundNotificationEvent(notificationState, {
+        type: "notify",
+        action: "accepted",
+        id,
+      });
     }
     for (const id of [...consumptionPending]) {
       if (!current()) return;
-      if (durableOperations.has(id)) {
+      if (
+        backgroundNotificationNeedsMarker(
+          notificationState,
+          id,
+          "operation",
+          durableOperations.has(id),
+        )
+      ) {
         try {
           await manager.markNotified(id);
         } catch {
           continue;
         }
         if (!current()) return;
-      } else {
-        consumed.delete(id);
       }
-      consumptionPending.delete(id);
-      consumed.delete(id);
+      applyBackgroundNotificationEvent(notificationState, {
+        type: "notify",
+        action: "consumed",
+        id,
+      });
     }
   };
 
@@ -3195,10 +3215,7 @@ export default function (pi: ExtensionAPI) {
     // tool_result fires before Pi emits the durable tool-result message. Keep
     // this process-local until agent_end; reload reconciles it against the
     // active session branch rather than suppressing a notification on trust.
-    consumed.add(id);
-    consumptionPending.add(id);
-    idlePending.delete(id);
-    idleInFlight.delete(id);
+    applyBackgroundNotificationEvent(notificationState, { type: "notify", action: "stage", id });
   };
 
   const deliverTerminal = async (ctx: any, record: BackgroundSubagentRecord) => {
@@ -3985,8 +4002,11 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("before_agent_start", () => {
     if (lifecycleClosing) return;
-    for (const id of idlePending) idleInFlight.add(id);
-    idlePending.clear();
+    applyBackgroundNotificationEvent(notificationState, {
+      type: "notify",
+      action: "begin",
+      id: "",
+    });
   });
 
   pi.on("agent_end", async (_event, ctx) => {
@@ -4006,14 +4026,21 @@ export default function (pi: ExtensionAPI) {
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
         await backgroundManager.markNotified(id);
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
-        consumptionPending.delete(id);
-        consumed.delete(id);
+        applyBackgroundNotificationEvent(notificationState, {
+          type: "notify",
+          action: "consumed",
+          id,
+        });
       }
       for (const id of [...idleInFlight]) {
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
         await backgroundManager.markNotified(id);
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
-        idleInFlight.delete(id);
+        applyBackgroundNotificationEvent(notificationState, {
+          type: "notify",
+          action: "in-flight-accepted",
+          id,
+        });
       }
     } catch (error) {
       if (
@@ -4075,10 +4102,11 @@ export default function (pi: ExtensionAPI) {
     pendingForegroundSubagents.clear();
     requestedForegroundHandoffs.clear();
     if (!survivingReload) {
-      idlePending.clear();
-      idleInFlight.clear();
-      consumed.clear();
-      consumptionPending.clear();
+      applyBackgroundNotificationEvent(notificationState, {
+        type: "notify",
+        action: "clear",
+        id: "",
+      });
     }
 
     // A delivery that already acquired the shared claim may be between its
@@ -4091,7 +4119,7 @@ export default function (pi: ExtensionAPI) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     for (const [id, token] of shutdownClaims) {
-      if (deliveryClaims.get(id) === token) deliveryClaims.delete(id);
+      applyBackgroundNotificationEvent(notificationState, { type: "release", id, token });
     }
     if (generation === sessionGeneration) {
       sessionContext = undefined;

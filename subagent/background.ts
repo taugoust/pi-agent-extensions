@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { step, active, childActive, type Event } from "./background-machine.js";
 import {
   constants,
   closeSync,
@@ -633,16 +634,19 @@ export class BackgroundSubagentManager {
         if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_STATE_BYTES) continue;
         const record = parseRecord(JSON.parse(await readFile(this.statePath(entry.name), "utf8")));
         if (record.id !== entry.name) continue;
-        if (
-          (record.status === "running" || record.status === "cancelling") &&
-          (!this.runtime.controllers.has(record.id) ||
-            record.ownerPid !== process.pid ||
-            record.ownerStartToken !== this.ownerStartToken)
-        ) {
-          record.status = "lost";
-          record.updatedAt = new Date().toISOString();
-          record.error =
-            "The owning Pi process exited before this subagent reported a terminal result.";
+        const recovered = step(
+          { record },
+          {
+            type: "recover",
+            owned:
+              this.runtime.controllers.has(record.id) &&
+              record.ownerPid === process.pid &&
+              record.ownerStartToken === this.ownerStartToken,
+            now: new Date().toISOString(),
+          },
+        );
+        if (recovered.accepted && recovered.changed) {
+          Object.assign(record, recovered.state.record);
           await this.persist(record);
         }
         this.records.set(record.id, record);
@@ -664,19 +668,8 @@ export class BackgroundSubagentManager {
         if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_STATE_BYTES) continue;
         const persisted = parseRecord(JSON.parse(await readFile(this.statePath(id), "utf8")));
         const current = this.records.get(id);
-        const terminalAdvance = Boolean(
-          current && isBackgroundSubagentActive(current) && !isBackgroundSubagentActive(persisted),
-        );
-        const regressesCancellation =
-          current?.status === "cancelling" && persisted.status === "running";
-        if (
-          !current ||
-          terminalAdvance ||
-          (!regressesCancellation &&
-            Date.parse(persisted.updatedAt) > Date.parse(current.updatedAt))
-        ) {
-          this.records.set(id, persisted);
-        }
+        const refreshed = step({ record: current }, { type: "refresh", record: persisted });
+        if (refreshed.accepted) this.records.set(id, refreshed.state.record!);
         if (!isBackgroundSubagentActive(persisted)) this.migratedRecordIds.delete(id);
       } catch {
         // A V3 owner may be between its atomic write and rename. Keep the last
@@ -720,30 +713,35 @@ export class BackgroundSubagentManager {
     const sessionId = requiredString(input.sessionId, "session id", 512);
     const session = this.sessionState(sessionId);
     const launchGeneration = session.generation;
-    if (session.phase !== "active")
-      throw new Error("Owning Pi session is not accepting background subagent launches");
-    if (launchSignal?.aborted) {
-      throw launchSignal.reason instanceof Error
+    const accepting = step(
+      { session },
+      { type: "launch-check", generation: launchGeneration, aborted: launchSignal?.aborted },
+    );
+    if (!accepting.accepted)
+      throw accepting.aborted && launchSignal?.reason instanceof Error
         ? launchSignal.reason
-        : new Error("Background subagent launch cancelled");
-    }
+        : new Error(accepting.reason);
     await this.initialize();
     await this.refreshMigratedRecords();
-    if (session.phase !== "active" || session.generation !== launchGeneration) {
-      throw new Error("Owning Pi session changed before background subagent launch");
-    }
-    if (launchSignal?.aborted) {
-      throw launchSignal.reason instanceof Error
-        ? launchSignal.reason
-        : new Error("Background subagent launch cancelled");
-    }
-    const active = [...this.records.values()].filter(
-      (record) => record.status === "running" || record.status === "cancelling",
+    const initialized = step(
+      { session },
+      { type: "launch-check", generation: launchGeneration, aborted: launchSignal?.aborted },
     );
-    if (active.length >= MAX_BACKGROUND_SUBAGENTS)
-      throw new Error(
-        `Background subagent concurrency limit reached (${MAX_BACKGROUND_SUBAGENTS})`,
-      );
+    if (!initialized.accepted)
+      throw initialized.aborted && launchSignal?.reason instanceof Error
+        ? launchSignal.reason
+        : new Error(initialized.reason);
+    const active = [...this.records.values()].filter(isBackgroundSubagentActive);
+    const capacity = step(
+      { session },
+      {
+        type: "launch-check",
+        generation: launchGeneration,
+        active: active.length,
+        limit: MAX_BACKGROUND_SUBAGENTS,
+      },
+    );
+    if (!capacity.accepted) throw new Error(capacity.reason);
     const now = new Date().toISOString();
     const id = `subagent-job-${randomBytes(12).toString("hex")}`;
     const children = input.children === undefined ? undefined : parseChildren(input.children);
@@ -772,7 +770,18 @@ export class BackgroundSubagentManager {
     if (launchSignal) launchSignal.addEventListener("abort", abortPendingLaunch, { once: true });
     this.runtime.controllers.set(id, controller);
     this.runtime.pendingLaunches.set(id, { sessionId, controller });
-    this.records.set(id, record);
+    const started = step(
+      { session },
+      {
+        type: "start",
+        record,
+        active: active.length,
+        limit: MAX_BACKGROUND_SUBAGENTS,
+        generation: launchGeneration,
+      },
+    );
+    if (!started.accepted) throw new Error(started.reason);
+    this.records.set(id, started.state.record!);
     const discardPendingLaunch = async () => {
       launchSignal?.removeEventListener("abort", abortPendingLaunch);
       this.runtime.pendingLaunches.delete(id);
@@ -787,11 +796,11 @@ export class BackgroundSubagentManager {
       await discardPendingLaunch();
       throw error;
     }
-    if (
-      controller.signal.aborted ||
-      session.phase !== "active" ||
-      session.generation !== launchGeneration
-    ) {
+    const launched = step(
+      { session },
+      { type: "launch-check", generation: launchGeneration, aborted: controller.signal.aborted },
+    );
+    if (!launched.accepted) {
       const error =
         controller.signal.reason instanceof Error
           ? controller.signal.reason
@@ -817,7 +826,7 @@ export class BackgroundSubagentManager {
         (outcome) =>
           this.finish(
             id,
-            controller.signal.aborted ? "cancelled" : outcome.failed ? "failed" : "completed",
+            { aborted: controller.signal.aborted, failed: outcome.failed },
             outcome.text,
             undefined,
             outcome.reports,
@@ -827,7 +836,7 @@ export class BackgroundSubagentManager {
           const message = error instanceof Error ? error.message : String(error);
           return this.finish(
             id,
-            controller.signal.aborted ? "cancelled" : "failed",
+            { aborted: controller.signal.aborted, failed: true },
             message,
             message,
           );
@@ -839,9 +848,12 @@ export class BackgroundSubagentManager {
 
   private updateProgress(id: string, text: string): void {
     const record = this.records.get(id);
-    if (!record || (record.status !== "running" && record.status !== "cancelling")) return;
-    record.latest = boundedText(text) || record.latest;
-    record.updatedAt = new Date().toISOString();
+    const next = step(
+      { record },
+      { type: "progress", text: boundedText(text), now: new Date().toISOString() },
+    );
+    if (!next.accepted || !record) return;
+    Object.assign(record, next.state.record);
     if (this.runtime.flushTimers.has(id)) return;
     const timer = setTimeout(() => {
       this.runtime.flushTimers.delete(id);
@@ -956,14 +968,15 @@ export class BackgroundSubagentManager {
 
   private async finish(
     id: string,
-    status: "completed" | "failed" | "cancelled",
+    outcome: { aborted: boolean; failed: boolean },
     text: string,
     error?: string,
     reports?: RetainedSubagentReport[],
     taskOutcomes?: TaskOutcomeSummary[],
   ): Promise<void> {
     const record = this.records.get(id);
-    if (!record || !["running", "cancelling"].includes(record.status)) return;
+    const next = step({ record }, { type: "settle", ...outcome, now: new Date().toISOString() });
+    if (!next.accepted || !record) return;
     const timer = this.runtime.flushTimers.get(id);
     if (timer) clearTimeout(timer);
     this.runtime.flushTimers.delete(id);
@@ -991,8 +1004,12 @@ export class BackgroundSubagentManager {
         4096,
       );
     }
-    record.status = status;
-    record.updatedAt = new Date().toISOString();
+    const finished = step(
+      { record },
+      { type: "settle", ...outcome, now: new Date().toISOString() },
+    );
+    if (!finished.accepted) return;
+    Object.assign(record, finished.state.record);
     await this.persist(record);
     this.runtime.controllers.delete(id);
     if (
@@ -1226,38 +1243,26 @@ export class BackgroundSubagentManager {
     // No awaits below: validation and deletion cannot interleave with local
     // finish/progress/result migration, reload, notification, or another reap.
     const current = this.records.get(id);
-    if (!current) throw new Error(`Unknown background subagent: ${id}`);
-    if (!sessionId || current.sessionId !== sessionId)
-      throw new Error("Legacy subagent belongs to another Pi session");
-    if (current.backend !== "native")
-      throw new Error(
-        "AgentSH groups cannot be reaped here. Use AgentSH's supported lifecycle controls. " +
-          "No state was removed.",
-      );
-    if (
-      options.force === true &&
-      (!options.reason?.trim() || Buffer.byteLength(options.reason) > 1000)
-    )
-      throw new Error(
-        "Forced legacy reap requires a non-empty audited reason of at most 1000 bytes",
-      );
-    if (options.force !== undefined && options.force !== true)
-      throw new Error("Invalid forced legacy reap option");
     const directory = this.jobDir(id);
-    if (
-      isBackgroundSubagentActive(current) ||
-      this.runtime.controllers.has(id) ||
-      this.runtime.pendingLaunches.has(id) ||
-      this.runtime.flushTimers.has(id) ||
-      this.writeChains.has(id) ||
-      this.runtime.storageReaders.has(directory) ||
-      this.runtime.reaping.has(directory)
-    ) {
-      throw new Error(
-        "Legacy native group is active or its retained storage is busy. " +
-          "Wait for terminal completion and retry reap. Reap never cancels work.",
-      );
-    }
+    const admitted = step(
+      { record: current },
+      {
+        type: "reap",
+        sessionId,
+        force: options.force,
+        reason: options.reason,
+        reasonBytes: Buffer.byteLength(options.reason ?? ""),
+        busy:
+          this.runtime.controllers.has(id) ||
+          this.runtime.pendingLaunches.has(id) ||
+          this.runtime.flushTimers.has(id) ||
+          this.writeChains.has(id) ||
+          this.runtime.storageReaders.has(directory) ||
+          this.runtime.reaping.has(directory),
+      },
+    );
+    if (!admitted.accepted || !current)
+      throw new Error(admitted.accepted ? `Unknown background subagent: ${id}` : admitted.reason);
     const privateEntry = (file: string, directory = false) => {
       const info = lstatSync(file);
       if (
@@ -1287,30 +1292,17 @@ export class BackgroundSubagentManager {
     } finally {
       closeSync(fd);
     }
-    if (
-      persisted.id !== id ||
-      persisted.sessionId !== sessionId ||
-      persisted.backend !== "native" ||
-      persisted.createdAt !== current.createdAt ||
-      persisted.ownerPid !== current.ownerPid ||
-      persisted.ownerStartToken !== current.ownerStartToken ||
-      isBackgroundSubagentActive(persisted) ||
-      persisted.status !== current.status ||
-      persisted.updatedAt !== current.updatedAt
-    ) {
-      throw new Error(
-        "Legacy native state changed or ownership does not match. No state was removed",
-      );
-    }
+    const snapshot = step({ record: current }, { type: "reap-snapshot", persisted, id, sessionId });
+    if (!snapshot.accepted) throw new Error(snapshot.reason);
     // Another live executor can still write the record even after reporting a
     // terminal status. Lost is not proof of death. Fail closed on unknown PID
     // identity; never signal a PID from this pre-child-identity schema.
     const verifyExecutorStopped = () => {
-      if (
-        persisted.ownerPid !== process.pid ||
-        persisted.status === "lost" ||
-        this.adoptLegacyReload
-      ) {
+      const proof = step(
+        { record: persisted },
+        { type: "executor-proof", pid: process.pid, migrated: !!this.adoptLegacyReload },
+      );
+      if (proof.accepted && proof.changed) {
         let alive = true;
         try {
           if (process.platform === "linux") {
@@ -1329,12 +1321,11 @@ export class BackgroundSubagentManager {
           if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? ""))
             alive = false;
         }
-        if (alive)
-          throw new Error(
-            "Legacy executor may still be alive. Reap refused. " +
-              "Stop/exit that executor separately, then restart Pi and retry. " +
-              "No process was signalled or state removed.",
-          );
+        const stopped = step(
+          { record: persisted },
+          { type: "reap-executor", observation: alive ? "unknown" : "dead" },
+        );
+        if (!stopped.accepted) throw new Error(stopped.reason);
       }
     };
     verifyExecutorStopped();
@@ -1357,19 +1348,11 @@ export class BackgroundSubagentManager {
     const optedIn = (persisted.children ?? []).filter(
       (child) => child.cleanupWorktreesOnReap === true,
     );
-    if (optedIn.length && options.force !== true) {
-      throw new Error(
-        "Legacy coordinator worktree cleanup cannot be proven by this subprocess manager. " +
-          "Retain the coordinator or retry with force:true " +
-          "and a reason to durably audit known leftovers and inventory uncertainty. " +
-          "No worktrees or retained records were removed.",
-      );
-    }
-    if (options.force === true && !optedIn.length)
-      throw new Error(
-        "Forced legacy reap is unsupported unless a retained child opted into " +
-          "cleanupWorktreesOnReap. No state was removed.",
-      );
+    const worktrees = step(
+      { record: persisted },
+      { type: "reap-worktrees", optedIn: optedIn.length > 0, force: options.force === true },
+    );
+    if (!worktrees.accepted) throw new Error(worktrees.reason);
 
     this.runtime.reaping.add(directory);
     let auditResult: (LegacyWorktreeReapAudit & { auditPath: string }) | undefined;
@@ -1621,18 +1604,15 @@ export class BackgroundSubagentManager {
     await this.refreshMigratedRecords();
     const record = this.records.get(id);
     if (!record) throw new Error(`Unknown background subagent: ${id}`);
-    if (!isBackgroundSubagentActive(record)) return structuredClone(record);
     const controller = this.runtime.controllers.get(id);
-    if (!controller) {
-      record.status = "lost";
-      record.updatedAt = new Date().toISOString();
-      record.error = "The owning executor is unavailable. Cancellation could not be confirmed.";
-      await this.persist(record);
-      return structuredClone(record);
-    }
-    record.status = "cancelling";
-    record.updatedAt = new Date().toISOString();
+    const next = step(
+      { record },
+      { type: "cancel", controller: !!controller, now: new Date().toISOString() },
+    );
+    if (!next.accepted) return structuredClone(record);
+    Object.assign(record, next.state.record);
     await this.persist(record);
+    if (!controller) return structuredClone(record);
     controller.abort(new Error("Background subagent cancelled by parent"));
     return (await this.wait(id, 5000)).record;
   }
@@ -1647,8 +1627,9 @@ export class BackgroundSubagentManager {
       );
     }
     const session = this.sessionState(sessionId);
-    session.phase = "reloading";
-    session.generation += 1;
+    const next = step({ session }, { type: "reload" });
+    if (!next.accepted) return false;
+    Object.assign(session, next.state.session);
     const interruptedLaunch = new Error(
       "Background subagent launch was interrupted by extension reload",
     );
@@ -1664,7 +1645,14 @@ export class BackgroundSubagentManager {
     this.clearReloadWatchdog(sessionId);
     if (!active) return false;
     const timer = setTimeout(() => {
-      if (this.reloadAdoptionTimers.get(sessionId) !== timer) return;
+      const expired = step(
+        { session },
+        {
+          type: "adoption-timeout",
+          current: this.reloadAdoptionTimers.get(sessionId) === timer,
+        },
+      );
+      if (!expired.accepted) return;
       this.reloadAdoptionTimers.delete(sessionId);
       this.requestCancelSession(
         sessionId,
@@ -1681,11 +1669,9 @@ export class BackgroundSubagentManager {
     // watchdog; never return or invoke it as the current manager ABI.
     const legacyAdopted = this.adoptLegacyReload?.(sessionId) === true;
     const session = this.sessionState(sessionId);
-    const adopted = session.phase === "reloading";
-    if (session.phase !== "active") {
-      session.phase = "active";
-      session.generation += 1;
-    }
+    const adopted = step({ session }, { type: "adopt" }).accepted;
+    const next = step({ session }, { type: "activate" });
+    if (next.accepted) Object.assign(session, next.state.session);
     this.clearReloadWatchdog(sessionId);
     return legacyAdopted || adopted;
   }
@@ -1693,17 +1679,17 @@ export class BackgroundSubagentManager {
   adoptReload(sessionId: string): boolean {
     const legacyAdopted = this.adoptLegacyReload?.(sessionId) === true;
     const session = this.sessionState(sessionId);
-    if (session.phase !== "reloading") return legacyAdopted;
-    session.phase = "active";
-    session.generation += 1;
+    const next = step({ session }, { type: "adopt" });
+    if (!next.accepted) return legacyAdopted;
+    Object.assign(session, next.state.session);
     this.clearReloadWatchdog(sessionId);
     return true;
   }
 
   requestCancelSession(sessionId: string, reason = new Error("Owning Pi session shut down")): void {
     const session = this.sessionState(sessionId);
-    session.phase = "closed";
-    session.generation += 1;
+    const next = step({ session }, { type: "close" });
+    if (next.accepted) Object.assign(session, next.state.session);
     this.clearReloadWatchdog(sessionId);
     for (const pending of this.runtime.pendingLaunches.values()) {
       if (pending.sessionId === sessionId) pending.controller.abort(reason);
@@ -1723,8 +1709,14 @@ export class BackgroundSubagentManager {
   async markNotified(id: string): Promise<boolean> {
     await this.get(id);
     const directory = this.jobDir(id);
-    if (this.runtime.reaping.has(directory) || this.runtime.reaped.has(directory))
-      throw new Error("Legacy group reap is reserved. Notification state was not changed");
+    const admitted = step(
+      {},
+      {
+        type: "notify-marker",
+        reserved: this.runtime.reaping.has(directory) || this.runtime.reaped.has(directory),
+      },
+    );
+    if (!admitted.accepted) throw new Error(admitted.reason);
     try {
       const fd = openSync(
         this.notifiedPath(id),
@@ -1740,18 +1732,19 @@ export class BackgroundSubagentManager {
   }
 
   private async prune(): Promise<void> {
-    const terminal = [...this.records.values()]
-      // Native records now have explicit ownership-checked cleanup. In
-      // particular, an old/lost foreign native record must not bypass reap's
-      // executor checks through age/count pruning during initialize or finish.
-      .filter((record) => record.backend !== "native" && !isBackgroundSubagentActive(record))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const cutoff = Date.now() - TERMINAL_RETENTION_MS;
-    for (let index = 0; index < terminal.length; index++) {
-      const record = terminal[index];
-      if (index < MAX_TERMINAL_RECORDS && Date.parse(record.updatedAt) >= cutoff) continue;
-      this.records.delete(record.id);
-      await rm(this.jobDir(record.id), { recursive: true, force: true });
+    const next = step(
+      {},
+      {
+        type: "retention",
+        records: [...this.records.values()],
+        maximum: MAX_TERMINAL_RECORDS,
+        cutoff: Date.now() - TERMINAL_RETENTION_MS,
+      },
+    );
+    if (!next.accepted) return;
+    for (const id of next.state.removals!) {
+      this.records.delete(id);
+      await rm(this.jobDir(id), { recursive: true, force: true });
     }
   }
 }
@@ -1800,11 +1793,11 @@ export function sharedBackgroundSubagentManager(root: string): BackgroundSubagen
 }
 
 export function isBackgroundSubagentActive(record: BackgroundSubagentRecord): boolean {
-  return record.status === "running" || record.status === "cancelling";
+  return active(record);
 }
 
 export function isBackgroundSubagentChildActive(child: BackgroundSubagentChild): boolean {
-  return child.status === "pending" || child.status === "running";
+  return childActive(child);
 }
 
 type TrackedChildGroup = {
@@ -1833,28 +1826,15 @@ function inferredChildDescriptors(
   }));
 }
 
-function groupTerminalChildStatus(
-  record: BackgroundSubagentRecord,
-  child: BackgroundSubagentChild,
-  failedPendingChild?: number,
-): BackgroundSubagentChildStatus {
-  if (record.status === "completed") return "completed";
-  if (record.status === "cancelled") return "cancelled";
-  if (record.status === "lost") return "lost";
-  if (
-    record.status === "failed" &&
-    child.status === "pending" &&
-    record.mode === "chain" &&
-    child.child !== failedPendingChild
-  )
-    return "skipped";
-  return "failed";
-}
-
 /** Process-owned child progress, independent of the hot-reloadable manager class ABI. */
 export class BackgroundSubagentChildTracker {
   readonly childIdentityVersion = 2;
-  private readonly groups = new Map<string, TrackedChildGroup>();
+  private groups = new Map<string, TrackedChildGroup>();
+
+  private apply(event: Event): void {
+    const next = step({ groups: this.groups }, event);
+    if (next.accepted) this.groups = next.state.groups!;
+  }
 
   register(
     record: BackgroundSubagentRecord,
@@ -1863,37 +1843,19 @@ export class BackgroundSubagentChildTracker {
     const selected = descriptors.slice(0, 8);
     if (selected.length === 0)
       selected.push({ label: record.mode === "single" ? "subagent" : "child 1" });
-    let group = this.groups.get(record.id);
-    if (!group || group.sessionId !== record.sessionId) {
-      group = { sessionId: record.sessionId, children: new Map(), updatedAt: record.updatedAt };
-      this.groups.set(record.id, group);
-    }
-    const now = new Date().toISOString();
-    for (let index = 0; index < selected.length; index++) {
-      const descriptor = selected[index];
-      const child = index + 1;
-      const existing = group.children.get(child);
-      const childId = SUBAGENT_CHILD_ID_PATTERN.test(descriptor.childId ?? "")
-        ? descriptor.childId
-        : existing?.childId;
-      if (existing) {
-        if (existing.childId && childId && existing.childId !== childId) continue;
-        if (!existing.childId && childId) existing.childId = childId;
-        if (descriptor.taskId) existing.taskId = descriptor.taskId;
-        existing.label = boundedText(descriptor.label, 256) || existing.label;
-        if (descriptor.task?.trim()) existing.task = boundedText(descriptor.task, 2048);
-      } else {
-        group.children.set(child, {
-          ...(childId ? { childId } : {}),
-          ...(descriptor.taskId ? { taskId: descriptor.taskId } : {}),
-          child,
-          label: boundedText(descriptor.label, 256) || `child ${child}`,
-          ...(descriptor.task?.trim() ? { task: boundedText(descriptor.task, 2048) } : {}),
-          status: "pending",
-          updatedAt: now,
-        });
-      }
-    }
+    this.apply({
+      type: "child-register",
+      record,
+      now: new Date().toISOString(),
+      descriptors: selected.map((descriptor) => ({
+        ...descriptor,
+        childId: SUBAGENT_CHILD_ID_PATTERN.test(descriptor.childId ?? "")
+          ? descriptor.childId
+          : undefined,
+        label: boundedText(descriptor.label, 256),
+        task: descriptor.task?.trim() ? boundedText(descriptor.task, 2048) : undefined,
+      })),
+    });
     this.reconcile(record);
     this.prune(record.id);
   }
@@ -1903,17 +1865,11 @@ export class BackgroundSubagentChildTracker {
     if (!group) return;
     const now = new Date().toISOString();
     for (const candidate of progress.slice(0, 8)) {
-      if (!Number.isSafeInteger(candidate.child) || candidate.child < 1 || candidate.child > 8)
-        continue;
       const existing = group.children.get(candidate.child);
-      if (existing && !isBackgroundSubagentChildActive(existing)) {
-        if (isBackgroundSubagentChildActive({ ...existing, status: candidate.status })) continue;
-        if (existing.status !== "completed" || candidate.status === "completed") continue;
-      }
       const suppliedChildId = SUBAGENT_CHILD_ID_PATTERN.test(candidate.childId ?? "")
         ? candidate.childId
         : undefined;
-      if (existing?.childId && suppliedChildId && existing.childId !== suppliedChildId) continue;
+
       // Registration is backed by the persisted group descriptor. Updates may
       // confirm that identity, but a legacy/pre-identity update cannot create it.
       const childId = existing?.childId;
@@ -1928,40 +1884,25 @@ export class BackgroundSubagentChildTracker {
             ? { task: existing.task }
             : {}),
         status: candidate.status,
-        updatedAt: existing?.status === candidate.status ? existing.updatedAt : now,
+        updatedAt: now,
       };
-      group.children.set(candidate.child, next);
+      const updated = step(
+        { child: existing },
+        {
+          type: "child-progress",
+          child: { ...next, childId: suppliedChildId },
+        },
+      );
+      if (!updated.accepted) continue;
+      group.children.set(candidate.child, updated.state.child!);
       group.updatedAt = now;
     }
   }
 
   reconcile(record: BackgroundSubagentRecord): BackgroundSubagentChild[] {
     if (!this.groups.has(record.id)) this.register(record, inferredChildDescriptors(record));
+    this.apply({ type: "child-reconcile", record, now: new Date().toISOString() });
     const group = this.groups.get(record.id)!;
-    for (const child of group.children.values()) {
-      const descriptor = record.children?.[child.child - 1];
-      if (descriptor?.taskId && descriptor.childId === child.childId)
-        child.taskId = descriptor.taskId;
-    }
-    if (!isBackgroundSubagentActive(record)) {
-      const now = new Date().toISOString();
-      const failedPendingChild =
-        record.status === "failed" &&
-        record.mode === "chain" &&
-        ![...group.children.values()].some((child) =>
-          ["running", "failed", "cancelled", "lost"].includes(child.status),
-        )
-          ? [...group.children.values()]
-              .filter((child) => child.status === "pending")
-              .sort((a, b) => a.child - b.child)[0]?.child
-          : undefined;
-      for (const child of group.children.values()) {
-        if (!isBackgroundSubagentChildActive(child)) continue;
-        child.status = groupTerminalChildStatus(record, child, failedPendingChild);
-        child.updatedAt = now;
-      }
-      group.updatedAt = now;
-    }
     const children = [...group.children.values()]
       .sort((a, b) => a.child - b.child)
       .map((child) => structuredClone(child));
@@ -1970,27 +1911,11 @@ export class BackgroundSubagentChildTracker {
   }
 
   removeSession(sessionId: string): void {
-    for (const [id, group] of this.groups)
-      if (group.sessionId === sessionId) this.groups.delete(id);
+    this.apply({ type: "child-remove-session", sessionId });
   }
 
   private prune(protectedId?: string): void {
-    if (this.groups.size <= MAX_TRACKED_CHILD_GROUPS) return;
-    const oldest = [...this.groups.entries()].sort((a, b) =>
-      a[1].updatedAt.localeCompare(b[1].updatedAt),
-    );
-    for (const [id, group] of oldest) {
-      if (this.groups.size <= MAX_TRACKED_CHILD_GROUPS) break;
-      if (
-        id !== protectedId &&
-        [...group.children.values()].every((child) => !isBackgroundSubagentChildActive(child))
-      )
-        this.groups.delete(id);
-    }
-    for (const [id] of oldest) {
-      if (this.groups.size <= MAX_TRACKED_CHILD_GROUPS) break;
-      if (id !== protectedId) this.groups.delete(id);
-    }
+    this.apply({ type: "child-prune", protectedId, maximum: MAX_TRACKED_CHILD_GROUPS });
   }
 }
 
@@ -2114,6 +2039,33 @@ export type BackgroundSubagentNotificationState = {
   consumed: Set<string>;
   consumptionPending: Set<string>;
 };
+
+export function backgroundNotificationNeedsMarker(
+  notifications: BackgroundSubagentNotificationState,
+  id: string,
+  kind: "notification" | "operation",
+  durable: boolean,
+): boolean {
+  const next = step({ notifications }, { type: "notify-reconcile", id, kind, durable });
+  return next.accepted && next.changed;
+}
+
+export function applyBackgroundNotificationEvent(
+  notifications: BackgroundSubagentNotificationState,
+  event: Extract<Event, { type: "notify" | "claim" | "release" }>,
+): boolean {
+  const next = step({ notifications }, event);
+  if (!next.accepted) return false;
+  const result = next.state.notifications!;
+  // Preserve references held by older extension instances across hot reload.
+  for (const key of ["idlePending", "idleInFlight", "consumed", "consumptionPending"] as const) {
+    notifications[key].clear();
+    for (const id of result[key]) notifications[key].add(id);
+  }
+  notifications.deliveryClaims.clear();
+  for (const [id, token] of result.deliveryClaims) notifications.deliveryClaims.set(id, token);
+  return true;
+}
 
 export function sharedBackgroundSubagentNotificationState(): BackgroundSubagentNotificationState {
   const root = globalThis as Record<string, unknown>;
