@@ -26,6 +26,8 @@ import type {
   TuiWorkerResponse,
 } from "../shared/tui-worker-protocol.ts";
 
+import type { ContinuationBudget } from "./continuation-budget-machine.ts";
+
 export type WorkerReceipt = { digest: string; response?: TuiWorkerResponse };
 export type WorkerState = {
   version: 1;
@@ -58,7 +60,7 @@ export type WorkerState = {
     requestId: string;
   }>;
   /** Durable fail-closed budget: never replenished by reload, steering or repeated outcomes. */
-  autoContinuation?: { used: boolean; inhibited: boolean };
+  autoContinuation?: ContinuationBudget;
   jobCleanup?: { workerEpoch: string; artifact: string };
   interactions?: Array<
     import("../shared/foreground-tasks.ts").TaskInteraction & {

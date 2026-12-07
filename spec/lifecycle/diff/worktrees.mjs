@@ -159,6 +159,7 @@ export async function setup() {
     reap: await load("shared/worktree-reap.ts"),
     host: await load("shared/worktree-completion-host.ts"),
     completion: await load("shared/worktree-completion.ts"),
+    prMachine: await load("workflows/goal/pr-record-machine.ts"),
     processOwner: await load("shared/process-owner.ts"),
     base: await fs.mkdtemp(join(tmpdir(), "lifecycle-diff-worktrees-")),
   };
@@ -645,7 +646,15 @@ const MOVES = {
   // The PR merges at the head it was last pushed with. The forge reports that head and the
   // merged PR cleanup records it.
   async mergePr(world) {
-    world.mergedOid = world.prHead;
+    const result = world.m.prMachine.step(world.prState, {
+      type: "observe",
+      ref: PR.ref,
+      observation: { event: "merged" },
+      at: 0,
+    });
+    if (!result.accepted) throw new Error(result.reason);
+    world.prState = result.state;
+    world.mergedOid = result.state.prs[0].head;
   },
 
   // completeMergedWorktree (workflows/goal/pr-tool.ts:104) without the Goal and PR lookups.
@@ -755,7 +764,16 @@ async function release(world, st) {
 async function push(world, st) {
   const record = await world.record("w1");
   git(["push", "-q", "-f", "origin", `refs/heads/${record.branch}`], world.repo);
-  world.prHead = world.commitOid("w1", record, st.state.prs.p1.head);
+  const head = world.commitOid("w1", record, st.state.prs.p1.head);
+  const result = world.m.prMachine.step(world.prState ?? { prs: [] }, {
+    type: "record",
+    ref: PR.ref,
+    at: 0,
+    check: { verdict: "pending", pr: PR.ref, state: "open", head },
+  });
+  if (!result.accepted) throw new Error(result.reason);
+  world.prState = result.state;
+  world.prHead = result.state.prs[0].head;
 }
 
 // Removal through the path the real harness would use. Returns why it was refused.

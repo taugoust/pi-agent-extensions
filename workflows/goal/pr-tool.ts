@@ -11,6 +11,7 @@ import {
   type PrEvent,
   withHead,
 } from "./prs.ts";
+import { step } from "./pr-record-machine.ts";
 import type { GoalRuntime, StatusContext } from "./runtime.js";
 import { ownedWorktrees, worktreeGit } from "../../shared/subagent-worktrees.ts";
 import { findMergedPrWorktree } from "./merged-pr-worktree.ts";
@@ -401,12 +402,12 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
         const { ref } = parsePrRef(params.pr);
         const prs = goal.prs ?? [];
         if (params.remove) {
-          if (!prs.some((pr) => pr.ref === ref))
-            throw new Error(`${ref} is not recorded on this goal`);
+          const dropped = step({ prs }, { type: "drop", ref });
+          if (!dropped.accepted) throw new Error(`${ref} is not recorded on this goal`);
           const command = gateResult(ref, { verdict: "pending", pr: "", state: "open" }).command;
           runtime.activeGoal = {
             ...goal,
-            prs: prs.filter((pr) => pr.ref !== ref),
+            prs: dropped.state.prs,
             checks: goal.checks?.filter((check) => check.command !== command),
           };
           runtime.persistGoal(runtime.activeGoal);
@@ -424,9 +425,9 @@ export function registerGoalPrTool(pi: ExtensionAPI, runtime: GoalRuntime) {
         const current = runtime.activeGoal;
         if (current?.id !== goal.id)
           throw new Error("The goal changed while the PR was being checked");
-        const next = previous
-          ? prs.map((candidate) => (candidate.ref === ref ? pr : candidate))
-          : [...prs, pr];
+        const recorded = step({ prs }, { type: "record", ref, check, at: pr.checkedAt });
+        if (!recorded.accepted) throw new Error(recorded.reason);
+        const next = recorded.state.prs;
         const gate = gateResult(ref, check);
         const checks = [
           ...(current.checks ?? []).filter((item) => item.command !== gate.command),

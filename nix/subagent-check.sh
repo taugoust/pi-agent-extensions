@@ -7,7 +7,11 @@ workdir="$TMPDIR/subagent-check"
 mkdir -p "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
+  subagent/continuation-budget-machine.ts
+  subagent/continuation-budget-machine.test.ts
   subagent/child-control-machine.ts
+  subagent/background-machine.ts
+  subagent/background-machine.test.ts
   subagent/pi-invocation.ts
   subagent/pi-invocation.test.ts
   subagent/config.ts
@@ -67,6 +71,8 @@ substituteInPlace "$workdir/src/shared/extension-defaults.ts" \
 printf '%s\n' '{ "type": "module" }' >"$workdir/src/package.json"
 
 compileSources=(
+  subagent/continuation-budget-machine.test.ts
+  subagent/background-machine.test.ts
   subagent/backend.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
@@ -153,6 +159,7 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
+node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
 node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
@@ -163,6 +170,7 @@ cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
 node --test "$workdir/out/subagent/profiles.test.js"
 node --test "$workdir/out/shared/session-routing.test.js"
 node --test "$workdir/out/shared/model-tiers.test.js"
+node "$workdir/out/subagent/continuation-budget-machine.test.js"
 node "$workdir/out/subagent/outcome.test.js"
 node "$workdir/out/subagent/resume.test.js"
 node "$workdir/out/subagent/dashboard.test.js"
@@ -212,12 +220,14 @@ runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
+  subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
   subagent/acceptance-manager.test.ts
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
+  subagent/launch-record-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
   subagent/launch-pane-recovery.test.ts
@@ -260,6 +270,7 @@ runtimeTests=(
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
+  subagent/headless-owner-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
