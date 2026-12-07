@@ -18,6 +18,14 @@ import {
   type SubagentControlResult,
 } from "./control.js";
 
+import {
+  initialRpcState,
+  step,
+  canCloseRpcInput,
+  isRpcActive,
+  type RpcEvent,
+} from "./native-rpc-machine.js";
+
 const MAX_RPC_FRAME_BYTES = 32 * 1024 * 1024;
 const RPC_COMMAND_TIMEOUT_MS = 30_000;
 const RPC_SHUTDOWN_TIMEOUT_MS = 5_000;
@@ -504,29 +512,65 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   private resolveExit!: (exit: NativeSubagentRpcExit) => void;
   private buffer = "";
   private commandNumber = 0;
-  private frameSequence = 0;
+  private machine = initialRpcState();
+  private transition(event: RpcEvent): void {
+    const result = step(this.machine, event);
+    if (result.rejection) throw new Error(`RPC lifecycle rejected ${result.rejection}`);
+    this.machine = result.state;
+  }
+  private get frameSequence() {
+    return this.machine.frameSequence;
+  }
   private assistantOrdinal = 0;
   private activeAssistantOrdinal: number | undefined;
   private activeAssistantTexts = new Map<number, string>();
-  private settledVersion = 0;
-  private userMessageCount = 0;
-  private queueLengths: Record<QueueKind, number> = { steering: 0, followUp: 0 };
-  private streaming = false;
-  private initialPromptSent = false;
-  private initialPromptAccepted = false;
-  private initialPromptHandled = false;
-  private closingInput = false;
-  private stdoutEnded = false;
-  private closed = false;
-  private terminationRequested = false;
-  private controlReservations = 0;
+  private get settledVersion() {
+    return this.machine.settledVersion;
+  }
+  private get userMessageCount() {
+    return this.machine.userMessageCount;
+  }
+  private get queueLengths() {
+    return this.machine.queueLengths;
+  }
+  private get streaming() {
+    return this.machine.streaming;
+  }
+  private get initialPromptSent() {
+    return this.machine.initialPromptSent;
+  }
+  private get initialPromptAccepted() {
+    return this.machine.initialPromptAccepted;
+  }
+  private get initialPromptHandled() {
+    return this.machine.initialPromptHandled;
+  }
+  private get closingInput() {
+    return this.machine.closingInput;
+  }
+  private get stdoutEnded() {
+    return this.machine.stdoutEnded;
+  }
+  private get closed() {
+    return this.machine.closed;
+  }
+  private get terminationRequested() {
+    return this.machine.terminationRequested;
+  }
+  private get controlReservations() {
+    return this.machine.controlReservations;
+  }
   private controlTail: Promise<void> = Promise.resolve();
   private controlCollector?: LogicalRunCollector;
   private shutdownTimer?: ReturnType<typeof setTimeout>;
-  private fatal?: Error;
+  private get fatal() {
+    return this.machine.fatal;
+  }
   private readonly startedAt = Date.now();
   private readonly lifecycleTrace: NativeSubagentRpcDiagnostics["trace"] = [];
-  private rawExit?: NativeSubagentRpcExit;
+  private get rawExit() {
+    return this.machine.rawExit;
+  }
   private contextWindow?: number;
   private contextTokensAfterCompaction?: number;
 
@@ -587,28 +631,18 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       this.fail(new Error(`native subagent process failed: ${error.message}`)),
     );
     this.proc.on("exit", (code, signal) => {
-      this.rawExit = { code, signal };
+      this.transition({ type: "process_exit", exit: { code, signal } });
       this.trace("process_exit");
     });
     this.proc.on("close", (code, signal) => this.handleClose(code, signal));
   }
-
-  private workflowMode = false;
 
   get protocolError(): Error | undefined {
     return this.fatal;
   }
 
   isActive(): boolean {
-    return (
-      !this.workflowMode &&
-      !this.closed &&
-      !this.closingInput &&
-      !this.fatal &&
-      !this.terminationRequested &&
-      !this.initialPromptHandled &&
-      (this.settledVersion === 0 || this.streaming || this.controlReservations > 0)
-    );
+    return isRpcActive(this.machine);
   }
 
   /** Dedicated goal workers are bootstrapped through a separate structured
@@ -619,8 +653,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   async startWorkflow(bootstrap: () => Promise<void>): Promise<NativeSubagentRpcExit> {
     if (this.initialPromptSent)
       throw new Error("native subagent RPC execution was already started");
-    this.initialPromptSent = true;
-    this.workflowMode = true;
+    this.transition({ type: "start", workflow: true });
     this.notifyChange();
     try {
       // A successful response establishes that Pi completed extension startup.
@@ -636,8 +669,13 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   async pauseWorkflowExecution(): Promise<void> {
     await this.abortCurrentRun();
     const state = (await this.sendCommand("get_state", {})).response.data;
-    if (state?.isStreaming !== false || state?.pendingMessageCount !== 0)
-      throw new Error("Dedicated goal worker did not stop execution");
+    const paused = step(this.machine, {
+      type: "workflow_pause",
+      isStreaming: state?.isStreaming,
+      pendingMessageCount: state?.pendingMessageCount,
+    });
+    if (paused.rejection) throw new Error("Dedicated goal worker did not stop execution");
+    this.machine = paused.state;
   }
 
   /** Await the process close boundary, including its process-group anchor. */
@@ -652,7 +690,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   ): Promise<NativeSubagentRpcExit> {
     if (this.initialPromptSent)
       throw new Error("native subagent RPC initial prompt was already sent");
-    this.initialPromptSent = true;
+    this.transition({ type: "start", workflow: false });
     this.notifyChange();
     const collector = this.armCollector("initial");
     try {
@@ -671,8 +709,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       }
       const receipt = await this.sendCommand("prompt", { message: initialMessage }, collector);
       const disposition = await this.acceptedPromptDisposition(collector, receipt);
-      this.initialPromptHandled = disposition === "handled";
-      this.initialPromptAccepted = true;
+      this.transition({ type: "accepted", handled: disposition === "handled" });
       this.notifyChange();
       this.maybeCloseInput();
     } catch (error) {
@@ -684,8 +721,9 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   }
 
   terminate(reason: unknown = new Error("native subagent RPC process terminated")): void {
-    if (this.closed || this.terminationRequested) return;
-    this.terminationRequested = true;
+    const result = step(this.machine, { type: "terminate" });
+    if (result.state === this.machine) return;
+    this.machine = result.state;
     this.serviceAbort.abort();
     this.trace("terminate_requested");
     this.notifyChange();
@@ -693,9 +731,12 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       this.terminateProcess();
     } catch (error) {
       if (!this.fatal) {
-        this.fatal = new Error(
-          `could not terminate native subagent RPC process: ${boundedProtocolError(error)}`,
-        );
+        this.transition({
+          type: "termination_failure",
+          error: new Error(
+            `could not terminate native subagent RPC process: ${boundedProtocolError(error)}`,
+          ),
+        });
       }
     }
   }
@@ -716,7 +757,8 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     waitForResponse = true,
   ): Promise<SubagentControlResult> {
     if (signal?.aborted) throw abortError(signal);
-    if (!this.isActive()) {
+    const admission = step(this.machine, { type: "control_request", waitForResponse });
+    if (admission.rejection === "inactive") {
       throw new SubagentControlError(
         "inactive",
         "The native subagent child is no longer active",
@@ -724,7 +766,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       );
     }
 
-    if (!waitForResponse && this.controlReservations > 0) {
+    if (admission.rejection === "busy") {
       throw new SubagentControlError(
         "busy",
         "Another child control request is in progress. This prompt was not sent. Continue " +
@@ -735,7 +777,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
 
     // Events have no originating prompt ID. Reserve the channel immediately,
     // then execute every accepted parent prompt in one deterministic sequence.
-    this.controlReservations += 1;
+    this.machine = admission.state;
     const preceding = this.controlTail;
     let release!: () => void;
     const completed = new Promise<void>((resolve) => {
@@ -781,7 +823,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     })();
     const owned = internal.finally(() => {
       release();
-      this.controlReservations -= 1;
+      this.transition({ type: "release" });
       this.maybeCloseInput();
     });
     return await raceSignal(this.withControlDeadline(owned), signal);
@@ -796,7 +838,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
             "control deadline",
           "native",
         );
-        this.fail(error);
+        this.fail(error, "timeout");
         reject(error);
       }, this.controlTimeoutMs);
       timer.unref?.();
@@ -814,14 +856,15 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   }
 
   private requireOpenControlChannel(): void {
-    if (this.workflowMode)
+    const admission = step(this.machine, { type: "control_channel" });
+    if (admission.rejection === "capability")
       throw new SubagentControlError(
         "capability",
         "Dedicated goal workers accept only structured workflow control",
         "native",
       );
-    if (this.fatal) throw this.fatal;
-    if (this.closed || this.closingInput || this.terminationRequested) {
+    if (admission.rejection === "fatal") throw this.fatal;
+    if (admission.rejection === "inactive") {
       throw new SubagentControlError(
         "inactive",
         "The native subagent child is no longer active",
@@ -1092,8 +1135,9 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   }
 
   private finishStdout(): void {
-    if (this.stdoutEnded) return;
-    this.stdoutEnded = true;
+    const result = step(this.machine, { type: "stdout_end" });
+    if (result.state === this.machine) return;
+    this.machine = result.state;
     this.trace("stdout_end");
     if (this.closed || this.fatal) return;
     try {
@@ -1110,9 +1154,10 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     }
     // RPC has no shutdown response: after stdin EOF, clean stdout EOF followed
     // by process close is the complete shutdown handshake.
-    if (!this.closingInput && !this.terminationRequested) {
+    const drained = step(this.machine, { type: "stdout_drained" });
+    if (drained.rejection) {
       this.fail(new Error("native subagent RPC stdout ended before clean shutdown"));
-    }
+    } else this.machine = drained.state;
   }
 
   private processLine(line: string): void {
@@ -1129,7 +1174,8 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       return;
     }
 
-    const sequence = ++this.frameSequence;
+    this.transition({ type: "frame" });
+    const sequence = this.frameSequence;
     if (event.type === "response") {
       this.handleResponse(event, sequence);
       return;
@@ -1147,10 +1193,9 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       this.contextTokensAfterCompaction = event.result.estimatedTokensAfter;
     }
     if (event.type === "agent_start") {
-      this.streaming = true;
+      this.transition({ type: "stream_start" });
     } else if (event.type === "agent_settled") {
-      this.streaming = false;
-      this.settledVersion += 1;
+      this.transition({ type: "stream_end" });
     }
     if (
       [
@@ -1201,7 +1246,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     }
 
     if (event.type === "message_end" && event.message?.role === "user") {
-      this.userMessageCount += 1;
+      this.transition({ type: "user_message" });
       return;
     }
 
@@ -1289,7 +1334,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
         }
       }
     }
-    this.queueLengths = next;
+    this.transition({ type: "queue", lengths: next });
   }
 
   private collectorObservesOrdinal(
@@ -1323,6 +1368,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
       return;
     }
     this.pendingCommands.delete(id);
+    this.transition({ type: "command_replied", id });
     clearTimeout(pending.timer);
     if (response.command !== pending.command) {
       const error = new Error(
@@ -1440,11 +1486,13 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
         const pending = this.pendingCommands.get(id);
         if (!pending) return;
         this.pendingCommands.delete(id);
+        this.transition({ type: "command_replied", id });
         const error = new Error(`native subagent RPC ${command} command timed out`);
         pending.reject(error);
-        this.fail(error);
+        this.fail(error, "timeout");
       }, timeoutMs);
       timer.unref?.();
+      this.transition({ type: "command_sent", id, command });
       this.pendingCommands.set(id, { command, collector, resolve, reject, timer });
       if (collector) {
         collector.dispatchSequence = this.frameSequence;
@@ -1454,6 +1502,7 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
         const pending = this.pendingCommands.get(id);
         if (!pending) return;
         this.pendingCommands.delete(id);
+        this.transition({ type: "command_replied", id });
         clearTimeout(pending.timer);
         const failure = new Error(
           `native subagent RPC ${command} write failed: ${boundedProtocolError(error)}`,
@@ -1484,19 +1533,8 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   }
 
   private maybeCloseInput(): void {
-    if (
-      this.closed ||
-      this.closingInput ||
-      this.fatal ||
-      this.terminationRequested ||
-      (this.settledVersion === 0 && !this.initialPromptHandled) ||
-      this.streaming ||
-      this.controlReservations > 0 ||
-      this.pendingCommands.size > 0 ||
-      !this.initialPromptAccepted
-    )
-      return;
-    this.closingInput = true;
+    if (!canCloseRpcInput(this.machine)) return;
+    this.transition({ type: "close_input" });
     this.trace("stdin_end");
     try {
       this.proc.stdin.end();
@@ -1508,16 +1546,20 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
     }
     this.shutdownTimer = setTimeout(() => {
       if (!this.closed) {
-        this.fatal ??= new Error("native subagent RPC process did not exit after stdin closed");
+        this.transition({
+          type: "shutdown_timeout",
+          error: new Error("native subagent RPC process did not exit after stdin closed"),
+        });
         this.terminate(this.fatal);
       }
     }, RPC_SHUTDOWN_TIMEOUT_MS);
     this.shutdownTimer.unref?.();
   }
 
-  private fail(error: Error): void {
-    if (this.closed || this.fatal) return;
-    this.fatal = error;
+  private fail(error: Error, type: "failure" | "timeout" = "failure"): void {
+    const result = step(this.machine, { type, error });
+    if (result.state === this.machine) return;
+    this.machine = result.state;
     this.trace("protocol_failure");
     for (const pending of this.pendingCommands.values()) {
       clearTimeout(pending.timer);
@@ -1529,16 +1571,13 @@ export class NativeSubagentRpcSession implements NativeSubagentControlHandle {
   }
 
   private handleClose(code: number | null, signal: NodeJS.Signals | null): void {
-    if (this.closed) return;
-    this.closed = true;
+    const result = step(this.machine, { type: "process_close", exit: { code, signal } });
+    if (result.state === this.machine) return;
+    this.machine = result.state;
     this.serviceAbort.abort();
-    this.rawExit ??= { code, signal };
     this.trace("process_close");
     if (this.shutdownTimer) clearTimeout(this.shutdownTimer);
     this.shutdownTimer = undefined;
-    if (!this.fatal && !this.closingInput && !this.terminationRequested) {
-      this.fatal = new Error("native subagent RPC process exited before agent_settled");
-    }
     for (const pending of this.pendingCommands.values()) {
       clearTimeout(pending.timer);
       pending.reject(this.fatal ?? new Error("native subagent RPC process exited"));
