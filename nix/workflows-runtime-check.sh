@@ -18,6 +18,7 @@ mkdir -p "$PI_CODING_AGENT_DIR"
 # All Git mutations and removals are confined to disposable repositories.
 # Fixture hooks prohibit use of the live ownership registry.
 tests=(
+  shared/goal-lifecycle-machine.test.ts
   shared/worktree-completion.test.ts
   shared/worktree-physical-identity.test.ts
   shared/process-quit.test.ts
