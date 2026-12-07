@@ -80,7 +80,7 @@ import {
   tuiWorkerLaunchContract,
   prepareReapBudget,
   verificationBudget,
-  runningWorkerJobs,
+  TuiWorkerTmux,
 } from "./tui-worker-tmux.ts";
 import { deliverMode, type ModeDelivery, type ModeTarget } from "./operator-mode.ts";
 import {
@@ -2804,11 +2804,8 @@ export class HeadlessForegroundManager {
       const noCleanupRecord =
         !state.sealed && state.reapReservation === undefined && state.jobCleanup === undefined;
       if (!options.force && !noCleanupRecord) throw error;
-      const running = await runningWorkerJobs(manifest.sessionFile, true);
-      if (running?.length)
-        throw new Error(
-          `Worker still owns running jobs (${running.join(", ")}). Resolve them before reap`,
-        );
+      // The caller has proved this worker dead. Stop only its owned jobs and retain output.
+      await new TuiWorkerTmux().cancelDeadJobs(manifest);
     }
   }
   private verifyCleanupProof(child: Child, manifest: HeadlessWorkerManifest): void {

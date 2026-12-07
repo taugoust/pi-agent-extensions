@@ -10,6 +10,7 @@ import { Markdown } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   completeVerifiedGoal,
+  sameGoalCompletionState,
   completionSummaryRejection,
   MAX_COMPLETION_SUMMARY_LENGTH,
 } from "./completion.js";
@@ -155,6 +156,7 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         };
       }
 
+      const validatedGoal = { ...completedGoal };
       // The merge gate: every PR the goal recorded is merged with green CI.
       const unmerged = await unmergedPrs(runtime, ctx, signal).catch(
         (error) =>
@@ -164,7 +166,7 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       const finalGoal = runtime.activeGoal;
       const prRejection =
         unmerged ??
-        (finalGoal?.id === completedGoal.id
+        (sameGoalCompletionState(validatedGoal, finalGoal)
           ? undefined
           : "the goal changed while its PRs were checked");
       if (prRejection) {
@@ -180,12 +182,7 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         ctx,
         () => {
           const currentGoal = runtime.activeGoal;
-          if (
-            !currentGoal ||
-            currentGoal.id !== finalGoal!.id ||
-            currentGoal.revision !== finalGoal!.revision ||
-            currentGoal.status !== finalGoal!.status
-          ) {
+          if (!currentGoal || !sameGoalCompletionState(validatedGoal, currentGoal)) {
             const rejection = "Goal completion rejected: the goal changed during worker cleanup.";
             notifyTerminal(ctx.ui, rejection, "warning");
             return {

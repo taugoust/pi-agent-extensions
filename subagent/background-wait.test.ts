@@ -995,6 +995,20 @@ async function operationCheck() {
   assert.equal(completion.display, false, "routine completion leaked into the transcript");
   assert.doesNotMatch(completion.content, /completed report body/);
   assert.equal(completion.customType, "harness-state");
+  const completionReceipt = () =>
+    pi.entries.findLast(
+      (entry: any) =>
+        entry.customType === "harness-state-receipt" &&
+        entry.data?.update?.id === notificationJob.id,
+    );
+  // Accepting a send is not delivery. Pi must journal the message first.
+  assert.equal(completionReceipt()?.data.state, "dispatching");
+  pi.entries.push({
+    type: "custom_message",
+    customType: completion.customType,
+    details: completion.details,
+  });
+  await emit(pi, "message_end", { message: { ...completion, role: "custom" } }, ctx);
   const completionReceiptDelivered = pi.entries.some(
     (entry: any) =>
       entry.customType === "harness-state-receipt" &&
@@ -1013,6 +1027,20 @@ async function operationCheck() {
     1,
   );
 
+  await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+  await emit(pi, "session_start", { reason: "startup" }, ctx);
+  await emit(pi, "agent_settled", {}, ctx);
+  assert.equal(completionReceipt()?.data.state, "delivered");
+  const replayDeadline = Date.now() + 1500;
+  while (Date.now() < replayDeadline) {
+    assert.equal(
+      pi.messages.filter((message) =>
+        message.details?.updates?.some((update: any) => update.id === notificationJob.id),
+      ).length,
+      1,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
   await rm(root, { recursive: true, force: true });
 }

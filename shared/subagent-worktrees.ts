@@ -48,6 +48,8 @@ export const sameWorktreeIdentity = (
   a.ownerSessionId === b.ownerSessionId &&
   a.taskId === b.taskId &&
   a.childId === b.childId;
+const sameWorktreeTask = (a: WorktreeIdentity | undefined, b: WorktreeIdentity | undefined) =>
+  !!a && !!b && a.ownerSessionId === b.ownerSessionId && a.taskId === b.taskId;
 import { validateWorktreeCompletion, type WorktreeCompletion } from "./worktree-completion.ts";
 export type WorktreeReap = {
   version: 1;
@@ -962,9 +964,9 @@ function supervisingAttachments(
     if (chain.some((row) => sameWorktreeIdentity(row, cursor)))
       throw new Error("Worktree supervision attachment cycle");
     chain.push(cursor);
-    if (sameWorktreeIdentity(cursor, record)) return chain;
+    if (sameWorktreeTask(cursor, record)) return chain;
     const borrower = record.borrowers?.find(
-      (row) => sameWorktreeIdentity(row, cursor) && !row.released,
+      (row) => sameWorktreeTask(row, cursor) && !row.released,
     );
     if (!borrower) return [];
     cursor = borrower.supervisor;
@@ -989,7 +991,7 @@ async function borrowWorktree(
     const record = (await ownedWorktrees(identity.ownerSessionId)).find(
       (row) => row.taskId === identity.taskId,
     );
-    if (!record || !sameWorktreeIdentity(record, identity))
+    if (!record || !sameWorktreeTask(record, identity))
       throw new Error("Retained worktree ownership identity changed");
     const supervisors = supervisingAttachments(record, owner, supervision);
     if (record.ownerSessionId !== owner && !supervisors.length)

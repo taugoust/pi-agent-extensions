@@ -3005,6 +3005,15 @@ export default function (pi: ExtensionAPI) {
             ctx,
             readInheritedSessionRoutingProfile(ctx),
           ),
+        async (records) => {
+          if (!ctx.hasUI) return false;
+          const list = records.map((record) => `${record.kind} ${record.id}`).join("\n");
+          return await ctx.ui.confirm(
+            "Remove adopted job records?",
+            `This removes only the retained records below. Their panes and processes remain ` +
+              `untouched.\n\n${list}`,
+          );
+        },
       );
       manager.activate(
         stableSessionId(ctx),

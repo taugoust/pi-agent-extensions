@@ -700,6 +700,9 @@ export class TuiNativeManager {
   private groupLimit: number;
   private routingEnvironment: (model?: string) => Record<string, string>;
   private resolveRoleModel: (model: string | undefined) => string | undefined;
+  private confirmAdoptedCleanup?: (
+    records: Array<{ id: string; kind: "pane" | "observed" }>,
+  ) => Promise<boolean>;
   constructor(
     root: string,
     privateDisposition: () => Disposition,
@@ -707,9 +710,13 @@ export class TuiNativeManager {
     groupLimit: number,
     routingEnvironment: (model?: string) => Record<string, string> = () => ({}),
     resolveRoleModel: (model: string | undefined) => string | undefined = (model) => model,
+    confirmAdoptedCleanup?: (
+      records: Array<{ id: string; kind: "pane" | "observed" }>,
+    ) => Promise<boolean>,
   ) {
     this.routingEnvironment = routingEnvironment;
     this.resolveRoleModel = resolveRoleModel;
+    this.confirmAdoptedCleanup = confirmAdoptedCleanup;
     if (!Number.isSafeInteger(groupLimit) || groupLimit < 1)
       throw new Error("Invalid shared subagent group limit");
     this.groupLimit = groupLimit;
@@ -2210,6 +2217,9 @@ export class TuiNativeManager {
       reason?: string;
       cleanupWorktree?: boolean;
       allowFinishedWaiters?: true;
+      confirmAdoptedCleanup?: (
+        records: Array<{ id: string; kind: "pane" | "observed" }>,
+      ) => Promise<boolean>;
     } = {},
   ): Promise<void> {
     if (active(c) && !this.idleFinishedWaiter(c, options.allowFinishedWaiters))
@@ -5667,6 +5677,9 @@ export class TuiNativeManager {
         await this.reapChild(g, c, {
           ...(params.force === true ? { force: true, reason: params.reason } : {}),
           ...(params.cleanup_worktree === true ? { cleanupWorktree: true } : {}),
+          ...(params.confirmAdoptedCleanup
+            ? { confirmAdoptedCleanup: params.confirmAdoptedCleanup }
+            : {}),
           ...(allowFinishedWaiters ? { allowFinishedWaiters: true } : {}),
         });
       await this.serial(async () => {
@@ -6348,7 +6361,10 @@ export class TuiNativeManager {
     }
     if (op === "promote") await this.promote(owner, g.id);
     if (op === "reap") {
-      const flight = this.reapGroup(g, owner, descendants, params);
+      const flight = this.reapGroup(g, owner, descendants, {
+        ...params,
+        confirmAdoptedCleanup: this.confirmAdoptedCleanup,
+      });
       this.reapFlights.add(flight);
       try {
         await flight;

@@ -39,7 +39,7 @@ background_sources=(
   output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   terminal-helper.ts release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
-  reap-watch.test.mjs
+  reap-watch.test.mjs pane-read-race.test.ts read-races.test.ts
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -57,6 +57,8 @@ tsc \
   --outDir "$outdir" \
   "$srcdir/background-job/index.ts" \
   "$srcdir/background-job/manager.ts" \
+  "$srcdir/background-job/pane-read-race.test.ts" \
+  "$srcdir/background-job/read-races.test.ts" \
   "$srcdir/background-job/retention.ts" \
   "$srcdir/background-job/store.ts" \
   "$srcdir/background-job/tmux.ts" \
@@ -81,6 +83,8 @@ background_tests=(
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
+node --test "$outdir/background-job/pane-read-race.test.js"
+node --test "$outdir/background-job/read-races.test.js"
 node "$outdir/background-job/supervisor-auth.test.mjs"
 node "$outdir/background-job/lock-races.test.mjs"
 cp "$srcdir/background-job/identity-race.test.mjs" "$outdir/background-job/"
