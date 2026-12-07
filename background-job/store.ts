@@ -484,9 +484,12 @@ export class JobStore {
       async (id: string) => {
         if (await this.readResult(id)) return false;
         const process = await this.readProcess(id);
-        if (!process) return false;
+        const launch = process ? undefined : await this.readLaunch(id);
+        const pid = process?.pid ?? launch?.panePid;
+        const token = process?.startToken ?? launch?.paneStartToken;
+        if (!pid || !token) return false;
         try {
-          return (await processStartToken(process.pid)) === process.startToken;
+          return (await processStartToken(pid)) === token;
         } catch {
           return false;
         }

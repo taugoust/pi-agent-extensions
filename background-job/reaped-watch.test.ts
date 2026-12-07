@@ -17,6 +17,7 @@ for (const cleanup of [
   "reap",
   "multiple",
   "live-startup",
+  "live-pane",
   "bounded",
 ]) {
   const receipt = cleanup === "receipt";
@@ -84,7 +85,7 @@ for (const cleanup of [
               patterns: [{ name: "line", match: "line" }],
             })
           : undefined;
-      if (cleanup === "live-startup") {
+      if (["live-startup", "live-pane"].includes(cleanup)) {
         const serviceId = `job-${"c".repeat(24)}`;
         await store.create(
           {
@@ -94,16 +95,26 @@ for (const cleanup of [
           ":",
           Buffer.alloc(0),
         );
-        await writeFile(
-          store.path(serviceId, "process.json"),
-          JSON.stringify({
+        if (cleanup === "live-pane") {
+          await store.writeLaunch(serviceId, {
             schemaVersion: 1,
-            pid: process.pid,
-            startToken: await processStartToken(process.pid),
-            startedAt: new Date().toISOString(),
-          }),
-          { mode: 0o600 },
-        );
+            windowId: "@0",
+            paneId: "%0",
+            panePid: process.pid,
+            paneStartToken: await processStartToken(process.pid),
+            launchedAt: new Date().toISOString(),
+          });
+        } else
+          await writeFile(
+            store.path(serviceId, "process.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              pid: process.pid,
+              startToken: await processStartToken(process.pid),
+              startedAt: new Date().toISOString(),
+            }),
+            { mode: 0o600 },
+          );
       }
       if (receipt) {
         store.removeOnce = async () => {
@@ -113,7 +124,7 @@ for (const cleanup of [
       await manager.reap(id);
       const retained = join(root, "watch-output", id);
       assert.ok(await stat(retained));
-      if (cleanup === "live-startup") {
+      if (["live-startup", "live-pane"].includes(cleanup)) {
         await store.initialize();
         assert.ok(await stat(retained));
       }
