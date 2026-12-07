@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
+import { releaseWatchedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, saveSupervisorAuthentication } from "./supervisor-auth.mjs";
 import { existsSync, rmSync } from "node:fs";
@@ -396,8 +397,9 @@ export class WatchManager {
     return { watch_id: id, acknowledged_through: through };
   }
   async stop(id: string, childId?: string) {
-    this.load(id, childId);
+    const watch = this.load(id, childId);
     await writeFile(this.file(id) + ".stop", "stop", { mode: 0o600 });
+    releaseWatchedOutput(watch);
     return { watch_id: id, status: "stopping" };
   }
   async recover() {

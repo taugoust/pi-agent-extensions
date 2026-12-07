@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { sweepWatchedOutput } from "./watch-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { processStartToken } from "./tmux.ts";
 import { validatePaneIdentity } from "./external-pane.ts";
@@ -474,6 +475,20 @@ export class JobStore {
     ]);
     await this.cleanupPendingRemovals();
     await this.cleanupLegacyRemovals();
+    await this.sweepWatchedOutput();
+  }
+
+  async sweepWatchedOutput(): Promise<void> {
+    await sweepWatchedOutput(this.root, async (id: string) => {
+      if (await this.readResult(id)) return false;
+      const process = await this.readProcess(id);
+      if (!process) return false;
+      try {
+        return (await processStartToken(process.pid)) === process.startToken;
+      } catch {
+        return false;
+      }
+    });
   }
 
   async initializeRuntime(): Promise<void> {

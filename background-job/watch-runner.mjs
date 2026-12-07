@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { releaseWatchedOutput, watchOutputLocation } from "./watch-output.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -47,7 +48,13 @@ export function scanWatch(file, now = Date.now()) {
   if (!due(w, file, emit, now)) return w;
   let backlog = false;
   try {
-    const fd = openLog(w);
+    const retained = watchOutputLocation(w)?.directory;
+    const handoff = retained && fs.existsSync(path.join(retained, "removal.json"));
+    const logPath = handoff ? path.join(retained, "output.log") : w.path;
+    const positionPath = handoff
+      ? path.join(retained, "output-position.json")
+      : w.jobOutput?.position;
+    const fd = openLog(w, logPath);
     if (fd !== undefined)
       try {
         const s = fs.fstatSync(fd);
@@ -57,7 +64,7 @@ export function scanWatch(file, now = Date.now()) {
         // whole output and `start` is where this copy of the tail begins.
         let start = 0;
         if (w.jobOutput) {
-          const position = readJobOutputPosition(w.jobOutput.position, s);
+          const position = readJobOutputPosition(positionPath, s);
           if (!position) return finish(w, file, emit);
           start = position.start;
           if (w.offset < start) {
@@ -148,12 +155,14 @@ function due(w, file, emit, now) {
     w.status = "stopped";
     emit("stopped");
     saveWatch(file, w);
+    releaseWatchedOutput(w);
     return false;
   }
   if (w.deadline && now >= w.deadline) {
     w.status = "expired";
     emit("expired");
     saveWatch(file, w);
+    releaseWatchedOutput(w);
     return false;
   }
   if (w.nextPoll && now < w.nextPoll) return false;
@@ -352,18 +361,22 @@ function finish(w, file, emit, backlog = false) {
         path.dirname(directory),
         `.${path.basename(directory)}.removal.json`,
       );
-      emit("terminal", { status: fs.existsSync(receipt) ? "reaped" : "lost", exit_code: null });
+      const retained = watchOutputLocation(w)?.directory;
+      const reaped =
+        fs.existsSync(receipt) || (retained && fs.existsSync(path.join(retained, "removal.json")));
+      emit("terminal", { status: reaped ? "reaped" : "lost", exit_code: null });
       w.status = "completed";
     }
   }
   saveWatch(file, w);
+  if (w.status !== "running") releaseWatchedOutput(w);
   return w;
 }
 /** Open the watched log; a job that has not created its log yet has no output. */
-function openLog(w) {
+function openLog(w, logPath = w.path) {
   try {
     return fs.openSync(
-      w.path,
+      logPath,
       fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
     );
   } catch (error) {

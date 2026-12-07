@@ -39,7 +39,7 @@ background_sources=(
   output-hints.test.mjs lock-races.test.mjs supervised-client.mjs supervised-read.mjs
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   terminal-helper.ts release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
-  reap-watch.test.mjs reaped-watch.test.ts
+  reap-watch.test.mjs reaped-watch.test.ts watch-output.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -78,6 +78,7 @@ background_tests=(
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs reap-watch.test.mjs
+  watch-output.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"

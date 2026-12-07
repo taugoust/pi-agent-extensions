@@ -1,0 +1,111 @@
+import fs from "node:fs";
+import path from "node:path";
+
+const jobId = /^job-[0-9a-f]{24}$/;
+function names(directory) {
+  try {
+    return fs.readdirSync(directory);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+function read(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+function watches(root, id) {
+  const resultPath = path.join(root, "jobs", id, "result.json");
+  const found = [];
+  for (const owner of names(path.join(root, "watches"))) {
+    if (!/^[0-9a-f]{32}$/.test(owner)) continue;
+    const directory = path.join(root, "watches", owner);
+    for (const name of names(directory)) {
+      if (!/^watch-[0-9a-f]{24}\.json$/.test(name)) continue;
+      const file = path.join(directory, name);
+      const w = read(file);
+      if (
+        w?.status === "running" &&
+        w.jobOutput &&
+        w.resultPath === resultPath &&
+        !fs.existsSync(file + ".stop")
+      )
+        found.push({ directory, file });
+    }
+  }
+  return found;
+}
+export function retainedOutput(root, id) {
+  return path.join(root, "watch-output", id);
+}
+/** Called under the job lock before deletion. Watch files still have just one writer. */
+export function retainWatchedOutput(root, id) {
+  if (!jobId.test(id)) throw new Error("Invalid watched job ID");
+  if (watches(root, id).length === 0) return;
+  const target = retainedOutput(root, id);
+  if (fs.existsSync(path.join(target, "removal.json"))) return;
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  const source = path.join(root, "jobs", id);
+  try {
+    try {
+      fs.copyFileSync(path.join(source, "output.log"), path.join(target, "output.log"));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      fs.writeFileSync(path.join(target, "output.log"), "", { mode: 0o600 });
+    }
+    fs.chmodSync(path.join(target, "output.log"), 0o600);
+    const position = read(path.join(source, "output-position.json"));
+    if (position) {
+      const stat = fs.statSync(path.join(target, "output.log"));
+      position.inode = stat.ino;
+      position.size = stat.size;
+      fs.writeFileSync(path.join(target, "output-position.json"), JSON.stringify(position), {
+        mode: 0o600,
+      });
+    }
+    fs.writeFileSync(path.join(target, "removal.json"), JSON.stringify({ jobId: id }), {
+      mode: 0o600,
+    });
+  } catch (error) {
+    fs.rmSync(target, { recursive: true, force: true });
+    throw error;
+  }
+}
+export function watchOutputLocation(w) {
+  if (!w.jobOutput || !w.resultPath) return undefined;
+  const directory = path.dirname(w.resultPath);
+  const id = path.basename(directory);
+  if (!jobId.test(id)) return undefined;
+  const root = path.dirname(path.dirname(directory));
+  return { root, id, directory: retainedOutput(root, id) };
+}
+/** An ended or unwatched watch no longer owns the retained bytes. */
+export function releaseWatchedOutput(w) {
+  const location = watchOutputLocation(w);
+  if (!location) return;
+  if (watches(location.root, location.id).length === 0) {
+    fs.rmSync(location.directory, { recursive: true, force: true });
+  }
+}
+/** Recover abandoned handoffs without changing any watch records. */
+export async function sweepWatchedOutput(root, serviceAlive) {
+  for (const id of names(path.join(root, "watch-output"))) {
+    if (!jobId.test(id)) continue;
+    const active = watches(root, id);
+    let needed = false;
+    for (const { directory } of active) {
+      let service;
+      try {
+        service = fs.readFileSync(path.join(directory, "service"), "utf8").trim();
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      if (jobId.test(service ?? "") && (await serviceAlive(service))) needed = true;
+    }
+    if (!needed) fs.rmSync(retainedOutput(root, id), { recursive: true, force: true });
+  }
+}

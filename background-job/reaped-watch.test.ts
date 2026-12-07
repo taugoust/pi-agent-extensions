@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,9 +7,19 @@ import { JobStore } from "./store.ts";
 import { BackgroundJobManager } from "./manager.ts";
 import { WatchManager } from "./watch.ts";
 import { scanWatch } from "./watch-runner.mjs";
+import { processStartToken } from "./tmux.ts";
 
-for (const receipt of [false, true]) {
-  test(`watch finishes after job reap with receipt ${receipt}`, async () => {
+for (const cleanup of [
+  "scan",
+  "receipt",
+  "unwatch",
+  "startup",
+  "reap",
+  "multiple",
+  "live-startup",
+]) {
+  const receipt = cleanup === "receipt";
+  test(`reaped watch output is released by ${cleanup}`, async () => {
     const root = await mkdtemp(join(tmpdir(), "reaped-watch-"));
     try {
       const store = new JobStore(root);
@@ -30,6 +40,7 @@ for (const receipt of [false, true]) {
         ":",
         Buffer.alloc(0),
       );
+      await writeFile(store.path(id, "output.log"), "last line\n");
       await store.publishResult(id, {
         schemaVersion: 1,
         status: "completed",
@@ -51,18 +62,76 @@ for (const receipt of [false, true]) {
         from: "start",
         patterns: [{ name: "line", match: "line" }],
       });
+      const second =
+        cleanup === "multiple"
+          ? await watches.create(root, {
+              job_id: id,
+              from: "start",
+              patterns: [{ name: "line", match: "line" }],
+            })
+          : undefined;
+      if (cleanup === "live-startup") {
+        const serviceId = `job-${"c".repeat(24)}`;
+        await store.create(
+          {
+            ...(await store.readMetadata(id)),
+            id: serviceId,
+          },
+          ":",
+          Buffer.alloc(0),
+        );
+        await writeFile(
+          store.path(serviceId, "process.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            pid: process.pid,
+            startToken: await processStartToken(process.pid),
+            startedAt: new Date().toISOString(),
+          }),
+          { mode: 0o600 },
+        );
+      }
       if (receipt) {
         store.removeOnce = async () => {
           throw Object.assign(new Error("busy"), { code: "EBUSY" });
         };
       }
       await manager.reap(id);
+      const retained = join(root, "watch-output", id);
+      assert.ok(await stat(retained));
+      if (cleanup === "live-startup") {
+        await store.initialize();
+        assert.ok(await stat(retained));
+      }
+      if (["unwatch", "startup", "reap"].includes(cleanup)) {
+        if (cleanup === "unwatch") await watches.stop(watch.watch_id);
+        if (cleanup === "startup") await store.initialize();
+        if (cleanup === "reap")
+          await manager.reap(id).catch((error) => {
+            assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND");
+          });
+        await assert.rejects(stat(retained), { code: "ENOENT" });
+        return;
+      }
       const file = join(watches.root, `${watch.watch_id}.json`);
       const scanned = scanWatch(file, Date.now() + 10_000);
       assert.equal(scanned.status, "completed");
       const events = await watches.events(watch.watch_id, 0);
+      assert.deepEqual(
+        events.events.filter((e) => e.kind === "match").map((e) => e.text),
+        ["last line"],
+      );
       assert.equal(events.events.at(-1).kind, "terminal");
-      assert.equal(events.events.at(-1).status, receipt ? "reaped" : "lost");
+      if (second) {
+        assert.ok(await stat(retained));
+        const scannedSecond = scanWatch(
+          join(watches.root, `${second.watch_id}.json`),
+          Date.now() + 10_000,
+        );
+        assert.equal(scannedSecond.status, "completed");
+      }
+      await assert.rejects(stat(retained), { code: "ENOENT" });
+      assert.equal(events.events.at(-1).status, "reaped");
       assert.equal(
         (await watches.list(undefined, true)).filter((w) => w.status === "running").length,
         0,
