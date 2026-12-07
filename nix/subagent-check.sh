@@ -216,6 +216,7 @@ runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
+  subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
@@ -239,6 +240,7 @@ runtimeTests=(
   shared/worker-leftovers.test.ts
   subagent/native-owner-lock.test.ts
   shared/worktree-lock.test.mjs
+  shared/worktree-lock-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts

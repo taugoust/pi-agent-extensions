@@ -2922,6 +2922,7 @@ export default function (pi: ExtensionAPI) {
   );
   let tuiNative: TuiNativeManager | undefined;
   let headlessForeground: HeadlessForegroundManager | undefined;
+  let headlessActivation: Promise<HeadlessForegroundManager | undefined> | undefined;
   // Pi reloads extensions for every new session, so this instance never restarts after shutdown.
   // A session_start that Pi delivers late, after session_shutdown already ran, must not create
   // managers, leases or timers that nothing would ever release.
@@ -2948,11 +2949,12 @@ export default function (pi: ExtensionAPI) {
       return false;
     }
   };
-  const headlessNative = (ctx: any) => {
+  const headlessNative = async (ctx: any) => {
     if (extensionShutDown) return undefined;
     if (process.platform !== "linux" || isHeadlessWorkerRuntime(ctx)) return undefined;
+    if (headlessActivation) return headlessActivation;
     if (!headlessForeground) {
-      headlessForeground = new HeadlessForegroundManager(
+      const manager = new HeadlessForegroundManager(
         nativeTuiStateRoot(process.env, os.homedir()),
         nativeDisposition,
         () => {
@@ -2976,8 +2978,20 @@ export default function (pi: ExtensionAPI) {
             readInheritedSessionRoutingProfile(ctx),
           ),
       );
-      headlessForeground.activate(stableSessionId(ctx));
-      (globalThis as any)[FOREGROUND_TASKS_KEY] = headlessForeground.service();
+      headlessActivation = Promise.resolve(manager.activate(stableSessionId(ctx)))
+        .then(async () => {
+          if (extensionShutDown) {
+            await manager.shutdown(true);
+            return undefined;
+          }
+          headlessForeground = manager;
+          (globalThis as any)[FOREGROUND_TASKS_KEY] = manager.service();
+          return manager;
+        })
+        .finally(() => {
+          headlessActivation = undefined;
+        });
+      return headlessActivation;
     }
     return headlessForeground;
   };
@@ -3644,7 +3658,8 @@ export default function (pi: ExtensionAPI) {
       const headlessWorker = isHeadlessWorkerRuntime(ctx);
       const native = headlessWorker ? undefined : nativeTui(ctx);
       const foreground =
-        !headlessWorker && process.platform === "linux" ? headlessNative(ctx) : undefined;
+        !headlessWorker && process.platform === "linux" ? await headlessNative(ctx) : undefined;
+      if (extensionShutDown || generation !== sessionGeneration || lifecycleClosing) return;
       (globalThis as any).__paeLocalSubagentControllerV1 = {
         protocol: 1,
         sessionId,
@@ -4081,6 +4096,7 @@ export default function (pi: ExtensionAPI) {
     const foregroundService = (globalThis as any)[FOREGROUND_TASKS_KEY];
     if (foregroundService?.sessionId === activeSessionId)
       delete (globalThis as any)[FOREGROUND_TASKS_KEY];
+    await headlessActivation?.catch(() => undefined);
     await headlessForeground?.shutdown(true);
     headlessForeground = undefined;
     if (typeof releaseOperator === "function") releaseOperator();
@@ -4351,7 +4367,7 @@ export default function (pi: ExtensionAPI) {
         const legacy = await backgroundManager.list(owner, 1000);
         const native = process.platform === "linux" ? nativeTui(ctx) : undefined;
         const tui = await native?.operation({ operation: "list", limit: 1000 }, owner, signal);
-        const headless = (await headlessNative(ctx)?.waitGroups(owner)) ?? [];
+        const headless = (await (await headlessNative(ctx))?.waitGroups(owner)) ?? [];
         let groups = [
           ...(tui?.details.groups ?? []),
           ...headless,
@@ -4478,7 +4494,7 @@ export default function (pi: ExtensionAPI) {
             );
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
         }
-        const foreground = await headlessNative(ctx)?.operation(params, owner, signal);
+        const foreground = await (await headlessNative(ctx))?.operation(params, owner, signal);
         if ((params.operation === "list" || params.operation === "tasks") && foreground) {
           const native = nativeTui(ctx)!;
           const result = await native.operation(params, owner, signal);
@@ -5204,11 +5220,9 @@ export default function (pi: ExtensionAPI) {
           }
           if (params.operation) {
             if (params.operation === "list" || params.operation === "tasks") {
-              const foregroundOperation = await headlessNative(ctx)?.operation(
-                params,
-                stableSessionId(ctx),
-                signal,
-              );
+              const foregroundOperation = await (
+                await headlessNative(ctx)
+              )?.operation(params, stableSessionId(ctx), signal);
               const tuiOperation = await nativeTui(ctx)!.operation(
                 params,
                 stableSessionId(ctx),
@@ -5235,11 +5249,9 @@ export default function (pi: ExtensionAPI) {
                 };
               return foregroundOperation ?? tuiOperation;
             }
-            const foregroundOperation = await headlessNative(ctx)?.operation(
-              params,
-              stableSessionId(ctx),
-              signal,
-            );
+            const foregroundOperation = await (
+              await headlessNative(ctx)
+            )?.operation(params, stableSessionId(ctx), signal);
             if (foregroundOperation !== undefined) return foregroundOperation;
             return await nativeTui(ctx)!.operation(params, stableSessionId(ctx), signal);
           }
@@ -5253,7 +5265,7 @@ export default function (pi: ExtensionAPI) {
             );
           if (isHeadlessWorkerRuntime(ctx))
             throw new Error("Headless foreground helpers cannot delegate further");
-          const headless = headlessNative(ctx);
+          const headless = await headlessNative(ctx);
           if (!headless)
             throw new Error("Headless foreground runtime unavailable. Refusing tmux fallback");
           return await headless.launch(params, stableSessionId(ctx), ctx.cwd, signal, onUpdate);

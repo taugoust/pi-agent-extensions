@@ -10,6 +10,19 @@ two is wrong.
 `system` and `systemScenarios`, so they can be imported alongside the lifecycle model. Run the
 checks with `nix develop .#quint --command node spec/system/check.mjs`.
 
+## Headless service ownership
+
+The system tracks distinct controller and process identities per session, along with bounded reload
+progress. Service availability is derived from a usable controller whose owning process is live.
+`headlessBeginReload` and `headlessCompleteReload` model a reload across process identities.
+`headlessReloadRestartsProcessTest` checks that the replacement process becomes usable without
+displacing another live owner. The focused refinement in `refines/headless-owner.qnt` checks named
+concrete edges and projects reloads into the system's exclusivity and availability invariants.
+Shutdown, the release gap and replacement activation remain separate edges. The runner also checks
+that bounded stale-lock recovery produces a system-visible usable service and that a live foreign
+owner is not displaced. Process IDs abstract `(pid, token)` incarnations. Reuse of a numeric PID
+with a new token is outside this bounded model.
+
 ## Actors
 
 - **The user** may do anything after confirming. No guard blocks the user.
