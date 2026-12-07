@@ -31,6 +31,7 @@ background_sources=(
   index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs
   legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
+  reader-gate-machine.ts reader-gate-machine.test.mjs
   types.ts
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
@@ -93,6 +94,8 @@ node --test "$outdir/background-job/reaped-watch.test.js"
 node "$outdir/background-job/supervisor-auth.test.mjs"
 cp "$srcdir/background-job/owned-lock-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/owned-lock-machine.test.mjs"
+cp "$srcdir/background-job/reader-gate-machine.test.mjs" "$outdir/background-job/"
+node "$outdir/background-job/reader-gate-machine.test.mjs"
 node "$outdir/background-job/lock-races.test.mjs"
 cp "$srcdir/background-job/identity-race.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/identity-race.test.mjs"
