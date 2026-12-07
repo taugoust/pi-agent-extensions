@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { tryWorktreeLock } from "./worktree-lock.ts";
+import { allocationStep, type AllocationState } from "./worktree-lock-machine.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -558,15 +559,21 @@ async function acquireMemoryAllocation(
   });
   const tail = previous.catch(() => undefined).then(() => gate);
   repositoryAllocations.set(repository, tail);
+  let allocation: AllocationState = "waiting";
   const release = () => {
+    const result = allocationStep(allocation, { type: "release" });
+    if (!result.ok) return;
+    allocation = result.state;
     unlock();
     if (repositoryAllocations.get(repository) === tail) repositoryAllocations.delete(repository);
   };
   try {
     await waitForAllocation(previous, signal);
     signal?.throwIfAborted();
+    allocation = allocationStep(allocation, { type: "grant" }).state;
     return release;
   } catch (error) {
+    allocation = allocationStep(allocation, { type: "cancel" }).state;
     // Keep this placeholder chained until its predecessor settles; later waiters cannot pass it.
     void previous.then(release, release);
     throw error;

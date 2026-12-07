@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { processOwnerIdentity, processOwnerIsLive } from "./process-owner.ts";
+import { step } from "./worktree-lock-machine.ts";
 
 function privateDirectory(stat: Awaited<ReturnType<typeof fs.lstat>>) {
   return (
@@ -24,6 +25,8 @@ async function removeVacantLock(lock: string) {
 /** Publish a complete owner before exposing the lock. Never infer death from lock age. */
 export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void>) | undefined> {
   for (let retry = 0; retry < 4; retry++) {
+    const candidateState = step("free", { type: "acquire" });
+    if (!candidateState.ok) return undefined;
     const nonce = randomBytes(16).toString("hex");
     const name = `owner-${nonce}`;
     const candidate = `${lock}.candidate-${nonce}`;
@@ -49,14 +52,23 @@ export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void
         }
         await fs.rename(candidate, lock);
         const identity = await fs.lstat(lock);
+        const published = step(candidateState.state, { type: "publish" });
+        if (!published.ok) throw new Error("Invalid lock publication");
         return async () => {
           const current = await fs.lstat(lock);
           if (
-            !privateDirectory(current) ||
-            current.dev !== identity.dev ||
-            current.ino !== identity.ino ||
-            current.birthtimeMs !== identity.birthtimeMs ||
-            (await fs.readFile(join(lock, name), "utf8")) !== contents
+            !step(published.state, {
+              type: "release",
+              privateDirectory: privateDirectory(current),
+              expected: identity,
+              current,
+              contentsMatch:
+                privateDirectory(current) &&
+                current.dev === identity.dev &&
+                current.ino === identity.ino &&
+                current.birthtimeMs === identity.birthtimeMs &&
+                (await fs.readFile(join(lock, name), "utf8")) === contents,
+            }).ok
           )
             throw new Error(`Worktree lock identity changed. Inspect ${lock}`);
           await fs.unlink(join(lock, name));
@@ -104,11 +116,19 @@ export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void
     }
     if (names[0] !== `owner-${record.nonce}`)
       throw new Error(`Worktree lock owner changed. Inspect ${lock}`);
-    if (processOwnerIsLive(record)) return undefined;
+    const proof = step(candidateState.state, {
+      type: "proof",
+      proof: processOwnerIsLive(record) ? "unknown" : "dead",
+    });
+    if (!proof.ok) return undefined;
     // Move the unique owner file, not the directory. A losing contender must never move
     // a replacement lock belonging to a new live holder.
     const retired = `${lock}.retired-${nonce}`;
-    if ((await fs.readFile(path, "utf8").catch(() => undefined)) !== priorContents) continue;
+    const retirement = step(proof.state, {
+      type: "retire",
+      contentsMatch: (await fs.readFile(path, "utf8").catch(() => undefined)) === priorContents,
+    });
+    if (!retirement.ok) continue;
     try {
       await fs.rename(path, retired);
     } catch (error: any) {
@@ -120,6 +140,7 @@ export async function tryWorktreeLock(lock: string): Promise<(() => Promise<void
     } finally {
       await fs.unlink(retired);
     }
+    step(retirement.state, { type: "removed" });
   }
   return undefined;
 }
