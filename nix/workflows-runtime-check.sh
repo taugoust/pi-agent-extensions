@@ -35,9 +35,12 @@ tests=(
   workflows/goal-planning.test.ts
   workflows/goal-review.test.ts
   workflows/goal-review-worker.test.ts
+  workflows/goal-review-registration-machine.test.ts
   questionnaire/goal-attachments.test.mjs
   workflows/delegated-child.test.mjs
   workflows/goal-limits.test.mjs
+  workflows/goal/workflow-mutex-machine.test.ts
+  workflows/goal/managed-run-machine.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/delegated-restore.test.mjs
