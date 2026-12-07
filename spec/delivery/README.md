@@ -22,18 +22,21 @@ The three properties the model is built around:
 
 ## Files
 
-| File             | What it holds                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------- |
-| `state.qnt`      | Types, the whole state in one record, reading the session log, and `norm`             |
-| `hub.qnt`        | The hub: offer, notice, consume, dispatch, persist, turns, branch moves, holds        |
-| `broker.qnt`     | The brokers: request, reply, cancel, drop, escalation, replacement, rebinding         |
-| `process.qnt`    | Crash, restart and reload of the coordinator's Pi process                             |
-| `recovery.qnt`   | The progress procedure, as a pure function                                            |
-| `delivery.qnt`   | The state variable, every move, the focused steps, the safety rules and the witnesses |
-| `scenarios.qnt`  | Step-by-step stories, including one for each bug found                                |
-| `mutations.json` | Broken guards the checks must catch                                                   |
-| `check.mjs`      | Runs all model checks                                                                 |
-| `diff/`          | The differential test against the real hub and brokers                                |
+| File                           | What it holds                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------- |
+| `state.qnt`                    | Types, the whole state in one record, reading the session log, and `norm`             |
+| `hub.qnt`                      | The hub: offer, notice, consume, dispatch, persist, turns, branch moves, holds        |
+| `broker.qnt`                   | The brokers: request, reply, cancel, drop, escalation, replacement, rebinding         |
+| `process.qnt`                  | Crash, restart and reload of the coordinator's Pi process                             |
+| `recovery.qnt`                 | The progress procedure, as a pure function                                            |
+| `delivery.qnt`                 | The state variable, every move, the focused steps, the safety rules and the witnesses |
+| `scenarios.qnt`                | Step-by-step stories, including one for each bug found                                |
+| `mutations.json`               | Broken guards the checks must catch                                                   |
+| `check.mjs`                    | Runs all model checks                                                                 |
+| `headless-owner.qnt`           | Focused manager, process identity and lock ownership machine                          |
+| `headless-owner-scenarios.qnt` | Non-atomic reload and owner recovery stories                                          |
+| `headless-owner-conformance/`  | Real manager and lock-file trace replay with isolated processes                       |
+| `diff/`                        | The differential test against the real hub and brokers                                |
 
 Every move is a pair of pure functions, `canX` (the guard) and `doX` (the effect).
 
@@ -53,6 +56,32 @@ Every move is a pair of pure functions, `canX` (the guard) and `doX` (the effect
 The coordinator's Pi process can crash and restart, or reload its extensions in place. Each restart
 and reload starts a new owner epoch. R and the worker don't crash, but the worker's connection can
 die and the worker can give up.
+
+## Headless foreground owner
+
+`headless-owner.qnt` is a focused machine for the headless foreground manager's lock ownership. Its
+scenarios separate activation of a new extension instance from completion of the old instance's
+shutdown. The explicit manager instances, process `(pid, token)` identities and lock records make
+same-process stale-lock recovery distinct from takeover of a live manager or a foreign process. The
+stale-self scenario reclaims and publishes the replacement in one guarded edge. Reload starts the
+new manager while the old shutdown is still closing, then models shutdown's lock release separately
+from the pending activation retry. A foreign process can claim that real gap. The replacement then
+refuses without displacing the foreign lock. The deterministic recovery-distance invariant bounds
+own-service recovery at two steps when no live foreign owner blocks it. `serviceReady` means a
+usable manager owns the session. A foreign owner can defer the own-reload obligation, but never
+satisfies recovery of the new owner.
+
+`headless-owner-conformance/` replays every edge from scenario traces, seeded random walks and a
+stale-self witness against real `HeadlessForegroundManager.activate()` and `shutdown()` calls and
+the lock file. The driver compares manager, process, lock, session and service-ready projections
+after each edge. It also starts a competing manager in a second OS process over the same isolated
+lock path. The default conformance run is mutation-free. Run
+`node spec/delivery/headless-owner-conformance/sensitivity.mjs` separately to apply its local
+manifest and report caught mutations.
+
+The main delivery machine still models hub and broker reload atomically. It does not expose their
+ordering interaction with split extension shutdown and activation. Follow-up work is tracked in
+[issue #499](https://github.com/taugoust/pi-agent-extensions/issues/499).
 
 ## Wakes
 
