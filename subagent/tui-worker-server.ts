@@ -1563,6 +1563,7 @@ export class TuiWorkerServer {
           this.verificationFlight !== undefined
         )
           return fail("busy", "Exit refused while the worker is busy");
+        this.closing = true;
         this.event("closing");
         setTimeout(() => this.adapter.shutdown(), 25);
         break;
