@@ -45,6 +45,8 @@ sources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
   subagent/native-rpc-machine.ts
@@ -89,6 +91,7 @@ compileSources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
   subagent/native-rpc-machine.test.ts
@@ -152,6 +155,7 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
+node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
 node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
