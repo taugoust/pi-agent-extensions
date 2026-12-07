@@ -58,6 +58,10 @@ sources=(
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -104,6 +108,8 @@ compileSources=(
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -159,6 +165,8 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
+node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"

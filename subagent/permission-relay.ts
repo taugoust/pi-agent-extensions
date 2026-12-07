@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { initialPermissionRelayState, stepPermissionRelay } from "./permission-relay-machine.ts";
 import {
   SUBAGENT_PERMISSION_AUTHORITY_ABI,
   SUBAGENT_PERMISSION_MAX_COMMAND_BYTES,
@@ -22,7 +23,7 @@ import {
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 
 type JsonObject = Record<string, unknown>;
-type PendingRequest = { controller: AbortController; responded: boolean };
+type PendingRequest = { controller: AbortController };
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
@@ -125,13 +126,11 @@ export class NativeSubagentPermissionRelay {
   private readonly expectedCwd: string;
   private readonly tools: string[];
   private readonly pending = new Map<string, PendingRequest>();
-  private readonly seen = new Set<string>();
+  private protocol = initialPermissionRelayState;
   private socket?: net.Socket;
   private buffer = Buffer.alloc(0);
   private expectedPid?: number;
   private expectedStartToken?: string;
-  private hello = false;
-  private closed = false;
   private readySettled = false;
   private failureSettled = false;
   private gracefulSettled = false;
@@ -326,8 +325,9 @@ export class NativeSubagentPermissionRelay {
     reason: Error = new Error("native subagent permission relay closed"),
     reportFailure = true,
   ): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.protocol.closed) return;
+    const effects = this.transition({ type: "close" });
+    for (const effect of effects) this.pending.get(effect.id)?.controller.abort(reason);
     if (this.handshakeTimer) clearTimeout(this.handshakeTimer);
     this.handshakeTimer = undefined;
     if (this.parentSignal && this.parentAbort)
@@ -335,7 +335,6 @@ export class NativeSubagentPermissionRelay {
     this.authority.revoked.removeEventListener("abort", this.authorityRevoked);
     this.parentSignal = undefined;
     this.parentAbort = undefined;
-    for (const pending of this.pending.values()) pending.controller.abort(reason);
     this.pending.clear();
     try {
       this.socket?.destroy();
@@ -368,7 +367,7 @@ export class NativeSubagentPermissionRelay {
   }
 
   private accept(socket: net.Socket): void {
-    if (this.closed || this.socket) {
+    if (this.protocol.closed || this.socket) {
       socket.destroy();
       return;
     }
@@ -379,12 +378,13 @@ export class NativeSubagentPermissionRelay {
       this.close(new Error(`native subagent permission relay transport failed: ${error.message}`)),
     );
     socket.on("close", () => {
-      if (!this.closed) this.close(new Error("native subagent permission proxy disconnected"));
+      if (!this.protocol.closed)
+        this.close(new Error("native subagent permission proxy disconnected"));
     });
   }
 
   private receive(chunk: Buffer): void {
-    if (this.closed || chunk.length === 0) return;
+    if (this.protocol.closed || chunk.length === 0) return;
     if (this.buffer.length + chunk.length > SUBAGENT_PERMISSION_MAX_FRAME_BYTES + 1) {
       this.close(new Error("native subagent permission relay receive buffer is oversized"));
       return;
@@ -407,14 +407,14 @@ export class NativeSubagentPermissionRelay {
         );
         return;
       }
-      if (this.closed) return;
+      if (this.protocol.closed) return;
     }
   }
 
   private handleFrame(frame: JsonObject): void {
     if (frame.v !== SUBAGENT_PERMISSION_PROTOCOL_VERSION || typeof frame.type !== "string")
       throw new Error("invalid envelope");
-    if (!this.hello) {
+    if (!this.protocol.hello) {
       exactKeys(frame, ["v", "type", "token", "subagent_id", "pid"]);
       if (frame.type !== "hello") throw new Error("first frame is not hello");
       const token = requiredString(frame.token, "token", 64);
@@ -433,7 +433,7 @@ export class NativeSubagentPermissionRelay {
       )
         throw new Error("child PID does not match");
       this.verifyChildIdentity();
-      this.hello = true;
+      this.transition({ type: "hello" });
       this.retireListener();
       void this.send({
         v: 1,
@@ -442,7 +442,7 @@ export class NativeSubagentPermissionRelay {
         tools: this.tools,
       })
         .then(() => {
-          if (this.closed || this.readySettled) return;
+          if (this.protocol.closed || this.readySettled) return;
           this.readySettled = true;
           if (this.handshakeTimer) clearTimeout(this.handshakeTimer);
           this.handshakeTimer = undefined;
@@ -454,7 +454,7 @@ export class NativeSubagentPermissionRelay {
 
     if (frame.type === "goodbye") {
       exactKeys(frame, ["v", "type"]);
-      if (this.pending.size > 0) throw new Error("goodbye received with a pending authorization");
+      this.transition({ type: "goodbye" });
       if (!this.gracefulSettled) {
         this.gracefulSettled = true;
         this.resolveGraceful();
@@ -466,16 +466,14 @@ export class NativeSubagentPermissionRelay {
     if (frame.type === "cancel") {
       exactKeys(frame, ["v", "type", "id"]);
       const id = requiredString(frame.id, "request id", SUBAGENT_PERMISSION_MAX_ID_BYTES);
-      const pending = this.pending.get(id);
+      const effects = this.transition({ type: "cancel", id });
+      const pending = effects.some((effect) => effect.type === "abort" && effect.id === id)
+        ? this.pending.get(id)
+        : undefined;
       // Cancellation may race the write callback for an already completed
       // decision. Ignore that known late frame; replying twice would corrupt
       // the next request on this sequential connection.
-      if (!pending) {
-        if (this.seen.has(id)) return;
-        throw new Error("cancellation has no known request");
-      }
-      if (pending.responded) return;
-      pending.responded = true;
+      if (!pending) return;
       pending.controller.abort(new Error("native subagent tool call was aborted"));
       this.pending.delete(id);
       void this.send({
@@ -491,15 +489,20 @@ export class NativeSubagentPermissionRelay {
 
     exactKeys(frame, ["v", "type", "id", "kind", "command", "cwd", "tool_call_id"]);
     if (frame.type !== "authorize" || frame.kind !== "bash") throw new Error("unsupported request");
-    if (this.seen.size >= SUBAGENT_PERMISSION_MAX_REQUESTS)
-      throw new Error("request limit exceeded");
-    if (this.pending.size > 0) throw new Error("concurrent authorization request");
     const id = requiredString(frame.id, "request id", SUBAGENT_PERMISSION_MAX_ID_BYTES);
-    if (this.seen.has(id)) throw new Error("duplicate request id");
+    this.transition({
+      type: "admit",
+      id,
+      requestLimit: SUBAGENT_PERMISSION_MAX_REQUESTS,
+    });
     const command = requiredString(frame.command, "command", SUBAGENT_PERMISSION_MAX_COMMAND_BYTES);
     const cwd = requiredString(frame.cwd, "cwd", SUBAGENT_PERMISSION_MAX_CWD_BYTES, true);
-    if (cwd !== this.expectedCwd)
-      throw new Error("child working directory does not match launch cwd");
+    this.transition({
+      type: "authorize",
+      id,
+      cwdMatches: cwd === this.expectedCwd,
+      requestLimit: SUBAGENT_PERMISSION_MAX_REQUESTS,
+    });
     const childToolCallId = requiredString(
       frame.tool_call_id,
       "tool call id",
@@ -511,8 +514,7 @@ export class NativeSubagentPermissionRelay {
       .update(childToolCallId)
       .digest("hex")}`;
     this.verifyChildIdentity();
-    this.seen.add(id);
-    const pending: PendingRequest = { controller: new AbortController(), responded: false };
+    const pending: PendingRequest = { controller: new AbortController() };
     this.pending.set(id, pending);
     void this.authorize(id, pending, { command, cwd, toolCallId });
   }
@@ -538,7 +540,7 @@ export class NativeSubagentPermissionRelay {
         SUBAGENT_PERMISSION_MAX_REASON_BYTES,
       );
       if (allowed) this.verifyChildIdentity();
-      if (this.closed || pending.responded || this.pending.get(id) !== pending) {
+      if (!this.canRespond(id)) {
         this.authority.abandon(prepared.ticket);
         return;
       }
@@ -550,7 +552,7 @@ export class NativeSubagentPermissionRelay {
           "parent AgentSH Permission Gate changed its prepared authorization during commit",
         );
       }
-      pending.responded = true;
+      this.transition({ type: "responded", id });
       this.pending.delete(id);
       // commit() and socket.write() deliberately occur in the same JavaScript
       // turn, with no await that could let reload cross an allow decision.
@@ -563,8 +565,8 @@ export class NativeSubagentPermissionRelay {
     } catch (error) {
       if (prepared) this.authority.abandon(prepared.ticket);
       const fatalError = asError(error);
-      if (this.closed || pending.responded || this.pending.get(id) !== pending) return;
-      pending.responded = true;
+      if (!this.canRespond(id)) return;
+      this.transition({ type: "responded", id });
       this.pending.delete(id);
       try {
         await this.send({
@@ -584,6 +586,18 @@ export class NativeSubagentPermissionRelay {
       }
       this.close(fatalError);
     }
+  }
+
+  private transition(event: Parameters<typeof stepPermissionRelay>[1]) {
+    const result = stepPermissionRelay(this.protocol, event);
+    if ("rejection" in result) throw new Error(result.rejection.message);
+    this.protocol = result.state;
+    return result.effects ?? [];
+  }
+
+  private canRespond(id: string): boolean {
+    const result = stepPermissionRelay(this.protocol, { type: "can-respond", id });
+    return !("rejection" in result);
   }
 
   private verifyChildIdentity(): void {
@@ -617,7 +631,7 @@ export class NativeSubagentPermissionRelay {
   }
 
   private sendFrame(frame: Buffer): Promise<void> {
-    if (this.closed || !this.socket || this.socket.destroyed) {
+    if (this.protocol.closed || !this.socket || this.socket.destroyed) {
       return Promise.reject(new Error("native subagent permission relay is unavailable"));
     }
     return new Promise<void>((resolve, reject) => {
