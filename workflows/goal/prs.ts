@@ -1,5 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
+import { step, MAX_GOAL_PRS, commitOid } from "./pr-record-machine.ts";
+export { commitOid, withHead, MAX_GOAL_PRS } from "./pr-record-machine.ts";
 
 /** A pull or merge request that a goal produced. Its state comes from `forge-pr`. */
 export interface GoalPr {
@@ -42,15 +44,9 @@ export interface PrEvent {
   [key: string]: unknown;
 }
 
-export const MAX_GOAL_PRS = 50;
 const CHECK_TIMEOUT_MS = 120_000;
 const PR_URL = /^https:\/\/([^/]+)\/(.+?)\/(?:pull|-\/merge_requests)\/(\d+)\/?$/;
 const PR_REF = /^([a-z0-9.-]+\.[a-z]{2,})\/([^#\s]+\/[^#\s]+)#(\d+)$/i;
-
-/** A full commit id, as forge-pr reports a PR's head. */
-export function commitOid(value: unknown): string | undefined {
-  return typeof value === "string" && /^[a-f0-9]{40,64}$/.test(value) ? value : undefined;
-}
 
 /** The forge-pr executable. Tests point this at a fixture. */
 const forgePrBin = () => process.env.PI_FORGE_PR_BIN || "forge-pr";
@@ -152,42 +148,31 @@ export function checkPr(
 }
 
 export function prFromCheck(ref: string, check: PrCheck, previous?: GoalPr): GoalPr {
-  const pr: GoalPr = {
-    ref,
-    url: check.pr,
-    title: check.title ?? previous?.title,
-    branch: check.branch ?? previous?.branch,
-    state: check.state,
-    ci: check.ci ?? previous?.ci ?? null,
-    checkedAt: Date.now(),
-  };
-  return withHead(pr, check.head);
+  const result = step(
+    { prs: previous ? [previous] : [] },
+    {
+      type: "record",
+      ref,
+      check,
+      at: Date.now(),
+    },
+  );
+  if (!result.accepted) throw new Error(result.reason);
+  return result.state.prs[0];
 }
 
-/** The PR at this head. A head that isn't a commit id leaves the head unknown, never at an
- * older commit. */
-export function withHead(pr: GoalPr, head: unknown): GoalPr {
-  const { head: _previous, ...rest } = pr;
-  const commit = commitOid(head);
-  return commit ? { ...rest, head: commit } : rest;
-}
-
-/** How a watch event changes a PR's stored state, if at all. */
+/** Apply a forge observation using a shell-supplied timestamp. */
 export function applyPrEvent(pr: GoalPr, event: PrEvent): GoalPr | undefined {
-  switch (event.event) {
-    case "merged":
-      return { ...pr, state: "merged", checkedAt: Date.now() };
-    case "closed":
-      return { ...pr, state: "closed", checkedAt: Date.now() };
-    case "ci-green":
-      return { ...pr, ci: "green", checkedAt: Date.now() };
-    case "ci-failed":
-      return { ...pr, ci: "failed", checkedAt: Date.now() };
-    case "push":
-      return withHead({ ...pr, ci: "pending", checkedAt: Date.now() }, event.head);
-    default:
-      return undefined;
-  }
+  const result = step(
+    { prs: [pr] },
+    {
+      type: "observe",
+      ref: pr.ref,
+      observation: event,
+      at: Date.now(),
+    },
+  );
+  return result.accepted ? result.state.prs[0] : undefined;
 }
 
 /** Events that only refresh the stored PR. A push marks CI pending; the coordinator learns the

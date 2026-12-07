@@ -40,6 +40,7 @@ tests=(
   workflows/goal-limits.test.mjs
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
+  workflows/goal/pr-record-machine.test.ts
   workflows/delegated-restore.test.mjs
   subagent/goal-policy.test.ts
   subagent/coordinator-role.test.ts
