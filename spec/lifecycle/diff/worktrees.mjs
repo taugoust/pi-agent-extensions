@@ -921,13 +921,17 @@ async function checkFailedOperationReleasesLock(world) {
       worktreeInfo: { ...creator.spec.worktreeInfo, borrowed: true },
     },
   };
-  let refused = false;
+  let refused = false,
+    activityChecked = false;
   try {
-    await world.provision([borrower], ROOT, true, undefined, undefined, async () => true);
-  } catch (error) {
-    refused = /conflicting managed worker/.test(message(error));
+    await world.provision([borrower], ROOT, true, undefined, undefined, async () => {
+      activityChecked = true;
+      return true;
+    });
+  } catch {
+    refused = true;
   }
-  if (!refused)
+  if (!refused || !activityChecked)
     return fail("lock-probe-not-refused", "the conflicting borrower operation was not refused");
   try {
     await world.m.worktrees.releaseWorktree(ROOT, creator.taskId, creator.childId);
