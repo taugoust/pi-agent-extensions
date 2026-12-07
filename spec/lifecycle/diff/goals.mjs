@@ -273,13 +273,12 @@ class Replay {
     // Keep the real registry as the lifecycle oracle, including restart reconciliation.
     const restored = goalStep(initialState(), {
       type: "restore",
-      intents: [...this.registry.pending.values()],
+      intents: this.registry.machine.intents.map((item) => item.intent),
     });
     if (!restored.ok) throw new Error("Intent restore rejected");
     const admission = goalStep(restored.state, {
       type: "admit",
       request: { action: "goals.edit", expectedGoalId: entry.id },
-      retryablePause: false,
     });
     if (admission.ok === (this.registry.blockedReason(entry.id) !== null))
       throw new Error("Reducer and registry intent admission disagree");
