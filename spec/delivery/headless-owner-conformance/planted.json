@@ -4,12 +4,9 @@
     "scenario": "staleSelfLockIsRecoveredTest",
     "source": "origin/main:subagent/headless-foreground.ts",
     "fallbackMutation": {
-      "file": "subagent/headless-foreground.ts",
-      "find": [
-        "this.processToken(prior.pid) === prior.token &&",
-        "            !(prior.pid === process.pid && prior.token === this.ownerToken)"
-      ],
-      "replace": "this.processToken(prior.pid) === prior.token"
+      "file": "subagent/headless-owner-machine.ts",
+      "find": "event.proof === \"alive\" && !event.selfIdentity",
+      "replace": "event.proof === \"alive\""
     },
     "expectedRules": [
       "recoverOwnService:action-refused",
@@ -24,14 +21,13 @@
     "scenario": "activeOldManagerCannotBeTakenOverTest",
     "source": "isolated mutation of current headless-foreground.ts",
     "mutation": {
-      "file": "subagent/headless-foreground.ts",
+      "file": "subagent/headless-owner-machine.ts",
       "find": [
-        "    const registered = ownerRegistry.get(lock);",
-        "    if (registered) {",
-        "      if (registered.closing) return this.awaitOwnerShutdown(owner, registered.closing);",
-        "      if (registered.manager === this) return;",
-        "      throw new Error(\"Another live parent owns this session's headless task service\");",
-        "    }",
+        "      if (event.registered !== \"absent\") {",
+        "        if (event.registered === \"closing\") return accept(state, \"wait\");",
+        "        if (event.registered === \"self\") return accept(state, \"none\");",
+        "        return reject(occupied);",
+        "      }",
         ""
       ],
       "replace": ""
