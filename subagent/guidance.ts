@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
+import { step, type Event } from "./guidance-machine.ts";
 import { createServer, createConnection, type Server, type Socket } from "node:net";
 import {
   chmodSync,
@@ -284,15 +285,23 @@ export class GuidanceBroker {
       this.records = saved.records;
       for (const record of this.records)
         if (record.status === "pending") {
-          record.status = "unavailable";
-          record.reason = "Owner runtime replaced. Old waiter cannot be recovered";
-          record.revision++;
+          this.transition(record, {
+            type: "end",
+            status: "unavailable",
+            reason: "Owner runtime replaced. Old waiter cannot be recovered",
+          });
         }
       this.persist();
     } catch (error) {
       unlinkSync(this.lockFile);
       throw error;
     }
+  }
+  private transition(record: GuidanceRecord, event: Event) {
+    const result = step(record, event);
+    if (!result.ok) throw new Error(result.reason);
+    for (const key of Object.keys(record)) delete (record as any)[key];
+    Object.assign(record, result.state);
   }
   private persist() {
     atomicPrivateJson(this.file, { version: 1, records: this.records });
@@ -480,12 +489,14 @@ export class GuidanceBroker {
       input: structuredClone(frame.input),
       status: "pending",
     };
+    const created = step(undefined, { type: "request", record });
+    if (!created.ok || !created.state) throw new Error("Request creation rejected");
+    Object.assign(record, created.state);
     this.records.push(record);
     try {
       this.persist();
     } catch (error) {
-      record.status = "unavailable";
-      record.reason = "Request persistence failed";
+      this.transition(record, { type: "durability-failed", reason: "Request persistence failed" });
       throw error;
     }
     const abort = new AbortController();
@@ -568,43 +579,27 @@ export class GuidanceBroker {
     text(replyId, 128);
     const record = this.locate(target),
       digest = fingerprint({ target, answer });
-    if (record.receipt) {
-      if (
-        record.status !== "answered" &&
-        !(
-          record.status === "cancelled" &&
-          record.receipt.answer.kind === "human" &&
-          record.receipt.answer.answer.cancelled
-        )
-      )
-        throw new Error("Guidance receipt unavailable. Inspect retained state, never replay");
-      if (record.receipt.replyId === replyId && record.receipt.fingerprint === digest)
-        return structuredClone(record);
-      throw new Error("Conflicting or duplicate guidance answer");
-    }
-    if (
-      record.ownerRuntimeEpoch !== this.epoch ||
-      record.revision !== target.expectedRevision ||
-      record.status !== "pending" ||
-      !this.waiters.has(record.requestId)
-    )
-      throw new Error("Stale revision or unavailable guidance waiter");
-    record.status = answer.kind === "human" && answer.answer.cancelled ? "cancelled" : "answered";
-    record.revision++;
-    record.receipt = {
+    const retry = !!record.receipt;
+    this.transition(record, {
+      type: "settle",
+      target,
       replyId,
       fingerprint: digest,
-      answer: structuredClone(answer),
-      revision: target.expectedRevision,
+      answer,
+      epoch: this.epoch,
+      live: this.waiters.has(record.requestId),
       at: new Date().toISOString(),
-    };
+    });
+    if (retry) return structuredClone(record);
     try {
       this.persist();
     } catch (error) {
       // A rename may have committed even if fsync failed. Do not roll back and
       // accept a different answer, or claim the lost waiter consumed a receipt.
-      record.status = "unavailable";
-      record.reason = "Receipt durability uncertain. No automatic replay";
+      this.transition(record, {
+        type: "durability-failed",
+        reason: "Receipt durability uncertain. No automatic replay",
+      });
       const waiter = this.waiters.get(record.requestId);
       this.waiters.delete(record.requestId);
       waiter?.abort.abort();
@@ -632,10 +627,17 @@ export class GuidanceBroker {
     try {
       // Retain the exact upstream request link before its own durable notification.
       // Each explicit new escalation has a new identity; transport never retries.
-      record.forwarded = {
-        requestId: `guidance:${nonce()}`,
-        ...(this.upstream.scope ? { scope: structuredClone(this.upstream.scope) } : {}),
-      };
+      this.transition(record, {
+        type: "forward",
+        target,
+        epoch: this.epoch,
+        available: !!this.upstream,
+        inFlight: false,
+        forwarded: {
+          requestId: `guidance:${nonce()}`,
+          ...(this.upstream.scope ? { scope: structuredClone(this.upstream.scope) } : {}),
+        },
+      });
       this.persist();
       const waiterSignal = this.waiters.get(record.requestId)!.abort.signal;
       const answer = await this.upstream(
@@ -655,7 +657,7 @@ export class GuidanceBroker {
       return this.reply(target, `forward:${record.requestId}`, answer);
     } catch (error) {
       if (record.status === "pending") {
-        delete record.forwarded;
+        this.transition(record, { type: "unforward" });
         this.persist();
       }
       throw error;
@@ -694,9 +696,7 @@ export class GuidanceBroker {
   cancel(requestId: string, reason: string, status: "cancelled" | "unavailable" = "cancelled") {
     const record = this.records.find((item) => item.requestId === requestId);
     if (!record || record.status !== "pending") return;
-    record.status = status;
-    record.reason = reason;
-    record.revision++;
+    this.transition(record, { type: "end", status, reason });
     const waiter = this.waiters.get(requestId);
     this.waiters.delete(requestId);
     try {

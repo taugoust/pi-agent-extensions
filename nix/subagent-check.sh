@@ -196,6 +196,7 @@ runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
+  subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts

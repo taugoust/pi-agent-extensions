@@ -1,4 +1,5 @@
 import { GUIDANCE_ENV, type GuidanceBinding, type GuidanceScope } from "./guidance.ts";
+import { rebind } from "./guidance-machine.ts";
 
 /** The trusted binding lives in process.env so every extension instance sees a rebind. */
 export function readBinding(): GuidanceBinding | "unavailable" | undefined {
@@ -29,12 +30,7 @@ export function currentGuidanceScope(): GuidanceScope | undefined {
  */
 export function rebindGuidance(next: GuidanceBinding): void {
   const current = readBinding();
-  if (typeof current !== "object") throw new Error("Worker has no guidance binding to replace");
-  const valid =
-    typeof next?.socket === "string" &&
-    /^[a-f0-9]{64}$/.test(String(next.token)) &&
-    typeof next.scope?.ownerRuntimeEpoch === "string" &&
-    sameWorker(current.scope, next.scope);
-  if (!valid) throw new Error("Guidance rebinding does not match this worker");
-  process.env[GUIDANCE_ENV] = JSON.stringify(next);
+  const result = rebind(typeof current === "object" ? current : undefined, next);
+  if (!result.ok) throw new Error(result.reason);
+  process.env[GUIDANCE_ENV] = JSON.stringify(result.binding);
 }
