@@ -3034,3 +3034,44 @@ test("known prompt refusal stays idle; uncertain dispatch remains non-replayable
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+for (const operation of ["cancel", "exit", "prepare_reap"] as const) {
+  test(`${operation} remains retry-safe at receipt capacity`, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-worker-receipt-cap-"));
+    const store = new TuiWorkerStore(directory);
+    const manifest = manifestAt(directory);
+    store.writeManifest(manifest);
+    let aborts = 0;
+    let cleanups = 0;
+    const worker = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      activeJobs: async () => 0,
+      send() {},
+      abort() {
+        aborts++;
+      },
+      shutdown() {},
+      async prepareJobReap(retain) {
+        cleanups++;
+        await retain({});
+        return () => {};
+      },
+    });
+    for (let index = 0; index < 4096; index++) {
+      worker.state.receipts[`model:old-${index}`] = { digest: `old-${index}` };
+    }
+    try {
+      const request = workerRequest(manifest, { operation }, "capacity-control");
+      const first = await worker.handle(request);
+      assert.equal(first.ok, true);
+      const second = await worker.handle(request);
+      assert.deepEqual(second, first);
+      assert.equal(Object.keys(worker.state.receipts).length, 4097);
+      assert.equal(aborts, operation === "cancel" ? 1 : 0);
+      assert.equal(cleanups, operation === "prepare_reap" ? 1 : 0);
+    } finally {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}

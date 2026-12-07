@@ -1287,7 +1287,9 @@ export class TuiWorkerServer {
       )
         return fail("invalid", "Promotion must preserve server and owned pane");
     }
-    if (mutation && Object.keys(this.state.receipts).length >= 4096)
+    const shutdownControl =
+      r.operation === "cancel" || r.operation === "exit" || r.operation === "prepare_reap";
+    if (mutation && !shutdownControl && Object.keys(this.state.receipts).length >= 4096)
       return fail("unavailable", "Worker receipt capacity exhausted");
     if (r.operation === "verify") {
       if (!this.manifest.verification?.length)
