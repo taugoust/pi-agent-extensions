@@ -24,6 +24,7 @@ import { processIdentity } from "./tui-worker-tmux.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { ownedWorktrees, worktreeGit } from "../shared/subagent-worktrees.ts";
 import { canonicalSubagentName } from "./tui-names.ts";
+import { observeTerminal } from "./tui-root-observe.ts";
 
 /** Explicit real-root integration fixture. Never enabled outside tests. */
 export default function rootTest(pi: ExtensionAPI) {
@@ -122,20 +123,27 @@ export default function rootTest(pi: ExtensionAPI) {
   const manifestFor = (group: any, index = 0) =>
     new TuiWorkerStore(dirname(group.children[index].runtime.sessionFile)).readManifest();
   // Test-only polling: public yield never blocks for a lifecycle transition.
-  const terminalSnapshot = async (ctx: any, job: string) => {
-    const deadline = Date.now() + 60_000;
-    while (true) {
-      const value = await execute(ctx, { operation: "status", job_id: job });
-      if (
-        ["completed", "failed", "cancelled"].includes(
-          value.details.group?.status ?? value.details.status,
-        )
-      )
-        return value;
-      assert.ok(Date.now() < deadline, `Timed out observing ${job}`);
-      await sleep(100);
-    }
-  };
+  const terminalSnapshot = (ctx: any, job: string) =>
+    observeTerminal({
+      job,
+      idleMs: 60_000,
+      now: Date.now,
+      sleep: () => sleep(100),
+      observe: async () => {
+        const value = await execute(ctx, { operation: "status", job_id: job });
+        const group = value.details.group;
+        const status = group?.status ?? value.details.status;
+        const terminal = ["completed", "failed", "cancelled"].includes(status);
+        const children = (group?.children ?? []).map((child: any) => {
+          let sequence: number | undefined;
+          if (child.runtime?.sessionFile) {
+            sequence = new TuiWorkerStore(dirname(child.runtime.sessionFile)).readState().sequence;
+          }
+          return [child.child_id, child.status, child.attempt, sequence];
+        });
+        return { value, terminal, progress: JSON.stringify([status, children]) };
+      },
+    });
   const wait = async (ctx: any, job: string) => {
     const value = await terminalSnapshot(ctx, job);
     assert.equal(value.details.group.status, "completed", JSON.stringify(value));
