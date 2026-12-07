@@ -3068,6 +3068,8 @@ test("exit refuses a prompt before delayed shutdown", async () => {
     assert.equal(prompt.ok, false);
     assert.equal(prompt.code, "unavailable");
     assert.equal(sends, 0);
+    const retried = await worker.handle(workerRequest(manifest, { operation: "exit" }, "exit"));
+    assert.deepEqual(retried, exited, "an exact exit retry must replay its receipt");
   } finally {
     await new Promise((resolve) => setTimeout(resolve, 30));
     await rm(directory, { recursive: true, force: true });
