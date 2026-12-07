@@ -123,7 +123,9 @@ if (values.replay) {
 
   // Qualify the oracle against real, deliberately broken implementation copies.
   // Only a model comparison failure counts as a kill, never import/I/O errors.
-  const source = readFileSync(implementation, "utf8");
+  const reducer = resolve(here, "../../subagent/native-task-machine.ts");
+  const source = readFileSync(reducer, "utf8");
+  const shell = readFileSync(implementation, "utf8");
   const mutations = [
     ["stale-finish", "if (r.childId !== childId) return;", "", random],
     ["attempt-increment", "r.attempt++;", "r.attempt += 0;", random],
@@ -143,7 +145,12 @@ if (values.replay) {
     );
     const module = join(output, `mutant-${name}.ts`);
     writeFileSync(module, source.replace(before, after));
-    const { NativeTaskStore: Mutant } = await import(pathToFileURL(module).href);
+    const shellModule = join(output, `shell-${name}.ts`);
+    writeFileSync(
+      shellModule,
+      shell.replace("./native-task-machine.ts", pathToFileURL(module).href),
+    );
+    const { NativeTaskStore: Mutant } = await import(pathToFileURL(shellModule).href);
     let mismatch;
     for (const file of corpus) {
       try {
