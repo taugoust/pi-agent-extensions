@@ -1131,7 +1131,8 @@ export class BackgroundJobManager {
           "Adopted pane root process finished. Task delivery is a separate outcome",
         );
         if (reconcile) await this.store.publishResult(id, ended);
-        return { metadata, result: ended, status: ended.status };
+        const final = reconcile ? ((await this.store.readResult(id)) ?? ended) : ended;
+        return { metadata, result: final, status: final.status };
       } catch (error) {
         if (!(error instanceof PaneGoneError))
           return { metadata, status: "unavailable", observationError: String(error) };
@@ -1140,7 +1141,8 @@ export class BackgroundJobManager {
         // Leave the pane free for others once the adopted job is gone.
         if (reconcile && error instanceof JobEndedError)
           await releasePane(await resolveExecutable("tmux"), metadata.pane).catch(() => undefined);
-        return { metadata, result: lost, status: "lost" };
+        const final = reconcile ? ((await this.store.readResult(id)) ?? lost) : lost;
+        return { metadata, result: final, status: final.status };
       }
     }
     if (metadata.observed) {
