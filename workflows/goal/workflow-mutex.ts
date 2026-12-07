@@ -1,9 +1,14 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  AGENT_WORKFLOW_GROUP,
+  initialState,
+  isOwner,
+  step,
+  type WorkflowMutexOwner,
+} from "./workflow-mutex-machine.ts";
 
+export { AGENT_WORKFLOW_GROUP, type WorkflowMutexOwner };
 export const WORKFLOW_MUTEX_CHANNEL = "workflow:mutex:v1";
-export const AGENT_WORKFLOW_GROUP = "agent-workflow";
-
-export type WorkflowMutexOwner = symbol;
 
 interface WorkflowMutexAttemptV1 {
   session: object;
@@ -12,9 +17,7 @@ interface WorkflowMutexAttemptV1 {
 }
 
 export class WorkflowMutex {
-  private session: object | undefined;
-  private readonly heldGroups = new Map<string, WorkflowMutexOwner>();
-  private generation = 0;
+  private state = initialState();
   private readonly pi: Pick<ExtensionAPI, "events">;
 
   constructor(pi: Pick<ExtensionAPI, "events">) {
@@ -25,63 +28,59 @@ export class WorkflowMutex {
   }
 
   bindSession(session: object): void {
-    this.generation += 1;
-    this.heldGroups.clear();
-    this.session = session;
+    this.state = step(this.state, { type: "bind", session }).state;
   }
 
   unbindSession(session: object): void {
-    if (this.session !== session) return;
-    this.generation += 1;
-    this.heldGroups.clear();
-    this.session = undefined;
+    this.state = step(this.state, { type: "unbind", session }).state;
   }
 
   acquire(group = AGENT_WORKFLOW_GROUP): WorkflowMutexOwner | undefined {
-    const session = this.session;
-    const generation = this.generation;
-    if (!session || this.heldGroups.has(group)) return undefined;
-
+    const { session, generation } = this.state;
+    if (step(this.state, { type: "acquire", group }).rejection || !session) return undefined;
     const attempt: WorkflowMutexAttemptV1 = { session, group, busy: false };
+    let emitted = false;
     try {
       this.pi.events.emit(WORKFLOW_MUTEX_CHANNEL, attempt);
+      emitted = true;
     } catch {
-      return undefined;
+      // An unsuccessful broadcast cannot grant ownership.
     }
-    if (
-      this.session !== session ||
-      this.generation !== generation ||
-      attempt.session !== session ||
-      attempt.group !== group ||
-      attempt.busy !== false ||
-      this.heldGroups.has(group)
-    ) {
-      return undefined;
-    }
-
     const owner = Symbol(group);
-    this.heldGroups.set(group, owner);
-    return owner;
+    const result = step(this.state, {
+      type: "acquire-result",
+      session,
+      generation,
+      group,
+      observedSession: attempt.session,
+      observedGroup: attempt.group,
+      busy: attempt.busy,
+      emitted,
+      owner,
+    });
+    this.state = result.state;
+    return result.rejection ? undefined : owner;
   }
 
   isOwner(owner: WorkflowMutexOwner | undefined, group = AGENT_WORKFLOW_GROUP): boolean {
-    return owner !== undefined && this.heldGroups.get(group) === owner;
+    return isOwner(this.state, owner, group);
   }
 
   release(owner: WorkflowMutexOwner | undefined, group = AGENT_WORKFLOW_GROUP): void {
-    if (!this.isOwner(owner, group)) return;
-    this.heldGroups.delete(group);
+    this.state = step(this.state, { type: "release", owner, group }).state;
   }
 
   private answer(payload: unknown): void {
     try {
       if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
       const attempt = payload as Partial<WorkflowMutexAttemptV1>;
-      if (attempt.session !== this.session) return;
-      if (attempt.group !== AGENT_WORKFLOW_GROUP) return;
-      if (typeof attempt.busy !== "boolean") return;
-      if (!this.heldGroups.has(attempt.group)) return;
-      attempt.busy = true;
+      const result = step(this.state, {
+        type: "answer",
+        session: attempt.session,
+        group: attempt.group,
+        busy: attempt.busy,
+      });
+      if (!result.rejection) attempt.busy = true;
     } catch {
       // Protocol listeners must ignore unusual objects without interrupting sibling listeners.
     }
