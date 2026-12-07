@@ -31,6 +31,7 @@
 // fresh random seed. It prints the seed, so `--seed` replays a failure. A random seed may miss
 // a known rule, so with --long or a non-default --seed a stale rule is only a warning.
 import { randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -194,6 +195,25 @@ for (const { name, adapter, skip, traces } of loaded) {
   }
   if (unexpected.length || (strictStale && stale.length)) failed = true;
 }
+
+const ownerConformance = spawnSync(
+  process.execPath,
+  [join(here, "../headless-owner-conformance/run.mjs")],
+  { cwd: join(here, ".."), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+);
+console.log("== headless owner conformance");
+process.stdout.write(ownerConformance.stdout ?? "");
+process.stderr.write(ownerConformance.stderr ?? "");
+const ownerCounts = ownerConformance.stdout?.match(
+  /replayed (\d+) traces, (\d+) edges, (\d+) mismatches/,
+);
+report.headlessOwnerConformance = {
+  status: ownerConformance.status === 0 ? "passed" : "failed",
+  traces: ownerCounts ? Number(ownerCounts[1]) : 0,
+  edges: ownerCounts ? Number(ownerCounts[2]) : 0,
+  mismatches: ownerCounts ? Number(ownerCounts[3]) : -1,
+};
+if (ownerConformance.status !== 0) failed = true;
 
 if (outDir) {
   mkdirSync(outDir, { recursive: true });
