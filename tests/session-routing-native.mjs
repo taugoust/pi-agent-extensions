@@ -488,6 +488,19 @@ try {
     .filter((row) => row.role === "current-role-result")
     .at(-1);
   assert.equal(bridgeRoleResult.stopReason, "stop", JSON.stringify(bridgeRoleResult));
+  await command(bridgeRouted, "/routing-select-codex-role", "explicit cross-provider worker model");
+  const selectedCodexRole = lines(log)
+    .filter((row) => row.role === "selected-codex-role-result")
+    .at(-1);
+  assert.equal(selectedCodexRole.stopReason, "stop", JSON.stringify(selectedCodexRole));
+  const selectedCodexRows = lines(log).filter(
+    (row) => row.role === "bridge-routed" && row.model === "gpt-6-luna",
+  );
+  assert.equal(
+    selectedCodexRows.at(-1)?.provider,
+    CODEX,
+    "an explicitly selected worker model overrides the inherited provider",
+  );
   const bridgeRows = lines(log).filter(
     (row) => row.role === "bridge-routed" && row.provider === "claude-bridge",
   );
