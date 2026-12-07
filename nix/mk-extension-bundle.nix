@@ -107,7 +107,8 @@ else
         mkdir -p "$out/workflows/worktree"
         cp ${worktreeSource}/git.ts ${worktreeSource}/settings.ts "$out/workflows/worktree/"
         mkdir -p "$out/workflows/goal"
-        for file in delegated-goal-store delegated-goals goal-story goal-planning \
+        for file in delegated-goal-store delegated-goals delegated-goal-machine \
+          goal-story goal-planning \
           goal-diagnostics goal-review saved-goal-tasks; do
           cp "${self}/workflows/$file.ts" "$out/workflows/"
         done
