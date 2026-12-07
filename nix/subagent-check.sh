@@ -7,6 +7,8 @@ workdir="$TMPDIR/subagent-check"
 mkdir -p "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
+  subagent/continuation-budget-machine.ts
+  subagent/continuation-budget-machine.test.ts
   subagent/child-control-machine.ts
   subagent/background-machine.ts
   subagent/background-machine.test.ts
@@ -69,6 +71,7 @@ substituteInPlace "$workdir/src/shared/extension-defaults.ts" \
 printf '%s\n' '{ "type": "module" }' >"$workdir/src/package.json"
 
 compileSources=(
+  subagent/continuation-budget-machine.test.ts
   subagent/background-machine.test.ts
   subagent/backend.ts
   subagent/background.ts
@@ -167,6 +170,7 @@ cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
 node --test "$workdir/out/subagent/profiles.test.js"
 node --test "$workdir/out/shared/session-routing.test.js"
 node --test "$workdir/out/shared/model-tiers.test.js"
+node "$workdir/out/subagent/continuation-budget-machine.test.js"
 node "$workdir/out/subagent/outcome.test.js"
 node "$workdir/out/subagent/resume.test.js"
 node "$workdir/out/subagent/dashboard.test.js"
