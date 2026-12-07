@@ -199,13 +199,9 @@ class Trace {
         (step.move === "fail" ? step.before : step.state).atts[n].pane,
       ),
     };
-    const action = {
-      confirm: "doConfirm",
-      fail: "doFail",
-      stopFailed: "doStopFailed",
-      adopt: "doAdopt",
-    }[step.move];
-    const result = real.launch[action](state, evidence);
+    const decision = real.launch.step(state, { type: step.move, ...evidence });
+    if (!decision.ok) throw new Error(decision.reason);
+    const result = decision.state;
     child.failing = result.failing;
     real.launch.setLaunchRecord(child, result.launch);
   }
