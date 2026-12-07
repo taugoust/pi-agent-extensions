@@ -41,6 +41,8 @@ sources=(
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
   subagent/parallel-result.ts
@@ -80,6 +82,7 @@ compileSources=(
   shared/guidance-notifications.test.ts
   subagent/control.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
   subagent/parallel-result.ts
@@ -142,6 +145,7 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
+node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
 cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
