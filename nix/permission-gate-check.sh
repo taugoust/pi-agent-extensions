@@ -11,6 +11,8 @@ cp "$src"/shared/extension-config-manifest.json "$workdir/out/shared/extension-c
 cp "$src"/shared/agentsh-mode.ts "$workdir/src/shared/agentsh-mode.ts"
 cp "$src"/shared/bash-command-transform.ts "$workdir/src/shared/bash-command-transform.ts"
 cp "$src"/shared/subagent-permission.ts "$workdir/src/shared/subagent-permission.ts"
+cp "$src"/shared/subagent-permission-machine.ts "$workdir/src/shared/"
+cp "$src"/shared/subagent-permission-machine.test.ts "$workdir/src/shared/"
 cp "$src"/shared/foreground-tasks.ts "$workdir/src/shared/foreground-tasks.ts"
 cp "$src"/shared/root-prompt-relay.ts "$workdir/src/shared/root-prompt-relay.ts"
 printf '%s\n' '{"type":"module"}' >"$workdir/src/package.json"
@@ -21,6 +23,7 @@ sources=(
   "$workdir/src/shared/agentsh-mode.ts"
   "$workdir/src/shared/bash-command-transform.ts"
   "$workdir/src/shared/subagent-permission.ts"
+  "$workdir/src/shared/subagent-permission-machine.test.ts"
   "$workdir/src/shared/foreground-tasks.ts"
   "$workdir/src/shared/root-prompt-relay.ts"
 )
@@ -44,5 +47,6 @@ cp "$fixtures/fixture-hooks.mjs" fixture-hooks.mjs
 export PI_CODING_AGENT_DIR="$workdir/agent"
 mkdir -p "$PI_CODING_AGENT_DIR"
 export NODE_OPTIONS="--import=$workdir/fixture-hooks.mjs"
+node --test out/shared/subagent-permission-machine.test.js
 node test.mjs
 touch "$out"
