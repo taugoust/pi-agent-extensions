@@ -155,6 +155,7 @@ export async function setup() {
   const load = (path) => import(pathToFileURL(join(repoRoot, path)).href);
   return {
     worktrees: await load("shared/subagent-worktrees.ts"),
+    provisioning: await load("shared/worktree-provision-machine.ts"),
     reap: await load("shared/worktree-reap.ts"),
     host: await load("shared/worktree-completion-host.ts"),
     completion: await load("shared/worktree-completion.ts"),
@@ -373,7 +374,30 @@ class World {
 
   async release(s, k) {
     const [t] = unkey(k);
-    await this.m.worktrees.releaseWorktree(ownerSession(s, k), taskId(t), childOf(k));
+    const identity = { ownerSessionId: ownerSession(s, k), taskId: taskId(t), childId: childOf(k) };
+    const records = await this.m.worktrees.ownedWorktrees();
+    const predictions = records
+      .map((record) =>
+        this.m.provisioning.step(this.m.provisioning.retained(record), {
+          type: "release",
+          identity,
+        }),
+      )
+      .filter((result) => result.ok);
+    await this.m.worktrees.releaseWorktree(
+      identity.ownerSessionId,
+      identity.taskId,
+      identity.childId,
+    );
+    const after = await this.m.worktrees.ownedWorktrees();
+    for (const prediction of predictions) {
+      const expected = prediction.state.record;
+      const actual = after.find(
+        (row) => row.ownerSessionId === expected.ownerSessionId && row.taskId === expected.taskId,
+      );
+      if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error("Worktree release diverged from provisioning reducer");
+    }
   }
 
   async provision(children, owner, resume, supervision, previous, activity) {
