@@ -45,8 +45,12 @@ sources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -87,8 +91,10 @@ compileSources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -149,6 +155,7 @@ cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
+node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
 node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
@@ -162,6 +169,7 @@ node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
+node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
@@ -228,6 +236,7 @@ runtimeTests=(
   shared/worker-leftovers.test.ts
   subagent/native-owner-lock.test.ts
   shared/worktree-lock.test.mjs
+  shared/worktree-lock-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts

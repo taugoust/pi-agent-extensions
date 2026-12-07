@@ -48,7 +48,19 @@ module systemState {
 
   type Job = { phase: JobPhase, owner: str, read: bool, pane: bool }
 
-  type S = { workers: str -> Worker, jobs: str -> Job, trees: str -> Tree }
+  // Headless service controller identities are distinct from their owning process identities.
+  // The concrete model decides whether a controller is usable. The system sees only usable
+  // owners, live processes and the coarse reload progress needed for its recovery obligation.
+  type HeadlessOwner = {
+    session: str, controller: str, process: str, usable: bool,
+  }
+  type HeadlessService = {
+    owners: Set[HeadlessOwner], liveProcesses: Set[str],
+    reloadPending: str -> bool, reloadCompleted: str -> bool,
+  }
+  type S = {
+    workers: str -> Worker, jobs: str -> Job, trees: str -> Tree, headless: HeadlessService,
+  }
 
   // ---------------------------------------------------------------- Sizes
   pure val ROOT = "root"
@@ -69,11 +81,16 @@ module systemState {
     pane: false, agent: NoAgent, pill: NotListed, goal: NoGoal, goalForced: false, crashes: 0,
   }
   pure val NO_JOB = { phase: NoJob, owner: ROOT, read: false, pane: false }
+  pure val NO_HEADLESS_SERVICE: HeadlessService = {
+    owners: Set(), liveProcesses: Set(),
+    reloadPending: SESSIONS.mapBy(_ => false), reloadCompleted: SESSIONS.mapBy(_ => false),
+  }
 
   pure val initialState: S = {
     workers: WORKERS.mapBy(_ => UNBORN),
     jobs: JOBS.mapBy(_ => NO_JOB),
     trees: TREES.mapBy(_ => NO_TREE),
+    headless: NO_HEADLESS_SERVICE,
   }
 
   // ---------------------------------------------------------------- Queries
@@ -136,6 +153,72 @@ module systemState {
   pure def setWorker(s: S, id: str, x: Worker): S = s.with("workers", s.workers.set(id, x))
   pure def setJob(s: S, id: str, x: Job): S = s.with("jobs", s.jobs.set(id, x))
   pure def setTree(s: S, id: str, x: Tree): S = s.with("trees", s.trees.set(id, x))
+  pure def setHeadless(s: S, x: HeadlessService): S = s.with("headless", x)
+
+  pure def headlessAvailable(s: S, session: str): bool = s.headless.owners.exists(o =>
+    o.session == session and o.usable and s.headless.liveProcesses.contains(o.process))
+  pure def hasUniqueHeadlessOwners(s: S): bool = SESSIONS.forall(session =>
+    s.headless.owners.filter(owner => owner.session == session).size() <= 1)
+  pure def headlessReloadServiceValid(s: S): bool = SESSIONS.forall(session =>
+    (s.headless.reloadCompleted.get(session) and sessionAlive(s, session)) implies
+      headlessAvailable(s, session))
+  pure def headlessReloadFlagsValid(s: S): bool = SESSIONS.forall(session =>
+    not(s.headless.reloadPending.get(session) and s.headless.reloadCompleted.get(session)))
+  pure def canClaimHeadlessOwner(
+    s: S, session: str, controller: str, process: str,
+  ): bool = s.headless.reloadPending.get(session) and sessionAlive(s, session)
+    and s.headless.liveProcesses.contains(process)
+    and not(s.headless.owners.exists(o => o.session == session and o.usable
+      and s.headless.liveProcesses.contains(o.process)
+      and (o.controller != controller or o.process != process)))
+  pure def canCompleteHeadlessReload(
+    s: S, session: str, controller: str, process: str,
+  ): bool = canClaimHeadlessOwner(s, session, controller, process)
+  pure def canBeginHeadlessReload(s: S, session: str, controller: str): bool =
+    sessionAlive(s, session) and not(s.headless.owners.exists(o => o.session == session
+      and o.usable and s.headless.liveProcesses.contains(o.process)
+      and o.controller != controller))
+  pure def beginHeadlessReload(s: S, session: str, controller: str): S = setHeadless(s, {
+    owners: s.headless.owners.filter(o => o.session != session or o.controller != controller),
+    liveProcesses: s.headless.liveProcesses,
+    reloadPending: s.headless.reloadPending.set(session, true),
+    reloadCompleted: s.headless.reloadCompleted.set(session, false),
+  })
+  pure def setHeadlessOwner(
+    s: S, session: str, controller: str, process: str, usable: bool,
+  ): S = setHeadless(s, {
+    owners: s.headless.owners.filter(o => o.session != session)
+      .union(Set({ session: session, controller: controller, process: process, usable: usable })),
+    liveProcesses: s.headless.liveProcesses,
+    reloadPending: s.headless.reloadPending, reloadCompleted: s.headless.reloadCompleted,
+  })
+  pure def canRemoveHeadlessOwner(s: S, session: str, controller: str): bool =
+    s.headless.owners.exists(o => o.session == session and o.controller == controller)
+      and (s.headless.reloadPending.get(session)
+        or not(s.headless.reloadCompleted.get(session)))
+  pure def removeHeadlessOwner(s: S, session: str, controller: str): S = setHeadless(s, {
+    owners: s.headless.owners.filter(o => o.session != session or o.controller != controller),
+    liveProcesses: s.headless.liveProcesses,
+    reloadPending: s.headless.reloadPending, reloadCompleted: s.headless.reloadCompleted,
+  })
+  pure def canSetHeadlessProcess(s: S, process: str, live: bool): bool = process != ""
+    and (live or not(s.headless.owners.exists(o => o.process == process
+      and s.headless.reloadCompleted.get(o.session))))
+  pure def setHeadlessProcess(s: S, process: str, live: bool): S = setHeadless(s, {
+    owners: s.headless.owners,
+    liveProcesses: if (live) s.headless.liveProcesses.union(Set(process))
+      else s.headless.liveProcesses.exclude(Set(process)),
+    reloadPending: s.headless.reloadPending, reloadCompleted: s.headless.reloadCompleted,
+  })
+  pure def completeHeadlessReload(
+    s: S, session: str, controller: str, process: str,
+  ): S = setHeadless(s, {
+    owners: s.headless.owners.filter(o => o.session != session)
+      .union(Set({ session: session, controller: controller, process: process, usable: true })),
+    liveProcesses: s.headless.liveProcesses,
+    reloadPending: s.headless.reloadPending.set(session, false),
+    reloadCompleted: s.headless.reloadCompleted.set(session, true),
+  })
   pure def addTreeUser(s: S, id: str, c: str): S =
     if (TREES.contains(id))
       setTree(s, id, tr(s, id).with("users", tr(s, id).users.union(Set(c))))
