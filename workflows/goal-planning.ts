@@ -114,6 +114,7 @@ export function addGoalBlocker(
   reason: string,
   evidence: string,
   taskId?: string,
+  facts: { id: string; now: number } = { id: randomUUID(), now: Date.now() },
 ): GoalPlanning {
   if (
     typeof reason !== "string" ||
@@ -123,8 +124,8 @@ export function addGoalBlocker(
     throw new Error("Blocker must belong to this goal");
   const result = structuredClone(before ?? { dependencies: [], blockers: [] });
   result.blockers.push({
-    id: randomUUID(),
-    at: Date.now(),
+    id: facts.id,
+    at: facts.now,
     reason: reason.trim(),
     evidence: evidence.trim(),
     ...(taskId === undefined ? {} : { taskId }),
@@ -136,12 +137,13 @@ export function clearGoalBlocker(
   before: GoalPlanning | undefined,
   tasks: readonly Task[],
   id: string,
+  now = Date.now(),
 ): GoalPlanning {
   const result = structuredClone(before ?? { dependencies: [], blockers: [] });
   const blocker = result.blockers.find((item) => item.id === id);
   if (!blocker || blocker.clearedAt !== undefined)
     throw new Error("Recorded blocker is missing or already cleared");
-  blocker.clearedAt = Math.max(Date.now(), blocker.at);
+  blocker.clearedAt = Math.max(now, blocker.at);
   validateGoalPlanning(result, tasks);
   return result;
 }

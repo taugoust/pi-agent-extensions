@@ -26,6 +26,7 @@ export function mutateSavedGoalTasks(
   tasks: readonly SavedGoalTask[],
   edits: unknown,
   removals: unknown,
+  createId: () => string = randomUUID,
 ): SavedGoalTask[] {
   if (!Array.isArray(edits) || !Array.isArray(removals))
     throw new Error("Task edits and removals must be arrays");
@@ -103,7 +104,7 @@ export function mutateSavedGoalTasks(
         result = result.filter((item) => item.id !== existing.id);
       else result[result.findIndex((item) => item.id === existing.id)] = task;
     } else {
-      task = { id: randomUUID(), text: savedGoalTaskText(edit.text), status: "pending" };
+      task = { id: createId(), text: savedGoalTaskText(edit.text), status: "pending" };
     }
     if (edit.before_task_id === undefined) {
       if (!existing) result.push(task);

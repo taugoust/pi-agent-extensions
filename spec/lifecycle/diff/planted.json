@@ -42,32 +42,32 @@
   {
     "id": "start-no-effect-keeps-intent",
     "file": "workflows/delegated-goals.ts",
-    "find": "if (isDelegatedGoalNoEffectError(error)) {",
-    "replace": "if (isDelegatedGoalNoEffectError(error) && r.action === \"goals.resume\") {",
+    "find": "noEffect: isDelegatedGoalNoEffectError(error),",
+    "replace": "noEffect: r.action === \"goals.resume\" && isDelegatedGoalNoEffectError(error),",
     "adapters": ["goals"],
     "why": "A Start that never started its coordinator blocks the Goal for good."
   },
   {
     "id": "launch-intent-not-journaled",
     "file": "workflows/delegated-goals.ts",
-    "find": "this.journal.save(copy([...pending.values()]));",
+    "find": "this.journal.save(copy(prepared.state.intents.map((item) => item.intent)));",
     "replace": "",
     "adapters": ["goals"],
     "why": "A crash during a Goal launch forgets it, so a second coordinator can start."
   },
   {
     "id": "intents-not-restored",
-    "file": "workflows/delegated-goals.ts",
-    "find": "journal.initial ?? []",
-    "replace": "[]",
+    "file": "workflows/delegated-goal-machine.ts",
+    "find": "intents: event.intents.map((intent) => ({",
+    "replace": "intents: [].map((intent) => ({",
     "adapters": ["goals"],
     "why": "A restarted Pi forgets the launch it was doing, so a Goal can run two coordinators."
   },
   {
     "id": "observation-drops-status",
-    "file": "workflows/delegated-goals.ts",
-    "find": "entry.status;\n    applyObservedFields(entry, observed, OBSERVED_FIELDS);",
-    "replace": "entry.status;\n    applyObservedFields(entry, observed, PAUSE_OBSERVED_FIELDS);",
+    "file": "workflows/delegated-goal-machine.ts",
+    "find": "applyObservedFields(entry, event.observed, OBSERVED_FIELDS);",
+    "replace": "applyObservedFields(entry,event.observed,OBSERVED_FIELDS.slice(event.pause?0:1));",
     "adapters": ["goals"],
     "why": "The Work tab shows a Goal as active after its coordinator blocked or completed it."
   },
