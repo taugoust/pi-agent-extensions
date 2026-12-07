@@ -3412,6 +3412,17 @@ export default function (pi: ExtensionAPI) {
             const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
             await store.verifyStopped(sessionId, child.taskId, child.childId, child.attempt);
           },
+          async verifyLaunchAbsent(entry) {
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Managed Goal inventory is unavailable");
+            manager.verifyGoalLaunchAbsent(sessionId, entry.id);
+          },
           async reviewRoot(entry) {
             if (!entry.child || !pi.getActiveTools().includes("read"))
               throw new Error("Goal review read access unavailable");

@@ -28,7 +28,11 @@ import { requestGoalWorker } from "./goal-rpc.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  DelegatedGoalLaunchFailure,
+  DelegatedGoalNoEffectError,
+  isDelegatedGoalNoEffectError,
+} from "../shared/delegated-goal-errors.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import {
   WorktreeReapError,
@@ -4265,6 +4269,15 @@ export class TuiNativeManager {
       this.foregroundWaits.delete(g.id);
     }
   }
+  private goalChild(group: Group, child: Child): DelegatedGoalChild {
+    return {
+      taskId: child.taskId,
+      childId: child.childId,
+      jobId: group.id,
+      attempt: child.attempt,
+      model: child.spec.model,
+    };
+  }
   private loadRetainedGoal(owner: string, child: DelegatedGoalChild): void {
     this.loadRetainedTarget(owner, { job_id: child.jobId });
     this.loadRetainedTaskHistory(owner, child.taskId);
@@ -4318,6 +4331,16 @@ export class TuiNativeManager {
   async goalIsLive(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
     return !c.reaped && !(await this.tmux.inspect(m)).dead;
+  }
+  verifyGoalLaunchAbsent(owner: string, entryId: string): void {
+    if (this.closed || this.owner !== owner) throw new Error("Managed Goal owner context changed");
+    this.loadRetainedGroups(owner);
+    const matching = [...this.groups.values(), ...this.retainedGroups.values()].some(
+      (group) =>
+        group.owner === owner &&
+        group.children.some((child) => child.spec.assignedGoal?.entryId === entryId),
+    );
+    if (matching) throw new Error("A managed Goal attempt exists without a recorded identity");
   }
   async goalRequest(
     owner: string,
@@ -4470,38 +4493,59 @@ export class TuiNativeManager {
           compact: false,
         }
       : undefined;
-    const result = await this.launch(
-      { ...spec, background: true },
-      owner,
-      cwd,
-      undefined,
-      undefined,
-      resumed,
-      assignment,
-    );
-    const jobId = (result.details as any).job_id;
-    await this.refresh(owner);
-    const g = this.owned(owner, jobId),
-      c = g?.children[0];
-    if (!g || !c || c.state === "failed" || c.state === "lost") {
-      const message = c?.error ?? "Managed Goal launch unavailable";
-      if (g && c?.state === "failed" && launchDidNothing(c.launch)) {
-        c.launchNoEffect = true;
-        this.save(g);
+    let jobId: string | undefined;
+    const failAttempt = (error: unknown): never => {
+      if (isDelegatedGoalNoEffectError(error)) throw error;
+      const group = jobId ? this.owned(owner, jobId) : undefined;
+      const child = group?.children[0];
+      if (!group || !child) throw error;
+      const message = child.error ?? (error instanceof Error ? error.message : String(error));
+      if (child.state === "failed" && launchDidNothing(child.launch)) {
+        child.launchNoEffect = true;
+        this.save(group);
         throw new DelegatedGoalNoEffectError(message);
       }
-      throw new Error(message);
-    }
-    const m = this.manifest(c);
-    if (!m) throw new Error("Managed Goal worker did not become ready");
-    await this.tmux.waitReady(m);
-    return {
-      taskId: c.taskId,
-      childId: c.childId,
-      jobId: g.id,
-      attempt: c.attempt,
-      model: c.spec.model,
+      throw new DelegatedGoalLaunchFailure(message, this.goalChild(group, child));
     };
+    let result: any;
+    try {
+      result = await this.launch(
+        { ...spec, background: true },
+        owner,
+        cwd,
+        undefined,
+        (value) => {
+          const updatedJobId = value?.details?.job_id;
+          if (typeof updatedJobId === "string") jobId = updatedJobId;
+        },
+        resumed,
+        assignment,
+      );
+    } catch (error) {
+      failAttempt(error);
+    }
+    const responseJobId = (result.details as any).job_id;
+    if (typeof responseJobId === "string") jobId = responseJobId;
+    try {
+      if (!jobId) throw new Error("Managed Goal launch did not return a job identity");
+      await this.refresh(owner);
+      const group = this.owned(owner, jobId),
+        child = group?.children[0];
+      if (!group || !child || child.state === "failed" || child.state === "lost")
+        throw new Error(child?.error ?? "Managed Goal launch unavailable");
+      const manifest = this.manifest(child);
+      if (!manifest) throw new Error("Managed Goal worker did not become ready");
+      await this.tmux.waitReady(manifest);
+      return {
+        taskId: child.taskId,
+        childId: child.childId,
+        jobId: group.id,
+        attempt: child.attempt,
+        model: child.spec.model,
+      };
+    } catch (error) {
+      failAttempt(error);
+    }
   }
   /** A cancelled run takes a moment to go idle, so settle is retried briefly. */
   private async settleCancelledGoal(

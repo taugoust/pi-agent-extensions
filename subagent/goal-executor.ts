@@ -1,7 +1,11 @@
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { sameGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
-import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+import {
+  DelegatedGoalLaunchFailure,
+  DelegatedGoalNoEffectError,
+  isDelegatedGoalLaunchFailure,
+} from "../shared/delegated-goal-errors.ts";
 
 export type ChildGoalSnapshot = {
   goalId: string;
@@ -71,6 +75,7 @@ export function createDelegatedGoalExecutor(options: {
   ): Promise<GoalChildHandle>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  verifyLaunchAbsent?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   retainedCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<ChildGoalSnapshot | null>;
   executionUnavailableReason?(): string | null;
   reviewRoot?(entry: Readonly<DelegatedGoalEntry>): Promise<string>;
@@ -176,10 +181,27 @@ export function createDelegatedGoalExecutor(options: {
     if (resume && !previous) await verifyStopped(entry);
     if (!resume && (entry.child || bindings.has(entry.id)))
       throw new Error("Goal already has a child");
-    const handle = await options.launch(
-      structuredClone(entry),
-      resume ? structuredClone(entry.child!) : undefined,
-    );
+    let handle: GoalChildHandle;
+    try {
+      handle = await options.launch(
+        structuredClone(entry),
+        resume ? structuredClone(entry.child!) : undefined,
+      );
+    } catch (error) {
+      if (isDelegatedGoalLaunchFailure(error)) {
+        const child = error.child;
+        if (
+          !child.taskId ||
+          !child.childId ||
+          !child.jobId ||
+          !Number.isSafeInteger(child.attempt) ||
+          child.attempt < 1
+        )
+          throw new Error("Dedicated Goal launch failure has no valid attempt identity");
+        throw new DelegatedGoalLaunchFailure(error.message, child);
+      }
+      throw error;
+    }
     const id = structuredClone(handle.identity);
     // Set once the goal itself is started or resumed in the new worker.
     let goalActivated = false;
@@ -324,6 +346,12 @@ export function createDelegatedGoalExecutor(options: {
       options.executionUnavailableReason?.() ??
       null,
     verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
+    verifyLaunchAbsent: (entry: Readonly<DelegatedGoalEntry>) =>
+      serialize(async () => {
+        if (!options.verifyLaunchAbsent)
+          throw new Error("Dedicated Goal launch absence verification is unavailable");
+        await options.verifyLaunchAbsent(entry);
+      }),
     reviewRoot: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
         if (!entry.child || !options.reviewRoot) throw new Error("Goal review access unavailable");
