@@ -1,5 +1,6 @@
 import { readFileSync, readlinkSync } from "node:fs";
 import { hostname } from "node:os";
+import { step, type EvidenceState, type ProcessLiveness } from "./process-owner-evidence.ts";
 
 export function processStartToken(pid: number): string | undefined {
   try {
@@ -46,26 +47,36 @@ export function processOwnerIsLive(
   current = processOwnerEnvironment(),
   token = processStartToken,
 ): boolean {
-  if (
-    !record ||
-    record.hostname !== current.hostname ||
-    record.machineId !== current.machineId ||
-    !record.machineId ||
-    !record.bootId ||
-    !record.pidNamespace ||
-    !Number.isSafeInteger(record.pid) ||
-    record.pid <= 0 ||
-    typeof record.processToken !== "string"
-  )
-    return true;
-  if (record.bootId !== current.bootId) return false;
-  if (record.pidNamespace !== current.pidNamespace) return true;
-  const observed = token(record.pid);
-  if (observed) return observed === record.processToken;
-  try {
-    process.kill(record.pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  return processOwnerLiveness(record, current, token) !== "dead";
+}
+
+export function processOwnerLiveness(
+  record: any,
+  current = processOwnerEnvironment(),
+  token = processStartToken,
+): ProcessLiveness {
+  let state: EvidenceState = { phase: "unobserved" };
+  const initial = step(state, { type: "identity", record, current });
+  state = initial.state;
+  for (;;) {
+    switch (state.phase) {
+      case "token":
+        state = step(state, { type: "token", observed: token(state.pid) }).state;
+        break;
+      case "probe": {
+        let result: ProcessLiveness = "alive";
+        try {
+          process.kill(state.pid, 0);
+        } catch (error) {
+          result = (error as NodeJS.ErrnoException).code === "ESRCH" ? "dead" : "unknown";
+        }
+        state = step(state, { type: "probe", result }).state;
+        break;
+      }
+      case "done":
+        return state.liveness;
+      default:
+        throw new Error("Invalid process evidence state");
+    }
   }
 }

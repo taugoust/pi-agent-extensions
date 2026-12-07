@@ -1,5 +1,17 @@
 import { resultPage } from "./result-page.ts";
 import {
+  step as leaseStep,
+  unownedLease,
+  type LeaseState,
+  type LeaseEvent,
+} from "./native-owner-lease.ts";
+
+function leaseDecision(state: LeaseState, event: LeaseEvent) {
+  const result = leaseStep(state, event);
+  if (!result.accepted) throw new Error(result.reason);
+  return result;
+}
+import {
   LaunchFailedBeforeProcess,
   LAUNCH_DEADLINE_MS,
   parentEpoch,
@@ -82,7 +94,7 @@ import { join, resolve, basename, dirname, relative, sep, isAbsolute } from "nod
 import {
   processOwnerEnvironment,
   processOwnerIdentity,
-  processOwnerIsLive,
+  processOwnerLiveness,
   processStartToken,
 } from "../shared/process-owner.ts";
 import { validateAcceptance, validateTaskOutcome } from "./outcome.ts";
@@ -1058,8 +1070,8 @@ export class TuiNativeManager {
       nonce: randomBytes(16).toString("hex"),
     };
   }
-  private ownerProcessIsLive(record: any): boolean {
-    return processOwnerIsLive(record, this.ownerRecordEnvironment(), (pid) =>
+  private ownerProcessLiveness(record: any) {
+    return processOwnerLiveness(record, this.ownerRecordEnvironment(), (pid) =>
       this.processToken(pid),
     );
   }
@@ -1068,20 +1080,27 @@ export class TuiNativeManager {
   }
   private ownerLockSnapshot(lock: string): { name: string; record: any; contents: string } {
     const info = lstatSync(lock);
-    if (!info.isDirectory() || info.isSymbolicLink())
-      throw new Error("Legacy or unsafe native owner lock. Refusing takeover");
+    leaseDecision(unownedLease, {
+      type: "directory",
+      directory: info.isDirectory(),
+      symbolic: info.isSymbolicLink(),
+    });
     privateDirectory(lock);
     const names = readdirSync(lock);
-    if (names.length !== 1 || !/^owner-[a-f0-9]{32}$/.test(names[0]))
-      throw new Error("Native owner lock is ambiguous. Refusing takeover");
+    leaseDecision(unownedLease, {
+      type: "entries",
+      names,
+    });
     const path = join(lock, names[0]);
     const record = readPrivateJson(path) as any;
     const contents = readFileSync(path, "utf8");
-    if (
-      record.ownerKey !== basename(lock).slice("owner-".length, -".lock".length) ||
-      record.nonce !== names[0].slice("owner-".length)
-    )
-      throw new Error("Native owner lock identity mismatch");
+    leaseDecision(unownedLease, {
+      type: "identity",
+      ownerKey: record.ownerKey,
+      expectedOwnerKey: basename(lock).slice("owner-".length, -".lock".length),
+      nonce: record.nonce,
+      ownerFile: names[0],
+    });
     return { name: names[0], record, contents };
   }
   private publishOwnerCandidate(candidate: string, lock: string): void {
@@ -1089,7 +1108,11 @@ export class TuiNativeManager {
   }
   private tryOwnerLease(owner: string): NativeOwnerLock | undefined {
     const lock = this.ownerLockPath(owner);
-    for (let retry = 0; retry < 4; retry++) {
+    let state = unownedLease;
+    for (;;) {
+      const acquisition = leaseDecision(state, { type: "acquire" });
+      state = acquisition.state;
+      if (acquisition.effect === "refuse") return;
       const candidate = join(this.root, `.owner-candidate-${randomBytes(16).toString("hex")}`);
       const record = this.ownerRecord(owner);
       const ownerFile = `owner-${record.nonce}`;
@@ -1099,37 +1122,62 @@ export class TuiNativeManager {
         mode: 0o600,
       });
       const contents = `${JSON.stringify(record)}\n`;
+      let success = false;
+      let published: { name: string; contents: string } | undefined;
+      let missing = false;
       try {
         this.publishOwnerCandidate(candidate, lock);
-        return { owner, lock, ownerFile, contents };
+        success = true;
       } catch (error) {
         rmSync(candidate, { recursive: true, force: true });
         try {
-          const published = this.ownerLockSnapshot(lock);
-          if (published.name === ownerFile && published.contents === contents)
-            return { owner, lock, ownerFile, contents };
+          published = this.ownerLockSnapshot(lock);
         } catch {}
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        if (!existsSync(lock)) continue;
+        missing = (error as NodeJS.ErrnoException).code === "ENOENT" || !existsSync(lock);
       }
+      const publication = leaseDecision(state, {
+        type: "published",
+        success,
+        candidate: { name: ownerFile, contents },
+        published,
+        missing,
+      });
+      state = publication.state;
+      if (publication.effect === "acquired") return { owner, lock, ownerFile, contents };
+      if (publication.effect === "retry") continue;
       const legacy = this.legacyOwnerLock(lock);
       if (legacy !== undefined) {
-        if (!legacy || this.legacyOwnerIsLive(legacy.record)) return;
-        this.retireLegacyOwnerLock(lock, legacy.contents);
+        const inspection = leaseDecision(state, {
+          type: "inspect",
+          format: legacy ? "legacy" : "unsafe",
+          liveness: legacy ? this.legacyOwnerLiveness(legacy.record) : "unknown",
+        });
+        state = inspection.state;
+        if (inspection.effect === "refuse") return;
+        this.retireLegacyOwnerLock(lock, legacy!.contents);
         continue;
       }
-      let prior: { name: string; record: any; contents: string };
+      let prior: { name: string; record: any; contents: string } | undefined;
       try {
         prior = this.ownerLockSnapshot(lock);
-      } catch {
-        return;
-      }
-      if (this.ownerProcessIsLive(prior.record)) return;
+      } catch {}
+      const inspection = leaseDecision(state, {
+        type: "inspect",
+        format: prior ? "directory" : "unsafe",
+        liveness: prior ? this.ownerProcessLiveness(prior.record) : "unknown",
+      });
+      state = inspection.state;
+      if (inspection.effect === "refuse") return;
+      let observed: string | undefined;
       try {
-        if (readFileSync(join(lock, prior.name), "utf8") !== prior.contents) continue;
-      } catch {
+        observed = readFileSync(join(lock, prior!.name), "utf8");
+      } catch {}
+      if (
+        leaseDecision(state, { type: "retire", expected: prior!.contents, observed }).effect ===
+        "retry"
+      )
         continue;
-      }
+      if (!prior) throw new Error("Missing observed owner");
       const retired = join(this.root, `.owner-retired-${prior.record.nonce}`);
       try {
         renameSync(join(lock, prior.name), retired);
@@ -1167,9 +1215,16 @@ export class TuiNativeManager {
     }
   }
   /** The rule the file format used: the owner is gone once its process token no longer matches. */
-  private legacyOwnerIsLive(record: any): boolean {
-    if (!Number.isSafeInteger(record?.pid) || typeof record?.token !== "string") return true;
-    return this.processToken(record.pid) === record.token;
+  private legacyOwnerLiveness(record: any): "alive" | "dead" | "unknown" {
+    if (leaseDecision(unownedLease, { type: "legacy-record", record }).effect === "refuse")
+      return "unknown";
+    return leaseDecision(unownedLease, {
+      type: "legacy-token",
+      expected: record.token,
+      observed: this.processToken(record.pid),
+    }).effect === "refuse"
+      ? "alive"
+      : "dead";
   }
   /** Removes a dead legacy lock, restoring it if another writer replaced it in between. */
   private retireLegacyOwnerLock(lock: string, contents: string): void {
@@ -1183,7 +1238,10 @@ export class TuiNativeManager {
     try {
       moved = readFileSync(retired, "utf8");
     } catch {}
-    if (moved !== contents) {
+    if (
+      leaseDecision(unownedLease, { type: "legacy-moved", expected: contents, observed: moved })
+        .effect === "restore-legacy"
+    ) {
       try {
         linkSync(retired, lock);
       } catch {}
@@ -1195,8 +1253,14 @@ export class TuiNativeManager {
   private releaseOwnerLease(lease: NativeOwnerLock): void {
     const ownerPath = join(lease.lock, lease.ownerFile);
     const retired = join(this.root, `.owner-retired-${lease.ownerFile.slice("owner-".length)}`);
-    if (readFileSync(ownerPath, "utf8") !== lease.contents)
-      throw new Error("Native owner lease changed");
+    leaseDecision(
+      { phase: "owned", attempts: 0 },
+      {
+        type: "release",
+        expected: lease.contents,
+        observed: readFileSync(ownerPath, "utf8"),
+      },
+    );
     renameSync(ownerPath, retired);
     try {
       rmdirSync(lease.lock);
@@ -1517,21 +1581,35 @@ export class TuiNativeManager {
    * can be reconciled under the same PID/start-token lock, without activating a scheduler. */
   private holdsOwnLease(owner: string): boolean {
     const lease = this.ownerLock;
-    if (!lease || lease.owner !== owner || this.owner !== owner) return false;
+    let observed: string | undefined;
     try {
-      return readFileSync(join(lease.lock, lease.ownerFile), "utf8") === lease.contents;
-    } catch {
-      return false;
-    }
+      if (lease) observed = readFileSync(join(lease.lock, lease.ownerFile), "utf8");
+    } catch {}
+    return (
+      leaseDecision(unownedLease, {
+        type: "held",
+        lease,
+        owner,
+        currentOwner: this.owner,
+        observed,
+      }).effect === "held"
+    );
   }
   private ownsObserverLease(owner: string): boolean {
     const lease = this.observerLeases.get(owner);
-    if (!lease) return false;
+    let observed: string | undefined;
     try {
-      return readFileSync(join(lease.lock, lease.ownerFile), "utf8") === lease.contents;
-    } catch {
-      return false;
-    }
+      if (lease) observed = readFileSync(join(lease.lock, lease.ownerFile), "utf8");
+    } catch {}
+    return (
+      leaseDecision(unownedLease, {
+        type: "held",
+        lease,
+        owner,
+        currentOwner: owner,
+        observed,
+      }).effect === "held"
+    );
   }
   /**
    * Like observerLease, but waits while another operation in this process holds
@@ -1542,8 +1620,14 @@ export class TuiNativeManager {
     const deadline = Date.now() + OBSERVER_LEASE_WAIT_MS;
     for (;;) {
       const release = this.observerLease(owner);
-      if (release || !this.observerLeases.has(owner)) return release;
-      if (Date.now() >= deadline)
+      const decision = leaseDecision(unownedLease, {
+        type: "wait",
+        acquired: !!release,
+        localBusy: this.observerLeases.has(owner),
+        expired: Date.now() >= deadline,
+      });
+      if (decision.effect === "acquired") return release;
+      if (decision.effect === "timeout")
         throw new Error("Another reap of this owner's jobs is still running. Retry when it ends.");
       await pause(OBSERVER_LEASE_RETRY_MS);
     }
@@ -1551,10 +1635,18 @@ export class TuiNativeManager {
   private observerLease(owner: string): (() => void) | undefined {
     const lease = this.tryOwnerLease(owner);
     if (!lease) return;
+    leaseDecision({ phase: "owned", attempts: 0 }, { type: "observe" });
     this.observerLeases.set(owner, lease);
     return () => {
       this.releaseOwnerLease(lease);
-      if (this.observerLeases.get(owner) === lease) this.observerLeases.delete(owner);
+      if (
+        leaseDecision(unownedLease, {
+          type: "forget-observer",
+          registered: this.observerLeases.get(owner),
+          released: lease,
+        }).effect === "forget-observer"
+      )
+        this.observerLeases.delete(owner);
     };
   }
   private removalReferences(
