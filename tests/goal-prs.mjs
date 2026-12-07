@@ -581,6 +581,54 @@ test("completing a paused current goal waits for its PRs too", async () => {
   f.dispose();
 });
 
+for (const tool of ["goal_complete", "goal_manage"]) {
+  for (const field of ["status", "revision", "activationId"]) {
+    test(`${tool} rejects a changed ${field} during its PR gate`, async () => {
+      const f = fixture();
+      try {
+        f.create();
+        f.runtime.beginAgentRun(f.runtime.activeGoal.id, "manual");
+        forge(19, { verdict: "pending", state: "open" });
+        await f.call("goal_pr", { pr: "github.com/o/r#19" });
+        const initialStatus = tool === "goal_manage" ? "paused" : "active";
+        f.runtime.activeGoal = { ...f.runtime.activeGoal, status: initialStatus };
+        f.runtime.markGoalSeen();
+        const persist = f.runtime.persistGoal.bind(f.runtime);
+        let changed;
+        f.runtime.persistGoal = (goal) => {
+          persist(goal);
+          changed = {
+            ...goal,
+            [field]:
+              field === "status"
+                ? initialStatus === "active"
+                  ? "paused"
+                  : "active"
+                : field === "revision"
+                  ? goal.revision + 1
+                  : "replacement-activation",
+          };
+          f.runtime.activeGoal = changed;
+        };
+        forge(19, { verdict: "ok", state: "merged", ci: "green" });
+        const result = await f
+          .call(tool, {
+            ...(tool === "goal_manage" ? { action: "complete" } : {}),
+            summary: "Verified the change and its tests",
+          })
+          .catch((error) => ({ error }));
+        assert.ok(changed);
+        assert.equal(f.runtime.activeGoal, changed, "completion preserves the changed live goal");
+        assert.equal(result.details?.accepted, undefined);
+        assert.equal(result.terminate, undefined);
+      } finally {
+        f.runtime.clearCompletionStatusTimer();
+        f.dispose();
+      }
+    });
+  }
+}
+
 test("a waiting goal watches its open PRs and wakes on their events", async () => {
   const f = fixture();
   f.create();
