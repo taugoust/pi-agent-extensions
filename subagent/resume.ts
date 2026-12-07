@@ -1,3 +1,4 @@
+import { step, type Event, type FinishInfo } from "./native-task-machine.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   constants,
@@ -141,6 +142,12 @@ export class NativeTaskStore {
   sessionPath(id: string) {
     return join(this.dir(id), "session.jsonl");
   }
+  private transition(r: NativeTaskRecord, event: Event): NativeTaskRecord {
+    const result = step(r, event);
+    if (result.save) this.save(result.state!);
+    if (result.error) throw new Error(result.error);
+    return result.state!;
+  }
   private save(r: NativeTaskRecord) {
     const text = JSON.stringify(r);
     if (Buffer.byteLength(text) > 128 * 1024) throw new Error("Native task state exceeds 128 KiB");
@@ -188,8 +195,7 @@ export class NativeTaskStore {
         throw new Error(`Unknown task_id ${id}.`);
       throw error;
     }
-    if (r.version !== 1 || r.taskId !== id || r.ownerSessionId !== owner)
-      throw new Error("Task belongs to another parent session or has invalid state");
+    this.transition(r, { type: "read", owner, taskId: id });
     if (
       !["running", "idle"].includes(r.state) ||
       !Number.isSafeInteger(r.attempt) ||
@@ -254,23 +260,14 @@ export class NativeTaskStore {
   async verifyStopped(owner: string, id: string, childId: string, attempt: number): Promise<void> {
     await this.lock(id, () => {
       const r = this.get(owner, id);
-      if (r.childId !== childId || r.attempt !== attempt)
-        throw new Error("Native task attempt ownership changed");
-      if (r.state === "running") {
-        if (token(r.ownerPid) === r.ownerToken)
-          throw new Error("Native task owner is still running");
-        // The owner may have died between spawn and bindChild. Retain the same
-        // cleanup grace as beginResume before claiming its process group stopped.
-        if (!r.recoveryAfter) {
-          r.recoveryAfter = Date.now() + 10000;
-          this.save(r);
-          throw new Error("Prior owner cleanup grace has not elapsed");
-        }
-        if (Date.now() < r.recoveryAfter)
-          throw new Error("Prior owner cleanup grace has not elapsed");
-      }
-      if (r.childPid && (!r.childToken || token(r.childPid) === r.childToken))
-        throw new Error("Native task child stop cannot be verified");
+      this.transition(r, {
+        type: "verify",
+        childId,
+        attempt,
+        ownerMatches: token(r.ownerPid) === r.ownerToken,
+        childBlocked: Boolean(r.childPid && (!r.childToken || token(r.childPid) === r.childToken)),
+        now: Date.now(),
+      });
     });
   }
   async create(
@@ -316,8 +313,7 @@ export class NativeTaskStore {
       }) + "\n",
       { flag: "wx", mode: 0o600 },
     );
-    this.save(r);
-    return r;
+    return this.transition(r, { type: "create", record: r });
   }
   private verifySession(r: NativeTaskRecord) {
     const file = this.sessionPath(r.taskId);
@@ -327,8 +323,7 @@ export class NativeTaskStore {
       const n = readSync(fd, b, 0, b.length, 0);
       const line = b.subarray(0, n).toString("utf8").split("\n")[0];
       const h = JSON.parse(line);
-      if (h.type !== "session" || h.id !== r.sessionId || h.cwd !== r.spec.cwd)
-        throw new Error("Retained session header does not belong to this task");
+      return h.type === "session" && h.id === r.sessionId && h.cwd === r.spec.cwd;
     } finally {
       closeSync(fd);
     }
@@ -338,86 +333,51 @@ export class NativeTaskStore {
       throw new Error("Invalid successor child identity");
     return await this.lock(id, () => {
       const r = this.get(owner, id);
-      this.verifySession(r);
+      const sessionValid = this.verifySession(r);
+      if (!sessionValid)
+        return this.transition(r, {
+          type: "resume",
+          childId,
+          sessionValid,
+          childBlocked: false,
+          ownerMatches: false,
+          now: Date.now(),
+          timestamp: new Date().toISOString(),
+          ownerPid: process.pid,
+          ownerToken: token(process.pid) ?? "",
+        });
+      let childBlocked = false;
       if (r.childPid && (!r.childToken || token(r.childPid) === r.childToken)) {
         try {
           process.kill(r.childPid, 0);
-          throw new Error("Previous child process is still alive. Resume refused");
+          childBlocked = true;
         } catch (error) {
           if ((error as any).code !== "ESRCH") throw error;
         }
       }
-      if (r.state === "running") {
-        if (token(r.ownerPid) === r.ownerToken)
-          throw new Error("Task is still running. resume never starts a concurrent writer");
-        // Allow the dead parent's process-group anchor to finish cleanup before
-        // recovery when the parent died during the spawn/identity-write window.
-        if (!r.recoveryAfter) {
-          r.recoveryAfter = Date.now() + 10000;
-          this.save(r);
-          throw new Error("Prior owner exited. Retry resume after the 10-second cleanup grace");
-        }
-        if (Date.now() < r.recoveryAfter)
-          throw new Error("Prior owner cleanup grace has not elapsed");
-      }
-      r.attempt++;
-      r.childId = childId;
-      r.state = "running";
-      r.ownerPid = process.pid;
-      r.ownerToken = token(process.pid) ?? "";
-      r.updatedAt = new Date().toISOString();
-      delete r.childPid;
-      delete r.childToken;
-      delete r.recoveryAfter;
-      this.save(r);
-      return r;
+      return this.transition(r, {
+        type: "resume",
+        childId,
+        sessionValid: true,
+        childBlocked,
+        ownerMatches: token(r.ownerPid) === r.ownerToken,
+        now: Date.now(),
+        timestamp: new Date().toISOString(),
+        ownerPid: process.pid,
+        ownerToken: token(process.pid) ?? "",
+      });
     });
   }
   async bindChild(owner: string, id: string, childId: string, pid: number) {
     await this.lock(id, () => {
       const r = this.get(owner, id);
-      if (r.state !== "running" || r.childId !== childId)
-        throw new Error("Task attempt ownership changed");
-      r.childPid = pid;
-      r.childToken = token(pid);
-      this.save(r);
+      this.transition(r, { type: "bind", childId, pid, token: token(pid) });
     });
   }
-  async finish(
-    owner: string,
-    id: string,
-    childId: string,
-    info: {
-      outcome?: string;
-      contextTokens?: number;
-      contextWindow?: number;
-      nextAction?: string;
-      summary?: string;
-      execution?: string;
-    } = {},
-  ) {
+  async finish(owner: string, id: string, childId: string, info: FinishInfo = {}) {
     await this.lock(id, () => {
       const r = this.get(owner, id);
-      if (r.childId !== childId) return;
-      r.state = "idle";
-      r.updatedAt = new Date().toISOString();
-      if (Number.isSafeInteger(info.contextTokens) && info.contextTokens! >= 0)
-        r.contextTokens = info.contextTokens;
-      if (info.contextWindow) r.contextWindow = info.contextWindow;
-      r.requiresCompaction = Boolean(r.contextWindow && r.contextTokens! >= r.contextWindow * 0.8);
-      r.checkpointed = info.outcome === "checkpointed" || r.requiresCompaction;
-      r.nextAction = info.nextAction?.slice(0, 2000);
-      r.latestSummary = info.summary?.slice(0, 2000);
-      r.latestSummaryAttempt = r.attempt;
-      r.history.push({
-        attempt: r.attempt,
-        childId,
-        finishedAt: r.updatedAt,
-        outcome: info.outcome,
-        execution: info.execution,
-      });
-      r.history = r.history.slice(-32);
-      this.save(r);
+      this.transition(r, { type: "finish", childId, info, now: new Date().toISOString() });
     });
   }
 }
