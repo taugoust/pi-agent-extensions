@@ -65,6 +65,37 @@ export function actionCoverage(core, relation) {
   };
 }
 
+function headlessOwnerCoverage(core, relation) {
+  const moves = [
+    ...new Set([...source(core).matchAll(/move\(\s*"(\w+)"/g)].map((match) => match[1])),
+  ];
+  const branches = [...source(relation).matchAll(/allows\(\s*"(\w+)"/g)].map((match) => match[1]);
+  const missing = moves.filter((name) => !branches.includes(name));
+  const extra = branches.filter((name) => !moves.includes(name));
+  const duplicate = branches.filter((name, index) => branches.indexOf(name) !== index);
+  return {
+    ok: !missing.length && !extra.length && !duplicate.length,
+    moves,
+    branches,
+    missing,
+    extra,
+    duplicate,
+  };
+}
+
+export function checkHeadlessOwnerActionCoverage(here) {
+  const core = readFileSync(join(here, "../delivery/headless-owner.qnt"), "utf8");
+  const relation = readFileSync(join(here, "refines/headless-owner.qnt"), "utf8");
+  const result = headlessOwnerCoverage(core, relation);
+  const first = result.moves[0];
+  assert.ok(first);
+  const altered = relation.replace(`allows("${first}",`, 'allows("unknownEdge",');
+  const sensitivity = headlessOwnerCoverage(core, altered);
+  assert.ok(sensitivity.missing.includes(first));
+  assert.ok(sensitivity.extra.includes("unknownEdge"));
+  return result;
+}
+
 export function checkActionCoverage(here) {
   const core = readFileSync(join(here, "system.qnt"), "utf8");
   const relation = readFileSync(join(here, "refines/step.qnt"), "utf8");

@@ -37,6 +37,24 @@ module refinementStep {
     val target = view(b)
     or {
       view(a) == target,
+      SESSIONS.exists(session => Set("old", "new", "foreign").exists(controller => or {
+        allows("headlessBeginReload", canBeginHeadlessReload(a, session, controller),
+          beginHeadlessReload(a, session, controller), target),
+        Set("10:101", "20:202").exists(process => or {
+          allows("headlessCompleteReload",
+            canCompleteHeadlessReload(a, session, controller, process),
+            completeHeadlessReload(a, session, controller, process), target),
+          allows("headlessSetOwner",
+            canClaimHeadlessOwner(a, session, controller, process),
+            setHeadlessOwner(a, session, controller, process, true), target),
+          allows("headlessRemoveOwner",
+            canRemoveHeadlessOwner(a, session, controller),
+            removeHeadlessOwner(a, session, controller), target),
+        }),
+      })),
+      Set("10:101", "20:202").exists(process => Set(false, true).exists(live =>
+        allows("headlessProcessChange", canSetHeadlessProcess(a, process, live),
+          setHeadlessProcess(a, process, live), target))),
       WORKERS.exists(c => or {
         SESSIONS.exists(p => or {
           Set(false, true).exists(tree => Set(false, true).exists(goal =>
