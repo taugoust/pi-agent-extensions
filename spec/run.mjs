@@ -60,7 +60,7 @@ const results = [];
 if (sensitivity) {
   // Planted bugs only: each one runs the differential tests again, so this is the slow mode.
   const script = join(here, "lib", "sensitivity.mjs");
-  for (const name of selected)
+  for (const name of selected) {
     if (existsSync(join(here, name, "diff", "planted.json")))
       results.push(
         run(`${name}: sensitivity`, script, [
@@ -69,6 +69,14 @@ if (sensitivity) {
           ...(sandbox ? ["--sandbox"] : []),
         ]),
       );
+    const ownerSensitivity = join(here, name, "headless-owner-conformance/sensitivity.mjs");
+    if (existsSync(ownerSensitivity))
+      results.push(
+        run(`${name}: headless owner sensitivity`, ownerSensitivity, [
+          ...(outDir ? ["--out", join(outDir, name)] : []),
+        ]),
+      );
+  }
 }
 for (const name of sensitivity ? [] : selected) {
   const report = outDir ? ["--out", join(outDir, name)] : [];
