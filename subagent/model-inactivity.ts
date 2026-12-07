@@ -1,10 +1,11 @@
+import { initialState, step, type Event } from "./model-inactivity-machine.ts";
+
 export const MODEL_INACTIVITY_MS = 5 * 60_000;
 
 /** Observes an awaited model stream only; it never aborts or retries work. */
 export class ModelInactivityWatch {
   private timer?: ReturnType<typeof setTimeout>;
-  private active = false;
-  private warned = false;
+  private state = initialState;
   private readonly onStall: () => void;
   private readonly timeoutMs: number;
   private readonly setTimer: typeof setTimeout;
@@ -24,38 +25,46 @@ export class ModelInactivityWatch {
     this.onClear = onClear;
   }
   start(): void {
-    this.onClear();
-    this.active = true;
-    this.warned = false;
-    this.resetTimer();
+    this.dispatch({ type: "start" });
   }
   progress(): void {
-    if (this.active) {
-      this.onClear();
-      this.warned = false;
-      this.resetTimer();
-    }
+    this.dispatch({ type: "progress" });
   }
   end(): void {
-    this.active = false;
-    this.clear();
-    this.onClear();
+    this.dispatch({ type: "end" });
   }
   shutdown(): void {
-    this.end();
+    this.dispatch({ type: "shutdown" });
   }
   private clear(): void {
     if (this.timer !== undefined) this.clearTimer(this.timer);
     this.timer = undefined;
   }
-  private resetTimer(): void {
-    this.clear();
-    this.timer = this.setTimer(() => {
-      this.timer = undefined;
-      if (!this.active || this.warned) return;
-      this.warned = true;
-      this.onStall();
-    }, this.timeoutMs);
-    this.timer.unref?.();
+  private dispatch(event: Event): void {
+    const result = step(this.state, event);
+    if (!result.accepted) return;
+    this.state = result.state;
+    if (event.type === "timeout") this.timer = undefined;
+    for (const effect of result.effects) {
+      switch (effect) {
+        case "clear-status":
+          this.onClear();
+          break;
+        case "cancel-timer":
+          this.clear();
+          break;
+        case "arm-timer": {
+          const generation = this.state.generation;
+          this.timer = this.setTimer(() => {
+            this.dispatch({ type: "timeout", generation });
+          }, this.timeoutMs);
+          this.timer.unref?.();
+          break;
+        }
+        case "stall":
+          this.onStall();
+          break;
+      }
+    }
   }
 }
