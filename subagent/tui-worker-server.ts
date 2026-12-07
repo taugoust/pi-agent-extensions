@@ -3,7 +3,11 @@ import {
   extractToolPresentationArguments,
 } from "../shared/tool-presentation.ts";
 import net from "node:net";
-import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
+import {
+  step as stepInteractions,
+  type Event as InteractionEvent,
+  type State as InteractionState,
+} from "./worker-interactions-machine.ts";
 import { boundedToolResult } from "../shared/tool-result-text.ts";
 import { truncateUtf8 } from "../shared/harness-readonly.ts";
 import { chmodSync, lstatSync, openSync, closeSync, unlinkSync, writeFileSync } from "node:fs";
@@ -237,9 +241,13 @@ export class TuiWorkerServer {
    */
   private reapNoLongerIdle(): boolean {
     if (this.reapInterrupted) return true;
-    if (this.state.active) return true;
-    if (this.idleDecisions.size > 0) return true;
-    if (!this.adapter.isIdle()) return true;
+    const admission = this.interactionStep({
+      type: "reap",
+      identity: this.interactionState().identity,
+      active: this.state.active,
+      adapterIdle: this.adapter.isIdle(),
+    });
+    if (!admission.ok) return true;
     return this.closing || this.failed;
   }
   get sealed(): boolean {
@@ -1272,14 +1280,15 @@ export class TuiWorkerServer {
       (!this.adapter.compact || this.state.active || !this.adapter.isIdle())
     )
       return fail("busy", "Compaction requires an idle capable worker");
-    if (
-      r.operation === "prepare_reap" &&
-      (this.state.active || this.idleDecisions.size > 0 || !this.adapter.isIdle())
-    )
-      return fail(
-        "busy",
-        "Worker is active or awaiting a parent idle decision. reap never cancels work",
-      );
+    if (r.operation === "prepare_reap") {
+      const admission = this.interactionStep({
+        type: "reap",
+        identity: this.interactionState().identity,
+        active: this.state.active,
+        adapterIdle: this.adapter.isIdle(),
+      });
+      if (!admission.ok) return fail(admission.code, admission.error);
+    }
     if (r.operation === "promote") {
       if (this.manifest.execution === "rpc-headless" || !this.manifest.placement)
         return fail("invalid", "Headless worker promotion is unsupported");
@@ -1505,15 +1514,15 @@ export class TuiWorkerServer {
       }
       case "cancel":
         if (r.idleOnly === true) {
-          const pendingInteraction = this.state.interactions?.some(
-            (interaction) => !interaction.answer && !interaction.cancelledAt,
-          );
-          if (
-            this.state.active ||
-            !this.adapter.isIdle() ||
-            pendingInteraction ||
-            this.queuedPromptInFlight.size > 0
-          )
+          const admission = this.interactionStep({
+            type: "admit",
+            identity: this.interactionState().identity,
+            active: this.state.active,
+            adapterIdle: this.adapter.isIdle(),
+            queued: this.queuedPromptInFlight.size > 0,
+            verification: false,
+          });
+          if (!admission.ok)
             return fail("busy", "Idle-only cancellation refused while worker needs attention");
           this.cancelInProgress = true;
           try {
@@ -1560,17 +1569,15 @@ export class TuiWorkerServer {
         }
         break;
       case "exit": {
-        const pendingInteraction = this.state.interactions?.some(
-          (interaction) => !interaction.answer && !interaction.cancelledAt,
-        );
-        if (
-          this.state.active ||
-          !this.adapter.isIdle() ||
-          pendingInteraction ||
-          this.queuedPromptInFlight.size > 0 ||
-          this.verificationFlight !== undefined
-        )
-          return fail("busy", "Exit refused while the worker is busy");
+        const admission = this.interactionStep({
+          type: "admit",
+          identity: this.interactionState().identity,
+          active: this.state.active,
+          adapterIdle: this.adapter.isIdle(),
+          queued: this.queuedPromptInFlight.size > 0,
+          verification: this.verificationFlight !== undefined,
+        });
+        if (!admission.ok) return fail("busy", "Exit refused while the worker is busy");
         this.closing = true;
         this.event("closing");
         setTimeout(() => this.adapter.shutdown(), 25);
@@ -1584,26 +1591,33 @@ export class TuiWorkerServer {
         this.store.writeManifest(this.manifest);
         break;
       case "idle_decision": {
-        const pending = this.idleDecisions.get(r.decisionRequestId);
-        if (!pending) return fail("stale", "Idle decision request is no longer pending");
+        const decision = this.interactionStep({
+          type: "idle_resolve",
+          identity: this.interactionState().identity,
+          id: r.decisionRequestId,
+          choice: r.choice,
+        });
+        if (!decision.ok) return fail(decision.code, decision.error);
+        const pending = this.idleDecisions.get(r.decisionRequestId)!;
         this.event("idle_decision_resolved", { requestId: r.decisionRequestId, choice: r.choice });
         this.idleDecisions.delete(r.decisionRequestId);
-        this.idleDecisionHistory.delete(r.decisionRequestId);
+        this.applyInteractions(decision.state);
         pending.resolve(r.choice);
         data = { accepted: true, decisionRequestId: r.decisionRequestId };
         break;
       }
       case "respond_interaction": {
-        const interaction = (this.state.interactions ?? []).find(
-          (item) => item.id === r.interactionId,
-        );
-        if (!interaction) return fail("stale", "Interaction is no longer pending");
-        const waiter = this.interactionWaiters.get(r.interactionId);
-        if (!waiter) return fail("stale", "Interaction has no live waiter");
-        if (!this.validAnswer(interaction.request, r.answer))
-          return fail("invalid", "Answer does not match interaction schema");
-        interaction.resolvedAt = new Date().toISOString();
-        interaction.answer = structuredClone(r.answer);
+        const decision = this.interactionStep({
+          type: "answer",
+          identity: this.interactionState().identity,
+          id: r.interactionId,
+          now: new Date().toISOString(),
+          answer: r.answer,
+          liveWaiter: this.interactionWaiters.has(r.interactionId),
+        });
+        if (!decision.ok) return fail(decision.code, decision.error);
+        const waiter = this.interactionWaiters.get(r.interactionId)!;
+        this.applyInteractions(decision.state);
         try {
           this.event("interaction_resolved", {
             id: r.interactionId,
@@ -1635,9 +1649,13 @@ export class TuiWorkerServer {
     return response;
   }
   private cancelPendingIdleDecisions(): void {
+    const cancelled = this.interactionStep({
+      type: "cancel_idle",
+      identity: this.interactionState().identity,
+    });
+    if (cancelled.ok) this.applyInteractions(cancelled.state);
     for (const [id, waiter] of this.idleDecisions) {
       this.idleDecisions.delete(id);
-      this.idleDecisionHistory.delete(id);
       try {
         this.event("idle_decision_cancelled", { requestId: id });
       } catch {
@@ -1650,24 +1668,23 @@ export class TuiWorkerServer {
     details: { model: string; idleMinutes: number; contextPercent: number },
     signal?: AbortSignal,
   ): Promise<"ignore" | "compact" | "cancel"> {
-    if (
-      this.sealed ||
-      !/^.{1,256}$/.test(details.model) ||
-      !Number.isFinite(details.idleMinutes) ||
-      details.idleMinutes < 0 ||
-      !Number.isFinite(details.contextPercent) ||
-      details.contextPercent < 0 ||
-      details.contextPercent > 10_000
-    )
-      throw new Error("Parent idle-decision service unavailable or malformed");
-    if (this.idleDecisions.size) throw new Error("An idle-decision request is already pending");
-    if (signal?.aborted)
-      throw signal.reason instanceof Error ? signal.reason : new Error("Idle decision aborted");
     const requestId = `idle:${randomBytes(16).toString("hex")}`;
+    const decision = this.interactionStep({
+      type: "idle_pending",
+      identity: this.interactionState().identity,
+      id: requestId,
+      details,
+      available: !this.sealed,
+      aborted: signal?.aborted === true,
+    });
+    if (!decision.ok) {
+      if (decision.code === "stale" && signal?.reason instanceof Error) throw signal.reason;
+      throw new Error(decision.error);
+    }
     const promise = new Promise<"ignore" | "compact" | "cancel">((resolve, reject) =>
       this.idleDecisions.set(requestId, { resolve, reject }),
     );
-    this.idleDecisionHistory.set(requestId, details);
+    this.applyInteractions(decision.state);
     try {
       this.event("idle_decision_pending", { requestId, ...details });
     } catch (error) {
@@ -1678,8 +1695,13 @@ export class TuiWorkerServer {
     const abort = () => {
       const waiter = this.idleDecisions.get(requestId);
       if (!waiter) return;
+      const cancelled = this.interactionStep({
+        type: "idle_abort",
+        identity: this.interactionState().identity,
+        id: requestId,
+      });
+      if (cancelled.ok) this.applyInteractions(cancelled.state);
       this.idleDecisions.delete(requestId);
-      this.idleDecisionHistory.delete(requestId);
       try {
         this.event("idle_decision_cancelled", { requestId });
       } catch {
@@ -1696,11 +1718,20 @@ export class TuiWorkerServer {
       signal?.removeEventListener("abort", abort);
     }
   }
-  private validInput(input: any): boolean {
-    return validInteractionInput(input);
+  private interactionState(): InteractionState {
+    const { ownerSessionId, taskId, runtimeId, childId, attempt, workerEpoch } = this.manifest;
+    return {
+      identity: { ownerSessionId, taskId, runtimeId, childId, attempt, workerEpoch },
+      interactions: this.state.interactions ?? [],
+      idle: Object.fromEntries(this.idleDecisionHistory),
+    };
   }
-  private validAnswer(input: any, answer: any): boolean {
-    return validInteractionAnswer(input, answer);
+  private interactionStep(event: InteractionEvent) {
+    return stepInteractions(this.interactionState(), event);
+  }
+  private applyInteractions(state: InteractionState): void {
+    this.state.interactions = state.interactions;
+    this.idleDecisionHistory = new Map(Object.entries(state.idle));
   }
   /** Mark the worker busy for a compaction. Returns how to release that mark afterwards. */
   private reserveForCompaction(): () => void {
@@ -1743,33 +1774,20 @@ export class TuiWorkerServer {
     input: import("../shared/foreground-tasks.ts").TaskInteractionInput,
     signal?: AbortSignal,
   ): Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer> {
-    if (this.sealed || this.manifest.execution !== "rpc-headless" || !this.validInput(input))
-      throw new Error("Headless worker interaction service unavailable or malformed");
-    if (
-      (this.state.interactions ?? []).filter((item) => !item.answer && !item.cancelledAt).length >=
-      4
-    )
-      throw new Error("Headless worker pending interaction capacity reached");
     const id = `interaction:${randomBytes(16).toString("hex")}`;
-    const interaction = {
+    const decision = this.interactionStep({
+      type: "ask",
+      identity: this.interactionState().identity,
       id,
-      workerEpoch: this.manifest.workerEpoch,
-      createdAt: new Date().toISOString(),
-      request: structuredClone(input),
-    };
+      now: new Date().toISOString(),
+      input,
+      available: !this.sealed && this.manifest.execution === "rpc-headless",
+    });
+    if (!decision.ok) throw new Error(decision.error);
     const promise = new Promise<import("../shared/foreground-tasks.ts").TaskInteractionAnswer>(
       (resolve, reject) => this.interactionWaiters.set(id, { resolve, reject }),
     );
-    this.state.interactions ??= [];
-    while (this.state.interactions.length >= 64) {
-      const oldestResolved = this.state.interactions.findIndex(
-        (item) => item.answer !== undefined || item.cancelledAt !== undefined,
-      );
-      if (oldestResolved < 0)
-        throw new Error("Headless worker interaction history capacity reached");
-      this.state.interactions.splice(oldestResolved, 1);
-    }
-    this.state.interactions.push(interaction);
+    this.applyInteractions(decision.state);
     try {
       this.event("interaction_pending", { id, kind: input.kind });
     } catch (error) {
@@ -1781,8 +1799,13 @@ export class TuiWorkerServer {
       if (!waiter) return;
       this.interactionWaiters.delete(id);
       try {
-        const stored = this.state.interactions?.find((item) => item.id === id);
-        if (stored) stored.cancelledAt = new Date().toISOString();
+        const cancelled = this.interactionStep({
+          type: "abort",
+          identity: this.interactionState().identity,
+          id,
+          now: new Date().toISOString(),
+        });
+        if (cancelled.ok) this.applyInteractions(cancelled.state);
         this.event("interaction_cancelled", { id, kind: input.kind });
         this.persist();
       } catch {
@@ -2158,8 +2181,13 @@ export class TuiWorkerServer {
     if (this.interactionWaiters.size) {
       const error = new Error("Headless worker is shutting down");
       for (const [id, waiter] of this.interactionWaiters) {
-        const stored = this.state.interactions?.find((item) => item.id === id);
-        if (stored) stored.cancelledAt = new Date().toISOString();
+        const cancelled = this.interactionStep({
+          type: "abort",
+          identity: this.interactionState().identity,
+          id,
+          now: new Date().toISOString(),
+        });
+        if (cancelled.ok) this.applyInteractions(cancelled.state);
         waiter.reject(error);
       }
       this.interactionWaiters.clear();
