@@ -41,7 +41,19 @@ const {
   withRepositoryAllocations,
 } = await import("./subagent-worktrees.ts");
 const { reapOwnedWorktrees } = await import("./worktree-reap.ts");
-const { HeadlessForegroundManager } = await import("../subagent/headless-foreground.ts");
+async function loadHeadlessManager() {
+  const scratch = await fs.mkdtemp(join(tmpdir(), "pi-worktree-import-"));
+  const savedAgentDir = process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;
+  process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = scratch;
+  try {
+    return await import("../subagent/headless-foreground.ts");
+  } finally {
+    if (savedAgentDir === undefined) delete process.env.PI_WORKTREE_FIXTURE_AGENT_DIR;
+    else process.env.PI_WORKTREE_FIXTURE_AGENT_DIR = savedAgentDir;
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+}
+const { HeadlessForegroundManager } = await loadHeadlessManager();
 const { applyAutomaticWorktreePolicy, installWorkerWorktreeContext, workerWorktreeContext } =
   await import("./worker-worktree-context.ts");
 const { discoverAgentProfiles, resolveAgentProfileLaunch } =
