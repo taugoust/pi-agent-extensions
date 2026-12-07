@@ -11,6 +11,7 @@ registerHooks({
       specifier !== "./worktree-physical-identity.ts" &&
       specifier !== "./worktree-lock.ts" &&
       specifier !== "./worktree-lock-machine.ts" &&
+      specifier !== "./worktree-provision-machine.ts" &&
       !specifier.startsWith("node:")
     ) {
       const code = specifier.includes("settings")

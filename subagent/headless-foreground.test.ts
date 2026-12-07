@@ -15,7 +15,7 @@ import {
   symlink,
   unlink,
 } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -527,6 +527,59 @@ test("headless owner handover times out without stealing the closing owner's loc
     await previous.shutdown(false);
     await replacement.shutdown(false);
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless owner root is shared across linked harness and worker worktrees", async () => {
+  const base = await mkdtemp(join(tmpdir(), "headless-linked-worktrees-"));
+  const repository = join(base, "repository");
+  const harness = join(base, "harness");
+  const worker = join(base, "worker");
+  const root = join(base, "external-state");
+  await mkdir(repository);
+  const git = (...args: string[]) => execFileSync("git", ["-C", repository, ...args]);
+  git("init", "--quiet");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "-m",
+    "initial",
+  );
+  git("worktree", "add", "--quiet", "--detach", harness);
+  git("worktree", "add", "--quiet", "--detach", worker);
+  const cwd = process.cwd();
+  let first: HeadlessForegroundManager | undefined;
+  let next: HeadlessForegroundManager | undefined;
+  try {
+    process.chdir(harness);
+    first = new HeadlessForegroundManager(
+      root,
+      () => "cancel",
+      () => true,
+    );
+    await first.activate("linked-owner");
+    const lock = (first as any).ownerLock;
+    process.chdir(worker);
+    next = new HeadlessForegroundManager(
+      root,
+      () => "cancel",
+      () => true,
+    );
+    await assert.rejects(async () => next!.activate("linked-owner"));
+    await first.shutdown(false);
+    await next.activate("linked-owner");
+    assert.equal((next as any).ownerLock, lock);
+    assert.equal(JSON.parse(await readFile(lock, "utf8")).pid, process.pid);
+  } finally {
+    process.chdir(cwd);
+    await first?.shutdown(false);
+    await next?.shutdown(false);
+    await rm(base, { recursive: true, force: true });
   }
 });
 

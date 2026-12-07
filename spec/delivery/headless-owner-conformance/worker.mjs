@@ -1,8 +1,13 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 
 const { HeadlessForegroundManager } = await import(process.env.HEADLESS_MODULE);
+const { step } = await import(
+  new URL("./headless-owner-machine.ts", pathToFileURL(process.env.HEADLESS_MODULE))
+);
 const input = createInterface({ input: process.stdin });
 const root = process.env.HEADLESS_ROOT;
 const owner = "owner-session";
@@ -26,6 +31,23 @@ function manager(instance) {
       () => "cancel",
       () => true,
     );
+    // Historical candidates predate the extraction and still exercise the real shell.
+    const transition = value.ownerTransition?.bind(value);
+    if (transition)
+      value.ownerTransition = (event) => {
+        const expected = step(value.ownerMachine, event);
+        try {
+          const effect = transition(event);
+          assert.equal(expected.accepted, true);
+          assert.deepEqual(value.ownerMachine, expected.state);
+          assert.equal(effect, expected.effect);
+          return effect;
+        } catch (error) {
+          if (expected.accepted) throw error;
+          assert.equal(error.message, expected.error);
+          throw error;
+        }
+      };
     managers.set(instance, value);
   }
   return value;
@@ -53,9 +75,14 @@ function record() {
 }
 function managerStatus(instance) {
   const value = managers.get(instance);
-  if (value?.ownerLock === lockPath()) {
+  if (value && !value.ownerMachine && value.ownerLock === lockPath()) {
     if (!value.closed) return "Active";
     if (value.shutdownPromise) return "Closing";
+  }
+  const state = value?.ownerMachine;
+  if (state?.lock === lockPath()) {
+    if (state.phase === "active") return "Active";
+    if (state.phase === "closing") return "Closing";
   }
   if (instance === "new" && pendingActivation && !pendingActivationSettled) return "Pending";
   return "Inactive";
