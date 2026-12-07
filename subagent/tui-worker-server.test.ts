@@ -3034,3 +3034,44 @@ test("known prompt refusal stays idle; uncertain dispatch remains non-replayable
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("exit refuses a prompt before delayed shutdown", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-worker-exit-race-"));
+  const store = new TuiWorkerStore(directory);
+  const manifest = manifestAt(directory);
+  store.writeManifest(manifest);
+  let sends = 0;
+  const worker = new TuiWorkerServer(store, {
+    isIdle: () => true,
+    activeJobs: async () => 0,
+    send() {
+      sends++;
+    },
+    abort() {},
+    shutdown() {},
+  });
+  try {
+    const exited = await worker.handle(workerRequest(manifest, { operation: "exit" }, "exit"));
+    assert.equal(exited.ok, true);
+    const prompt = await worker.handle(
+      workerRequest(
+        manifest,
+        {
+          operation: "prompt",
+          mode: "steer",
+          message: "race",
+          acknowledgment: "enqueue",
+        },
+        "racing-prompt",
+      ),
+    );
+    assert.equal(prompt.ok, false);
+    assert.equal(prompt.code, "unavailable");
+    assert.equal(sends, 0);
+    const retried = await worker.handle(workerRequest(manifest, { operation: "exit" }, "exit"));
+    assert.deepEqual(retried, exited, "an exact exit retry must replay its receipt");
+  } finally {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
