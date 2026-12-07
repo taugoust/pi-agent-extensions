@@ -299,8 +299,11 @@ export async function removeWorktree(
   cwd: string,
   path: string,
   signal?: AbortSignal,
+  confirmedUserRemoval = false,
 ): Promise<void> {
-  await runGit(pi, ["worktree", "remove", path], cwd, signal, GIT_MUTATION_TIMEOUT_MS);
+  const args = ["worktree", "remove", path];
+  if (confirmedUserRemoval) args.push("--force");
+  await runGit(pi, args, cwd, signal, GIT_MUTATION_TIMEOUT_MS);
 }
 
 export async function worktreeInventory(

@@ -65,6 +65,8 @@ type Dialog = {
   options: string[];
 };
 type Operation = {
+  worktreeRemovalPreview?: import("./worktree/removal-preview.ts").WorktreeRemovalPreview;
+  confirmedLoss?: string;
   id: string;
   action: string;
   protectedPaths: string[];
@@ -829,6 +831,8 @@ export function createWorkflowService(
       operationAction: operation?.action ?? null,
       protectedPaths: operation?.protectedPaths ?? [],
       dialog: operation?.dialog ?? null,
+      worktreeRemovalPreview:
+        operation?.dialog?.kind === "confirm" ? (operation.worktreeRemovalPreview ?? null) : null,
       worktreeCompletions: completionRecords.flatMap(worktreeCompletionView),
       worktreeCompletionError,
       worktrees: worktreeCache?.rows ?? [],
@@ -1003,6 +1007,7 @@ export function createWorkflowService(
               )
                 throw new Error("Cannot remove the current working directory");
               if (
+                op.action !== "worktree.remove" &&
                 (await ownedWorktrees()).some(
                   (record) => pathsEqual(record.path, path) && !record.released,
                 )
@@ -1065,6 +1070,14 @@ export function createWorkflowService(
               op.protectedPaths = [path];
             },
             r.path,
+            {
+              onPreview: (preview) => {
+                current(op);
+                op.worktreeRemovalPreview = preview;
+                op.confirmedLoss = undefined;
+              },
+              confirmedLoss: () => op.confirmedLoss,
+            },
           );
         else if (r.action === "worktree.prune") await pruneFlow(gitPi, commandCtx, records);
       } else {
@@ -1256,6 +1269,7 @@ export function createWorkflowService(
             "blockerId",
             "operationId",
             "dialogId",
+            "confirmedLoss",
             "value",
             "path",
             "taskId",
@@ -1301,6 +1315,7 @@ export function createWorkflowService(
         throw new Error("Invalid dialog answer");
       requests.set(r.requestId, fingerprint);
       const reply = op.reply;
+      op.confirmedLoss = typeof r.confirmedLoss === "string" ? r.confirmedLoss : undefined;
       op.reply = undefined;
       op.reject = undefined;
       op.dialog = undefined;

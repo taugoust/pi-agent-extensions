@@ -32,6 +32,11 @@ import {
   runGit,
 } from "./git.js";
 import { completionFlow } from "./completion.ts";
+import {
+  removalPreview,
+  removalLossMessage,
+  type WorktreeRemovalPreview,
+} from "./removal-preview.ts";
 import { switchToWorktree } from "./session.js";
 import type { WorktreeSettingsRuntime } from "./settings.js";
 import { loadWorktreeStatusCards, type WorktreeStatusCard } from "./status.js";
@@ -472,6 +477,10 @@ export async function removeFlow(
   signal?: AbortSignal,
   onTarget?: (path: string) => void,
   selectedPath?: string,
+  consent?: {
+    onPreview: (preview: WorktreeRemovalPreview) => void;
+    confirmedLoss: () => string | undefined;
+  },
 ): Promise<void> {
   const candidates = records.filter(
     (record) => !record.isMain && !record.bare && !pathsEqual(record.path, currentPath),
@@ -495,13 +504,8 @@ export async function removeFlow(
   const inventory = classifyRemovalInventory(
     await worktreeInventory(pi, selected.path, ctx.signal),
   );
-  if (inventory.protected.length > 0) {
-    throw new Error(
-      `Removal refused because ${selected.path} contains tracked, untracked, index-flagged, or ` +
-        `submodule data:\n${inventory.protected.join("\n")}`,
-    );
-  }
-  await assertDetachedHeadIsDurable(pi, ctx, selected);
+  const preview = await removalPreview(pi, selected.path, ctx.signal);
+  consent?.onPreview(preview);
   const administrativePath = await worktreeAdministrativeDirectory(pi, selected.path, ctx.signal);
   const approvedHistoryRisks = historyRisks(
     selected.path,
@@ -524,26 +528,20 @@ export async function removeFlow(
   if (
     !(await ctx.ui.confirm(
       confirmationTitle,
-      `Delete the worktree directory ${stripTerminalControls(selected.path)}? The branch will be ` +
-        `preserved.${removalWarning}`,
+      `Delete the worktree directory ${stripTerminalControls(selected.path)}? ` +
+        `Branches are preserved. Detached commits may be lost.` +
+        `${removalWarning}${stripTerminalControls(removalLossMessage(preview))}`,
     ))
   ) {
     return;
   }
 
-  await assertAdministrativeHistoryUnchanged(
-    pi,
-    ctx,
-    selected.path,
-    administrativePath,
-    approvedHistoryRisks,
-  );
-
   const beforeRemoval = await listWorktrees(pi, ctx.cwd, ctx.signal);
   const latest = beforeRemoval.find((record) => pathsEqual(record.path, selected.path));
   if (!latest) throw new Error(`Worktree ${selected.path} is no longer registered.`);
   if (!sameWorktreeIdentity(selected, latest)) {
-    throw new Error(`Worktree ${selected.path} changed identity. Select it again.`);
+    await removeFlow(pi, ctx, beforeRemoval, currentPath, signal, onTarget, selected.path, consent);
+    return;
   }
   if (latest.isMain || latest.lockedReason !== undefined || latest.prunableReason !== undefined) {
     throw new Error(
@@ -553,11 +551,18 @@ export async function removeFlow(
   const latestInventory = classifyRemovalInventory(
     await worktreeInventory(pi, latest.path, ctx.signal),
   );
-  if (latestInventory.protected.length > 0) {
-    throw new Error(
-      `Removal refused because new protected local data appeared after confirmation:\n` +
-        `${latestInventory.protected.join("\n")}`,
-    );
+  const latestPreview = await removalPreview(pi, latest.path, ctx.signal);
+  const hasLosses =
+    preview.changedFiles.length > 0 ||
+    preview.untrackedFiles.length > 0 ||
+    preview.unpushedCommits.length > 0 ||
+    preview.activeWorkers.length > 0;
+  if (
+    latestPreview.lossFingerprint !== preview.lossFingerprint ||
+    (consent && hasLosses && consent.confirmedLoss() !== preview.lossFingerprint)
+  ) {
+    await removeFlow(pi, ctx, beforeRemoval, currentPath, signal, onTarget, selected.path, consent);
+    return;
   }
   if (!sameInventory(inventory.ignored, latestInventory.ignored)) {
     throw new Error(
@@ -565,7 +570,6 @@ export async function removeFlow(
         `${latestInventory.ignored.join("\n") || "(none)"}`,
     );
   }
-  await assertDetachedHeadIsDurable(pi, ctx, latest);
   await assertAdministrativeHistoryUnchanged(
     pi,
     ctx,
@@ -573,12 +577,12 @@ export async function removeFlow(
     administrativePath,
     approvedHistoryRisks,
   );
-  await removeWorktree(pi, ctx.cwd, latest.path, ctx.signal);
+  await removeWorktree(pi, ctx.cwd, latest.path, ctx.signal, true);
   const updated = await listWorktrees(pi, ctx.cwd, ctx.signal);
   if (updated.some((record) => pathsEqual(record.path, selected.path))) {
     throw new Error(`Git remove returned success, but ${selected.path} is still registered.`);
   }
-  safeNotify(ctx, `Removed worktree ${selected.path}. Its branch was preserved.`, "info");
+  safeNotify(ctx, `Removed worktree ${selected.path}.`, "info");
 }
 
 export async function pruneFlow(
