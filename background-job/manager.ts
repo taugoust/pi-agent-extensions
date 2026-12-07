@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { retainWatchedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import {
@@ -2108,6 +2109,7 @@ export class BackgroundJobManager {
   }
 
   async reap(id: string, expectedSessionId?: string): Promise<void> {
+    await this.store.sweepWatchedOutput();
     await this.awaitCancellation(id);
     await this.withDestructiveLock(
       id,
@@ -2200,6 +2202,7 @@ export class BackgroundJobManager {
   }
 
   private async removeFiles(record: JobRecord): Promise<void> {
+    retainWatchedOutput(this.store.root, record.metadata.id);
     await this.store.remove(record.metadata.id, {
       metadata: record.metadata,
       launch: record.launch,

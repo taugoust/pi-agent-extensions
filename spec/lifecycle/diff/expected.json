@@ -1,17 +1,5 @@
 [
   {
-    "adapter": "jobs",
-    "rule": "watch-never-completes-after-reap",
-    "issue": "#371"
-  },
-  {
-    "adapter": "jobs",
-    "rule": "seal-refused-by-watch-left-after-reap",
-    "issue": "#371",
-    "optional": true,
-    "explanation": "a watch left running by a job reap blocks its worker's later seal"
-  },
-  {
     "adapter": "attempts",
     "rule": "headless-worker-exits-when-parent-dies",
     "design": "A headless worker ends with its parent on purpose. The model keeps it alive"
