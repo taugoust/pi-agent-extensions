@@ -13,7 +13,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-assert.equal(process.version, "v24.21.0");
+assert.match(process.version, /^v24\./);
 const sdkDist = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
 assert.equal(JSON.parse(readFileSync(join(sdkDist, "../package.json"), "utf8")).version, "1.4.0");
 const root = pathToFileURL(join(import.meta.dirname, "..") + "/").href;
@@ -142,7 +142,9 @@ async function fixture(options = {}) {
               const output =
                 model.id === "model" && options.physical
                   ? await options.physical(stats.physical)
-                  : response(provider);
+                  : model.id === "small-model" && options.summary
+                    ? await options.summary(stats.summary)
+                    : response(provider);
               stream.push({ type: "done", reason: "stop", message: output });
             } catch (error) {
               stream.push({
@@ -165,7 +167,8 @@ async function fixture(options = {}) {
         cheapCompactionModel: "probe/small-model:off",
       }),
     });
-    quiet = installQuietState(pi, 1);
+    // Synthetic job completions have no real job store. Authorize claiming exactly them.
+    quiet = installQuietState(pi, 1, async () => "send");
     pi.on("session_start", (_event, context) => {
       ctx = context;
     });
@@ -687,6 +690,34 @@ test(
     }
   },
 );
+test("failed autonomous compaction is not retried until something changes", async () => {
+  let failing = true;
+  const f = await fixture({
+    summary: () => {
+      if (failing) throw Error("Failed to authenticate");
+      return response("probe");
+    },
+  });
+  try {
+    f.quiet.enqueue(f.ctx, { kind: "job", id: "expired-login", completion: true });
+    await until(() => f.stats.summary === 1);
+    // The completion timer polls every second. Three polls must not compact again.
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+    assert.equal(f.stats.summary, 1, "failed compaction was retried automatically");
+    assert.equal(f.stats.physical, 0);
+    failing = false;
+    f.session.setThinkingLevel("low");
+    await until(() => f.stats.physical === 1);
+    await f.session.waitForIdle();
+    assert.equal(f.stats.summary, 2);
+    const wakes = f.manager
+      .getBranch()
+      .filter((e) => e.type === "custom_message" && e.customType === "harness-state");
+    assert.equal(wakes.length, 1, "held completion was lost or duplicated");
+  } finally {
+    await f.close();
+  }
+});
 test(
   "owning-parent worker decisions never open worker UI; missing parent stays " + "pending",
   async () => {
