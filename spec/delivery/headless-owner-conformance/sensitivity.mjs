@@ -42,7 +42,11 @@ function candidateFor(entry, index) {
       encoding: "utf8",
     });
     // Once the fix reaches main, main is no longer a planted buggy candidate.
-    if (result.status === 0 && !result.stdout.includes("!(prior.pid === process.pid"))
+    if (
+      result.status === 0 &&
+      result.stdout.includes("this.processToken(prior.pid) === prior.token") &&
+      !result.stdout.includes("!(prior.pid === process.pid")
+    )
       source = result.stdout;
     else {
       source = current;
