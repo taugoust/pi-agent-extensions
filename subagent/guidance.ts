@@ -285,11 +285,16 @@ export class GuidanceBroker {
       this.records = saved.records;
       for (const record of this.records)
         if (record.status === "pending") {
-          this.transition(record, {
-            type: "end",
-            status: "unavailable",
-            reason: "Owner runtime replaced. Old waiter cannot be recovered",
-          });
+          this.transition(
+            record,
+            {
+              type: "end",
+              status: "unavailable",
+              reason: "Owner runtime replaced. Old waiter cannot be recovered",
+            },
+            true,
+          );
+          record.revision++;
         }
       this.persist();
     } catch (error) {
@@ -297,11 +302,14 @@ export class GuidanceBroker {
       throw error;
     }
   }
-  private transition(record: GuidanceRecord, event: Event) {
+  private transition(record: GuidanceRecord, event: Event, deferRevision = false) {
+    const revision = record.revision;
     const result = step(record, event);
     if (!result.ok) throw new Error(result.reason);
     for (const key of Object.keys(record)) delete (record as any)[key];
     Object.assign(record, result.state);
+    // End callers apply the decided increment at the existing persistence seam.
+    if (deferRevision) record.revision = revision;
   }
   private persist() {
     atomicPrivateJson(this.file, { version: 1, records: this.records });
@@ -696,7 +704,10 @@ export class GuidanceBroker {
   cancel(requestId: string, reason: string, status: "cancelled" | "unavailable" = "cancelled") {
     const record = this.records.find((item) => item.requestId === requestId);
     if (!record || record.status !== "pending") return;
-    this.transition(record, { type: "end", status, reason });
+    this.transition(record, { type: "end", status, reason }, true);
+    record.reason = reason;
+    record.revision++;
+
     const waiter = this.waiters.get(requestId);
     this.waiters.delete(requestId);
     try {

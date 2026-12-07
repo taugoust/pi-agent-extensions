@@ -30,6 +30,8 @@ export function currentGuidanceScope(): GuidanceScope | undefined {
  */
 export function rebindGuidance(next: GuidanceBinding): void {
   const current = readBinding();
+  if (typeof current === "object" && next?.scope && !sameWorker(current.scope, next.scope))
+    throw new Error("Guidance rebinding does not match this worker");
   const result = rebind(typeof current === "object" ? current : undefined, next);
   if (!result.ok) throw new Error(result.reason);
   process.env[GUIDANCE_ENV] = JSON.stringify(result.binding);
