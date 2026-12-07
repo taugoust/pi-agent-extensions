@@ -112,7 +112,7 @@ else
           goal-diagnostics goal-review saved-goal-tasks; do
           cp "${self}/workflows/$file.ts" "$out/workflows/"
         done
-        cp ${self}/workflows/goal/prs.ts \
+        cp ${self}/workflows/goal/prs.ts ${self}/workflows/goal/pr-record-machine.ts \
           ${self}/workflows/goal/completion-summary.ts "$out/workflows/goal/"
       ''
     }

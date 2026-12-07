@@ -277,6 +277,20 @@ module systemScenarios {
       .expect(wk(s, "w2").phase == Reaped and wk(s, "w1").phase == Running)
       .expect(safety)
 
+  run headlessReloadRestartsProcessTest = init
+    .then(headlessProcessChange("10:101", true))
+    .then(headlessBeginReload(ROOT, "old"))
+    .then(headlessCompleteReload(ROOT, "old", "10:101"))
+    .expect(headlessAvailable(s, ROOT))
+    .then(headlessBeginReload(ROOT, "old"))
+    .then(headlessProcessChange("10:101", false))
+    .then(headlessProcessChange("20:202", true))
+    .then(headlessCompleteReload(ROOT, "new", "20:202"))
+    .expect(headlessAvailable(s, ROOT) and hasUniqueHeadlessOwners(s))
+    .expect(s.headless.owners.exists(owner => owner.session == ROOT
+      and owner.controller == "new" and owner.process == "20:202"))
+    .expect(headlessReloadServiceValid(s) and safety)
+
   run phaseSetterDoesNotChangeGoalTest = init.expect(
     withPhase(UNBORN.with("goal", Active), Lost).goal == Active)
 
