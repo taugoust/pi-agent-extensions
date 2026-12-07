@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
 import {
   MAX_GOAL_PRS,
   normalizeGoalChecks,
@@ -211,7 +212,6 @@ const MAX_WAITING_LENGTH = 1000;
 const MAX_REASON_LENGTH = 1000;
 const MAX_TOKEN_BUDGET = 1_000_000;
 const MAX_REVIEW_REFERENCES = 16;
-const MAX_TRACKED_REQUESTS = 2048;
 const MAX_COMPLETION_REQUEST_BYTES = 48 * 1024;
 const MAX_TASK_EVIDENCE_BYTES = 1000;
 
@@ -472,17 +472,6 @@ function validateChild(child: DelegatedGoalChild | null, childTasks: Set<string>
 function belongsToAttempt(ref: GoalReviewReference, child: DelegatedGoalChild | null) {
   return (
     ref.taskId === child?.taskId && ref.childId === child?.childId && ref.attempt === child?.attempt
-  );
-}
-
-/** A resumed child keeps its task and either starts a newer attempt or is the same attempt. */
-function isSameOrNewerAttempt(previous: DelegatedGoalChild, next: DelegatedGoalChild) {
-  if (next.taskId !== previous.taskId) return false;
-  if (next.attempt > previous.attempt) return true;
-  return (
-    next.attempt === previous.attempt &&
-    next.childId === previous.childId &&
-    next.jobId === previous.jobId
   );
 }
 
@@ -770,6 +759,12 @@ type IntentJournal = {
  */
 export class DelegatedGoalRegistry {
   private state: DelegatedGoals;
+  private machine: State = initialState();
+  private decide(event: Event): void {
+    const result = step(this.machine, event);
+    if (!result.ok) throw new Error(result.reason);
+    this.machine = result.state;
+  }
   private lane: Promise<unknown> = Promise.resolve();
   private requests = new Map<string, { fingerprint: string; promise: Promise<DelegatedGoals> }>();
   private pending = new Map<string, DelegatedGoalIntent>();
@@ -796,6 +791,7 @@ export class DelegatedGoalRegistry {
         ? [initialIntents]
         : [])
       this.pending.set(intent.entryId, copy(intent));
+    this.decide({ type: "restore", intents: [...this.pending.values()] });
   }
 
   blockedReason(entryId?: string): string | null {
@@ -835,19 +831,23 @@ export class DelegatedGoalRegistry {
   }
 
   mutate(sessionId: string, request: DelegatedGoalRequest): Promise<DelegatedGoals> {
-    if (sessionId !== this.sessionId) {
-      return Promise.reject(new Error("Stale delegated goal session"));
-    }
     const r = copy(request);
     const key = fingerprint(r);
+    try {
+      this.decide({
+        type: "request",
+        session: sessionId,
+        expectedSession: this.sessionId,
+        requestId: r.requestId,
+        fingerprint: key,
+      });
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const previous = this.requests.get(r.requestId);
     if (previous) {
       // A retried request ID replays the first result.
-      if (previous.fingerprint !== key) return Promise.reject(new Error("Request ID conflict"));
       return previous.promise.then(copy);
-    }
-    if (!r.requestId || this.requests.size >= MAX_TRACKED_REQUESTS) {
-      return Promise.reject(new Error("Invalid request or request limit reached"));
     }
     const promise = this.lane.then(() => this.apply(r));
     this.requests.set(r.requestId, { fingerprint: key, promise });
@@ -927,8 +927,13 @@ export class DelegatedGoalRegistry {
         (intent) => !reconciledPauses.includes(intent.entryId),
       );
       this.journal.save(remaining.length ? copy(remaining) : null);
-      for (const entryId of reconciledPauses) this.pending.delete(entryId);
+      for (const entryId of reconciledPauses) {
+        this.pending.delete(entryId);
+        this.decide({ type: "release", entryId });
+      }
     }
+    for (const entryId of retryablePauses)
+      this.decide({ type: "effect", entryId, phase: "retryable" });
     this.retryablePauses = retryablePauses;
   }
 
@@ -1045,6 +1050,7 @@ export class DelegatedGoalRegistry {
     pending.delete(entryId);
     this.journal.save(pending.size ? copy([...pending.values()]) : null);
     this.pending = pending;
+    this.decide({ type: "release", entryId });
   }
 
   private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
@@ -1063,8 +1069,13 @@ export class DelegatedGoalRegistry {
       blockedIntent?.action === "goals.pause" &&
       r.action === "goals.pause" &&
       this.retryablePauses.has(blockedIntent.entryId);
-    if (blockedIntent && !canRetryPause)
-      throw new Error(this.blockedReason(blockedIntent.entryId)!);
+    const admission = step(this.machine, {
+      type: "admit",
+      request: r,
+      retryablePause: canRetryPause,
+    });
+    if (!admission.ok)
+      throw new Error(this.blockedReason(blockedIntent?.entryId) ?? admission.reason);
     const allowed = allowedRequestFields(r.action);
     if (Object.keys(r).some((key) => !allowed.includes(key))) {
       throw new Error("Unknown delegated goal request fields");
@@ -1094,6 +1105,8 @@ export class DelegatedGoalRegistry {
       pending.delete(changed.id);
       this.journal.save(pending.size ? copy([...pending.values()]) : null);
       this.pending = pending;
+      this.decide({ type: "effect", entryId: changed.id, phase: "committed" });
+      this.decide({ type: "release", entryId: changed.id });
     }
     return this.snapshot();
   }
@@ -1106,11 +1119,8 @@ export class DelegatedGoalRegistry {
     onEffect: () => void,
   ): Promise<DelegatedGoalEntry | null> {
     const entry = next.entries.find((e) => e.id === r.expectedGoalId);
-    const revisionMatches =
-      r.action === "goals.limits"
-        ? entry?.policyRevision === r.expectedPolicyRevision
-        : entry?.revision === r.expectedEntryRevision;
-    if (!entry || !revisionMatches) throw new Error("Goal identity or revision changed");
+    this.decide({ type: "revision", request: r, entry });
+    if (!entry) throw new Error("Goal identity or revision changed");
     // A parent-completed goal is authoritative even if its historical child
     // still has paused metadata. Stale lifecycle controls cannot resurrect it.
     if (entry.status === "complete" && PAUSE_OR_RESUME.includes(r.action)) return null;
@@ -1189,6 +1199,8 @@ export class DelegatedGoalRegistry {
       pending.set(intent.entryId, intent);
       this.journal.save(copy([...pending.values()]));
       this.pending = pending;
+      this.decide({ type: "prepare", intent });
+      this.decide({ type: "effect", entryId: intent.entryId, phase: "in_flight" });
       onEffect();
       try {
         return await call();
@@ -1198,6 +1210,9 @@ export class DelegatedGoalRegistry {
           pending.delete(intent.entryId);
           this.journal.save(pending.size ? copy([...pending.values()]) : null);
           this.pending = pending;
+          this.decide({ type: "release", entryId: intent.entryId });
+        } else {
+          this.decide({ type: "effect", entryId: intent.entryId, phase: "unresolved" });
         }
         throw error;
       }
@@ -1253,34 +1268,29 @@ export class DelegatedGoalRegistry {
   }
 
   private async start(entry: DelegatedGoalEntry, effect: EffectFence): Promise<void> {
-    if (entry.status !== "paused" || entry.child) {
-      throw new Error("Start requires an unstarted paused goal");
-    }
-    if (nextStatus(entry, "active") !== "active") {
-      throw new Error("Goal token budget is still reached. Edit or remove the cap before Start");
-    }
-    entry.child = await effect(() => this.executor.start(copy(entry)));
-    entry.status = nextStatus(entry, "active");
+    this.decide({ type: "launch", action: "goals.start", entry });
+    const child = await effect(() => this.executor.start(copy(entry)));
+    this.acceptLaunch(entry, child, "goals.start");
   }
 
   private async resume(entry: DelegatedGoalEntry, effect: EffectFence): Promise<void> {
-    if (entry.status === "active" || !entry.child) {
-      throw new Error("Resume requires an inactive linked goal");
-    }
-    if (nextStatus(entry, "active") !== "active") {
-      throw new Error("Goal token budget is still reached. Edit or remove the cap before Resume");
-    }
-    const previous = entry.child;
+    this.decide({ type: "launch", action: "goals.resume", entry });
     const child = await effect(() => this.executor.resume(copy(entry)));
-    if (!isSameOrNewerAttempt(previous, child)) {
-      throw new Error("Child task ownership or attempt changed");
-    }
-    entry.child = child;
-    entry.status = nextStatus(entry, "active");
+    this.acceptLaunch(entry, child, "goals.resume");
+  }
+
+  private acceptLaunch(
+    entry: DelegatedGoalEntry,
+    child: DelegatedGoalChild,
+    action: "goals.start" | "goals.resume",
+  ): void {
+    const result = step(this.machine, { type: "launched", action, entry, child });
+    if (!result.ok) throw new Error(result.reason);
+    Object.assign(entry, result.entry);
   }
 
   private async pause(entry: DelegatedGoalEntry, effect: EffectFence): Promise<void> {
-    if (entry.status !== "active" || !entry.child) throw new Error("Goal is not active");
+    this.decide({ type: "pause", entry });
     await effect(async () => {
       const result = await this.executor.pause(copy(entry));
       const observed = result ?? (await this.executor.observe?.(copy(entry)));
@@ -1289,10 +1299,13 @@ export class DelegatedGoalRegistry {
         mergeObservedMetadata(entry, observed);
       }
       // A child that stopped on its own (complete, blocked, ...) keeps that status.
-      const observedStatus = observed?.status;
-      const stoppedOnItsOwn = observedStatus && observedStatus !== "active";
-      entry.status = nextStatus(entry, stoppedOnItsOwn ? observedStatus : "paused");
-      if (entry.status === "complete") entry.waiting = null;
+      const reduced = step(this.machine, {
+        type: "paused",
+        entry,
+        observedStatus: observed?.status,
+      });
+      if (!reduced.ok) throw new Error(reduced.reason);
+      Object.assign(entry, reduced.entry);
     });
   }
 

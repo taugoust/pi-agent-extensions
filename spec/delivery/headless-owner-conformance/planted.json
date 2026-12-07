@@ -1,0 +1,38 @@
+[
+  {
+    "id": "origin-main-same-pid-lock-treated-as-foreign",
+    "scenario": "staleSelfLockIsRecoveredTest",
+    "source": "origin/main:subagent/headless-foreground.ts",
+    "fallbackMutation": {
+      "file": "subagent/headless-owner-machine.ts",
+      "find": "event.proof === \"alive\" && !event.selfIdentity",
+      "replace": "event.proof === \"alive\""
+    },
+    "expectedRules": [
+      "recoverOwnService:action-refused",
+      "recoverOwnService:manager-new",
+      "recoverOwnService:session",
+      "recoverOwnService:serviceRecovered"
+    ],
+    "why": "A live matching PID and process token represents this process, not a foreign owner."
+  },
+  {
+    "id": "active-manager-registry-check-removed",
+    "scenario": "activeOldManagerCannotBeTakenOverTest",
+    "source": "isolated mutation of current headless-foreground.ts",
+    "mutation": {
+      "file": "subagent/headless-owner-machine.ts",
+      "find": [
+        "      if (event.registered !== \"absent\") {",
+        "        if (event.registered === \"closing\") return accept(state, \"wait\");",
+        "        if (event.registered === \"self\") return accept(state, \"none\");",
+        "        return reject(occupied);",
+        "      }",
+        ""
+      ],
+      "replace": ""
+    },
+    "expectedRules": ["refusedActivateNew:action-refused", "refusedActivateNew:manager-new"],
+    "why": "Removing the process-local manager check lets a new instance replace an active manager."
+  }
+]
