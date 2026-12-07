@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
+import { step } from "./watch-machine.mjs";
 import { releaseWatchedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, saveSupervisorAuthentication } from "./supervisor-auth.mjs";
@@ -368,23 +369,14 @@ export class WatchManager {
     try {
       acknowledged = Number(await readFile(this.file(id) + ".ack", "utf8"));
     } catch {}
-    if (!Number.isSafeInteger(acknowledged) || acknowledged < 0)
-      throw new Error("Invalid acknowledged cursor");
-    if (after === undefined) after = acknowledged;
-    if (!Number.isSafeInteger(after) || after! < 0) throw new Error("Invalid event cursor");
-    const events = w.events.filter((e: any) => e.sequence > after!).slice(0, 32);
-    return {
-      ...this.summary(w),
-      events,
-      acknowledged_through: acknowledged,
-      next_sequence: events.at(-1)?.sequence ?? after,
-      overflow: after! < w.droppedThrough,
-    };
+    const result = step(w, { type: "events", after, acknowledged });
+    if (result.rejected) throw new Error(result.rejected);
+    return { ...this.summary(w), ...result.view };
   }
   async ack(id: string, through: number, childId?: string) {
     const w = this.load(id, childId);
-    if (!Number.isSafeInteger(through) || through < 0 || through > w.sequence)
-      throw new Error("Invalid acknowledgement cursor");
+    const validation = step(w, { type: "ack", through, previous: 0 });
+    if (validation.rejected) throw new Error(validation.rejected);
     const lock = new JobStore(join(this.root, "ack-lock"));
     await lock.withLock(async (assertOwned) => {
       let previous = 0;
@@ -392,7 +384,8 @@ export class WatchManager {
         previous = Number(await readFile(this.file(id) + ".ack", "utf8"));
       } catch {}
       await assertOwned();
-      await writeFile(this.file(id) + ".ack", String(Math.max(previous, through)), { mode: 0o600 });
+      const result = step(w, { type: "ack", through, previous });
+      await writeFile(this.file(id) + ".ack", String(result.state.acknowledged), { mode: 0o600 });
     });
     return { watch_id: id, acknowledged_through: through };
   }
@@ -400,7 +393,7 @@ export class WatchManager {
     const watch = this.load(id, childId);
     await writeFile(this.file(id) + ".stop", "stop", { mode: 0o600 });
     releaseWatchedOutput(watch);
-    return { watch_id: id, status: "stopping" };
+    return { watch_id: id, status: step(watch, { type: "stop-request" }).status };
   }
   async recover() {
     if ((await this.list()).some((w) => w.status === "running")) {
