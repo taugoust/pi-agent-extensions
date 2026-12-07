@@ -1,8 +1,15 @@
 import type { GoalPr } from "./prs.ts";
 import type { OwnedWorktree } from "../../shared/subagent-worktrees.ts";
 
+import {
+  mergedPrBranchCandidates,
+  selectMergedPrWorktree,
+  type PrRepositoryIdentity,
+  type PrWorktreeObservation,
+} from "../../shared/worktree-completion-machine.ts";
+
 type FetchRemoteUrls = (repository: string) => Promise<string[]>;
-type RepositoryIdentity = { host: string; path: string };
+type RepositoryIdentity = PrRepositoryIdentity;
 
 /** Resolve a PR's owned worktree only when its branch and fetch repository identity agree. */
 export async function findMergedPrWorktree(
@@ -14,21 +21,22 @@ export async function findMergedPrWorktree(
   const expected = parsePrRepositoryIdentity(pr.ref);
   if (!expected) return undefined;
 
-  const matches: OwnedWorktree[] = [];
-  for (const record of records) {
-    if (record.branch !== pr.branch) continue;
+  const observations: PrWorktreeObservation<OwnedWorktree>[] = [];
+  for (const record of mergedPrBranchCandidates(records, pr.branch)) {
     let urls: string[];
     try {
       urls = await fetchRemoteUrls(record.repo);
     } catch {
-      return undefined;
+      observations.push({ record, repositories: undefined });
+      break;
     }
-    if (!urls.length) return undefined;
-    const identities = urls.map(parseRepositoryIdentity);
-    if (identities.some((identity) => !identity)) return undefined;
-    if (identities.some((identity) => sameRepository(identity!, expected))) matches.push(record);
+    const repositories = urls.map(parseRepositoryIdentity);
+    observations.push({ record, repositories });
+    // Preserve the original early stop when repository identity cannot be observed.
+    if (!repositories.length || repositories.some((identity) => !identity)) break;
   }
-  return matches.length === 1 ? matches[0] : undefined;
+  const selected = selectMergedPrWorktree(pr.branch, expected, observations);
+  return selected.kind === "one" ? selected.record : undefined;
 }
 
 function parsePrRepositoryIdentity(ref: string): RepositoryIdentity | undefined {
@@ -74,8 +82,4 @@ function normalizeRepositoryPath(value: string): string | undefined {
   const parts = value.replace(/^\/+|\/+$/g, "").split("/");
   if (parts.length < 2 || parts.some((part) => !part)) return undefined;
   return parts.map((part) => part.toLowerCase()).join("/");
-}
-
-function sameRepository(left: RepositoryIdentity, right: RepositoryIdentity): boolean {
-  return left.host === right.host && left.path === right.path;
 }
