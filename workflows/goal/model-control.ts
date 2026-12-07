@@ -415,7 +415,8 @@ function goalContext(goal: ActiveGoal, tasks: unknown) {
     goal.status === "active"
       ? "Keep working toward the outcome. Don't call goal_complete while a required task is " +
         "unfinished. If only delegated results or external work remain, arrange for them to " +
-        "notify you and call goal_wait alone. Ending a turn with only a progress update starts " +
+        "notify you. Write a visible reply before goal_wait in the same assistant message and " +
+        "do not call sibling tools. Ending a turn with only a progress update starts " +
         "another turn automatically. Having a child running is not by itself a reason to wait."
       : "The goal is not running. Only the user can resume it. If the user asks to complete a " +
         "verified paused goal, use goal_manage complete with a summary. Don't resume it first.";
