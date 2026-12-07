@@ -80,6 +80,30 @@ test("persistent warning status clears on progress, new turn, end, and shutdown"
   assert.equal(statuses.length, 5);
 });
 
+test("stale callbacks cannot warn or discard the current timer", () => {
+  const callbacks: (() => void)[] = [];
+  const cleared: number[] = [];
+  let warnings = 0;
+  const setTimer = ((run: () => void) => callbacks.push(run)) as unknown as typeof setTimeout;
+  const clearTimer = ((id: number) => cleared.push(id)) as unknown as typeof clearTimeout;
+  const watch = new ModelInactivityWatch(() => warnings++, 15, setTimer, clearTimer);
+  watch.start();
+  watch.progress();
+  callbacks[0]();
+  assert.equal(warnings, 0);
+  watch.end();
+  assert.deepEqual(cleared, [1, 2]);
+  watch.start();
+  callbacks[1]();
+  assert.equal(warnings, 0);
+  callbacks[2]();
+  callbacks[2]();
+  assert.equal(warnings, 1);
+  watch.shutdown();
+  callbacks[2]();
+  assert.equal(warnings, 1);
+});
+
 test("turn end and shutdown clear pending inactivity timers", () => {
   const clock = manualClock();
   let warnings = 0;
