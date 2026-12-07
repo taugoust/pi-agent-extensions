@@ -15,9 +15,8 @@ import {
   takeReadLeaseToken,
 } from "./supervised-read.mjs";
 const SCAN_BUDGET_BYTES = 1024 * 1024;
-/** 409 conflicts in a row that pass quietly before they count as read errors. */
-const TRANSIENT_CONFLICTS = 3;
-export const MAX_EVENTS = 128;
+import { apply, MAX_EVENTS } from "./watch-machine.mjs";
+export { MAX_EVENTS };
 export function readWatch(file) {
   const fd = fs.openSync(
     file,
@@ -72,17 +71,9 @@ export function scanWatch(file, now = Date.now()) {
           const position = readJobOutputPosition(currentPosition, s);
           if (!position) return finish(w, file, emit);
           start = position.start;
-          if (w.offset < start) {
-            emit("dropped", { bytes: start - w.offset });
-            w.offset = start;
-            w.pending = "";
-          }
+          apply(w, { type: "identity", start, now });
         } else if (s.dev !== w.device || s.ino !== w.inode || s.size < w.offset) {
-          emit(s.ino !== w.inode || s.dev !== w.device ? "rotated" : "truncated");
-          w.offset = 0;
-          w.pending = "";
-          w.device = s.dev;
-          w.inode = s.ino;
+          apply(w, { type: "identity", device: s.dev, inode: s.ino, size: s.size, now });
         }
         // Read the whole backlog in 64 KiB chunks, bounded per scan. A watch only completes once
         // drained, so matches in a finished job's final output are not lost.
@@ -102,77 +93,34 @@ export function scanWatch(file, now = Date.now()) {
       } finally {
         fs.closeSync(fd);
       }
-    if (w.lastError) {
-      emit("recovered");
-      delete w.lastError;
-    }
+    apply(w, { type: "read-success", now });
   } catch (error) {
-    const message = String(error.message).slice(0, 256);
-    if (w.lastError !== message) {
-      w.lastError = message;
-      emit("read-error", { text: message });
-    }
+    apply(w, { type: "read-error", message: String(error.message).slice(0, 256), now });
   }
   return finish(w, file, emit, backlog);
 }
-/** Match the complete lines in the next chunk of the log, which starts at w.offset. */
 function consume(w, chunk, emit) {
-  w.offset += chunk.length;
-  const data = Buffer.concat([Buffer.from(w.pending || "", "base64"), chunk]);
-  let begin = 0;
-  for (let i = 0; i < data.length; i++)
-    if (data[i] === 10) {
-      const line = data.subarray(begin, i).toString("utf8").replace(/\r$/, "");
-      for (const rule of w.patterns)
-        if (line.includes(rule.match))
-          emit("match", {
-            rule: rule.name,
-            offset: w.offset - (data.length - i - 1),
-            text: line.slice(0, 512),
-          });
-      if (i - begin > 4096) emit("line-truncated", { offset: w.offset - (data.length - i - 1) });
-      begin = i + 1;
-    }
-  const pending = data.subarray(begin);
-  if (pending.length > 4096) {
-    if (!w.longLine) emit("line-truncated", { offset: w.offset });
-    w.longLine = true;
-    w.pending = pending.subarray(pending.length - 4096).toString("base64");
-  } else {
-    w.pending = pending.toString("base64");
-    w.longLine = false;
-  }
+  apply(w, { type: "chunk", bytes: chunk, now: emit.clock() });
 }
 function emitter(w, now) {
-  // now is a time or a clock; supervised watches stamp events when their read completed.
   const clock = typeof now === "function" ? now : () => now;
-  return (kind, detail = {}) => {
-    w.sequence++;
-    w.events.push({ sequence: w.sequence, time: new Date(clock()).toISOString(), kind, ...detail });
-    while (w.events.length > MAX_EVENTS) {
-      w.droppedThrough = w.events.shift().sequence;
-    }
-  };
+  const emit = (kind, detail = {}) => apply(w, { type: "emit", kind, detail, now: clock() });
+  emit.clock = clock;
+  return emit;
 }
-/** Stop, expiry and poll pacing shared by local and supervised watches. */
+/** Observe stop markers in the shell and supply the poll facts to the machine. */
 function due(w, file, emit, now) {
-  if (fs.existsSync(file + ".stop")) {
-    w.status = "stopped";
-    emit("stopped");
+  const result = apply(w, {
+    type: "poll",
+    stop: fs.existsSync(file + ".stop"),
+    now,
+    eventTime: emit.clock(),
+  });
+  if (w.status !== "running") {
     saveWatch(file, w);
     releaseWatchedOutput(w);
-    return false;
   }
-  if (w.deadline && now >= w.deadline) {
-    w.status = "expired";
-    emit("expired");
-    saveWatch(file, w);
-    releaseWatchedOutput(w);
-    return false;
-  }
-  if (w.nextPoll && now < w.nextPoll) return false;
-  w.nextPoll = now + w.pollMs;
-  return true;
+  return result.due;
 }
 /**
  * Give a watch's read lease back once it no longer runs (stopped, expired, failed or completed).
@@ -222,11 +170,7 @@ async function scanSupervised(file, now, read) {
   // Record a rotation, or a new file identity, before any further read: the watch's read grant
   // covers only the identity on record, so it must not outlive a rotation even for one read.
   const rotated = () => {
-    emit("rotated");
-    w.offset = 0;
-    w.pending = "";
-    delete w.device;
-    delete w.inode;
+    apply(w, { type: "rotate", now: Date.now() });
     saveWatch(file, w);
   };
   // The lease part of the next read: present the token, or after a refused or ended lease, lease
@@ -271,10 +215,12 @@ async function scanSupervised(file, now, read) {
       } catch (error) {
         if (w.leasing && READ_LEASE_REFUSED.includes(error?.code)) {
           // An expired, invalid or mismatched lease: lease again on the next read, once.
-          w.relet = true;
-          w.nextPoll = Date.now();
-          if (error.code === "read_lease_mismatch") rotated();
-          else saveWatch(file, w);
+          apply(w, {
+            type: "lease-refused",
+            now: Date.now(),
+            mismatch: error.code === "read_lease_mismatch",
+          });
+          saveWatch(file, w);
           break;
         }
         if (error?.code !== FILE_IDENTITY_CHANGED || !known) throw error;
@@ -293,8 +239,7 @@ async function scanSupervised(file, now, read) {
       }
       applyLease(lease, chunk.lease);
       if (!known) {
-        w.device = chunk.device;
-        w.inode = chunk.inode;
+        apply(w, { type: "bind-identity", device: chunk.device, inode: chunk.inode });
         saveWatch(file, w);
       } else if (chunk.device !== w.device || chunk.inode !== w.inode) {
         // A supervisor that ignored the expectation: drop the content and start over.
@@ -302,9 +247,7 @@ async function scanSupervised(file, now, read) {
         break;
       }
       if (chunk.size < w.offset) {
-        emit("truncated");
-        w.offset = 0;
-        w.pending = "";
+        apply(w, { type: "truncate", now: Date.now() });
         continue;
       }
       if (chunk.byteOffset !== w.offset)
@@ -317,35 +260,21 @@ async function scanSupervised(file, now, read) {
         break;
       }
     }
-    delete w.failures;
-    delete w.conflicts;
-    if (w.lastError) {
-      emit("recovered");
-      delete w.lastError;
-    }
+    apply(w, { type: "read-success", supervised: true, now: Date.now() });
   } catch (error) {
     const message = String(error.message).slice(0, 256);
     if (error instanceof SupervisedReadRefused) {
-      w.status = "failed";
-      w.lastError = message;
-      emit("denied", { text: message });
+      apply(w, { type: "denied", message, now: Date.now() });
       saveWatch(file, w);
       return w;
     }
-    // A conflict such as the path changing while AgentSH checked policy passes with a rotation;
-    // retry soon, and report it only if it keeps happening.
-    if (error?.status === 409 && (w.conflicts ?? 0) < TRANSIENT_CONFLICTS) {
-      w.conflicts = (w.conflicts ?? 0) + 1;
-      w.nextPoll = Date.now() + Math.min(w.pollMs, 1000) * w.conflicts;
-      return finish(w, file, emit, backlog);
-    }
-    // Back off: twice the poll interval per failure in a row, at most a minute.
-    w.failures = Math.min(16, (w.failures ?? 0) + 1);
-    w.nextPoll = Date.now() + Math.min(60_000, w.pollMs * 2 ** w.failures);
-    if (w.lastError !== message) {
-      w.lastError = message;
-      emit("read-error", { text: message });
-    }
+    apply(w, {
+      type: "read-error",
+      supervised: true,
+      conflict: error?.status === 409,
+      message,
+      now: Date.now(),
+    });
   }
   return finish(w, file, emit, backlog);
 }
@@ -354,8 +283,13 @@ function finish(w, file, emit, backlog = false) {
     try {
       const r = readWatch(w.resultPath);
       if (["completed", "failed", "cancelled", "lost"].includes(r.status)) {
-        emit("terminal", { status: r.status, exit_code: r.exitCode ?? null });
-        w.status = "completed";
+        apply(w, {
+          type: "terminal",
+          status: r.status,
+          exitCode: r.exitCode,
+          backlog,
+          now: emit.clock(),
+        });
       }
     } catch {}
   }
@@ -369,8 +303,12 @@ function finish(w, file, emit, backlog = false) {
       const retained = watchOutputLocation(w)?.directory;
       const reaped =
         fs.existsSync(receipt) || (retained && fs.existsSync(path.join(retained, "removal.json")));
-      emit("terminal", { status: reaped ? "reaped" : "lost", exit_code: null });
-      w.status = "completed";
+      apply(w, {
+        type: "terminal",
+        status: reaped ? "reaped" : "lost",
+        backlog,
+        now: emit.clock(),
+      });
     }
   }
   saveWatch(file, w);
