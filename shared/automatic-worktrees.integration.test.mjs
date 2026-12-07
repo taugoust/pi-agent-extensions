@@ -809,6 +809,58 @@ test("worktree reuse ignores unrelated stale cwd but rejects missing in-target c
     }
   }));
 
+test("a resumed coordinator can relend its worktree to a resumed borrower", async () =>
+  fixture(async ({ repo }) => {
+    const coordinator = makeChild(40, repo);
+    await provision([coordinator], "coordinator-session");
+    const originalRecord = (await ownedWorktrees("coordinator-session"))[0];
+    const originalCoordinatorId = identity(originalRecord);
+    const supervision = {
+      sessionId: "coordinator-session",
+      automaticWorktrees: true,
+      self: originalCoordinatorId,
+      worktree: originalCoordinatorId,
+    };
+    const borrower = makeChild(41, originalRecord.path);
+    await provision([borrower], "coordinator-session", false, supervision);
+    const previousBorrower = structuredClone(borrower);
+
+    await releaseWorktree("coordinator-session", borrower.taskId, borrower.childId);
+    await releaseWorktree("coordinator-session", coordinator.taskId, coordinator.childId);
+    const resumedCoordinator = {
+      ...coordinator,
+      childId: id("subagent-child", 42),
+      spec: structuredClone(coordinator.spec),
+    };
+    await provision(
+      [resumedCoordinator],
+      "coordinator-session",
+      true,
+      undefined,
+      coordinator.childId,
+    );
+    const resumedIdentity = identity((await ownedWorktrees("coordinator-session"))[0]);
+    const resumedSupervision = {
+      ...supervision,
+      self: resumedIdentity,
+      worktree: resumedIdentity,
+    };
+    const resumedBorrower = {
+      ...previousBorrower,
+      childId: id("subagent-child", 43),
+      spec: structuredClone(previousBorrower.spec),
+    };
+    await provision(
+      [resumedBorrower],
+      "coordinator-session",
+      true,
+      resumedSupervision,
+      previousBorrower.childId,
+    );
+    assert.equal(resumedBorrower.spec.worktreeInfo.borrowed, true);
+    assert.equal(resumedBorrower.spec.worktreeInfo.identity.childId, resumedCoordinator.childId);
+  }));
+
 test(
   "nested authenticated supervisors lend their root exclusively without foreign " + "takeover",
   async () =>
