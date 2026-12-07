@@ -7,7 +7,11 @@ workdir="$TMPDIR/subagent-check"
 mkdir -p "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
+  subagent/continuation-budget-machine.ts
+  subagent/continuation-budget-machine.test.ts
   subagent/child-control-machine.ts
+  subagent/background-machine.ts
+  subagent/background-machine.test.ts
   subagent/pi-invocation.ts
   subagent/pi-invocation.test.ts
   subagent/config.ts
@@ -29,6 +33,8 @@ sources=(
   subagent/outcome.ts
   subagent/outcome.test.ts
   subagent/resume.ts
+  subagent/native-task-machine.ts
+  subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
   subagent/dashboard.test.ts
@@ -43,11 +49,19 @@ sources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -61,6 +75,8 @@ substituteInPlace "$workdir/src/shared/extension-defaults.ts" \
 printf '%s\n' '{ "type": "module" }' >"$workdir/src/package.json"
 
 compileSources=(
+  subagent/continuation-budget-machine.test.ts
+  subagent/background-machine.test.ts
   subagent/backend.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
@@ -73,6 +89,8 @@ compileSources=(
   shared/model-tiers.test.ts
   subagent/outcome.test.ts
   subagent/resume.ts
+  subagent/native-task-machine.ts
+  subagent/native-task-machine.test.ts
   subagent/resume.test.ts
   subagent/dashboard.ts
   subagent/dashboard.test.ts
@@ -83,11 +101,15 @@ compileSources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -143,8 +165,12 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
+node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/shared/subagent-permission-machine.test.js"
+node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
+node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
 node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
@@ -152,12 +178,14 @@ cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
 node --test "$workdir/out/subagent/profiles.test.js"
 node --test "$workdir/out/shared/session-routing.test.js"
 node --test "$workdir/out/shared/model-tiers.test.js"
+node "$workdir/out/subagent/continuation-budget-machine.test.js"
 node "$workdir/out/subagent/outcome.test.js"
 node "$workdir/out/subagent/resume.test.js"
 node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
+node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
@@ -200,12 +228,14 @@ runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
+  subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
   subagent/acceptance-manager.test.ts
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
+  subagent/launch-record-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
   subagent/launch-pane-recovery.test.ts
@@ -223,6 +253,7 @@ runtimeTests=(
   shared/worker-leftovers.test.ts
   subagent/native-owner-lock.test.ts
   shared/worktree-lock.test.mjs
+  shared/worktree-lock-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts
@@ -246,6 +277,7 @@ runtimeTests=(
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
+  subagent/headless-owner-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
@@ -300,3 +332,5 @@ test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
 test "$(jq '[.pi.extensions[] | select(. == "sandbox")] | length' \
   "$subagentOnlyBundle/package.json")" -eq 0
 touch "$out"
+
+node --test "$workdir/out/subagent/native-task-machine.test.js"

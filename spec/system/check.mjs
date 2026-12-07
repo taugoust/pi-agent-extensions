@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runRefinement } from "./refines/check.mjs";
 import { checkActionCoverage } from "./refines/coverage.mjs";
+import { runHeadlessOwnerCheck } from "./refines/headless-owner-check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -52,6 +53,9 @@ const SAFETY = [
   "treeCreatorExists",
   "treeUsers",
   "treeRemovalSafe",
+  "headlessOwnersExclusive",
+  "headlessReloadHasService",
+  "headlessReloadFlagsConsistent",
 ];
 
 const WITNESSES = [
@@ -88,7 +92,9 @@ function simulate(invariant, cwd = here, initializer = "init") {
         ? "orphanWitnessInit"
         : invariant === "w_waitingWokenByUserEnd"
           ? "userEndWitnessInit"
-          : initializer,
+          : invariant === "w_goalGaveUp"
+            ? "goalRecoveryLimitInit"
+            : initializer,
       "--max-steps",
       steps,
       "--max-samples",
@@ -193,6 +199,7 @@ for (const mutation of mutations) {
 }
 
 report.refinement = runRefinement({ samples, steps, seed, record });
+runHeadlessOwnerCheck({ record, here });
 
 if (outDir) {
   mkdirSync(outDir, { recursive: true });

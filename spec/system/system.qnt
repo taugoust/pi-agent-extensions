@@ -78,6 +78,30 @@ module system {
   action jobExit(j: str): bool = move("jobExit", canJobExit(s, j), doJobExit(s, j))
   action merge(c: str): bool = move("merge", canMerge(s, c), doMerge(s, c))
 
+  // A reload temporarily removes the usable controller. Completion publishes its replacement.
+  action headlessBeginReload(session: str, controller: str): bool = move(
+    "headlessBeginReload", canBeginHeadlessReload(s, session, controller),
+    beginHeadlessReload(s, session, controller),
+  )
+  action headlessCompleteReload(session: str, controller: str, process: str): bool = move(
+    "headlessCompleteReload",
+    canCompleteHeadlessReload(s, session, controller, process),
+    completeHeadlessReload(s, session, controller, process),
+  )
+  action headlessSetOwner(session: str, controller: str, process: str): bool = move(
+    "headlessSetOwner", canClaimHeadlessOwner(s, session, controller, process),
+    setHeadlessOwner(s, session, controller, process, true),
+  )
+  action headlessRemoveOwner(session: str, controller: str): bool = move(
+    "headlessRemoveOwner",
+    canRemoveHeadlessOwner(s, session, controller),
+    removeHeadlessOwner(s, session, controller),
+  )
+  action headlessProcessChange(process: str, live: bool): bool = move(
+    "headlessProcessChange", canSetHeadlessProcess(s, process, live),
+    setHeadlessProcess(s, process, live),
+  )
+
   // ---------------------------------------------------------------- Steps
   action sessionStep = {
     nondet p = SESSIONS.oneOf()
@@ -238,10 +262,15 @@ module system {
     (tr(prev, id).present and not(tr(s, id).present) and last != "userRemoveTree")
       implies not(treeBusy(prev, id)))
 
+  val headlessOwnersExclusive = hasUniqueHeadlessOwners(s)
+  val headlessReloadHasService = headlessReloadServiceValid(s)
+  val headlessReloadFlagsConsistent = headlessReloadFlagsValid(s)
+
   val safety = and {
     goalNeedsCoordinator, goalCompletesMerged, cancelledStaysStopped, reapedLeavesNothing,
     panesMatch, parentExists, onlyTurnsStartWork, treeKeepsWork, goalRestartsBounded,
     crashedGoalRecovers, goalForceRecorded, treeCreatorExists, treeUsers, treeRemovalSafe,
+    headlessOwnersExclusive, headlessReloadHasService, headlessReloadFlagsConsistent,
   }
 
   // ---------------------------------------------------------------- Nothing left over

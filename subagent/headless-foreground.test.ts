@@ -15,7 +15,7 @@ import {
   symlink,
   unlink,
 } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -453,6 +453,200 @@ test("#469 dead headless reap cancels owned jobs and retains their output", asyn
     (TuiWorkerTmux.prototype as any).jobManager = original;
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless owner waits for reload and rejects concurrent owners", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-owner-reload-"));
+  const make = () =>
+    new HeadlessForegroundManager(
+      root,
+      () => "native",
+      () => true,
+    );
+  const previous: any = make();
+  const replacement: any = make();
+  let release!: () => void;
+  try {
+    await previous.activate("owner");
+    await assert.rejects(async () => replacement.activate("owner"));
+    previous.queue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const closing = previous.shutdown(false);
+    let activated = false;
+    const takingOver = Promise.resolve(replacement.activate("owner")).then(() => {
+      activated = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(activated, false);
+    release();
+    await closing;
+    await takingOver;
+    assert.equal(activated, true);
+    assert.equal(JSON.parse(await readFile(replacement.ownerLock, "utf8")).pid, process.pid);
+    await previous.shutdown(false);
+    assert.equal(JSON.parse(await readFile(replacement.ownerLock, "utf8")).pid, process.pid);
+  } finally {
+    release?.();
+    await previous.shutdown(false);
+    await replacement.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless owner handover times out without stealing the closing owner's lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-owner-timeout-"));
+  const previous: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  const replacement: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  let release!: () => void;
+  try {
+    await previous.activate("owner");
+    previous.queue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const closing = previous.shutdown(false);
+    replacement.ownerHandoverTimeoutMs = 10;
+    await assert.rejects(async () => replacement.activate("owner"));
+    assert.equal(replacement.ownerLock, undefined);
+    assert.equal(JSON.parse(await readFile(previous.ownerLock, "utf8")).pid, process.pid);
+    release();
+    await closing;
+    await replacement.activate("owner");
+  } finally {
+    release?.();
+    await previous.shutdown(false);
+    await replacement.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless owner root is shared across linked harness and worker worktrees", async () => {
+  const base = await mkdtemp(join(tmpdir(), "headless-linked-worktrees-"));
+  const repository = join(base, "repository");
+  const harness = join(base, "harness");
+  const worker = join(base, "worker");
+  const root = join(base, "external-state");
+  await mkdir(repository);
+  const git = (...args: string[]) => execFileSync("git", ["-C", repository, ...args]);
+  git("init", "--quiet");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "-m",
+    "initial",
+  );
+  git("worktree", "add", "--quiet", "--detach", harness);
+  git("worktree", "add", "--quiet", "--detach", worker);
+  const cwd = process.cwd();
+  let first: HeadlessForegroundManager | undefined;
+  let next: HeadlessForegroundManager | undefined;
+  try {
+    process.chdir(harness);
+    first = new HeadlessForegroundManager(
+      root,
+      () => "cancel",
+      () => true,
+    );
+    await first.activate("linked-owner");
+    const lock = (first as any).ownerLock;
+    process.chdir(worker);
+    next = new HeadlessForegroundManager(
+      root,
+      () => "cancel",
+      () => true,
+    );
+    await assert.rejects(async () => next!.activate("linked-owner"));
+    await first.shutdown(false);
+    await next.activate("linked-owner");
+    assert.equal((next as any).ownerLock, lock);
+    assert.equal(JSON.parse(await readFile(lock, "utf8")).pid, process.pid);
+  } finally {
+    process.chdir(cwd);
+    await first?.shutdown(false);
+    await next?.shutdown(false);
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("headless owner activation is idempotent for the same manager", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-owner-idempotent-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  try {
+    await manager.activate("owner");
+    const timer = manager.observerTimer;
+    await manager.activate("owner");
+    assert.equal(manager.observerTimer, timer);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless owner reclaims a stale self-lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-owner-stale-self-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  const { createHash } = await import("node:crypto");
+  const lock = join(
+    root,
+    `headless-owner-${createHash("sha256").update("owner").digest("hex").slice(0, 32)}.lock`,
+  );
+  await writeFile(
+    lock,
+    JSON.stringify({ pid: process.pid, token: manager.processToken(process.pid) }),
+    { mode: 0o600 },
+  );
+  try {
+    await manager.activate("owner");
+    assert.equal(manager.ownerLock, lock);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless owner refuses another live process identity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-owner-foreign-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  manager.processToken = () => "fixture-token";
+  const { createHash } = await import("node:crypto");
+  const lock = join(
+    root,
+    `headless-owner-${createHash("sha256").update("owner").digest("hex").slice(0, 32)}.lock`,
+  );
+  const record = JSON.stringify({ pid: process.pid + 1, token: "fixture-token" });
+  await writeFile(lock, record, { mode: 0o600 });
+  try {
+    await assert.rejects(async () => manager.activate("owner"));
+    assert.equal(await readFile(lock, "utf8"), record);
+  } finally {
+    await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
 });

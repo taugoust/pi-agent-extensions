@@ -111,6 +111,7 @@ module lifecycleRefinement {
     workers: sys::WORKERS.mapBy(w => abstractWorker(s, task(w))),
     jobs: ls::JOBS.mapBy(j => abstractJob(s.jobs.get(j))),
     trees: sys::TREES.mapBy(id => tree(s, task(id))),
+    headless: sys::NO_HEADLESS_SERVICE,
   })
 
   var before: ls::S

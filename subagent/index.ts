@@ -77,6 +77,8 @@ import {
   sharedBackgroundSubagentChildTracker,
   sharedBackgroundSubagentManager,
   sharedBackgroundSubagentNotificationState,
+  applyBackgroundNotificationEvent,
+  backgroundNotificationNeedsMarker,
   type BackgroundSubagentChild,
   type BackgroundSubagentChildDescriptor,
   type BackgroundSubagentChildProgress,
@@ -2920,6 +2922,7 @@ export default function (pi: ExtensionAPI) {
   );
   let tuiNative: TuiNativeManager | undefined;
   let headlessForeground: HeadlessForegroundManager | undefined;
+  let headlessActivation: Promise<HeadlessForegroundManager | undefined> | undefined;
   // Pi reloads extensions for every new session, so this instance never restarts after shutdown.
   // A session_start that Pi delivers late, after session_shutdown already ran, must not create
   // managers, leases or timers that nothing would ever release.
@@ -2946,11 +2949,12 @@ export default function (pi: ExtensionAPI) {
       return false;
     }
   };
-  const headlessNative = (ctx: any) => {
+  const headlessNative = async (ctx: any) => {
     if (extensionShutDown) return undefined;
     if (process.platform !== "linux" || isHeadlessWorkerRuntime(ctx)) return undefined;
+    if (headlessActivation) return headlessActivation;
     if (!headlessForeground) {
-      headlessForeground = new HeadlessForegroundManager(
+      const manager = new HeadlessForegroundManager(
         nativeTuiStateRoot(process.env, os.homedir()),
         nativeDisposition,
         () => {
@@ -2974,8 +2978,20 @@ export default function (pi: ExtensionAPI) {
             readInheritedSessionRoutingProfile(ctx),
           ),
       );
-      headlessForeground.activate(stableSessionId(ctx));
-      (globalThis as any)[FOREGROUND_TASKS_KEY] = headlessForeground.service();
+      headlessActivation = Promise.resolve(manager.activate(stableSessionId(ctx)))
+        .then(async () => {
+          if (extensionShutDown) {
+            await manager.shutdown(true);
+            return undefined;
+          }
+          headlessForeground = manager;
+          (globalThis as any)[FOREGROUND_TASKS_KEY] = manager.service();
+          return manager;
+        })
+        .finally(() => {
+          headlessActivation = undefined;
+        });
+      return headlessActivation;
     }
     return headlessForeground;
   };
@@ -3162,7 +3178,14 @@ export default function (pi: ExtensionAPI) {
     const durableOperations = deliveredOperationIds(entries);
     for (const id of new Set([...idlePending, ...idleInFlight])) {
       if (!current()) return;
-      if (!consumed.has(id) && durableNotifications.has(id)) {
+      if (
+        backgroundNotificationNeedsMarker(
+          notificationState,
+          id,
+          "notification",
+          durableNotifications.has(id),
+        )
+      ) {
         try {
           await manager.markNotified(id);
         } catch {
@@ -3170,23 +3193,34 @@ export default function (pi: ExtensionAPI) {
         }
         if (!current()) return;
       }
-      idlePending.delete(id);
-      idleInFlight.delete(id);
+      applyBackgroundNotificationEvent(notificationState, {
+        type: "notify",
+        action: "accepted",
+        id,
+      });
     }
     for (const id of [...consumptionPending]) {
       if (!current()) return;
-      if (durableOperations.has(id)) {
+      if (
+        backgroundNotificationNeedsMarker(
+          notificationState,
+          id,
+          "operation",
+          durableOperations.has(id),
+        )
+      ) {
         try {
           await manager.markNotified(id);
         } catch {
           continue;
         }
         if (!current()) return;
-      } else {
-        consumed.delete(id);
       }
-      consumptionPending.delete(id);
-      consumed.delete(id);
+      applyBackgroundNotificationEvent(notificationState, {
+        type: "notify",
+        action: "consumed",
+        id,
+      });
     }
   };
 
@@ -3195,10 +3229,7 @@ export default function (pi: ExtensionAPI) {
     // tool_result fires before Pi emits the durable tool-result message. Keep
     // this process-local until agent_end; reload reconciles it against the
     // active session branch rather than suppressing a notification on trust.
-    consumed.add(id);
-    consumptionPending.add(id);
-    idlePending.delete(id);
-    idleInFlight.delete(id);
+    applyBackgroundNotificationEvent(notificationState, { type: "notify", action: "stage", id });
   };
 
   const deliverTerminal = async (ctx: any, record: BackgroundSubagentRecord) => {
@@ -3627,7 +3658,8 @@ export default function (pi: ExtensionAPI) {
       const headlessWorker = isHeadlessWorkerRuntime(ctx);
       const native = headlessWorker ? undefined : nativeTui(ctx);
       const foreground =
-        !headlessWorker && process.platform === "linux" ? headlessNative(ctx) : undefined;
+        !headlessWorker && process.platform === "linux" ? await headlessNative(ctx) : undefined;
+      if (extensionShutDown || generation !== sessionGeneration || lifecycleClosing) return;
       (globalThis as any).__paeLocalSubagentControllerV1 = {
         protocol: 1,
         sessionId,
@@ -3985,8 +4017,11 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("before_agent_start", () => {
     if (lifecycleClosing) return;
-    for (const id of idlePending) idleInFlight.add(id);
-    idlePending.clear();
+    applyBackgroundNotificationEvent(notificationState, {
+      type: "notify",
+      action: "begin",
+      id: "",
+    });
   });
 
   pi.on("agent_end", async (_event, ctx) => {
@@ -4006,14 +4041,21 @@ export default function (pi: ExtensionAPI) {
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
         await backgroundManager.markNotified(id);
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
-        consumptionPending.delete(id);
-        consumed.delete(id);
+        applyBackgroundNotificationEvent(notificationState, {
+          type: "notify",
+          action: "consumed",
+          id,
+        });
       }
       for (const id of [...idleInFlight]) {
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
         await backgroundManager.markNotified(id);
         if (generation !== sessionGeneration || lifecycleClosing || sessionContext !== ctx) return;
-        idleInFlight.delete(id);
+        applyBackgroundNotificationEvent(notificationState, {
+          type: "notify",
+          action: "in-flight-accepted",
+          id,
+        });
       }
     } catch (error) {
       if (
@@ -4054,6 +4096,7 @@ export default function (pi: ExtensionAPI) {
     const foregroundService = (globalThis as any)[FOREGROUND_TASKS_KEY];
     if (foregroundService?.sessionId === activeSessionId)
       delete (globalThis as any)[FOREGROUND_TASKS_KEY];
+    await headlessActivation?.catch(() => undefined);
     await headlessForeground?.shutdown(true);
     headlessForeground = undefined;
     if (typeof releaseOperator === "function") releaseOperator();
@@ -4075,10 +4118,11 @@ export default function (pi: ExtensionAPI) {
     pendingForegroundSubagents.clear();
     requestedForegroundHandoffs.clear();
     if (!survivingReload) {
-      idlePending.clear();
-      idleInFlight.clear();
-      consumed.clear();
-      consumptionPending.clear();
+      applyBackgroundNotificationEvent(notificationState, {
+        type: "notify",
+        action: "clear",
+        id: "",
+      });
     }
 
     // A delivery that already acquired the shared claim may be between its
@@ -4091,7 +4135,7 @@ export default function (pi: ExtensionAPI) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     for (const [id, token] of shutdownClaims) {
-      if (deliveryClaims.get(id) === token) deliveryClaims.delete(id);
+      applyBackgroundNotificationEvent(notificationState, { type: "release", id, token });
     }
     if (generation === sessionGeneration) {
       sessionContext = undefined;
@@ -4323,7 +4367,7 @@ export default function (pi: ExtensionAPI) {
         const legacy = await backgroundManager.list(owner, 1000);
         const native = process.platform === "linux" ? nativeTui(ctx) : undefined;
         const tui = await native?.operation({ operation: "list", limit: 1000 }, owner, signal);
-        const headless = (await headlessNative(ctx)?.waitGroups(owner)) ?? [];
+        const headless = (await (await headlessNative(ctx))?.waitGroups(owner)) ?? [];
         let groups = [
           ...(tui?.details.groups ?? []),
           ...headless,
@@ -4450,7 +4494,7 @@ export default function (pi: ExtensionAPI) {
             );
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");
         }
-        const foreground = await headlessNative(ctx)?.operation(params, owner, signal);
+        const foreground = await (await headlessNative(ctx))?.operation(params, owner, signal);
         if ((params.operation === "list" || params.operation === "tasks") && foreground) {
           const native = nativeTui(ctx)!;
           const result = await native.operation(params, owner, signal);
@@ -5176,11 +5220,9 @@ export default function (pi: ExtensionAPI) {
           }
           if (params.operation) {
             if (params.operation === "list" || params.operation === "tasks") {
-              const foregroundOperation = await headlessNative(ctx)?.operation(
-                params,
-                stableSessionId(ctx),
-                signal,
-              );
+              const foregroundOperation = await (
+                await headlessNative(ctx)
+              )?.operation(params, stableSessionId(ctx), signal);
               const tuiOperation = await nativeTui(ctx)!.operation(
                 params,
                 stableSessionId(ctx),
@@ -5207,11 +5249,9 @@ export default function (pi: ExtensionAPI) {
                 };
               return foregroundOperation ?? tuiOperation;
             }
-            const foregroundOperation = await headlessNative(ctx)?.operation(
-              params,
-              stableSessionId(ctx),
-              signal,
-            );
+            const foregroundOperation = await (
+              await headlessNative(ctx)
+            )?.operation(params, stableSessionId(ctx), signal);
             if (foregroundOperation !== undefined) return foregroundOperation;
             return await nativeTui(ctx)!.operation(params, stableSessionId(ctx), signal);
           }
@@ -5225,7 +5265,7 @@ export default function (pi: ExtensionAPI) {
             );
           if (isHeadlessWorkerRuntime(ctx))
             throw new Error("Headless foreground helpers cannot delegate further");
-          const headless = headlessNative(ctx);
+          const headless = await headlessNative(ctx);
           if (!headless)
             throw new Error("Headless foreground runtime unavailable. Refusing tmux fallback");
           return await headless.launch(params, stableSessionId(ctx), ctx.cwd, signal, onUpdate);

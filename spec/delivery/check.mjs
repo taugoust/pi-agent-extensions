@@ -141,6 +141,55 @@ const passing = tests.output.match(/(\d+) passing/);
 record("test", "scenarios.qnt", "ok", tests.status === 0 ? "ok" : tests.output.slice(-4000));
 report.scenarios = passing ? Number(passing[1]) : 0;
 
+const ownerTests = quint(["test", "headless-owner-scenarios.qnt", "--backend", "rust"]);
+const ownerPassing = ownerTests.output.match(/(\d+) passing/);
+record(
+  "test",
+  "headless-owner-scenarios.qnt",
+  "ok",
+  ownerTests.status === 0 ? "ok" : ownerTests.output.slice(-4000),
+);
+report.headlessOwnerScenarios = ownerPassing ? Number(ownerPassing[1]) : 0;
+
+function ownerCheck(invariant, init = "init") {
+  const result = quint([
+    "run",
+    "headless-owner.qnt",
+    "--init",
+    init,
+    "--step",
+    "step",
+    "--invariant",
+    invariant,
+    "--max-steps",
+    steps,
+    "--max-samples",
+    samples,
+    "--seed",
+    seed,
+    "--backend",
+    "rust",
+  ]);
+  if (result.output.includes("[ok] No violation")) return "holds";
+  if (result.output.includes("[violation]")) return "violated";
+  throw new Error(`headless-owner ${invariant} failed:\n${result.output.slice(-4000)}`);
+}
+
+const ownerSafety = ownerCheck("modelSafety");
+record("headless-owner-safety", "modelSafety", "holds", ownerSafety);
+const ownerRecovery = ownerCheck("boundedRecoverable");
+record("headless-owner-recovery", "boundedRecoverable", "holds", ownerRecovery);
+const staleRecovery = ownerCheck("boundedRecoverable", "initStaleSelf");
+record("headless-owner-recovery", "stale-self boundedRecoverable", "holds", staleRecovery);
+report.headlessOwnerRandomChecks = {
+  seed,
+  maxSamples: Number(samples),
+  maxSteps: Number(steps),
+  safety: ownerSafety,
+  boundedRecovery: ownerRecovery,
+  staleSelfBoundedRecovery: staleRecovery,
+};
+
 // One run checks every safety rule. Only a violation is worth naming rule by rule.
 const safety = simulate("safety");
 record("safety", "safety", "holds", safety);

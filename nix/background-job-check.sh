@@ -41,7 +41,7 @@ background_sources=(
   supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   terminal-helper.ts release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs
   reap-watch.test.mjs pane-read-race.test.ts read-races.test.ts reaped-watch.test.ts
-  watch-output.mjs
+  watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 copy_sources subagent "${subagent_sources[@]}"
 copy_sources shared "${shared_sources[@]}"
@@ -82,7 +82,7 @@ background_tests=(
   readonly-descendants.test.mjs yield.test.mjs lock-races.test.mjs supervised-client.mjs
   supervised-read.mjs supervisor-auth.mjs supervisor-auth.test.mjs supervised.test.mjs
   release-terminal.py terminal.test.mjs reap-poll.test.mjs lock-scope.test.mjs reap-watch.test.mjs
-  watch-output.mjs
+  watch-output.mjs watch-machine.mjs watch-machine.test.mjs
 )
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
@@ -114,6 +114,7 @@ substituteInPlace "$outdir/background-job/streams.test.mjs" \
 node "$outdir/background-job/streams.test.mjs"
 node "$outdir/background-job/startup.test.mjs"
 node "$outdir/background-job/test.mjs"
+node "$outdir/background-job/watch-machine.test.mjs"
 node "$outdir/background-job/watch.test.mjs"
 node "$outdir/background-job/watch-job.test.mjs"
 node "$outdir/background-job/pane.test.mjs"
