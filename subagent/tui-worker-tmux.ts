@@ -1589,7 +1589,7 @@ export class TuiWorkerTmux {
   }
 
   /** Called only after inspection proves this worker dead. Its retained output is not reaped. */
-  async cancelDeadJobs(manifest: TuiWorkerManifest): Promise<void> {
+  async cancelDeadJobs(manifest: Pick<TuiWorkerManifest, "sessionFile">): Promise<void> {
     // Without a session header, a proven-dead worker could not have registered jobs.
     const sessionId = await workerJobSessionId(manifest.sessionFile, true, true);
     if (!sessionId) return;
