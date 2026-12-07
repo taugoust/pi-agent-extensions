@@ -1,7 +1,56 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { NativeTaskStore, createTaskId } from "./resume.ts";
 import { step, type Event } from "./native-task-machine.ts";
 import type { NativeTaskRecord } from "./resume.ts";
+
+test("separate linked harness and worker worktrees retain the worker session cwd", async () => {
+  const root = mkdtempSync(join(tmpdir(), "native-task-worktrees-"));
+  const originalCwd = process.cwd();
+  const harness = join(root, "harness");
+  const worker = join(root, "worker");
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: root,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+      stdio: "pipe",
+    });
+  try {
+    git("init", "--bare", join(root, "repo"));
+    const tree = git("--git-dir", join(root, "repo"), "mktree").toString().trim();
+    const commit = git(
+      "--git-dir",
+      join(root, "repo"),
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit-tree",
+      tree,
+      "-m",
+      "initial",
+    )
+      .toString()
+      .trim();
+    git("--git-dir", join(root, "repo"), "worktree", "add", "--detach", harness, commit);
+    git("--git-dir", join(root, "repo"), "worktree", "add", "--detach", worker, commit);
+    process.chdir(harness);
+    const store = new NativeTaskStore(join(root, "tasks"));
+    const id = createTaskId();
+    await store.create("owner", id, { task: "test", cwd: worker }, childId);
+    await store.finish("owner", id, childId);
+    const resumed = await store.beginResume("owner", id, next);
+    assert.equal(resumed.spec.cwd, worker);
+    assert.equal(process.cwd(), harness);
+  } finally {
+    process.chdir(originalCwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const childId = `subagent-child-${"a".repeat(24)}`;
 const next = `subagent-child-${"b".repeat(24)}`;
