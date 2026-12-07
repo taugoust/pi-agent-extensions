@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,6 +21,55 @@ const request = {
   target: "spec.md",
   role: "source" as const,
 };
+test("worker workspace can be a separate linked worktree", async () => {
+  const base = await mkdtemp(join(tmpdir(), "goal-review-worktrees-"));
+  const repo = join(base, "harness");
+  const worker = join(base, "worker");
+  try {
+    execFileSync("git", ["init", repo]);
+    execFileSync("git", [
+      "-C",
+      repo,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ]);
+    execFileSync("git", ["-C", repo, "worktree", "add", "-b", "worker", worker]);
+    await writeFile(join(worker, "spec.md"), "worker evidence");
+    await writeFile(join(repo, "spec.md"), "harness evidence");
+    const review = createWorkerGoalReview({
+      entryId,
+      child,
+      workerEpoch: "epoch",
+      root: worker,
+      branch: [],
+      persist: () => {},
+      readEnabled: () => true,
+      current: () => ({
+        entryId,
+        childGoalId: "goal",
+        childActivationId: "activation",
+        revision: 1,
+        goal: { status: "active" },
+      }),
+    });
+    const reference = await review.register(request, async (path) => {
+      assert.equal(path, join(worker, "spec.md"));
+      return {};
+    });
+    assert.equal(reference.bytes, Buffer.byteLength("worker evidence"));
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "goal-worker-review-"));
   await writeFile(join(root, "spec.md"), "Explicit spec evidence");
