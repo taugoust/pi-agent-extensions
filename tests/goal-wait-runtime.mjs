@@ -87,7 +87,10 @@ async function fixture(directory, script, manager, options = {}) {
     progress(pi, {
       loadSettings: async () => ({ kind: "loaded", settings: DEFAULT_PROGRESS_SETTINGS }),
     });
-    quiet = installQuietState(pi, 1);
+    quiet = installQuietState(pi, 1, async (_ctx, id) => {
+      assert.equal(id, "fixture-job-result");
+      return "send";
+    });
     let unbind;
     pi.on("session_start", (_event, context) => {
       ctx = context;
