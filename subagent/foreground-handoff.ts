@@ -1,3 +1,11 @@
+import {
+  step,
+  type State,
+  type Event,
+  type Effect,
+  type Settled,
+} from "./foreground-handoff-machine.js";
+
 export type ForegroundDecision<TResult, TDetached> =
   | { kind: "completed"; result: TResult }
   | { kind: "detached"; value: TDetached };
@@ -7,9 +15,6 @@ export type ForegroundAdoption<TUpdate, TResult> = {
   abort(reason?: unknown): void;
   subscribe(listener: (update: TUpdate) => void): () => void;
 };
-
-type ExecutionState = "active" | "detaching" | "detached" | "completed";
-type Settled<TResult> = { ok: true; result: TResult } | { ok: false; error: unknown };
 
 /**
  * Owns one foreground execution from launch so it can be adopted without
@@ -23,16 +28,15 @@ export class DetachableForegroundExecution<TUpdate, TResult, TDetached> {
   private readonly backgroundListeners = new Set<(update: TUpdate) => void>();
   private resolveDecision!: (decision: ForegroundDecision<TResult, TDetached>) => void;
   private rejectDecision!: (error: unknown) => void;
-  private state: ExecutionState = "active";
-  private settled?: Settled<TResult>;
+  private state!: State<TResult, TDetached>;
   private latest?: TUpdate;
-  private detachedValue?: TDetached;
   private detachAttempt?: Promise<TDetached | undefined>;
 
   constructor(
     run: (signal: AbortSignal, update: (value: TUpdate) => void) => Promise<TResult>,
     private readonly foregroundUpdate?: (value: TUpdate) => void,
   ) {
+    this.transition({ kind: "start" });
     this.decisionPromise = new Promise((resolve, reject) => {
       this.resolveDecision = resolve;
       this.rejectDecision = reject;
@@ -47,7 +51,7 @@ export class DetachableForegroundExecution<TUpdate, TResult, TDetached> {
   }
 
   get detachable(): boolean {
-    return this.state === "active";
+    return this.state.phase === "active";
   }
 
   get completion(): Promise<TResult> {
@@ -70,12 +74,12 @@ export class DetachableForegroundExecution<TUpdate, TResult, TDetached> {
   detach(
     adopt: (execution: ForegroundAdoption<TUpdate, TResult>) => Promise<TDetached>,
   ): Promise<TDetached | undefined> {
-    if (this.state === "completed") return Promise.resolve(undefined);
-    if (this.state === "detached") return Promise.resolve(this.detachedValue);
+    // A synchronously throwing adopter can settle before the attempt is assigned.
+    if (this.detachAttempt && this.state.phase === "active") return this.detachAttempt;
+    const effect = this.transition({ kind: "request-detach" })[0];
+    if (effect?.kind === "return-detached") return Promise.resolve(effect.value);
     if (this.detachAttempt) return this.detachAttempt;
-    if (this.state !== "active") return Promise.resolve(undefined);
-
-    this.state = "detaching";
+    if (effect?.kind !== "adopt") return Promise.resolve(undefined);
     const attempt = (async () => {
       try {
         const value = await adopt({
@@ -83,13 +87,10 @@ export class DetachableForegroundExecution<TUpdate, TResult, TDetached> {
           abort: (reason) => this.abort(reason),
           subscribe: (listener) => this.subscribe(listener),
         });
-        this.detachedValue = value;
-        this.state = "detached";
-        this.resolveDecision({ kind: "detached", value });
+        this.transition({ kind: "detach-success", value });
         return value;
       } catch (error) {
-        this.state = "active";
-        if (this.settled) this.deliverForegroundCompletion(this.settled);
+        this.transition({ kind: "detach-failure" });
         throw error;
       } finally {
         this.detachAttempt = undefined;
@@ -101,7 +102,7 @@ export class DetachableForegroundExecution<TUpdate, TResult, TDetached> {
 
   private emit(value: TUpdate): void {
     this.latest = value;
-    if (this.state === "active") {
+    if (this.state.phase === "active") {
       try {
         this.foregroundUpdate?.(value);
       } catch {
@@ -130,15 +131,24 @@ export class DetachableForegroundExecution<TUpdate, TResult, TDetached> {
   }
 
   private onSettled(settled: Settled<TResult>): void {
-    this.settled = settled;
-    if (this.state !== "active") return;
-    this.deliverForegroundCompletion(settled);
+    this.transition({ kind: "completion", settled });
   }
 
-  private deliverForegroundCompletion(settled: Settled<TResult>): void {
-    if (this.state !== "active") return;
-    this.state = "completed";
-    if (settled.ok) this.resolveDecision({ kind: "completed", result: settled.result });
-    else this.rejectDecision(settled.error);
+  private transition(event: Event<TResult, TDetached>): Effect<TResult, TDetached>[] {
+    const next = step(this.state, event);
+    if (!next.accepted) return [];
+    this.state = next.state;
+    for (const effect of next.effects) {
+      if (effect.kind === "deliver-detached") {
+        this.resolveDecision({ kind: "detached", value: effect.value });
+      } else if (effect.kind === "deliver-completion") {
+        if (effect.settled.ok) {
+          this.resolveDecision({ kind: "completed", result: effect.settled.result });
+        } else {
+          this.rejectDecision(effect.settled.error);
+        }
+      }
+    }
+    return next.effects;
   }
 }
