@@ -8,6 +8,8 @@ mkdir -p "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
   subagent/child-control-machine.ts
+  subagent/background-machine.ts
+  subagent/background-machine.test.ts
   subagent/pi-invocation.ts
   subagent/pi-invocation.test.ts
   subagent/config.ts
@@ -45,8 +47,12 @@ sources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -63,6 +69,7 @@ substituteInPlace "$workdir/src/shared/extension-defaults.ts" \
 printf '%s\n' '{ "type": "module" }' >"$workdir/src/package.json"
 
 compileSources=(
+  subagent/background-machine.test.ts
   subagent/backend.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
@@ -87,8 +94,10 @@ compileSources=(
   subagent/control.test.ts
   subagent/child-control-machine.test.ts
   subagent/foreground-handoff.ts
+  subagent/foreground-handoff-machine.test.ts
   subagent/native-rpc.ts
   subagent/native-rpc.test.ts
+  subagent/native-rpc-machine.test.ts
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
@@ -147,8 +156,10 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
+node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
+node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
 node "$workdir/out/subagent/child-control-machine.test.js"
 node --test "$workdir/out/shared/root-prompt-relay.test.js"
 node --test "$workdir/out/subagent/config.test.js"
@@ -162,6 +173,7 @@ node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
+node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
 
 # Native TUI tests need TS transformation, including constructor parameter properties.
@@ -204,6 +216,7 @@ runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
+  subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
@@ -228,6 +241,7 @@ runtimeTests=(
   shared/worker-leftovers.test.ts
   subagent/native-owner-lock.test.ts
   shared/worktree-lock.test.mjs
+  shared/worktree-lock-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts

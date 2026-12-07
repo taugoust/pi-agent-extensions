@@ -52,6 +52,7 @@ const root = new URL("../../../../", import.meta.url);
 const quietState = await import(new URL("shared/quiet-state.ts", root).href);
 const guidance = await import(new URL("subagent/guidance.ts", root).href);
 const binding = await import(new URL("subagent/guidance-binding.ts", root).href);
+const machine = await import(new URL("subagent/guidance-machine.ts", root).href);
 const { installQuietState, notifyParent, holdWakes, releaseHeldWakes } = quietState;
 const { GuidanceBroker, GUIDANCE_ENV, guidanceHandle, guidanceTarget, handleTarget } = guidance;
 const { guidanceRebinding, requestGuidance } = guidance;
@@ -577,15 +578,29 @@ async function apply(world, step) {
     case "reply": {
       const record = cRecord(world, arg.r);
       if (!record) return { out: "refused" };
+      const predicted = machine.step(record, {
+        type: "settle",
+        target: handleTarget(record),
+        epoch: world.C.epoch,
+        live: world.C.pendingNotifications().some((r) => r.requestId === record.requestId),
+        replyId: `reply-${arg.id}`,
+        fingerprint: record.receipt?.fingerprint ?? "driver-first-reply",
+        answer: { kind: "guidance", guidance: `answer-${arg.id}` },
+        at: "driver-time",
+      });
+      let result;
       try {
         world.C.reply(handleTarget(record), `reply-${arg.id}`, {
           kind: "guidance",
           guidance: `answer-${arg.id}`,
         });
-        return { out: "ok" };
+        result = "ok";
       } catch {
-        return { out: "refused" };
+        result = "refused";
       }
+      if ((predicted.ok && record.input.kind === "guidance") !== (result === "ok"))
+        throw new Error("Record reducer and real socket broker disagree on reply admission");
+      return { out: result };
     }
     case "cancel":
       world.waits[arg.r].ac.abort();

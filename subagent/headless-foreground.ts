@@ -355,6 +355,15 @@ function readBoundedTail(path: string, maximum: number): { text: string; truncat
   }
 }
 
+// Keep instance ownership across extension module reloads. A matching PID alone
+// cannot distinguish a stale self-lock from another active manager in this process.
+const ownerRegistryKey = Symbol.for("pi-agent-extensions.headless-owners.v1");
+type OwnerRegistration = { manager: object; closing?: Promise<void> };
+const ownerGlobals = globalThis as typeof globalThis & {
+  [ownerRegistryKey]?: Map<string, OwnerRegistration>;
+};
+const ownerRegistry = (ownerGlobals[ownerRegistryKey] ??= new Map());
+
 /** Owner-bound native RPC workers. No tmux discovery, placement, or stdin writer. */
 export class HeadlessForegroundManager {
   readonly root: string;
@@ -366,6 +375,8 @@ export class HeadlessForegroundManager {
   private closed = false;
   private reapReserved = false;
   private ownerLock?: string;
+  private shutdownPromise?: Promise<void>;
+  private ownerHandoverTimeoutMs = 5000;
   private queue: Promise<unknown> = Promise.resolve();
   private inFlight = new Set<Promise<unknown>>();
   private activeLaunches = new Set<Promise<unknown>>();
@@ -401,6 +412,12 @@ export class HeadlessForegroundManager {
     this.root = privateDirectory(root, true);
     privateDirectory(join(root, "headless-groups"), true);
     privateDirectory(join(root, "workers"), true);
+    this.loadInventory();
+  }
+  private loadInventory(): void {
+    this.groups.clear();
+    this.inventoryErrors = [];
+    const root = this.root;
     for (const file of readdirSync(join(root, "headless-groups"))) {
       if (!/^subagent-job-[a-f0-9]{24}\.json$/.test(file)) continue;
       try {
@@ -461,14 +478,22 @@ export class HeadlessForegroundManager {
     this.queue = next;
     return next;
   }
-  activate(owner: string): void {
-    this.owner = owner;
-    this.ownerToken = this.processToken(process.pid);
-    if (!this.ownerToken) throw new Error("Cannot verify foreground owner process identity");
+  activate(owner: string): void | Promise<void> {
     const lock = join(
       this.root,
       `headless-owner-${createHash("sha256").update(owner).digest("hex").slice(0, 32)}.lock`,
     );
+    const registered = ownerRegistry.get(lock);
+    if (registered) {
+      if (registered.closing) return this.awaitOwnerShutdown(owner, registered.closing);
+      if (registered.manager === this) return;
+      throw new Error("Another live parent owns this session's headless task service");
+    }
+    if (this.ownerLock && this.ownerLock !== lock)
+      throw new Error("Headless manager already owns another session");
+    this.owner = owner;
+    this.ownerToken = this.processToken(process.pid);
+    if (!this.ownerToken) throw new Error("Cannot verify foreground owner process identity");
     for (let retry = 0; ; retry++) {
       try {
         writeFileSync(lock, JSON.stringify({ pid: process.pid, token: this.ownerToken }), {
@@ -483,13 +508,16 @@ export class HeadlessForegroundManager {
         if (
           !Number.isSafeInteger(prior.pid) ||
           typeof prior.token !== "string" ||
-          this.processToken(prior.pid) === prior.token
+          (this.processToken(prior.pid) === prior.token &&
+            !(prior.pid === process.pid && prior.token === this.ownerToken))
         )
           throw new Error("Another live parent owns this session's headless task service");
         unlinkSync(lock);
       }
     }
     this.ownerLock = lock;
+    ownerRegistry.set(lock, { manager: this });
+    this.shutdownPromise = undefined;
     this.closed = false;
     if (this.observerTimer) clearInterval(this.observerTimer);
     this.observerTimer = setInterval(() => {
@@ -497,6 +525,25 @@ export class HeadlessForegroundManager {
     }, 1000);
     this.observerTimer.unref?.();
     void this.refresh(owner).catch(() => undefined);
+  }
+  private async awaitOwnerShutdown(owner: string, closing: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        closing,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("Previous headless owner is still closing")),
+            this.ownerHandoverTimeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    // Shutdown may have persisted cancellations or reaps after construction.
+    this.loadInventory();
+    await this.activate(owner);
   }
   private generation(child: Child): number {
     return this.generations.get(child.childId) ?? 0;
@@ -2201,8 +2248,18 @@ export class HeadlessForegroundManager {
       }
     return await deliverMode(targets);
   }
-  async shutdown(cancelForeground: boolean): Promise<void> {
+  shutdown(cancelForeground: boolean): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
     this.closed = true;
+    const closing = this.finishShutdown(cancelForeground);
+    this.shutdownPromise = closing;
+    if (this.ownerLock) {
+      const registered = ownerRegistry.get(this.ownerLock);
+      if (registered?.manager === this) registered.closing = closing;
+    }
+    return closing;
+  }
+  private async finishShutdown(cancelForeground: boolean): Promise<void> {
     if (this.observerTimer) clearInterval(this.observerTimer);
     this.observerTimer = undefined;
     await this.observerFlight?.catch(() => undefined);
@@ -2233,6 +2290,8 @@ export class HeadlessForegroundManager {
           if (lock.pid === process.pid && lock.token === this.ownerToken)
             unlinkSync(this.ownerLock);
         } catch {}
+        if (ownerRegistry.get(this.ownerLock)?.manager === this)
+          ownerRegistry.delete(this.ownerLock);
         this.ownerLock = undefined;
       }
     }

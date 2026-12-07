@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rename, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -399,6 +400,72 @@ test("state symlink and directory replacement fail closed", async (t) => {
   await symlink(other, f.directory);
   await assert.rejects(f.manager.reapNative(f.id, "owner"), /identity/);
   await stat(join(other, "state.json"));
+});
+
+test("forced reap retains exact worker provenance from a separate linked worktree", async (t) => {
+  const childId = `subagent-child-${"b".repeat(24)}`;
+  const taskId = `subagent-task-${"c".repeat(24)}`;
+  const f = await fixture(t, {
+    schemaVersion: 3,
+    children: [{ childId, taskId, label: "coordinator", cleanupWorktreesOnReap: true }],
+  });
+  const repo = join(f.root, "repo");
+  const harness = join(f.root, "harness");
+  const worker = join(f.root, "worker");
+  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
+  git("init", "-q", repo);
+  git(
+    "-C",
+    repo,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-qm",
+    "initial",
+    "--allow-empty",
+  );
+  git("-C", repo, "worktree", "add", "-q", "-b", "harness", harness);
+  git("-C", repo, "worktree", "add", "-q", "-b", "worker", worker);
+  const commonDir = git("-C", worker, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  assert.equal(
+    git("-C", harness, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+    commonDir,
+  );
+  const info = await stat(worker);
+  const worktree = {
+    ownerSessionId: "owner",
+    taskId,
+    childId,
+    path: worker,
+    repo,
+    commonDir,
+    branch: "worker",
+    physicalIdentity: {
+      dev: String(info.dev),
+      ino: String(info.ino),
+      birthtimeMs: String(info.birthtimeMs),
+    },
+  };
+  const previous = process.cwd();
+  let result;
+  process.chdir(harness);
+  try {
+    result = await f.manager.reapNative(f.id, "owner", {
+      force: true,
+      reason: "retain linked worker inventory",
+      worktreeInventory: async () => ({ knownWorktrees: [worktree] }),
+    });
+  } finally {
+    process.chdir(previous);
+  }
+  assert.deepEqual(result.worktreeReapAudit!.knownWorktrees, [worktree]);
+  const audit = JSON.parse(await readFile(result.worktreeReapAudit!.auditPath, "utf8"));
+  assert.deepEqual(audit.knownWorktrees, [worktree]);
+  assert.equal(git("-C", worker, "branch", "--show-current"), "worker");
+  await stat(worker);
+  await stat(harness);
 });
 
 test("symlink and unexpected file entries are not deleted", async (t) => {
