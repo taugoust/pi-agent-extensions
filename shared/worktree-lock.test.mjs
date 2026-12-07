@@ -1,4 +1,6 @@
 import { registerHooks } from "node:module";
+import { spawn, execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promises as fs, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -55,6 +57,65 @@ async function stale(lock, record = owner) {
   await fs.mkdir(lock, { mode: 0o700 });
   await fs.writeFile(join(lock, `owner-${record.nonce}`), JSON.stringify(record), { mode: 0o600 });
 }
+test("sibling linked harnesses contend on the common repository identity", async () => {
+  await fixture(async () => {
+    const root = process.env.LOCK_TEST_ROOT;
+    const repository = join(root, "repository");
+    const left = join(root, "left");
+    const right = join(root, "right");
+    execFileSync("git", ["init", repository]);
+    execFileSync("git", [
+      "-C",
+      repository,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ]);
+    for (const [path, branch] of [
+      [left, "left"],
+      [right, "right"],
+    ])
+      execFileSync("git", ["-C", repository, "worktree", "add", "-b", branch, path]);
+    const prefix = readFileSync(fileURLToPath(import.meta.url), "utf8").split(
+      "const { serialized, withRepositoryAllocations }",
+    )[0];
+    const script = join(root, "harness.mjs");
+    await fs.writeFile(
+      script,
+      prefix +
+        `
+const { withRepositoryAllocations } = await import(
+  ${JSON.stringify(new URL("./subagent-worktrees.ts", import.meta.url).href)}
+);
+const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+  { encoding: "utf8" }).trim();
+await withRepositoryAllocations([common], undefined, async () => {
+  const marker = process.env.LOCK_TEST_ROOT + "/exclusive";
+  const handle = await fs.open(marker, "wx");
+  process.stdout.write("entered\\n");
+  await new Promise(resolve => setTimeout(resolve, 150));
+  await handle.close();
+  await fs.unlink(marker);
+});
+`,
+    );
+    const run = (cwd) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [script], { cwd, env: process.env });
+        let errors = "";
+        child.stderr.on("data", (data) => (errors += data));
+        child.on("error", reject);
+        child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(errors))));
+      });
+    await Promise.all([run(left), run(right)]);
+  });
+});
+
 test("record mutation recovers a dead holder and rereads protected state", async () => {
   await fixture(async (registry) => {
     const lock = join(

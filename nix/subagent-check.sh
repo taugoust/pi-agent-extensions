@@ -219,6 +219,7 @@ runtimeTests=(
   shared/worker-leftovers.test.ts
   subagent/native-owner-lock.test.ts
   shared/worktree-lock.test.mjs
+  shared/worktree-lock-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts
