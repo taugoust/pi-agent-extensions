@@ -8,6 +8,7 @@ import {
   type Transport,
   type Event,
   type Readiness,
+  type Recovery,
 } from "./launch-commit-machine.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
 
@@ -116,10 +117,11 @@ test("readiness authorizes one observation at a time and rejects all out of orde
     reportedReady: false,
   };
   const events: [Event, Readiness["phase"]][] = [
-    [{ type: "readyStatus", answered: true, ready: false }, "status"],
+    [{ type: "readyStatus", answered: true, statusOk: true, readyForPrompts: false }, "status"],
     [{ type: "readyPoll", now: 10, reportedReady: false }, "poll"],
     [{ type: "readyInspected", now: 10, dead: false }, "inspect"],
     [{ type: "readyPaused" }, "pause"],
+    [{ type: "readyTimeoutDiagnosed", trustPrompt: false }, "timeout"],
   ];
   for (const phase of [
     "status",
@@ -149,21 +151,27 @@ test("readiness authorizes one observation at a time and rejects all out of orde
     assert.ok(result.ok);
     return result.state.readiness!;
   };
-  assert.deepEqual(apply("status", { type: "readyStatus", answered: true, ready: true }), {
-    ...base,
-    phase: "ready",
-    tries: 3,
-    answered: true,
-  });
+  assert.deepEqual(
+    apply("status", { type: "readyStatus", answered: true, statusOk: true, readyForPrompts: true }),
+    {
+      ...base,
+      phase: "ready",
+      tries: 3,
+      answered: true,
+    },
+  );
   assert.equal(
-    apply("status", { type: "readyStatus", answered: false, ready: false }, { answered: true })
-      .answered,
+    apply(
+      "status",
+      { type: "readyStatus", answered: false, statusOk: false, readyForPrompts: false },
+      { answered: true },
+    ).answered,
     true,
   );
   assert.equal(
     step(
       { transport: "tmux", stage: "gateReleased", readiness: base },
-      { type: "readyStatus", answered: false, ready: true },
+      { type: "readyStatus", answered: false, statusOk: true, readyForPrompts: true },
     ).ok,
     false,
   );
@@ -183,6 +191,232 @@ test("readiness authorizes one observation at a time and rejects all out of orde
   assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: true }).phase, "exited");
   assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: false }).inspectedAt, 20);
   assert.equal(apply("pause", { type: "readyPaused" }).phase, "status");
+});
+test("timeout diagnosis authorizes one bounded failure record from observed facts", () => {
+  for (const answered of [false, true])
+    for (const reportedReady of [false, true]) {
+      for (const trustPrompt of [false, true]) {
+        const state: State = {
+          transport: "tmux",
+          stage: "gateReleased",
+          readiness: {
+            phase: "timeout",
+            started: 0,
+            timeoutMs: 1,
+            deadline: 1,
+            inspectedAt: 0,
+            tries: 1,
+            answered,
+            reportedReady,
+          },
+        };
+        const result = step(state, { type: "readyTimeoutDiagnosed", trustPrompt });
+        assert.ok(result.ok);
+        assert.equal(
+          result.state.readiness!.timeoutReason,
+          trustPrompt
+            ? "project-trust-prompt"
+            : answered
+              ? "not-ready-for-prompts"
+              : reportedReady
+                ? "status-unanswered"
+                : "no-ready-report",
+        );
+        assert.equal(step(result.state, { type: "readyTimeoutDiagnosed", trustPrompt }).ok, false);
+      }
+    }
+});
+test("failure cannot prove no effect after process request or exclusive conflict", () => {
+  for (const processRequested of [false, true])
+    for (const exclusiveConflict of [false, true]) {
+      const protocol = new LaunchCommitProtocol("tmux");
+      const kind = protocol.failed({ processRequested, exclusiveConflict });
+      assert.equal(
+        kind,
+        !processRequested && !exclusiveConflict ? "beforeProcess" : "uncertainProcess",
+      );
+      assert.throws(() => protocol.authorize("locked"));
+      assert.throws(() => protocol.failed({ processRequested, exclusiveConflict }));
+    }
+});
+test("uncommitted recovery authorizes abort and exact process stop before effects", () => {
+  const base: State = { transport: "tmux", stage: "reserved" };
+  const run = (state: State, event: Event) => {
+    const result = step(state, event);
+    assert.ok(result.ok);
+    return result.state;
+  };
+  for (const [pid, token] of [
+    [undefined, "token"],
+    [0, "token"],
+    [1.5, "token"],
+    [1, ""],
+    [1, "bad token"],
+  ]) {
+    assert.equal(step(base, { type: "recoverPane", panePresent: true, pid, token }).ok, false);
+  }
+  let state = run(base, { type: "recoverPane", panePresent: true, pid: 7, token: "epoch:7" });
+  assert.deepEqual(state.recovery, {
+    phase: "abortKnown",
+    panePresent: true,
+    pid: 7,
+    token: "epoch:7",
+  });
+  assert.equal(step(state, { type: "recoverPane", panePresent: false }).ok, false);
+  state = run(state, { type: "recoverAborted" });
+  assert.equal(state.recovery!.phase, "stopFound");
+  state = run(state, { type: "recoverStopped" });
+  assert.equal(state.recovery!.phase, "done");
+  for (const panePresent of [false, true]) {
+    state = run(base, { type: "recoverPane", panePresent });
+    assert.equal(step(state, { type: "recoverIntent", missing: true }).ok, !panePresent);
+    state = run(state, { type: "recoverIntent", missing: false });
+    state = run(state, { type: "recoverAborted" });
+    assert.equal(state.recovery!.phase, "search");
+    assert.equal(run(state, { type: "recoverFound" }).recovery!.phase, "done");
+    assert.equal(step(state, { type: "recoverFound", pid: 0, token: "token" }).ok, false);
+    assert.equal(step(state, { type: "recoverFound", pid: 7 }).ok, false);
+    assert.equal(
+      run(state, { type: "recoverFound", pid: 7, token: "token" }).recovery!.phase,
+      "stopFound",
+    );
+  }
+  const phases: Recovery["phase"][] = [
+    "abortKnown",
+    "readIntent",
+    "absent",
+    "abortSearch",
+    "search",
+    "stopFound",
+    "done",
+  ];
+  const events: [Event, Recovery["phase"][]][] = [
+    [{ type: "recoverIntent", missing: false }, ["readIntent"]],
+    [{ type: "recoverAborted" }, ["abortKnown", "abortSearch"]],
+    [{ type: "recoverFound" }, ["search"]],
+    [{ type: "recoverStopped" }, ["stopFound"]],
+  ];
+  for (const [event, allowed] of events) {
+    assert.equal(step(base, event).ok, false);
+    for (const phase of phases) {
+      const current = { ...base, recovery: { phase, panePresent: false } };
+      assert.equal(step(current, event).ok, allowed.includes(phase));
+      assert.equal(step({ ...current, failed: true }, event).ok, false);
+    }
+  }
+});
+test("pane search fences both server observations and selects only a unique live process", () => {
+  const base: State = {
+    transport: "tmux",
+    stage: "reserved",
+    recovery: { phase: "search", panePresent: false },
+  };
+  const run = (state: State, event: Event) => {
+    const result = step(state, event);
+    assert.ok(result.ok);
+    return result.state;
+  };
+  const identity: Event = {
+    type: "recoverIdentity",
+    launchToken: "a".repeat(64),
+    socketPath: "/tmp/socket",
+    serverEpoch: "server",
+    socketAbsolute: true,
+  };
+  for (const patch of [
+    { launchToken: "bad" },
+    { socketPath: undefined },
+    { serverEpoch: 5 },
+    { socketAbsolute: false },
+  ]) {
+    assert.equal(step(base, { ...identity, ...patch } as Event).ok, false);
+  }
+  let state = run(base, identity);
+  assert.equal(state.recovery!.phase, "serverBefore");
+  const server: Event = { type: "recoverServer", expected: "server", observed: "server" };
+  assert.equal(step(state, { ...server, observed: "replacement" }).ok, false);
+  state = run(state, server);
+  assert.equal(state.recovery!.phase, "panes");
+  state = run(state, { type: "recoverPanesRead" });
+  assert.equal(state.recovery!.phase, "serverAfter");
+  assert.equal(step(state, { ...server, observed: "replacement" }).ok, false);
+  state = run(state, server);
+  assert.equal(state.recovery!.phase, "matched");
+  for (const matches of [[], [["token", "7", "1"]]]) {
+    assert.equal(run(state, { type: "recoverMatches", matches }).recovery!.phase, "done");
+  }
+  for (const matches of [
+    [
+      ["token", "7", "0"],
+      ["token", "8", "0"],
+    ],
+    [["token", "0", "0"]],
+    [["token", "7", "unknown"]],
+  ]) {
+    assert.equal(step(state, { type: "recoverMatches", matches }).ok, false);
+  }
+  state = run(state, { type: "recoverMatches", matches: [["token", "7", "0"]] });
+  assert.equal(state.recovery!.phase, "identifyFound");
+  assert.equal(state.recovery!.pid, 7);
+  assert.equal(step(state, { type: "recoverFound", pid: 8, token: "identity" }).ok, false);
+  assert.equal(step(state, { type: "recoverFound" }).ok, false);
+  assert.equal(
+    run(state, { type: "recoverFound", pid: 7, token: "identity" }).recovery!.phase,
+    "stopFound",
+  );
+  const allPhases: Recovery["phase"][] = [
+    "abortKnown",
+    "readIntent",
+    "absent",
+    "abortSearch",
+    "search",
+    "serverBefore",
+    "panes",
+    "serverAfter",
+    "matched",
+    "identifyFound",
+    "stopFound",
+    "done",
+  ];
+  const events: [Event, Recovery["phase"][]][] = [
+    [identity, ["search"]],
+    [server, ["serverBefore", "serverAfter"]],
+    [{ type: "recoverPanesRead" }, ["panes"]],
+    [{ type: "recoverMatches", matches: [] }, ["matched"]],
+  ];
+  for (const [event, allowed] of events) {
+    assert.equal(step({ transport: "tmux", stage: "reserved" }, event).ok, false);
+    for (const phase of allPhases) {
+      const current: State = { ...base, recovery: { phase, panePresent: false } };
+      assert.equal(step(current, event).ok, allowed.includes(phase));
+      assert.equal(step({ ...current, failed: true }, event).ok, false);
+    }
+  }
+});
+test("manager policies are evaluated through commit step and fenced after failure", () => {
+  const state: State = { transport: "tmux", stage: "reserved" };
+  const native: Event = {
+    type: "nativePolicy",
+    state: {},
+    event: {
+      type: "authorize",
+      action: "observe",
+      facts: { reaped: false, pending: false },
+    },
+  };
+  const nativeResult = step(state, native);
+  assert.ok(nativeResult.ok);
+  assert.equal(nativeResult.nativePolicy!.accepted, true);
+  assert.equal(step({ ...state, failed: true }, native).ok, false);
+  const headless: Event = {
+    type: "headlessPolicy",
+    state: { phase: "idle", processRequested: false },
+    event: { type: "begin", epoch: "epoch", deadline: 100 },
+  };
+  const headlessResult = step(state, headless);
+  assert.ok(headlessResult.ok);
+  assert.equal(headlessResult.headlessPolicy!.accepted, true);
+  assert.equal(step({ ...state, failed: true }, headless).ok, false);
 });
 test("adapter reports failures and never authorizes another launch stage", () => {
   const protocol = new LaunchCommitProtocol("tmux");

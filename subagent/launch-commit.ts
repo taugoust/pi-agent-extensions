@@ -23,7 +23,8 @@ export class LaunchCommitProtocol {
   completed(stage: Action): void {
     this.apply({ type: "completed", stage });
   }
-  failed(): void {
-    this.apply({ type: "failed" });
+  failed(facts?: { processRequested: boolean; exclusiveConflict: boolean }): State["failureKind"] {
+    this.apply({ type: "failed", ...facts });
+    return this.state.failureKind;
   }
 }
