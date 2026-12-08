@@ -27,6 +27,10 @@ shared_sources=(
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
+  quiet-state-control-machine.ts quiet-state-control-machine.test.ts
+  quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
+  quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
+  quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
 )
 background_sources=(
   index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs
@@ -72,6 +76,10 @@ tsc \
   "$srcdir/shared/agentsh-mode.ts" \
   "$srcdir/shared/quiet-state.test.ts" \
   "$srcdir/shared/quiet-state-machine.test.ts" \
+  "$srcdir/shared/quiet-state-control-machine.test.ts" \
+  "$srcdir/shared/quiet-state-dispatch-machine.test.ts" \
+  "$srcdir/shared/quiet-state-policy-machine.test.ts" \
+  "$srcdir/shared/quiet-state-ack-machine.test.ts" \
   "$srcdir/shared/verification-worker.test.ts" \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
@@ -157,6 +165,10 @@ substituteInPlace "$outdir/background-job/yield.test.mjs" \
 node "$outdir/background-job/yield.test.mjs"
 node "$outdir/shared/quiet-state.test.js"
 node "$outdir/shared/quiet-state-machine.test.js"
+node "$outdir/shared/quiet-state-control-machine.test.js"
+node "$outdir/shared/quiet-state-dispatch-machine.test.js"
+node "$outdir/shared/quiet-state-policy-machine.test.js"
+node "$outdir/shared/quiet-state-ack-machine.test.js"
 PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/completion.test.mjs"
 node "$outdir/background-job/completion-delivery.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"
