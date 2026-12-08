@@ -19,6 +19,7 @@ copy_sources() {
 }
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
+  verification-machine.ts verification-output.ts
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
