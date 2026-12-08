@@ -9,6 +9,12 @@
 
 import { sandboxSetting } from "./settings.js";
 import {
+  initialState as initialWatchGrantState,
+  step as stepWatchGrant,
+  type Event as WatchGrantEvent,
+  type State as WatchGrantState,
+} from "./watch-grant-machine.js";
+import {
   initialState as initialApprovalState,
   step as stepApproval,
   type Event as ApprovalEvent,
@@ -385,56 +391,38 @@ type OwnedSessionBinding = {
   socketPath: string;
 };
 
-type SupervisorState = ApprovalState<ApprovalClient, AbortController> & {
-  active: boolean;
-  startup: AgentSHStartupClassification;
-  mode: ProtocolMode;
-  activeMode: ProtocolMode;
-  source: SupervisorSource;
-  socketPath: string;
-  sessionId: string;
-  ownedSessionBinding?: OwnedSessionBinding;
-  metadata?: SupervisorMetadata;
-  promptChain: Promise<void>;
-  client?: SupervisorClient;
-  connectingClient?: SupervisorClient;
-  approvalClient?: ApprovalClient;
-  watcher?: ApprovalWatcher;
-  egressWatcher?: RestApprovalWatcher;
-  ctx?: ExtensionContext;
-  lifecycleTail: Promise<void>;
-  lifecycleBusy: boolean;
-  executionTarget?: AgentSHExecutionTarget;
-  autoApprover?: AutoApprover;
-  /** Session-only /agentsh-auto override of the autoApprovals setting. */
-  autoOverride?: boolean;
-  /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
-  subagentCwds: Map<string, string>;
-  /** Agent-authored task received with each trusted subagent_child_start event. */
-  subagentTasks: Map<string, string>;
-  /** Bounded structured child histories used for child-request classifier context. */
-  subagentHistories: Map<string, SubagentStreamState>;
-  autoRecent: AutoDecisionRecord[];
-  /** File reads the user allowed, by tool call, so a watch that call starts can keep reading. */
-  userReadApprovals: Array<{ toolCallId: string; paths: string[]; at: number }>;
-  /** Pi-side grants: polls of one watch may read one exact file without asking again. */
-  watchReadGrants: Map<string, WatchReadGrant>;
-};
-
-type WatchReadGrant = {
-  paths: string[];
-  expiresAt: number;
-  active: () => boolean;
-  /** The identity ("device:inode") the watch expects now, from its own record. */
-  current: () => string | undefined;
-  /** The identity the user's approval covers, if any. */
-  covered?: string;
-  /** The user allowed a poll of a new file: cover the identity the watch adopts next. */
-  rearm: boolean;
-};
-
-/** No watch grant outlives a day, whatever the watch's own timeout. */
-const WATCH_GRANT_MAX_MS = 24 * 60 * 60 * 1000;
+type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
+  WatchGrantState & {
+    active: boolean;
+    startup: AgentSHStartupClassification;
+    mode: ProtocolMode;
+    activeMode: ProtocolMode;
+    source: SupervisorSource;
+    socketPath: string;
+    sessionId: string;
+    ownedSessionBinding?: OwnedSessionBinding;
+    metadata?: SupervisorMetadata;
+    promptChain: Promise<void>;
+    client?: SupervisorClient;
+    connectingClient?: SupervisorClient;
+    approvalClient?: ApprovalClient;
+    watcher?: ApprovalWatcher;
+    egressWatcher?: RestApprovalWatcher;
+    ctx?: ExtensionContext;
+    lifecycleTail: Promise<void>;
+    lifecycleBusy: boolean;
+    executionTarget?: AgentSHExecutionTarget;
+    autoApprover?: AutoApprover;
+    /** Session-only /agentsh-auto override of the autoApprovals setting. */
+    autoOverride?: boolean;
+    /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
+    subagentCwds: Map<string, string>;
+    /** Agent-authored task received with each trusted subagent_child_start event. */
+    subagentTasks: Map<string, string>;
+    /** Bounded structured child histories used for child-request classifier context. */
+    subagentHistories: Map<string, SubagentStreamState>;
+    autoRecent: AutoDecisionRecord[];
+  };
 
 const PROTOCOL_VERSION = 1;
 const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
@@ -3944,30 +3932,10 @@ function refusal(error: RestHTTPError) {
   return `HTTP ${error.statusCode}`;
 }
 
-const READ_OPERATIONS = new Set(["read", "open", "stat", "access"]);
-const USER_READ_APPROVAL_MS = 10 * 60_000;
-
-/** The paths and requesting tool call of an AgentSH file read approval. */
-function fileReadApproval(approval: ApprovalRequest) {
-  if ((approval.kind || "").trim().toLowerCase() !== "file") return undefined;
-  const fields = approval.fields || {};
-  const operation = String(fields.operation || fields.scope_operation || "")
-    .trim()
-    .toLowerCase();
-  if (!READ_OPERATIONS.has(operation)) return undefined;
-  const paths = [fields.path, approval.target].filter(
-    (value): value is string => typeof value === "string" && value.startsWith("/"),
-  );
-  const actor = approvalActor(approval) as Record<string, unknown> | undefined;
-  const toolCallId =
-    (typeof actor?.tool_call_id === "string" && actor.tool_call_id) ||
-    (typeof approval.origin?.tool_call_id === "string" && approval.origin.tool_call_id) ||
-    "";
-  // A watch poll names the file identity it expects; AgentSH enforces it after approval.
-  const readIdentity = typeof actor?.read_identity === "string" ? actor.read_identity : undefined;
-  return paths.length && toolCallId
-    ? { paths: [...new Set(paths)], toolCallId, readIdentity }
-    : undefined;
+function watchGrantStep(state: SupervisorState, event: WatchGrantEvent) {
+  const result = stepWatchGrant(state, event);
+  Object.assign(state, result.state);
+  return result;
 }
 
 function recordUserReadApproval(
@@ -3975,21 +3943,7 @@ function recordUserReadApproval(
   approval: ApprovalRequest,
   resolution: ApprovalResolution,
 ) {
-  if (resolution.decision !== "approve") return;
-  const read = fileReadApproval(approval);
-  if (!read) return;
-  const now = Date.now();
-  state.userReadApprovals = [
-    ...state.userReadApprovals.filter((entry) => now - entry.at < USER_READ_APPROVAL_MS),
-    { paths: read.paths, toolCallId: read.toolCallId, at: now },
-  ].slice(-32);
-  // Allowing a poll of a registered watch (after a rotation, say) renews its coverage for the
-  // file that read finds.
-  const grant = state.watchReadGrants.get(read.toolCallId);
-  if (grant && read.paths.every((path) => grant.paths.includes(path))) {
-    grant.covered = read.readIdentity;
-    grant.rearm = !read.readIdentity;
-  }
+  watchGrantStep(state, { type: "user-read", approval, resolution, now: Date.now() });
 }
 
 /**
@@ -4000,36 +3954,7 @@ function recordUserReadApproval(
  * timeout, and after a day at the latest. Returns whether the first read is covered.
  */
 function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): boolean {
-  if (
-    !/^watch-[0-9a-f]{24}$/.test(grant?.watchId || "") ||
-    typeof grant.toolCallId !== "string" ||
-    !grant.toolCallId ||
-    typeof grant.path !== "string" ||
-    typeof grant.identity !== "string" ||
-    typeof grant.active !== "function" ||
-    typeof grant.current !== "function"
-  )
-    return false;
-  const paths = [grant.path, grant.realPath].filter(
-    (value): value is string => typeof value === "string" && value.startsWith("/"),
-  );
-  const now = Date.now();
-  const allowed = state.userReadApprovals.some(
-    (entry) =>
-      entry.toolCallId === grant.toolCallId &&
-      now - entry.at < USER_READ_APPROVAL_MS &&
-      entry.paths.some((path) => paths.includes(path)),
-  );
-  const latest = now + WATCH_GRANT_MAX_MS;
-  state.watchReadGrants.set(grant.watchId, {
-    paths,
-    expiresAt: Number.isSafeInteger(grant.expiresAt) ? Math.min(grant.expiresAt, latest) : latest,
-    active: grant.active,
-    current: grant.current,
-    covered: allowed ? grant.identity : undefined,
-    rearm: false,
-  });
-  return allowed;
+  return watchGrantStep(state, { type: "register", grant, now: Date.now() }).allowed === true;
 }
 
 /**
@@ -4038,32 +3963,20 @@ function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): 
  * expired or whose watch ended.
  */
 function watchGrantResolution(state: SupervisorState, approval: ApprovalRequest) {
-  const read = fileReadApproval(approval);
-  const grant = read && state.watchReadGrants.get(read.toolCallId);
-  if (!read || !grant || !read.paths.every((path) => grant.paths.includes(path))) return false;
-  let current: string | undefined;
-  try {
-    if (Date.now() >= grant.expiresAt || grant.active() !== true) {
-      state.watchReadGrants.delete(read.toolCallId);
-      return false;
+  let result = watchGrantStep(state, { type: "match", approval, now: Date.now() });
+  while (result.observe) {
+    const observation = result.observe;
+    try {
+      const value = observation.callback.call(observation.event.grant);
+      result = watchGrantStep(state, { ...observation.event, value });
+    } catch {
+      result = watchGrantStep(state, {
+        type: "observation-failed",
+        watchId: observation.event.read.toolCallId,
+      });
     }
-    current = grant.current();
-  } catch {
-    state.watchReadGrants.delete(read.toolCallId);
-    return false;
   }
-  // A poll without an identity reads whatever file the path names now: that needs the user.
-  if (!read.readIdentity || read.readIdentity !== current) {
-    if (grant.covered && grant.covered !== current) grant.covered = undefined;
-    return false;
-  }
-  if (grant.covered === read.readIdentity) return true;
-  if (grant.rearm) {
-    grant.covered = read.readIdentity;
-    grant.rearm = false;
-    return true;
-  }
-  return false;
+  return result.allowed === true;
 }
 
 async function resolveWatchGrant(
@@ -4071,15 +3984,12 @@ async function resolveWatchGrant(
   approval: ApprovalRequest,
   token: AbortController,
 ) {
-  const read = fileReadApproval(approval)!;
-  const reason = `approved in Pi: watch ${read.toolCallId} reads the file the user allowed`;
+  const resolution = watchGrantStep(state, { type: "resolve", approval }).resolution!;
+  const reason = resolution.reason!;
   try {
-    await approvalClientFor(state, approval.id).resolveApproval(approval.id, {
-      decision: "approve",
-      scope: "once",
-      reason,
-    });
-    approvalStep(state, { type: "watch-result", token, outcome: "ok" });
+    await approvalClientFor(state, approval.id).resolveApproval(approval.id, resolution);
+    const result = watchGrantStep(state, { type: "resolve-result" });
+    approvalStep(state, { type: "watch-result", token, outcome: result.outcome! });
     recordAutoDecision(state, approval, {
       ...autoDecisionRecord(
         approval,
@@ -4090,11 +4000,11 @@ async function resolveWatchGrant(
       decision: "approve",
     });
   } catch (error) {
-    approvalStep(state, {
-      type: "watch-result",
-      token,
-      outcome: /approval not found|HTTP 404/i.test(asError(error).message) ? "missing" : "error",
+    const result = watchGrantStep(state, {
+      type: "resolve-result",
+      error: asError(error).message,
     });
+    approvalStep(state, { type: "watch-result", token, outcome: result.outcome! });
   } finally {
     const finished = approvalStep(state, { type: "watch-finish", id: approval.id, token });
     if (finished.route === "queue") queuePrompt(state, approval);
@@ -5081,7 +4991,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       return grantWatchReads(state, grant);
     },
     endWatchReads(watchId) {
-      state.watchReadGrants.delete(watchId);
+      watchGrantStep(state, { type: "revoke", watchId });
     },
     toSupervisorPath(path, cwd = effectiveSupervisorCwd(state.ctx, state.executionTarget)) {
       return supervisorAbsolutePath(state.metadata, path, cwd);
@@ -5154,8 +5064,7 @@ export default function sandbox(pi: ExtensionAPI) {
     subagentTasks: new Map(),
     subagentHistories: new Map(),
     autoRecent: [],
-    userReadApprovals: [],
-    watchReadGrants: new Map(),
+    ...initialWatchGrantState(),
   };
   const classifierTimeoutMs = Number(env("PI_AGENTSH_CLASSIFIER_TIMEOUT_MS") || "20000");
   const classifierFallbacks = env("PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS")
@@ -5200,8 +5109,7 @@ export default function sandbox(pi: ExtensionAPI) {
     state.subagentTasks.clear();
     state.subagentHistories.clear();
     state.autoRecent = [];
-    state.userReadApprovals = [];
-    state.watchReadGrants.clear();
+    watchGrantStep(state, { type: "reset" });
   };
 
   const api = createGlobalAPI(state);
