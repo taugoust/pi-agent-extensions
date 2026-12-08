@@ -288,6 +288,7 @@ runtimeTests=(
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
   subagent/headless-owner-machine.test.ts
+  subagent/headless-launch-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts

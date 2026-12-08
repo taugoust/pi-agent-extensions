@@ -8,10 +8,7 @@ if (!begin.accepted) throw new Error(begin.reason);
 assert.equal(run(idleState, { type: "begin", epoch: "", deadline: 100 }).accepted, false);
 assert.equal(run(begin.state, { type: "begin", epoch: "1:10", deadline: 101 }).accepted, false);
 
-assert.equal(
-  run(begin.state, { type: "authorizeProcess", parentActive: false }).accepted,
-  false,
-);
+assert.equal(run(begin.state, { type: "authorizeProcess", parentActive: false }).accepted, false);
 const auth = run(begin.state, { type: "authorizeProcess", parentActive: true });
 assert.equal(auth.accepted, true);
 if (!auth.accepted) throw new Error(auth.reason);
@@ -27,7 +24,100 @@ assert.equal(
 const ready = run(created.state, { type: "ready", ready: true, runtimeAuthenticated: true });
 assert.equal(ready.accepted, true);
 if (!ready.accepted) throw new Error(ready.reason);
-assert.equal(run(created.state, { type: "authorizePrompt" }).accepted, false);
+assert.equal(run(created.state, { type: "readyRequest", now: 0 }).accepted, false);
+const readiness = run(auth.state, { type: "readyBegin", now: 0, timeoutMs: 20_000 });
+assert.equal(readiness.accepted, true);
+if (!readiness.accepted) throw new Error(readiness.reason);
+assert.equal(
+  run(readiness.state, { type: "readyLoop", now: 1, runtimeAuthenticated: false }).decision,
+  "readyStatus",
+);
+assert.equal(
+  run(readiness.state, { type: "readyLoop", now: 20_000, runtimeAuthenticated: false }).decision,
+  "timeoutUnauthenticated",
+);
+assert.equal(
+  run(readiness.state, { type: "readyLoop", now: 20_000, runtimeAuthenticated: true }).decision,
+  "timeoutAuthenticated",
+);
+assert.equal(
+  run(readiness.state, { type: "readyAuthority", ownerClosed: true, cancelled: true }).decision,
+  "ownerShutdown",
+);
+assert.equal(
+  run(readiness.state, { type: "readyAuthority", ownerClosed: false, cancelled: true }).decision,
+  "cancelled",
+);
+const firstStatus = run(readiness.state, { type: "readyRequest", now: 1 });
+assert.equal(firstStatus.statusTimeoutMs, 1000);
+if (!firstStatus.accepted) throw new Error(firstStatus.reason);
+const secondStatus = run(firstStatus.state, { type: "readyRequest", now: 1001 });
+assert.equal(secondStatus.statusTimeoutMs, 2000);
+assert.equal(
+  run(readiness.state, {
+    type: "readyStatus",
+    statusOk: false,
+    reportedReady: false,
+    hasPid: false,
+    runtimeAuthenticated: false,
+  }).decision,
+  "retry",
+);
+assert.equal(
+  run(readiness.state, {
+    type: "readyStatus",
+    statusOk: false,
+    reportedReady: false,
+    hasPid: false,
+    runtimeAuthenticated: true,
+  }).decision,
+  "checkRuntime",
+);
+assert.equal(
+  run(readiness.state, {
+    type: "readyStatus",
+    statusOk: true,
+    reportedReady: true,
+    hasPid: false,
+    runtimeAuthenticated: true,
+  }).decision,
+  "ready",
+);
+const identity = run(readiness.state, {
+  type: "readyStatus",
+  statusOk: true,
+  reportedReady: true,
+  hasPid: true,
+  runtimeAuthenticated: false,
+});
+assert.equal(identity.decision, "recordIdentity");
+if (!identity.accepted) throw new Error(identity.reason);
+assert.equal(
+  run(identity.state, { type: "readyIdentity", authenticated: true, identityConfirmed: true })
+    .decision,
+  "ready",
+);
+assert.equal(
+  run(identity.state, { type: "readyIdentity", authenticated: true, identityConfirmed: false })
+    .decision,
+  "checkRuntime",
+);
+assert.equal(
+  run(identity.state, { type: "readyIdentity", authenticated: false, identityConfirmed: false })
+    .decision,
+  "retry",
+);
+assert.equal(run(identity.state, { type: "readyRuntime", process: "alive" }).decision, "retry");
+assert.equal(
+  run(identity.state, { type: "readyRuntime", process: "dead" }).decision,
+  "runtimeExited",
+);
+assert.equal(
+  run(identity.state, { type: "readyRuntime", process: "unknown" }).decision,
+  "runtimeUnknown",
+);
+assert.equal(run(identity.state, { type: "readyRetry" }).decision, "retry");
+assert.equal(run(created.state, { type: "authorizePrompt" }).accepted, true);
 const prompting = run(ready.state, { type: "authorizePrompt" });
 assert.equal(prompting.accepted, true);
 if (!prompting.accepted) throw new Error(prompting.reason);
@@ -152,6 +242,7 @@ assert.equal(
     epochChanged: false,
     processAlive: false,
     beforeProcess: false,
+    alreadyFailing: false,
   }).decision,
   "none",
 );
@@ -162,8 +253,20 @@ assert.equal(
     epochChanged: true,
     processAlive: false,
     beforeProcess: false,
+    alreadyFailing: false,
   }).accepted,
   false,
+);
+assert.equal(
+  run(begin.state, {
+    type: "authorizeFailure",
+    recordLaunching: true,
+    epochChanged: true,
+    processAlive: false,
+    beforeProcess: false,
+    alreadyFailing: true,
+  }).decision,
+  "stop",
 );
 const beforeProcess = run(begin.state, {
   type: "authorizeFailure",
@@ -171,6 +274,7 @@ const beforeProcess = run(begin.state, {
   epochChanged: false,
   processAlive: false,
   beforeProcess: true,
+  alreadyFailing: false,
 });
 assert.equal(beforeProcess.accepted, true);
 if (!beforeProcess.accepted) throw new Error(beforeProcess.reason);
@@ -181,6 +285,7 @@ const failing = run(begin.state, {
   epochChanged: true,
   processAlive: true,
   beforeProcess: false,
+  alreadyFailing: false,
 });
 assert.equal(failing.accepted, true);
 if (!failing.accepted) throw new Error(failing.reason);

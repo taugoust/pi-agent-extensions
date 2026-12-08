@@ -8,17 +8,40 @@ export type Phase =
   | "started"
   | "failing"
   | "failed";
+export type Readiness = {
+  startedAt: number;
+  deadline: number;
+  timeoutMs: number;
+  tries: number;
+  statusTimeoutMs?: number;
+  pendingReady?: boolean;
+};
 export type State = {
   phase: Phase;
   epoch?: string;
   deadline?: number;
   processRequested: boolean;
+  readiness?: Readiness;
 };
 export type Event =
   | { type: "begin"; epoch: string; deadline: number }
   | { type: "authorizeProcess"; parentActive: boolean }
   | { type: "processCreated" }
   | { type: "ready"; ready: boolean; runtimeAuthenticated: boolean }
+  | { type: "readyBegin"; now: number; timeoutMs: number }
+  | { type: "readyLoop"; now: number; runtimeAuthenticated: boolean }
+  | { type: "readyRequest"; now: number }
+  | { type: "readyAuthority"; ownerClosed: boolean; cancelled: boolean }
+  | {
+      type: "readyStatus";
+      statusOk: boolean;
+      reportedReady: boolean;
+      hasPid: boolean;
+      runtimeAuthenticated: boolean;
+    }
+  | { type: "readyIdentity"; authenticated: boolean; identityConfirmed: boolean }
+  | { type: "readyRuntime"; process: "alive" | "dead" | "unknown" }
+  | { type: "readyRetry" }
   | { type: "authorizePrompt" }
   | { type: "promptResult"; dispatch: Dispatch }
   | {
@@ -47,6 +70,7 @@ export type Event =
       epochChanged: boolean;
       processAlive: boolean;
       beforeProcess: boolean;
+      alreadyFailing: boolean;
     }
   | { type: "failureStopped"; dispatch: Dispatch }
   | { type: "cancelDecision"; fenced?: boolean; epochChanged?: boolean }
@@ -64,18 +88,30 @@ export type Decision =
   | "beforeProcess"
   | "probeFence"
   | "cancelBeforeProcess"
+  | "ready"
+  | "readyStatus"
+  | "recordIdentity"
+  | "checkRuntime"
+  | "retry"
+  | "runtimeExited"
+  | "runtimeUnknown"
+  | "timeoutAuthenticated"
+  | "timeoutUnauthenticated"
+  | "ownerShutdown"
+  | "cancelled"
   | "settleLost"
   | "settleTerminal"
   | "settleReaped";
 export type Result =
-  | { accepted: true; state: State; decision?: Decision }
+  | { accepted: true; state: State; decision?: Decision; statusTimeoutMs?: number }
   | { accepted: false; state: State; reason: string };
 
 const reject = (state: State, reason: string): Result => ({ accepted: false, state, reason });
-const accept = (state: State, decision?: Decision): Result => ({
+const accept = (state: State, decision?: Decision, statusTimeoutMs?: number): Result => ({
   accepted: true,
   state,
   ...(decision ? { decision } : {}),
+  ...(statusTimeoutMs !== undefined ? { statusTimeoutMs } : {}),
 });
 /** Headless-only launch policy. Filesystem, process and receipt facts are shell observations. */
 export function step(state: State, event: Event): Result {
@@ -105,6 +141,90 @@ export function step(state: State, event: Event): Result {
       if (!event.ready || !event.runtimeAuthenticated)
         return reject(state, "worker readiness is not authenticated");
       return accept({ ...state, phase: "ready" });
+    case "readyBegin":
+      if (!Number.isFinite(event.now) || !Number.isFinite(event.timeoutMs) || event.timeoutMs < 0)
+        return reject(state, "invalid readiness deadline");
+      return accept({
+        ...state,
+        readiness: {
+          startedAt: event.now,
+          deadline: event.now + event.timeoutMs,
+          timeoutMs: event.timeoutMs,
+          tries: 0,
+        },
+      });
+    case "readyLoop": {
+      const readiness = state.readiness;
+      if (!readiness) return reject(state, "readiness was not started");
+      return accept(
+        state,
+        event.now >= readiness.deadline
+          ? event.runtimeAuthenticated
+            ? "timeoutAuthenticated"
+            : "timeoutUnauthenticated"
+          : "readyStatus",
+      );
+    }
+    case "readyRequest": {
+      const readiness = state.readiness;
+      if (!readiness) return reject(state, "readiness was not started");
+      const timeouts = [1000, 2000, 5000, 10_000];
+      const timeout = Math.max(
+        100,
+        Math.min(
+          timeouts[Math.min(readiness.tries, timeouts.length - 1)],
+          readiness.deadline - event.now,
+        ),
+      );
+      return accept(
+        {
+          ...state,
+          readiness: {
+            ...readiness,
+            tries: readiness.tries + 1,
+            statusTimeoutMs: timeout,
+          },
+        },
+        "readyStatus",
+        timeout,
+      );
+    }
+    case "readyAuthority":
+      return accept(
+        state,
+        event.ownerClosed ? "ownerShutdown" : event.cancelled ? "cancelled" : "readyStatus",
+      );
+    case "readyStatus": {
+      const readiness = state.readiness;
+      if (!readiness) return reject(state, "readiness was not started");
+      if (event.statusOk && event.hasPid)
+        return accept(
+          { ...state, readiness: { ...readiness, pendingReady: event.reportedReady } },
+          "recordIdentity",
+        );
+      if (event.statusOk && event.reportedReady && event.runtimeAuthenticated)
+        return accept({ ...state, phase: "ready" }, "ready");
+      return accept(state, event.runtimeAuthenticated ? "checkRuntime" : "retry");
+    }
+    case "readyIdentity": {
+      const readiness = state.readiness;
+      if (!readiness) return reject(state, "readiness was not started");
+      if (readiness.pendingReady && event.authenticated && event.identityConfirmed)
+        return accept({ ...state, phase: "ready" }, "ready");
+      return accept(state, event.authenticated ? "checkRuntime" : "retry");
+    }
+    case "readyRuntime":
+      return accept(
+        state,
+        event.process === "dead"
+          ? "runtimeExited"
+          : event.process === "unknown"
+            ? "runtimeUnknown"
+            : "retry",
+      );
+    case "readyRetry":
+      if (!state.readiness) return reject(state, "readiness was not started");
+      return accept(state, "retry");
     case "authorizePrompt":
       return accept({ ...state, phase: "prompting" });
     case "promptResult":
@@ -130,12 +250,9 @@ export function step(state: State, event: Event): Result {
       return accept(state, "fail");
     case "authorizeFailure":
       if (!event.recordLaunching) return accept(state, "none");
-      if (event.epochChanged && !event.processAlive)
+      if (!event.alreadyFailing && event.epochChanged && !event.processAlive)
         return reject(state, "launch cannot fail in this epoch");
-      return accept(
-        { ...state, phase: "failing" },
-        event.beforeProcess ? "beforeProcess" : "stop",
-      );
+      return accept({ ...state, phase: "failing" }, event.beforeProcess ? "beforeProcess" : "stop");
     case "failureStopped":
       if (state.phase !== "failing") return reject(state, "launch failure was not authorized");
       return accept({ ...state, phase: "failed" }, "settleTerminal");
