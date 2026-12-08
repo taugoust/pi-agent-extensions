@@ -22,21 +22,21 @@
   },
   {
     "id": "receipt-dropped",
-    "file": "background-job/store.ts",
-    "find": "          } else if (current.reapVerified) {",
-    "replace": "          } else if (!current.reapVerified) {",
+    "file": "background-job/completion-removal-machine.mjs",
+    "find": "if (event.reapVerified) return accept(\"receipt\", \"write-receipt\");",
+    "replace": "if (!event.reapVerified) return accept(\"receipt\", \"write-receipt\");",
     "why": "Cleanup drops the intent of a crashed reap, so a reader gets not found, not the result."
   },
   {
     "id": "receipt-kept-forever",
-    "file": "background-job/store.ts",
-    "find": "Date.now() - current.cleanedAt >=",
-    "replace": "Date.now() / 1000 - current.cleanedAt >=",
+    "file": "background-job/completion-removal-machine.mjs",
+    "find": "now - cleanedAt >= receiptTtl",
+    "replace": "now / 1000 - cleanedAt >= receiptTtl",
     "why": "Removal receipts never expire, so the state directory keeps every reaped job."
   },
   {
     "id": "cleanup-takes-live-removal",
-    "file": "background-job/store.ts",
+    "file": "background-job/completion-removal-machine.mjs",
     "find": "complete && !sourceRemains && !tombstoneRemains",
     "replace": "complete && !tombstoneRemains",
     "why": "Cleanup finishes a removal whose reaper still runs, while the job is still there."
@@ -99,7 +99,7 @@
   },
   {
     "id": "auto-reap-ignores-new-read",
-    "file": "background-job/manager.ts",
+    "file": "background-job/completion-removal-machine.mjs",
     "find": "retrieved === undefined || now - retrieved < retentionMs",
     "replace": "retrieved === undefined",
     "why": "Auto-reap deletes a job whose output the user has just read again."

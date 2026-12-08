@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { step as completionStep } from "./completion-removal-machine.mjs";
 import {
   initialState as initialReaderGate,
   step as readerGateStep,
@@ -722,32 +723,53 @@ export class JobStore {
     const owner = await this.createLockOwner();
     owner.token = token;
     return await this.withJobLock(id, async (assertOwned) => {
+      const decide = (facts: Record<string, unknown>) =>
+        completionStep(
+          { kind: "completion", phase: "unclaimed" },
+          {
+            type: "claim",
+            exists: true,
+            notified: false,
+            sameSession: true,
+            valid: true,
+            prior: false,
+            ours: false,
+            saved: undefined,
+            dead: false,
+            ...facts,
+          },
+        );
+      const earlyResult = (facts: Record<string, unknown>) =>
+        decide(facts).accepted ? ("already delivered" as const) : ("retry later" as const);
       try {
         await access(this.jobDir(id), constants.F_OK);
       } catch (error) {
-        return (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? "already delivered"
-          : "retry later";
+        return earlyResult({
+          exists: (error as NodeJS.ErrnoException).code === "ENOENT" ? false : "unknown",
+        });
       }
-      if (await this.isNotified(id)) return "already delivered";
+      if (await this.isNotified(id)) return earlyResult({ notified: true });
       const metadata = await this.readMetadata(id);
-      if (metadata.sessionId !== sessionId) return "already delivered";
+      if (metadata.sessionId !== sessionId) return earlyResult({ sameSession: false });
       let prior: CompletionClaim | undefined;
       try {
         const value = await readJson(this.path(id, "delivery-claim.json"));
-        if (!value || typeof value !== "object") return "retry later";
+        if (!value || typeof value !== "object") return earlyResult({ valid: false });
         prior = value as CompletionClaim;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "retry later";
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+          return earlyResult({ valid: false });
       }
-      if (prior) {
-        if (
-          prior.version !== 1 ||
-          typeof prior.owner?.token !== "string" ||
-          (prior.sessionFile !== undefined && typeof prior.sessionFile !== "string")
-        )
-          return "retry later";
-        const ours =
+      const valid =
+        !prior ||
+        (prior.version === 1 &&
+          typeof prior.owner?.token === "string" &&
+          (prior.sessionFile === undefined || typeof prior.sessionFile === "string"));
+      let ours = false;
+      let saved: boolean | undefined;
+      let dead = false;
+      if (prior && valid) {
+        ours =
           prior.owner.token === token &&
           prior.owner.hostname === owner.hostname &&
           prior.owner.machineId === owner.machineId &&
@@ -755,17 +777,16 @@ export class JobStore {
           prior.owner.pidNamespace === owner.pidNamespace &&
           prior.owner.pid === owner.pid &&
           prior.owner.startToken === owner.startToken;
-        const saved = await savedCompletion(prior.sessionFile, id);
-        if (saved === true) {
-          await assertOwned();
-          await this.markNotified(id);
-          return "already delivered";
-        }
-        if (!ours) {
-          if (!(await this.lockOwnerIsDead(JSON.stringify(prior.owner), prior.owner.token)))
-            return "retry later";
-          if (saved !== false) return "retry later";
-        }
+        saved = await savedCompletion(prior.sessionFile, id);
+        if (saved !== true && !ours)
+          dead = await this.lockOwnerIsDead(JSON.stringify(prior.owner), prior.owner.token);
+      }
+      const decision = decide({ valid, prior: !!prior, ours, saved, dead });
+      if (!decision.accepted) return "retry later";
+      if (decision.effects.includes("mark-notified")) {
+        await assertOwned();
+        await this.markNotified(id);
+        return "already delivered";
       }
       await assertOwned();
       await writeAtomic(this.path(id, "delivery-claim.json"), { version: 1, owner, sessionFile });
@@ -936,20 +957,26 @@ export class JobStore {
         const sourceRemains = await this.exists(this.jobDir(id));
         const remainingEntries = sourceRemains ? [] : await readdir(this.jobsRoot);
         const tombstoneRemains = remainingEntries.some((entry) => isTombstoneOf(id, entry));
-        if (complete && !sourceRemains && !tombstoneRemains) {
-          const current = await this.readRemovalIntent(id);
-          if (!current) continue;
-          if (current.cleanedAt !== undefined) {
-            if (Date.now() - current.cleanedAt >= REMOVAL_RECEIPT_TTL_MS)
-              await rm(this.removalIntentPath(id), { force: true });
-          } else if (current.reapVerified) {
-            await writeAtomic(this.removalIntentPath(id), {
-              ...current,
-              cleanedAt: Date.now(),
-            });
-          } else {
-            await rm(this.removalIntentPath(id), { force: true });
-          }
+        // Read again after deletion. Another reaper may have completed meanwhile.
+        const current = await this.readRemovalIntent(id);
+        if (!current) continue;
+        const recovery = completionStep(
+          { kind: "removal", phase: "decided" },
+          {
+            type: "recovery",
+            complete,
+            sourceRemains,
+            tombstoneRemains,
+            cleanedAt: current.cleanedAt,
+            now: Date.now(),
+            receiptTtl: REMOVAL_RECEIPT_TTL_MS,
+            reapVerified: !!current.reapVerified,
+          },
+        );
+        for (const effect of recovery.effects) {
+          if (effect === "write-receipt")
+            await writeAtomic(this.removalIntentPath(id), { ...current, cleanedAt: Date.now() });
+          if (effect === "remove-intent") await rm(this.removalIntentPath(id), { force: true });
         }
       } catch {
         /* Keep this intent and tombstone for a later cleanup attempt. */
@@ -973,7 +1000,19 @@ export class JobStore {
 
   isRemovalReceiptExpired(intent: { cleanedAt?: number }): boolean {
     return (
-      intent.cleanedAt !== undefined && Date.now() - intent.cleanedAt >= REMOVAL_RECEIPT_TTL_MS
+      completionStep(
+        { kind: "removal", phase: "receipt" },
+        {
+          type: "recovery",
+          complete: true,
+          sourceRemains: false,
+          tombstoneRemains: false,
+          cleanedAt: intent.cleanedAt,
+          now: Date.now(),
+          receiptTtl: REMOVAL_RECEIPT_TTL_MS,
+          reapVerified: false,
+        },
+      ).state.phase === "expired"
     );
   }
 
@@ -1053,11 +1092,17 @@ export class JobStore {
 
     const target = `${source}.removing-${process.pid}-${randomBytes(8).toString("hex")}`;
     if (await this.exists(source)) await rename(source, target);
+    const renamed = completionStep({ kind: "removal", phase: "decided" }, { type: "renamed" });
     const leftovers = (await readdir(this.jobsRoot)).filter((name) => isTombstoneOf(id, name));
+    let complete = true;
     for (const name of leftovers) {
-      if (!(await this.removeTree(join(this.jobsRoot, name)))) return;
+      if (!(await this.removeTree(join(this.jobsRoot, name)))) {
+        complete = false;
+        break;
+      }
     }
-    await rm(intentPath, { force: true });
+    const deleted = completionStep(renamed.state, { type: "deleted", complete });
+    if (deleted.effects.includes("remove-intent")) await rm(intentPath, { force: true });
   }
 
   protected async removeOnce(path: string): Promise<void> {

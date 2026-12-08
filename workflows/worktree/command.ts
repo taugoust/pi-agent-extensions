@@ -1,43 +1,35 @@
 import { existsSync } from "node:fs";
-import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
-  addWorktree,
   administrativeHistoryOids,
   administrativePruneCandidates,
   currentWorktreePath,
-  defaultWorktreePath,
   durableRefExists,
   durableRefsContaining,
   formatWorktree,
   listWorktrees,
-  localBranchExists,
-  pathEntryExists,
   pathIdentity,
   pathsEqual,
   prunePreview,
   pruneWorktrees,
   removeWorktree,
-  resolveCommit,
   sameWorktreeIdentity,
   stripTerminalControls,
-  symbolicBranch,
-  unresolvableSymlinkAncestor,
-  validateBranch,
   type WorktreeRecord,
   worktreeAdministrativeDirectory,
-  worktreeForBranch,
   worktreeInventory,
-  runGit,
 } from "./git.js";
 import { completionFlow } from "./completion.ts";
+import { addFlow } from "./add-flow.ts";
+export { addFlow } from "./add-flow.ts";
 import {
   removalPreview,
   removalLossMessage,
   type WorktreeRemovalPreview,
 } from "./removal-preview.ts";
 import { switchToWorktree } from "./session.js";
+import { step as operationStep } from "./operation-machine.js";
+import { bindCommand, commandFor } from "./command-runtime.ts";
 import type { WorktreeSettingsRuntime } from "./settings.js";
 import { loadWorktreeStatusCards, type WorktreeStatusCard } from "./status.js";
 
@@ -65,15 +57,20 @@ interface WorktreeMenuOwner {
   isCurrent(): boolean;
 }
 
+function menuOwnerRejected(owner: WorktreeMenuOwner, signal = owner.signal): boolean {
+  return !!operationStep(
+    { phase: "inspect" },
+    {
+      type: "owner",
+      aborted: signal.aborted,
+      current: signal.aborted ? false : owner.isCurrent(),
+    },
+  ).rejection;
+}
+
 interface AdministrativeHistoryRisk {
   label: string;
   oids: string[];
-}
-
-interface AddBaseProvenance {
-  kind: "existing-local-branch" | "current-branch" | "explicit-commit-ish";
-  label: string;
-  oid: string;
 }
 
 export function registerWorktreeCommand(
@@ -106,8 +103,7 @@ export function registerWorktreeCommand(
             request[2],
             request[3],
             () => {
-              if (owner.signal.aborted || !owner.isCurrent())
-                throw new Error("Worktree command session changed");
+              if (menuOwnerRejected(owner)) throw new Error("Worktree command session changed");
             },
           );
         } catch (error) {
@@ -121,6 +117,8 @@ export function registerWorktreeCommand(
       }
 
       try {
+        const commandOwner = getMenuOwner();
+        ctx = bindCommand(pi, ctx, commandOwner.isCurrent, commandOwner.signal);
         await ctx.waitForIdle();
         const records = await listWorktrees(pi, ctx.cwd, ctx.signal);
         const currentPath = await currentWorktreePath(pi, ctx.cwd, ctx.signal);
@@ -128,8 +126,9 @@ export function registerWorktreeCommand(
         const warning = root.warning ? " — settings warning" : "";
         const owner = getMenuOwner();
         const { defineMenu, runMenu } = await import("./menu-adapter.js");
-        if (owner.signal.aborted || !owner.isCurrent()) return;
-        const runFlow = async (flow: () => Promise<void>) => {
+        if (menuOwnerRejected(owner)) return;
+        const runFlow = async (flow: () => Promise<void>, signal?: AbortSignal) => {
+          commandFor(ctx).includeSignal(signal);
           try {
             await flow();
           } catch (error) {
@@ -178,20 +177,21 @@ export function registerWorktreeCommand(
                   currentPath,
                   signal,
                 );
-                if (signal.aborted || !owner.isCurrent()) return { kind: "close" };
+                if (menuOwnerRejected(owner, signal)) return { kind: "close" };
                 return { kind: "to", screen: "status" };
               } catch (error) {
-                if (signal.aborted || !owner.isCurrent()) return { kind: "close" };
+                if (menuOwnerRejected(owner, signal)) return { kind: "close" };
                 safeNotify(ctx, formatError(error), "error");
                 return { kind: "stay" };
               }
             },
-            add: async () => runFlow(() => addFlow(pi, ctx, records, root.effectiveRoot)),
+            add: async ({ signal }) =>
+              runFlow(() => addFlow(pi, ctx, records, root.effectiveRoot), signal),
             switch: async ({ signal }) =>
               runFlow(() => switchFlow(pi, ctx, records, currentPath, signal)),
             remove: async ({ signal }) =>
               runFlow(() => removeFlow(pi, ctx, records, currentPath, signal)),
-            prune: async () => runFlow(() => pruneFlow(pi, ctx, records)),
+            prune: async ({ signal }) => runFlow(() => pruneFlow(pi, ctx, records), signal),
             configure: async () => runFlow(() => configureRootFlow(ctx, settings)),
           },
         });
@@ -205,6 +205,16 @@ export function registerWorktreeCommand(
       }
     },
   });
+}
+
+async function confirmWorktree(
+  ctx: ExtensionCommandContext,
+  title: string,
+  message: string,
+): Promise<boolean> {
+  commandFor(ctx).policy({ type: "preview" });
+  const accepted = await ctx.ui.confirm(title, message);
+  return commandFor(ctx).policy({ type: "confirm", accepted }).state.phase === "confirmed";
 }
 
 async function configureRootFlow(
@@ -233,214 +243,6 @@ async function configureRootFlow(
   );
 }
 
-export async function addFlow(
-  pi: ExtensionAPI,
-  ctx: ExtensionCommandContext,
-  records: readonly WorktreeRecord[],
-  worktreeRoot: string,
-  offerSessionSwitch = true,
-): Promise<void> {
-  const main = records[0];
-  if (!main) throw new Error("Git returned no registered worktrees.");
-  if (main.bare) {
-    throw new Error("The main worktree is bare. pi-worktree cannot derive a safe default path.");
-  }
-  if (!existsSync(main.path)) {
-    throw new Error(
-      `The registered main worktree path is stale: ${main.path}. Repair it with Git first.`,
-    );
-  }
-
-  const requestedBranch = await ctx.ui.input("Branch for the new worktree", "feat/my-change");
-  if (requestedBranch === undefined) return;
-  const branchInput = requestedBranch.trim();
-  if (!branchInput) throw new Error("Branch name is required.");
-  const branch = await validateBranch(pi, ctx.cwd, branchInput, ctx.signal);
-  const branchExists = await localBranchExists(pi, ctx.cwd, branch, ctx.signal);
-  const occupied = worktreeForBranch(records, branch);
-  if (occupied) {
-    throw new Error(`Branch ${branch} is already checked out at ${occupied.path}.`);
-  }
-
-  let startOid: string | undefined;
-  let provenance: AddBaseProvenance;
-  if (branchExists) {
-    provenance = {
-      kind: "existing-local-branch",
-      label: branch,
-      oid: await resolveCommit(pi, ctx.cwd, `refs/heads/${branch}`, ctx.signal),
-    };
-  } else {
-    const defaultStart = await symbolicBranch(pi, ctx.cwd, ctx.signal);
-    const requestedStart = await ctx.ui.input(
-      stripTerminalControls(
-        defaultStart
-          ? `Start point for ${branch} (blank uses ${defaultStart})`
-          : `Start point for ${branch} (required because HEAD is detached)`,
-      ),
-      stripTerminalControls(defaultStart ?? "commit-ish"),
-    );
-    if (requestedStart === undefined) return;
-    const explicitStart = requestedStart.trim();
-    const startLabel = explicitStart || defaultStart;
-    if (!startLabel) throw new Error("An explicit start point is required from detached HEAD.");
-    startOid = await resolveCommit(pi, ctx.cwd, startLabel, ctx.signal);
-    provenance = {
-      kind: explicitStart ? "explicit-commit-ish" : "current-branch",
-      label: startLabel,
-      oid: startOid,
-    };
-  }
-
-  const suggestedPath = defaultWorktreePath(main.path, branch, worktreeRoot);
-  const requestedPath = await ctx.ui.input(
-    stripTerminalControls(`Worktree path (blank uses ${suggestedPath})`),
-    stripTerminalControls(suggestedPath),
-  );
-  if (requestedPath === undefined) return;
-  const targetPath = pathIdentity(
-    requestedPath.trim() ? resolve(ctx.cwd, requestedPath.trim()) : suggestedPath,
-  );
-  assertTargetFilesystemAvailable(targetPath);
-  const pathCollision = records.find((record) => pathsEqual(record.path, targetPath));
-  if (pathCollision) {
-    throw new Error(`The target path is already registered as a worktree: ${pathCollision.path}.`);
-  }
-
-  const summary = formatAddPreview(branch, branchExists, provenance, targetPath);
-  if (!(await ctx.ui.confirm("Create Git worktree", summary))) return;
-
-  assertTargetFilesystemAvailable(targetPath);
-  const latestRecords = await listWorktrees(pi, ctx.cwd, ctx.signal);
-  const latestOccupied = worktreeForBranch(latestRecords, branch);
-  if (latestOccupied) {
-    throw new Error(
-      `Branch ${branch} is now checked out at ${latestOccupied.path}. Select it again.`,
-    );
-  }
-  const latestPathCollision = latestRecords.find((record) => pathsEqual(record.path, targetPath));
-  if (latestPathCollision) {
-    throw new Error(
-      `The target path is now registered as a worktree: ${latestPathCollision.path}. Select it ` +
-        `again.`,
-    );
-  }
-  const branchStillExists = await localBranchExists(pi, ctx.cwd, branch, ctx.signal);
-  if (branchStillExists !== branchExists) {
-    throw new Error(`Branch ${branch} changed after confirmation. Select it again.`);
-  }
-  if (branchExists) {
-    const latestOid = await resolveCommit(pi, ctx.cwd, `refs/heads/${branch}`, ctx.signal);
-    if (latestOid !== provenance.oid) {
-      throw new Error(`Branch ${branch} moved after confirmation. Select it again.`);
-    }
-  }
-
-  assertTargetFilesystemAvailable(targetPath);
-  await addWorktree(pi, ctx.cwd, { path: targetPath, branch, startOid }, ctx.signal);
-  let created: WorktreeRecord;
-  try {
-    const updated = await listWorktrees(pi, ctx.cwd, ctx.signal);
-    const verified = updated.find((record) => pathsEqual(record.path, targetPath));
-    if (!verified || verified.branch !== branch || verified.head !== provenance.oid) {
-      throw new Error(
-        "the expected path, branch, and approved HEAD were not present in Git porcelain output",
-      );
-    }
-    created = verified;
-  } catch (error) {
-    throw new Error(
-      `Git add completed, so the worktree was retained at ${targetPath}, but verification ` +
-        `failed: ${formatError(error)}. Inspect git worktree list before retrying.`,
-    );
-  }
-  const commonDir = (
-    await runGit(
-      pi,
-      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-      targetPath,
-      ctx.signal,
-    )
-  ).stdout.trim();
-  const gitDir = await worktreeAdministrativeDirectory(pi, targetPath, ctx.signal);
-  const gitStat = await stat(gitDir);
-  pi.appendEntry("workflow-worktree-created", {
-    version: 1,
-    ownerSessionId: ctx.sessionManager.getSessionId(),
-    path: created.path,
-    commonDir,
-    gitDir,
-    identity: {
-      dev: String(gitStat.dev),
-      ino: String(gitStat.ino),
-      birthtimeMs: String(gitStat.birthtimeMs),
-    },
-    createdAt: new Date().toISOString(),
-  });
-  safeNotify(ctx, `Created worktree ${targetPath} on branch ${branch}.`, "info");
-
-  if (
-    offerSessionSwitch &&
-    (await ctx.ui.confirm(
-      "Switch Pi workspace?",
-      stripTerminalControls(`Continue this conversation in ${targetPath}?`),
-    ))
-  ) {
-    const latest = await revalidateWorktreeIdentity(pi, ctx, created);
-    if (latest.prunableReason !== undefined || !existsSync(latest.path)) {
-      throw new Error("The newly created worktree became unavailable. Select it again.");
-    }
-    await switchToWorktree(ctx, latest.path);
-  }
-}
-
-function formatAddPreview(
-  branch: string,
-  branchExists: boolean,
-  provenance: AddBaseProvenance,
-  targetPath: string,
-): string {
-  const base =
-    provenance.kind === "existing-local-branch"
-      ? `existing local branch ${quoteTerminalValue(provenance.label)}`
-      : provenance.kind === "current-branch"
-        ? `current branch ${quoteTerminalValue(provenance.label)}`
-        : `explicit commit-ish ${quoteTerminalValue(provenance.label)}`;
-  return [
-    `Branch: ${quoteTerminalValue(branch)} (${branchExists ? "existing" : "new"} local branch)`,
-    `Base: ${base}`,
-    `Base commit: ${provenance.oid}`,
-    `Path: ${quoteTerminalValue(targetPath)}`,
-  ].join(". ");
-}
-
-function quoteTerminalValue(value: string): string {
-  let quoted = "";
-  for (const character of value) {
-    const code = character.codePointAt(0) ?? 0;
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      quoted += `\\u${code.toString(16).padStart(4, "0")}`;
-    } else if (character === "\\" || character === '"') {
-      quoted += `\\${character}`;
-    } else {
-      quoted += character;
-    }
-  }
-  return `"${quoted}"`;
-}
-
-function assertTargetFilesystemAvailable(targetPath: string): void {
-  if (pathEntryExists(targetPath)) {
-    throw new Error(`The target path already exists: ${targetPath}.`);
-  }
-  const unsafeAncestor = unresolvableSymlinkAncestor(targetPath);
-  if (unsafeAncestor) {
-    throw new Error(
-      `The target path has an unresolvable symbolic-link ancestor: ${unsafeAncestor}.`,
-    );
-  }
-}
-
 async function switchFlow(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -448,21 +250,24 @@ async function switchFlow(
   currentPath: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const candidates = records.filter(
-    (record) =>
-      !record.bare &&
-      record.prunableReason === undefined &&
-      existsSync(record.path) &&
-      !pathsEqual(record.path, currentPath),
-  );
+  ctx = bindCommand(pi, ctx, undefined, signal);
+  commandFor(ctx).begin("switch");
+  const candidates = eligibleCandidates(ctx, records, currentPath, "switch");
   const selected = await selectWorktree(ctx, "Switch to worktree", candidates, currentPath, signal);
+  commandFor(ctx).policy({ type: "choose", id: selected?.path, required: false, action: "switch" });
   if (!selected) return;
+  commandFor(ctx).target(selected);
   const latest = await revalidateWorktreeIdentity(pi, ctx, selected);
   if (
-    latest.bare ||
-    latest.prunableReason !== undefined ||
-    !existsSync(latest.path) ||
-    pathsEqual(latest.path, currentPath)
+    commandFor(ctx).policy({
+      type: "target",
+      registered: true,
+      sameIdentity: true,
+      bare: latest.bare,
+      stale: latest.prunableReason !== undefined,
+      exists: existsSync(latest.path),
+      current: pathsEqual(latest.path, currentPath),
+    }).rejection
   ) {
     throw new Error("The selected worktree changed state. Select it again.");
   }
@@ -482,22 +287,65 @@ export async function removeFlow(
     confirmedLoss: () => string | undefined;
   },
 ): Promise<void> {
-  const candidates = records.filter(
-    (record) => !record.isMain && !record.bare && !pathsEqual(record.path, currentPath),
-  );
+  ctx = bindCommand(pi, ctx, undefined, signal);
+  commandFor(ctx).begin("remove");
+  const candidates = eligibleCandidates(ctx, records, currentPath, "remove");
   const selected = selectedPath
     ? candidates.find((record) => pathsEqual(record.path, selectedPath))
     : await selectWorktree(ctx, "Remove linked worktree", candidates, currentPath, signal);
-  if (selectedPath && !selected) throw new Error("Selected worktree cannot be removed");
+  const selection = commandFor(ctx).policy({
+    type: "choose",
+    required: !!selectedPath,
+    id: selected?.path,
+    action: "remove",
+  });
+  if (selection.rejection === "selection") throw new Error("Selected worktree cannot be removed");
   if (!selected) return;
+  commandFor(ctx).target(selected);
+  const selectedRecords = await listWorktrees(pi, ctx.cwd, ctx.signal);
+  const initial = selectedRecords.find((record) => pathsEqual(record.path, selected.path));
+  const admission = commandFor(ctx).policy({
+    type: "target",
+    registered: !!initial,
+    sameIdentity: true,
+    bare: initial?.bare ?? false,
+    stale: initial?.prunableReason !== undefined,
+    exists: !!initial && existsSync(initial.path),
+    current: !!initial && pathsEqual(initial.path, currentPath),
+  });
+  if (admission.rejection)
+    throw new Error("Selected worktree became unavailable. Select it again.");
+  if (
+    commandFor(ctx).policy({
+      type: "removal-identity",
+      same: sameWorktreeIdentity(selected, initial!),
+    }).effect === "repreview"
+  ) {
+    await removeFlow(
+      pi,
+      ctx,
+      selectedRecords,
+      currentPath,
+      signal,
+      onTarget,
+      selected.path,
+      consent,
+    );
+    return;
+  }
+  const initialEligibility = commandFor(ctx).policy({
+    type: "selection",
+    required: true,
+    candidate: candidateObservation(initial!, currentPath),
+  });
   onTarget?.(selected.path);
-  if (selected.lockedReason !== undefined) {
+  if (selection.rejection === "locked" || initialEligibility.rejection === "locked") {
     throw new Error(
       `Worktree is locked${selected.lockedReason ? `: ${selected.lockedReason}` : "."} Unlock it ` +
         `explicitly with Git before removal.`,
     );
   }
-  if (selected.prunableReason !== undefined || !existsSync(selected.path)) {
+  if (selection.rejection === "stale" || initialEligibility.rejection === "stale") {
     throw new Error("The selected worktree path is stale. Use prune instead of remove.");
   }
 
@@ -507,10 +355,25 @@ export async function removeFlow(
   const preview = await removalPreview(pi, selected.path, ctx.signal);
   consent?.onPreview(preview);
   const administrativePath = await worktreeAdministrativeDirectory(pi, selected.path, ctx.signal);
-  const approvedHistoryRisks = historyRisks(
-    selected.path,
-    await unreachableAdministrativeHistoryOids(pi, ctx, administrativePath),
-  );
+  const approvedHistoryRisks =
+    selection.effect === "observe-history"
+      ? historyRisks(
+          selected.path,
+          await unreachableAdministrativeHistoryOids(pi, ctx, administrativePath),
+        )
+      : [];
+  commandFor(ctx).policy({
+    type: "approve-removal",
+    loss: preview.lossFingerprint,
+    ignored: inventory.ignored,
+    hasLosses:
+      preview.changedFiles.length > 0 ||
+      preview.untrackedFiles.length > 0 ||
+      preview.unpushedCommits.length > 0 ||
+      preview.activeWorkers.length > 0,
+    administrativePath: pathIdentity(administrativePath),
+    risks: approvedHistoryRisks,
+  });
   const recoveryWarning = formatAdministrativeRecoveryWarning(approvedHistoryRisks);
   const ignoredWarning = formatIgnoredDataWarning(inventory.ignored);
   const removalWarning =
@@ -526,7 +389,8 @@ export async function removeFlow(
         ? "Remove worktree and discard recovery history"
         : "Remove Git worktree";
   if (
-    !(await ctx.ui.confirm(
+    !(await confirmWorktree(
+      ctx,
       confirmationTitle,
       `Delete the worktree directory ${stripTerminalControls(selected.path)}? ` +
         `Branches are preserved. Detached commits may be lost.` +
@@ -537,13 +401,35 @@ export async function removeFlow(
   }
 
   const beforeRemoval = await listWorktrees(pi, ctx.cwd, ctx.signal);
-  const latest = beforeRemoval.find((record) => pathsEqual(record.path, selected.path));
-  if (!latest) throw new Error(`Worktree ${selected.path} is no longer registered.`);
-  if (!sameWorktreeIdentity(selected, latest)) {
+  const observed = beforeRemoval.find((record) => pathsEqual(record.path, selected.path));
+  const registration = commandFor(ctx).policy({
+    type: "target",
+    registered: !!observed,
+    sameIdentity: true,
+    bare: false,
+    stale: false,
+    exists: true,
+    current: false,
+  });
+  if (registration.rejection) throw new Error(`Worktree ${selected.path} is no longer registered.`);
+  const latest = observed!;
+  if (
+    commandFor(ctx).policy({
+      type: "removal-identity",
+      same: sameWorktreeIdentity(selected, latest!),
+    }).effect === "repreview"
+  ) {
     await removeFlow(pi, ctx, beforeRemoval, currentPath, signal, onTarget, selected.path, consent);
     return;
   }
-  if (latest.isMain || latest.lockedReason !== undefined || latest.prunableReason !== undefined) {
+  if (
+    commandFor(ctx).policy({
+      type: "removal-state",
+      main: latest.isMain,
+      locked: latest.lockedReason !== undefined,
+      stale: latest.prunableReason !== undefined,
+    }).rejection
+  ) {
     throw new Error(
       `Worktree ${selected.path} changed state after confirmation. Removal was refused.`,
     );
@@ -557,29 +443,35 @@ export async function removeFlow(
     preview.untrackedFiles.length > 0 ||
     preview.unpushedCommits.length > 0 ||
     preview.activeWorkers.length > 0;
-  if (
-    latestPreview.lossFingerprint !== preview.lossFingerprint ||
-    (consent && hasLosses && consent.confirmedLoss() !== preview.lossFingerprint)
-  ) {
+  const removalDecision = commandFor(ctx).policy({
+    type: "recheck-removal",
+    loss: latestPreview.lossFingerprint,
+    consentRequired: !!consent,
+    confirmedLoss:
+      consent && hasLosses && latestPreview.lossFingerprint === preview.lossFingerprint
+        ? consent.confirmedLoss()
+        : undefined,
+    ignored: latestInventory.ignored,
+  });
+  if (removalDecision.rejection === "repreview") {
     await removeFlow(pi, ctx, beforeRemoval, currentPath, signal, onTarget, selected.path, consent);
     return;
   }
-  if (!sameInventory(inventory.ignored, latestInventory.ignored)) {
+  if (removalDecision.rejection === "ignored-changed") {
     throw new Error(
       `Removal refused because ignored data changed after confirmation:\n` +
         `${latestInventory.ignored.join("\n") || "(none)"}`,
     );
   }
-  await assertAdministrativeHistoryUnchanged(
-    pi,
-    ctx,
-    latest.path,
-    administrativePath,
-    approvedHistoryRisks,
-  );
+  await assertAdministrativeHistoryUnchanged(pi, ctx, latest.path);
   await removeWorktree(pi, ctx.cwd, latest.path, ctx.signal, true);
   const updated = await listWorktrees(pi, ctx.cwd, ctx.signal);
-  if (updated.some((record) => pathsEqual(record.path, selected.path))) {
+  if (
+    commandFor(ctx).policy({
+      type: "removed",
+      stillRegistered: updated.some((record) => pathsEqual(record.path, selected.path)),
+    }).rejection
+  ) {
     throw new Error(`Git remove returned success, but ${selected.path} is still registered.`);
   }
   safeNotify(ctx, `Removed worktree ${selected.path}.`, "info");
@@ -590,22 +482,25 @@ export async function pruneFlow(
   ctx: ExtensionCommandContext,
   records: readonly WorktreeRecord[],
 ): Promise<void> {
-  for (const record of records.filter(
-    (candidate) => candidate.prunableReason !== undefined && candidate.detached,
-  )) {
+  ctx = bindCommand(pi, ctx);
+  commandFor(ctx).begin("prune");
+  for (const record of pruneHeadCandidates(ctx, records)) {
     await assertDetachedHeadIsDurable(pi, ctx, record);
   }
   const preview = await prunePreview(pi, ctx.cwd, ctx.signal);
-  if (!preview) {
+  const observation = commandFor(ctx).policy({ type: "prune-observed", preview });
+  if (observation.effect !== "observe-history") {
     ctx.ui.notify("Git found no stale worktree metadata to prune.", "info");
     return;
   }
   const approvedHistoryRisks = await inspectAdministrativePruneCandidates(pi, ctx);
+  commandFor(ctx).policy({ type: "approve-prune", preview, risks: approvedHistoryRisks });
   const safePreview = stripTerminalControls(preview);
   const recoveryWarning = formatAdministrativeRecoveryWarning(approvedHistoryRisks);
   ctx.ui.notify(`git worktree prune --dry-run --verbose\n${safePreview}`, "warning");
   if (
-    !(await ctx.ui.confirm(
+    !(await confirmWorktree(
+      ctx,
       recoveryWarning
         ? "Prune metadata and discard recovery history"
         : "Prune stale worktree metadata",
@@ -615,20 +510,24 @@ export async function pruneFlow(
     return;
   }
   const latest = await listWorktrees(pi, ctx.cwd, ctx.signal);
-  for (const record of latest.filter(
-    (candidate) => candidate.prunableReason !== undefined && candidate.detached,
-  )) {
+  for (const record of pruneHeadCandidates(ctx, latest)) {
     await assertDetachedHeadIsDurable(pi, ctx, record);
   }
   const beforePreviewHistoryRisks = await inspectAdministrativePruneCandidates(pi, ctx);
-  if (!sameAdministrativeHistoryRisks(approvedHistoryRisks, beforePreviewHistoryRisks)) {
+  if (
+    commandFor(ctx).policy({ type: "recheck-prune", preview, risks: beforePreviewHistoryRisks })
+      .rejection
+  ) {
     throw new Error("Stale worktree metadata changed after confirmation. Run prune again.");
   }
   const latestPreview = await prunePreview(pi, ctx.cwd, ctx.signal);
   const finalHistoryRisks = await inspectAdministrativePruneCandidates(pi, ctx);
   if (
-    latestPreview !== preview ||
-    !sameAdministrativeHistoryRisks(approvedHistoryRisks, finalHistoryRisks)
+    commandFor(ctx).policy({
+      type: "recheck-prune",
+      preview: latestPreview,
+      risks: finalHistoryRisks,
+    }).rejection
   ) {
     throw new Error("Stale worktree metadata changed after confirmation. Run prune again.");
   }
@@ -644,8 +543,6 @@ async function assertAdministrativeHistoryUnchanged(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   selectedPath: string,
-  approvedAdministrativePath: string,
-  approvedHistoryRisks: readonly AdministrativeHistoryRisk[],
 ): Promise<void> {
   const latestAdministrativePath = await worktreeAdministrativeDirectory(
     pi,
@@ -657,8 +554,11 @@ async function assertAdministrativeHistoryUnchanged(
     await unreachableAdministrativeHistoryOids(pi, ctx, latestAdministrativePath),
   );
   if (
-    !pathsEqual(approvedAdministrativePath, latestAdministrativePath) ||
-    !sameAdministrativeHistoryRisks(approvedHistoryRisks, latestHistoryRisks)
+    commandFor(ctx).policy({
+      type: "recheck-history",
+      administrativePath: pathIdentity(latestAdministrativePath),
+      risks: latestHistoryRisks,
+    }).rejection
   ) {
     throw new Error(
       `Worktree ${selectedPath} administrative recovery history changed after confirmation. ` +
@@ -673,29 +573,42 @@ async function inspectAdministrativePruneCandidates(
 ): Promise<AdministrativeHistoryRisk[]> {
   const risks: AdministrativeHistoryRisk[] = [];
   for (const candidate of await administrativePruneCandidates(pi, ctx.cwd, ctx.signal)) {
-    if (candidate.indexDirty) {
+    const headRefs =
+      candidate.head && !candidate.indexDirty
+        ? await durableRefsContaining(pi, ctx.cwd, candidate.head, ctx.signal)
+        : [];
+    const branchDurable =
+      !candidate.head && !candidate.indexDirty && candidate.branchRef
+        ? await durableRefExists(pi, ctx.cwd, candidate.branchRef, ctx.signal)
+        : false;
+    const decision = commandFor(ctx).policy({
+      type: "prune-candidate",
+      indexDirty: candidate.indexDirty,
+      head: candidate.head,
+      headRefs,
+      branchRef: candidate.branchRef,
+      branchDurable,
+    });
+    if (decision.rejection === "index-dirty") {
       throw new Error(
         `Prune refused because administrative worktree ${candidate.id} contains staged-only ` +
           `index changes.`,
       );
     }
     if (candidate.head) {
-      const refs = await durableRefsContaining(pi, ctx.cwd, candidate.head, ctx.signal);
-      if (refs.length === 0) {
+      if (decision.rejection === "head-not-durable") {
         throw new Error(
           `Prune refused because administrative worktree ${candidate.id} has detached HEAD ` +
             `${candidate.head}, which is not reachable from a durable ref.`,
         );
       }
-    } else if (
-      !candidate.branchRef ||
-      !(await durableRefExists(pi, ctx.cwd, candidate.branchRef, ctx.signal))
-    ) {
+    } else if (decision.rejection === "ref-not-durable") {
       throw new Error(
         `Prune refused because administrative worktree ${candidate.id} does not resolve to a ` +
           `durable ref.`,
       );
     }
+    if (decision.effect !== "observe-history") throw new Error("History inspection was refused.");
     risks.push(
       ...historyRisks(
         candidate.id,
@@ -711,12 +624,11 @@ async function unreachableAdministrativeHistoryOids(
   ctx: ExtensionCommandContext,
   administrativePath: string,
 ): Promise<string[]> {
-  const unreachable: string[] = [];
+  const commits: { oid: string; refs: readonly string[] }[] = [];
   for (const oid of await administrativeHistoryOids(pi, ctx.cwd, administrativePath, ctx.signal)) {
-    const refs = await durableRefsContaining(pi, ctx.cwd, oid, ctx.signal);
-    if (refs.length === 0) unreachable.push(oid);
+    commits.push({ oid, refs: await durableRefsContaining(pi, ctx.cwd, oid, ctx.signal) });
   }
-  return [...new Set(unreachable)].sort();
+  return commandFor(ctx).policy({ type: "history-observed", commits }).oids!;
 }
 
 function historyRisks(label: string, oids: string[]): AdministrativeHistoryRisk[] {
@@ -730,16 +642,6 @@ function normalizeAdministrativeHistoryRisks(
     .map((risk) => ({ label: risk.label, oids: [...new Set(risk.oids)].sort() }))
     .filter((risk) => risk.oids.length > 0)
     .sort((left, right) => left.label.localeCompare(right.label));
-}
-
-function sameAdministrativeHistoryRisks(
-  left: readonly AdministrativeHistoryRisk[],
-  right: readonly AdministrativeHistoryRisk[],
-): boolean {
-  return (
-    JSON.stringify(normalizeAdministrativeHistoryRisks(left)) ===
-    JSON.stringify(normalizeAdministrativeHistoryRisks(right))
-  );
 }
 
 function formatAdministrativeRecoveryWarning(risks: readonly AdministrativeHistoryRisk[]): string {
@@ -778,10 +680,6 @@ function normalizeInventory(lines: readonly string[]): string[] {
   return [...new Set(lines)].sort();
 }
 
-function sameInventory(left: readonly string[], right: readonly string[]): boolean {
-  return JSON.stringify(normalizeInventory(left)) === JSON.stringify(normalizeInventory(right));
-}
-
 function formatIgnoredDataWarning(ignored: readonly string[]): string {
   if (ignored.length === 0) return "";
   return (
@@ -795,11 +693,19 @@ async function assertDetachedHeadIsDurable(
   ctx: ExtensionCommandContext,
   record: WorktreeRecord,
 ): Promise<void> {
-  if (!record.detached) return;
-  if (!record.head)
+  const refs =
+    record.detached && record.head
+      ? await durableRefsContaining(pi, ctx.cwd, record.head, ctx.signal)
+      : [];
+  const decision = commandFor(ctx).policy({
+    type: "detached",
+    detached: record.detached,
+    head: record.head,
+    refs,
+  });
+  if (decision.rejection === "missing-head")
     throw new Error(`Detached worktree ${record.path} has no HEAD object. Refusing.`);
-  const refs = await durableRefsContaining(pi, ctx.cwd, record.head, ctx.signal);
-  if (refs.length === 0) {
+  if (decision.rejection === "head-not-durable") {
     throw new Error(
       `Detached HEAD ${record.head} at ${record.path} is not reachable from a local branch, tag, ` +
         `or remote ref. Preserve it before continuing.`,
@@ -815,11 +721,58 @@ async function revalidateWorktreeIdentity(
   const latest = (await listWorktrees(pi, ctx.cwd, ctx.signal)).find((record) =>
     pathsEqual(record.path, selected.path),
   );
-  if (!latest) throw new Error(`Worktree ${selected.path} is no longer registered.`);
-  if (!sameWorktreeIdentity(selected, latest)) {
+  const decision = commandFor(ctx).policy({
+    type: "target",
+    registered: !!latest,
+    sameIdentity: latest ? sameWorktreeIdentity(selected, latest) : false,
+    bare: false,
+    stale: false,
+    exists: true,
+    current: false,
+  });
+  if (decision.rejection === "unregistered") {
+    throw new Error(`Worktree ${selected.path} is no longer registered.`);
+  }
+  if (decision.rejection === "identity") {
     throw new Error(`Worktree ${selected.path} changed identity. Select it again.`);
   }
-  return latest;
+  return latest!;
+}
+
+function pruneHeadCandidates(ctx: ExtensionCommandContext, records: readonly WorktreeRecord[]) {
+  const decision = commandFor(ctx).policy({
+    type: "prune-heads",
+    records: records.map((record) => ({
+      id: record.path,
+      stale: record.prunableReason !== undefined,
+      detached: record.detached,
+    })),
+  });
+  return records.filter((record) => decision.candidates?.includes(record.path));
+}
+function candidateObservation(record: WorktreeRecord, currentPath: string) {
+  return {
+    id: record.path,
+    main: record.isMain,
+    bare: record.bare,
+    current: pathsEqual(record.path, currentPath),
+    stale: record.prunableReason !== undefined,
+    exists: existsSync(record.path),
+    locked: record.lockedReason !== undefined,
+  };
+}
+function eligibleCandidates(
+  ctx: ExtensionCommandContext,
+  records: readonly WorktreeRecord[],
+  currentPath: string,
+  action: "switch" | "remove",
+): WorktreeRecord[] {
+  const decision = commandFor(ctx).policy({
+    type: "candidates",
+    action,
+    candidates: records.map((record) => candidateObservation(record, currentPath)),
+  });
+  return records.filter((record) => decision.candidates?.includes(record.path));
 }
 
 async function selectWorktree(
@@ -834,7 +787,7 @@ async function selectWorktree(
     return undefined;
   }
   const { defineMenu, runMenu } = await import("./menu-adapter.js");
-  if (signal?.aborted || ctx.signal?.aborted) return undefined;
+  if (commandFor(ctx).owner().rejection) return undefined;
   let selected: WorktreeRecord | undefined;
   const menu = defineMenu<undefined, "worktrees", "choose", ExtensionCommandContext>({
     start: "worktrees",
@@ -859,11 +812,13 @@ async function selectWorktree(
       },
     },
   });
-  await runMenu(ctx, menu, {
-    getState: () => undefined,
-    signal,
-    isCurrent: () => !signal?.aborted,
-  });
+  await commandFor(ctx).wait("selection", () =>
+    runMenu(ctx, menu, {
+      getState: () => undefined,
+      signal,
+      isCurrent: () => !signal?.aborted,
+    }),
+  );
   return selected;
 }
 
