@@ -1,5 +1,9 @@
 import { resultPage } from "./result-page.ts";
 import {
+  step as verificationProjectionStep,
+  type Event as VerificationProjectionEvent,
+} from "./verification-projection-machine.ts";
+import {
   step as leaseStep,
   unownedLease,
   type LeaseState,
@@ -566,19 +570,21 @@ function noticeSummary(child: Child): string | undefined {
   if (text.length <= NOTICE_SUMMARY_CHARS) return text;
   return `${text.slice(0, NOTICE_SUMMARY_CHARS - 1)}…`;
 }
-const hasDeliveredClaim = (child: Child) => outcomeState(child) === "delivered";
+const verificationTerminalProjection = (child: Child) =>
+  verificationProjectionStep(
+    { configured: !!child.spec?.verification?.length, verification: child.verification },
+    {
+      type: "terminal",
+      outcome: outcomeState(child),
+      childState: child.state,
+      run: child.report ?? `terminal:${child.attempt ?? 1}:${child.runSequence ?? 0}`,
+    },
+  ).value;
+const hasDeliveredClaim = (child: Child) => verificationTerminalProjection(child).delivered;
 const verificationFailedForDelivery = (child: Child) =>
-  !!child.spec?.verification?.length &&
-  hasDeliveredClaim(child) &&
-  !["passed", "checking"].includes((child.verification as any)?.status);
-const unfinishedAssignment = (child: Child) =>
-  !!child.spec?.verification?.length && outcomeState(child) !== "delivered";
-const terminalToken = (child: Child) => {
-  const run = child.report ?? `terminal:${child.attempt ?? 1}:${child.runSequence ?? 0}`;
-  if (!child.spec?.verification?.length) return run;
-  const verification = (child.verification as any)?.status ?? "unavailable";
-  return `${run}:verification:${verification}`;
-};
+  verificationTerminalProjection(child).failed;
+const unfinishedAssignment = (child: Child) => verificationTerminalProjection(child).unfinished;
+const terminalToken = (child: Child) => verificationTerminalProjection(child).token;
 const terminalNotificationId = (group: { id: string }, child: Child) => {
   const identity = createHash("sha256").update(terminalToken(child)).digest("hex").slice(0, 24);
   return `${group.id}:${child.childId}:terminal:${identity}`;
@@ -2573,56 +2579,45 @@ export class TuiNativeManager {
       }
     }
   }
+  private verificationProjection(c: Child, event: VerificationProjectionEvent) {
+    const result = verificationProjectionStep(
+      {
+        configured: !!c.spec.verification?.length,
+        verification: c.verification,
+        historicalVerification: c.historicalVerification,
+        acceptedDelivery: c.acceptedDelivery,
+        observation: this.verificationObservations.get(c),
+        turn: this.verificationObservationTurns.get(c),
+      },
+      event,
+    );
+    if (!result.accepted) return result;
+    c.verification = result.state.verification;
+    c.historicalVerification = result.state.historicalVerification;
+    c.acceptedDelivery = result.state.acceptedDelivery;
+    this.verificationObservations.delete(c);
+    if (result.state.observation) this.verificationObservations.set(c, result.state.observation);
+    if (result.state.turn !== undefined)
+      this.verificationObservationTurns.set(c, result.state.turn);
+    return result;
+  }
   private invalidateVerification(
     c: Child,
     status: "unavailable" | "interrupted" | "stale",
     reason: string,
   ) {
-    if (!c.spec.verification?.length) return;
-    const previous = c.verification as any;
-    if (previous?.status === "passed") {
-      const observed = this.verificationObservations.get(c);
-      const fromLiveObservation =
-        observed?.digest === createHash("sha256").update(JSON.stringify(previous)).digest("hex");
-      c.historicalVerification = {
-        historical: true,
-        provenance: fromLiveObservation ? "live-worker-observation" : "retained-unverified",
-        recorded_status: "passed",
-        ...(fromLiveObservation ? { last_observed_status: "passed" } : {}),
-        evidence: structuredClone(previous),
-      };
-    }
-    this.verificationObservations.delete(c);
-    this.verificationObservationTurns.set(c, (this.verificationObservationTurns.get(c) ?? 0) + 1);
-    c.verification = {
-      ...(previous ?? {}),
+    this.verificationProjection(c, {
+      type: "invalidate",
       status,
       reason,
-      ...(Array.isArray(previous?.runs)
-        ? {
-            runs: previous.runs.map((run: any) => ({
-              ...run,
-              historical_status: run.historical_status ?? run.status,
-              status,
-            })),
-          }
-        : {}),
-    };
-    c.acceptedDelivery = false;
+      digest: createHash("sha256")
+        .update(JSON.stringify(c.verification ?? null))
+        .digest("hex"),
+    });
   }
   private verificationManifestIdentity(m: TuiWorkerManifest) {
-    return JSON.stringify([
-      m.ownerSessionId,
-      m.groupId,
-      m.taskId,
-      m.childId,
-      m.attempt,
-      m.runtimeId,
-      m.workerEpoch,
-      m.sessionFile,
-      m.controlSocket,
-      m.controlToken,
-    ]);
+    return verificationProjectionStep({ configured: false }, { type: "manifest", manifest: m })
+      .value;
   }
   private observeVerification(
     g: Group,
@@ -2631,110 +2626,70 @@ export class TuiNativeManager {
     state: any,
     observationTurn?: number,
   ) {
-    if (
-      c.spec.verification?.length &&
-      observationTurn !== undefined &&
-      this.verificationObservationTurns.get(c) !== observationTurn
-    )
-      return;
-    c.verification = state.verification ?? {
-      status: c.spec.verification?.length ? "unavailable" : "not-configured",
-    };
-    c.acceptedDelivery = state.accepted_delivery === true;
-    if (!c.spec.verification?.length) return;
-    const v = c.verification as any;
-    if (v.status !== "passed") {
-      c.acceptedDelivery = false;
-      if (["unavailable", "interrupted", "stale"].includes(v.status))
-        this.invalidateVerification(
-          c,
-          v.status,
-          v.reason ?? "Current verification is not live. Command evidence is historical",
-        );
-      return;
-    }
+    const observed = this.verificationProjection(c, {
+      type: "observe",
+      snapshot: state,
+      observationTurn,
+    });
+    if (!observed.effects.includes("identity")) return;
+    let workerCwd: string | undefined;
+    let expectedCwd: string | undefined;
     try {
-      if (
-        m.ownerSessionId !== g.owner ||
-        m.groupId !== g.id ||
-        m.taskId !== c.taskId ||
-        m.childId !== c.childId ||
-        m.attempt !== (c.attempt ?? 1) ||
-        v.contract !== verificationContract(c.spec.verification) ||
-        !v.identity ||
-        !["ownerSessionId", "taskId", "childId", "attempt", "runtimeId", "workerEpoch"].every(
-          (key) => v.identity[key] === (m as any)[key],
-        ) ||
-        realpathSync(v.identity.cwd) !== realpathSync(c.spec.cwd)
-      )
-        throw new Error("Verification observation identity/contract mismatch");
-      this.verificationObservations.set(c, {
-        digest: createHash("sha256").update(JSON.stringify(v)).digest("hex"),
-        manifest: this.verificationManifestIdentity(m),
-        contract: JSON.stringify(c.spec.verification),
-        accepted:
-          state.accepted_delivery === true && state.active === false && state.phase === "settled",
-      });
+      workerCwd = realpathSync((c.verification as any).identity.cwd);
+      expectedCwd = realpathSync(c.spec.cwd);
     } catch {
-      this.invalidateVerification(
-        c,
-        "unavailable",
-        "Fresh verification observation identity/contract unavailable",
-      );
+      /* Path observation unavailable. The reducer fails closed. */
     }
+    this.verificationProjection(c, {
+      type: "identity",
+      manifest: m,
+      owner: g.owner,
+      group: g.id,
+      task: c.taskId,
+      child: c.childId,
+      attempt: c.attempt,
+      contract: verificationContract(c.spec.verification!),
+      gates: c.spec.verification!,
+      workerCwd,
+      expectedCwd,
+      digest: createHash("sha256").update(JSON.stringify(c.verification)).digest("hex"),
+      snapshot: state,
+    });
   }
   private currentVerification(c: Child, manifest?: TuiWorkerManifest) {
-    if (!c.spec.verification?.length) return;
-    const v = c.verification as any;
-    if (v?.status !== "passed") {
-      c.acceptedDelivery = false;
-      return;
-    }
-    const observed = this.verificationObservations.get(c);
-    if (
-      !manifest ||
-      !observed ||
-      observed.manifest !== this.verificationManifestIdentity(manifest) ||
-      observed.contract !== JSON.stringify(c.spec.verification) ||
-      observed.digest !== createHash("sha256").update(JSON.stringify(v)).digest("hex")
-    ) {
-      this.invalidateVerification(
-        c,
-        "interrupted",
-        "No fresh process-local worker observation for current verification",
-      );
-      return;
-    }
+    const digest = createHash("sha256")
+      .update(JSON.stringify(c.verification ?? null))
+      .digest("hex");
+    const current = this.verificationProjection(c, {
+      type: "current",
+      manifest,
+      gates: c.spec.verification ?? [],
+      digest,
+    });
+    if (!current.effects.includes("workspace")) return;
+    let fingerprint: string | undefined;
     try {
-      const current = workspaceIdentity(c.spec.cwd);
-      if (
-        !Array.isArray(v.runs) ||
-        v.runs.length !== c.spec.verification.length ||
-        v.runs.some((run: any) => run.status !== "passed" || run.workspaceAfter !== current)
-      ) {
-        this.invalidateVerification(
-          c,
-          "stale",
-          "Workspace changed since the live verification observation",
-        );
-        return;
-      }
-      c.acceptedDelivery = observed.accepted && c.state === "completed";
+      fingerprint = workspaceIdentity(c.spec.cwd);
     } catch {
-      this.invalidateVerification(
-        c,
-        "unavailable",
-        "Current checked workspace identity unavailable",
-      );
+      /* Workspace observation unavailable. The reducer fails closed. */
     }
+    this.verificationProjection(c, {
+      type: "workspace",
+      fingerprint,
+      gateCount: c.spec.verification!.length,
+      childState: c.state,
+      digest,
+    });
   }
   private retainedVerification(g: Group, c: Child) {
-    if (!c.spec.verification?.length) return { status: "not-configured" };
+    const projection = this.verificationProjection(c, { type: "retained" });
+    if (!projection.effects.includes("read-retained")) return projection.value;
+    let verification: unknown;
+    let available = false;
     try {
-      const m = this.manifest(c);
-      if (!m) return { status: "unavailable" };
+      const m = this.manifest(c)!;
       const record = new TuiWorkerStore(c.directory).readState().verification;
-      return verificationSummary(
+      verification = verificationSummary(
         currentVerification(
           record,
           {
@@ -2746,12 +2701,18 @@ export class TuiNativeManager {
             runtimeId: m.runtimeId,
             cwd: realpathSync(c.spec.cwd),
           },
-          c.spec.verification,
+          c.spec.verification!,
         ),
       );
+      available = true;
     } catch {
-      return { status: "unavailable" };
+      /* Retained manifest or evidence unavailable. */
     }
+    return this.verificationProjection(c, {
+      type: "retained-result",
+      available,
+      verification,
+    }).value;
   }
   private publicGroup(g: Group) {
     return {
@@ -4073,7 +4034,7 @@ export class TuiNativeManager {
       }
       this.currentVerification(c, manifest);
     }
-    const notificationState = verificationFailedForDelivery(c) ? "failed" : c.state;
+    const notificationState = verificationTerminalProjection(c).notificationState;
     const token = terminalToken(c);
     if (c.terminalNotification === token || c.terminalNotificationFailure?.token === token) return;
     const retry = c.terminalNotificationRetry;
