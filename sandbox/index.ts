@@ -5746,75 +5746,39 @@ export default function sandbox(pi: ExtensionAPI) {
       if (hasDisposition && effectiveParams.mode !== "draft") {
         throw new Error("Draft disposition requires mode=draft.");
       }
+      const { step } = await import("./child-stream-machine.js");
       const streamStates = new Map<string, SubagentStreamState>();
-      const rawStreamResults = new Map<string, any>();
-      const streamOrder: string[] = [];
-      const streamChildOrdinal = (message: SupervisorMessage): number | undefined => {
-        const source = message as any;
-        if (Number.isSafeInteger(source.child) && source.child >= 1 && source.child <= 8)
-          return Number(source.child);
-        if (hasTasks && Number.isSafeInteger(source.index) && source.index >= 0 && source.index < 8)
-          return Number(source.index) + 1;
-        if (hasChain && Number.isSafeInteger(source.step) && source.step >= 1 && source.step <= 8)
-          return Number(source.step);
-        return undefined;
-      };
-      const streamKey = (message: SupervisorMessage) => {
-        const source = message as any;
-        const backendId = stringifyData(source.subagent_id || source.result?.subagent_id).trim();
-        if (backendId) return `id:${backendId}`;
-        const label = stringifyData(source.label).trim();
-        const matching = label
-          ? streamOrder.filter((key) => streamStates.get(key)?.label === label)
-          : [];
-        if (matching.length === 1) return matching[0];
-        const child = streamChildOrdinal(message);
-        return child === undefined ? `label:${label || "subagent"}` : `child:${child}`;
-      };
-      const streamStateFor = (message: SupervisorMessage) => {
-        const key = streamKey(message);
-        let childState = streamStates.get(key);
-        if (!childState) {
-          const model =
-            typeof (message as any).model === "string"
-              ? (message as any).model
-              : typeof effectiveParams.model === "string"
-                ? effectiveParams.model
-                : undefined;
-          const usage = usageZero();
-          usage.contextWindow = contextWindowForModel(ctx, model);
-          childState = createSubagentStreamState({
-            label: stringifyData((message as any).label || "subagent") || "subagent",
-            child: streamChildOrdinal(message),
-            task:
-              typeof (message as any).task === "string"
-                ? (message as any).task
-                : typeof effectiveParams.task === "string"
-                  ? effectiveParams.task
-                  : undefined,
-            cwd:
-              typeof (message as any).cwd === "string"
-                ? (message as any).cwd
-                : typeof effectiveParams.cwd === "string"
-                  ? effectiveParams.cwd
-                  : undefined,
-            tools: Array.isArray((message as any).tools)
-              ? (message as any).tools
-              : Array.isArray(effectiveParams.tools)
-                ? effectiveParams.tools
-                : undefined,
-            usage,
-            model,
-          });
-          streamStates.set(key, childState);
-          streamOrder.push(key);
+      let rawStreamResults = new Map<string, unknown>();
+      let streamOrder: string[] = [];
+      const applyStreamStep = (event: import("./child-stream-machine.js").CollectionEvent) => {
+        const next = step(
+          { streams: streamStates, order: streamOrder, rawResults: rawStreamResults },
+          event,
+        );
+        if ("rejected" in next) throw new Error(next.rejected);
+        for (const [key, value] of next.streams) {
+          // Approval histories retain these objects. Publish without replacing their identity.
+          const retained = streamStates.get(key);
+          if (retained) Object.assign(retained, value);
+          else streamStates.set(key, value);
         }
-        const child = streamChildOrdinal(message);
-        if (child !== undefined && childState.child !== undefined && childState.child !== child) {
-          throw new Error("AgentSH subagent stream changed a child's authoritative launch ordinal");
+        streamOrder = next.order;
+        rawStreamResults = next.rawResults;
+        return {
+          ...next,
+          childState: next.lastKey === undefined ? undefined : streamStates.get(next.lastKey),
+        };
+      };
+      const observeContextWindows = (message: SupervisorMessage) => {
+        const models = new Set<string | undefined>([undefined]);
+        for (const model of [
+          effectiveParams.model,
+          (message as any).model,
+          ...[...streamStates.values()].map((child) => child.model),
+        ]) {
+          if (typeof model === "string") models.add(model);
         }
-        if (child !== undefined) childState.child = child;
-        return childState;
+        return new Map([...models].map((model) => [model, contextWindowForModel(ctx, model)]));
       };
       const renderSubagentStreams = () =>
         streamOrder
@@ -5865,232 +5829,36 @@ export default function sandbox(pi: ExtensionAPI) {
             [SESSION_ROUTING_REQUEST]: requestRouting,
             signal,
             onUpdate: (message) => {
-              if (message.event === "subagent_start") {
-                emitSubagentUpdate(message);
-                return;
-              }
-              if (message.event === "done") {
-                for (const state of streamStates.values()) flushSubagentStdout(state);
-                emitSubagentUpdate(message);
-                return;
-              }
-              const childState = streamStateFor(message);
-              if (message.event === "stdout") {
-                appendSubagentStdoutChunk(childState, stringifyData(message.data || ""));
-                emitSubagentUpdate(message);
-              } else if (
-                message.event === "stderr" ||
-                message.event === "message" ||
-                message.event === "subagent_update"
-              ) {
-                const text = stringifyData(message.data || message.result || "");
-                if (message.event === "stderr")
-                  childState.stderr = tailByBytes((childState.stderr || "") + text);
-                appendSubagentRawText(childState, text);
-                emitSubagentUpdate(message);
-              } else if (message.event === "subagent_child_start") {
-                const label = stringifyData((message as any).label || "subagent");
-                childState.label = label;
-                if (typeof (message as any).task === "string")
-                  childState.task = (message as any).task;
-                if (typeof (message as any).cwd === "string") childState.cwd = (message as any).cwd;
+              const update = applyStreamStep({
+                type: "supervisor",
+                message,
+                mode: hasChain ? "chain" : hasTasks ? "parallel" : "single",
+                defaults: effectiveParams,
+                contextWindows: observeContextWindows(message),
+              });
+              const childState = update.childState;
+              if (update.registration && childState) {
                 // Auto-approvals judge a subagent's requests against its own cwd/worktree.
-                const subagentId = stringifyData((message as any).subagent_id || "").trim();
+                const { subagentId, cwd, task } = update.registration;
                 const realCwd =
-                  typeof (message as any).cwd === "string"
-                    ? virtualToAbsolute(state.metadata, (message as any).cwd)
-                    : undefined;
-                if (subagentId && realCwd) state.subagentCwds.set(subagentId, realCwd);
-                if (subagentId) state.subagentHistories.set(subagentId, childState);
-                const task = stringifyData((message as any).task || "").trim();
-                if (subagentId && task) state.subagentTasks.set(subagentId, task);
-                if (Array.isArray((message as any).tools))
-                  childState.tools = (message as any).tools;
-                const model =
-                  typeof (message as any).model === "string" ? (message as any).model : undefined;
-                if (model) childState.model = model;
-                childState.usage.contextWindow = contextWindowForModel(
-                  ctx,
-                  childState.model ||
-                    (typeof effectiveParams.model === "string" ? effectiveParams.model : undefined),
-                );
-                appendSubagentPrefix(childState, `[${label} started]`);
-                emitSubagentUpdate(message);
-              } else if (message.event === "subagent_result") {
-                flushSubagentStdout(childState);
-                const result: any = (message as any).result;
-                rawStreamResults.set(streamKey(message), result);
-                const rawExitCode = result?.exit_code ?? result?.exitCode;
-                childState.exitCode =
-                  typeof rawExitCode === "number" && Number.isFinite(rawExitCode) ? rawExitCode : 1;
-                childState.stopReason = stringifyData(
-                  result?.stop_reason ||
-                    result?.stopReason ||
-                    (childState.exitCode === 0 ? "completed" : "error"),
-                );
-                childState.terminal = normalizeSubagentTerminal(result?.terminal, {
-                  exitCode: childState.exitCode,
-                  stopReason: childState.stopReason,
-                  error: result?.error,
-                });
-                if (typeof result?.final === "string" && result.final.trim())
-                  childState.final = truncateByBytes(result.final);
-                const modelStopReason = stringifyData(
-                  result?.model_stop_reason ?? result?.modelStopReason ?? "",
-                ).trim();
-                if (modelStopReason)
-                  childState.modelStopReason = truncateByBytes(modelStopReason, 128);
-                childState.protocolSettled ||=
-                  result?.protocol_settled === true || result?.protocolSettled === true;
-                childState.stdoutTruncated ||=
-                  result?.stdout_truncated === true || result?.stdoutTruncated === true;
-                childState.stdoutTotalBytes = Math.max(
-                  childState.stdoutTotalBytes,
-                  usageNumber(result?.stdout_total_bytes ?? result?.stdoutTotalBytes),
-                );
-                const protocolFailure =
-                  childState.terminal?.state === "completed"
-                    ? piProtocolFailure(childState)
-                    : undefined;
-                if (protocolFailure) {
-                  childState.final = undefined;
-                  childState.exitCode = 1;
-                  childState.stopReason = "error";
-                  childState.terminal = {
-                    state: "failed",
-                    failureKind: protocolFailure.failureKind,
-                    exitCode: 1,
-                    termination: "natural",
-                    retryable: protocolFailure.retryable,
-                    message: protocolFailure.message,
-                  };
-                }
-                if (Array.isArray(result?.protocol_diagnostics ?? result?.protocolDiagnostics)) {
-                  for (const diagnostic of result.protocol_diagnostics ??
-                    result.protocolDiagnostics) {
-                    childState.protocolDiagnostics.push({
-                      kind: stringifyData(diagnostic?.kind || "unknown_event") as any,
-                      detail:
-                        [diagnostic?.event, diagnostic?.bytes ? `${diagnostic.bytes} B` : ""]
-                          .filter(Boolean)
-                          .join(": ") || undefined,
-                    });
-                  }
-                }
-                childState.errorMessage =
-                  childState.terminal?.message ||
-                  (typeof result?.error === "string"
-                    ? truncateByBytes(result.error, 2 * 1024)
-                    : childState.errorMessage);
-                childState.stderr =
-                  typeof result?.stderr === "string"
-                    ? tailByBytes(result.stderr)
-                    : childState.stderr;
-                const final = stringifyData(result?.final || result?.error || "");
-                if (final) {
-                  if (childState.liveText.trim() === final.trim()) childState.liveText = "";
-                  appendSubagentPrefix(
-                    childState,
-                    `[${stringifyData(
-                      (message as any).label || result?.label || "subagent",
-                    )}] ${truncateByBytes(final)}`,
-                  );
-                }
-                emitSubagentUpdate(message);
-              } else if (message.event === "tool_update") {
-                emitSubagentUpdate(message);
+                  cwd === undefined ? undefined : virtualToAbsolute(state.metadata, cwd);
+                if (realCwd) state.subagentCwds.set(subagentId, realCwd);
+                state.subagentHistories.set(subagentId, childState);
+                if (task !== undefined) state.subagentTasks.set(subagentId, task);
               }
+              if (update.emitUpdate) emitSubagentUpdate(message);
             },
           },
         );
       } catch (error) {
         const rawMessage = asError(error).message || "spawn_subagent failed";
-        const terminal = normalizeSubagentTerminal(
-          error instanceof SubagentTransportTimeoutError
-            ? {
-                state: "timed_out",
-                failure_kind: "transport",
-                cancellation_cause: "request_timeout",
-                exit_code: 124,
-                termination: "natural",
-                retryable: false,
-                side_effects_may_have_occurred: true,
-                message: rawMessage,
-              }
-            : signal?.aborted
-              ? {
-                  state: "cancelled",
-                  cancellation_cause: "user_cancelled",
-                  exit_code: 130,
-                  termination: "graceful",
-                  retryable: false,
-                  side_effects_may_have_occurred: true,
-                  message: rawMessage,
-                }
-              : {
-                  state: "failed",
-                  failure_kind: "transport",
-                  exit_code: 1,
-                  termination: "natural",
-                  retryable: false,
-                  side_effects_may_have_occurred: true,
-                  message: rawMessage,
-                },
-        );
+        const { transportTerminal: terminal } = applyStreamStep({
+          type: "transport_failure",
+          message: rawMessage,
+          timeout: error instanceof SubagentTransportTimeoutError,
+          aborted: signal?.aborted === true,
+        });
         const message = terminal?.message || "spawn_subagent failed";
-        for (const childState of streamStates.values()) {
-          flushSubagentStdout(childState);
-          if (childState.exitCode === -1) {
-            const inferredProtocolFailure = piProtocolFailure(childState);
-            const interrupted = terminal?.state === "cancelled" || terminal?.state === "timed_out";
-            const protocolFailure =
-              interrupted &&
-              inferredProtocolFailure?.failureKind === "protocol" &&
-              !childState.protocolSettled
-                ? undefined
-                : inferredProtocolFailure;
-            const retainedFinal = latestSubagentAssistantText(childState);
-            if (childState.protocolSettled && !protocolFailure && retainedFinal) {
-              childState.exitCode = 0;
-              childState.stopReason = "completed";
-              childState.final ||= retainedFinal;
-              childState.terminal = {
-                state: "completed",
-                exitCode: 0,
-                termination: "natural",
-                retryable: false,
-              };
-            } else if (protocolFailure) {
-              childState.final = undefined;
-              childState.exitCode = 1;
-              childState.stopReason = "error";
-              childState.terminal = {
-                state: "failed",
-                failureKind: protocolFailure.failureKind,
-                exitCode: 1,
-                termination: "natural",
-                retryable: protocolFailure.retryable,
-                message: protocolFailure.message,
-              };
-              childState.errorMessage ||= protocolFailure.message;
-            } else if (interrupted) {
-              childState.exitCode = terminal?.exitCode ?? 1;
-              childState.stopReason = terminal?.state === "cancelled" ? "cancelled" : "timeout";
-              childState.terminal = terminal;
-              childState.errorMessage ||= message;
-            } else {
-              childState.exitCode = terminal?.exitCode ?? 1;
-              childState.stopReason ||=
-                terminal?.state === "cancelled"
-                  ? "cancelled"
-                  : terminal?.state === "timed_out"
-                    ? "timeout"
-                    : "error";
-              childState.terminal ||= terminal;
-              childState.errorMessage ||= message;
-            }
-          }
-        }
         const mode = hasChain ? "chain" : hasTasks ? "parallel" : "single";
         const results = streamOrder.length
           ? streamOrder.map((key) => createSubagentProgressCapsule(streamStates.get(key)!))
