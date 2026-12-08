@@ -4,11 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FILE_IDENTITY_CHANGED,
-  nextReadLease,
   READ_LEASE_MAX_MS,
   READ_LEASE_REFUSED,
   readSupervisedLog,
-  recordReadLease,
   releaseReadLease,
   SUPERVISED_READ_MAX_BYTES,
   SupervisedReadRefused,
@@ -169,28 +167,18 @@ async function scanSupervised(file, now, read) {
   let backlog = false;
   // Record a rotation, or a new file identity, before any further read: the watch's read grant
   // covers only the identity on record, so it must not outlive a rotation even for one read.
-  const rotated = () => {
-    apply(w, { type: "rotate", now: Date.now() });
+  const rotated = (relet = false) => {
+    apply(w, { type: "rotate", relet, now: Date.now() });
     saveWatch(file, w);
   };
   // The lease part of the next read: present the token, or after a refused or ended lease, lease
   // again through one approval, for no longer than the watch lasts.
   const leaseFor = () =>
-    nextReadLease(
-      w,
-      Math.max(
-        1000,
-        Math.min(
-          w.leaseTtlMs ?? READ_LEASE_MAX_MS,
-          READ_LEASE_MAX_MS,
-          (w.deadline ?? Infinity) - Date.now(),
-        ),
-      ),
-    );
+    apply(w, { type: "lease-request", maxTtl: READ_LEASE_MAX_MS, now: Date.now() }).lease;
   const applyLease = (asked, lease) => {
     if (!asked) return;
     // Past AgentSH's lease limit, Pi's own identity-bound grant covers the watch instead.
-    if (recordReadLease(w, asked, lease)) {
+    if (apply(w, { type: "lease-result", asked, outcome: lease }).limited) {
       emit("lease-limit", {
         text:
           `AgentSH's read lease limit${lease.limit ? ` (${lease.limit})` : ""} is reached. ` +
@@ -225,15 +213,13 @@ async function scanSupervised(file, now, read) {
         }
         if (error?.code !== FILE_IDENTITY_CHANGED || !known) throw error;
         // AgentSH ended the lease with the old file; the new one needs a new approval.
-        if (w.leasing) w.relet = true;
-        rotated();
+        rotated(Boolean(w.leasing));
         break;
       }
       // A symlink swapped while AgentSH granted the lease: a rotation, leased again once.
       if (lease?.ttl_ms && chunk.lease?.status === "not_granted") {
         if (chunk.lease.reason === "target_changed") {
-          w.relet = true;
-          rotated();
+          rotated(true);
           break;
         }
       }

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { step } from "./watch-machine.mjs";
 const initial = () => ({
   status: "running",
@@ -110,4 +114,174 @@ assert.equal(w.sequence, 0);
 w.deadline = 1000;
 send("poll", { stop: true });
 assert.equal(w.status, "stopped");
+// Chunk decoding preserves byte sequences across reads, and bounds long lines.
+w = initial();
+w.patterns = [{ name: "unicode", match: "é" }];
+send("chunk", { bytes: Buffer.from([0xc3]) });
+send("chunk", { bytes: Buffer.from([0xa9, 10]) });
+assert.equal(w.events.at(-1).text, "é");
+send("chunk", { bytes: Buffer.from("x".repeat(5000) + "\n") });
+assert.equal(w.events.at(-1).kind, "line-truncated");
+send("chunk", { bytes: Buffer.alloc(5000, 120) });
+const longSequence = w.sequence;
+send("chunk", { bytes: Buffer.alloc(5000, 120) });
+assert.equal(w.sequence, longSequence);
+// Lease decisions take observed outcomes, never clocks or supervisor I/O.
+w = initial();
+assert.equal(send("lease-request", { maxTtl: 86400000 }).lease, undefined);
+w.leasing = true;
+assert.equal(send("lease-request", { maxTtl: 86400000 }).lease, undefined);
+w.relet = true;
+assert.deepEqual(send("lease-request", { maxTtl: 86400000 }).lease, { ttl_ms: 86400000 });
+w.leaseTtlMs = 2000;
+assert.deepEqual(send("lease-request", { maxTtl: 86400000 }).lease, { ttl_ms: 2000 });
+w.relet = true;
+w.deadline = 1500;
+assert.deepEqual(send("lease-request", { maxTtl: 86400000 }).lease, { ttl_ms: 1000 });
+w.lease = { token: "secret" };
+assert.deepEqual(send("lease-request", { maxTtl: 86400000 }).lease, {
+  token: "secret",
+  fallback: "approval",
+  ttl_ms: 1000,
+});
+send("lease-result", {
+  asked: { ttl_ms: 1000 },
+  outcome: {
+    status: "granted",
+    token: "next",
+    lease_id: "id",
+    expires_at: "later",
+  },
+});
+assert.equal(w.relet, undefined);
+assert.equal(w.lease.token, "next");
+assert.deepEqual(send("lease-request", { maxTtl: 86400000 }).lease, {
+  token: "next",
+  fallback: "fail",
+});
+send("lease-result", { asked: { token: "next" }, outcome: { status: "used" } });
+assert.equal(w.lease.token, "next");
+send("lease-result", { outcome: { status: "not_granted" } });
+assert.equal(w.lease.token, "next");
+assert.equal(
+  send("lease-result", {
+    asked: {},
+    outcome: {
+      status: "not_granted",
+      reason: "lease_limit",
+    },
+  }).limited,
+  true,
+);
+assert.equal(w.lease, undefined);
+assert.equal(send("lease-request", { maxTtl: 86400000 }).lease, undefined);
+send("rotate", { relet: true });
+assert.equal(w.relet, true);
+// Recovery respects exact owner identity, startup grace, and unknown timestamps.
+assert.equal(send("runner-recovery", { owner: "owner" }).action, "start");
+const previous = {
+  metadata: { sessionId: "owner", createdAt: new Date(0).toISOString() },
+  status: "running",
+};
+assert.equal(send("runner-recovery", { owner: "other", previous }).action, "start");
+assert.equal(send("runner-recovery", { owner: "owner", previous }).action, "keep");
+previous.status = "starting";
+assert.equal(send("runner-recovery", { owner: "owner", previous }).action, "keep");
+previous.status = "completed";
+assert.equal(send("runner-recovery", { owner: "owner", previous }).action, "start");
+previous.result = { finishedAt: new Date(500).toISOString() };
+assert.equal(send("runner-recovery", { owner: "owner", previous }).action, "delay");
+assert.equal(send("runner-recovery", { owner: "owner", previous, now: 30500 }).action, "start");
+previous.result.finishedAt = new Date(1000).toISOString();
+assert.equal(send("runner-recovery", { owner: "owner", previous }).action, "start");
+for (const status of ["stopping", "stopped", "expired", "failed", "completed"]) {
+  w = { ...initial(), status };
+  for (const type of [
+    "poll",
+    "chunk",
+    "rotate",
+    "truncate",
+    "lease-request",
+    "lease-result",
+    "identity",
+    "bind-identity",
+    "read-success",
+    "read-error",
+    "terminal",
+    "denied",
+    "lease-refused",
+    "emit",
+    "unknown",
+  ])
+    assert.ok(send(type).rejected);
+  assert.equal(send("events", { acknowledged: 0 }).view.events.length, 0);
+  assert.equal(send("ack", { previous: 0, through: 0 }).state.acknowledged, 0);
+  assert.equal(send("stop-request").status, "stopping");
+}
+// Retained byte ownership uses exact supplied paths, not resolved cwd identity.
+w = { ...initial(), jobOutput: {}, resultPath: "/linked-worker/jobs/id/result.json" };
+assert.equal(send("retention-interest", { resultPath: w.resultPath, stop: false }).needed, true);
+assert.equal(
+  send("retention-interest", { resultPath: "/linked-harness/jobs/id/result.json" }).needed,
+  false,
+);
+assert.equal(send("retention-interest", { resultPath: w.resultPath, stop: true }).needed, false);
+w.status = "completed";
+assert.equal(send("retention-interest", { resultPath: w.resultPath }).needed, false);
+w = initial();
+assert.equal(send("retention-interest", { resultPath: "path" }).needed, false);
+for (const handoff of [false, true])
+  for (const valid of [false, true])
+    for (const alive of [false, true])
+      assert.equal(
+        send("retention-sweep", { handoff, services: [{ valid, alive }] }).remove,
+        !(handoff && valid && alive),
+      );
+assert.equal(send("retention-sweep", { handoff: true, services: [] }).remove, true);
+// Drain the final match before accepting a terminal observation.
+w = initial();
+send("chunk", { bytes: Buffer.from("hel") });
+send("terminal", { backlog: true, status: "completed" });
+assert.equal(w.status, "running");
+send("chunk", { bytes: Buffer.from("lo\n") });
+send("terminal", { backlog: false, status: "completed" });
+assert.deepEqual(
+  w.events.map((e) => e.kind),
+  ["match", "terminal"],
+);
+// State remains usable when the harness and worker are separate linked worktrees.
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "watch-worktrees-"));
+const cwd = process.cwd();
+try {
+  const repository = path.join(fixture, "repository");
+  const harness = path.join(fixture, "harness");
+  const worker = path.join(fixture, "worker");
+  const git = (...args) => execFileSync("git", args, { stdio: "pipe" });
+  git("init", repository);
+  git(
+    "-C",
+    repository,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  git("-C", repository, "worktree", "add", "-b", "harness", harness);
+  git("-C", repository, "worktree", "add", "-b", "worker", worker);
+  process.chdir(harness);
+  w = { ...initial(), jobOutput: {}, resultPath: path.join(worker, "result.json") };
+  const observed = { resultPath: w.resultPath };
+  assert.equal(send("retention-interest", observed).needed, true);
+  fs.rmSync(worker, { recursive: true, force: true });
+  assert.equal(send("retention-interest", observed).needed, true);
+} finally {
+  process.chdir(cwd);
+  fs.rmSync(fixture, { recursive: true, force: true });
+}
 console.log("watch machine tests passed");
