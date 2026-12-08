@@ -2,7 +2,9 @@
 // No full AgentSession/provider/auth integration and no network or active sessions.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 const sourceRoot = resolve(process.argv[2] ?? ".");
@@ -330,4 +332,94 @@ for (const status of ["paused", "blocked"]) {
     "PASS custom harness-state retains existing non-goal recovery behavior without resuming " +
       "paused Goal",
   );
+}
+{
+  const root = mkdtempSync(join(tmpdir(), "goal-linked-worktree-navigation-"));
+  try {
+    const primary = join(root, "primary"),
+      linked = join(root, "linked");
+    execFileSync("git", ["init", "-q", primary]);
+    execFileSync("git", ["-C", primary, "config", "user.email", "goal-test@example.invalid"]);
+    execFileSync("git", ["-C", primary, "config", "user.name", "Goal test"]);
+    writeFileSync(join(primary, "README"), "fixture\n");
+    execFileSync("git", ["-C", primary, "add", "README"]);
+    execFileSync("git", ["-C", primary, "commit", "-qm", "fixture"]);
+    execFileSync("git", ["-C", primary, "worktree", "add", "-qb", "linked", linked]);
+    assert.equal(
+      execFileSync("git", ["-C", linked, "rev-parse", "--show-toplevel"], {
+        encoding: "utf8",
+      }).trim(),
+      linked,
+    );
+
+    const goal = createGoal("linked-worktree navigation", 9000, 100);
+    const entry = { type: "custom", customType: "goal-state", data: { goal } };
+    const sessions = [primary, linked].map((cwd, index) => ({
+      cwd,
+      id: `linked-session-${index}`,
+      entries: [structuredClone(entry)],
+      getBranch() {
+        return this.entries;
+      },
+      getEntries() {
+        return this.entries;
+      },
+      getSessionId() {
+        return this.id;
+      },
+    }));
+    let selectedSession = sessions[0];
+    const handlers = new Map(),
+      pi = {
+        on(name, fn) {
+          handlers.set(name, fn);
+        },
+        appendEntry(customType, data) {
+          selectedSession.entries.push({ type: "custom", customType, data });
+        },
+        events: new EventEmitter(),
+        sendMessage() {},
+      };
+    const runtime = new GoalRuntime(pi);
+    const context = (session) => ({
+      cwd: session.cwd,
+      sessionManager: session,
+      ui: { notify() {}, setStatus() {}, confirm: async () => false },
+      getContextUsage: () => ({ tokens: 750 }),
+      isIdle: () => true,
+      hasPendingMessages: () => false,
+      abort() {},
+    });
+    runtime.bindWorkflowSession(sessions[0]);
+    assert.ok(runtime.acquireWorkflow());
+    runtime.activeGoal = structuredClone(goal);
+    registerGoalLifecycle(pi, runtime, { bindSession() {} });
+    const originalActivation = runtime.activeGoal.activationId;
+    runtime.beginAgentRun(goal.id, "automatic");
+
+    selectedSession = sessions[1];
+    handlers.get("session_tree")({ id: "selected-linked-branch" }, context(sessions[1]));
+    assert.equal(runtime.activeGoal?.id, goal.id);
+    assert.equal(runtime.activeGoal?.status, "paused");
+    assert.notEqual(runtime.activeGoal?.activationId, originalActivation);
+    assert.equal(runtime.activeGoal?.tokensUsed, goal.tokensUsed);
+    assert.equal(runtime.ownsWorkflow(), false);
+    assert.equal(runtime.staleGoalToolCallsBlocked, true);
+
+    const beforeStaleCompletion = structuredClone(runtime.activeGoal);
+    handlers.get("agent_end")({ messages: [] }, context(sessions[1]));
+    assert.deepEqual(runtime.activeGoal, beforeStaleCompletion);
+    const rejected = handlers.get("tool_call")(
+      { toolName: "goal_complete", toolCallId: "old-activation-completion", input: {} },
+      context(sessions[1]),
+    );
+    assert.equal(rejected?.block, true);
+    assert.deepEqual(runtime.activeGoal, beforeStaleCompletion);
+    console.log(
+      "PASS real linked-worktree session navigation revokes old activation/run usage and " +
+        "completion authority, restoring the canonical Goal paused with a fresh activation",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
