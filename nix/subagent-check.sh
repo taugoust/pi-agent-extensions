@@ -21,6 +21,7 @@ sources=(
   subagent/profiles.ts
   subagent/profiles.test.ts
   shared/session-routing.ts
+  shared/session-routing-machine.ts
   shared/subagent-routing.ts
   shared/account-controls.ts
   shared/session-routing.test.ts
@@ -309,6 +310,7 @@ runtimeTests=(
   subagent/tui-worker-extension.test.ts
   subagent/tui-worker-idle.test.ts
   subagent/goal-parent-notification.test.ts
+  subagent/goal-parent-notification-machine.test.ts
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
   subagent/headless-owner-machine.test.ts

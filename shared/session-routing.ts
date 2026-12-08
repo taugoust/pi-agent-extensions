@@ -12,14 +12,9 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
-/** Private routing metadata only. Never put credentials or provider headers here. */
-export interface RoutingProfile {
-  version: 1;
-  ownerSessionId: string;
-  providerId: string;
-  accountId: string | null;
-  revision: number;
-}
+import { transition, type Event, type State } from "./session-routing-machine.ts";
+import type { RoutingProfile } from "./session-routing-machine.ts";
+export type { RoutingProfile } from "./session-routing-machine.ts";
 export interface RoutingContext {
   model?: { provider: string; id: string; api?: string };
   modelRegistry?: {
@@ -48,10 +43,27 @@ const registry = (globals[key] ??= {
 });
 registry.overrides ??= new WeakSet();
 
+function sessionStep(ctx: RoutingContext, event: Event) {
+  const manager = ctx.sessionManager;
+  const state: State = {
+    owner: registry.owners.get(manager),
+    seen: registry.seen.get(manager),
+    explicit: registry.overrides!.has(manager),
+  };
+  const result = transition(state, event);
+  const next = result.state;
+  if (next.owner) registry.owners.set(manager, next.owner as Registration);
+  else registry.owners.delete(manager);
+  if (next.seen) registry.seen.set(manager, next.seen);
+  else registry.seen.delete(manager);
+  if (next.explicit) registry.overrides!.add(manager);
+  else registry.overrides!.delete(manager);
+  return result;
+}
+
 /** Explicit local choice is distinct from inherited routing, including accountId=null. */
 export function setSessionRoutingOverride(ctx: RoutingContext, explicit: boolean): void {
-  if (explicit) registry.overrides!.add(ctx.sessionManager);
-  else registry.overrides!.delete(ctx.sessionManager);
+  sessionStep(ctx, { type: "override", explicit });
 }
 
 export function writeInheritedSessionRoutingProfile(
@@ -62,16 +74,17 @@ export function writeInheritedSessionRoutingProfile(
 ): void {
   const parentFile = environment[SESSION_ROUTING_FILE_ENV],
     parentOwner = environment[SESSION_ROUTING_OWNER_ENV];
-  if (
-    !ownerSessionId ||
-    !parentFile ||
-    !parentOwner ||
-    parentOwner === ownerSessionId ||
-    !Number.isSafeInteger(revision) ||
-    revision < 0
-  )
-    throw new Error("Invalid parent session routing binding");
-  const parent = readSessionRoutingProfile(parentFile, parentOwner);
+  const identity = transition(
+    {},
+    {
+      type: "inherit",
+      ownerSessionId,
+      parentFile,
+      parentOwner,
+      revision,
+    },
+  ).decision.identity!;
+  const parent = readSessionRoutingProfile(identity.file, identity.owner);
   // A branch restores its inheritance intent, never its old publication epoch.
   // Existing descendants may already have observed a later local override/clear.
   let exists = false;
@@ -84,8 +97,16 @@ export function writeInheritedSessionRoutingProfile(
   // Only an absent local descriptor is an initial publication. A broken existing
   // parent chain must not be mistaken for an absent local file and repaired.
   const previous = exists ? readSessionRoutingProfile(file, ownerSessionId) : undefined;
-  const offset = Math.max(revision, previous ? previous.revision - parent.revision + 1 : 0);
-  validateRoutingProfile({ ...parent, ownerSessionId, revision: parent.revision + offset });
+  const offset = transition(
+    {},
+    {
+      type: "inheritOffset",
+      ownerSessionId,
+      parent,
+      previous,
+      revision,
+    },
+  ).decision.offset!;
   writePrivateRoutingDocument(file, {
     version: 1,
     kind: "inherit",
@@ -114,51 +135,22 @@ export function bindSessionModelRequest<T extends object>(model: T, profile: Rou
 }
 export function getSessionModelRequestProfile(model: object): RoutingProfile | undefined {
   const value = (model as Record<symbol, unknown>)[requestProfileKey];
-  return value === undefined ? undefined : validateRoutingProfile(value);
+  return transition(
+    {},
+    {
+      type: "requestReady",
+      profile: value as RoutingProfile | undefined,
+      registered: false,
+    },
+  ).decision.profile;
 }
 type Environment = Record<string, string | undefined>;
-const virtualProviders = new Set(["session-follow", "unknown"]);
-
 export function validateRoutingProfile(value: unknown, expectedOwner?: string): RoutingProfile {
-  const p = value as Partial<RoutingProfile> | null;
-  if (
-    !p ||
-    typeof p !== "object" ||
-    Array.isArray(p) ||
-    p.version !== 1 ||
-    typeof p.ownerSessionId !== "string" ||
-    !p.ownerSessionId ||
-    p.ownerSessionId.length > 512 ||
-    (expectedOwner !== undefined && p.ownerSessionId !== expectedOwner) ||
-    typeof p.providerId !== "string" ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(p.providerId) ||
-    virtualProviders.has(p.providerId) ||
-    !(
-      p.accountId === null ||
-      (typeof p.accountId === "string" &&
-        p.accountId.length > 0 &&
-        p.accountId.length <= 256 &&
-        !/[\x00-\x1f]/.test(p.accountId))
-    ) ||
-    !Number.isSafeInteger(p.revision) ||
-    p.revision! < 0
-  ) {
-    throw new Error(
-      "Invalid or mismatched session routing profile. No provider/account fallback is allowed",
-    );
-  }
-  return {
-    version: 1,
-    ownerSessionId: p.ownerSessionId,
-    providerId: p.providerId,
-    accountId: p.accountId,
-    revision: p.revision!,
-  };
+  return transition({}, { type: "profile", value, expectedOwner }).decision.profile!;
 }
 
 export function routingProfilePath(agentDir: string, sessionId: string): string {
-  if (!isAbsolute(agentDir) || !sessionId)
-    throw new Error("Session routing requires an absolute agent directory and session identity");
+  transition({}, { type: "profilePath", absolute: isAbsolute(agentDir), sessionId });
   return join(
     agentDir,
     "state",
@@ -168,7 +160,7 @@ export function routingProfilePath(agentDir: string, sessionId: string): string 
 }
 
 function writePrivateRoutingDocument(file: string, data: unknown): void {
-  if (!isAbsolute(file)) throw new Error("Session routing descriptor must use an absolute path");
+  transition({}, { type: "documentPath", absolute: isAbsolute(file), writing: true });
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
@@ -188,18 +180,21 @@ export function writeSessionRoutingProfile(file: string, profile: RoutingProfile
 }
 
 function readPrivateRoutingDocument(file: string): unknown {
-  if (!isAbsolute(file)) throw new Error("Invalid inherited session routing path");
+  transition({}, { type: "documentPath", absolute: isAbsolute(file), writing: false });
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const stat = fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      stat.size > 16_384 ||
-      (typeof process.getuid === "function" &&
-        (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
-    ) {
-      throw new Error("Session routing descriptor must be a private owner-controlled file");
-    }
+    transition(
+      {},
+      {
+        type: "privateDocument",
+        isFile: stat.isFile(),
+        size: stat.size,
+        uid: stat.uid,
+        mode: stat.mode,
+        currentUid: typeof process.getuid === "function" ? process.getuid() : undefined,
+      },
+    );
     return JSON.parse(readFileSync(fd, "utf8"));
   } finally {
     closeSync(fd);
@@ -209,38 +204,35 @@ function readPrivateRoutingDocument(file: string): unknown {
 export function readSessionRoutingProfile(file: string, expectedOwner: string): RoutingProfile {
   const seen = new Set<string>();
   const read = (path: string, owner: string): RoutingProfile => {
-    if (!owner || seen.has(path) || seen.size >= 32)
-      throw new Error("Invalid or cyclic inherited session routing chain");
+    transition({}, { type: "chainVisit", owner, repeated: seen.has(path), depth: seen.size });
     seen.add(path);
     const document = readPrivateRoutingDocument(path) as any;
-    if (document?.kind !== "inherit") return validateRoutingProfile(document, owner);
-    if (
-      document.version !== 1 ||
-      document.ownerSessionId !== owner ||
-      typeof document.parentFile !== "string" ||
-      !isAbsolute(document.parentFile) ||
-      typeof document.parentOwner !== "string" ||
-      !document.parentOwner ||
-      !Number.isSafeInteger(document.revision) ||
-      document.revision < 0
-    )
-      throw new Error("Invalid inherited session routing descriptor");
-    const parent = read(document.parentFile, document.parentOwner);
-    return validateRoutingProfile({
-      ...parent,
-      ownerSessionId: owner,
-      revision: parent.revision + document.revision,
-    });
+    const decision = transition(
+      {},
+      {
+        type: "descriptor",
+        document,
+        owner,
+        parentAbsolute: typeof document?.parentFile === "string" && isAbsolute(document.parentFile),
+      },
+    ).decision;
+    if (decision.profile) return decision.profile;
+    const parent = read(decision.identity!.file, decision.identity!.owner);
+    return transition(
+      {},
+      {
+        type: "inheritProfile",
+        parent,
+        owner,
+        offset: decision.offset!,
+      },
+    ).decision.profile!;
   };
   return read(file, expectedOwner);
 }
 
 function agentSHBindingPath(agentDir: string, requestId: string): string {
-  if (
-    !isAbsolute(agentDir) ||
-    !/^pi-route-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId)
-  )
-    throw new Error("Invalid private AgentSH routing request identity");
+  transition({}, { type: "bindingPath", absolute: isAbsolute(agentDir), requestId });
   return join(
     agentDir,
     "state",
@@ -259,49 +251,63 @@ export function publishAgentSHRoutingBinding(
 ): void {
   const file = environment[SESSION_ROUTING_FILE_ENV],
     owner = environment[SESSION_ROUTING_OWNER_ENV];
-  if (!file || !owner) throw new Error("Missing owning session binding for AgentSH delegation");
-  readSessionRoutingProfile(file, owner);
+  const identity = transition({}, { type: "publishBinding", file, owner }).decision.identity!;
+  const profile = readSessionRoutingProfile(identity.file, identity.owner);
   const destination = agentSHBindingPath(agentDir, requestId);
-  writePrivateRoutingDocument(destination, { version: 1, ownerSessionId: owner, file });
+  const result = transition({}, { type: "publishBinding", file, owner, profile });
+  for (const effect of result.effects) {
+    if (effect === "publish-binding")
+      writePrivateRoutingDocument(destination, result.decision.descriptor);
+  }
 }
 
 export function releaseAgentSHRoutingBinding(agentDir: string, requestId: string): void {
   try {
-    unlinkSync(agentSHBindingPath(agentDir, requestId));
+    for (const effect of transition({}, { type: "releaseBinding" }).effects) {
+      if (effect === "release-binding") unlinkSync(agentSHBindingPath(agentDir, requestId));
+    }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-      process.stderr.write("[session-routing] Completed request binding cleanup failed\n");
+    const result = transition(
+      {},
+      {
+        type: "bindingReleased",
+        errorCode: (error as NodeJS.ErrnoException).code ?? "unknown",
+      },
+    );
+    for (const effect of result.effects) {
+      if (effect === "warn-cleanup")
+        process.stderr.write("[session-routing] Completed request binding cleanup failed\n");
+    }
   }
 }
 
 function inheritedIdentity(env: Environment): { file: string; owner: string } | undefined {
   const file = env[SESSION_ROUTING_FILE_ENV],
     owner = env[SESSION_ROUTING_OWNER_ENV];
-  if (file === undefined && owner === undefined) {
-    const requestId = env.AGENTSH_SUBAGENT_REQUEST_ID;
-    if (!env.AGENTSH_SUBAGENT_ID || !requestId?.startsWith("pi-route-")) return undefined;
-    const agentDir = env.PI_CODING_AGENT_DIR;
-    if (!agentDir)
-      throw new Error("Bound AgentSH helper has no shared agent directory. Refusing fallback");
-    const binding = readPrivateRoutingDocument(agentSHBindingPath(agentDir, requestId)) as {
-      version?: number;
-      ownerSessionId?: string;
-      file?: string;
-    } | null;
-    if (
-      !binding ||
-      binding.version !== 1 ||
-      typeof binding.ownerSessionId !== "string" ||
-      !binding.ownerSessionId ||
-      typeof binding.file !== "string" ||
-      !isAbsolute(binding.file)
-    )
-      throw new Error("Invalid AgentSH owning-session binding");
-    return { file: binding.file, owner: binding.ownerSessionId };
-  }
-  if (!file || !isAbsolute(file) || !owner)
-    throw new Error("Incomplete inherited session routing identity. Refusing fallback");
-  return { file, owner };
+  const decision = transition(
+    {},
+    {
+      type: "identity",
+      file,
+      owner,
+      absolute: typeof file === "string" && isAbsolute(file),
+      childId: env.AGENTSH_SUBAGENT_ID,
+      requestId: env.AGENTSH_SUBAGENT_REQUEST_ID,
+      agentDir: env.PI_CODING_AGENT_DIR,
+    },
+  ).decision;
+  if (decision.source !== "binding") return decision.identity;
+  const binding = readPrivateRoutingDocument(
+    agentSHBindingPath(env.PI_CODING_AGENT_DIR!, env.AGENTSH_SUBAGENT_REQUEST_ID!),
+  ) as any;
+  return transition(
+    {},
+    {
+      type: "bindingIdentity",
+      binding,
+      absolute: typeof binding?.file === "string" && isAbsolute(binding.file),
+    },
+  ).decision.identity;
 }
 
 export function isInheritedSessionRouting(
@@ -309,7 +315,11 @@ export function isInheritedSessionRouting(
   env: Environment = process.env,
 ): boolean {
   const identity = registry.owners.get(ctx.sessionManager)?.parent ?? inheritedIdentity(env);
-  return identity !== undefined && identity.owner !== ctx.sessionManager.getSessionId();
+  return sessionStep(ctx, {
+    type: "inheritance",
+    identity,
+    sessionId: ctx.sessionManager.getSessionId(),
+  }).decision.inherited!;
 }
 
 /** Bypasses the local registry so an inherited owner's callback cannot recurse. */
@@ -318,41 +328,28 @@ export function readInheritedSessionRoutingProfile(
   env: Environment = process.env,
 ): RoutingProfile | undefined {
   const identity = registry.owners.get(ctx.sessionManager)?.parent ?? inheritedIdentity(env);
-  if (
-    !identity ||
-    identity.owner === ctx.sessionManager.getSessionId() ||
-    registry.overrides!.has(ctx.sessionManager)
-  )
-    return undefined;
-  const local = registry.owners.get(ctx.sessionManager);
-  const profile = local
-    ? readSessionRoutingProfile(local.file, ctx.sessionManager.getSessionId())
-    : readSessionRoutingProfile(identity.file, identity.owner);
-  const previous = registry.seen.get(ctx.sessionManager);
-  if (
-    previous?.ownerSessionId === profile.ownerSessionId &&
-    (profile.revision < previous.revision ||
-      (profile.revision === previous.revision &&
-        (profile.providerId !== previous.providerId || profile.accountId !== previous.accountId)))
-  ) {
-    throw new Error(
-      "Session routing revision regressed or changed without a new revision. Refusing fallback",
-    );
-  }
-  registry.seen.set(ctx.sessionManager, profile);
-  return profile;
+  const decision = sessionStep(ctx, {
+    type: "profileSource",
+    identity,
+    sessionId: ctx.sessionManager.getSessionId(),
+    bypassOwner: true,
+  }).decision;
+  if (decision.source === "none") return undefined;
+  const profile = readSessionRoutingProfile(decision.identity!.file, decision.identity!.owner);
+  return sessionStep(ctx, { type: "observe", profile }).decision.profile;
 }
 
 export function registerSessionRouting(
   ctx: RoutingContext,
   registration: Registration,
 ): () => void {
-  if (!isAbsolute(registration.file))
-    throw new Error("Session routing registration requires an absolute descriptor path");
-  registry.owners.set(ctx.sessionManager, registration);
+  sessionStep(ctx, {
+    type: "register",
+    owner: registration,
+    absolute: isAbsolute(registration.file),
+  });
   return () => {
-    if (registry.owners.get(ctx.sessionManager) === registration)
-      registry.owners.delete(ctx.sessionManager);
+    sessionStep(ctx, { type: "dispose", owner: registration });
   };
 }
 
@@ -361,9 +358,20 @@ export function getSessionRoutingProfile(
   env: Environment = process.env,
 ): RoutingProfile | undefined {
   const owner = registry.owners.get(ctx.sessionManager);
-  if (owner) {
-    const profile = owner.getProfile();
-    return profile === undefined ? undefined : validateRoutingProfile(profile);
+  const source = sessionStep(ctx, {
+    type: "profileSource",
+    sessionId: ctx.sessionManager.getSessionId(),
+    bypassOwner: false,
+  }).decision.source;
+  if (source === "owner") {
+    return transition(
+      {},
+      {
+        type: "requestReady",
+        profile: owner!.getProfile(),
+        registered: false,
+      },
+    ).decision.profile;
   }
   return readInheritedSessionRoutingProfile(ctx, env);
 }
@@ -375,11 +383,14 @@ export async function prepareSessionRoutingRequest(
   const profile = owner?.prepareRequest
     ? await owner.prepareRequest()
     : getSessionRoutingProfile(ctx);
-  if (owner && profile === undefined)
-    throw new Error(
-      "Session routing is not ready or failed. Request blocked without provider/account fallback",
-    );
-  return profile === undefined ? undefined : validateRoutingProfile(profile);
+  return transition(
+    {},
+    {
+      type: "requestReady",
+      profile,
+      registered: owner !== undefined,
+    },
+  ).decision.profile;
 }
 
 export function sessionRoutingEnvironment(
@@ -388,54 +399,47 @@ export function sessionRoutingEnvironment(
 ): Record<string, string> {
   // Bind the immediate session, so future local overrides affect its subtree only.
   const local = registry.owners.get(ctx.sessionManager);
-  if (local) {
-    const profile = getSessionRoutingProfile(ctx, env);
-    if (!profile)
-      throw new Error("Session routing is not ready. Refusing an unbound helper launch");
-    readSessionRoutingProfile(local.file, ctx.sessionManager.getSessionId());
-    return {
-      [SESSION_ROUTING_FILE_ENV]: local.file,
-      [SESSION_ROUTING_OWNER_ENV]: ctx.sessionManager.getSessionId(),
-    };
-  }
-  const inherited = inheritedIdentity(env);
-  if (inherited && inherited.owner !== ctx.sessionManager.getSessionId()) {
-    readSessionRoutingProfile(inherited.file, inherited.owner);
-    return {
-      [SESSION_ROUTING_FILE_ENV]: inherited.file,
-      [SESSION_ROUTING_OWNER_ENV]: inherited.owner,
-    };
-  }
-  const registration = registry.owners.get(ctx.sessionManager);
-  if (!registration) return {};
-  const profile = getSessionRoutingProfile(ctx, env);
-  if (!profile) throw new Error("Session routing is not ready. Refusing an unbound helper launch");
+  const identity = sessionStep(ctx, {
+    type: "environment",
+    sessionId: ctx.sessionManager.getSessionId(),
+    profile: local ? getSessionRoutingProfile(ctx, env) : undefined,
+    identity: local ? undefined : inheritedIdentity(env),
+  }).decision.identity;
+  if (!identity) return {};
+  readSessionRoutingProfile(identity.file, identity.owner);
   return {
-    [SESSION_ROUTING_FILE_ENV]: registration.file,
-    [SESSION_ROUTING_OWNER_ENV]: profile.ownerSessionId,
+    [SESSION_ROUTING_FILE_ENV]: identity.file,
+    [SESSION_ROUTING_OWNER_ENV]: identity.owner,
   };
 }
 
 /** The provider of the session's selected physical model, if it has one. */
 export function physicalSessionProvider(ctx: RoutingContext): string | undefined {
-  const model = ctx.model;
-  const physical = model && model.api !== "pi-virtual" && !virtualProviders.has(model.provider);
-  return physical ? model.provider : undefined;
+  return transition({}, { type: "physicalProvider", model: ctx.model }).decision.provider;
+}
+
+function requestProvider(
+  ctx: RoutingContext,
+  fallback?: string,
+  snapshot?: RoutingProfile,
+): string {
+  const physical = physicalSessionProvider(ctx);
+  return transition(
+    {},
+    {
+      type: "provider",
+      physical,
+      snapshot,
+      profile: physical || snapshot ? undefined : getSessionRoutingProfile(ctx),
+      registered: registry.owners.has(ctx.sessionManager),
+      fallback,
+    },
+  ).decision.provider!;
 }
 
 export function resolveSessionProvider(ctx: RoutingContext, fallbackProvider?: string): string {
-  // The selected model decides the provider. The routing profile only picks an
-  // account and can describe another provider after a model change.
-  const physical = physicalSessionProvider(ctx);
-  if (physical) return physical;
-  const profile = getSessionRoutingProfile(ctx);
-  if (registry.owners.has(ctx.sessionManager) && !profile)
-    throw new Error("Session routing is unavailable. Refusing provider fallback");
-  if (profile) return profile.providerId;
-  if (fallbackProvider && !virtualProviders.has(fallbackProvider)) return fallbackProvider;
-  throw new Error(
-    "No effective physical session provider. Select a provider/model before starting helper work",
-  );
+  // The selected model decides the provider. The routing profile only picks an account.
+  return requestProvider(ctx, fallbackProvider);
 }
 
 /** The session's selected physical model, if it has one. */
@@ -451,16 +455,9 @@ export function resolveSessionPhysicalModelReference(
   snapshot?: RoutingProfile,
 ): { provider: string; id: string } {
   const reference = getConfiguredSessionModelReference(ctx);
-  if (!reference)
-    throw new Error(
-      "The selected virtual model has no physical session role. Refusing helper fallback",
-    );
-  const provider =
-    physicalSessionProvider(ctx) ??
-    (snapshot
-      ? validateRoutingProfile(snapshot).providerId
-      : resolveSessionProvider(ctx, reference.provider));
-  return { provider, id: reference.id };
+  transition({}, { type: "physicalReference", reference });
+  const provider = requestProvider(ctx, reference!.provider, snapshot);
+  return { provider, id: reference!.id };
 }
 
 export function resolveSessionModelSelector(
@@ -468,17 +465,8 @@ export function resolveSessionModelSelector(
   selector: string,
   snapshot?: RoutingProfile,
 ): string {
-  if (typeof selector !== "string" || !selector || /\s/.test(selector))
-    throw new Error("Invalid helper model selector");
-  const slash = selector.indexOf("/");
-  const legacyProvider = slash > 0 ? selector.slice(0, slash) : undefined;
-  const model = slash > 0 ? selector.slice(slash + 1) : selector;
-  if (!model) throw new Error("Helper model ID is required");
-  const provider =
-    physicalSessionProvider(ctx) ??
-    (snapshot
-      ? validateRoutingProfile(snapshot).providerId
-      : resolveSessionProvider(ctx, legacyProvider));
+  const { model, legacyProvider } = transition({}, { type: "selector", selector }).decision;
+  const provider = requestProvider(ctx, legacyProvider, snapshot);
   return `${provider}/${model}`;
 }
 

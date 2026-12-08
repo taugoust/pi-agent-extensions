@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import net from "node:net";
 import { AdmissionLane } from "../idle-context-warning/admission.ts";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { processIdentity } from "./tui-worker-tmux.ts";
 import { createHash } from "node:crypto";
@@ -74,6 +74,73 @@ export function manifestAt(directory: string): TuiWorkerManifest {
     launchMode: "none",
   };
 }
+
+test("turn state stays external to separate linked harness and worker trees", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-turn-wt-"));
+  const repository = join(root, "repo");
+  const harness = join(root, "harness");
+  const workerCwd = join(root, "worker");
+  const originalCwd = process.cwd();
+  const git = (...args: string[]) => execFileSync("git", args, { stdio: "pipe" });
+  let server: TuiWorkerServer | undefined;
+  try {
+    git("init", repository);
+    git(
+      "-C",
+      repository,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Fixture",
+    );
+    git("-C", repository, "worktree", "add", "--detach", harness, "HEAD");
+    git("-C", repository, "worktree", "add", "--detach", workerCwd, "HEAD");
+    const directory = await mkdtemp(join(root, "state-"));
+    const store = new TuiWorkerStore(directory);
+    const manifest = { ...manifestAt(directory), activityCwd: workerCwd };
+    store.writeManifest(manifest);
+    process.chdir(harness);
+    server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      verificationCwd: () => workerCwd,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    const accepted = await server.handle(
+      workerRequest(
+        manifest,
+        { operation: "prompt", message: "Continue", mode: "steer" },
+        "linked-tree-prompt",
+      ),
+    );
+    assert.equal(accepted.ok, true);
+    server.settled({ cwd: workerCwd, assistant: { stopReason: "stop", content: [] } });
+    assert.equal(server.state.phase, "settled");
+    assert.equal(server.manifest.activityCwd, workerCwd);
+    assert.equal(process.cwd(), harness);
+    assert.equal(server.state.lastReport?.startsWith(`${directory}/`), true);
+    assert.equal((readPrivateJson(server.state.lastReport!) as any).cwd, workerCwd);
+    assert.deepEqual(
+      await server.handle(
+        workerRequest(
+          manifest,
+          { operation: "prompt", message: "Continue", mode: "steer" },
+          "linked-tree-prompt",
+        ),
+      ),
+      accepted,
+    );
+  } finally {
+    await server?.close();
+    process.chdir(originalCwd);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("mixed yield and terminal read leave a tool-only delivered outcome complete", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-worker-yield-read-"));

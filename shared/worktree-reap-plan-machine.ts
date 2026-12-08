@@ -26,6 +26,8 @@ export type State =
 export type Event =
   | { type: "inventory"; inventory: OwnedWorktree[] }
   | { type: "remaining"; observations: Observation[]; pathsOnly?: boolean }
+  | { type: "reconcile-scope"; inventory: OwnedWorktree[] }
+  | { type: "audit-inspection"; regularDirectory: boolean; recordedIdentity: boolean }
   | { type: "validate-record"; record: OwnedWorktree; latest?: OwnedWorktree; auditOnly: boolean }
   | { type: "blocked"; record: OwnedWorktree; reason: string }
   | { type: "removed"; record: OwnedWorktree }
@@ -55,6 +57,8 @@ export type Result =
       ok: true;
       state: State;
       save?: OwnedWorktree;
+      inspect?: boolean;
+      scope?: OwnedWorktree[];
       root?: boolean;
       safety?: { active: boolean; retained: false };
     };
@@ -81,6 +85,18 @@ export function identity(record: OwnedWorktree): ReapIdentity {
     path: record.path,
     ...(record.physicalIdentity ? { physicalIdentity: record.physicalIdentity } : {}),
   };
+}
+function reconciliationScope(
+  state: Extract<State, { phase: "planned" }>,
+  inventory: OwnedWorktree[],
+) {
+  const owners = new Set(state.request.ownedSessionIds);
+  return inventory.filter(
+    (row) =>
+      (owners.has(row.ownerSessionId) ||
+        (!!state.request.root && key(row) === key(state.request.root))) &&
+      !state.report.retainedParentWorktrees.some((retained) => same(retained, row)),
+  );
 }
 const reject = (error: string): Result => ({ ok: false, error });
 /** All paths and physical/Git observations are opaque input facts. */
@@ -225,6 +241,10 @@ export function step(state: State, event: Event): Result {
     };
   }
   if (state.phase !== "planned") return reject("Reap inventory is required");
+  if (event.type === "audit-inspection")
+    return { ok: true, state, inspect: event.regularDirectory && event.recordedIdentity };
+  if (event.type === "reconcile-scope")
+    return { ok: true, state, scope: reconciliationScope(state, event.inventory) };
   if (event.type === "default-safety")
     return {
       ok: true,
@@ -261,13 +281,11 @@ export function step(state: State, event: Event): Result {
     report.remainingWorktrees = [...identities.values()];
   }
   if (event.type === "reconcile") {
-    const owners = new Set(state.request.ownedSessionIds);
-    const current = event.observations.filter(
-      ({ record: row }) =>
-        (owners.has(row.ownerSessionId) ||
-          (!!state.request.root && key(row) === key(state.request.root))) &&
-        !report.retainedParentWorktrees.some((retained) => same(retained, row)),
+    const scope = reconciliationScope(
+      state,
+      event.observations.map(({ record }) => record),
     );
+    const current = event.observations.filter(({ record }) => scope.includes(record));
     for (const { record: row, exists } of current) {
       const known = state.records.some((record) => sameIdentity(record, row));
       if (!known || (!event.auditOnly && exists))
