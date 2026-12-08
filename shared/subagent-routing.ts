@@ -12,10 +12,11 @@ import {
   getSessionRoutingProfile,
   routingProfilePath,
   sessionRoutingEnvironment,
-  validateRoutingProfile,
   writeSessionRoutingProfile,
   type RoutingContext,
 } from "./session-routing.ts";
+
+import { transition, type Event, type State } from "./session-routing-machine.ts";
 
 export const SUBAGENT_ROUTING_KEY = "__paeSubagentRoutingV1";
 export const SUBAGENT_ROUTING_ENTRY = "pi-subagent-routing-v1";
@@ -60,18 +61,8 @@ type SelectionContext = RoutingContext & {
 type Environment = Record<string, string>;
 
 export function validateSubagentRoutingSelection(value: unknown): SubagentRoutingSelection | null {
-  if (value === null) return null;
-  // Reuse the session routing validation for the provider and account fields.
-  const profile = validateRoutingProfile({
-    ...(value as SubagentRoutingSelection),
-    version: 1,
-    ownerSessionId: "subagents",
-    revision: 0,
-  });
-  if (profile.accountId !== null && profile.providerId !== NAMED_ACCOUNT_PROVIDER) {
-    throw new Error("unsupported-account-provider");
-  }
-  return { providerId: profile.providerId, accountId: profile.accountId };
+  return transition({}, { type: "selection", value, version: 1, present: true }).decision
+    .selection!;
 }
 
 function latestSelectionEntry(ctx: SelectionContext): any {
@@ -86,9 +77,15 @@ export function readSubagentRoutingSelection(
   ctx: SelectionContext,
 ): SubagentRoutingSelection | null {
   const entry = latestSelectionEntry(ctx);
-  if (!entry) return null;
-  if (entry.data?.version !== 1) throw new Error("invalid-subagent-routing-state");
-  return validateSubagentRoutingSelection(entry.data.selection);
+  return transition(
+    {},
+    {
+      type: "selection",
+      value: entry?.data?.selection,
+      version: entry?.data?.version,
+      present: entry !== undefined,
+    },
+  ).decision.selection!;
 }
 
 /**
@@ -103,11 +100,6 @@ export function frozenSelectionBranch(ctx: SelectionContext): () => readonly any
     data: { version: 1, selection },
   };
   return () => [entry];
-}
-
-function providerOf(model: string | undefined): string | undefined {
-  const slash = model?.indexOf("/") ?? -1;
-  return slash > 0 ? model!.slice(0, slash) : undefined;
 }
 
 /**
@@ -154,15 +146,21 @@ export function subagentRoutingEnvironment(
   model: string | undefined,
   agentDir: string,
 ): Environment {
-  const provider = providerOf(model);
   const selection = readSubagentRoutingSelection(ctx);
-  if (selection && provider === selection.providerId) {
-    return launchRoutingEnvironment(ctx, selection, agentDir);
+  let decision = transition({}, { type: "childRoute", selection, model }).decision;
+  if (decision.route === "selection") return launchRoutingEnvironment(ctx, selection!, agentDir);
+  if (decision.route === "probe") {
+    decision = transition(
+      {},
+      {
+        type: "childRoute",
+        selection,
+        model,
+        sessionProvider: sessionProviderOrUndefined(ctx),
+      },
+    ).decision;
   }
-  if (provider) {
-    const sessionProvider = sessionProviderOrUndefined(ctx);
-    if (sessionProvider !== undefined && sessionProvider !== provider) return {};
-  }
+  if (decision.route === "default") return {};
   // An unready or broken session profile still fails closed here.
   return sessionRoutingEnvironment(ctx);
 }
@@ -178,13 +176,10 @@ export function subagentRequestRoutingEnvironment(
   agentDir: string,
 ): Environment {
   const selection = readSubagentRoutingSelection(ctx);
-  if (!selection || models.length === 0) return sessionRoutingEnvironment(ctx);
-  const providers = new Set(models.map((model) => model?.split("/")[0]));
-  if (providers.has(selection.providerId) && providers.size > 1) {
-    throw new Error("Split this AgentSH launch by provider to preserve subagent account routing");
-  }
-  if (providers.size > 1) return sessionRoutingEnvironment(ctx);
-  return subagentRoutingEnvironment(ctx, models[0], agentDir);
+  const decision = transition({}, { type: "requestRoute", selection, models }).decision;
+  return decision.route === "session"
+    ? sessionRoutingEnvironment(ctx)
+    : subagentRoutingEnvironment(ctx, models[0], agentDir);
 }
 
 async function assertKnownSelection(
@@ -192,22 +187,41 @@ async function assertKnownSelection(
   sessionId: string,
   selection: SubagentRoutingSelection,
 ): Promise<void> {
-  const knownProvider = ctx.modelRegistry
-    .getAll()
-    .some((model) => model.provider === selection.providerId && model.api !== "pi-virtual");
-  if (!knownProvider) throw new Error("unknown-provider");
-  if (selection.accountId === null) return;
+  const decision = transition(
+    {},
+    {
+      type: "knownSelection",
+      catalog: ctx.modelRegistry.getAll(),
+      selection,
+    },
+  ).decision;
+  if (decision.route === "default") return;
 
   const globals = globalThis as unknown as Record<string, unknown>;
   const accounts = globals[ACCOUNT_CONTROLS_KEY] as AccountControlsService | undefined;
-  if (!accounts) throw new Error("account-controls-unavailable");
-  const snapshot = await accounts.getSnapshot({
+  if (!accounts)
+    transition(
+      {},
+      {
+        type: "knownAccount",
+        available: false,
+        accountId: selection.accountId,
+        accounts: [],
+      },
+    );
+  const snapshot = await accounts!.getSnapshot({
     sessionId,
     providerId: NAMED_ACCOUNT_PROVIDER,
   });
-  if (!snapshot.accounts.some((account) => account.id === selection.accountId)) {
-    throw new Error("unknown-account");
-  }
+  transition(
+    {},
+    {
+      type: "knownAccount",
+      available: true,
+      accounts: snapshot.accounts,
+      accountId: selection.accountId,
+    },
+  );
 }
 
 function describeSelection(selection: SubagentRoutingSelection | null): string {
@@ -234,16 +248,21 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
   const globals = globalThis as unknown as Record<string, unknown>;
   const serviceEpoch = randomUUID();
   let context: ExtensionContext | undefined;
-  let seenEntry: unknown;
-  let revision = 0;
+  let state: State = { revision: 0 };
+  function dispatch(event: Event) {
+    const result = transition(state, event);
+    state = result.state;
+    return result;
+  }
 
   function currentContext(sessionId: string): ExtensionContext {
-    if (globals[SUBAGENT_ROUTING_KEY] !== service) throw new Error("stale-service");
-    const live = context?.sessionManager.getSessionId();
-    if (!context || live !== sessionId || service.sessionId !== sessionId) {
-      throw new Error("stale-session");
-    }
-    return context;
+    dispatch({
+      type: "serviceAccess",
+      active: globals[SUBAGENT_ROUTING_KEY] === service,
+      liveSessionId: context?.sessionManager.getSessionId(),
+      sessionId,
+    });
+    return context!;
   }
 
   // The revision moves whenever the latest entry changes, including tree navigation.
@@ -251,11 +270,8 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
     const ctx = currentContext(sessionId);
     const entry = latestSelectionEntry(ctx);
     const selection = readSubagentRoutingSelection(ctx);
-    if (entry !== seenEntry) {
-      seenEntry = entry;
-      revision += 1;
-    }
-    return { protocol: 1, sessionId, serviceEpoch, revision, selection };
+    dispatch({ type: "branch", entry });
+    return { protocol: 1, sessionId, serviceEpoch, revision: state.revision!, selection };
   }
 
   const service: SubagentRoutingService = {
@@ -270,11 +286,25 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
     async set(request) {
       const ctx = currentContext(request?.expectedSessionId);
       const assertUnchanged = () => {
-        if (currentContext(request.expectedSessionId) !== ctx) throw new Error("stale-session");
-        if (request.expectedServiceEpoch !== serviceEpoch) throw new Error("stale-service");
-        if (snapshot(request.expectedSessionId).revision !== request.expectedRevision) {
-          throw new Error("stale-selection");
-        }
+        currentContext(request.expectedSessionId);
+        dispatch({
+          type: "serviceAccess",
+          active: globals[SUBAGENT_ROUTING_KEY] === service,
+          liveSessionId: context?.sessionManager.getSessionId(),
+          sessionId: request.expectedSessionId,
+          context: ctx,
+          expectedEpoch: request.expectedServiceEpoch,
+        });
+        snapshot(request.expectedSessionId);
+        dispatch({
+          type: "serviceAccess",
+          active: globals[SUBAGENT_ROUTING_KEY] === service,
+          liveSessionId: context?.sessionManager.getSessionId(),
+          sessionId: request.expectedSessionId,
+          context: ctx,
+          expectedEpoch: request.expectedServiceEpoch,
+          expectedRevision: request.expectedRevision,
+        });
       };
 
       assertUnchanged();
@@ -298,15 +328,20 @@ export function registerSubagentRoutingControls(pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
     context = ctx;
     service.sessionId = ctx.sessionManager.getSessionId();
-    seenEntry = undefined;
-    revision += 1;
+    dispatch({ type: "serviceStart", sessionId: service.sessionId, serviceEpoch, context: ctx });
     globals[SUBAGENT_ROUTING_KEY] = service;
   });
 
   pi.on("session_shutdown", async () => {
     context = undefined;
     service.sessionId = "";
-    if (globals[SUBAGENT_ROUTING_KEY] === service) delete globals[SUBAGENT_ROUTING_KEY];
+    const result = dispatch({
+      type: "serviceStop",
+      active: globals[SUBAGENT_ROUTING_KEY] === service,
+    });
+    for (const effect of result.effects) {
+      if (effect === "remove-service") delete globals[SUBAGENT_ROUTING_KEY];
+    }
   });
 
   pi.registerCommand("subagent-provider", {

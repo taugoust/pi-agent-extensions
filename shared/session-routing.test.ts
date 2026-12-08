@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import {
   writeInheritedSessionRoutingProfile,
@@ -351,6 +352,55 @@ test(
     );
   },
 );
+
+test("absolute routing identity survives separate linked harness and worker worktrees", (t) => {
+  const dir = fixture(t),
+    harness = join(dir, "harness"),
+    worker = join(dir, "worker");
+  const git = (...args: string[]) => execFileSync("git", args, { stdio: "pipe" });
+  git("init", harness);
+  git(
+    "-C",
+    harness,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  git("-C", harness, "worktree", "add", "--detach", worker);
+  const file = routingProfilePath(join(harness, "agent"), "root");
+  const env = { PI_SESSION_ROUTING_FILE: file, PI_SESSION_ROUTING_OWNER_SESSION: "root" };
+  const original = process.cwd();
+  try {
+    process.chdir(harness);
+    writeSessionRoutingProfile(file, profile("root", "openai", "Work", 2));
+    const requestId = "pi-route-11111111-1111-4111-8111-111111111111";
+    publishAgentSHRoutingBinding(join(harness, "agent"), requestId, env);
+    process.chdir(worker);
+    assert.deepEqual(
+      getSessionRoutingProfile(context("worker"), env),
+      profile("root", "openai", "Work", 2),
+    );
+    assert.deepEqual(sessionRoutingEnvironment(context("worker"), env), env);
+    assert.deepEqual(
+      getSessionRoutingProfile(context("agentsh-worker"), {
+        AGENTSH_SUBAGENT_ID: "worker",
+        AGENTSH_SUBAGENT_REQUEST_ID: requestId,
+        PI_CODING_AGENT_DIR: join(harness, "agent"),
+      }),
+      profile("root", "openai", "Work", 2),
+    );
+    releaseAgentSHRoutingBinding(join(harness, "agent"), requestId);
+  } finally {
+    process.chdir(original);
+  }
+});
 
 test("parent descriptors reject cycles, owner substitution and unsafe revision overflow", (t) => {
   const dir = fixture(t),

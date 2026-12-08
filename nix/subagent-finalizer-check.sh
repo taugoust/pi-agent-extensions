@@ -22,4 +22,5 @@ tsc \
 cp "$FIXTURES/test.mjs" "$workdir/test.mjs"
 
 node "$workdir/test.mjs" "$outdir"
+node "$FIXTURES/finalizer-machine.test.mjs" "$outdir"
 touch "$out"

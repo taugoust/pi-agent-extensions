@@ -10,7 +10,8 @@ cp "$SOURCE_ROOT"/memory/*.ts "$srcdir/memory/"
 cp "$SOURCE_ROOT/shared/extension-defaults.ts" \
   "$SOURCE_ROOT/shared/extension-config-manifest.json" \
   "$SOURCE_ROOT/shared/model-tiers.ts" \
-  "$SOURCE_ROOT/shared/session-routing.ts" "$srcdir/shared/"
+  "$SOURCE_ROOT/shared/session-routing.ts" \
+  "$SOURCE_ROOT/shared/session-routing-machine.ts" "$srcdir/shared/"
 printf '%s\n' '{"type":"module"}' >"$srcdir/package.json"
 
 substituteInPlace "$srcdir/shared/extension-defaults.ts" \
