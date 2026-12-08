@@ -29,11 +29,7 @@ import {
   hasGoalContractPublication,
   hasInactiveGoalContextContract,
 } from "./goal-contract.js";
-import {
-  appendGoalPromptMarker,
-  extractContinuationMarker,
-  extractGoalPromptMarker,
-} from "./markers.js";
+import { appendGoalPromptMarker } from "./markers.js";
 import {
   type ActiveGoal,
   clearLegacyPersistedGoal,
@@ -43,7 +39,38 @@ import {
 } from "./persistence.js";
 import { archiveGoal } from "./history.js";
 import { buildContinuePrompt, type GoalStatus } from "./prompts.js";
-import { nextToolFreeRepeatState, resetGoalSafetyEpoch } from "./safety.js";
+import { resetGoalSafetyEpoch } from "./safety.js";
+import { step as stepGoalPolicy } from "./goal-policy-machine.ts";
+import {
+  step as stepGoalBoundary,
+  type Event as GoalBoundaryEvent,
+} from "./goal-boundary-machine.ts";
+import {
+  step as stepGoalRun,
+  type State as GoalRunState,
+  type Event as GoalRunEvent,
+  type BudgetWrapUp,
+  type RecoveryKind as GoalRecoveryKind,
+  type RunOrigin as GoalRunOrigin,
+  type Recovery as GoalRecovery,
+  type CompletedRun as CompletedGoalRun,
+} from "./goal-run-machine.ts";
+export type {
+  BudgetWrapUp,
+  RecoveryKind as GoalRecoveryKind,
+  RunOrigin as GoalRunOrigin,
+  Recovery as GoalRecovery,
+  CompletedRun as CompletedGoalRun,
+} from "./goal-run-machine.ts";
+import {
+  step as stepPrompt,
+  GOAL_CONTINUATION_MESSAGE_TYPE,
+  type Event as PromptEvent,
+  type PendingGoalPrompt,
+  type PendingNonGoalInput,
+  type ContinuationTicket,
+} from "./prompt-machine.ts";
+export { GOAL_CONTINUATION_MESSAGE_TYPE, type ContinuationTicket } from "./prompt-machine.ts";
 
 export { queueGoalSafetyReset, resetGoalSafetyEpoch } from "./safety.js";
 
@@ -54,6 +81,7 @@ import {
 } from "./settings.js";
 import { assertGoalToolsAvailable, goalToolsAvailable } from "./tool-policy.js";
 import { type GoalWait, type GoalWake, GoalWaitTimer } from "./wait.js";
+import { step as stepGoalWait, type State as GoalWaitState } from "./goal-wait-machine.ts";
 import { WorkflowMutex, type WorkflowMutexOwner } from "./workflow-mutex.js";
 import {
   applyPrEvent,
@@ -70,39 +98,6 @@ export {
   GOAL_TOOL_NAMES,
   GOAL_WAIT_TOOL,
 } from "./tool-policy.js";
-
-export interface ContinuationTicket {
-  goalId: string;
-  activationId?: string;
-  iteration: number;
-  marker: string;
-  prompt: string;
-}
-
-export interface BudgetWrapUp {
-  goalId: string;
-  activationId?: string;
-  delivered: boolean;
-}
-
-export type GoalRecoveryKind = "provider_retry" | "compaction_retry";
-
-export type GoalRunOrigin = "manual" | "automatic";
-
-export interface GoalRecovery {
-  goalId: string;
-  activationId?: string;
-  kind: GoalRecoveryKind;
-  automaticOwner: boolean;
-  errorMessage?: string;
-}
-
-export interface CompletedGoalRun {
-  goalId?: string | null;
-  activationId?: string;
-  origin?: GoalRunOrigin;
-  toolAttempted: boolean;
-}
 
 export type GoalStopRequest =
   | { kind: "explicit_pause"; expectedGoalId: string }
@@ -223,28 +218,10 @@ interface PendingGoalContract {
   publicationId: string;
 }
 
-interface PendingGoalPrompt {
-  goalId: string;
-  activationId?: string;
-  resetSafetyEpoch: boolean;
-  fingerprint: string;
-  prompt: string;
-}
-
-interface PendingNonGoalInput {
-  behavior: "steer" | "followUp";
-  fingerprint: string;
-  resetSafetyEpoch: boolean;
-}
-
-const MAX_CANCELLED_CONTINUATION_PROMPTS = 20;
-const MAX_PENDING_GOAL_PROMPTS = 20;
 const MAX_TOKEN_BUDGET = 1_000_000;
 type GoalStateEntry = { type?: string; customType?: string; data?: { goal?: ActiveGoal | null } };
 type GoalStateBranch = { getBranch?: () => GoalStateEntry[] };
-const MAX_PENDING_NON_GOAL_INPUTS = 20;
 const BUDGET_WRAP_UP_MESSAGE_TYPE = "goal-budget-wrap-up";
-export const GOAL_CONTINUATION_MESSAGE_TYPE = "goal-continuation";
 const BUDGET_WRAP_UP_PROMPT = [
   "The active /goal token budget is exhausted.",
   "Stop substantive work and do not call substantive tools.",
@@ -256,14 +233,10 @@ const BUDGET_WRAP_UP_PROMPT = [
   "Budget exhaustion is not completion.",
 ].join(" ");
 export { isContradictoryCompletionSummary } from "./completion-summary.ts";
-// One instance belongs to one extension factory. It owns all mutable session state
-// and the cross-cutting invariants used by command and lifecycle orchestration.
-// Keep this state machine cohesive despite its size: prompt ownership, continuation,
-// budget, safety, and external-wait transitions share ordering-sensitive invariants.
-// Tool availability and generic wait-timer mechanics are delegated to focused collaborators.
-// Cohesion justification: Goal transitions, continuation and wait ownership, and budget/retry
-// recovery share one generation-guarded runtime; separating them further would
-// duplicate stale-turn, timer, and persistence invariants across modules.
+// One instance belongs to one extension factory. Reducers decide prompt ownership,
+// wait admission, run classification, safety and lifecycle transitions. This shell
+// observes the session, applies their state, and performs ordered delivery,
+// accounting, persistence, timer, abort and presentation effects.
 export class GoalRuntime {
   settings: GoalSettings = DEFAULT_GOAL_SETTINGS;
   settingsLoadIssue?: GoalSettingsLoadIssue;
@@ -277,13 +250,8 @@ export class GoalRuntime {
       // A stable identity is not an execution lease. Revoke every queued owner
       // and captured timer before exposing a different activation.
       this.clearGoalWaitTimer();
-      this.cancelContinuationWork();
-      for (const [marker, pending] of this.pendingGoalPromptMarkers) {
-        this.rememberCancelledGoalPromptMarker(marker, pending.prompt);
-      }
-      this.pendingGoalPromptMarkers.clear();
-      this.claimedGoalPromptMarkers.clear();
-      this.claimedContinuationMarkers.clear();
+      this.clearContinuationDispatchTimer();
+      this.promptStep({ type: "revoke_activation" });
       this.clearGoalRecovery();
       this.clearBudgetWrapUp();
       this.clearTerminalDetails();
@@ -301,12 +269,7 @@ export class GoalRuntime {
   completionStatusTimer?: NodeJS.Timeout;
   private continuationDispatchTimer?: NodeJS.Timeout;
   private readonly goalWaitTimer = new GoalWaitTimer();
-  private goalWaitDeadlineRetry?: {
-    goalId: string;
-    resumeAt: number;
-    retryAt?: number;
-    exhausted: boolean;
-  };
+  private goalWaitState: GoalWaitState = {};
   continuationIntent?: ContinuationTicket;
   continuationDelivery?: ContinuationTicket;
   goalRecovery?: GoalRecovery;
@@ -441,73 +404,150 @@ export class GoalRuntime {
     });
   }
 
+  private goalRunState(): GoalRunState {
+    return {
+      activeGoal: this.activeGoal,
+      goalRecovery: this.goalRecovery,
+      budgetWrapUp: this.budgetWrapUp,
+      agentRunGoalId: this.agentRunGoalId,
+      agentRunActivationId: this.agentRunActivationId,
+      agentRunOrigin: this.agentRunOrigin,
+      agentRunToolAttempted: this.agentRunToolAttempted,
+      guardAbortGoalId: this.guardAbortGoalId,
+      staleGoalToolCallsBlocked: this.staleGoalToolCallsBlocked,
+    };
+  }
+
+  goalPromptBoundary(event: GoalBoundaryEvent) {
+    return stepGoalBoundary(this.goalRunState(), event).plan;
+  }
+
+  private applyGoalRunState(state: GoalRunState) {
+    this.goalRecovery = state.goalRecovery;
+    this.budgetWrapUp = state.budgetWrapUp;
+    this.agentRunGoalId = state.agentRunGoalId;
+    this.agentRunActivationId = state.agentRunActivationId;
+    this.agentRunOrigin = state.agentRunOrigin;
+    this.agentRunToolAttempted = state.agentRunToolAttempted;
+    this.guardAbortGoalId = state.guardAbortGoalId;
+    this.staleGoalToolCallsBlocked = state.staleGoalToolCallsBlocked ?? false;
+  }
+
+  private goalRunDecision(event: GoalRunEvent) {
+    const result = stepGoalRun(this.goalRunState(), event);
+    if (result.accepted) this.applyGoalRunState(result.state);
+    return result;
+  }
+
   hasActiveBudgetWrapUp() {
-    return (
-      this.activeGoal?.status === "budget_limited" &&
-      this.budgetWrapUp?.goalId === this.activeGoal.id &&
-      this.budgetWrapUp.activationId === (this.activeGoal.activationId ?? this.activeGoal.id) &&
-      this.budgetWrapUp.delivered
-    );
+    return this.goalRunDecision({ type: "has_active_budget_wrap_up" }).value === true;
   }
 
   hasActiveGoalRecovery() {
-    return Boolean(
-      this.activeGoal &&
-      this.goalRecovery?.goalId === this.activeGoal.id &&
-      this.goalRecovery.activationId === activationIdOf(this.activeGoal),
-    );
+    return this.goalRunDecision({ type: "has_active_recovery" }).value === true;
   }
 
   beginAgentRun(goalId: string | null | undefined, origin: GoalRunOrigin | undefined) {
-    this.agentRunGoalId = goalId;
-    this.agentRunActivationId = stepGoalLifecycle(undefined, {
-      type: "run_activation",
-      goalId,
-      active: this.activeGoal,
-    });
-    this.agentRunOrigin = origin;
-    this.agentRunToolAttempted = false;
+    this.goalRunDecision({ type: "begin", goalId, origin });
   }
 
   beginRecoveryRunIfNeeded() {
-    if (this.agentRunGoalId !== undefined || !this.activeGoal) return;
-    const recovery = this.goalRecovery;
-    const recoversActiveGoal =
-      recovery &&
-      recovery.goalId === this.activeGoal.id &&
-      recovery.activationId === activationIdOf(this.activeGoal);
-    if (!recoversActiveGoal) return;
-    this.beginAgentRun(recovery.goalId, recovery.automaticOwner ? "automatic" : "manual");
+    this.goalRunDecision({ type: "begin_recovery" });
   }
 
   markAgentToolAttempted() {
-    if (this.agentRunGoalId !== undefined) this.agentRunToolAttempted = true;
+    this.goalRunDecision({ type: "tool_attempted" });
   }
 
   finishAgentRun(): CompletedGoalRun {
-    const run = {
-      goalId: this.agentRunGoalId,
-      activationId: this.agentRunActivationId,
-      origin: this.agentRunOrigin,
-      toolAttempted: this.agentRunToolAttempted,
-    };
-    this.clearAgentRun();
-    return run;
+    const result = this.goalRunDecision({ type: "finish" });
+    return result.accepted ? (result.value as CompletedGoalRun) : { toolAttempted: false };
   }
 
   clearAgentRun() {
-    this.agentRunGoalId = undefined;
-    this.agentRunActivationId = undefined;
-    this.agentRunOrigin = undefined;
-    this.agentRunToolAttempted = false;
+    this.goalRunDecision({ type: "clear_run" });
+  }
+
+  prepareGoalPromptBoundary() {
+    this.goalRunDecision({ type: "before_prompt" });
+  }
+
+  isBudgetLimitedCompactionRetry(willRetry: unknown) {
+    return (
+      this.goalRunDecision({ type: "budget_limited_compaction_retry", willRetry }).value === true
+    );
+  }
+
+  isBudgetLimitedGoal() {
+    return this.goalRunDecision({ type: "budget_limited_goal" }).value === true;
+  }
+
+  isOwnedContinuationStart(goalId: string | undefined, workflowOwned: boolean) {
+    return (
+      this.goalRunDecision({ type: "continuation_start_owned", goalId, workflowOwned }).value ===
+      true
+    );
+  }
+
+  hasActiveGoalWait() {
+    return this.goalRunDecision({ type: "active_goal_waiting" }).value === true;
+  }
+
+  clearGuardForActiveGoal() {
+    return this.goalRunDecision({ type: "clear_guard_for_active_goal" }).value === true;
+  }
+
+  isCurrentOwnedGoalPrompt(goalId: string, workflowOwned: boolean) {
+    return (
+      this.goalRunDecision({ type: "owned_goal_prompt_current", goalId, workflowOwned }).value ===
+      true
+    );
+  }
+
+  ownedGoalPromptNeedsBaseline(goalId: string) {
+    return (
+      this.goalRunDecision({ type: "owned_goal_prompt_baseline_required", goalId }).value === true
+    );
+  }
+
+  nonGoalFollowUpGoalId() {
+    return this.goalRunDecision({ type: "non_goal_follow_up_goal" }).value as string | null;
+  }
+
+  pausedGoalContextGuard() {
+    return this.goalRunDecision({ type: "paused_context_guard" }).value === true;
+  }
+
+  goalToolCallBudgetGuard(toolName: string) {
+    return this.goalRunDecision({ type: "tool_call_budget_guard", toolName }).value === true;
+  }
+
+  goalToolCallStaleGuard() {
+    return this.goalRunDecision({ type: "tool_call_stale_guard" }).value === true;
+  }
+
+  shouldQueueGoalBudgetWrapUp() {
+    return this.goalRunDecision({ type: "tool_execution_end_wrap_up" }).value === true;
+  }
+
+  goalAgentStartGuard(queuedFollowUp = false) {
+    return this.goalRunDecision({ type: "agent_start_guard", queuedFollowUp }).value === true;
+  }
+
+  shouldHandleGoalBudgetWrapUpAtAgentEnd() {
+    return this.goalRunDecision({ type: "agent_end_wrap_up" }).value === true;
+  }
+
+  isActiveGoalUnowned(workflowOwned: boolean) {
+    return this.goalRunDecision({ type: "active_goal_unowned", workflowOwned }).value === true;
   }
 
   reclassifyAgentRunAsManual() {
-    if (this.agentRunGoalId !== undefined) this.agentRunOrigin = "manual";
+    this.goalRunDecision({ type: "manual" });
   }
 
   isAutomaticRunForGoal(goalId: string) {
-    return this.agentRunGoalId === goalId && this.agentRunOrigin === "automatic";
+    return this.goalRunDecision({ type: "automatic_for_goal", goalId }).value === true;
   }
 
   recordGoalUsage(
@@ -520,51 +560,68 @@ export class GoalRuntime {
     return true;
   }
 
-  requestContinuation(goal: ActiveGoal) {
-    if (!this.ownsWorkflow(goal)) return false;
-    if (goal.waiting || this.hasContinuationWorkForGoal(goal.id)) return false;
-    const marker = continuationMarker(goal);
-    this.continuationIntent = {
-      goalId: goal.id,
-      activationId: goal.activationId ?? goal.id,
-      iteration: goal.iteration,
-      marker,
-      prompt: buildContinuePrompt(goal, marker),
+  private promptState() {
+    return {
+      activeGoal: this.activeGoal,
+      continuationIntent: this.continuationIntent,
+      continuationDelivery: this.continuationDelivery,
+      pendingGoalPromptMarkers: this.pendingGoalPromptMarkers,
+      claimedGoalPromptMarkers: this.claimedGoalPromptMarkers,
+      cancelledGoalPromptMarkers: this.cancelledGoalPromptMarkers,
+      cancelledContinuationMarkers: this.cancelledContinuationMarkers,
+      claimedContinuationMarkers: this.claimedContinuationMarkers,
+      pendingNonGoalInputs: this.pendingNonGoalInputs,
     };
-    return true;
+  }
+
+  private promptStep(event: PromptEvent) {
+    const result = stepPrompt(this.promptState(), event);
+    const { activeGoal: _goal, ...next } = result.state;
+    Object.assign(this, next);
+    return result;
+  }
+
+  requestContinuation(goal: ActiveGoal) {
+    const marker = continuationMarker(goal);
+    return this.promptStep({
+      type: "request",
+      ownsWorkflow: this.ownsWorkflow(goal),
+      waiting: Boolean(goal.waiting),
+      ticket: {
+        goalId: goal.id,
+        activationId: goal.activationId ?? goal.id,
+        iteration: goal.iteration,
+        marker,
+        prompt: buildContinuePrompt(goal, marker),
+      },
+    }).accepted;
   }
 
   dispatchContinuationIfSettled(ctx: StatusContext) {
-    // Pi waits for the agent to go idle before it exits, so a quitting Pi starts no new turn.
-    if (processIsQuitting()) return false;
-    const intent = this.continuationIntent;
-    if (!this.ownsWorkflow()) {
-      this.cancelContinuationWork();
-      return false;
-    }
-    if (!intent) return false;
-    if (this.activeGoal?.status === "active" && !this.goalToolsAvailable()) {
+    const event: PromptEvent = {
+      type: "dispatch",
+      quitting: processIsQuitting(),
+      ownsWorkflow: this.ownsWorkflow(),
+      toolsAvailable: this.goalToolsAvailable(),
+      idle: ctx.isIdle?.() === true,
+      pendingMessages: hasPendingMessages(ctx),
+      limited: false,
+    };
+    // Admission precedes safety effects. Commit only after those effects permit delivery.
+    const admission = stepPrompt(this.promptState(), event);
+    if (admission.reason === "tools_unavailable") {
       this.pauseGoalForUnavailableTools(ctx);
       return false;
     }
-    if (
-      !this.activeGoal ||
-      this.activeGoal.id !== intent.goalId ||
-      (this.activeGoal.activationId ?? this.activeGoal.id) !== intent.activationId ||
-      this.activeGoal.status !== "active" ||
-      this.activeGoal.waiting
-    ) {
-      this.continuationIntent = undefined;
-      return false;
+    if (admission.accepted || admission.reason === "busy") {
+      if (this.enforceAutomaticTurnLimit(ctx, false) || this.enforceNoProgressLimit(ctx))
+        return false;
     }
-    if (this.enforceAutomaticTurnLimit(ctx, false) || this.enforceNoProgressLimit(ctx)) {
-      return false;
-    }
-    if (ctx.isIdle?.() !== true || hasPendingMessages(ctx)) return false;
-
+    const result = this.promptStep(event);
+    if (result.reason === "unowned") this.clearContinuationDispatchTimer();
+    if (!result.accepted) return false;
+    const intent = result.value as ContinuationTicket;
     this.clearContinuationDispatchTimer();
-    this.continuationIntent = undefined;
-    this.continuationDelivery = intent;
     try {
       this.pi.sendMessage(
         {
@@ -577,34 +634,31 @@ export class GoalRuntime {
       );
       return true;
     } catch (error) {
-      if (this.continuationDelivery?.marker === intent.marker) {
-        this.continuationDelivery = undefined;
-      }
-      const intentStillActive =
-        this.activeGoal?.id === intent.goalId &&
-        activationIdOf(this.activeGoal) === intent.activationId &&
-        this.activeGoal.status === "active";
-      if (intentStillActive) {
-        this.continuationIntent = intent;
-      }
+      this.promptStep({ type: "send_failed", ticket: intent });
       notifyWhenSessionAlive(ctx, `Goal prompt failed: ${formatError(error)}`, "error");
       return false;
     }
   }
 
   hasContinuationWorkForGoal(goalId: string) {
-    return (
-      this.continuationIntent?.goalId === goalId || this.continuationDelivery?.goalId === goalId
-    );
+    return this.promptStep({ type: "has_work", goalId }).accepted;
   }
 
   enterGoalWait(ctx: StatusContext, goalId: string, waiting: GoalWait) {
     this.prContext = ctx;
     const goal = this.activeGoal;
-    if (!goal || goal.id !== goalId || goal.status !== "active" || !this.ownsWorkflow(goal)) {
-      return undefined;
-    }
-    if (goal.waiting?.reason === waiting.reason && goal.waiting?.resumeAt === waiting.resumeAt) {
+    const enterEvent = {
+      type: "enter_wait" as const,
+      goal: goal ? { id: goal.id, status: goal.status, waiting: goal.waiting } : undefined,
+      goalId,
+      workflowOwned: Boolean(goal && this.ownsWorkflow(goal)),
+      waiting,
+      now: Date.now(),
+    };
+    const entry = stepGoalWait(this.goalWaitState, enterEvent);
+    if (!entry.accepted || !goal) return undefined;
+    this.goalWaitState = entry.state;
+    if (!entry.changed) {
       // A repeat must neither postpone the deadline nor re-arm an exhausted retry.
       this.cancelContinuationWork();
       return goal;
@@ -613,12 +667,9 @@ export class GoalRuntime {
     this.cancelContinuationWork();
     this.clearGoalRecoveryForGoal(goal.id);
     this.clearGoalWaitTimer();
-    this.activeGoal = {
-      ...goal,
-      waiting,
-      activeStartedAt: undefined,
-      updatedAt: Date.now(),
-    };
+    const applied = stepGoalWait(entry.state, { ...enterEvent, now: Date.now() });
+    this.goalWaitState = applied.state;
+    this.activeGoal = { ...goal, ...applied.goalPatch! };
     this.persistGoal(this.activeGoal);
     this.updateStatus(ctx, this.activeGoal);
     this.restoreGoalWaitTimer(ctx);
@@ -631,20 +682,23 @@ export class GoalRuntime {
     wake: Omit<GoalWake, "at"> = { reason: "explicit_resume" },
   ) {
     const goal = this.activeGoal;
-    const waitingActiveGoal =
-      goal &&
-      goal.id === goalId &&
-      goal.status === "active" &&
-      this.ownsWorkflow(goal) &&
-      goal.waiting;
-    if (!waitingActiveGoal) return false;
-    this.clearGoalWaitTimer();
-    const { waiting: _waiting, ...nextGoal } = goal;
     const now = Date.now();
+    const consumed = stepGoalWait(this.goalWaitState, {
+      type: "consume_wait",
+      goal: goal ? { id: goal.id, status: goal.status, waiting: goal.waiting } : undefined,
+      goalId,
+      workflowOwned: Boolean(goal && this.ownsWorkflow(goal)),
+      preserveAttempt: wake.reason === "deadline",
+      now,
+      wake,
+    });
+    if (!consumed.accepted || !goal) return false;
+    this.goalWaitState = consumed.state;
+    this.clearGoalWaitTimer(wake.reason === "deadline");
+    const { waiting: _waiting, ...nextGoal } = goal;
     checkpointGoalActiveTime(nextGoal, now, true);
-    nextGoal.updatedAt = now;
-    const customType = wake.customType ? { customType: wake.customType.slice(0, 128) } : {};
-    nextGoal.lastWake = { at: now, reason: wake.reason, ...customType };
+    const { waiting: _clearedWaiting, ...clearPatch } = consumed.goalPatch;
+    Object.assign(nextGoal, clearPatch);
     this.activeGoal = nextGoal;
     this.persistGoal(this.activeGoal);
     this.updateStatus(ctx, this.activeGoal);
@@ -656,51 +710,74 @@ export class GoalRuntime {
     this.syncPrWatchers();
     this.clearGoalWaitTimer();
     const goal = this.activeGoal;
-    if (!this.ownsWorkflow(goal)) return false;
-    const resumeAt = goal?.status === "active" ? goal.waiting?.resumeAt : undefined;
-    if (!goal || resumeAt === undefined) return false;
-    this.scheduleGoalWaitTimer(ctx, goal.id, resumeAt);
+    const restore = stepGoalWait(this.goalWaitState, {
+      type: "restore_timer",
+      goal: goal ? { id: goal.id, status: goal.status, waiting: goal.waiting } : undefined,
+      workflowOwned: this.ownsWorkflow(goal),
+    });
+    if (!restore.accepted || !goal || restore.resumeAt === undefined) return false;
+    this.scheduleGoalWaitTimer(ctx, goal.id, restore.resumeAt);
     return true;
   }
 
   dispatchDueGoalWait(ctx: StatusContext) {
     const goal = this.activeGoal;
-    if (!this.ownsWorkflow(goal)) return false;
-    const waiting = goal?.status === "active" ? goal.waiting : undefined;
-    const resumeAt = waiting?.resumeAt;
-    if (!goal || !waiting || resumeAt === undefined) return false;
-    const retry = this.goalWaitDeadlineRetry;
-    const retryMatches = retry?.goalId === goal.id && retry.resumeAt === resumeAt;
-    const matchingRetry = retryMatches ? retry : undefined;
-    if (matchingRetry?.exhausted) return false;
-    const wakeAt = matchingRetry?.retryAt ?? resumeAt;
-    if (Date.now() < wakeAt) return false;
-    const retryAttempt = matchingRetry?.retryAt !== undefined;
-    if (ctx.isIdle?.() !== true || hasPendingMessages(ctx)) return false;
-    if (retryAttempt) this.goalWaitDeadlineRetry = undefined;
-    if (!this.clearGoalWait(ctx, goal.id, { reason: "deadline" })) return false;
+    const waiting = goal?.waiting;
+    const due = stepGoalWait(this.goalWaitState, {
+      type: "wake_due",
+      goal: goal ? { id: goal.id, status: goal.status, waiting } : undefined,
+      workflowOwned: this.ownsWorkflow(goal),
+      now: Date.now(),
+      idle: ctx.isIdle?.() === true,
+      hasPendingMessages: hasPendingMessages(ctx),
+    });
+    if (!due.accepted || !goal || !waiting) return false;
+    this.goalWaitState = due.state;
+    if (!this.clearGoalWait(ctx, goal.id, { reason: "deadline" })) {
+      this.goalWaitState = stepGoalWait(this.goalWaitState, {
+        type: "clear_timer",
+        preserveAttempt: false,
+      }).state;
+      return false;
+    }
     const resumedGoal = this.activeGoal;
-    const resumed =
-      resumedGoal && sameGoalActivation(resumedGoal, goal) && resumedGoal.status === "active";
-    if (!resumed) return false;
+    const resumed = stepGoalWait(this.goalWaitState, {
+      type: "resume_after_deadline",
+      previousGoal: { id: goal.id, activationId: activationIdOf(goal), status: goal.status },
+      goal: resumedGoal
+        ? {
+            id: resumedGoal.id,
+            activationId: activationIdOf(resumedGoal),
+            status: resumedGoal.status,
+          }
+        : undefined,
+    });
+    if (!resumed.accepted || !resumedGoal) {
+      this.goalWaitState = stepGoalWait(this.goalWaitState, {
+        type: "clear_timer",
+        preserveAttempt: false,
+      }).state;
+      return false;
+    }
     this.requestContinuation(resumedGoal);
     const dispatched = this.dispatchContinuationIfSettled(ctx);
-    if (dispatched) return true;
-    if (
-      sameGoalActivation(this.activeGoal, goal) &&
-      this.activeGoal?.status === "active" &&
-      this.continuationIntent?.goalId === goal.id
-    ) {
-      this.restoreGoalWaitAfterDeadlineFailure(ctx, goal.id, waiting, !retryAttempt, goal.lastWake);
+    if (dispatched) {
+      this.goalWaitState = stepGoalWait(this.goalWaitState, { type: "wake_sent" }).state;
+      return true;
     }
+    this.restoreGoalWaitAfterDeadlineFailure(ctx, goal, waiting, goal.lastWake);
     return false;
   }
 
   /** Watch the open PRs of the goal while it waits, and nothing otherwise. */
   syncPrWatchers() {
     const goal = this.activeGoal;
-    const waiting = goal?.status === "active" && !!goal.waiting && this.ownsWorkflow(goal);
-    this.prWatchers.sync(waiting ? openPrRefs(goal.prs) : []);
+    const decision = stepGoalWait(this.goalWaitState, {
+      type: "watch_wait",
+      goal: goal ? { id: goal.id, status: goal.status, waiting: goal.waiting } : undefined,
+      workflowOwned: this.ownsWorkflow(goal),
+    });
+    this.prWatchers.sync(decision.watching && goal ? openPrRefs(goal.prs) : []);
   }
 
   private handlePrEvent(ref: string, event: PrEvent) {
@@ -718,9 +795,12 @@ export class GoalRuntime {
     if (isWakeEvent(event, pr, next)) this.onPrEvent?.(this.prContext, next ?? pr, event);
   }
 
-  clearGoalWaitTimer() {
+  clearGoalWaitTimer(preserveAttempt = false) {
     this.goalWaitTimer.clear();
-    this.goalWaitDeadlineRetry = undefined;
+    this.goalWaitState = stepGoalWait(this.goalWaitState, {
+      type: "clear_timer",
+      preserveAttempt,
+    }).state;
   }
 
   private scheduleGoalWaitTimer(ctx: StatusContext, goalId: string, wakeAt: number) {
@@ -738,33 +818,49 @@ export class GoalRuntime {
 
   private restoreGoalWaitAfterDeadlineFailure(
     ctx: StatusContext,
-    goalId: string,
+    previousGoal: ActiveGoal,
     waiting: GoalWait,
-    allowRetry: boolean,
     previousWake: GoalWake | undefined,
   ) {
     const goal = this.activeGoal;
-    if (!goal || goal.id !== goalId || goal.status !== "active" || waiting.resumeAt === undefined) {
+    const restoreEvent = {
+      type: "restore_after_failure" as const,
+      previousGoal: {
+        id: previousGoal.id,
+        activationId: activationIdOf(previousGoal),
+        status: previousGoal.status,
+        waiting,
+      },
+      goal: goal
+        ? { id: goal.id, activationId: activationIdOf(goal), status: goal.status }
+        : undefined,
+      resumeAt: waiting.resumeAt,
+      continuationGoalId: this.continuationIntent?.goalId,
+      now: Date.now(),
+      previousWake,
+    };
+    const admission = stepGoalWait(this.goalWaitState, restoreEvent);
+    if (!admission.accepted || !goal) {
+      this.goalWaitState = stepGoalWait(this.goalWaitState, {
+        type: "clear_timer",
+        preserveAttempt: false,
+      }).state;
       return;
     }
+    const goalId = previousGoal.id;
     this.cancelContinuationWork();
     this.recordGoalUsage(goal, ctx, false);
     this.goalWaitTimer.clear();
-    this.activeGoal = {
-      ...goal,
-      waiting,
-      activeStartedAt: undefined,
-      updatedAt: Date.now(),
-    };
-    // A failed send did not wake model work; retain the last accepted wake.
-    this.activeGoal.lastWake = previousWake;
-    const retryAt = allowRetry ? Date.now() + 1_000 : undefined;
-    this.goalWaitDeadlineRetry = {
-      goalId,
-      resumeAt: waiting.resumeAt,
-      retryAt,
-      exhausted: !allowRetry,
-    };
+    const restored = stepGoalWait(admission.state, { ...restoreEvent, now: Date.now() });
+    this.goalWaitState = restored.state;
+    this.activeGoal = { ...goal, ...restored.goalPatch! };
+    const failed = stepGoalWait(this.goalWaitState, {
+      type: "wake_failed",
+      now: Date.now(),
+      retryDelay: 1_000,
+    });
+    this.goalWaitState = failed.state;
+    const retryAt = this.goalWaitState.retry?.retryAt;
     this.persistGoal(this.activeGoal);
     this.updateStatus(ctx, this.activeGoal);
     if (retryAt !== undefined) this.scheduleGoalWaitTimer(ctx, goalId, retryAt);
@@ -782,12 +878,14 @@ export class GoalRuntime {
     activation: ActiveGoal | undefined,
     goalId: string,
   ) {
-    return (
-      generation === this.menuGeneration &&
-      sameGoalActivation(activation, this.activeGoal) &&
-      this.activeGoal?.id === goalId &&
-      this.ownsWorkflow(this.activeGoal)
-    );
+    return this.promptStep({
+      type: "timer_current",
+      generation,
+      menuGeneration: this.menuGeneration,
+      activation,
+      goalId,
+      ownsWorkflow: this.ownsWorkflow(this.activeGoal),
+    }).accepted;
   }
 
   stopActiveGoal(ctx: StatusContext, request: GoalStopRequest) {
@@ -846,19 +944,24 @@ export class GoalRuntime {
   }
 
   blockStaleGoalToolCalls() {
-    this.staleGoalToolCallsBlocked = true;
+    this.goalRunDecision({ type: "block_stale_tool_calls" });
   }
 
   clearStaleGoalToolCallBlock() {
-    this.staleGoalToolCallsBlocked = false;
+    this.goalRunDecision({ type: "clear_stale_tool_call_block" });
   }
 
   clearGoalRecovery() {
-    this.goalRecovery = undefined;
+    this.goalRunDecision({ type: "clear_recovery" });
+  }
+
+  setGoalRecovery(kind: GoalRecoveryKind, automaticOwner: boolean, errorMessage?: string) {
+    return this.goalRunDecision({ type: "assign_recovery", kind, automaticOwner, errorMessage })
+      .accepted;
   }
 
   clearBudgetWrapUp() {
-    this.budgetWrapUp = undefined;
+    this.goalRunDecision({ type: "clear_budget_wrap_up" });
   }
 
   setCompletionSummary(goalId: string, summary: string) {
@@ -874,42 +977,22 @@ export class GoalRuntime {
   }
 
   isActiveBudgetWrapUpMessage(message: unknown) {
-    if (!message || typeof message !== "object") return false;
-    const candidate = message as {
-      role?: unknown;
-      customType?: unknown;
-      details?: { goalId?: unknown; activationId?: unknown };
-    };
-    return (
-      candidate.role === "custom" &&
-      candidate.customType === BUDGET_WRAP_UP_MESSAGE_TYPE &&
-      typeof candidate.details?.goalId === "string" &&
-      candidate.details.goalId === this.budgetWrapUp?.goalId &&
-      candidate.details.goalId === this.activeGoal?.id &&
-      candidate.details.activationId === this.budgetWrapUp?.activationId &&
-      candidate.details.activationId === (this.activeGoal?.activationId ?? this.activeGoal?.id)
-    );
+    return this.goalRunDecision({ type: "active_budget_wrap_up_message", message }).value === true;
   }
 
   keepBudgetWrapUpMessage(message: unknown) {
-    if (!message || typeof message !== "object") return true;
-    const candidate = message as { role?: unknown; customType?: unknown };
-    if (candidate.role !== "custom" || candidate.customType !== BUDGET_WRAP_UP_MESSAGE_TYPE) {
-      return true;
-    }
-    return this.isActiveBudgetWrapUpMessage(message);
+    return this.goalRunDecision({ type: "keep_budget_wrap_up_message", message }).value === true;
   }
 
   queueBudgetWrapUp(ctx: StatusContext, goal: ActiveGoal) {
-    if (!this.ownsWorkflow(goal)) return false;
-    const activationId = activationIdOf(goal)!;
-    const wrapUpForGoal =
-      this.budgetWrapUp &&
-      this.budgetWrapUp.goalId === goal.id &&
-      this.budgetWrapUp.activationId === activationId;
-    if (!wrapUpForGoal) this.budgetWrapUp = { goalId: goal.id, activationId, delivered: false };
-    if (this.budgetWrapUp.delivered) return true;
-    this.budgetWrapUp.delivered = true;
+    const result = stepGoalRun(this.goalRunState(), {
+      type: "queue_budget_wrap_up",
+      goal,
+      ownsWorkflow: this.ownsWorkflow(goal),
+    });
+    if (!result.accepted) return false;
+    this.applyGoalRunState(result.state);
+    if (result.action === "already_delivered") return true;
     try {
       this.pi.sendMessage(
         {
@@ -922,7 +1005,7 @@ export class GoalRuntime {
       );
       return true;
     } catch (error) {
-      this.budgetWrapUp.delivered = false;
+      this.goalRunDecision({ type: "budget_wrap_up_delivery_failed" });
       notifyWhenSessionAlive(ctx, `Goal budget wrap-up failed: ${formatError(error)}`, "error");
       return false;
     }
@@ -930,13 +1013,13 @@ export class GoalRuntime {
 
   limitActiveGoalForBudget(ctx: StatusContext, sendWrapUp: boolean) {
     const goal = this.activeGoal;
-    // A live edit is enforced after the entire tool turn, not between parallel tools.
-    if (goal && this.pendingLimitBoundary === goal.id) return false;
-    const overBudget =
-      goal?.status === "active" &&
-      goal.tokenBudget !== undefined &&
-      goal.tokensUsed >= goal.tokenBudget;
-    if (!overBudget) return false;
+    const decision = stepGoalPolicy(goal, {
+      type: "limit",
+      kind: "token_budget",
+      limit: null,
+      pendingBoundary: this.pendingLimitBoundary === goal?.id,
+    });
+    if (!decision.accepted || !goal) return false;
 
     const stoppedGoal = this.stopActiveGoal(ctx, {
       kind: "budget_limit",
@@ -951,17 +1034,20 @@ export class GoalRuntime {
 
   recordAutomaticTurn(ctx: StatusContext, message: unknown) {
     const goal = this.activeGoal;
-    if (goal?.status !== "active" || !this.isAutomaticRunForGoal(goal.id)) return false;
     const candidate = message as { role?: unknown; stopReason?: unknown } | undefined;
-    if (candidate?.role === "assistant" && candidate.stopReason === "aborted") return false;
-    goal.automaticModelTurns = Math.min(Number.MAX_SAFE_INTEGER, goal.automaticModelTurns + 1);
+    const decision = stepGoalPolicy(goal, {
+      type: "automatic_turn",
+      automatic: !!goal && this.isAutomaticRunForGoal(goal.id),
+      aborted: candidate?.role === "assistant" && candidate.stopReason === "aborted",
+      terminalError: candidate?.role === "assistant" && candidate.stopReason === "error",
+      limit: this.continuationLimits.automaticTurns,
+    });
+    if (!decision.accepted || !goal) return false;
+    Object.assign(goal, decision.state);
     this.recordGoalUsage(goal, ctx);
     this.persistGoal(goal);
     this.updateStatus(ctx, goal);
-    // Terminal errors need agent_end classification before a safety pause can
-    // choose between usage_limited, blocked, or retryable cleanup.
-    if (candidate?.role === "assistant" && candidate.stopReason === "error") return false;
-    return this.enforceAutomaticTurnLimit(ctx, true);
+    return decision.cause ? this.pauseGoalForSafety(ctx, decision.cause, true) : false;
   }
 
   recordAutomaticRunProgress(
@@ -971,38 +1057,49 @@ export class GoalRuntime {
     toolAttempted: boolean,
   ) {
     const goal = this.activeGoal;
-    if (goal?.id !== goalId || goal.status !== "active") return false;
-    const next = nextToolFreeRepeatState(goal, messages, toolAttempted);
-    goal.toolFreeRepeatCount = next.toolFreeRepeatCount;
-    goal.lastToolFreeOutputFingerprint = next.lastToolFreeOutputFingerprint;
+    const decision = stepGoalPolicy(goal, {
+      type: "automatic_progress",
+      goalId,
+      messages,
+      toolAttempted,
+      limit: this.continuationLimits.noProgressTurns,
+    });
+    if (!decision.accepted || !goal) return false;
+    Object.assign(goal, decision.state);
     this.persistGoal(goal);
     this.updateStatus(ctx, goal);
-    const limit = this.continuationLimits.noProgressTurns;
-    if (limit === null || goal.toolFreeRepeatCount < limit) return false;
-    return this.pauseGoalForSafety(ctx, "no_progress", false);
+    return decision.cause ? this.pauseGoalForSafety(ctx, decision.cause, false) : false;
   }
 
   enforceAutomaticTurnLimit(ctx: StatusContext, abortTurn: boolean) {
     const goal = this.activeGoal;
-    const limit = this.continuationLimits.automaticTurns;
-    if (goal?.status !== "active" || limit === null || goal.automaticModelTurns < limit) {
-      return false;
-    }
-    return this.pauseGoalForSafety(ctx, "continuation_limit", abortTurn);
+    const decision = stepGoalPolicy(goal, {
+      type: "limit",
+      kind: "automatic_turns",
+      limit: this.continuationLimits.automaticTurns,
+      abortTurn,
+    });
+    return decision.accepted && decision.cause
+      ? this.pauseGoalForSafety(ctx, decision.cause, abortTurn)
+      : false;
   }
 
   enforceNoProgressLimit(ctx: StatusContext, abortTurn = false) {
     const goal = this.activeGoal;
-    const limit = this.continuationLimits.noProgressTurns;
-    if (goal?.status !== "active" || limit === null || goal.toolFreeRepeatCount < limit) {
-      return false;
-    }
-    return this.pauseGoalForSafety(ctx, "no_progress", abortTurn);
+    const decision = stepGoalPolicy(goal, {
+      type: "limit",
+      kind: "no_progress",
+      limit: this.continuationLimits.noProgressTurns,
+      abortTurn,
+    });
+    return decision.accepted && decision.cause
+      ? this.pauseGoalForSafety(ctx, decision.cause, abortTurn)
+      : false;
   }
 
   pauseGoalForSafety(ctx: StatusContext, cause: SafetyPauseCause, abortTurn: boolean) {
     const goal = this.activeGoal;
-    if (goal?.status !== "active") return false;
+    if (!stepGoalPolicy(goal, { type: "safety_pause" }).accepted || !goal) return false;
     const automaticLimit = this.continuationLimits.automaticTurns;
     const responses = `${goal.automaticModelTurns} of ${automaticLimit ?? "Unlimited"}`;
     const count =
@@ -1028,9 +1125,14 @@ export class GoalRuntime {
     return true;
   }
 
+  commitPendingSafetyReset() {
+    const result = stepGoalPolicy(this.activeGoal, { type: "restore_safety_epoch" });
+    if (result.accepted) this.activeGoal = result.state;
+  }
+
   resetActiveSafetyEpoch(ctx: StatusContext) {
     const goal = this.activeGoal;
-    if (goal?.status !== "active") return false;
+    if (!stepGoalPolicy(goal, { type: "safety_pause" }).accepted || !goal) return false;
     this.activeGoal = resetGoalSafetyEpoch(goal);
     this.reclassifyAgentRunAsManual();
     this.persistGoal(this.activeGoal);
@@ -1040,17 +1142,17 @@ export class GoalRuntime {
 
   finalizeSettledRecovery(ctx: StatusContext) {
     const recovery = this.goalRecovery;
-    if (!recovery) return false;
-    this.goalRecovery = undefined;
+    this.clearGoalRecovery();
     const goal = this.activeGoal;
-    const recoversGoal =
-      goal?.id === recovery.goalId &&
-      activationIdOf(goal) === recovery.activationId &&
-      goal.status === "active" &&
-      this.ownsWorkflow(goal);
-    if (!recoversGoal) return false;
+    const decision = stepGoalPolicy(goal, {
+      type: "finalize_recovery",
+      recovery,
+      goal,
+      ownsWorkflow: this.ownsWorkflow(goal),
+    });
+    if (!decision.accepted || !goal || !recovery) return false;
     const details = recovery.errorMessage ? `: ${truncateNotification(recovery.errorMessage)}` : "";
-    if (recovery.kind === "provider_retry") {
+    if (decision.action === "provider_wait") {
       const waitingGoal = this.enterGoalWait(ctx, goal.id, {
         reason: `Provider retries exhausted${details}`,
       });
@@ -1080,39 +1182,33 @@ export class GoalRuntime {
 
   clearSettledSafetyTracking() {
     this.guardAbortGoalId = undefined;
-    this.pendingNonGoalInputs = [];
-    this.claimedGoalPromptMarkers.clear();
-    this.claimedContinuationMarkers.clear();
+    this.promptStep({ type: "settled" });
     this.clearAgentRun();
   }
 
   clearGoalRecoveryForGoal(goalId: string) {
-    if (this.goalRecovery?.goalId === goalId) this.goalRecovery = undefined;
+    this.goalRunDecision({ type: "clear_recovery_for_goal", goalId });
   }
 
   isPiOwnedCompactionRetry(event: unknown, goalId: string) {
     const compaction = event as { reason?: unknown; willRetry?: unknown };
-    if (compaction.willRetry === true) return true;
     return (
-      this.goalRecovery?.goalId === goalId &&
-      this.goalRecovery.kind === "compaction_retry" &&
-      (compaction.reason === undefined || compaction.reason === "overflow")
+      this.goalRunDecision({
+        type: "is_compaction_retry",
+        goalId,
+        reason: compaction.reason,
+        willRetry: compaction.willRetry,
+      }).value === true
     );
   }
 
   clearContinuationTracking() {
     this.clearContinuationDispatchTimer();
-    this.continuationIntent = undefined;
-    this.continuationDelivery = undefined;
-    this.cancelledContinuationMarkers.clear();
-    this.claimedContinuationMarkers.clear();
+    this.promptStep({ type: "clear" });
   }
 
   clearPendingGoalPrompts() {
-    this.pendingGoalPromptMarkers.clear();
-    this.claimedGoalPromptMarkers.clear();
-    this.cancelledGoalPromptMarkers.clear();
-    this.pendingNonGoalInputs = [];
+    this.promptStep({ type: "clear_prompts" });
   }
 
   ensureGoalContextContract(ctx: StatusContext, goal: ActiveGoal) {
@@ -1179,29 +1275,38 @@ export class GoalRuntime {
     resetSafetyEpoch = true,
     isCurrent?: () => boolean,
   ) {
-    if (this.activeGoal?.id !== goalId || !this.ownsWorkflow(this.activeGoal)) return false;
+    if (
+      !this.promptStep({
+        type: "owned_send",
+        goalId,
+        ownsWorkflow: this.ownsWorkflow(this.activeGoal),
+      }).accepted
+    )
+      return false;
     const activation = this.activeGoal;
     const pending = this.rememberPendingGoalPrompt(goalId, prompt, resetSafetyEpoch);
     const current = () =>
       sameGoalActivation(activation, this.activeGoal) && (isCurrent?.() ?? true);
     const sent = await sendPrompt(this.pi, ctx, pending.prompt, current);
-    if (!sent || !current() || !this.ownsWorkflow(this.activeGoal)) {
-      this.pendingGoalPromptMarkers.delete(pending.marker);
+    if (
+      !this.promptStep({
+        type: "owned_sent",
+        marker: pending.marker,
+        sent,
+        current: current(),
+        ownsWorkflow: this.ownsWorkflow(this.activeGoal),
+      }).accepted
+    )
       return false;
-    }
     // A busy agent queues the prompt as a followUp, so before_agent_start cannot persist the
     // contract until the current run ends; until then every request would append it at the tail.
-    if (ctx.isIdle?.() === false) this.ensureGoalContextContract(ctx, this.activeGoal);
+    if (ctx.isIdle?.() === false) this.ensureGoalContextContract(ctx, this.activeGoal!);
     return true;
   }
 
   cancelContinuationWork() {
     this.clearContinuationDispatchTimer();
-    if (this.continuationDelivery) {
-      this.rememberCancelledContinuationMarker(this.continuationDelivery);
-    }
-    this.continuationIntent = undefined;
-    this.continuationDelivery = undefined;
+    this.promptStep({ type: "cancel" });
   }
 
   scheduleContinuationDispatch(ctx: StatusContext, goalId: string) {
@@ -1222,182 +1327,69 @@ export class GoalRuntime {
   }
 
   consumeCancelledGoalPrompt(prompt: string) {
-    const marker = extractGoalPromptMarker(prompt);
-    if (!marker) return false;
-    const cancelledPrompt = this.cancelledGoalPromptMarkers.get(marker);
-    if (!cancelledPrompt || !preservesOwnedPromptAtTerminalBoundary(prompt, cancelledPrompt)) {
-      return false;
-    }
-    this.cancelledGoalPromptMarkers.delete(marker);
-    return true;
+    return this.promptStep({ type: "consume_cancelled_goal", prompt }).accepted;
   }
 
   consumeCancelledContinuationPrompt(prompt: string) {
-    const marker = extractContinuationMarker(prompt);
-    if (!marker) return false;
-    const cancelledPrompt = this.cancelledContinuationMarkers.get(marker);
-    if (!cancelledPrompt || !preservesOwnedPromptAtTerminalBoundary(prompt, cancelledPrompt)) {
-      return false;
-    }
-    this.cancelledContinuationMarkers.delete(marker);
-    return true;
+    return this.promptStep({ type: "consume_cancelled_continuation", prompt }).accepted;
   }
 
   acceptOwnedInputBoundary(prompt: string) {
-    const fingerprint = inputFingerprint(prompt);
-    const goalMarker = extractGoalPromptMarker(prompt);
-    if (goalMarker) {
-      const pending = this.pendingGoalPromptMarkers.get(goalMarker);
-      if (pending && preservesOwnedPromptAtTerminalBoundary(prompt, pending.prompt)) return true;
-      if (this.claimedGoalPromptMarkers.get(goalMarker) === fingerprint) return true;
-    }
-    const continuationMarker = extractContinuationMarker(prompt);
-    if (!continuationMarker) return false;
-    if (
-      this.continuationDelivery?.marker === continuationMarker &&
-      preservesOwnedPromptAtTerminalBoundary(prompt, this.continuationDelivery.prompt)
-    ) {
-      return true;
-    }
-    return this.claimedContinuationMarkers.get(continuationMarker) === fingerprint;
+    return this.promptStep({ type: "boundary", prompt, fingerprint: inputFingerprint(prompt) })
+      .accepted;
   }
 
   supersedeOwnedInputCollision(prompt: string) {
-    const fingerprint = inputFingerprint(prompt);
-    const goalMarker = extractGoalPromptMarker(prompt);
-    if (goalMarker) {
-      const pending = this.pendingGoalPromptMarkers.get(goalMarker);
-      if (pending && pending.fingerprint !== fingerprint) {
-        this.pendingGoalPromptMarkers.delete(goalMarker);
-        this.rememberCancelledGoalPromptMarker(goalMarker, pending.prompt);
-      }
-      this.claimedGoalPromptMarkers.delete(goalMarker);
-    }
-    const continuationMarker = extractContinuationMarker(prompt);
-    if (!continuationMarker) return;
-    if (
-      (this.continuationDelivery?.marker === continuationMarker &&
-        !preservesOwnedPromptAtTerminalBoundary(prompt, this.continuationDelivery.prompt)) ||
-      this.continuationIntent?.marker === continuationMarker
-    ) {
-      this.cancelContinuationWork();
-    }
-    this.claimedContinuationMarkers.delete(continuationMarker);
+    const result = this.promptStep({
+      type: "collision",
+      prompt,
+      fingerprint: inputFingerprint(prompt),
+    });
+    if (result.cancelTimer) this.clearContinuationDispatchTimer();
   }
 
   hasOwnedPromptBoundary(prompt: string) {
-    const fingerprint = inputFingerprint(prompt);
-    const goalMarker = extractGoalPromptMarker(prompt);
-    if (goalMarker) {
-      const pending = this.pendingGoalPromptMarkers.get(goalMarker);
-      if (
-        (pending && preservesOwnedPromptAtTerminalBoundary(prompt, pending.prompt)) ||
-        this.claimedGoalPromptMarkers.get(goalMarker) === fingerprint
-      ) {
-        return true;
-      }
-    }
-    const continuationMarker = extractContinuationMarker(prompt);
-    if (!continuationMarker) return false;
-    return (
-      (this.continuationDelivery?.marker === continuationMarker &&
-        preservesOwnedPromptAtTerminalBoundary(prompt, this.continuationDelivery.prompt)) ||
-      this.claimedContinuationMarkers.get(continuationMarker) === fingerprint
-    );
+    return this.acceptOwnedInputBoundary(prompt);
   }
 
   consumeStaleOwnedGoalPrompt(prompt: string) {
-    const marker = extractGoalPromptMarker(prompt);
-    if (!marker) return false;
-    const pending = this.pendingGoalPromptMarkers.get(marker);
-    if (!pending || !preservesOwnedPromptAtTerminalBoundary(prompt, pending.prompt)) return false;
-    if (this.activeGoal?.id === pending.goalId && this.activeGoal.status === "active") {
-      return false;
-    }
-    this.pendingGoalPromptMarkers.delete(marker);
-    return true;
+    return this.promptStep({ type: "stale_goal", prompt, fingerprint: inputFingerprint(prompt) })
+      .accepted;
   }
 
   noteQueuedNonGoalInput(prompt: string, behavior: "steer" | "followUp", resetSafetyEpoch = false) {
-    this.pendingNonGoalInputs.push({
-      behavior,
-      fingerprint: inputFingerprint(prompt),
-      resetSafetyEpoch,
+    this.promptStep({
+      type: "queue_manual",
+      pending: {
+        behavior,
+        fingerprint: inputFingerprint(prompt),
+        resetSafetyEpoch,
+      },
     });
-    if (this.pendingNonGoalInputs.length > MAX_PENDING_NON_GOAL_INPUTS) {
-      this.pendingNonGoalInputs.shift();
-    }
   }
 
   consumeQueuedNonGoalInput(prompt: string, allowDeliveryFallback = true) {
     if (typeof prompt !== "string") return undefined;
-    const fingerprint = inputFingerprint(prompt);
-    // Pi delivers steers before follow-ups. Prefer a matching steer even when an
-    // identical follow-up was queued first so it cannot steal follow-up ownership.
-    const steerIndex = this.pendingNonGoalInputs.findIndex(
-      (pending) => pending.behavior === "steer" && pending.fingerprint === fingerprint,
-    );
-    const exactIndex =
-      steerIndex >= 0
-        ? steerIndex
-        : this.pendingNonGoalInputs.findIndex(
-            (pending) => pending.behavior === "followUp" && pending.fingerprint === fingerprint,
-          );
-    if (exactIndex >= 0) return this.pendingNonGoalInputs.splice(exactIndex, 1)[0];
-    if (!allowDeliveryFallback) return undefined;
-
-    // Skills, templates, and later input handlers can transform the raw text after
-    // pi-goal records it. Fall back to Pi's delivery priority as a bounded marker:
-    // steers drain before follow-ups, and settlement clears stale entries.
-    const fallbackSteerIndex = this.pendingNonGoalInputs.findIndex(
-      (pending) => pending.behavior === "steer",
-    );
-    const fallbackIndex =
-      fallbackSteerIndex >= 0
-        ? fallbackSteerIndex
-        : this.pendingNonGoalInputs.findIndex((pending) => pending.behavior === "followUp");
-    if (fallbackIndex < 0) return undefined;
-    return this.pendingNonGoalInputs.splice(fallbackIndex, 1)[0];
+    return this.promptStep({
+      type: "consume_manual",
+      fingerprint: inputFingerprint(prompt),
+      allowDeliveryFallback,
+    }).value as PendingNonGoalInput | undefined;
   }
 
   consumeQueuedNonGoalFollowUpForAgentStart() {
-    // A pending steer owns the next intra-run boundary. Do not let a later
-    // follow-up suppress cleanup until all earlier-priority steers have started.
-    if (this.pendingNonGoalInputs.some((pending) => pending.behavior === "steer")) return false;
-    const index = this.pendingNonGoalInputs.findIndex((pending) => pending.behavior === "followUp");
-    if (index < 0) return false;
-    this.pendingNonGoalInputs.splice(index, 1);
-    return true;
+    return this.promptStep({ type: "start_manual_followup" }).accepted;
   }
 
   markContinuationStarted(prompt: string) {
-    const marker = extractContinuationMarker(prompt);
-    if (marker && marker.split(":")[1] !== activationIdOf(this.activeGoal)) return undefined;
-    if (!marker) {
-      // A user, retry, or another extension started newer work. Cancel both an
-      // unsent intent and a delivery that may have lost the non-atomic idle race;
-      // the newer work's agent_end will record a fresh intent.
-      this.cancelContinuationWork();
-      return undefined;
-    }
-    const fingerprint = inputFingerprint(prompt);
-    if (this.continuationDelivery?.marker === marker) {
-      const delivery = this.continuationDelivery;
-      if (preservesOwnedPromptAtTerminalBoundary(prompt, delivery.prompt)) {
-        this.continuationDelivery = undefined;
-        this.rememberClaimedContinuationMarker(marker, prompt);
-        return marker.split(":", 1)[0];
-      }
-    }
-    const cancelledPrompt = this.cancelledContinuationMarkers.get(marker);
-    if (
-      this.claimedContinuationMarkers.get(marker) === fingerprint ||
-      (cancelledPrompt && preservesOwnedPromptAtTerminalBoundary(prompt, cancelledPrompt))
-    ) {
-      return marker.split(":", 1)[0];
-    }
-    this.cancelContinuationWork();
-    return undefined;
+    const result = this.promptStep({
+      type: "start",
+      prompt,
+      fingerprint: inputFingerprint(prompt),
+    });
+    if (result.reason === "absent" || result.reason === "mismatch")
+      this.clearContinuationDispatchTimer();
+    return result.value as string | undefined;
   }
 
   private pendingLimitBoundary?: string;
@@ -1448,22 +1440,24 @@ export class GoalRuntime {
     if (tokenBudget !== null && !validBudget) throw new Error("Invalid token budget");
     if (continuationLimits === undefined) throw new Error("Explicit continuation limits required");
     validateGoalLimitOverrides(continuationLimits);
-    const next = {
-      ...goal!,
-      tokenBudget: tokenBudget ?? undefined,
-      tokenBudgetExplicit: tokenBudget !== null,
-      continuationLimits: structuredClone(continuationLimits),
-    };
+    const edited = stepGoalPolicy(goal, { type: "edit_limits", tokenBudget, continuationLimits });
+    const next = edited.state!;
     this.persistGoal(next);
     this.activeGoal = next;
-    this.pendingLimitBoundary = next.id;
+    this.pendingLimitBoundary = edited.pendingGoalId;
     // RPC handlers never abort a running tool. Enforce at the next turn boundary;
     // an idle/waiting engine is already at a safe boundary.
     if (ctx.isIdle()) this.enforceGoalLimitsAtBoundary(ctx);
     this.updateStatus(ctx, this.activeGoal!);
   }
   enforceGoalLimitsAtBoundary(ctx: StatusContext) {
-    if (!this.activeGoal || this.pendingLimitBoundary !== this.activeGoal.id) return false;
+    if (
+      !stepGoalPolicy(this.activeGoal, {
+        type: "limit_boundary",
+        pendingGoalId: this.pendingLimitBoundary,
+      }).accepted
+    )
+      return false;
     this.pendingLimitBoundary = undefined;
     return (
       this.limitActiveGoalForBudget(ctx, false) ||
@@ -1664,64 +1658,23 @@ export class GoalRuntime {
   private rememberPendingGoalPrompt(goalId: string, prompt: string, resetSafetyEpoch: boolean) {
     const marker = randomUUID();
     const ownedPrompt = appendGoalPromptMarker(prompt, marker);
-    this.pendingGoalPromptMarkers.set(marker, {
-      goalId,
-      activationId: this.activeGoal?.activationId ?? this.activeGoal?.id,
-      resetSafetyEpoch,
-      fingerprint: inputFingerprint(ownedPrompt),
-      prompt: ownedPrompt,
+    this.promptStep({
+      type: "remember_goal",
+      marker,
+      pending: {
+        goalId,
+        activationId: this.activeGoal?.activationId ?? this.activeGoal?.id,
+        resetSafetyEpoch,
+        fingerprint: inputFingerprint(ownedPrompt),
+        prompt: ownedPrompt,
+      },
     });
-    if (this.pendingGoalPromptMarkers.size > MAX_PENDING_GOAL_PROMPTS) {
-      const oldest = this.pendingGoalPromptMarkers.keys().next().value;
-      if (oldest) this.pendingGoalPromptMarkers.delete(oldest);
-    }
     return { marker, prompt: ownedPrompt };
   }
 
-  private consumePendingGoalPrompt(prompt: string) {
-    const marker = extractGoalPromptMarker(prompt);
-    if (!marker) return undefined;
-    const pending = this.pendingGoalPromptMarkers.get(marker);
-    const claimable =
-      pending &&
-      pending.activationId === activationIdOf(this.activeGoal) &&
-      preservesOwnedPromptAtTerminalBoundary(prompt, pending.prompt);
-    if (!claimable) return undefined;
-    this.pendingGoalPromptMarkers.delete(marker);
-    this.rememberClaimedGoalPromptMarker(marker, inputFingerprint(prompt));
-    return pending;
-  }
-
-  private rememberCancelledGoalPromptMarker(marker: string, prompt: string) {
-    this.cancelledGoalPromptMarkers.set(marker, prompt);
-    if (this.cancelledGoalPromptMarkers.size <= MAX_PENDING_GOAL_PROMPTS) return;
-    const oldest = this.cancelledGoalPromptMarkers.keys().next().value;
-    if (oldest) this.cancelledGoalPromptMarkers.delete(oldest);
-  }
-
-  private rememberClaimedGoalPromptMarker(marker: string, fingerprint: string) {
-    this.claimedGoalPromptMarkers.set(marker, fingerprint);
-    if (this.claimedGoalPromptMarkers.size <= MAX_PENDING_GOAL_PROMPTS) return;
-    const oldest = this.claimedGoalPromptMarkers.keys().next().value;
-    if (oldest) this.claimedGoalPromptMarkers.delete(oldest);
-  }
-
-  private rememberClaimedContinuationMarker(marker: string, prompt: string) {
-    this.claimedContinuationMarkers.set(marker, inputFingerprint(prompt));
-    if (this.claimedContinuationMarkers.size <= MAX_CANCELLED_CONTINUATION_PROMPTS) return;
-    const oldest = this.claimedContinuationMarkers.keys().next().value;
-    if (oldest) this.claimedContinuationMarkers.delete(oldest);
-  }
-
   consumeOwnedGoalPrompt(prompt: string) {
-    return this.consumePendingGoalPrompt(prompt);
-  }
-
-  private rememberCancelledContinuationMarker(ticket: ContinuationTicket) {
-    this.cancelledContinuationMarkers.set(ticket.marker, ticket.prompt);
-    if (this.cancelledContinuationMarkers.size <= MAX_CANCELLED_CONTINUATION_PROMPTS) return;
-    const oldest = this.cancelledContinuationMarkers.keys().next().value;
-    if (oldest) this.cancelledContinuationMarkers.delete(oldest);
+    return this.promptStep({ type: "claim_goal", prompt, fingerprint: inputFingerprint(prompt) })
+      .value as PendingGoalPrompt | undefined;
   }
 }
 
@@ -1771,7 +1724,7 @@ export function editedGoalStatus(status: GoalStatus): GoalStatus {
 }
 
 export function incrementGoal(goal: ActiveGoal): ActiveGoal {
-  return { ...goal, iteration: goal.iteration + 1, updatedAt: Date.now() };
+  return stepGoalPolicy(goal, { type: "increment_iteration", now: Date.now() }).state!;
 }
 
 export function formatFooterStatus(
@@ -1865,13 +1818,6 @@ export function stoppedStatusLabel(status: GoalStatus) {
   if (status === "usage_limited") return "usage-limited";
   if (status === "budget_limited") return "budget-limited";
   return status;
-}
-
-function preservesOwnedPromptAtTerminalBoundary(prompt: string, ownedPrompt: string) {
-  // Earlier input handlers may prefix a live pi-goal message before this runtime
-  // can fingerprint it. Require the complete generated prompt as the terminal
-  // boundary so a quoted marker or text appended by an external sender is not owned.
-  return prompt === ownedPrompt || prompt.endsWith(ownedPrompt);
 }
 
 function inputFingerprint(prompt: unknown) {

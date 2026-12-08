@@ -59,9 +59,14 @@ tests=(
   questionnaire/goal-attachments.test.mjs
   workflows/delegated-child.test.mjs
   workflows/goal-limits.test.mjs
+  workflows/goal/goal-policy-machine.test.ts
+  workflows/goal/goal-boundary-machine.test.ts
+  workflows/goal/goal-run-machine.test.ts
   workflows/goal/workflow-mutex-machine.test.ts
   workflows/goal/managed-run-machine.test.ts
   workflows/goal/continuation-machine.test.ts
+  workflows/goal/prompt-machine.test.ts
+  workflows/goal/goal-wait-machine.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts
