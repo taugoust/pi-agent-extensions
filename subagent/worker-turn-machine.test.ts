@@ -1,58 +1,100 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { stepWorkerTurn } from "./worker-turn-machine.ts";
+import {
+  stepWorkerTurn as step,
+  initialWorkerTurnControl,
+  initialWorkerState,
+  workerTurnSealed,
+  type WorkerTurnState,
+  type WorkerTurnEvent,
+} from "./worker-turn-machine.ts";
 import type { TuiWorkerRequest, TuiWorkerResponse } from "../shared/tui-worker-protocol.ts";
+import type { State as InteractionState } from "./worker-interactions-machine.ts";
 
+function state(): WorkerTurnState {
+  return {
+    durable: initialWorkerState(),
+    control: initialWorkerTurnControl(),
+  };
+}
+const request = (operation = "prompt", requestId = "one") =>
+  ({
+    operation,
+    requestId,
+    workerEpoch: "worker",
+    ownerSessionId: "owner",
+    taskId: "task",
+    runtimeId: "runtime",
+    groupId: "group",
+    childId: "child",
+    attempt: 2,
+  }) as TuiWorkerRequest;
+const value = (receipt: string, operation = "prompt") =>
+  ({
+    ...request(),
+    protocol: 1,
+    ok: true,
+    receipt,
+    data: { operation },
+  }) as unknown as TuiWorkerResponse;
+const interactions = (): InteractionState => ({
+  identity: {
+    ownerSessionId: "owner",
+    taskId: "task",
+    runtimeId: "runtime",
+    childId: "child",
+    attempt: 2,
+    workerEpoch: "worker",
+  },
+  interactions: [],
+  idle: {},
+});
+function apply(s: WorkerTurnState, e: WorkerTurnEvent) {
+  const before = structuredClone(s);
+  const result = step(s, e);
+  assert.deepEqual(s, before, `input mutated by ${e.type}`);
+  assert.equal(result.accepted, true, result.reason);
+  return result;
+}
+function refused(s: WorkerTurnState, e: WorkerTurnEvent, code: string) {
+  const before = structuredClone(s);
+  const result = step(s, e);
+  assert.deepEqual(s, before);
+  assert.equal(result.accepted, false);
+  assert.equal(result.code, code);
+  return result;
+}
 for (const verification of [false, true]) {
-  test(`restart preserves intent and terminal receipts, verification ${verification}`, () => {
-    const receipts = Object.fromEntries(
+  test(`restart retains intents and terminal receipts, verification ${verification}`, () => {
+    const s = state();
+    s.durable.receipts = Object.fromEntries(
       [undefined, "queued", "accepted", "applied", "failed"].map((receipt, i) => [
         String(i),
-        {
-          digest: String(i),
-          ...(receipt
-            ? { response: { receipt, data: { operation: "verify" } } as TuiWorkerResponse }
-            : {}),
-        },
+        { digest: String(i), ...(receipt ? { response: value(receipt, "verify") } : {}) },
       ]),
     );
-    const before = structuredClone(receipts);
-    const result = stepWorkerTurn({ receipts }, { type: "restart", verification });
-    assert.deepEqual(receipts, before);
-    assert.deepEqual(result.state.receipts["0"], receipts["0"]);
-    assert.equal(result.state.receipts["1"].response?.receipt, "failed");
+    const result = apply(s, { type: "restart", verification });
+    assert.deepEqual(result.state.durable.receipts["0"], s.durable.receipts["0"]);
+    assert.equal(result.state.durable.receipts["1"].response?.receipt, "failed");
     assert.equal(
-      result.state.receipts["2"].response?.receipt,
+      result.state.durable.receipts["2"].response?.receipt,
       verification ? "failed" : "accepted",
     );
-    for (const key of ["3", "4"]) assert.deepEqual(result.state.receipts[key], receipts[key]);
+    for (const key of ["3", "4"])
+      assert.deepEqual(result.state.durable.receipts[key], s.durable.receipts[key]);
     assert.deepEqual(
       result.effects.map((e) => e.type),
       ["persist", "prompt-failed"],
     );
-    assert.equal(
-      stepWorkerTurn(result.state, { type: "restart", verification: false }).effects.length,
-      0,
-    );
+    assert.deepEqual(apply(result.state, { type: "restart", verification: false }).effects, []);
   });
 }
-
 test("accepted prompts are not interrupted verification and empty recovery does not write", () => {
-  const state = {
-    receipts: {
-      p: {
-        digest: "p",
-        response: { receipt: "accepted", data: { operation: "prompt" } } as TuiWorkerResponse,
-      },
-    },
-  };
-  assert.deepEqual(stepWorkerTurn(state, { type: "restart", verification: true }).state, state);
-  assert.deepEqual(
-    stepWorkerTurn({ receipts: {} }, { type: "restart", verification: false }).effects,
-    [],
-  );
+  const s = state();
+  s.durable.receipts.p = { digest: "p", response: value("accepted") };
+  assert.deepEqual(apply(s, { type: "restart", verification: true }).state, s);
+  assert.deepEqual(apply(state(), { type: "restart", verification: false }).effects, []);
 });
-
 for (const operation of [
   "prompt",
   "idle_decision",
@@ -64,16 +106,16 @@ for (const operation of [
   "cancel",
   "compact",
   "prepare_reap",
-  "shutdown",
+  "exit",
 ]) {
-  for (const emergency of [false, true]) {
+  for (const emergency of [false, true])
     for (const enqueue of [false, true]) {
       test(`route ${operation} emergency ${emergency} enqueue ${enqueue}`, () => {
-        const state = { receipts: {} };
-        const result = stepWorkerTurn(state, {
+        const s = state();
+        const result = apply(s, {
           type: "route",
           request: {
-            operation,
+            ...request(operation),
             acknowledgment: enqueue ? "enqueue" : undefined,
           } as TuiWorkerRequest,
           idleDecisionPending: emergency,
@@ -83,7 +125,7 @@ for (const operation of [
         const direct =
           ["capabilities", "status", "receipt", "events", "rebind_guidance"].includes(operation) ||
           (emergency && ["idle_decision", "cancel"].includes(operation));
-        assert.equal(result.state, state);
+        assert.deepEqual(result.state, s);
         assert.deepEqual(result.effects, [
           {
             type: "route",
@@ -92,19 +134,612 @@ for (const operation of [
         ]);
       });
     }
-  }
 }
-
-test("cancel bypasses pending reap even before verification starts", () => {
-  const result = stepWorkerTurn(
-    { receipts: {} },
-    {
+test("cancel bypasses pending reap before verification starts", () => {
+  assert.deepEqual(
+    apply(state(), {
       type: "route",
-      request: { operation: "cancel" } as TuiWorkerRequest,
+      request: request("cancel"),
       idleDecisionPending: false,
       verificationFlight: false,
       pendingNormalReaps: 1,
-    },
+    }).effects,
+    [{ type: "route", route: "direct" }],
   );
-  assert.deepEqual(result.effects, [{ type: "route", route: "direct" }]);
+});
+const retry = (lane: "enqueue" | "dispatch", extra = {}) =>
+  ({
+    type: "retry",
+    request: request(),
+    key: "model:one",
+    digest: "digest",
+    lane,
+    ...extra,
+  }) as WorkerTurnEvent;
+for (const lane of ["enqueue", "dispatch"] as const) {
+  test(`retry and conflict admission ${lane}`, () => {
+    const s = state();
+    assert.deepEqual(apply(s, retry(lane)).effects, []);
+    refused(s, retry(lane, { request: request("prompt", "operator:one") }), "invalid");
+    s.durable.receipts["model:one"] = { digest: "other" };
+    refused(s, retry(lane), "invalid");
+    s.durable.receipts["model:one"] = { digest: "digest" };
+    assert.equal((apply(s, retry(lane)).effects[0] as any).response.code, "ambiguous");
+    for (const receipt of ["queued", "accepted", "applied", "failed"]) {
+      s.durable.receipts["model:one"].response = value(receipt);
+      s.control.closing = true;
+      const result = apply(s, retry(lane));
+      assert.deepEqual((result.effects[0] as any).response, value(receipt));
+    }
+  });
+}
+test("enqueue retry uses live acknowledgment for intent, dispatch never replays intent", () => {
+  const s = state();
+  s.durable.receipts["model:one"] = { digest: "digest" };
+  s.control.queued["model:one"] = value("queued");
+  assert.equal((apply(s, retry("enqueue")).effects[0] as any).response.receipt, "queued");
+  assert.equal((apply(s, retry("dispatch")).effects[0] as any).response.code, "ambiguous");
+  s.durable.receipts["model:one"].response = value("queued");
+  const dispatch = apply(s, retry("dispatch", { queuedPrompt: true }));
+  assert.equal(dispatch.state.durable.receipts["model:one"].response, undefined);
+  assert.deepEqual(dispatch.effects, [{ type: "persist" }]);
+  s.durable.receipts["model:one"].response = value("applied");
+  assert.deepEqual(
+    apply(s, retry("dispatch", { request: request("prepare_reap") })).effects.map((e) => e.type),
+    ["shutdown", "reply"],
+  );
+});
+const enqueue = (): WorkerTurnEvent => ({
+  type: "enqueue",
+  request: request(),
+  key: "model:one",
+  digest: "digest",
+  canRun: true,
+});
+test("enqueue reserves durable acknowledgment and continuation budget", () => {
+  const result = apply(state(), enqueue());
+  assert.equal(result.state.durable.receipts["model:one"].response?.receipt, "queued");
+  assert.equal(result.state.control.queued["model:one"].sequence, 1);
+  assert.equal(result.state.durable.autoContinuation?.inhibited, false);
+  const s = state();
+  s.durable.phase = "settled";
+  assert.equal(apply(s, enqueue()).state.durable.autoContinuation?.inhibited, true);
+});
+for (const flag of ["closing", "failed", "cancelInProgress", "preparingReap"] as const) {
+  test(`enqueue refuses ${flag}`, () => {
+    const s = state();
+    s.control[flag] = true;
+    refused(s, enqueue(), flag === "preparingReap" ? "sealed" : "unavailable");
+  });
+}
+test("enqueue refuses seal, lost authority and receipt exhaustion", () => {
+  const s = state();
+  s.durable.sealed = true;
+  refused(s, enqueue(), "sealed");
+  refused(state(), { ...enqueue(), canRun: false } as WorkerTurnEvent, "unavailable");
+  s.durable.sealed = false;
+  s.durable.receipts = Object.fromEntries(
+    Array.from({ length: 4096 }, (_, i) => [String(i), { digest: String(i) }]),
+  );
+  refused(s, enqueue(), "unavailable");
+  refused(s, { type: "capacity", mutation: true, operation: "compact" }, "unavailable");
+  for (const operation of ["cancel", "exit", "prepare_reap"])
+    apply(s, { type: "capacity", mutation: true, operation });
+  apply(s, { type: "capacity", mutation: false, operation: "status" });
+  delete s.durable.receipts["0"];
+  apply(s, { type: "capacity", mutation: true, operation: "compact" });
+});
+test("enqueue checks control before observing adapter authority", () => {
+  apply(state(), { type: "enqueue-check" });
+  for (const flag of ["closing", "failed", "cancelInProgress", "preparingReap"] as const) {
+    const s = state();
+    s.control[flag] = true;
+    refused(s, { type: "enqueue-check" }, flag === "preparingReap" ? "sealed" : "unavailable");
+  }
+  const sealed = state();
+  sealed.durable.sealed = true;
+  refused(sealed, { type: "enqueue-check" }, "sealed");
+});
+test("Goal admission distinguishes unavailable, inactive and foreign evidence", () => {
+  apply(state(), { type: "goal-admission", unavailable: false });
+  apply(state(), {
+    type: "goal-admission",
+    entryId: "assigned",
+    unavailable: false,
+    goal: { entryId: "assigned", status: "active" },
+  });
+  refused(
+    state(),
+    { type: "goal-admission", entryId: "assigned", unavailable: true },
+    "unavailable",
+  );
+  for (const goal of [
+    undefined,
+    { entryId: "other", status: "active" },
+    { entryId: "assigned", status: "complete" },
+  ])
+    refused(
+      state(),
+      { type: "goal-admission", entryId: "assigned", unavailable: false, goal },
+      "unavailable",
+    );
+});
+test("receipt intent and terminal completion are immutable", () => {
+  const s = apply(state(), { type: "receipt", key: "key", digest: "d" }).state;
+  assert.deepEqual(s.durable.receipts.key, { digest: "d", response: undefined });
+  assert.deepEqual(
+    apply(s, { type: "receipt", key: "key", digest: "d", response: value("applied") }).state.durable
+      .receipts.key.response,
+    value("applied"),
+  );
+});
+for (const ok of [false, true])
+  for (const ambiguous of [false, true]) {
+    test(`queued completion ok ${ok} ambiguous ${ambiguous}`, () => {
+      const result = apply(state(), {
+        type: "queued-result",
+        key: "key",
+        digest: "d",
+        response: { ...value("accepted"), ok } as TuiWorkerResponse,
+        ambiguous,
+      });
+      assert.equal(
+        (result.effects.at(-1) as any).response.receipt,
+        !ok && !ambiguous ? "failed" : "accepted",
+      );
+      assert.deepEqual(
+        result.effects.map((e) => e.type),
+        ok ? ["reply"] : ["persist", "prompt-failed", "reply"],
+      );
+    });
+  }
+test("queued cancellation fails only undispatched receipts and releases acknowledgments", () => {
+  let s = apply(state(), enqueue()).state;
+  s.control.queued.finished = value("accepted");
+  s.durable.receipts.finished = { digest: "f", response: value("accepted") };
+  s = apply(s, { type: "fail-queued" }).state;
+  assert.equal(s.durable.receipts["model:one"].response?.receipt, "failed");
+  assert.equal(s.durable.receipts.finished.response?.receipt, "accepted");
+  assert.deepEqual(apply(s, { type: "fail-queued" }).effects, []);
+  assert.equal(
+    apply(s, { type: "queued-finished", key: "model:one" }).state.control.queued["model:one"],
+    undefined,
+  );
+});
+for (const idle of [true, false])
+  for (const report of [undefined, "/retained/report"]) {
+    test(`ready reconciles live activity idle ${idle} report ${!!report}`, () => {
+      const s = state();
+      s.durable.lastReport = report;
+      const next = apply(s, { type: "ready", idle }).state;
+      assert.equal(next.durable.active, !idle);
+      assert.equal(next.durable.phase, !idle ? "running" : report ? "settled" : "ready");
+    });
+  }
+test("verification recovery preserves prior report and settles only recovered report", () => {
+  const s = state();
+  s.durable.active = true;
+  s.durable.verificationReport = "/verification";
+  const next = apply(s, { type: "verification-loaded" }).state;
+  assert.equal(next.durable.active, false);
+  assert.equal(next.durable.phase, "settled");
+  assert.equal(next.durable.lastReport, "/verification");
+  s.durable.lastReport = "/prior";
+  assert.equal(apply(s, { type: "verification-loaded" }).state.durable.lastReport, "/prior");
+  assert.equal(apply(state(), { type: "verification-loaded" }).state.durable.phase, "ready");
+});
+const running = (
+  newTurn = true,
+  reportWake = false,
+  substantiveReport = false,
+): WorkerTurnEvent => ({ type: "running", newTurn, reportWake, substantiveReport });
+for (const flag of ["closing", "failed", "cancelInProgress", "preparingReap"] as const) {
+  test(`running and deliberate input respect ${flag}`, () => {
+    const s = state();
+    s.control[flag] = true;
+    s.durable.turnsCancelled = true;
+    assert.equal(apply(s, { type: "explicit-input" }).state.durable.turnsCancelled, true);
+    const rejected = refused(s, running(), flag === "preparingReap" ? "busy" : "unavailable");
+    assert.deepEqual(rejected.effects, [{ type: "abort" }]);
+    assert.equal(rejected.state.control.reapInterrupted, flag === "preparingReap");
+  });
+}
+test("running refuses cancellation and sealing until deliberate input", () => {
+  for (const flag of ["sealed", "turnsCancelled", "parentCancelledIdle"] as const) {
+    const s = state();
+    s.durable[flag] = true;
+    refused(s, running(), "unavailable");
+  }
+  const s = state();
+  s.durable.turnsCancelled = true;
+  s.durable.parentCancelledIdle = true;
+  const cleared = apply(s, { type: "explicit-input" }).state;
+  assert.equal(cleared.durable.turnsCancelled, undefined);
+  assert.equal(cleared.durable.parentCancelledIdle, undefined);
+  apply(cleared, running());
+});
+test("running invalidates prior checkpoints and increments both clocks", () => {
+  const s = state();
+  Object.assign(s.durable, {
+    lastReport: "/report",
+    lastOutcome: "/outcome",
+    reportOutcome: "/old",
+    verificationReport: "/verify",
+    reportWake: true,
+    waitingReport: true,
+    waitingJobIds: ["job"],
+  });
+  const next = apply(s, running()).state;
+  assert.equal(next.durable.phase, "running");
+  assert.equal(next.durable.active, true);
+  for (const key of [
+    "lastReport",
+    "lastOutcome",
+    "reportOutcome",
+    "verificationReport",
+    "reportWake",
+    "waitingReport",
+    "waitingJobIds",
+  ])
+    assert.equal((next.durable as any)[key], undefined);
+  assert.equal(next.control.runningGeneration, 1);
+  assert.equal(next.control.activityGeneration, 1);
+  s.durable.phase = "running";
+  assert.equal(apply(s, running(false)).state.durable.lastReport, "/report");
+});
+test("report wakes preserve substantive checkpoints, not empty reports", () => {
+  const s = state();
+  s.durable.lastReport = "/report";
+  s.durable.lastOutcome = "/outcome";
+  const substantive = apply(s, running(true, true, true)).state;
+  assert.equal(substantive.durable.lastReport, "/report");
+  assert.equal(substantive.durable.reportWake, true);
+  assert.equal(substantive.durable.reportOutcome, "/outcome");
+  assert.equal(apply(s, running(true, true)).state.durable.lastReport, undefined);
+  s.durable.lastOutcome = undefined;
+  assert.equal(apply(s, running(true, true)).state.durable.reportWake, undefined);
+});
+test("settlement admission rejects closing, failed, reap, busy and repeated settlement", () => {
+  apply(state(), { type: "settle-admission", idle: true });
+  refused(state(), { type: "settle-admission", idle: false }, "busy");
+  for (const flag of ["closing", "failed", "preparingReap"] as const) {
+    const s = state();
+    s.control[flag] = true;
+    refused(s, { type: "settle-admission", idle: true }, "busy");
+  }
+  const s = state();
+  s.durable.phase = "settled";
+  refused(s, { type: "settle-admission", idle: true }, "busy");
+  s.durable.active = true;
+  apply(s, { type: "settle-admission", idle: true });
+});
+test("settlement records reports and advances only activity generation", () => {
+  for (const waiting of [false, true]) {
+    const s = apply(state(), running()).state;
+    const next = apply(s, { type: "settled", report: "/report", waiting }).state;
+    assert.equal(next.durable.phase, "settled");
+    assert.equal(next.durable.active, false);
+    assert.equal(next.durable.lastReport, "/report");
+    assert.equal(next.durable.waitingReport, waiting ? true : undefined);
+    assert.equal(next.control.activityGeneration, 2);
+    assert.equal(next.control.runningGeneration, 1);
+  }
+});
+test("outcomes preserve report-wake identity", () => {
+  const s = state();
+  s.durable.reportWake = true;
+  s.durable.reportOutcome = "/prior";
+  assert.equal(
+    apply(s, { type: "outcome", artifact: "/new" }).state.durable.reportOutcome,
+    "/prior",
+  );
+  s.durable.reportWake = undefined;
+  const next = apply(s, { type: "outcome", artifact: "/new" }).state;
+  assert.equal(next.durable.reportOutcome, "/new");
+  assert.equal(next.durable.lastOutcome, "/new");
+});
+test("prompt and compaction reservations do not advance clocks", () => {
+  for (const type of ["prompt-reserve", "compact-begin"] as const) {
+    const next = apply(state(), { type }).state;
+    assert.equal(next.durable.active, true);
+    assert.equal(next.durable.phase, "running");
+    assert.equal(next.control.activityGeneration, 0);
+    assert.equal(next.control.runningGeneration, 0);
+  }
+});
+test("interrupt observations reject lost authority, sealing and newer input", () => {
+  apply(state(), { type: "interrupt-check", generation: 0, canRun: true });
+  refused(
+    state(),
+    { type: "interrupt-check", generation: 1, canRun: true },
+    "interrupt_incomplete",
+  );
+  refused(
+    state(),
+    { type: "interrupt-check", generation: 0, canRun: false },
+    "interrupt_incomplete",
+  );
+  const s = state();
+  s.durable.sealed = true;
+  refused(s, { type: "interrupt-check", generation: 0, canRun: true }, "interrupt_incomplete");
+});
+test("idle prompt admission consumes compaction exemption once and checks async results", () => {
+  const begin = {
+    type: "prompt-admission",
+    stage: "begin",
+    generation: 0,
+    capable: true,
+    idle: true,
+    canRun: true,
+  } as const;
+  assert.deepEqual(apply(state(), begin).effects, [{ type: "ask-admission" }]);
+  for (const extra of [{ capable: false }, { idle: false }])
+    assert.deepEqual(apply(state(), { ...begin, ...extra }).effects, []);
+  const s = state();
+  s.control.compactedPromptGeneration = 0;
+  const consumed = apply(s, begin);
+  assert.deepEqual(consumed.effects, []);
+  assert.equal(consumed.state.control.compactedPromptGeneration, undefined);
+  const complete = { ...begin, stage: "complete", continued: true } as const;
+  apply(state(), complete);
+  for (const extra of [{ continued: false }, { canRun: false }, { idle: false }, { generation: 1 }])
+    refused(state(), { ...complete, ...extra }, "unavailable");
+  for (const flag of ["closing", "failed", "cancelInProgress", "preparingReap"] as const) {
+    const blocked = state();
+    blocked.control[flag] = true;
+    refused(blocked, complete, "unavailable");
+  }
+});
+for (const clock of ["activity", "running"] as const)
+  for (const idle of [false, true])
+    for (const changed of [false, true]) {
+      test(`reconcile ${clock} idle ${idle} changed ${changed}`, () => {
+        const s = state();
+        s.durable.phase = "settled";
+        s.durable.lastReport = "/report";
+        s.control.activityGeneration = 1;
+        s.control.runningGeneration = 1;
+        const next = apply(s, {
+          type: "reconcile",
+          clock,
+          idle,
+          generation: changed ? 0 : 1,
+        }).state;
+        assert.equal(next.durable.active, !idle);
+        assert.equal(next.durable.phase, idle ? "settled" : "running");
+        s.durable.lastReport = undefined;
+        assert.equal(
+          apply(s, { type: "reconcile", clock, idle, generation: changed ? 0 : 1 }).state.durable
+            .phase,
+          !idle ? "running" : clock === "activity" && changed ? "settled" : "ready",
+        );
+        s.durable.active = true;
+        assert.equal(
+          apply(s, { type: "reconcile", clock, idle, generation: 0 }).state.durable.active,
+          true,
+        );
+      });
+    }
+test("compaction admission, completion and stale compaction exemptions", () => {
+  const admission = {
+    type: "compact-admission",
+    automatic: true,
+    capable: true,
+    idle: true,
+    verification: false,
+  } as const;
+  apply(state(), admission);
+  for (const extra of [{ capable: false }, { idle: false }, { verification: true }])
+    refused(state(), { ...admission, ...extra }, "busy");
+  const active = state();
+  active.durable.active = true;
+  refused(active, admission, "busy");
+  const queued = apply(state(), enqueue()).state;
+  refused(queued, admission, "busy");
+  const sealed = state();
+  sealed.durable.sealed = true;
+  refused(sealed, admission, "busy");
+  apply(sealed, { ...admission, automatic: false });
+  assert.equal(
+    apply(state(), { type: "compact-complete", generation: 0, idle: true }).state.control
+      .compactedPromptGeneration,
+    0,
+  );
+  for (const extra of [{ generation: 1 }, { idle: false }])
+    assert.equal(
+      apply(state(), { type: "compact-complete", generation: 0, idle: true, ...extra }).state
+        .control.compactedPromptGeneration,
+      undefined,
+    );
+});
+test("cancellation inhibits continuation and reserves until released", () => {
+  for (const idleOnly of [false, true]) {
+    const reserved = apply(state(), {
+      type: "cancel-begin",
+      idleOnly,
+      interactions: interactions(),
+      idle: true,
+    }).state;
+    assert.equal(reserved.control.cancelInProgress, true);
+    assert.equal(reserved.durable.turnsCancelled, undefined);
+    const s = apply(reserved, { type: "cancel-mark", idleOnly }).state;
+    assert.equal(s.control.cancelInProgress, true);
+    assert.equal(s.durable.turnsCancelled, true);
+    assert.equal(s.durable.parentCancelledIdle, idleOnly ? true : undefined);
+    assert.equal(s.durable.autoContinuation?.inhibited, true);
+    assert.equal(
+      apply(s, { type: "cancel-complete", idleOnly, idle: false }).state.durable.active,
+      !idleOnly,
+    );
+    assert.equal(apply(s, { type: "cancel-release" }).state.control.cancelInProgress, false);
+  }
+});
+test("idle cancellation and exit reuse interaction admission including pending attention", () => {
+  for (const type of ["cancel-begin", "exit"] as const) {
+    const event = {
+      type,
+      idleOnly: true,
+      interactions: interactions(),
+      idle: true,
+      verification: false,
+    } as WorkerTurnEvent;
+    for (const kind of ["active", "not-idle", "queued", "interaction"]) {
+      const s = state();
+      const i = interactions();
+      if (kind === "active") s.durable.active = true;
+      if (kind === "queued") s.control.queued.one = value("queued");
+      if (kind === "interaction")
+        i.interactions.push({
+          id: "pending",
+          workerEpoch: "worker",
+          createdAt: "now",
+          request: { kind: "permission" },
+        } as any);
+      refused(
+        s,
+        { ...event, interactions: i, idle: kind !== "not-idle" } as WorkerTurnEvent,
+        "busy",
+      );
+    }
+    if (type === "exit") {
+      refused(state(), { ...event, verification: true } as WorkerTurnEvent, "busy");
+      assert.equal(apply(state(), event).state.control.closing, true);
+    }
+  }
+});
+test("reap rechecks live activity and idle decisions after every awaited effect", () => {
+  const event = {
+    type: "reap-check",
+    interactions: interactions(),
+    idle: true,
+    recheck: false,
+  } as const;
+  apply(state(), event);
+  refused(state(), { ...event, idle: false }, "busy");
+  const active = state();
+  active.durable.active = true;
+  refused(active, event, "busy");
+  const i = interactions();
+  i.idle.one = { model: "m", idleMinutes: 1, contextPercent: 1 };
+  refused(state(), { ...event, interactions: i }, "busy");
+  for (const flag of ["closing", "failed", "reapInterrupted"] as const) {
+    const s = state();
+    s.control[flag] = true;
+    refused(s, { ...event, recheck: true }, "busy");
+    apply(s, event);
+  }
+});
+test("reap reservation, seal, rollback and failed-publication quarantine", () => {
+  let s = apply(state(), { type: "reap-begin" }).state;
+  assert.equal(s.control.preparingReap, true);
+  assert.equal(s.control.reapInterrupted, false);
+  const event = {
+    type: "reap-seal",
+    request: request("prepare_reap"),
+    key: "reap",
+    digest: "d",
+    reservation: "reservation",
+    artifact: "/external/cleanup",
+  } as const;
+  s = apply(s, event).state;
+  assert.equal(workerTurnSealed(s), true);
+  assert.deepEqual(s.durable.jobCleanup, { workerEpoch: "worker", artifact: "/external/cleanup" });
+  assert.equal(s.durable.receipts.reap.response?.ok, true);
+  assert.equal(
+    apply(s, { ...event, reservation: "other" }).state.durable.reapReservation,
+    "reservation",
+  );
+  const rollback = apply(s, { type: "reap-failed", key: "reap" }).state;
+  assert.equal(rollback.durable.sealed, false);
+  assert.equal(rollback.durable.reapReservation, undefined);
+  assert.equal(rollback.durable.jobCleanup, undefined);
+  assert.equal(rollback.durable.receipts.reap, undefined);
+  const failed = apply(s, { type: "failed" }).state;
+  assert.deepEqual(apply(failed, { type: "reap-failed", key: "reap" }).state, failed);
+  assert.equal(apply(s, { type: "reap-release" }).state.control.preparingReap, false);
+});
+test("operation admission preserves readonly access, job capabilities and prompt authority", () => {
+  const control = { type: "admission", stage: "control", operation: "status" } as const;
+  apply(state(), control);
+  for (const flag of ["closing", "failed"] as const) {
+    const s = state();
+    s.control[flag] = true;
+    refused(s, control, "unavailable");
+  }
+  const operation = {
+    type: "admission",
+    stage: "operation",
+    operation: "jobs",
+    jobsAvailable: true,
+  } as const;
+  apply(state(), operation);
+  refused(state(), { ...operation, jobsAvailable: false }, "unavailable");
+  const sealed = state();
+  sealed.durable.sealed = true;
+  refused(sealed, operation, "sealed");
+  apply(sealed, { ...operation, operation: "prepare_reap" });
+  for (const op of ["prompt", "user_prompt"]) {
+    const prompt = { type: "admission", stage: "prompt", operation: op, canRun: true } as const;
+    apply(state(), prompt);
+    refused(state(), { ...prompt, canRun: false }, "unavailable");
+    const blocked = { ...prompt, goalBlocker: "inactive" };
+    if (op === "prompt") refused(state(), blocked, "unavailable");
+    else apply(state(), blocked);
+  }
+  apply(state(), { type: "admission", stage: "prompt", operation: "compact" });
+});
+test("receipt lookup distinguishes absent, intent, live enqueue and terminal response", () => {
+  const event = { type: "lookup", request: request("receipt"), targetRequestId: "one" } as const;
+  const lookup = (s: WorkerTurnState) => (apply(s, event).effects[0] as any).response.data;
+  const s = state();
+  assert.deepEqual(lookup(s), { targetRequestId: "one", found: false, receipt: undefined });
+  s.durable.receipts["model:one"] = { digest: "d" };
+  assert.equal(lookup(s).found, true);
+  assert.equal(lookup(s).receipt.code, "ambiguous");
+  assert.equal(lookup(s).receipt.requestId, "one");
+  s.control.queued["model:one"] = value("queued");
+  assert.equal(lookup(s).receipt.receipt, "queued");
+  s.durable.receipts["model:one"].response = value("failed");
+  assert.equal(lookup(s).receipt.receipt, "failed");
+});
+test("deliberate prompts and explicit compaction use existing continuation policy", () => {
+  assert.deepEqual(apply(state(), { type: "deliberate-prompt", user: false }).effects, []);
+  for (const user of [false, true]) {
+    const s = state();
+    s.durable.phase = "settled";
+    const result = apply(s, { type: "deliberate-prompt", user });
+    assert.equal(result.state.durable.autoContinuation?.inhibited, true);
+    assert.deepEqual(result.effects, [{ type: "persist" }]);
+  }
+  assert.equal(
+    apply(state(), { type: "deliberate-prompt", user: true }).state.durable.autoContinuation
+      ?.inhibited,
+    true,
+  );
+  const s = state();
+  s.control.compactedPromptGeneration = 0;
+  assert.equal(
+    apply(s, { type: "compact-begin", resetPrompt: true }).state.control.compactedPromptGeneration,
+    undefined,
+  );
+  assert.equal(apply(s, { type: "compact-begin" }).state.control.compactedPromptGeneration, 0);
+});
+test("shutdown is idempotent and only a healthy lock holder publishes closing", () => {
+  const s = apply(state(), { type: "shutdown" }).state;
+  assert.equal(workerTurnSealed(s), true);
+  refused(s, { type: "shutdown" }, "unavailable");
+  assert.equal(
+    apply(s, { type: "shutdown-drained", lockHeld: true }).state.durable.phase,
+    "closing",
+  );
+  assert.equal(
+    apply(s, { type: "shutdown-drained", lockHeld: false }).state.durable.phase,
+    "ready",
+  );
+  const failed = apply(s, { type: "failed" }).state;
+  assert.equal(workerTurnSealed(failed), true);
+  assert.equal(
+    apply(failed, { type: "shutdown-drained", lockHeld: true }).state.durable.phase,
+    "ready",
+  );
 });
