@@ -107,6 +107,13 @@ import {
 } from "./retained-conversation.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
+import {
+  idleState as idleHeadlessLaunch,
+  restoredState as restoredHeadlessLaunch,
+  type Event as HeadlessLaunchEvent,
+  type State as HeadlessLaunchState,
+} from "./headless-launch-machine.ts";
+import { step as launchCommitStep } from "./launch-commit-machine.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
 
@@ -220,11 +227,6 @@ function unfinishedRun(state: WorkerState): boolean {
       return event.kind === "prompt_queued" && key === `model:${data?.requestId}`;
     });
   });
-}
-/** How long one startup status call may take: 1, 2, 5, then 10 seconds. */
-const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, 10_000];
-function startupStatusTimeout(tries: number): number {
-  return STARTUP_STATUS_TIMEOUTS_MS[Math.min(tries, STARTUP_STATUS_TIMEOUTS_MS.length - 1)];
 }
 /** The checkout a pending worker will launch in, resolved like a launched one. */
 function pendingCheckout(child: { spec: { cwd: string; worktreeInfo?: { path: string } } }) {
@@ -393,6 +395,27 @@ export class HeadlessForegroundManager {
   private observerFlight?: Promise<void>;
   private observeFlights = new Map<string, Promise<void>>();
   private failingLaunches = new WeakSet<Child>();
+  private launchPolicies = new Map<string, HeadlessLaunchState>();
+  private launchTransition(child: Child, event: HeadlessLaunchEvent) {
+    let state = this.launchPolicies.get(child.childId);
+    if (!state && child.launch?.rec === "launching") {
+      state = restoredHeadlessLaunch(child.launch.epoch, child.launch.deadline);
+      this.launchPolicies.set(child.childId, state);
+    } else if (!state && child.started) {
+      state = { phase: "started", processRequested: true };
+      this.launchPolicies.set(child.childId, state);
+    }
+    const root = launchCommitStep(
+      { transport: "headless", stage: "reserved" },
+      { type: "headlessPolicy", state: state ?? idleHeadlessLaunch, event },
+    );
+    if (!root.ok) throw new Error(root.reason);
+    const result = root.headlessPolicy;
+    if (!result?.accepted)
+      throw new Error(result && "reason" in result ? result.reason : root.reason);
+    this.launchPolicies.set(child.childId, result.state);
+    return result.decision;
+  }
   private generations = new Map<string, number>();
   private resuming = new Set<string>();
   private readonly extension = fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
@@ -740,16 +763,28 @@ export class HeadlessForegroundManager {
   ): Promise<HeadlessWorkerManifest> {
     let processRequested = false;
     const protocol = new LaunchCommitProtocol("headless");
-    setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
+    const launchEpoch = parentEpoch();
+    const launchDeadline = Date.now() + HEADLESS_LAUNCH_DEADLINE_MS;
+    this.launchTransition(child, { type: "begin", epoch: launchEpoch, deadline: launchDeadline });
+    setLaunchRecord(child, doBegin(launchEpoch, launchDeadline).launch);
     try {
-      const store = new TuiWorkerStore(child.directory, true);
-      if (signal?.aborted || !this.ready() || this.closed)
-        throw new Error("Parent authority is not active. Refusing headless launch");
+      this.launchTransition(child, {
+        type: "authorizeProcess",
+        parentActive: !signal?.aborted && this.ready() && !this.closed,
+      });
       const contract = tuiWorkerLaunchContract(this.disposition());
-      if (group.launchMode !== contract.launchMode)
+      const contractDecision = this.launchTransition(child, {
+        type: "validateContract",
+        committedLaunchMode: group.launchMode,
+        observedLaunchMode: contract.launchMode,
+      });
+      if (contractDecision === "refuseFallback")
         throw new Error(
           "Current launcher authority does not match committed task. Refusing fallback",
         );
+      if (contractDecision !== "launch")
+        throw new Error("Headless launch contract was not authorized");
+      const store = new TuiWorkerStore(child.directory, true);
       child.launching = true;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
@@ -909,6 +944,7 @@ export class HeadlessForegroundManager {
       if (!Number.isSafeInteger(childProc.pid) || !childProc.pid)
         throw new Error("Failed to create headless worker launcher");
       protocol.completed("processCreated");
+      this.launchTransition(child, { type: "processCreated" });
       const processToken = await processIdentity(childProc.pid);
       child.launcherPid = childProc.pid;
       child.launcherToken = processToken;
@@ -975,7 +1011,7 @@ export class HeadlessForegroundManager {
       child.workerAlive = true;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
-      manifest = await this.waitReady(manifest, 45_000, signal);
+      manifest = await this.waitReady(manifest, 45_000, signal, child);
       if (contract.launchMode === "guard-only") {
         const applied = await applyTuiWorkerOperatorMode(
           manifest,
@@ -984,13 +1020,18 @@ export class HeadlessForegroundManager {
         );
         if (!applied.ok) throw new Error(`Child operator mode rejected: ${applied.code}`);
       }
-      if (child.stopRequested || group.cancelled) {
+      const prePromptDecision = this.launchTransition(child, {
+        type: "beforeInitialPrompt",
+        cancelled: child.stopRequested || group.cancelled,
+        compact: child.compactBeforePrompt === true,
+      });
+      if (prePromptDecision === "cancelWorker") {
         await this.sealAndReap(group, child, manifest);
         child.status = "cancelled";
         this.persist(group);
         return manifest;
       }
-      if (child.compactBeforePrompt) {
+      if (prePromptDecision === "compact") {
         const compacted = await callTuiWorker(
           manifest,
           { operation: "compact" },
@@ -1000,13 +1041,21 @@ export class HeadlessForegroundManager {
           throw new Error(
             `Resume compaction not confirmed: ${compacted.code}: ${compacted.message}`,
           );
+      } else if (prePromptDecision !== "continue") {
+        throw new Error("Initial prompt policy did not authorize launch continuation");
       }
-      if (child.stopRequested || group.cancelled) {
+      const promptDecision = this.launchTransition(child, {
+        type: "afterCompaction",
+        cancelled: child.stopRequested || group.cancelled,
+      });
+      if (promptDecision === "cancelWorker") {
         await this.sealAndReap(group, child, manifest);
         child.status = "cancelled";
         this.persist(group);
         return manifest;
       }
+      if (promptDecision !== "dispatchPrompt")
+        throw new Error("Initial prompt policy did not authorize dispatch");
       await this.startPrompt(group, child, manifest, signal);
       return manifest;
     } catch (error) {
@@ -1025,6 +1074,7 @@ export class HeadlessForegroundManager {
     manifest: HeadlessWorkerManifest,
     signal?: AbortSignal,
   ): Promise<void> {
+    this.launchTransition(child, { type: "authorizePrompt" });
     child.initialPromptDispatching = true;
     child.updatedAt = new Date().toISOString();
     this.bumpGeneration(child);
@@ -1054,22 +1104,52 @@ export class HeadlessForegroundManager {
     if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
     if (!["queued", "accepted"].includes(accepted.receipt ?? ""))
       throw new Error("Initial prompt dispatch is undecided");
+    this.launchTransition(child, {
+      type: "promptResult",
+      dispatch: accepted.receipt === "queued" ? "queued" : "dispatched",
+    });
     child.workerAlive = true;
     child.updatedAt = new Date().toISOString();
     this.persist(group);
   }
   private confirmLaunch(group: Group, child: Child, processGone = false): void {
-    if (!child.launch || this.failingLaunches.has(child)) return;
-    const legacy = child.launch.rec === "failed" && !child.launch.started && !child.launch.noEffect;
-    if (child.launch.rec !== "launching" && !legacy) return;
+    const launchRecord = child.launch;
+    const legacy =
+      launchRecord?.rec === "failed" && !launchRecord.started && !launchRecord.noEffect;
+    const record = legacy ? "legacy" : launchRecord?.rec === "launching" ? "launching" : "other";
+    let decision = this.launchTransition(child, {
+      type: "confirmDecision",
+      record,
+      failing: this.failingLaunches.has(child),
+      processGone,
+      epochChanged: false,
+    });
+    if (decision !== "readDispatch") return;
+    if (!launchRecord) return;
     const dispatch = readInitialDispatch(child.directory, child.childId);
-    const evidence = { epoch: parentEpoch(), dispatch, processAlive: !processGone };
-    let launch = child.launch;
-    if (legacy) launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
-    else if (dispatch === "dispatched")
-      launch = doConfirm({ launch, failing: false }, evidence).launch;
-    else if (processGone && launch.rec === "launching" && launch.epoch !== evidence.epoch)
-      launch = doAdopt({ launch, failing: false }, evidence).launch;
+    const epoch = parentEpoch();
+    decision = this.launchTransition(child, {
+      type: "confirmDecision",
+      record,
+      failing: this.failingLaunches.has(child),
+      dispatch,
+      processGone,
+      epochChanged: launchRecord.rec === "launching" && launchRecord.epoch !== epoch,
+    });
+    let launch = launchRecord;
+    if (decision === "recoverLegacy")
+      launch = recoverLegacyLaunch(launch, dispatch, processGone, epoch);
+    else if (decision === "confirm")
+      launch = doConfirm(
+        { launch, failing: false },
+        { epoch, dispatch, processAlive: !processGone },
+      ).launch;
+    else if (decision === "adopt")
+      launch = doAdopt(
+        { launch, failing: false },
+        { epoch, dispatch, processAlive: !processGone },
+      ).launch;
+    else return;
     if (launch === child.launch) return;
     setLaunchRecord(child, launch);
     child.initialPromptDispatching = false;
@@ -1080,21 +1160,55 @@ export class HeadlessForegroundManager {
     initial: HeadlessWorkerManifest,
     timeoutMs = 45_000,
     signal?: AbortSignal,
+    child?: Child,
   ): Promise<HeadlessWorkerManifest> {
-    const deadline = Date.now() + timeoutMs;
+    const policyChild =
+      child ??
+      ({
+        childId: id("headless-ready"),
+        started: false,
+        launch: {
+          rec: "launching",
+          epoch: parentEpoch(),
+          deadline: Date.now() + timeoutMs,
+        },
+      } as Child);
+    this.launchTransition(policyChild, { type: "readyBegin", now: Date.now(), timeoutMs });
     let manifest = initial;
-    let tries = 0;
-    while (Date.now() < deadline) {
+    while (true) {
+      const authenticated = manifest.runtimePid !== undefined;
+      let decision = this.launchTransition(policyChild, {
+        type: "readyLoop",
+        now: Date.now(),
+        runtimeAuthenticated: authenticated,
+      });
+      if (decision === "timeoutUnauthenticated")
+        throw new Error(
+          "Headless Pi startup timed out before authenticated runtime identity. " +
+            "Process death is unverified and task will not be replayed",
+        );
+      if (decision === "timeoutAuthenticated")
+        throw new Error(
+          "Headless Pi startup timed out. Launch artifacts retained and task will not be replayed",
+        );
       try {
         new TuiWorkerStore(dirname(manifest.sessionFile)).trimRpcLogs();
       } catch {}
-      if (this.closed) throw new Error("Headless foreground owner is shutting down");
-      if (signal?.aborted) throw new Error("Headless worker startup cancelled");
-      // A loaded worker can take seconds to answer status, so each try waits longer.
-      const statusTimeoutMs = Math.max(
-        100,
-        Math.min(startupStatusTimeout(tries++), deadline - Date.now()),
-      );
+      decision = this.launchTransition(policyChild, {
+        type: "readyAuthority",
+        ownerClosed: this.closed,
+        cancelled: signal?.aborted === true,
+      });
+      if (decision === "ownerShutdown")
+        throw new Error("Headless foreground owner is shutting down");
+      if (decision === "cancelled") throw new Error("Headless worker startup cancelled");
+      this.launchTransition(policyChild, { type: "readyRequest", now: Date.now() });
+      const statusTimeoutMs =
+        this.launchPolicies.get(policyChild.childId)?.readiness?.statusTimeoutMs ?? 100;
+      let statusOk = false;
+      let reportedReady = false;
+      let hasPid = false;
+      let pid: unknown;
       try {
         const result = await callTuiWorker(
           manifest,
@@ -1103,26 +1217,48 @@ export class HeadlessForegroundManager {
         );
         if (result.ok && !isRetainedWorkerStatus(result)) {
           const snapshot = result.data as any;
-          if (Number.isSafeInteger(snapshot?.pid))
-            manifest = await this.recordRuntimeIdentity(manifest, snapshot.pid);
-          if (snapshot?.readyForPrompts === true && manifest.runtimePid !== undefined)
-            return manifest;
+          statusOk = true;
+          reportedReady = snapshot?.readyForPrompts === true;
+          hasPid = Number.isSafeInteger(snapshot?.pid);
+          pid = snapshot?.pid;
         }
       } catch {}
-      if (
-        manifest.runtimePid !== undefined &&
-        !(await processIsAlive(manifest.runtimePid, manifest.runtimeProcessToken!))
-      ) {
-        throw new Error("Authenticated Pi runtime exited before becoming ready");
+      const runtimeAuthenticated = manifest.runtimePid !== undefined;
+      decision = this.launchTransition(policyChild, {
+        type: "readyStatus",
+        statusOk,
+        reportedReady,
+        hasPid,
+        runtimeAuthenticated,
+      });
+      if (decision === "recordIdentity") {
+        let identityConfirmed = false;
+        try {
+          manifest = await this.recordRuntimeIdentity(manifest, pid);
+          identityConfirmed = true;
+        } catch {}
+        decision = this.launchTransition(policyChild, {
+          type: "readyIdentity",
+          authenticated: manifest.runtimePid !== undefined,
+          identityConfirmed,
+        });
       }
+      if (decision === "ready") return manifest;
+      if (decision === "checkRuntime") {
+        const alive = await processIsAlive(manifest.runtimePid!, manifest.runtimeProcessToken!);
+        decision = this.launchTransition(policyChild, {
+          type: "readyRuntime",
+          process: alive ? "alive" : "dead",
+        });
+      }
+      if (decision === "runtimeExited")
+        throw new Error("Authenticated Pi runtime exited before becoming ready");
+      if (decision === "runtimeUnknown")
+        throw new Error("Authenticated Pi runtime state is unknown");
+      decision = this.launchTransition(policyChild, { type: "readyRetry" });
+      if (decision !== "retry") throw new Error("Headless startup retry was not authorized");
       await pause(50);
     }
-    throw new Error(
-      manifest.runtimePid === undefined
-        ? "Headless Pi startup timed out before authenticated runtime identity. " +
-            "Process death is unverified and task will not be replayed"
-        : "Headless Pi startup timed out. Launch artifacts retained and task will not be replayed",
-    );
   }
   private reserveLaunchStderr(child: Child, createDirectory = false): number {
     const store = new TuiWorkerStore(child.directory, createDirectory);
@@ -1389,15 +1525,20 @@ export class HeadlessForegroundManager {
           try {
             tombstone = readPrivateJson(store.path("reaped.json"));
           } catch {}
-          if (
+          const tombstoneMatches =
             tombstone?.workerEpoch === manifest.workerEpoch &&
             tombstone.processPid === manifest.processPid &&
             tombstone.processToken === manifest.processToken &&
             tombstone.runtimePid === manifest.runtimePid &&
-            tombstone.runtimeProcessToken === manifest.runtimeProcessToken
-          ) {
+            tombstone.runtimeProcessToken === manifest.runtimeProcessToken;
+          const deathDecision = this.launchTransition(child, {
+            type: "workerDeath",
+            tombstoneMatches,
+            runActive: tombstoneMatches ? false : unfinishedRun(state),
+          });
+          if (deathDecision === "settleReaped") {
             child.status = "reaped";
-          } else if (unfinishedRun(state)) {
+          } else if (deathDecision === "settleLost") {
             child.status = "lost";
             child.report = undefined;
             child.outcome = undefined;
@@ -2021,33 +2162,86 @@ export class HeadlessForegroundManager {
     };
   }
   private async expireLaunch(group: Group, child: Child): Promise<boolean> {
-    if (child.launch?.rec !== "launching" || Date.now() < child.launch.deadline) return false;
-    const epoch = child.launch.epoch;
-    if (epoch !== parentEpoch()) {
-      if (!/^[1-9][0-9]*:[0-9]+$/.test(epoch)) return false;
-      if (await processIsAlive(Number(epoch.split(":")[0]), epoch)) return false;
-      const manifest = this.manifest(child);
-      const runtimeGone = manifest && (await this.runtimeState(manifest)) === "dead";
-      const gateGone =
-        !manifest &&
-        child.launcherPid &&
-        child.launcherToken &&
-        !existsSync(new TuiWorkerStore(child.directory).path("launch-ready")) &&
-        !(await processIsAlive(child.launcherPid, child.launcherToken));
+    const launch = child.launch;
+    if (launch?.rec !== "launching") {
+      this.launchTransition(child, {
+        type: "timeoutDecision",
+        launchActive: false,
+        elapsed: false,
+        epochChanged: false,
+        validParentIdentity: false,
+        parentAlive: false,
+        runtimeGone: false,
+        gateGone: false,
+        neverSpawned: false,
+        unspawnedCandidate: false,
+      });
+      return false;
+    }
+    const epoch = parentEpoch();
+    const elapsed = Date.now() >= launch.deadline;
+    const epochChanged = launch.epoch !== epoch;
+    let validParentIdentity = false;
+    let parentAlive = false;
+    let manifest: HeadlessWorkerManifest | undefined;
+    let runtimeGone = false;
+    let gateGone = false;
+    const unspawnedCandidate = !child.launcherPid && !child.launcherToken;
+    if (elapsed && epochChanged) {
+      validParentIdentity = /^[1-9][0-9]*:[0-9]+$/.test(launch.epoch);
+      if (validParentIdentity)
+        parentAlive = await processIsAlive(Number(launch.epoch.split(":")[0]), launch.epoch);
+      if (validParentIdentity && !parentAlive) {
+        manifest = this.manifest(child);
+        runtimeGone = !!manifest && (await this.runtimeState(manifest)) === "dead";
+        gateGone =
+          !manifest &&
+          !!child.launcherPid &&
+          !!child.launcherToken &&
+          !existsSync(new TuiWorkerStore(child.directory).path("launch-ready")) &&
+          !(await processIsAlive(child.launcherPid, child.launcherToken));
+      }
+    }
+    let decision = this.launchTransition(child, {
+      type: "timeoutDecision",
+      launchActive: true,
+      elapsed,
+      epochChanged,
+      validParentIdentity,
+      parentAlive,
+      runtimeGone,
+      gateGone,
+      neverSpawned: false,
+      unspawnedCandidate,
+    });
+    if (decision === "probeNeverSpawned") {
       const neverSpawned =
         !manifest && !child.launcherPid && !child.launcherToken && this.fenceUnspawnedLaunch(child);
-      if (runtimeGone || gateGone || neverSpawned) {
-        try {
-          this.confirmLaunch(group, child, true);
-        } catch {
-          setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
-          child.error = "The launch was stopped. Its first prompt could not be read.";
-        }
-        child.status = "failed";
-        child.launching = false;
-        this.persist(group);
-        return true;
+      decision = this.launchTransition(child, {
+        type: "timeoutDecision",
+        launchActive: true,
+        elapsed,
+        epochChanged,
+        validParentIdentity,
+        parentAlive,
+        runtimeGone,
+        gateGone,
+        neverSpawned,
+        unspawnedCandidate: false,
+      });
+    }
+    if (decision === "none") return false;
+    if (decision === "expireStopped") {
+      try {
+        this.confirmLaunch(group, child, true);
+      } catch {
+        setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
+        child.error = "The launch was stopped. Its first prompt could not be read.";
       }
+      child.status = "failed";
+      child.launching = false;
+      this.persist(group);
+      return true;
     }
     await this.failLaunch(group, child, new Error("Launch deadline passed"));
     return true;
@@ -2100,11 +2294,20 @@ export class HeadlessForegroundManager {
               (await processIsAlive(child.launcherPid, child.launcherToken)))
           ),
       };
+      const failureDecision = this.launchTransition(child, {
+        type: "authorizeFailure",
+        recordLaunching: child.launch.rec === "launching",
+        epochChanged: child.launch.epoch !== epoch,
+        processAlive: evidence.processAlive,
+        beforeProcess: error instanceof LaunchFailedBeforeProcess,
+        alreadyFailing: this.failingLaunches.has(child),
+      });
+      if (failureDecision !== "stop" && failureDecision !== "beforeProcess") return;
       const failing = this.failingLaunches.has(child)
         ? { launch: child.launch, failing: true }
         : doFail({ launch: child.launch, failing: false }, evidence);
       this.failingLaunches.add(child);
-      if (!(error instanceof LaunchFailedBeforeProcess)) {
+      if (failureDecision === "stop") {
         const gateStopped = await this.stopUnreleasedLauncher(child);
         if (!gateStopped) {
           if (!manifest) throw new Error("Launch process identity is unknown");
@@ -2116,9 +2319,10 @@ export class HeadlessForegroundManager {
       }
       stopped = true;
       const dispatch =
-        error instanceof LaunchFailedBeforeProcess
+        failureDecision === "beforeProcess"
           ? "none"
           : readInitialDispatch(child.directory, child.childId);
+      this.launchTransition(child, { type: "failureStopped", dispatch });
       setLaunchRecord(
         child,
         doStopFailed(failing, { ...evidence, dispatch, processAlive: false }).launch,
@@ -2130,16 +2334,20 @@ export class HeadlessForegroundManager {
       child.status = "failed";
       child.error = reason;
     } catch (stopError) {
-      if (stopped) {
+      const stopErrorDecision = this.launchTransition(child, {
+        type: "failureStopError",
+        stopped,
+      });
+      if (stopErrorDecision === "terminalStopError") {
         setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
         this.failingLaunches.delete(child);
         child.launching = false;
         child.status = "failed";
         child.error = "The launch was stopped. Its first prompt could not be read.";
-      } else {
+      } else if (stopErrorDecision === "retryStop") {
         child.launching = true;
         child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
-      }
+      } else throw new Error("Launch stop failure was not authorized");
     }
     child.updatedAt = new Date().toISOString();
     this.persist(group);
@@ -2156,11 +2364,20 @@ export class HeadlessForegroundManager {
       if (onlyChild && child !== onlyChild) continue;
       this.bumpGeneration(child);
       if (child.launch?.rec === "launching") {
-        if (this.fenceUnspawnedLaunch(child, true)) {
-          if (child.launch.epoch === parentEpoch())
-            await this.failLaunch(group, child, new LaunchFailedBeforeProcess("Launch cancelled"));
-          else this.confirmLaunch(group, child, true);
-        } else await this.failLaunch(group, child, new Error("Launch cancelled"));
+        const fenceDecision = this.launchTransition(child, { type: "cancelDecision" });
+        if (fenceDecision !== "probeFence")
+          throw new Error("Launch cancellation was not authorized");
+        const fenced = this.fenceUnspawnedLaunch(child, true);
+        const cancellation = this.launchTransition(child, {
+          type: "cancelDecision",
+          fenced,
+          epochChanged: child.launch.epoch !== parentEpoch(),
+        });
+        if (cancellation === "cancelBeforeProcess")
+          await this.failLaunch(group, child, new LaunchFailedBeforeProcess("Launch cancelled"));
+        else if (cancellation === "adopt") this.confirmLaunch(group, child, true);
+        else if (cancellation === "fail")
+          await this.failLaunch(group, child, new Error("Launch cancelled"));
         if ((child.launch as LaunchRecord)?.rec !== "failed") throw new Error(child.error);
         child.status = "cancelled";
         child.launching = false;
