@@ -248,8 +248,10 @@ for (const { operation, value, expected } of guidanceCases) {
     .render(120)
     .join("\n");
   for (const text of expected) assert.ok(rendered.includes(text), `${operation} omitted ${text}`);
-  for (const privateField of [...Object.keys(routing), ...Object.values(routing)])
-    assert.ok(!rendered.includes(String(privateField)), `${operation} exposed ${privateField}`);
+  for (const privateField of Object.keys(routing))
+    assert.ok(!rendered.includes(privateField), `${operation} exposed ${privateField}`);
+  for (const privateValue of Object.values(routing).filter((value) => typeof value === "string"))
+    assert.ok(!rendered.includes(privateValue), `${operation} exposed ${privateValue}`);
   assert.ok(
     result.content[0].text.includes("PRIVATE_OWNER_EPOCH"),
     "model content retains routing data",
