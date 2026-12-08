@@ -7,7 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
-import { doBegin, readInitialDispatch, setLaunchRecord } from "./launch-record.ts";
+import {
+  doBegin,
+  LaunchFailedBeforeProcess,
+  readInitialDispatch,
+  setLaunchRecord,
+} from "./launch-record.ts";
 import { TUI_WORKER_MAX_MESSAGE_BYTES } from "../shared/tui-worker-protocol.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -479,6 +484,29 @@ test("read-only observation cannot expire a launch without its owner's lease", a
     assert.equal(expirations, 0);
     assert.equal(f.messages.length, 0);
     assert.equal(f.child.launch.rec, "launching");
+  } finally {
+    await f.close();
+  }
+});
+
+test("headless failLaunch routes stopped evidence through root policy", async () => {
+  const f = await fixture(true);
+  try {
+    const token = await processIdentity(process.pid);
+    f.manager.manifest = () => ({
+      ...f.manifest,
+      execution: "rpc-headless",
+      processPid: process.pid,
+      processToken: token,
+      runtimePid: process.pid,
+      runtimeProcessToken: token,
+    });
+    await f.manager.failLaunch(
+      f.group,
+      f.child,
+      new LaunchFailedBeforeProcess("Fixture failed before process creation"),
+    );
+    assert.deepEqual(f.child.launch, { rec: "failed", started: false, noEffect: true });
   } finally {
     await f.close();
   }

@@ -29,16 +29,16 @@
   },
   {
     "id": "startup-ignores-death",
-    "file": "subagent/tui-worker-tmux.ts",
-    "find": "if (inspected.dead) await this.failExitedStartup",
-    "replace": "if (inspected.gone) await this.failExitedStartup",
+    "file": "subagent/launch-commit-machine.ts",
+    "find": "phase: e.dead ? \"exited\" : \"pause\"",
+    "replace": "phase: e.gone ? \"exited\" : \"pause\"",
     "why": "A worker that dies during startup is only noticed after the 30 second timeout."
   },
   {
     "id": "startup-ready-on-answer",
-    "file": "subagent/tui-worker-tmux.ts",
-    "find": "status.ok && (status.data as { readyForPrompts?: boolean })",
-    "replace": "status.ok || (status.data as { readyForPrompts?: boolean })",
+    "file": "subagent/launch-commit-machine.ts",
+    "find": "const ready = e.statusOk && e.readyForPrompts;",
+    "replace": "const ready = e.statusOk || e.readyForPrompts;",
     "why": "The first prompt goes to a worker that answers but isn't ready for prompts yet."
   },
   {
@@ -57,9 +57,9 @@
   },
   {
     "id": "resume-refuses-no-effect",
-    "file": "subagent/tui-native.ts",
-    "find": "if (!launchDidNothing(c.launch))",
-    "replace": "if (true)",
+    "file": "subagent/native-launch-machine.ts",
+    "find": "accepted = !!f.noEffect;",
+    "replace": "accepted = false;",
     "adapters": ["files"],
     "why": "A launch proven to have done nothing cannot be resumed."
   },
@@ -73,24 +73,24 @@
   },
   {
     "id": "observe-keeps-uncommitted",
-    "file": "subagent/tui-native.ts",
-    "find": "if (!c.started) {\n      c.state = \"failed\";",
-    "replace": "if (!c.started) {\n      c.state = \"launching\";",
+    "file": "subagent/native-launch-machine.ts",
+    "find": "childState: \"failed\" }",
+    "replace": "childState: \"launching\" }",
     "adapters": ["tui"],
     "why": "A stopped child remains launching in its manager after its record says it failed."
   },
   {
     "id": "observe-resends-unready",
-    "file": "subagent/tui-native.ts",
-    "find": "dispatch === \"none\" &&\n        state.readyForPrompts &&\n        !g.cancelled",
-    "replace": "dispatch === \"none\" &&\n        !g.cancelled",
+    "file": "subagent/native-launch-machine.ts",
+    "find": "        f.readyForPrompts &&\n",
+    "replace": "",
     "why": "A restarted parent sends the first prompt to a worker that is still loading."
   },
   {
     "id": "observe-resend-wrong-state",
-    "file": "subagent/tui-native.ts",
-    "find": "c.launch?.rec === \"launching\" &&\n        dispatch === \"none\"",
-    "replace": "c.launch?.rec === \"started\" &&\n        dispatch === \"none\"",
+    "file": "subagent/native-launch-machine.ts",
+    "find": "f.launchRecord === \"launching\" &&\n        f.dispatchNone",
+    "replace": "f.launchRecord === \"started\" &&\n        f.dispatchNone",
     "why": "A restarted parent never sends the first prompt, so the worker sits idle."
   },
   {
