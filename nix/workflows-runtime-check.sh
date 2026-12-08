@@ -50,6 +50,7 @@ tests=(
   workflows/delegated-goal-observation.test.ts
   workflows/saved-goal-tasks.test.ts
   workflows/goal-story.test.ts
+  workflows/goal-story-machine.test.ts
   workflows/goal-planning.test.ts
   workflows/goal-review.test.ts
   workflows/goal-review-worker.test.ts
