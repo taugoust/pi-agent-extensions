@@ -27,6 +27,7 @@ import type {
 } from "../shared/tui-worker-protocol.ts";
 
 import type { ContinuationBudget } from "./continuation-budget-machine.ts";
+import { initialWorkerState, WORKER_RECEIPT_CAPACITY } from "./worker-turn-machine.ts";
 
 export type WorkerReceipt = { digest: string; response?: TuiWorkerResponse };
 export type WorkerState = {
@@ -316,15 +317,7 @@ export class TuiWorkerStore {
       s = readPrivateJson(this.path("state.json")) as WorkerState;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      s = {
-        version: 1,
-        sequence: 0,
-        active: false,
-        sealed: false,
-        phase: "ready",
-        receipts: {},
-        events: [],
-      };
+      s = initialWorkerState();
     }
     if (
       s.version !== 1 ||
@@ -342,7 +335,7 @@ export class TuiWorkerStore {
       !s.receipts ||
       typeof s.receipts !== "object" ||
       Array.isArray(s.receipts) ||
-      Object.keys(s.receipts).length > 4096 ||
+      Object.keys(s.receipts).length > WORKER_RECEIPT_CAPACITY ||
       !["ready", "running", "settled", "closing"].includes(s.phase)
     )
       throw new Error("Invalid worker state");
