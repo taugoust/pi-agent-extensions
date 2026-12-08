@@ -1,12 +1,18 @@
 // #461: explicit human confirmation drops adopted records without touching their owners.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BackgroundJobManager } from "./manager.ts";
 import { JobStore } from "./store.ts";
 
 const root = await mkdtemp(join(tmpdir(), "background-job-adopted-cleanup-"));
+const originalCwd = process.cwd();
+const repository = join(root, "repository");
+const harnessCwd = join(root, "harness");
+const workerCwd = join(root, "worker");
+const git = (...args: string[]) => execFileSync("git", args, { stdio: "pipe" });
 const store = new JobStore(join(root, "state"), join(root, "runtime"));
 let backendCalls = 0;
 const backend = {
@@ -31,7 +37,7 @@ manager.releaseReadLease = async (token) => {
 const common = {
   schemaVersion: 1,
   command: "fixture",
-  cwd: root,
+  cwd: workerCwd,
   shell: "/bin/sh",
   createdAt: new Date().toISOString(),
   ownerPid: process.pid,
@@ -39,6 +45,27 @@ const common = {
 };
 
 try {
+  await mkdir(repository);
+  git("init", repository);
+  git(
+    "-C",
+    repository,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  git("-C", repository, "worktree", "add", "--detach", harnessCwd, "HEAD");
+  git("-C", repository, "worktree", "add", "--detach", workerCwd, "HEAD");
+  await writeFile(join(workerCwd, "unrelated-work"), "keep worker checkout");
+  await writeFile(join(harnessCwd, "unrelated-work"), "keep harness checkout");
+  process.chdir(harnessCwd);
   await store.initialize();
   const paneId = `job-${"a".repeat(24)}`;
   const observedId = `job-${"b".repeat(24)}`;
@@ -97,7 +124,11 @@ try {
   assert.equal(await store.exists(store.jobDir(observedId)), false);
   assert.deepEqual(releasedLeases, ["lease-token"]);
   assert.equal(backendCalls, 0);
+  assert.equal(await readFile(join(workerCwd, "unrelated-work"), "utf8"), "keep worker checkout");
+  assert.equal(await readFile(join(harnessCwd, "unrelated-work"), "utf8"), "keep harness checkout");
+  assert.equal(process.cwd(), harnessCwd);
   console.log("PASS confirmed adopted cleanup drops records without pane or process actions");
 } finally {
+  process.chdir(originalCwd);
   await rm(root, { recursive: true, force: true });
 }

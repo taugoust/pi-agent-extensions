@@ -2,52 +2,26 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync, constants } from "
 import * as http from "node:http";
 import { isAbsolute, posix as posixPath } from "node:path";
 import type { ApprovalRequest, ApprovalResolution } from "./approval-model.js";
+import {
+  initialState,
+  step,
+  type Configuration,
+  type EgressControlBinding,
+  type Event,
+  type FileIdentity,
+} from "./egress-credential-machine.js";
+export type { EgressControlBinding } from "./egress-credential-machine.js";
 
 export const EGRESS_CONTROL_FILE_ENV = "PI_AGENTSH_EGRESS_CONTROL_FILE";
 const MAX_CONTROL_FILE_BYTES = 4096;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const SOCKET_PATH_LIMIT = 4096;
 const APPROVAL_ID_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
-const SESSION_ID_PATTERN = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-export type EgressControlBinding = {
-  schema_version: 1;
-  session_id: string;
-  socket_path: string;
-  token: string;
-};
-
-type FileIdentity = { device: number; inode: number; size: number; modifiedMs: number };
-type LoadedBinding = { binding: EgressControlBinding; identity: FileIdentity };
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-function validateBinding(value: unknown, expectedSessionId: string): EgressControlBinding {
-  const raw = object(value);
-  if (
-    !raw ||
-    raw.schema_version !== 1 ||
-    raw.session_id !== expectedSessionId ||
-    !SESSION_ID_PATTERN.test(expectedSessionId) ||
-    typeof raw.socket_path !== "string" ||
-    !isAbsolute(raw.socket_path) ||
-    posixPath.normalize(raw.socket_path) !== raw.socket_path ||
-    raw.socket_path.length > SOCKET_PATH_LIMIT ||
-    raw.socket_path.includes("\0") ||
-    typeof raw.token !== "string" ||
-    !/^[0-9a-f]{64}$/.test(raw.token)
-  )
-    throw new Error("AgentSH host egress control binding is invalid");
-  return {
-    schema_version: 1,
-    session_id: expectedSessionId,
-    socket_path: raw.socket_path,
-    token: raw.token,
-  };
 }
 
 function assertPrivateParentDirectories(file: string) {
@@ -69,7 +43,7 @@ function assertPrivateParentDirectories(file: string) {
   }
 }
 
-function loadBinding(path: string, expectedSessionId: string): LoadedBinding {
+function loadBinding(path: string) {
   if (!isAbsolute(path) || path.includes("\0") || Buffer.byteLength(path) > SOCKET_PATH_LIMIT)
     throw new Error("AgentSH host egress control file path is invalid");
   const before = lstatSync(path);
@@ -107,14 +81,21 @@ function loadBinding(path: string, expectedSessionId: string): LoadedBinding {
     } catch {
       throw new Error("AgentSH host egress control file is malformed");
     }
+    const socketPath = object(parsed)?.socket_path;
     return {
-      binding: validateBinding(parsed, expectedSessionId),
+      value: parsed,
+      socketPathSafe:
+        typeof socketPath === "string" &&
+        isAbsolute(socketPath) &&
+        posixPath.normalize(socketPath) === socketPath &&
+        socketPath.length <= SOCKET_PATH_LIMIT &&
+        !socketPath.includes("\0"),
       identity: {
         device: after.dev,
         inode: after.ino,
         size: after.size,
         modifiedMs: after.mtimeMs,
-      },
+      } satisfies FileIdentity,
     };
   } finally {
     closeSync(fd);
@@ -138,13 +119,29 @@ function resolutionBody(resolution: ApprovalResolution) {
 
 /** Host-only approval client for a standalone Draft; it never exposes the token to Pi tools. */
 export class EgressControlApprovalClient {
-  #loaded?: LoadedBinding;
-  #fingerprint?: string;
+  #state;
+
+  static standalone(configuration: Configuration) {
+    const result = step(initialState(""), { type: "configure", ...configuration });
+    if (result.rejection) throw new Error(result.rejection.message);
+    if (result.action.type === "connect")
+      return new EgressControlApprovalClient(result.action.filePath, result.action.sessionId);
+    return undefined;
+  }
 
   constructor(
     private readonly filePath: string,
-    private readonly expectedSessionId: string,
-  ) {}
+    expectedSessionId: string,
+  ) {
+    this.#state = initialState(expectedSessionId);
+  }
+
+  #transition(event: Event) {
+    const result = step(this.#state, event);
+    this.#state = result.state;
+    if (result.rejection) throw new Error(result.rejection.message);
+    return result.action;
+  }
 
   async listApprovals(): Promise<ApprovalRequest[]> {
     const { binding } = await this.#refresh();
@@ -173,34 +170,39 @@ export class EgressControlApprovalClient {
   }
 
   clear() {
-    this.#loaded = undefined;
-    this.#fingerprint = undefined;
+    this.#transition({ type: "clear" });
   }
 
   async #refresh() {
-    let loaded: LoadedBinding;
+    this.#transition({ type: "refresh" });
+    let observation: ReturnType<typeof loadBinding>;
     try {
-      loaded = loadBinding(this.filePath, this.expectedSessionId);
+      observation = loadBinding(this.filePath);
     } catch (error) {
-      this.clear();
+      this.#transition({ type: "binding-unavailable" });
       throw error;
     }
-    const fingerprint = JSON.stringify([loaded.identity, loaded.binding]);
-    if (fingerprint !== this.#fingerprint) {
-      this.clear();
-      const hello = object(
-        await this.#requestWithBinding(
-          loaded.binding,
+    const action = this.#transition({ type: "binding-loaded", ...observation });
+    if (action.type === "hello") {
+      let hello: unknown;
+      try {
+        hello = await this.#requestWithBinding(
+          action.loaded.binding,
           "GET",
-          this.#path(loaded.binding, "approvals/hello"),
-        ),
-      );
-      if (hello?.session_id !== this.expectedSessionId)
-        throw new Error("AgentSH host egress approval hello returned a different Draft");
-      this.#loaded = loaded;
-      this.#fingerprint = fingerprint;
+          this.#path(action.loaded.binding, "approvals/hello"),
+        );
+      } catch (error) {
+        this.#transition({ type: "hello-failed", id: action.id });
+        throw error;
+      }
+      this.#transition({
+        type: "hello-completed",
+        id: action.id,
+        sessionId: object(hello)?.session_id,
+      });
     }
-    return this.#loaded!;
+    // Read the shared cache at return time, including another caller's concurrent hello.
+    return this.#state.cached!.loaded;
   }
 
   #path(binding: EgressControlBinding, endpoint: string) {
@@ -208,8 +210,14 @@ export class EgressControlApprovalClient {
   }
 
   async #request(method: "GET" | "POST", path: string, body?: unknown) {
-    if (!this.#loaded) throw new Error("AgentSH host egress approval client is not attached");
-    return await this.#requestWithBinding(this.#loaded.binding, method, path, body);
+    const action = this.#transition({ type: "require-binding" });
+    if (action.type !== "request") throw new Error("Unexpected egress credential action");
+    try {
+      return await this.#requestWithBinding(action.binding, method, path, body);
+    } catch (error) {
+      this.#transition({ type: "request-failed" });
+      throw error;
+    }
   }
 
   #requestWithBinding(

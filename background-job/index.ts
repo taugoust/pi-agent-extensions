@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import {
+  initial as cleanupInitial,
+  step as cleanupStep,
+  requireCleanup,
+  type Owner as CleanupOwner,
+} from "../shared/worker-job-cleanup-machine.ts";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import { homedir } from "node:os";
@@ -12,6 +18,8 @@ import { pinRuntimePath } from "./runtime-path.ts";
 import { isAbsolute, join, dirname, resolve } from "node:path";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { completionMessage, quietRunningHint, selectLines } from "./output-hints.ts";
+import { step as completionStep } from "./completion-removal-machine.mjs";
+import { initialDeliveryState } from "./completion-delivery-machine.mjs";
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -57,9 +65,6 @@ import {
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
   JobParameters,
-  countOwnedActiveJobs,
-  isWorkerOwnedActiveJob,
-  isConfirmedWorkerJobStopped,
   validateJobParams,
   type JobParams,
   type JobPlacement,
@@ -409,14 +414,16 @@ function sessionId(ctx: ExtensionContext): string {
   return value;
 }
 
-async function controllerIsGone(metadata: JobMetadata): Promise<boolean> {
+async function controllerOwner(metadata: JobMetadata): Promise<CleanupOwner> {
   const { ownerPid, ownerToken } = metadata;
-  if (!ownerToken) return false;
+  if (!ownerToken) return "absent";
   try {
-    return (await processStartToken(ownerPid)) !== ownerToken;
+    return (await processStartToken(ownerPid)) !== ownerToken ? "dead" : "live";
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH");
+    return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH")
+      ? "dead"
+      : "unknown";
   }
 }
 
@@ -480,16 +487,20 @@ export async function readOwnedWatchRunners(
         const id = ids[next++];
         await assertAvailable();
         const metadata = await readJobMetadataIfPresent(service.store, id);
-        if (!metadata) continue;
-        if (
-          metadata.sessionId !== owner ||
-          !metadata.infrastructure ||
-          metadata.name !== "Persistent log watch service"
-        )
-          continue;
-        const sameController =
-          metadata.ownerPid === process.pid && metadata.ownerToken === currentControllerToken;
-        if (sameController || (await controllerIsGone(metadata))) candidates.push(metadata);
+        const observation = {
+          type: "watch-candidate" as const,
+          metadata,
+          controllerPid: process.pid,
+          controllerToken: currentControllerToken,
+          owner: "unchecked" as const,
+        };
+        let decision = cleanupStep(cleanupInitial("environment", owner), observation);
+        if (decision.effect === "probe-owner")
+          decision = cleanupStep(cleanupInitial("environment", owner), {
+            ...observation,
+            owner: await controllerOwner(metadata!),
+          });
+        if (decision.effect === "inspect-runner") candidates.push(metadata!);
       }
     }),
   );
@@ -503,19 +514,30 @@ export async function readOwnedWatchRunners(
       if (!(await watchMetadataStillMatches(service.store, metadata))) continue;
       throw error;
     }
-    if (JSON.stringify(record.metadata) !== JSON.stringify(metadata))
-      throw new Error("Watch service metadata changed during shutdown cleanup");
-    if (record.launch) records.push(record);
+    const decision = requireCleanup(
+      cleanupStep(cleanupInitial("environment", owner), {
+        type: "watch-record",
+        metadata: record.metadata,
+        expected: metadata,
+        launch: !!record.launch,
+      }),
+    );
+    if (decision.effect === "cleanup-runner") records.push(record);
   }
   return records;
 }
 
 async function watchMetadataStillMatches(store: JobStore, expected: JobMetadata): Promise<boolean> {
   const current = await readJobMetadataIfPresent(store, expected.id);
-  if (!current) return false;
-  if (JSON.stringify(current) !== JSON.stringify(expected))
-    throw new Error("Watch service metadata changed during shutdown cleanup");
-  return true;
+  return (
+    requireCleanup(
+      cleanupStep(cleanupInitial("environment", expected.sessionId), {
+        type: "watch-record",
+        metadata: current,
+        expected,
+      }),
+    ).effect !== "skip"
+  );
 }
 
 async function cleanupWatchRunnerRecord(
@@ -571,12 +593,12 @@ async function stopIdleWatchRunners(
       await assertOwned();
     };
     const all = await watches.list(undefined, true);
-    const active = all.filter((watch) => watch.status === "running");
-    if (active.length)
-      throw new Error(
-        `Cannot prepare worker reap: active watches: ` +
-          `${active.map((watch) => watch.watch_id).join(", ")}`,
-      );
+    requireCleanup(
+      cleanupStep(cleanupInitial("environment", owner), {
+        type: "watches",
+        watches: all,
+      }),
+    );
     const owned = await readOwnedWatchRunners(
       service,
       owner,
@@ -780,12 +802,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let managerPromise: Promise<BackgroundJobManager> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let sessionContext: ExtensionContext | undefined;
-  let pollRunning = false;
   let pollCompletion: Promise<void> | undefined;
   let resolvePollCompletion: (() => void) | undefined;
-  let sessionGeneration = 0;
+  let deliveryState = initialDeliveryState();
   let runningReminderArmed = false;
-  const deliveryClaims = new Set<string>();
   let broker: ParentJobBroker | undefined;
   let localController: LocalJobController | undefined;
   const readonlyJobsByContext = new WeakMap<object, HarnessReadOnlyJobs>();
@@ -840,6 +860,16 @@ export default function backgroundJob(pi: ExtensionAPI) {
     return managerPromise;
   };
 
+  const reduceDelivery = (event: Parameters<typeof completionStep>[1]) => {
+    const result = completionStep(deliveryState, event);
+    if (result.accepted) deliveryState = result.state;
+    return result;
+  };
+  const dispatchDelivery = (event: Parameters<typeof completionStep>[1]) => {
+    const result = reduceDelivery(event);
+    return result.accepted ? result.effects : [];
+  };
+
   const claimJobDelivery = async (ctx: ExtensionContext, id: string) => {
     const service = await manager();
     return await service.store.claimDelivery(
@@ -882,13 +912,17 @@ export default function backgroundJob(pi: ExtensionAPI) {
     record: JobRecord,
   ): Promise<void> => {
     const id = record.metadata.id;
-    if (
-      !record.result ||
-      record.metadata.infrastructure ||
-      record.metadata.sessionId !== sessionId(ctx) ||
-      sessionContext !== ctx
-    )
-      return;
+    const candidate = {
+      type: "completion-candidate" as const,
+      sessionId: sessionId(ctx),
+      storedSession: record.metadata.sessionId,
+      activeSession: sessionContext === ctx,
+      terminal: Boolean(record.result),
+      infrastructure: Boolean(record.metadata.infrastructure),
+      outputRead: false,
+    };
+    const admission = dispatchDelivery(candidate);
+    if (!admission.some((effect) => effect.type === "read-completion")) return;
     if (await service.store.isNotified(id)) return;
     let output = "";
     try {
@@ -897,7 +931,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
       /* No log is reported as no output. */
     }
     const message = completionMessage(record.result, output);
-    if (sessionContext === ctx)
+    const effects = dispatchDelivery({
+      type: "completion-candidate",
+      ...candidate,
+      sessionId: sessionId(ctx),
+      activeSession: sessionContext === ctx,
+      outputRead: true,
+    });
+    if (effects.some((effect) => effect.type === "deliver-completion"))
       quietState.enqueue(
         ctx,
         { kind: "job", id, state: record.status, completion: true, message },
@@ -912,11 +953,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
   // or shutdown. Shutdown stops it and waits only briefly.
   let expiryFlight: Promise<void> | undefined;
   let expiryAbort: AbortController | undefined;
-  const expireRetrievedJobs = () => {
-    if (expiryFlight || !reapReservation.available) return;
+  const expireRetrievedJobs = (token: number) => {
     const abort = new AbortController();
     expiryAbort = abort;
-    expiryFlight = (async () => {
+    const flight = (async () => {
       try {
         const service = await manager();
         await reapExpiredRetrieved(service, service.store, Date.now(), abort.signal);
@@ -924,9 +964,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
         /* Expiry retries on the next poll. */
       }
     })().finally(() => {
-      expiryFlight = undefined;
+      if (expiryFlight === flight) expiryFlight = undefined;
       if (expiryAbort === abort) expiryAbort = undefined;
+      dispatchDelivery({ type: "expiry-finished", token });
     });
+    expiryFlight = flight;
   };
   const stopExpiry = async () => {
     expiryAbort?.abort();
@@ -940,12 +982,19 @@ export default function backgroundJob(pi: ExtensionAPI) {
     clearTimeout(timer);
   };
 
-  const poll = async () => {
-    if (pollRunning) return;
+  const poll = async (token: number, generation: number) => {
     const ctx = sessionContext;
-    if (!ctx) return;
-    const generation = sessionGeneration;
-    pollRunning = true;
+    if (!ctx) {
+      dispatchDelivery({
+        type: "poll-finished",
+        token,
+        generation,
+        aborted: true,
+        reapAvailable: false,
+        now: Date.now(),
+      });
+      return;
+    }
     pollCompletion = new Promise((resolve) => {
       resolvePollCompletion = resolve;
     });
@@ -953,7 +1002,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
     // Cleanup stops the poll between steps instead of waiting for all of it.
     const interrupted = new AbortController();
     const current = () =>
-      generation === sessionGeneration && sessionContext === ctx && !interrupted.signal.aborted;
+      reduceDelivery({
+        type: "poll-current",
+        token,
+        generation,
+        activeSession: sessionContext === ctx,
+        aborted: interrupted.signal.aborted,
+      }).accepted;
     try {
       releasePoll = reapReservation.enter(() => interrupted.abort());
       const ownerSessionId = sessionId(ctx);
@@ -986,7 +1041,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
       }
       for (const record of records) {
         if (!current()) return;
-        if (!record.result) continue;
         await deliverTerminal(ctx, service, record);
       }
       if (current()) await updateStatus(ctx);
@@ -995,28 +1049,57 @@ export default function backgroundJob(pi: ExtensionAPI) {
         ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     } finally {
       releasePoll?.();
-      pollRunning = false;
       resolvePollCompletion?.();
       resolvePollCompletion = undefined;
       pollCompletion = undefined;
-      if (!interrupted.signal.aborted && generation === sessionGeneration) expireRetrievedJobs();
+      const effects = dispatchDelivery({
+        type: "poll-finished",
+        token,
+        generation,
+        aborted: interrupted.signal.aborted,
+        reapAvailable: reapReservation.available,
+        now: Date.now(),
+      });
+      for (const effect of effects)
+        if (effect.type === "expire-retrieved-jobs") expireRetrievedJobs(effect.token);
+    }
+  };
+  const startPoll = (token: number, generation: number) => void poll(token, generation);
+  const requestPoll = () => {
+    for (const effect of dispatchDelivery({ type: "poll-tick" }))
+      if (effect.type === "poll-session") startPoll(effect.token, effect.generation);
+  };
+  const runDeliveryEffects = (effects: ReturnType<typeof dispatchDelivery>) => {
+    for (const effect of effects) {
+      if (effect.type === "clear-poll-timer") {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = undefined;
+      } else if (effect.type === "start-poll-timer") {
+        pollTimer = setInterval(requestPoll, POLL_MS);
+        pollTimer.unref();
+      } else if (effect.type === "poll-session") {
+        startPoll(effect.token, effect.generation);
+      }
     }
   };
 
   pi.on("session_start", async (_event, ctx) => {
-    sessionGeneration += 1;
     sessionContext = ctx;
+    const startEffects = dispatchDelivery({
+      type: "session-start",
+      sessionId: sessionId(ctx),
+    });
     watchNotified.clear();
     for (const [id, sequence] of watchDeliveryCursors(ctx.sessionManager.getBranch?.() ?? []))
       watchNotified.set(id, sequence);
     const owner = sessionId(ctx);
-    const readonlyGeneration = sessionGeneration;
+    const readonlyGeneration = deliveryState.generation;
     let readonlyJobs!: HarnessReadOnlyJobs;
     const assertReadonlyOwner = () => {
       if (
         sessionContext !== ctx ||
         sessionId(ctx) !== owner ||
-        sessionGeneration !== readonlyGeneration ||
+        deliveryState.generation !== readonlyGeneration ||
         (globalThis as any)[HARNESS_READONLY_KEY]?.jobs !== readonlyJobs
       )
         throw new Error("Read-only jobs service is stale or unavailable");
@@ -1345,12 +1428,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
       async prepareReap(preserve) {
         const deadline = performance.now() + JOB_REAP_TIMEOUT_MS;
         const assertSession = () => {
-          if (performance.now() >= deadline)
-            throw new Error(
-              "Background job cleanup exceeded its 20 second deadline. Retry cleanup",
-            );
-          if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
-            throw new Error("Local job controller session is unavailable");
+          requireCleanup(
+            cleanupStep(cleanupInitial("environment", owner), {
+              type: "service",
+              expired: performance.now() >= deadline,
+              sameContext: sessionContext === ctx,
+              currentSession: ctx.sessionManager.getSessionId(),
+            }),
+          );
         };
         assertSession();
         return reapReservation.prepare(async () => {
@@ -1375,7 +1460,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
           throw new Error("Local job controller session is unavailable");
         const service = await manager();
         const records = await service.listReadOnlyOwners([{ sessionId: owner }]);
-        return countOwnedActiveJobs(records, owner);
+        return requireCleanup(
+          cleanupStep(cleanupInitial("session", owner), {
+            type: "inventory",
+            mode: "active",
+            records,
+          }),
+        ).ids.length;
       },
       async cancelOwnedActiveJobs() {
         const deadline = performance.now() + JOB_REAP_TIMEOUT_MS;
@@ -1391,34 +1482,35 @@ export default function backgroundJob(pi: ExtensionAPI) {
           const service = await manager();
           assertSession();
           const records = await service.sessionInventory(owner, assertSession);
-          for (const record of records) {
+          const inventory = requireCleanup(
+            cleanupStep(cleanupInitial("session", owner), {
+              type: "inventory",
+              mode: "active",
+              records,
+            }),
+          );
+          for (const id of inventory.ids) {
             assertSession();
-            if (!isWorkerOwnedActiveJob(record, owner)) continue;
-            const current = await service.get(record.metadata.id);
+            const record = records.find((record) => record.metadata.id === id)!;
+            const current = await service.get(id);
             assertSession();
-            if (
-              current.metadata.sessionId !== owner ||
-              current.metadata.infrastructure ||
-              current.metadata.verification ||
-              current.metadata.observed ||
-              current.metadata.pane ||
-              JSON.stringify(current.metadata) !== JSON.stringify(record.metadata)
-            )
-              throw new Error(
-                `Background job ${record.metadata.id} ownership changed during cancellation`,
-              );
-            if (isConfirmedWorkerJobStopped(current)) continue;
-            if (!["starting", "running"].includes(current.status))
-              throw new Error(
-                `Background job ${record.metadata.id} terminal state was not confirmed`,
-              );
-            const stopped = await service.cancel(record.metadata.id);
+            const decision = requireCleanup(
+              cleanupStep(inventory.state, {
+                type: "active-record",
+                record: current,
+                expected: record,
+              }),
+            );
+            if (decision.effect === "skip") continue;
+            const stopped = await service.cancel(id);
             assertSession();
-            if (!isConfirmedWorkerJobStopped(stopped))
-              throw new Error(
-                `Background job ${record.metadata.id} cancellation was not confirmed`,
-              );
-            if (stopped.status === "cancelled") cancelled++;
+            const result = requireCleanup(
+              cleanupStep(inventory.state, {
+                type: "cancelled-record",
+                record: stopped,
+              }),
+            );
+            if (result.effect === "count-cancelled") cancelled++;
           }
         });
         return cancelled;
@@ -1455,14 +1547,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
     };
     (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] = localController;
     await updateStatus(ctx);
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(() => void poll(), POLL_MS);
-    pollTimer.unref();
-    void poll();
+    runDeliveryEffects(startEffects);
     void manager()
       .then(async (service) => {
         const records = await service.list(1000);
-        if (sessionContext !== ctx || sessionGeneration !== readonlyGeneration) return;
+        if (sessionContext !== ctx || deliveryState.generation !== readonlyGeneration) return;
         for (const record of records)
           if (record.metadata.sessionId === owner && !record.metadata.infrastructure) {
             reapedJobNames.set(
@@ -1533,15 +1622,17 @@ export default function backgroundJob(pi: ExtensionAPI) {
     }
     readonlyJobsByContext.delete(ctx as object);
 
-    sessionGeneration += 1;
+    const shutdownEffects = dispatchDelivery({
+      type: "session-shutdown",
+      sessionId: owner,
+    });
     sessionContext = undefined;
     runningReminderArmed = false;
     watchNotified.clear();
-    deliveryClaims.clear();
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = undefined;
-    await pollCompletion;
-    await stopExpiry();
+    runDeliveryEffects(shutdownEffects);
+    if (shutdownEffects.some((effect) => effect.type === "wait-poll")) await pollCompletion;
+    if (shutdownEffects.some((effect) => effect.type === "abort-expiry-and-wait"))
+      await stopExpiry();
     await cleanupWatchRuntime(owner);
   });
 
@@ -1555,7 +1646,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       const records = (await service.list(1000)).filter(
         (record) => record.metadata.sessionId === ownerSessionId,
       );
-      for (const record of records) if (record.result) await deliverTerminal(ctx, service, record);
+      for (const record of records) await deliverTerminal(ctx, service, record);
     } catch (error) {
       if (ctx.hasUI) ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     }

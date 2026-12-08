@@ -6,20 +6,29 @@ import {
   saveOwnedWorktree,
   serialized,
   worktreeGit,
-  sameWorktreeIdentity,
   type OwnedWorktree,
 } from "./subagent-worktrees.ts";
 import { listWorktrees, worktreeInventory } from "../workflows/worktree/git.ts";
-import {
-  isNfsFileSystemType,
-  sameWorktreeBranchIdentity,
-  sameWorktreeDirectoryIdentity,
-  sameWorktreePhysicalIdentity,
-} from "./worktree-physical-identity.ts";
+import { isNfsFileSystemType } from "./worktree-physical-identity.ts";
 import { harnessReadOnlyRegistry } from "./harness-readonly.ts";
 import { initial, step } from "./worktree-completion-machine.ts";
 import {
-  formatRemainingPaths,
+  step as hostStep,
+  type State as HostState,
+  type Event as HostEvent,
+} from "./worktree-host-machine.ts";
+const observationState: HostState = { owner: "", allowed: [], ownerIds: [] };
+function classify(event: HostEvent, state = observationState) {
+  const result = hostStep(state, event);
+  if (!result.ok) {
+    if (event.type !== "permission" && typeof result.error === "string")
+      throw new Error(result.error);
+    throw result.error;
+  }
+  return result;
+}
+import { initial as initialReapPlan, step as reapPlanStep } from "./worktree-reap-plan-machine.ts";
+import {
   type CompletionHost,
   type CompletionInspection,
   type WorktreeCompletion,
@@ -33,26 +42,32 @@ const isIgnorableProcReadError = (error: any) =>
   error.code === "ENOENT" || error.code === "ESRCH" || error.code === "EACCES";
 /** On-demand same-user process evidence; inaccessible cwd/fd reads are skipped. */
 
-/** Python writes these caches on every test run. They are safe to delete with the worktree. */
-function pythonBytecode(path: string): boolean {
-  return /(^|\/)__pycache__\/[^/]+\.py[co]$/.test(path);
-}
-
 /**
  * True when a directory holds nothing but Python bytecode caches: __pycache__ directories with
  * only .pyc or .pyo files, possibly nested in otherwise empty directories.
  */
 async function onlyPythonBytecode(directory: string): Promise<boolean> {
-  const cache = /(^|\/)__pycache__$/.test(directory);
   const entries = await fs.readdir(directory, { withFileTypes: true });
-  if (!entries.length) return false;
+  const observations: boolean[] = [];
   for (const entry of entries) {
-    const path = join(directory, entry.name);
-    if (cache && entry.isFile() && /\.py[co]$/.test(entry.name)) continue;
-    if (!cache && entry.isDirectory() && (await onlyPythonBytecode(path))) continue;
-    return false;
+    const event: Extract<HostEvent, { type: "bytecode-entry" }> = {
+      type: "bytecode-entry",
+      parent: directory,
+      file: entry.isFile(),
+      directory: entry.isDirectory(),
+      name: entry.name,
+    };
+    let result = classify(event);
+    if (result.effect === "recurse") {
+      event.nested = await onlyPythonBytecode(join(directory, entry.name));
+      result = classify(event);
+    }
+    observations.push(result.flag!);
+    // Preserve short-circuit filesystem observation.
+    if (!result.flag) break;
   }
-  return true;
+  return classify({ type: "bytecode-directory", count: entries.length, entries: observations })
+    .flag!;
 }
 
 export async function worktreeHasActiveUsers(
@@ -117,44 +132,34 @@ export type CompletionContext = {
 export async function currentOwnerWorktreeSafety(ctx: CompletionContext, record: OwnedWorktree) {
   const owner = ctx.sessionManager.getSessionId(),
     service = harnessReadOnlyRegistry()?.subagents;
-  if (!service || service.sessionId !== owner || record.ownerSessionId !== owner)
-    throw new Error("Worker activity/evidence inventory unavailable for this owner session");
+  const state = { ...observationState, owner };
+  classify(
+    {
+      type: "safety-service",
+      serviceOwner: service?.sessionId,
+      recordOwner: record.ownerSessionId,
+    },
+    state,
+  );
   let cursor: string | undefined;
   for (let page = 0; page < 20; page++) {
-    const snapshot = await service.list({ sessionId: owner, limit: 50, cursor });
-    if (snapshot.state !== "available" || snapshot.sessionId !== owner)
-      throw new Error("Worker activity/evidence inventory is unavailable");
-    // Inventory snapshots intentionally advertise stale=true; they locate identity only.
-    const task = snapshot.items.find(
-      (row) => row.taskId === record.taskId && row.childId === record.childId,
+    const snapshot = await service!.list({ sessionId: owner, limit: 50, cursor });
+    const decision = classify(
+      { type: "safety-page", record, snapshot, page, sourceAvailable: !!service!.sessionSource },
+      state,
     );
+    const task = decision.task;
     if (task) {
-      if (!service.sessionSource) throw new Error("Verified worker session source unavailable");
-      const source = await service.sessionSource({
+      const source = await service!.sessionSource!({
         sessionId: owner,
         taskId: task.taskId,
         childId: task.childId,
         attempt: task.attempt,
         runtimeId: task.runtimeId,
       });
-      if (
-        source.taskId !== record.taskId ||
-        source.childId !== record.childId ||
-        source.attempt !== task.attempt ||
-        source.runtimeId !== task.runtimeId ||
-        source.cwd !== record.cwd
-      )
-        throw new Error("Worker source identity changed");
-      return {
-        active: source.status === "running" || source.reaped !== true,
-        retained: false,
-        ...(source.reaped !== true && source.status === "failed"
-          ? { activeReason: "Reap the failed attempt to allow cleanup." }
-          : {}),
-      };
+      return classify({ type: "safety-source", record, task, source }, state).safety!;
     }
-    cursor = snapshot.nextCursor;
-    if (!cursor) break;
+    cursor = decision.cursor;
   }
   throw new Error("Worker activity/evidence record unavailable. Cleanup requires owner review");
 }
@@ -188,43 +193,39 @@ export function ownedWorktreeCompletionHost(
   permissionGuard?: () => Promise<void>,
 ): WorktreeReapHost {
   const owner = ctx.sessionManager.getSessionId();
+  const hostState = { owner, root: reapRoot, allowed: reapAllowed, ownerIds: reapOwnerIds };
+  const decide = (event: HostEvent) => classify(event, hostState);
   const current = () => {
     guard();
-    if (!owner || ctx.sessionManager.getSessionId() !== owner || signal?.aborted)
-      throw new Error("Worktree owner session changed or operation cancelled");
+    decide({
+      type: "current",
+      observedOwner: ctx.sessionManager.getSessionId(),
+      aborted: signal?.aborted === true,
+    });
   };
   const authorizeCleanup = async () => {
     current();
-    await permissionGuard?.();
+    let outcome: Extract<HostEvent, { type: "permission" }>["outcome"] = { ok: true };
+    try {
+      await permissionGuard?.();
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
+    decide({ type: "permission", outcome });
     current();
   };
   const record = async (task: string, subjectOwner = owner, allowManifestRoot = false) => {
     current();
-    const permitted =
-      subjectOwner === owner ||
-      (allowManifestRoot &&
-        (reapOwnerIds.includes(subjectOwner) ||
-          (reapRoot?.ownerSessionId === subjectOwner && reapRoot.taskId === task) ||
-          reapAllowed.some(
-            (target) => target.ownerSessionId === subjectOwner && target.taskId === task,
-          )));
-    if (!permitted) throw new Error("Worktree is not in authenticated ancestry");
+    decide({ type: "admit-owner", subjectOwner, task, manifest: allowManifestRoot });
     const value = (await ownedWorktrees(subjectOwner)).find((r) => r.taskId === task);
-    const exact =
-      reapRoot?.ownerSessionId === subjectOwner && reapRoot.taskId === task
-        ? reapRoot
-        : reapAllowed.find(
-            (target) => target.ownerSessionId === subjectOwner && target.taskId === task,
-          );
-    if (!value)
-      throw new Error(
-        subjectOwner === owner
-          ? "Worktree is not owned by the current session"
-          : "Exact attributed worktree registry identity unavailable",
-      );
-    if (allowManifestRoot && exact && value.childId !== exact.childId)
-      throw new Error("Exact attributed worktree registry identity unavailable");
-    return value;
+    decide({
+      type: "admit-record",
+      subjectOwner,
+      task,
+      manifest: allowManifestRoot,
+      record: value,
+    });
+    return value!;
   };
   const exec = async (_command: string, args: string[], options: any = {}) => ({
     code: 0,
@@ -238,30 +239,27 @@ export function ownedWorktreeCompletionHost(
     subjectOwner = owner,
   ): Promise<CompletionInspection> {
     const r = await record(task, subjectOwner, true);
-    let activityUnavailable: string | undefined;
+    let safetyError: string | undefined;
     const extra = await safety(r).catch((error) => {
-      if (!reservedRoot) activityUnavailable = error.message;
-      return { active: true, retained: false, activeReason: undefined };
+      safetyError = error.message;
+      return undefined;
     });
     let exists = true;
     try {
       const stat = await fs.lstat(r.path);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Worktree path replaced");
+      decide({ type: "directory", directory: stat.isDirectory(), symlink: stat.isSymbolicLink() });
     } catch (error: any) {
       if (error.code === "ENOENT") exists = false;
       else throw error;
     }
     // The authenticated exact registry owner/task/child record is the provenance boundary;
     // `pi/` was only the legacy naming convention, not an ownership credential.
-    if (!isAbsolute(r.path) || !r.branch || r.path === r.repo || !r.physicalIdentity)
-      throw new Error("Harness worktree provenance unavailable");
-    if ((await fs.realpath(r.commonDir)) !== r.commonDir)
-      throw new Error("Repository identity changed");
+    decide({ type: "provenance", record: r, absolute: isAbsolute(r.path) });
+    decide({ type: "repository", expected: r.commonDir, observed: await fs.realpath(r.commonDir) });
     // A missing nested checkout may outlive its source coordinator checkout,
     // even before a reap marker exists. Inspect its stable common Git directory.
     const repository = exists ? r.repo : r.commonDir;
-    if ((await fs.realpath(repository)) !== repository)
-      throw new Error("Repository identity changed");
+    decide({ type: "repository", expected: repository, observed: await fs.realpath(repository) });
     const common = (
       await worktreeGit(
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -269,28 +267,22 @@ export function ownedWorktreeCompletionHost(
         signal,
       )
     ).trim();
-    if (common !== r.commonDir) throw new Error("Repository common directory changed");
+    decide({ type: "repository", expected: r.commonDir, observed: common, common: true });
     await worktreeGit(["check-ref-format", `refs/heads/${r.branch}`], repository, signal);
     const trees = await listWorktrees({ exec }, repository, signal);
-    const own = trees.find((t) => t.path === r.path);
-    let identityChanged = exists
-      ? !own ||
-        own.branch !== r.branch ||
-        own.lockedReason !== undefined ||
-        own.prunableReason !== undefined
-      : !!own;
-    if (
-      trees.some(
-        (t) =>
-          t.path !== r.path &&
-          (t.branch === r.branch || within(r.path, t.path) || within(t.path, r.path)),
-      )
-    )
-      identityChanged = true;
+    let identityChanged = decide({
+      type: "trees",
+      record: r,
+      exists,
+      trees: trees.map((t) => ({
+        ...t,
+        overlaps: within(r.path, t.path) || within(t.path, r.path),
+      })),
+    }).flag!;
     let remainingFiles = false;
     const remainingPaths = new Set<string>();
     if (exists) {
-      if ((await fs.realpath(r.path)) !== r.path) identityChanged = true;
+      const realPath = await fs.realpath(r.path);
       const gitDir = (
           await worktreeGit(["rev-parse", "--path-format=absolute", "--git-dir"], r.path, signal)
         ).trim(),
@@ -299,66 +291,60 @@ export function ownedWorktreeCompletionHost(
         gitFs = await fs.statfs(realGitDir),
         checkoutStat = await fs.lstat(r.path),
         checkoutFs = await fs.statfs(r.path);
-      if (
-        gitDir !== realGitDir ||
-        !sameWorktreePhysicalIdentity(r.physicalIdentity, {
+      const physicalChanged = decide({
+        type: "physical",
+        record: r,
+        path: realPath,
+        gitDir,
+        physical: {
           dev: String(stat.dev),
           ino: String(stat.ino),
           birthtimeMs: String(stat.birthtimeMs),
           fsType: String(gitFs.type),
           gitDir: realGitDir,
-        }) ||
-        (r.checkoutIdentity !== undefined &&
-          !sameWorktreeDirectoryIdentity(r.checkoutIdentity, {
-            dev: String(checkoutStat.dev),
-            ino: String(checkoutStat.ino),
-            birthtimeMs: String(checkoutStat.birthtimeMs),
-            fsType: String(checkoutFs.type),
-          }))
-      )
-        identityChanged = true;
-      if (
-        (
+        },
+        checkout: {
+          dev: String(checkoutStat.dev),
+          ino: String(checkoutStat.ino),
+          birthtimeMs: String(checkoutStat.birthtimeMs),
+          fsType: String(checkoutFs.type),
+        },
+        common: (
           await worktreeGit(
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
             r.path,
             signal,
           )
-        ).trim() !== r.commonDir
-      )
-        identityChanged = true;
+        ).trim(),
+      }).flag!;
+      identityChanged ||= physicalChanged;
       const inventory = await worktreeInventory({ exec }, r.path, signal);
-      const ignoredPaths = inventory
-        .filter((entry) => entry.startsWith("!! "))
-        .map((entry) => entry.slice(3).replace(/\/$/, ""));
-      for (const entry of inventory) {
-        if (entry.startsWith("!! ")) continue;
-        if (entry.startsWith("?? ") && pythonBytecode(entry.slice(3))) continue;
-        remainingFiles = true;
-        const protectedEntry = entry.match(/^(?:initialized submodule|index flag [^:]+): (.*)$/);
-        const statusPath = entry.length >= 4 ? entry.slice(3) : entry;
-        const candidates = protectedEntry ? [protectedEntry[1]] : statusPath.split(" -> ");
-        for (const candidate of candidates) if (candidate) remainingPaths.add(candidate);
-      }
+      const artifacts = decide({ type: "inventory", entries: inventory });
+      const ignoredPaths = artifacts.ignored!;
+      remainingFiles = artifacts.flag!;
+      for (const path of artifacts.remaining!) remainingPaths.add(path);
       // Git status omits empty untracked directories: preserve those artifacts too.
       const tracked = (await worktreeGit(["ls-files", "-z"], r.path, signal))
         .split("\0")
         .filter(Boolean);
-      const ignored = (path: string) =>
-        ignoredPaths.some((entry) => path === entry || path.startsWith(`${entry}/`));
       const inspectDirectory = async (directory: string, prefix = ""): Promise<void> => {
         for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
           const path = prefix + entry.name;
-          if (path === ".git" || ignored(path)) continue;
-          if (entry.isDirectory()) {
-            const untracked =
-              !tracked.includes(path) && !tracked.some((file) => file.startsWith(`${path}/`));
-            if (untracked && (await onlyPythonBytecode(join(directory, entry.name)))) continue;
-            if (untracked) {
-              remainingFiles = true;
-              remainingPaths.add(path);
-            } else await inspectDirectory(join(directory, entry.name), `${path}/`);
-          } else if (!tracked.includes(path)) {
+          const event: Extract<HostEvent, { type: "artifact" }> = {
+            type: "artifact",
+            path,
+            directory: entry.isDirectory(),
+            tracked,
+            ignored: ignoredPaths,
+          };
+          let result = decide(event);
+          if (result.effect === "bytecode") {
+            event.bytecodeOnly = await onlyPythonBytecode(join(directory, entry.name));
+            result = decide(event);
+          }
+          if (result.effect === "recurse")
+            await inspectDirectory(join(directory, entry.name), `${path}/`);
+          if (result.effect === "retain") {
             remainingFiles = true;
             remainingPaths.add(path);
           }
@@ -390,7 +376,12 @@ export function ownedWorktreeCompletionHost(
         if (error.code !== "ENOENT") throw error;
       }
       if (refStat) {
-        if (!refStat.isFile() || refStat.isSymbolicLink()) throw new Error("Unsafe branch ref");
+        decide({
+          type: "ref-file",
+          file: refStat.isFile(),
+          symlink: refStat.isSymbolicLink(),
+          packed: false,
+        });
         branchFsType = String((await fs.statfs(refPath)).type);
         digest.update(
           `${isNfsFileSystemType(branchFsType) ? "" : `${refStat.dev}:`}${refStat.ino}:` +
@@ -401,8 +392,12 @@ export function ownedWorktreeCompletionHost(
         const packedRefs = join(r.commonDir, "packed-refs");
         try {
           const packedStat = await fs.lstat(packedRefs);
-          if (!packedStat.isFile() || packedStat.isSymbolicLink())
-            throw new Error("Unsafe packed branch refs");
+          decide({
+            type: "ref-file",
+            file: packedStat.isFile(),
+            symlink: packedStat.isSymbolicLink(),
+            packed: true,
+          });
           branchFsType = String((await fs.statfs(packedRefs)).type);
         } catch (error: any) {
           if (error.code !== "ENOENT") throw error;
@@ -418,8 +413,15 @@ export function ownedWorktreeCompletionHost(
       }
       branchIdentity = digest.digest("hex");
     }
-    const idleReservedRoot = reservedRoot && ctx.isIdle() && !ctx.hasPendingMessages();
-    let processActive = true;
+    const idleReservedRoot = decide({
+      type: "idle-root",
+      reserved: reservedRoot,
+      idle: reservedRoot ? ctx.isIdle() : false,
+      pending: reservedRoot ? ctx.hasPendingMessages() : false,
+    }).flag!;
+    let processError: string | undefined;
+    let processActive: boolean | undefined;
+    let processFailed = false;
     try {
       // Coordinator reap uses its authenticated agent/job controllers instead
       // of host-wide process enumeration. General worktree completion leaves
@@ -428,31 +430,31 @@ export function ownedWorktreeCompletionHost(
         ? await ctx.managedWorktreeActivity(r.path)
         : await worktreeHasActiveUsers(r.path, idleReservedRoot);
     } catch (error: any) {
-      activityUnavailable = error.message;
+      processError = error.message;
+      processFailed = true;
     }
-    return {
-      activityUnavailable,
-      activeReason: extra.activeReason,
-      owned: true,
-      released: r.released,
-      retained: !!r.retain || r.state !== "ready" || !!r.error || (!reservedRoot && extra.retained),
-      active:
-        !!r.borrowers?.some(
-          (b) => !b.released && !(reservedRoot && sameWorktreeIdentity(b, reservedBorrower)),
-        ) ||
-        (!reservedRoot && extra.active) ||
-        (!idleReservedRoot && within(r.path, ctx.cwd)) ||
-        processActive,
-      remainingFiles,
-      remainingPaths: [...remainingPaths].sort(),
-      identityChanged,
-      worktreeExists: exists,
-      branchOid,
-      branchIdentity,
-      branchName: r.branch,
-      branchFsType,
-      reap: r.reap,
-    };
+    return decide({
+      type: "inspection",
+      record: r,
+      reserved: reservedRoot,
+      idleRoot: idleReservedRoot,
+      borrower: reservedBorrower,
+      cwdWithin: within(r.path, ctx.cwd),
+      extra,
+      safetyError,
+      processError,
+      processFailed,
+      processActive,
+      facts: {
+        remainingFiles,
+        remainingPaths: [...remainingPaths].sort(),
+        identityChanged,
+        worktreeExists: exists,
+        branchOid,
+        branchIdentity,
+        branchFsType,
+      },
+    }).inspection!;
   }
   async function guarded(task: string, oid: string, removed: boolean) {
     current();
@@ -477,14 +479,14 @@ export function ownedWorktreeCompletionHost(
       return { ownerSessionId: owner, actorSessionId: owner };
     },
     exclusive: async (session, task, action) => {
-      if (session !== owner) throw new Error("Owner mismatch");
+      decide({ type: "owner-match", observedOwner: session });
       return serialized(owner, task, action);
     },
     load: async (_session, task) => (await record(task)).completion,
     save: async (marker) => {
       current();
       const r = await record(marker.taskId);
-      if (marker.ownerSessionId !== owner) throw new Error("Owner mismatch");
+      decide({ type: "owner-match", observedOwner: marker.ownerSessionId });
       await saveOwnedWorktree({ ...r, completion: marker });
     },
     inspect: async (_session, task) => inspect(task),
@@ -518,31 +520,22 @@ export function ownedWorktreeCompletionHost(
       current();
       const r = await record(task, subjectOwner, true),
         state = await inspect(task, allowReservedUnreleased, subjectOwner);
-      if (!state.owned) throw new Error("Harness ownership cannot be verified");
-      if (!allowReservedUnreleased && !state.released)
-        throw new Error("Worktree lifecycle is not released");
-      if (state.retained)
-        throw new Error("Explicit retention or retained evidence prevents worktree reap");
-      if (state.activityUnavailable) throw new Error(state.activityUnavailable);
-      if (state.active) throw new Error("An agent, process, or user is still using the worktree");
-      if (state.identityChanged)
-        throw new Error("Worktree path, physical identity, repository, or branch identity changed");
-      if (state.remainingFiles)
-        throw new Error(
-          "Worktree contains remaining files or protected repository state" +
-            formatRemainingPaths(state.remainingPaths),
-        );
-      if (!state.worktreeExists)
-        throw new Error("Recorded worktree path is missing before removal");
-      const expected = r.reap
-        ? {
-            ...r.reap,
-            branchOid: oid,
-            branchIdentity: expectedBranchIdentity ?? r.reap.branchIdentity,
-          }
-        : { branchOid: oid, branchIdentity: expectedBranchIdentity, branchName: r.branch };
-      if (!sameWorktreeBranchIdentity(expected, state))
-        throw new Error("Branch identity or history changed since reap intent");
+      const result = reapPlanStep(
+        initialReapPlan({
+          actorSessionId: owner,
+          descendants: [],
+          ownedSessionIds: [],
+        }),
+        {
+          type: "removal-guard",
+          record: r,
+          inspection: state,
+          root: allowReservedUnreleased,
+          branchOid: oid,
+          branchIdentity: expectedBranchIdentity,
+        },
+      );
+      if (!result.ok) throw new Error(result.error);
       await removeIgnoredWorktreeFiles(r.path, signal);
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
     },
@@ -590,9 +583,8 @@ async function removeIgnoredWorktreeFiles(path: string, signal?: AbortSignal): P
 
 /** Delete untracked Python bytecode so it doesn't stop Git from removing the worktree. */
 async function removeUntrackedPythonBytecode(path: string, signal?: AbortSignal): Promise<void> {
-  const untracked = (await worktreeGit(["ls-files", "--others", "-z"], path, signal))
-    .split("\0")
-    .filter(pythonBytecode);
+  const paths = (await worktreeGit(["ls-files", "--others", "-z"], path, signal)).split("\0");
+  const untracked = classify({ type: "bytecode-files", paths }).remaining!;
   for (const file of untracked) await fs.rm(join(path, file), { force: true });
 }
 

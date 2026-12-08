@@ -3,19 +3,14 @@ import { releaseWatchedOutput, watchOutputLocation } from "./watch-output.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  FILE_IDENTITY_CHANGED,
-  nextReadLease,
   READ_LEASE_MAX_MS,
-  READ_LEASE_REFUSED,
   readSupervisedLog,
-  recordReadLease,
   releaseReadLease,
   SUPERVISED_READ_MAX_BYTES,
   SupervisedReadRefused,
-  takeReadLeaseToken,
 } from "./supervised-read.mjs";
 const SCAN_BUDGET_BYTES = 1024 * 1024;
-import { apply, MAX_EVENTS } from "./watch-machine.mjs";
+import { apply, step, MAX_EVENTS } from "./watch-machine.mjs";
 export { MAX_EVENTS };
 export function readWatch(file) {
   const fd = fs.openSync(
@@ -40,49 +35,55 @@ export function saveWatch(file, value) {
 }
 export function scanWatch(file, now = Date.now()) {
   const w = readWatch(file);
-  if (w.version !== 1 || w.status !== "running") return w;
-  // Supervised watches never read the log from the host.
-  if (w.supervised) return w;
+  if (!step(w, { type: "scan-admission", supervised: false }).scan) return w;
   const emit = emitter(w, now);
   if (!due(w, file, emit, now)) return w;
   let backlog = false;
   try {
     const retained = watchOutputLocation(w)?.directory;
     const handoff = retained && fs.existsSync(path.join(retained, "removal.json"));
-    const logPath = handoff ? path.join(retained, "output.log") : w.path;
-    const positionPath = handoff
-      ? path.join(retained, "output-position.json")
-      : w.jobOutput?.position;
+    const { logPath, positionPath } = step(w, {
+      type: "source",
+      handoff,
+      retainedLog: retained && path.join(retained, "output.log"),
+      retainedPosition: retained && path.join(retained, "output-position.json"),
+    });
     const fd = openLog(w, logPath);
     if (fd !== undefined)
       try {
         const s = fs.fstatSync(fd);
-        if (!s.isFile() || s.uid !== process.getuid?.())
-          throw new Error("Watched path is no longer a same-user regular file");
+        const admission = step(w, {
+          type: "log-stat",
+          regular: s.isFile(),
+          sameUser: s.uid === process.getuid?.(),
+        });
+        if (admission.rejected) throw new Error(admission.rejected);
         // Job logs are rewritten as a bounded tail; w.offset counts the job's
         // whole output and `start` is where this copy of the tail begins.
         let start = 0;
         if (w.jobOutput) {
           const retainedPosition = retained && path.join(retained, "output-position.json");
-          const currentPosition =
-            !fs.existsSync(positionPath) && retainedPosition && fs.existsSync(retainedPosition)
-              ? retainedPosition
-              : positionPath;
+          const currentPosition = step(w, {
+            type: "position-source",
+            current: positionPath,
+            retained: retainedPosition,
+            currentExists: fs.existsSync(positionPath),
+            retainedExists: Boolean(retainedPosition && fs.existsSync(retainedPosition)),
+          }).path;
           const position = readJobOutputPosition(currentPosition, s);
           if (!position) return finish(w, file, emit);
           start = position.start;
           apply(w, { type: "identity", start, now });
-        } else if (s.dev !== w.device || s.ino !== w.inode || s.size < w.offset) {
+        } else {
           apply(w, { type: "identity", device: s.dev, inode: s.ino, size: s.size, now });
         }
         // Read the whole backlog in 64 KiB chunks, bounded per scan. A watch only completes once
         // drained, so matches in a finished job's final output are not lost.
         for (let budget = SCAN_BUDGET_BYTES; ; ) {
-          const bytes = Buffer.alloc(
-            Math.min(65536, budget, Math.max(0, start + s.size - w.offset)),
-          );
+          const plan = step(w, { type: "read-plan", budget, maxBytes: 65536, end: start + s.size });
+          const bytes = Buffer.alloc(plan.bytes);
           if (bytes.length === 0) {
-            backlog = start + s.size > w.offset;
+            backlog = plan.backlog;
             break;
           }
           const n = fs.readSync(fd, bytes, 0, bytes.length, w.offset - start);
@@ -127,8 +128,8 @@ function due(w, file, emit, now) {
  * The token never leaves the watch's private state file except to AgentSH.
  */
 async function endLease(w, file, release) {
-  if (!w.lease?.token) return;
-  const token = takeReadLeaseToken(w);
+  const { token } = apply(w, { type: "lease-end" });
+  if (!token) return;
   saveWatch(file, w);
   await release(w.supervised, token).catch(() => false);
 }
@@ -151,7 +152,7 @@ export async function scanSupervisedWatch(
   release = releaseReadLease,
 ) {
   const w = await scanSupervised(file, now, read);
-  if (w.supervised && w.status !== "running") {
+  if (step(w, { type: "lease-cleanup" }).cleanup) {
     try {
       await endLease(w, file, release);
     } finally {
@@ -163,34 +164,24 @@ export async function scanSupervisedWatch(
 
 async function scanSupervised(file, now, read) {
   const w = readWatch(file);
-  if (w.version !== 1 || w.status !== "running" || !w.supervised) return w;
+  if (!step(w, { type: "scan-admission", supervised: true }).scan) return w;
   const emit = emitter(w, () => Date.now());
   if (!due(w, file, emit, now)) return w;
   let backlog = false;
   // Record a rotation, or a new file identity, before any further read: the watch's read grant
   // covers only the identity on record, so it must not outlive a rotation even for one read.
-  const rotated = () => {
-    apply(w, { type: "rotate", now: Date.now() });
+  const rotated = (relet = false) => {
+    apply(w, { type: "rotate", relet, now: Date.now() });
     saveWatch(file, w);
   };
   // The lease part of the next read: present the token, or after a refused or ended lease, lease
   // again through one approval, for no longer than the watch lasts.
   const leaseFor = () =>
-    nextReadLease(
-      w,
-      Math.max(
-        1000,
-        Math.min(
-          w.leaseTtlMs ?? READ_LEASE_MAX_MS,
-          READ_LEASE_MAX_MS,
-          (w.deadline ?? Infinity) - Date.now(),
-        ),
-      ),
-    );
+    apply(w, { type: "lease-request", maxTtl: READ_LEASE_MAX_MS, now: Date.now() }).lease;
   const applyLease = (asked, lease) => {
     if (!asked) return;
     // Past AgentSH's lease limit, Pi's own identity-bound grant covers the watch instead.
-    if (recordReadLease(w, asked, lease)) {
+    if (apply(w, { type: "lease-result", asked, outcome: lease }).limited) {
       emit("lease-limit", {
         text:
           `AgentSH's read lease limit${lease.limit ? ` (${lease.limit})` : ""} is reached. ` +
@@ -201,69 +192,79 @@ async function scanSupervised(file, now, read) {
   };
   try {
     for (let budget = SCAN_BUDGET_BYTES; ; ) {
-      const known = Number.isSafeInteger(w.device) && Number.isSafeInteger(w.inode);
+      const plan = step(w, { type: "read-plan", budget, maxBytes: SUPERVISED_READ_MAX_BYTES });
+      const known = plan.known;
       const lease = leaseFor();
       let chunk;
       try {
         chunk = await read(
           w.supervised,
           w.offset,
-          Math.min(SUPERVISED_READ_MAX_BYTES, budget),
+          plan.bytes,
           known ? { device: w.device, inode: w.inode } : undefined,
           lease,
         );
       } catch (error) {
-        if (w.leasing && READ_LEASE_REFUSED.includes(error?.code)) {
+        const failure = step(w, {
+          type: "read-failure",
+          code: error?.code,
+        });
+        if (failure.action === "lease-refused") {
           // An expired, invalid or mismatched lease: lease again on the next read, once.
           apply(w, {
             type: "lease-refused",
             now: Date.now(),
-            mismatch: error.code === "read_lease_mismatch",
+            mismatch: failure.mismatch,
           });
           saveWatch(file, w);
           break;
         }
-        if (error?.code !== FILE_IDENTITY_CHANGED || !known) throw error;
+        if (failure.action !== "rotate") throw error;
         // AgentSH ended the lease with the old file; the new one needs a new approval.
-        if (w.leasing) w.relet = true;
-        rotated();
+        rotated(failure.relet);
         break;
       }
       // A symlink swapped while AgentSH granted the lease: a rotation, leased again once.
-      if (lease?.ttl_ms && chunk.lease?.status === "not_granted") {
-        if (chunk.lease.reason === "target_changed") {
-          w.relet = true;
-          rotated();
-          break;
-        }
+      const reply = step(w, { type: "read-reply", chunk, asked: lease });
+      if (reply.action === "relet") {
+        rotated(true);
+        break;
       }
       applyLease(lease, chunk.lease);
-      if (!known) {
+      if (reply.action === "bind") {
         apply(w, { type: "bind-identity", device: chunk.device, inode: chunk.inode });
         saveWatch(file, w);
-      } else if (chunk.device !== w.device || chunk.inode !== w.inode) {
+      } else if (reply.action === "rotate") {
         // A supervisor that ignored the expectation: drop the content and start over.
         rotated();
         break;
       }
-      if (chunk.size < w.offset) {
+      // Binding preserves the original same-read truncation and range checks.
+      const boundReply = step(w, { type: "read-reply", chunk });
+      if (boundReply.action === "truncate") {
         apply(w, { type: "truncate", now: Date.now() });
         continue;
       }
-      if (chunk.byteOffset !== w.offset)
+      if (boundReply.action === "reject")
         throw new Error("The supervisor returned a different byte range than requested");
       if (chunk.content.length) consume(w, chunk.content, emit);
       budget -= chunk.content.length;
-      if (chunk.eof || chunk.content.length === 0) break;
-      if (budget <= 0) {
-        backlog = true;
-        break;
-      }
+      const page = step(w, {
+        type: "page-end",
+        eof: chunk.eof,
+        length: chunk.content.length,
+        budget,
+      });
+      backlog = page.backlog;
+      if (page.done) break;
     }
     apply(w, { type: "read-success", supervised: true, now: Date.now() });
   } catch (error) {
     const message = String(error.message).slice(0, 256);
-    if (error instanceof SupervisedReadRefused) {
+    if (
+      step(w, { type: "read-failure", denied: error instanceof SupervisedReadRefused }).action ===
+      "denied"
+    ) {
       apply(w, { type: "denied", message, now: Date.now() });
       saveWatch(file, w);
       return w;
@@ -271,7 +272,7 @@ async function scanSupervised(file, now, read) {
     apply(w, {
       type: "read-error",
       supervised: true,
-      conflict: error?.status === 409,
+      status: error?.status,
       message,
       now: Date.now(),
     });
@@ -279,38 +280,28 @@ async function scanSupervised(file, now, read) {
   return finish(w, file, emit, backlog);
 }
 function finish(w, file, emit, backlog = false) {
-  if (!backlog && w.resultPath && fs.existsSync(w.resultPath)) {
+  let result;
+  if (!backlog && w.resultPath) {
     try {
-      const r = readWatch(w.resultPath);
-      if (["completed", "failed", "cancelled", "lost"].includes(r.status)) {
-        apply(w, {
-          type: "terminal",
-          status: r.status,
-          exitCode: r.exitCode,
-          backlog,
-          now: emit.clock(),
-        });
-      }
+      result = readWatch(w.resultPath);
     } catch {}
   }
-  if (!backlog && w.status === "running" && w.jobOutput && w.resultPath) {
-    const directory = path.dirname(w.resultPath);
-    if (!fs.existsSync(w.resultPath) && !fs.existsSync(path.join(directory, "metadata.json"))) {
-      const receipt = path.join(
-        path.dirname(directory),
-        `.${path.basename(directory)}.removal.json`,
-      );
-      const retained = watchOutputLocation(w)?.directory;
-      const reaped =
-        fs.existsSync(receipt) || (retained && fs.existsSync(path.join(retained, "removal.json")));
-      apply(w, {
-        type: "terminal",
-        status: reaped ? "reaped" : "lost",
-        backlog,
-        now: emit.clock(),
-      });
-    }
-  }
+  const directory = w.resultPath && path.dirname(w.resultPath);
+  const receipt =
+    directory && path.join(path.dirname(directory), `.${path.basename(directory)}.removal.json`);
+  const retained = watchOutputLocation(w)?.directory;
+  apply(w, {
+    type: "finish-observation",
+    backlog,
+    result,
+    resultExists: Boolean(w.resultPath && fs.existsSync(w.resultPath)),
+    metadataExists: Boolean(directory && fs.existsSync(path.join(directory, "metadata.json"))),
+    reaped: Boolean(
+      (receipt && fs.existsSync(receipt)) ||
+      (retained && fs.existsSync(path.join(retained, "removal.json"))),
+    ),
+    now: emit.clock(),
+  });
   saveWatch(file, w);
   if (w.status !== "running") releaseWatchedOutput(w);
   return w;
@@ -323,7 +314,7 @@ function openLog(w, logPath = w.path) {
       fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
     );
   } catch (error) {
-    if (w.jobOutput && error.code === "ENOENT") return undefined;
+    if (step(w, { type: "log-open-error", code: error.code }).absent) return undefined;
     throw error;
   }
 }
@@ -338,17 +329,17 @@ export function readJobOutputPosition(positionPath, stat) {
   try {
     position = JSON.parse(fs.readFileSync(positionPath, "utf8"));
   } catch (error) {
-    if (error.code === "ENOENT") return { start: 0 };
+    if (error.code === "ENOENT") return step({}, { type: "position", absent: true }).position;
     throw error;
   }
-  if (position?.schemaVersion !== 1 || !Number.isSafeInteger(position.start) || position.start < 0)
-    throw new Error("Invalid job output position");
-  const sameFile = position.inode === stat.ino || position.sourceInode === stat.ino;
-  return sameFile && position.size === stat.size ? position : undefined;
+  const result = step({}, { type: "position", position, inode: stat.ino, size: stat.size });
+  if (result.rejected) throw new Error(result.rejected);
+  return result.position;
 }
 /** Bytes the job has written so far, for watches that start at the end. */
 export function jobOutputEnd(logPath, positionPath) {
-  for (let attempt = 0; attempt < 20; attempt++) {
+  let cursor = {};
+  for (;;) {
     let fd;
     try {
       fd = fs.openSync(
@@ -356,25 +347,28 @@ export function jobOutputEnd(logPath, positionPath) {
         fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
       );
     } catch (error) {
-      if (error.code === "ENOENT") return 0;
+      if (error.code === "ENOENT")
+        return step(cursor, { type: "output-end-observation", absent: true }).end;
       throw error;
     }
     try {
       const s = fs.fstatSync(fd);
       const position = readJobOutputPosition(positionPath, s);
-      if (position) return position.start + s.size;
+      const observation = step(cursor, { type: "output-end-observation", position, size: s.size });
+      if (observation.rejected) throw new Error(observation.rejected);
+      if (!observation.retry) return observation.end;
+      cursor = observation.state;
     } finally {
       fs.closeSync(fd);
     }
   }
-  throw new Error("Job output kept changing while locating its end");
 }
 /** Serve every watch in root until none has run for 15 seconds, or until stop() says so. */
 export async function serveWatches(
   root,
   { read = readSupervisedLog, release = releaseReadLease, stop = () => false } = {},
 ) {
-  let emptySince;
+  let service = {};
   // At most one supervised read per watch is in flight, and the loop never waits for it, so
   // native watches keep their pace.
   const inflight = new Map();
@@ -382,11 +376,11 @@ export async function serveWatches(
     let active = inflight.size;
     for (const name of fs.readdirSync(root).filter((n) => /^watch-[0-9a-f]{24}\.json$/.test(n))) {
       const file = path.join(root, name);
-      if (inflight.has(file)) continue;
+      if (!step({}, { type: "service-admission", inflight: inflight.has(file) }).scan) continue;
       try {
         const record = readWatch(file);
-        if (record.supervised) {
-          if (record.version !== 1 || record.status !== "running") continue;
+        if (step(record, { type: "service-admission", inflight: false }).supervised) {
+          if (!step(record, { type: "scan-admission", supervised: true }).scan) continue;
           const scan = scanSupervisedWatch(file, Date.now(), read, release)
             .catch((e) => {
               console.error("watch record error:", name, String(e.message).slice(0, 256));
@@ -402,13 +396,9 @@ export async function serveWatches(
         console.error("watch record error:", name, String(e.message).slice(0, 256));
       }
     }
-    if (stop()) return;
-    if (active) {
-      emptySince = undefined;
-    } else {
-      emptySince ??= Date.now();
-      if (Date.now() - emptySince > 15000) return;
-    }
+    const tick = step(service, { type: "service-tick", stop: stop(), active, now: Date.now() });
+    service = tick.state;
+    if (tick.stop) return;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }

@@ -20,19 +20,34 @@ copy_sources() {
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
   verification-machine.ts verification-output.ts
+  worker-turn-machine.ts continuation-budget-machine.ts worker-interactions-machine.ts outcome.ts
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
+  task-interactions.ts foreground-tasks.ts tool-presentation.ts
   agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
+  worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
+  quiet-state-control-machine.ts quiet-state-control-machine.test.ts
+  quiet-state-dispatch-machine.ts quiet-state-dispatch-machine.test.ts
+  quiet-state-policy-machine.ts quiet-state-policy-machine.test.ts
+  quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
 )
 background_sources=(
   index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs
   legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts reader-gate-machine.test.mjs
+  execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
+  execution-start.mjs execution-start.test.mjs
+  execution-adoption.mjs execution-adoption.test.mjs
+  completion-removal-machine.mjs completion-removal-machine.test.mjs
+  completion-manager-machine.mjs completion-manager-machine.test.mjs
+  completion-store-machine.mjs completion-store-machine.test.mjs
+  completion-delivery-machine.mjs completion-delivery-machine.d.mts
+  completion-delivery-machine.test.mjs
   types.ts
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
@@ -70,13 +85,26 @@ tsc \
   "$srcdir/background-job/types.ts" \
   "$srcdir/background-job/terminal-helper.ts" \
   "$srcdir/shared/agentsh-mode.ts" \
+  "$srcdir/shared/worker-job-cleanup-machine.test.ts" \
   "$srcdir/shared/quiet-state.test.ts" \
   "$srcdir/shared/quiet-state-machine.test.ts" \
+  "$srcdir/shared/quiet-state-control-machine.test.ts" \
+  "$srcdir/shared/quiet-state-dispatch-machine.test.ts" \
+  "$srcdir/shared/quiet-state-policy-machine.test.ts" \
+  "$srcdir/shared/quiet-state-ack-machine.test.ts" \
   "$srcdir/shared/verification-worker.test.ts" \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 node --test "$outdir/shared/verification-worker.test.js"
+node --test "$outdir/shared/worker-job-cleanup-machine.test.js"
 background_tests=(
+  completion-manager-machine.mjs completion-manager-machine.test.mjs
+  completion-removal-machine.mjs completion-removal-machine.test.mjs
+  completion-delivery-machine.mjs completion-delivery-machine.test.mjs
+  completion-store-machine.mjs completion-store-machine.test.mjs
+  execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
+  execution-start.mjs execution-start.test.mjs
+  execution-adoption.mjs execution-adoption.test.mjs
   test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
@@ -90,6 +118,14 @@ background_tests=(
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
+node --test "$outdir/background-job/execution-machine.test.mjs"
+node --test "$outdir/background-job/execution-control.test.mjs"
+node --test "$outdir/background-job/execution-start.test.mjs"
+node --test "$outdir/background-job/execution-adoption.test.mjs"
+node "$outdir/background-job/completion-removal-machine.test.mjs"
+node "$outdir/background-job/completion-manager-machine.test.mjs"
+node "$outdir/background-job/completion-store-machine.test.mjs"
+node "$outdir/background-job/completion-delivery-machine.test.mjs"
 node --test "$outdir/background-job/pane-read-race.test.js"
 node --test "$outdir/background-job/read-races.test.js"
 node --test "$outdir/background-job/reaped-watch.test.js"
@@ -157,6 +193,10 @@ substituteInPlace "$outdir/background-job/yield.test.mjs" \
 node "$outdir/background-job/yield.test.mjs"
 node "$outdir/shared/quiet-state.test.js"
 node "$outdir/shared/quiet-state-machine.test.js"
+node "$outdir/shared/quiet-state-control-machine.test.js"
+node "$outdir/shared/quiet-state-dispatch-machine.test.js"
+node "$outdir/shared/quiet-state-policy-machine.test.js"
+node "$outdir/shared/quiet-state-ack-machine.test.js"
 PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/completion.test.mjs"
 node "$outdir/background-job/completion-delivery.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"

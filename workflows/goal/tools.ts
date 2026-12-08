@@ -11,7 +11,6 @@ import { Type } from "typebox";
 import {
   completeVerifiedGoal,
   sameGoalCompletionState,
-  completionSummaryRejection,
   MAX_COMPLETION_SUMMARY_LENGTH,
 } from "./completion.js";
 import { registerGoalManagement } from "./model-control.js";
@@ -26,6 +25,12 @@ import {
   truncateNotification,
 } from "./runtime.js";
 import { runGoalCompletionWorkerGate } from "./worker-cleanup.js";
+import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
+import { step as stepGoalWait } from "./goal-wait-machine.ts";
+import type {
+  CompletionQueryEvent,
+  CompletionQueryResultFor,
+} from "../../shared/goal-completion-policy.ts";
 import {
   createGoalWait,
   GOAL_WAIT_WAKE_SEMANTICS,
@@ -34,6 +39,13 @@ import {
   MIN_GOAL_WAIT_DELAY_MS,
   resolveGoalWaitDelay,
 } from "./wait.js";
+
+function completionQuery<E extends CompletionQueryEvent>(event: E): CompletionQueryResultFor<E> {
+  return lifecycleStep(undefined, {
+    type: "completion_query",
+    event,
+  }) as CompletionQueryResultFor<E>;
+}
 
 interface GoalCompleteDetails {
   goal: string;
@@ -110,12 +122,17 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       return renderGoalCompletion(result);
     },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      const completedGoal = runtime.activeGoal;
+      const completedGoal = runtime.activeGoal!;
       const goal = completedGoal?.text ?? "unknown goal";
       const requestedGoalId = completedGoal?.id ?? "";
       const summary = typeof params.summary === "string" ? params.summary.trim() : "";
+      const goalAdmission = completionQuery({
+        type: "admission",
+        stage: "goal",
+        hasGoal: completedGoal !== undefined,
+      });
 
-      if (!completedGoal) {
+      if (goalAdmission.rejection) {
         const rejection = "Goal completion rejected: no active goal.";
         notifyTerminal(ctx.ui, rejection, "warning");
 
@@ -125,7 +142,14 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         };
       }
       const completingDuringBudgetWrapUp = runtime.hasActiveBudgetWrapUp();
-      if (completedGoal.status === "active" && !runtime.ownsWorkflow(completedGoal)) {
+      const ownsWorkflow = runtime.ownsWorkflow(completedGoal);
+      const workflowAdmission = completionQuery({
+        type: "admission",
+        stage: "workflow",
+        status: completedGoal.status,
+        ownsWorkflow,
+      });
+      if (workflowAdmission.type === "admission_result" && workflowAdmission.rejection) {
         const rejection = "Goal completion rejected: active Goal no longer owns its workflow.";
         notifyTerminal(ctx.ui, rejection, "warning");
         return {
@@ -133,7 +157,14 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
           details: completionDetails(goal, requestedGoalId, summary),
         };
       }
-      if (!runtime.canRecordGoalUsage() && !completingDuringBudgetWrapUp) {
+      const ownsRun = runtime.canRecordGoalUsage();
+      const runAdmission = completionQuery({
+        type: "admission",
+        stage: "run",
+        ownsRun,
+        budgetWrapUp: completingDuringBudgetWrapUp,
+      });
+      if (runAdmission.type === "admission_result" && runAdmission.rejection) {
         const rejection = "Goal completion rejected: current run does not own the active goal.";
         notifyTerminal(ctx.ui, rejection, "warning");
         return {
@@ -142,7 +173,12 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         };
       }
       const staleGoalRejection = runtime.staleGoalReason(completedGoal);
-      if (staleGoalRejection) {
+      const staleAdmission = completionQuery({
+        type: "admission",
+        stage: "stale",
+        staleReason: staleGoalRejection,
+      });
+      if (staleAdmission.type === "admission_result" && staleAdmission.rejection) {
         const rejection = `Goal completion rejected: ${staleGoalRejection}.`;
         notifyTerminal(ctx.ui, rejection, "warning");
         // A stale activation cannot mutate or terminate the current wrap-up.
@@ -151,7 +187,13 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
           details: completionDetails(goal, requestedGoalId, summary),
         };
       }
-      if (completedGoal.status !== "active" && !completingDuringBudgetWrapUp) {
+      const statusAdmission = completionQuery({
+        type: "admission",
+        stage: "status",
+        status: completedGoal.status,
+        budgetWrapUp: completingDuringBudgetWrapUp,
+      });
+      if (statusAdmission.type === "admission_result" && statusAdmission.rejection) {
         const rejection = `Goal completion rejected: goal is ${completedGoal.status}, not active.`;
         notifyTerminal(ctx.ui, rejection, "warning");
 
@@ -160,8 +202,11 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
           details: completionDetails(goal, requestedGoalId, summary),
         };
       }
-
-      const rejectionReason = completionSummaryRejection(summary);
+      const summaryResult = completionQuery({ type: "summary", summary });
+      const rejectionReason =
+        summaryResult.type === "summary_result"
+          ? summaryResult.rejection
+          : "invalid summary result";
       if (rejectionReason) {
         runtime.recordGoalUsage(completedGoal, ctx);
         runtime.persistGoal(completedGoal);
@@ -273,28 +318,26 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         };
       };
 
-      if (!blockedGoal) return reject("no active goal");
-      if (!runtime.canRecordGoalUsage()) {
-        return reject("current run does not own the active goal");
-      }
-      const staleGoalRejection = runtime.staleGoalReason(blockedGoal);
-      if (staleGoalRejection) return reject(staleGoalRejection);
-      if (blockedGoal.status !== "active") {
-        return reject(`goal is ${blockedGoal.status}, not active`);
-      }
-      if (!runtime.ownsWorkflow(blockedGoal)) {
-        return reject("active Goal no longer owns its workflow");
-      }
-      if (!reason) return reject("reason is empty");
-      if (reason.length > MAX_BLOCKER_REASON_LENGTH) return reject("reason is too long");
-      if (!evidence) return reject("evidence is empty");
-      if (evidence.length > MAX_BLOCKER_EVIDENCE_LENGTH) return reject("evidence is too long");
-      if (!Number.isInteger(repeatedTurns)) return reject("repeated_turns must be a whole number");
-      if (repeatedTurns < 3) return reject("repeated_turns must be at least 3");
+      const preflight = lifecycleStep(undefined, {
+        type: "blocker_preflight",
+        goal: blockedGoal,
+        ownsRun: runtime.canRecordGoalUsage(),
+      });
+      if (preflight) return reject(preflight);
+      const admission = lifecycleStep(undefined, {
+        type: "blocker_admission",
+        goal: blockedGoal!,
+        staleReason: runtime.staleGoalReason(blockedGoal!),
+        ownsWorkflow: runtime.ownsWorkflow(blockedGoal),
+        reason,
+        evidence,
+        repeatedTurns,
+      });
+      if (admission) return reject(admission);
 
       const stoppedGoal = runtime.stopActiveGoal(ctx, {
         kind: "blocker_report",
-        expectedGoalId: blockedGoal.id,
+        expectedGoalId: blockedGoal!.id,
         reason,
         evidence,
         repeatedTurns,
@@ -364,16 +407,42 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         };
       };
 
-      if (!activeGoal) return reject("no active goal");
-      if (!runtime.canRecordGoalUsage()) {
-        return reject("current run does not own the active goal");
+      const toolAdmission = stepGoalWait(
+        {},
+        {
+          type: "tool_admission",
+          goal: activeGoal
+            ? { id: activeGoal.id, status: activeGoal.status, waiting: activeGoal.waiting }
+            : undefined,
+          runOwnsGoal: activeGoal ? runtime.canRecordGoalUsage() : false,
+        },
+      );
+      if (!toolAdmission.accepted || !activeGoal) {
+        return reject(
+          toolAdmission.rejection === "no_active_goal"
+            ? "no active goal"
+            : "current run does not own the active goal",
+        );
       }
       const staleGoalRejection = runtime.staleGoalReason(activeGoal);
-      if (staleGoalRejection) return reject(staleGoalRejection);
-      if (activeGoal.status !== "active") {
-        return reject(`goal is ${activeGoal.status}, not active`);
-      }
-      if (!runtime.ownsWorkflow(activeGoal)) {
+      const workflowOwned =
+        !staleGoalRejection && activeGoal.status === "active"
+          ? runtime.ownsWorkflow(activeGoal)
+          : false;
+      const stateAdmission = stepGoalWait(
+        {},
+        {
+          type: "tool_stale_check",
+          goal: { id: activeGoal.id, status: activeGoal.status, waiting: activeGoal.waiting },
+          staleReason: staleGoalRejection,
+          workflowOwned,
+        },
+      );
+      if (!stateAdmission.accepted) {
+        if (stateAdmission.rejection === "stale_goal") return reject(stateAdmission.detail!);
+        if (stateAdmission.rejection === "goal_not_active") {
+          return reject(`goal is ${activeGoal.status}, not active`);
+        }
         return reject("active Goal no longer owns its workflow");
       }
       if (!reason) return reject("reason is empty");

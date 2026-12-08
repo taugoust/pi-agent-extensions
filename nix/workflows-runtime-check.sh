@@ -19,8 +19,16 @@ mkdir -p "$PI_CODING_AGENT_DIR"
 # Fixture hooks prohibit use of the live ownership registry.
 tests=(
   shared/goal-lifecycle-machine.test.ts
+  shared/goal-admission-policy.test.ts
+  shared/goal-restore-policy.test.ts
+  shared/goal-runtime-policy.test.ts
+  shared/goal-completion-policy.test.ts
   shared/worktree-completion.test.ts
   shared/worktree-completion-machine.test.ts
+  shared/worktree-reap-machine.test.ts
+  shared/worktree-reap-plan-machine.test.ts
+  shared/worktree-host-machine.test.ts
+  shared/worktree-host-inspection-machine.test.ts
   shared/worktree-physical-identity.test.ts
   shared/process-quit.test.ts
   shared/worktree-completion.integration.test.mjs
@@ -31,12 +39,20 @@ tests=(
   workflows/worktree-goal-provenance.test.ts
   workflows/delegated-service.test.mjs
   workflows/worktree/repositories.test.ts
+  workflows/worktree/session-machine.test.ts
+  workflows/worktree/session.test.ts
+  workflows/worktree/operation-machine.test.ts
+  workflows/worktree/command-machine.test.ts
+  workflows/worktree/command-runtime.test.ts
+  workflows/worktree/add-machine.test.ts
+  workflows/worktree/add-flow.test.ts
   workflows/delegated-goals.test.ts
   workflows/delegated-goal-machine.test.ts
   workflows/delegated-goal-control.test.ts
   workflows/delegated-goal-observation.test.ts
   workflows/saved-goal-tasks.test.ts
   workflows/goal-story.test.ts
+  workflows/goal-story-machine.test.ts
   workflows/goal-planning.test.ts
   workflows/goal-review.test.ts
   workflows/goal-review-worker.test.ts
@@ -44,9 +60,16 @@ tests=(
   workflows/goal-review-registration-machine.test.ts
   questionnaire/goal-attachments.test.mjs
   workflows/delegated-child.test.mjs
+  workflows/delegated-child-machine.test.ts
   workflows/goal-limits.test.mjs
+  workflows/goal/goal-policy-machine.test.ts
+  workflows/goal/goal-boundary-machine.test.ts
+  workflows/goal/goal-run-machine.test.ts
   workflows/goal/workflow-mutex-machine.test.ts
   workflows/goal/managed-run-machine.test.ts
+  workflows/goal/continuation-machine.test.ts
+  workflows/goal/prompt-machine.test.ts
+  workflows/goal/goal-wait-machine.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts

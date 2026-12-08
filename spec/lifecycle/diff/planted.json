@@ -90,17 +90,17 @@
   },
   {
     "id": "watch-misses-last-byte",
-    "file": "background-job/watch-runner.mjs",
-    "find": "Math.max(0, start + s.size - w.offset)",
-    "replace": "Math.max(0, start + s.size - w.offset - 1)",
+    "file": "background-job/watch-machine.mjs",
+    "find": "Math.max(0, event.end - w.offset)",
+    "replace": "Math.max(0, event.end - w.offset - 1)",
     "adapters": ["jobs"],
     "why": "A watch misses a match on the newest line until more output arrives."
   },
   {
     "id": "watch-ignores-cancelled-job",
-    "file": "background-job/watch-runner.mjs",
-    "find": "\"failed\", \"cancelled\", \"lost\"].includes(r.status)",
-    "replace": "\"failed\", \"lost\"].includes(r.status)",
+    "file": "background-job/watch-machine.mjs",
+    "find": "\"failed\", \"cancelled\", \"lost\"].includes(r?.status)",
+    "replace": "\"failed\", \"lost\"].includes(r?.status)",
     "adapters": ["jobs"],
     "why": "A watch on a cancelled job never completes, so its wake never comes."
   },
@@ -122,9 +122,9 @@
   },
   {
     "id": "worker-cancel-skips-running-jobs",
-    "file": "shared/background-job.ts",
-    "find": "(record.status === \"running\" || record.status === \"starting\")",
-    "replace": "record.status === \"starting\"",
+    "file": "shared/worker-job-cleanup-machine.ts",
+    "find": "[\"starting\", \"running\"].includes(record.status);",
+    "replace": "record.status === \"starting\";",
     "adapters": ["jobs"],
     "why": "Cancelling a worker leaves its running jobs behind with no owner."
   },

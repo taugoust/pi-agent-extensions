@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import { tmpdir } from "node:os";
@@ -13,12 +14,16 @@ const sessionId = "session-00000000-0000-0000-0000-000000000001";
 const tokenA = Buffer.alloc(32, 1).toString("hex");
 const tokenB = Buffer.alloc(32, 2).toString("hex");
 let expectedToken = tokenA;
+let helloSessionId = sessionId;
+let helloGate: Promise<void> | undefined;
+let onHello: (() => void) | undefined;
+let approvalStatus = 200;
 const requests: Array<{ method: string; url: string; authorization?: string; body?: any }> = [];
 
 const server = http.createServer((request, response) => {
   const chunks: Buffer[] = [];
   request.on("data", (chunk) => chunks.push(chunk));
-  request.on("end", () => {
+  request.on("end", async () => {
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
     requests.push({
       method: request.method || "",
@@ -31,11 +36,17 @@ const server = http.createServer((request, response) => {
       return;
     }
     if (request.method === "GET" && request.url?.endsWith("/approvals/hello")) {
+      onHello?.();
+      await helloGate;
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ session_id: sessionId }));
+      response.end(JSON.stringify({ session_id: helloSessionId }));
       return;
     }
     if (request.method === "GET" && request.url?.endsWith("/approvals")) {
+      if (approvalStatus !== 200) {
+        response.writeHead(approvalStatus).end();
+        return;
+      }
       response.writeHead(200, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
@@ -161,6 +172,102 @@ try {
       return true;
     });
     assert.equal(requests.length, requestCount, "invalid token sent a broker request");
+  }
+
+  const hellos = () =>
+    requests.filter((request) => request.url.endsWith("/approvals/hello")).length;
+  writeFileSync(file, metadata(tokenB), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  helloSessionId = "other";
+  await assert.rejects(client.listApprovals());
+  helloSessionId = sessionId;
+  await client.listApprovals();
+  let count = hellos();
+  await client.listApprovals();
+  assert.equal(hellos(), count, "unchanged file repeated the handshake");
+
+  // HTTP rejection does not invalidate the cache in the existing protocol.
+  for (const status of [401, 403, 404, 500]) {
+    approvalStatus = status;
+    await assert.rejects(client.listApprovals());
+    approvalStatus = 200;
+    await client.listApprovals();
+    assert.equal(hellos(), count);
+  }
+
+  // A file-load failure clears the cache, forcing a fresh hello after repair.
+  chmodSync(file, 0o644);
+  await assert.rejects(client.listApprovals());
+  chmodSync(file, 0o600);
+  await client.listApprovals();
+  assert.equal(hellos(), ++count);
+
+  // Two callers start independent hellos. Clearing during them does not fence completion.
+  client.clear();
+  let release!: () => void;
+  helloGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let observed = 0;
+  let bothArrived!: () => void;
+  const arrived = new Promise<void>((resolve) => {
+    bothArrived = resolve;
+  });
+  onHello = () => {
+    if (++observed === 2) bothArrived();
+  };
+  const first = client.listApprovals();
+  const second = client.listApprovals();
+  await arrived;
+  assert.equal(hellos(), count + 2);
+  client.clear();
+  release();
+  await Promise.all([first, second]);
+  helloGate = undefined;
+  onHello = undefined;
+  await client.listApprovals();
+  assert.equal(hellos(), count + 2, "late hello did not restore the cleared binding");
+
+  // A rejected hello is not cached and a later request retries it.
+  client.clear();
+  expectedToken = tokenA;
+  await assert.rejects(client.listApprovals());
+  expectedToken = tokenB;
+  count = hellos();
+  await client.listApprovals();
+  assert.equal(hellos(), count + 1);
+
+  // The harness and worker can be separate linked worktrees. Binding paths stay absolute.
+  const repository = join(directory, "repository");
+  const harnessCwd = join(directory, "harness");
+  const workerCwd = join(directory, "worker");
+  const git = (...args: string[]) => execFileSync("git", args, { stdio: "pipe" });
+  git("init", repository);
+  git(
+    "-C",
+    repository,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.test",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  git("-C", repository, "worktree", "add", "--detach", harnessCwd);
+  git("-C", repository, "worktree", "add", "--detach", workerCwd);
+  const workerFile = join(workerCwd, "control.json");
+  writeFileSync(workerFile, metadata(tokenB), { mode: 0o600 });
+  const previousCwd = process.cwd();
+  try {
+    process.chdir(harnessCwd);
+    const linkedClient = new EgressControlApprovalClient(workerFile, sessionId);
+    assert.equal((await linkedClient.listApprovals()).length, 1);
+    process.chdir(workerCwd);
+    assert.equal((await linkedClient.listApprovals()).length, 1);
+  } finally {
+    process.chdir(previousCwd);
   }
 } finally {
   await close();

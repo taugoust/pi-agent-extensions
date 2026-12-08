@@ -4,6 +4,12 @@ import {
 } from "../shared/tool-presentation.ts";
 import net from "node:net";
 import {
+  stepWorkerTurn,
+  initialWorkerTurnControl,
+  workerTurnSealed,
+  type WorkerTurnEvent,
+} from "./worker-turn-machine.ts";
+import {
   step as stepInteractions,
   type Event as InteractionEvent,
   type State as InteractionState,
@@ -116,16 +122,29 @@ export class TuiWorkerServer {
   private socketInode?: number;
   private lockHeld = false;
   private queue: Promise<unknown> = Promise.resolve();
-  private queuedPromptInFlight = new Map<string, TuiWorkerResponse>();
-  private cancelInProgress = false;
-  private closing = false;
-  private failed = false;
-  private activityGeneration = 0;
-  private runningGeneration = 0;
+  private turnControl = initialWorkerTurnControl();
+  private get queuedPromptInFlight() {
+    return new Map(Object.entries(this.turnControl.queued));
+  }
+  private get cancelInProgress() {
+    return this.turnControl.cancelInProgress;
+  }
+  private get closing() {
+    return this.turnControl.closing;
+  }
+  private get failed() {
+    return this.turnControl.failed;
+  }
+  private get activityGeneration() {
+    return this.turnControl.activityGeneration;
+  }
+  private get runningGeneration() {
+    return this.turnControl.runningGeneration;
+  }
   private idleWaiters = new Set<() => void>();
-  private compactedPromptGeneration: number | undefined;
-  preparingReap = false;
-  private reapInterrupted = false;
+  get preparingReap() {
+    return this.turnControl.preparingReap;
+  }
   readonly store: TuiWorkerStore;
   private adapter: TuiWorkerAdapter;
   private interactionWaiters = new Map<
@@ -177,47 +196,30 @@ export class TuiWorkerServer {
       if (
         this.verificationPolicy({ type: "flight", action: "loaded" }).effects.includes("inactive")
       ) {
-        this.state.active = false;
-        if (this.state.verificationReport && !this.state.lastReport) {
-          this.state.lastReport = this.state.verificationReport;
-          this.state.phase = "settled";
-        }
+        this.turn({ type: "verification-loaded" });
       }
-      for (const receipt of Object.values(this.state.receipts)) {
-        if (
-          receipt.response?.receipt === "accepted" &&
-          (receipt.response.data as any)?.operation === "verify"
-        ) {
-          receipt.response = {
-            ...receipt.response,
-            ok: false,
-            code: "unavailable",
-            receipt: "failed",
-            message:
-              "Verification was interrupted by worker reload. Inspect status and explicitly retry",
-          } as TuiWorkerResponse;
-        }
-      }
-      this.persist();
     }
-    const interruptedPrompts: TuiWorkerResponse[] = [];
-    for (const receipt of Object.values(this.state.receipts)) {
-      if (receipt.response?.receipt !== "queued") continue;
-      receipt.response = {
-        ...receipt.response,
-        ok: false,
-        code: "unavailable",
-        receipt: "failed",
-        message:
-          "Queued prompt was interrupted before dispatch.\nInspect status and explicitly retry.",
-        data: { operation: "prompt", status: "not_dispatched" },
-      };
-      interruptedPrompts.push(receipt.response);
+    this.turn({ type: "restart", verification: !!this.manifest.verification?.length });
+  }
+  private turn(event: WorkerTurnEvent) {
+    const result = stepWorkerTurn({ durable: this.state, control: this.turnControl }, event);
+    Object.assign(this.state, result.state.durable);
+    this.turnControl = result.state.control;
+    for (const effect of result.effects) {
+      if (effect.type === "persist") this.persist();
+      if (effect.type === "prompt-failed") this.reportQueuedPromptFailure(effect.response);
+      if (effect.type === "abort") void this.adapter.abort();
+      if (effect.type === "shutdown") setTimeout(() => this.adapter.shutdown(), 25);
     }
-    if (interruptedPrompts.length) {
-      this.persist();
-      for (const response of interruptedPrompts) this.reportQueuedPromptFailure(response);
-    }
+    return result;
+  }
+  private recordReceipt(key: string, digest: string, response?: TuiWorkerResponse): void {
+    this.turn({ type: "receipt", key, digest, response });
+  }
+  private turnResponse(event: WorkerTurnEvent): TuiWorkerResponse {
+    const reply = this.turn(event).effects.find((effect) => effect.type === "reply");
+    if (!reply || reply.type !== "reply") throw new Error("Missing worker turn response");
+    return reply.response;
   }
   private verificationIdentity(): VerificationIdentity {
     const m = this.manifest;
@@ -251,24 +253,21 @@ export class TuiWorkerServer {
    * parent for an idle decision while the reap waited. Either one keeps the worker alive.
    */
   private reapNoLongerIdle(): boolean {
-    if (this.reapInterrupted) return true;
-    const admission = this.interactionStep({
-      type: "reap",
-      identity: this.interactionState().identity,
-      active: this.state.active,
-      adapterIdle: this.adapter.isIdle(),
-    });
-    if (!admission.ok) return true;
-    return this.closing || this.failed;
+    return !this.turn({
+      type: "reap-check",
+      interactions: this.interactionState(),
+      idle: this.adapter.isIdle(),
+      recheck: true,
+    }).accepted;
   }
   get sealed(): boolean {
-    return this.state.sealed || this.closing || this.failed;
+    return workerTurnSealed({ durable: this.state, control: this.turnControl });
   }
   private persist(): void {
     try {
       this.store.writeState(this.state);
     } catch (error) {
-      this.failed = true;
+      this.turn({ type: "failed" });
       void this.adapter.abort();
       throw error;
     }
@@ -286,7 +285,7 @@ export class TuiWorkerServer {
       try {
         this.store.appendTimeline(event);
       } catch (error) {
-        this.failed = true;
+        this.turn({ type: "failed" });
         void this.adapter.abort();
         throw error;
       }
@@ -297,10 +296,7 @@ export class TuiWorkerServer {
   }
   /** Only deliberate input can release a parent's cancellation. */
   explicitInput(newTurn = false): boolean {
-    if (!this.cancelInProgress && !this.sealed && !this.preparingReap) {
-      delete this.state.parentCancelledIdle;
-      delete this.state.turnsCancelled;
-    }
+    this.turn({ type: "explicit-input" });
     return this.running(newTurn);
   }
   private verificationPolicy(
@@ -326,20 +322,13 @@ export class TuiWorkerServer {
   }
   /** Call synchronously from input/before_agent_start, before awaiting anything. */
   running(newTurn = false, reportWake = false): boolean {
-    if (this.preparingReap) {
-      this.reapInterrupted = true;
-      void this.adapter.abort();
-      return false;
-    }
-    if (
-      this.sealed ||
-      this.cancelInProgress ||
-      this.state.turnsCancelled ||
-      this.state.parentCancelledIdle
-    ) {
-      void this.adapter.abort();
-      return false;
-    }
+    const admission = this.turn({
+      type: "running",
+      newTurn,
+      reportWake,
+      substantiveReport: newTurn && reportWake && this.hasSubstantiveReport(),
+    });
+    if (!admission.accepted) return false;
     const turn = this.verificationPolicy({
       type: "flight",
       action: "new-turn",
@@ -354,43 +343,12 @@ export class TuiWorkerServer {
     if (turn.effects.includes("replace-record")) this.state.verification = turn.state.record;
     if (turn.effects.includes("update-record"))
       Object.assign(this.state.verification!, turn.state.record);
-    this.activityGeneration++;
-    this.runningGeneration++;
     for (const check of this.idleWaiters) check();
-    if (newTurn || this.state.phase !== "running") {
-      if (newTurn && reportWake) {
-        this.state.reportOutcome ??= this.state.lastOutcome;
-        if (this.hasSubstantiveReport() && (this.state.lastReport || this.state.lastOutcome))
-          this.state.reportWake = true;
-        else {
-          this.state.lastReport = undefined;
-          this.state.reportWake = this.state.reportOutcome ? true : undefined;
-        }
-        this.state.waitingReport = undefined;
-      } else {
-        this.state.lastOutcome = undefined;
-        this.state.reportOutcome = undefined;
-        this.state.lastReport = undefined;
-        this.state.reportWake = undefined;
-        this.state.waitingReport = undefined;
-        this.state.waitingJobIds = undefined;
-      }
-      this.state.verificationReport = undefined;
-    }
-    this.state.active = true;
-    this.state.phase = "running";
     this.event("running");
     return true;
   }
   settled(report: unknown): void {
-    if (
-      this.closing ||
-      this.failed ||
-      this.preparingReap ||
-      !this.adapter.isIdle() ||
-      (this.state.phase === "settled" && !this.state.active)
-    )
-      return;
+    if (!this.turn({ type: "settle-admission", idle: this.adapter.isIdle() }).accepted) return;
     if (
       this.verificationPolicy({
         type: "flight",
@@ -412,7 +370,6 @@ export class TuiWorkerServer {
       });
       return;
     }
-    this.activityGeneration++;
     const reportData =
       this.manifest.verification?.length && this.deliveredClaim()
         ? {
@@ -423,13 +380,13 @@ export class TuiWorkerServer {
           }
         : report;
     const settledData = reportData as any;
-    if (settledData?.activeJobs > 0 || this.state.waitingJobIds?.length)
-      this.state.waitingReport = true;
     const nextReport = this.mergeReportWake(reportData);
-    this.state.lastReport = this.store.report(this.state.sequence + 1, nextReport);
-    this.state.reportWake = undefined;
-    this.state.active = false;
-    this.state.phase = "settled";
+    const reportPath = this.store.report(this.state.sequence + 1, nextReport);
+    this.turn({
+      type: "settled",
+      report: reportPath,
+      waiting: settledData?.activeJobs > 0 || !!this.state.waitingJobIds?.length,
+    });
     this.event("settled", { report: this.state.lastReport });
     for (const check of this.idleWaiters) check();
   }
@@ -539,15 +496,13 @@ export class TuiWorkerServer {
     };
   }
   private interruptBlocker(generation: number): string | undefined {
-    if (this.sealed) return "Worker closed during interrupt";
+    let canRun = false;
     try {
-      if (this.adapter.canRun?.() === false)
-        return "Worker command authority unavailable after interrupt";
+      canRun = this.adapter.canRun?.() !== false;
     } catch {
-      return "Worker command authority unavailable after interrupt";
+      /* Unknown authority fails closed. */
     }
-    if (generation !== this.runningGeneration)
-      return "New worker activity started during interrupt";
+    return this.turn({ type: "interrupt-check", generation, canRun }).reason;
   }
   /** ExtensionContext.abort() requests cancellation but returns void. Install
    * the waiter first; only live idle (and any asynchronous adapter ack) permits
@@ -686,8 +641,7 @@ export class TuiWorkerServer {
     if (signal?.aborted)
       throw new Error("Outcome tool cancelled before recording. Worker state is unchanged");
     const artifact = this.store.artifact("outcome", this.state.sequence + 1, data);
-    this.state.lastOutcome = artifact;
-    if (!this.state.reportWake || !this.state.reportOutcome) this.state.reportOutcome = artifact;
+    this.turn({ type: "outcome", artifact });
     const outcome = validateTaskOutcome(data, this.manifest.acceptance ?? []);
     if (outcome.state === "delivered" && this.manifest.verification?.length) {
       this.persist();
@@ -1034,13 +988,15 @@ export class TuiWorkerServer {
   private assignedGoalPromptBlocker(): string | undefined {
     const assignment = this.manifest.assignedGoal;
     if (!assignment) return undefined;
+    let goal: ReturnType<NonNullable<TuiWorkerAdapter["goalState"]>> | undefined;
+    let unavailable = false;
     try {
-      const goal = this.adapter.goalState?.();
-      if (goal?.entryId === assignment.entryId && goal.status === "active") return undefined;
+      goal = this.adapter.goalState?.();
     } catch {
-      return "Assigned Goal state is unavailable";
+      unavailable = true;
     }
-    return "Assigned Goal is no longer active";
+    return this.turn({ type: "goal-admission", entryId: assignment.entryId, goal, unavailable })
+      .reason;
   }
   private authenticated(r: TuiWorkerRequest): boolean {
     const expected = Buffer.from(this.manifest.controlToken);
@@ -1067,19 +1023,17 @@ export class TuiWorkerServer {
     } as TuiWorkerResponse;
   }
   async handle(r: TuiWorkerRequest): Promise<TuiWorkerResponse> {
-    if (r.operation === "prompt" && r.acknowledgment === "enqueue") return this.enqueuePrompt(r);
-    // Admission holds the prompt queue until the parent answers this decision.
-    if (r.operation === "idle_decision" && this.idleDecisions.has(r.decisionRequestId))
-      return await this.dispatch(r);
-    // Status/events always bypass mutation serialization. Cancellation also
-    // bypasses while checks/reap are pending, including the interval before a
-    // reap-triggered verification flight is installed.
-    if (
-      ["capabilities", "status", "receipt", "events", "rebind_guidance"].includes(r.operation) ||
-      (r.operation === "cancel" &&
-        (this.verificationFlight !== undefined || this.pendingNormalReapRequests > 0))
-    )
-      return await this.dispatch(r);
+    const routing = this.turn({
+      type: "route",
+      request: r,
+      idleDecisionPending:
+        r.operation === "idle_decision" && this.idleDecisions.has(r.decisionRequestId),
+      verificationFlight: this.verificationFlight !== undefined,
+      pendingNormalReaps: this.pendingNormalReapRequests,
+    }).effects[0];
+    if (routing.type !== "route") throw new Error("Missing worker queue route");
+    if (routing.route === "enqueue") return this.enqueuePrompt(r);
+    if (routing.route === "direct") return await this.dispatch(r);
     const pendingNormalReap =
       r.operation === "prepare_reap" && r.force !== true && !!this.manifest.verification?.length;
     if (pendingNormalReap) this.pendingNormalReapRequests++;
@@ -1113,82 +1067,53 @@ export class TuiWorkerServer {
     );
   }
   private failQueuedPrompts(): void {
-    const failures: TuiWorkerResponse[] = [];
-    for (const receiptKey of this.queuedPromptInFlight.keys()) {
-      const receipt = this.state.receipts[receiptKey];
-      if (receipt?.response?.receipt !== "queued") continue;
-      receipt.response = {
-        ...receipt.response,
-        ok: false,
-        code: "unavailable",
-        receipt: "failed",
-        message:
-          "Prompt was cancelled before dispatch.\nInspect status before explicitly retrying.",
-        data: { operation: "prompt", status: "not_dispatched" },
-      };
-      failures.push(receipt.response);
-    }
-    if (failures.length) {
-      this.persist();
-      for (const response of failures) this.reportQueuedPromptFailure(response);
-    }
+    this.turn({ type: "fail-queued" });
   }
   private enqueuePrompt(r: TuiWorkerRequest): TuiWorkerResponse {
     const fail = (code: string, message: string) => this.response(r, { ok: false, code, message });
     if (!this.authenticated(r)) return fail("unauthorized", "Worker authentication failed");
-    if (r.requestId.startsWith("operator:")) return fail("invalid", "Reserved request namespace");
     const { token: _secret, ...publicRequest } = r;
     const digest = createHash("sha256").update(JSON.stringify(publicRequest)).digest("hex");
     const receiptKey = `model:${r.requestId}`;
-    const prior = this.state.receipts[receiptKey];
-    if (prior) {
-      if (prior.digest !== digest)
-        return fail("invalid", "Request ID reused with different payload");
-      if (prior.response) return prior.response;
-      const pending = this.queuedPromptInFlight.get(receiptKey);
-      if (pending) return pending;
-      return fail(
-        "ambiguous",
-        "Prior dispatch has no confirmed receipt.\nDo not replay automatically.",
-      );
-    }
-    if (this.closing || this.failed || this.cancelInProgress)
-      return fail("unavailable", "Worker control unavailable");
-    if (this.state.sealed || this.preparingReap)
-      return fail("sealed", "Worker is reserved for explicit reap");
-    if (this.adapter.canRun?.() === false)
-      return fail("unavailable", "Worker command authority unavailable");
-    if (Object.keys(this.state.receipts).length >= 4096)
-      return fail("unavailable", "Worker receipt capacity exhausted");
-    const queued = this.response(r, {
-      ok: true,
-      receipt: "queued",
-      sequence: this.state.sequence + 1,
-      data: { operation: "prompt", status: "queued" },
+    const retry = this.turn({
+      type: "retry",
+      request: r,
+      key: receiptKey,
+      digest,
+      lane: "enqueue",
     });
-    this.state.autoContinuation = stepContinuationBudget(this.state.autoContinuation, {
-      type: "prompt",
-      initial: this.state.phase === "ready",
-    }).state;
-    this.state.receipts[receiptKey] = { digest, response: queued };
-    this.queuedPromptInFlight.set(receiptKey, queued);
+    if (!retry.accepted) return fail(retry.code!, retry.reason!);
+    const replay = retry.effects.find((effect) => effect.type === "reply");
+    if (replay?.type === "reply") return replay.response;
+    const available = this.turn({ type: "enqueue-check" });
+    if (!available.accepted) return fail(available.code!, available.reason!);
+    const admission = this.turn({
+      type: "enqueue",
+      request: r,
+      key: receiptKey,
+      digest,
+      canRun: this.adapter.canRun?.() !== false,
+    });
+    if (!admission.accepted) return fail(admission.code!, admission.reason!);
+    const queued = admission.effects.find((effect) => effect.type === "reply")!;
+    if (queued.type !== "reply") throw new Error("Missing enqueue acknowledgment");
     try {
       this.event("prompt_queued", { requestId: r.requestId });
     } catch (error) {
-      this.queuedPromptInFlight.delete(receiptKey);
+      this.turn({ type: "queued-finished", key: receiptKey });
       const failure = {
-        ...queued,
+        ...queued.response,
         ok: false,
         code: "unavailable",
         receipt: "failed",
         message: "Prompt enqueue persistence failed. It was not dispatched.",
         data: { operation: "prompt", status: "not_dispatched" },
       } as TuiWorkerResponse;
-      this.state.receipts[receiptKey] = { digest, response: failure };
+      this.recordReceipt(receiptKey, digest, failure);
       try {
         this.persist();
       } catch {
-        this.failed = true;
+        this.turn({ type: "failed" });
       }
       throw error;
     }
@@ -1197,14 +1122,10 @@ export class TuiWorkerServer {
       .then(() => this.dispatch(r, true))
       .then(
         (response) => {
-          if (!response.ok) {
-            const terminal = { ...response, receipt: "failed" as const } as TuiWorkerResponse;
-            this.state.receipts[receiptKey] = { digest, response: terminal };
-            this.persist();
-            this.reportQueuedPromptFailure(terminal);
-            return terminal;
-          }
-          return response;
+          const result = this.turn({ type: "queued-result", key: receiptKey, digest, response });
+          const reply = result.effects.find((effect) => effect.type === "reply")!;
+          if (reply.type !== "reply") throw new Error("Missing prompt completion receipt");
+          return reply.response;
         },
         (error) => {
           const response = this.response(r, {
@@ -1215,34 +1136,41 @@ export class TuiWorkerServer {
               promptFailureDetail(error) +
               "\nInspect retained state before explicitly retrying.",
           });
-          this.state.receipts[receiptKey] = { digest, response };
-          this.persist();
-          this.reportQueuedPromptFailure(response);
+          this.turn({ type: "queued-result", key: receiptKey, digest, response, ambiguous: true });
           return response;
         },
       )
-      .finally(() => this.queuedPromptInFlight.delete(receiptKey));
+      .finally(() => this.turn({ type: "queued-finished", key: receiptKey }));
     this.queue = work.catch(() => {
       // A detached delivery must not become an unhandled rejection if durable writes fail.
       // Retain ambiguous intent and refuse further control instead of replaying the prompt.
-      this.failed = true;
+      this.turn({ type: "failed" });
     });
-    return queued;
+    return queued.response;
   }
   private async promptAdmissionBlocker(parentPrompt: boolean): Promise<string | undefined> {
     const generation = this.runningGeneration;
-    const compacted = this.compactedPromptGeneration === generation;
-    this.compactedPromptGeneration = undefined;
-    if (!this.adapter.admitPrompt || !this.adapter.isIdle() || compacted) return;
+    const begin = this.turn({
+      type: "prompt-admission",
+      stage: "begin",
+      generation,
+      capable: !!this.adapter.admitPrompt,
+      idle: this.adapter.isIdle(),
+      canRun: true,
+    });
+    if (!begin.effects.some((effect) => effect.type === "ask-admission")) return;
     try {
-      const admission = await this.adapter.admitPrompt();
-      if (admission !== "continue") return "Parent declined idle prompt admission";
-      if (this.closing || this.failed || this.cancelInProgress || this.sealed || this.preparingReap)
-        return "Worker control changed during idle prompt admission";
-      if (this.adapter.canRun?.() === false)
-        return "Worker command authority unavailable after idle prompt admission";
-      if (generation !== this.runningGeneration || !this.adapter.isIdle())
-        return "New worker activity started during idle prompt admission";
+      const admission = await this.adapter.admitPrompt!();
+      const complete = this.turn({
+        type: "prompt-admission",
+        stage: "complete",
+        generation,
+        capable: true,
+        continued: admission === "continue",
+        idle: this.adapter.isIdle(),
+        canRun: this.adapter.canRun?.() !== false,
+      });
+      if (!complete.accepted) return complete.reason;
       if (parentPrompt) return this.assignedGoalPromptBlocker();
     } catch (error) {
       return `Idle prompt admission failed. ${promptFailureDetail(error)}`;
@@ -1256,28 +1184,21 @@ export class TuiWorkerServer {
     const mutation =
       MUTATIONS.has(r.operation) ||
       (r.operation === "jobs" && ["cancel", "reap", "ack", "unwatch"].includes(r.params.action));
-    if (r.requestId.startsWith("operator:")) return fail("invalid", "Reserved request namespace");
     const receiptKey = `model:${r.requestId}`;
-    const prior = Object.hasOwn(this.state.receipts, receiptKey)
-      ? this.state.receipts[receiptKey]
-      : undefined;
-    if (prior) {
-      if (prior.digest !== digest)
-        return fail("invalid", "Request ID reused with different payload");
-      if (queuedPrompt && prior.response?.receipt === "queued") {
-        prior.response = undefined;
-        this.persist();
-      } else {
-        if (r.operation === "prepare_reap" && prior.response?.ok)
-          setTimeout(() => this.adapter.shutdown(), 25);
-        return (
-          prior.response ??
-          fail("ambiguous", "Prior dispatch has no confirmed receipt. Do not replay automatically")
-        );
-      }
-    }
+    const retry = this.turn({
+      type: "retry",
+      request: r,
+      key: receiptKey,
+      digest,
+      lane: "dispatch",
+      queuedPrompt,
+    });
+    if (!retry.accepted) return fail(retry.code!, retry.reason!);
+    const replay = retry.effects.find((effect) => effect.type === "reply");
+    if (replay?.type === "reply") return replay.response;
     // Exact retries replay their receipt above, even while closing.
-    if (this.closing || this.failed) return fail("unavailable", "Worker control unavailable");
+    const available = this.turn({ type: "admission", stage: "control", operation: r.operation });
+    if (!available.accepted) return fail(available.code!, available.reason!);
     if (r.operation === "capabilities")
       return this.response(r, {
         ok: true,
@@ -1286,26 +1207,10 @@ export class TuiWorkerServer {
         data: { capabilities: { promptEnqueueAck: true, promptReceiptLookup: true } },
       });
     if (r.operation === "receipt") {
-      const targetKey = `model:${r.targetRequestId}`;
-      const target = this.state.receipts[targetKey];
-      const receipt = target?.response
-        ? target.response
-        : target && this.queuedPromptInFlight.has(targetKey)
-          ? this.queuedPromptInFlight.get(targetKey)
-          : target
-            ? this.response(r, {
-                requestId: r.targetRequestId,
-                ok: false,
-                code: "ambiguous",
-                message: "Prior dispatch has no confirmed receipt.\nDo not replay automatically.",
-              })
-            : undefined;
-      return this.response(r, {
-        ok: true,
-        receipt: "applied",
-        sequence: this.state.sequence,
-        data: { targetRequestId: r.targetRequestId, found: !!target, receipt },
-      });
+      const result = this.turn({ type: "lookup", request: r, targetRequestId: r.targetRequestId });
+      const reply = result.effects.find((effect) => effect.type === "reply")!;
+      if (reply.type !== "reply") throw new Error("Missing receipt lookup response");
+      return reply.response;
     }
     if (r.operation === "status") {
       const data = await this.snapshot();
@@ -1346,10 +1251,14 @@ export class TuiWorkerServer {
         },
       });
     }
-    if (r.operation === "jobs" && !this.adapter.jobs)
-      return fail("unavailable", "Child-local job controller unavailable");
-    if (this.state.sealed && r.operation !== "prepare_reap")
-      return fail("sealed", "Worker is reserved for explicit reap");
+    const operationAdmission = this.turn({
+      type: "admission",
+      stage: "operation",
+      operation: r.operation,
+      jobsAvailable: !!this.adapter.jobs,
+    });
+    if (!operationAdmission.accepted)
+      return fail(operationAdmission.code!, operationAdmission.reason!);
     if (r.operation === "jobs" && !mutation) {
       try {
         return this.response(r, {
@@ -1367,28 +1276,33 @@ export class TuiWorkerServer {
     }
     // Known authority loss is a refusal, not an uncertain dispatch. Check it
     // before reserving activity/intent, otherwise an unsent prompt looks live.
-    if (
-      (r.operation === "prompt" || r.operation === "user_prompt") &&
-      this.adapter.canRun?.() === false
-    )
-      return fail("unavailable", "Worker command authority unavailable");
-    if (r.operation === "prompt") {
-      const goalBlocker = this.assignedGoalPromptBlocker();
-      if (goalBlocker) return fail("unavailable", goalBlocker);
-    }
-    if (
-      r.operation === "compact" &&
-      (!this.adapter.compact || this.state.active || !this.adapter.isIdle())
-    )
-      return fail("busy", "Compaction requires an idle capable worker");
-    if (r.operation === "prepare_reap") {
-      const admission = this.interactionStep({
-        type: "reap",
-        identity: this.interactionState().identity,
-        active: this.state.active,
-        adapterIdle: this.adapter.isIdle(),
+    const promptOperation = r.operation === "prompt" || r.operation === "user_prompt";
+    const promptAdmission = this.turn({
+      type: "admission",
+      stage: "prompt",
+      operation: r.operation,
+      canRun: !promptOperation || this.adapter.canRun?.() !== false,
+      goalBlocker: r.operation === "prompt" ? this.assignedGoalPromptBlocker() : undefined,
+    });
+    if (!promptAdmission.accepted) return fail(promptAdmission.code!, promptAdmission.reason!);
+    if (r.operation === "compact") {
+      const admission = this.turn({
+        type: "compact-admission",
+        automatic: false,
+        capable: !!this.adapter.compact,
+        idle: this.adapter.isIdle(),
+        verification: !!this.verificationFlight,
       });
-      if (!admission.ok) return fail(admission.code, admission.error);
+      if (!admission.accepted) return fail(admission.code!, admission.reason!);
+    }
+    if (r.operation === "prepare_reap") {
+      const admission = this.turn({
+        type: "reap-check",
+        interactions: this.interactionState(),
+        idle: this.adapter.isIdle(),
+        recheck: false,
+      });
+      if (!admission.accepted) return fail(admission.code!, admission.reason!);
     }
     if (r.operation === "promote") {
       if (this.manifest.execution === "rpc-headless" || !this.manifest.placement)
@@ -1403,35 +1317,31 @@ export class TuiWorkerServer {
       )
         return fail("invalid", "Promotion must preserve server and owned pane");
     }
-    const shutdownControl =
-      r.operation === "cancel" || r.operation === "exit" || r.operation === "prepare_reap";
-    if (mutation && !shutdownControl && Object.keys(this.state.receipts).length >= 4096)
-      return fail("unavailable", "Worker receipt capacity exhausted");
+    const capacity = this.turn({ type: "capacity", mutation, operation: r.operation });
+    if (!capacity.accepted) return fail(capacity.code!, capacity.reason!);
     if (r.operation === "verify") {
       if (!this.manifest.verification?.length)
         return fail("invalid", "No verification gates are configured");
-      this.state.receipts[receiptKey] = { digest };
+      this.recordReceipt(receiptKey, digest);
       const accepted = this.response(r, {
         ok: true,
         receipt: "accepted",
         sequence: this.state.sequence,
         data: { operation: "verify", verification: this.beginVerification() },
       });
-      this.state.receipts[receiptKey].response = accepted;
+      this.recordReceipt(receiptKey, digest, accepted);
       this.persist();
       const flight = this.verificationFlight;
       if (flight)
         void flight.then(
           () => {
-            const receipt = this.state.receipts[receiptKey];
-            if (receipt?.digest !== digest) return;
-            receipt.response = this.response(r, {
-              ok: true,
-              receipt: "applied",
-              sequence: this.state.sequence,
+            this.turn({
+              type: "verification-receipt",
+              request: r,
+              key: receiptKey,
+              digest,
               data: { operation: "verify", verification: this.verificationSnapshot() },
             });
-            this.persist();
           },
           () => undefined,
         );
@@ -1490,7 +1400,7 @@ export class TuiWorkerServer {
     }
     if (r.operation === "prepare_reap") return await this.prepareReap(r, receiptKey, digest);
     // Persist intent before side effects. A lost post-dispatch write is explicitly ambiguous.
-    this.state.receipts[receiptKey] = { digest };
+    this.recordReceipt(receiptKey, digest);
     this.persist();
     const cancelOwnedJobs = async () => {
       if (this.adapter.cancelOwnedJobs) return await this.adapter.cancelOwnedJobs();
@@ -1498,21 +1408,18 @@ export class TuiWorkerServer {
         throw new Error("Worker-owned background job cancellation unavailable");
       return 0;
     };
-    const cancellationFailure = (error: unknown) => {
-      const response = this.response(r, {
-        ok: false,
-        code: "cancel_incomplete",
-        receipt: "failed",
-        sequence: this.state.sequence,
+    const cancellationFailure = (error: unknown) =>
+      this.turnResponse({
+        type: "operation-failed",
+        request: r,
+        key: receiptKey,
+        digest,
+        operation: "cancel",
         message:
           error instanceof Error
             ? error.message
             : "Worker-owned background job cancellation failed",
       });
-      this.state.receipts[receiptKey].response = response;
-      this.persist();
-      return response;
-    };
     let data: unknown;
     switch (r.operation) {
       case "jobs":
@@ -1523,55 +1430,34 @@ export class TuiWorkerServer {
       case "prompt": {
         const blocker = await this.promptAdmissionBlocker(r.operation === "prompt");
         if (blocker) {
-          const response = this.response(r, {
-            ok: false,
-            code: "unavailable",
-            receipt: "failed",
+          return this.turnResponse({
+            type: "operation-failed",
+            request: r,
+            key: receiptKey,
+            digest,
+            operation: "prompt",
             message: blocker,
           });
-          this.state.receipts[receiptKey].response = response;
-          this.persist();
-          return response;
         }
-        if (r.operation === "user_prompt" || this.state.phase !== "ready")
-          this.inhibitAutoContinuation();
-        this.state.active = true;
-        this.state.phase = "running";
+        this.turn({ type: "deliberate-prompt", user: r.operation === "user_prompt" });
+        this.turn({ type: "prompt-reserve" });
         this.persist();
         if (r.operation === "prompt" && r.mode === "interrupt") {
           const generation = this.runningGeneration;
           const reason = await this.abortAndIdle();
           // Recheck after awaiting: settlement does not preserve command authority.
-          const incomplete =
-            reason ??
-            this.interruptBlocker(generation) ??
-            this.assignedGoalPromptBlocker() ??
-            (!this.adapter.isIdle() ? "Worker activity changed during interrupt" : undefined);
-          if (incomplete) {
-            this.state.active =
-              generation !== this.runningGeneration
-                ? this.state.active || !this.adapter.isIdle()
-                : !this.adapter.isIdle();
-            this.state.phase = this.state.active
-              ? "running"
-              : this.state.lastReport
-                ? "settled"
-                : "ready";
-            const response = this.response(r, {
-              ok: false,
-              code: "interrupt_incomplete",
-              receipt: "failed",
-              sequence: this.state.sequence,
-              message:
-                `${incomplete}. Cancellation was requested. Replacement was not ` +
-                `dispatched. Same request ID returns this receipt without retrying. Inspect ` +
-                `worker state, then use a new request ID to explicitly retry.`,
-              data: { abortRequested: true, replacementDispatched: false },
-            });
-            this.state.receipts[receiptKey].response = response;
-            this.persist();
-            return response;
-          }
+          const result = this.turn({
+            type: "interrupt-result",
+            request: r,
+            key: receiptKey,
+            digest,
+            generation,
+            blocker: reason ?? this.interruptBlocker(generation),
+            goalBlocker: this.assignedGoalPromptBlocker(),
+            idle: this.adapter.isIdle(),
+          });
+          const reply = result.effects.find((effect) => effect.type === "reply");
+          if (reply?.type === "reply") return reply.response;
         }
         // The custom-message dispatch starts a new assistant turn without going
         // through the TUI before_agent_start hook. Invalidate the previous turn's
@@ -1587,15 +1473,13 @@ export class TuiWorkerServer {
       }
       case "compact": {
         const generation = this.runningGeneration;
-        this.compactedPromptGeneration = undefined;
-        const reconcileActivity = this.reserveForCompaction();
+        const reconcileActivity = this.reserveForCompaction(true);
         try {
           const compactResult = await this.adapter.compact!();
           if (compactResult?.compaction === "not-needed") data = compactResult;
           reconcileActivity();
           // An explicit resume compaction already expresses the parent's choice.
-          if (generation === this.runningGeneration && this.adapter.isIdle())
-            this.compactedPromptGeneration = generation;
+          this.turn({ type: "compact-complete", generation, idle: this.adapter.isIdle() });
         } catch (error) {
           // A reported compaction failure is definitive: release the reservation
           // from live activity, and persist the failure as the terminal receipt.
@@ -1612,36 +1496,29 @@ export class TuiWorkerServer {
           while (end > 0 && end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
           const message =
             bytes.subarray(0, end).toString("utf8") + (end < bytes.length ? suffix : "");
-          const response = this.response(r, {
-            ok: false,
-            code: "compact_failed",
-            receipt: "failed",
-            sequence: this.state.sequence,
+          return this.turnResponse({
+            type: "operation-failed",
+            request: r,
+            key: receiptKey,
+            digest,
+            operation: "compact",
             message,
           });
-          this.state.receipts[receiptKey].response = response;
-          this.persist();
-          return response;
         }
         break;
       }
       case "cancel":
         if (r.idleOnly === true) {
-          const admission = this.interactionStep({
-            type: "admit",
-            identity: this.interactionState().identity,
-            active: this.state.active,
-            adapterIdle: this.adapter.isIdle(),
-            queued: this.queuedPromptInFlight.size > 0,
-            verification: false,
+          const admission = this.turn({
+            type: "cancel-begin",
+            idleOnly: true,
+            interactions: this.interactionState(),
+            idle: this.adapter.isIdle(),
           });
-          if (!admission.ok)
-            return fail("busy", "Idle-only cancellation refused while worker needs attention");
-          this.cancelInProgress = true;
+          if (!admission.accepted) return fail(admission.code!, admission.reason!);
           try {
-            this.state.parentCancelledIdle = true;
-            this.state.turnsCancelled = true;
-            this.inhibitAutoContinuation("cancellation");
+            this.turn({ type: "cancel-mark", idleOnly: true });
+            this.persist();
             this.cancelPendingIdleDecisions();
             let cancelledJobs: number;
             try {
@@ -1652,15 +1529,20 @@ export class TuiWorkerServer {
             this.event("cancelled");
             data = { ...(await this.snapshot()), idleOnly: true, cancelledJobs };
           } finally {
-            this.cancelInProgress = false;
+            this.turn({ type: "cancel-release" });
           }
           break;
         }
-        this.cancelInProgress = true;
+        this.turn({
+          type: "cancel-begin",
+          idleOnly: false,
+          interactions: this.interactionState(),
+          idle: this.adapter.isIdle(),
+        });
         try {
           this.failQueuedPrompts();
-          this.state.turnsCancelled = true;
-          this.inhibitAutoContinuation("cancellation");
+          this.turn({ type: "cancel-mark", idleOnly: false });
+          this.persist();
           const verificationCancellationPending = !!this.verificationFlight;
           this.verificationAbort?.abort();
           // Cancellation acknowledges the abort request immediately. The gate
@@ -1674,24 +1556,21 @@ export class TuiWorkerServer {
           } catch (error) {
             return cancellationFailure(error);
           }
-          this.state.active = !this.adapter.isIdle();
+          this.turn({ type: "cancel-complete", idleOnly: false, idle: this.adapter.isIdle() });
           this.event("cancelled");
           data = { ...(await this.snapshot()), verificationCancellationPending, cancelledJobs };
         } finally {
-          this.cancelInProgress = false;
+          this.turn({ type: "cancel-release" });
         }
         break;
       case "exit": {
-        const admission = this.interactionStep({
-          type: "admit",
-          identity: this.interactionState().identity,
-          active: this.state.active,
-          adapterIdle: this.adapter.isIdle(),
-          queued: this.queuedPromptInFlight.size > 0,
-          verification: this.verificationFlight !== undefined,
+        const admission = this.turn({
+          type: "exit",
+          interactions: this.interactionState(),
+          idle: this.adapter.isIdle(),
+          verification: !!this.verificationFlight,
         });
-        if (!admission.ok) return fail("busy", "Exit refused while the worker is busy");
-        this.closing = true;
+        if (!admission.accepted) return fail(admission.code!, admission.reason!);
         this.event("closing");
         setTimeout(() => this.adapter.shutdown(), 25);
         break;
@@ -1751,15 +1630,7 @@ export class TuiWorkerServer {
         break;
       }
     }
-    const response = this.response(r, {
-      ok: true,
-      receipt: r.operation === "prompt" || r.operation === "user_prompt" ? "accepted" : "applied",
-      sequence: this.state.sequence,
-      ...(data === undefined ? {} : { data }),
-    });
-    this.state.receipts[receiptKey].response = response;
-    this.persist();
-    return response;
+    return this.turnResponse({ type: "complete", request: r, key: receiptKey, digest, data });
   }
   private cancelPendingIdleDecisions(): void {
     const cancelled = this.interactionStep({
@@ -1847,35 +1718,36 @@ export class TuiWorkerServer {
     this.idleDecisionHistory = new Map(Object.entries(state.idle));
   }
   /** Mark the worker busy for a compaction. Returns how to release that mark afterwards. */
-  private reserveForCompaction(): () => void {
+  private reserveForCompaction(resetPrompt = false): () => void {
     const activityGeneration = this.activityGeneration;
-    this.state.active = true;
-    this.state.phase = "running";
+    this.turn({ type: "compact-begin", resetPrompt });
     this.persist();
     return () => {
-      const idle = this.adapter.isIdle();
-      const activityChanged = activityGeneration !== this.activityGeneration;
-      this.state.active = activityChanged ? this.state.active || !idle : !idle;
-      // When a real activity event intervened, its phase/report are more
-      // authoritative than the temporary compact reservation.
-      if (!activityChanged || this.state.active)
-        this.state.phase = this.state.active
-          ? "running"
-          : this.state.lastReport
-            ? "settled"
-            : "ready";
+      this.turn({
+        type: "reconcile",
+        generation: activityGeneration,
+        clock: "activity",
+        idle: this.adapter.isIdle(),
+      });
       this.persist();
     };
   }
   /** Compact an idle worker on its own, e.g. a coordinator whose context grew past its limit.
    * Returns false when the worker is busy or sealed, or compaction failed. */
   async compactWhenIdle(): Promise<boolean> {
-    if (this.sealed || this.state.active || !this.adapter.isIdle() || !this.adapter.compact)
+    if (
+      !this.turn({
+        type: "compact-admission",
+        automatic: true,
+        capable: !!this.adapter.compact,
+        idle: this.adapter.isIdle(),
+        verification: !!this.verificationFlight,
+      }).accepted
+    )
       return false;
-    if (this.queuedPromptInFlight.size > 0 || this.verificationFlight !== undefined) return false;
     const release = this.reserveForCompaction();
     try {
-      const result = await this.adapter.compact();
+      const result = await this.adapter.compact!();
       return result?.compaction !== "not-needed";
     } catch {
       return false;
@@ -1944,8 +1816,7 @@ export class TuiWorkerServer {
   ): Promise<TuiWorkerResponse> {
     // Temporary reservation is synchronous with the idle check in dispatch.
     // Unlike the durable seal it must not cause input handlers to shut Pi down.
-    this.preparingReap = true;
-    this.reapInterrupted = false;
+    this.turn({ type: "reap-begin" });
     let release: (() => void) | undefined;
     let artifact: string | undefined;
     let worktreeCleanupStarted = false;
@@ -1973,8 +1844,8 @@ export class TuiWorkerServer {
           ...(allowFinishedWaiters ? { allowFinishedWaiters: true } : {}),
         },
       );
-      if (!artifact)
-        throw new Error("Child-local job cleanup did not preserve a verification report");
+      const evidence = this.turn({ type: "reap-evidence", artifact });
+      if (!evidence.accepted) throw new Error(evidence.reason);
       if (this.reapNoLongerIdle()) {
         throw new Error("Worker activity changed during job cleanup. Refusing reap");
       }
@@ -1995,39 +1866,29 @@ export class TuiWorkerServer {
         if (this.reapNoLongerIdle())
           throw new Error("Worker activity changed during worktree cleanup. Refusing reap");
       }
-      if (r.force === true && this.manifest.verification?.length) {
-        this.state.verificationBypasses ??= [];
-        this.state.verificationBypasses.push({
-          workerEpoch: this.manifest.workerEpoch,
-          attempt: this.manifest.attempt,
-          reason: r.reason!,
-          at: new Date().toISOString(),
-          requestId: r.requestId,
-        });
-      }
-      this.state.sealed = true;
-      this.state.reapReservation ??= randomBytes(16).toString("hex");
-      this.state.jobCleanup = { workerEpoch: this.manifest.workerEpoch, artifact };
-      const response = this.response(r, {
-        ok: true,
-        receipt: "applied",
-        sequence: this.state.sequence,
-        data: { reservation: this.state.reapReservation, jobCleanup: artifact },
+      this.turn({
+        type: "reap-bypass",
+        request: r,
+        configured: !!this.manifest.verification?.length,
+        now: new Date().toISOString(),
       });
-      this.state.receipts[receiptKey] = { digest, response };
-      this.persist();
+      const sealed = this.turn({
+        type: "reap-seal",
+        request: r,
+        key: receiptKey,
+        digest,
+        reservation: randomBytes(16).toString("hex"),
+        artifact,
+      });
+      const reply = sealed.effects.find((effect) => effect.type === "reply")!;
+      if (reply.type !== "reply") throw new Error("Missing reap receipt");
       // Leave job creation reserved until process shutdown. The parent only
       // removes the owned pane after observing actual process death.
       release = undefined;
       setTimeout(() => this.adapter.shutdown(), 25);
-      return response;
+      return reply.response;
     } catch (error) {
-      if (!this.failed) {
-        this.state.sealed = false;
-        delete this.state.reapReservation;
-        delete this.state.jobCleanup;
-        delete this.state.receipts[receiptKey];
-      }
+      this.turn({ type: "reap-failed", key: receiptKey });
       let failureArtifact: string | undefined;
       if (worktreeCleanupStarted) {
         try {
@@ -2052,7 +1913,7 @@ export class TuiWorkerServer {
       });
     } finally {
       release?.();
-      this.preparingReap = false;
+      this.turn({ type: "reap-release" });
     }
   }
   /** Distinct capability, namespace and handler: never accepts model control token. */
@@ -2274,15 +2135,10 @@ export class TuiWorkerServer {
       chmodSync(this.manifest.controlSocket, 0o600);
       this.socketInode = lstatSync(this.manifest.controlSocket).ino;
       this.server.on("error", () => {
-        this.failed = true;
+        this.turn({ type: "failed" });
         void this.adapter.abort();
       });
-      this.state.active = !this.adapter.isIdle();
-      this.state.phase = this.state.active
-        ? "running"
-        : this.state.lastReport
-          ? "settled"
-          : "ready";
+      this.turn({ type: "ready", idle: this.adapter.isIdle() });
       this.event("ready", { pid: process.pid, sealed: this.state.sealed });
       if (this.state.sealed) setTimeout(() => this.adapter.shutdown(), 25);
     } catch (error) {
@@ -2291,8 +2147,7 @@ export class TuiWorkerServer {
     }
   }
   async close(): Promise<void> {
-    if (this.closing) return;
-    this.closing = true;
+    if (!this.turn({ type: "shutdown" }).accepted) return;
     this.verificationAbort?.abort();
     if (this.verificationFlight) await this.verificationFlight.catch(() => undefined);
     for (const check of this.idleWaiters) check();
@@ -2320,7 +2175,7 @@ export class TuiWorkerServer {
     // replacement extension must never race writes from its old instance.
     await this.queue.catch(() => undefined);
     if (!this.failed && this.lockHeld) {
-      this.state.phase = "closing";
+      this.turn({ type: "shutdown-drained", lockHeld: this.lockHeld });
       try {
         this.event("closing");
       } catch {

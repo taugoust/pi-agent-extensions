@@ -19,6 +19,7 @@ import {
 import { userInfo } from "node:os";
 import { posix as posixPath } from "node:path";
 import { redactCommandLine } from "../shared/redact-command.ts";
+import { step, type Event, type State } from "./classifier-machine.js";
 import {
   approvalTranscript,
   type ApprovalSubagentContext,
@@ -766,63 +767,65 @@ export class AutoApprover {
     context: AutoApprovalContext,
     outer?: AbortSignal,
   ): Promise<ClassifierVerdict> {
-    const ask = (reason: string, failure: ClassifierVerdict["failure"] = "infrastructure") => ({
-      decision: "ask" as const,
-      reason,
-      failure,
-    });
     const classify = this.#options.classify;
-    if (!classify) return ask("no classifier is configured");
-    const now = this.#now();
-    const attempts = Math.max(1, this.#options.attempts?.() ?? 1);
-    let deadline = now + this.#options.attemptTimeoutMs * attempts;
-    const expires = approval.expires_at ? Date.parse(approval.expires_at) : NaN;
-    if (Number.isFinite(expires)) {
-      const latest = expires - (this.#options.expirySlackMs ?? 3000);
-      if (latest - now < 1000) return ask("the approval expires too soon to classify");
-      deadline = Math.min(deadline, latest);
-    }
-
+    let state: State = step(
+      { kind: "budget-idle" },
+      { type: "budget-configured", configured: Boolean(classify) },
+    ).state;
+    const controller = new AbortController();
+    const dispatch = (event: Event) => {
+      const transition = step(state, event);
+      state = transition.state;
+      for (const effect of transition.effects) {
+        if (effect.type === "abort") controller.abort();
+      }
+      return state;
+    };
+    if (state.kind === "done") return state.verdict;
+    const budget = dispatch({
+      type: "budget-start",
+      now: this.#now(),
+      attempts: this.#options.attempts?.() ?? 1,
+      attemptTimeoutMs: this.#options.attemptTimeoutMs,
+      expires: approval.expires_at ? Date.parse(approval.expires_at) : NaN,
+      expirySlackMs: this.#options.expirySlackMs ?? 3000,
+    });
+    if (budget.kind === "done") return budget.verdict;
+    if (budget.kind !== "context") throw new Error("unexpected classifier budget state");
+    const { deadline, now } = budget;
     let request: ClassifierRequest;
     try {
       request = classifierRequest(approval, context, this.#fs);
+      dispatch({ type: "context-ready" });
     } catch (error) {
-      return ask(`classifier context failed: ${message(error)}`);
+      const result = dispatch({ type: "context-failed", error: message(error) });
+      if (result.kind === "done") return result.verdict;
+      throw error;
     }
-    const controller = new AbortController();
-    const abort = () => controller.abort();
+    const abort = () => dispatch({ type: "classifier-abort" });
     outer?.addEventListener("abort", abort, { once: true });
     if (outer?.aborted) abort();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<ClassifierVerdict>((resolve) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        resolve(ask("the classifier timed out"));
-      }, deadline - now);
+    const timeout = new Promise<State>((resolve) => {
+      timer = setTimeout(() => resolve(dispatch({ type: "classifier-timeout" })), deadline - now);
     });
+    let result: State;
     try {
-      const verdict = await Promise.race([
-        classify(request, { signal: controller.signal, deadline }).then(validVerdict),
+      result = await Promise.race([
+        classify!(request, { signal: controller.signal, deadline }).then((verdict) =>
+          dispatch({ type: "classifier-verdict", verdict }),
+        ),
         timeout,
       ]);
-      return verdict;
     } catch (error) {
-      return ask(`the classifier failed: ${message(error)}`);
+      result = dispatch({ type: "classifier-failed", error: message(error) });
     } finally {
       if (timer) clearTimeout(timer);
       outer?.removeEventListener("abort", abort);
     }
+    if (result.kind !== "done") throw new Error("unexpected classifier outcome state");
+    return result.verdict;
   }
-}
-
-function validVerdict(value: ClassifierVerdict): ClassifierVerdict {
-  if (
-    !value ||
-    (value.decision !== "approve" && value.decision !== "ask") ||
-    typeof value.reason !== "string"
-  )
-    return { decision: "ask", reason: "the classifier returned no decision", failure: "malformed" };
-  return value;
 }
 
 // Automatic answers approve once with no scope fields. A session scope would

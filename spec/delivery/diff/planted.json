@@ -1,17 +1,17 @@
 [
   {
     "id": "held-timer-sends",
-    "file": "shared/quiet-state.ts",
-    "find": "    wakesHeld(hub) ||\n    !hub.pi ||",
-    "replace": "    !hub.pi ||",
+    "file": "shared/quiet-state-dispatch-machine.ts",
+    "find": "        gate.held ||\n          !gate.pi ||",
+    "replace": "        !gate.pi ||",
     "adapters": ["hub-trunk"],
     "why": "A completion timer armed before a Goal paused still wakes the paused coordinator."
   },
   {
     "id": "guidance-acked-without-message",
-    "file": "shared/quiet-state.ts",
-    "find": " === \"dispatching\" && hasDeliveryMessage(hub, item)) {",
-    "replace": " === \"dispatching\") {",
+    "file": "shared/quiet-state-ack-machine.ts",
+    "find": "logged(state, item, event.loggedItems)",
+    "replace": "true",
     "adapters": ["hub-trunk", "guidance"],
     "why": "Guidance counts as delivered once sent, so a crash before Pi saves it loses it."
   },
@@ -33,17 +33,17 @@
   },
   {
     "id": "notice-not-queued",
-    "file": "shared/quiet-state.ts",
-    "find": "throw new Error(RECEIPT_NOT_PERSISTED);\n    hub.pending.set(item.key, item);",
-    "replace": "throw new Error(RECEIPT_NOT_PERSISTED);",
+    "file": "shared/quiet-state-control-machine.ts",
+    "find": "        state.pending.set(event.item.key, event.item);",
+    "replace": "        // Planted missing queue insertion.",
     "adapters": ["hub-trunk"],
     "why": "A child's question is saved but not queued, so the parent hears of it a turn late."
   },
   {
     "id": "ack-matches-wrong-id",
-    "file": "shared/quiet-state.ts",
-    "find": "        keyOf(u) === item.key &&\n",
-    "replace": "        u.id === item.key &&\n",
+    "file": "shared/quiet-state-ack-machine.ts",
+    "find": "entry.key === item.key &&",
+    "replace": "entry.data.id === item.key &&",
     "adapters": ["hub-trunk", "guidance"],
     "why": "Sent guidance is never acknowledged by its saved message, so it waits for the operator."
   },
@@ -58,8 +58,8 @@
   {
     "id": "completion-no-turn",
     "file": "shared/quiet-state.ts",
-    "find": "{ deliverAs: hub.ctx!.isIdle() ? \"followUp\" : \"steer\", triggerTurn: true },",
-    "replace": "{ deliverAs: hub.ctx!.isIdle() ? \"followUp\" : \"steer\", triggerTurn: false },",
+    "find": "        triggerTurn: true,",
+    "replace": "        triggerTurn: false,",
     "adapters": ["hub-trunk"],
     "why": "A finished subagent's message starts no turn, so the idle coordinator never reacts."
   },
@@ -74,8 +74,8 @@
   {
     "id": "retired-wake-not-persisted",
     "file": "shared/quiet-state.ts",
-    "find": "    if (appendReceipt(hub, item, \"consumed\")) hub.pending.delete(key);",
-    "replace": "    hub.pending.delete(key);",
+    "find": "\n  const success = appendReceipt(hub, item, \"consumed\");",
+    "replace": "\n  const success = true;",
     "adapters": ["guidance", "broker-steady"],
     "why": "The wake of an ended request is retired in memory only, so the log keeps it open."
   },

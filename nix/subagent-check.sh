@@ -21,6 +21,7 @@ sources=(
   subagent/profiles.ts
   subagent/profiles.test.ts
   shared/session-routing.ts
+  shared/session-routing-machine.ts
   shared/subagent-routing.ts
   shared/account-controls.ts
   shared/session-routing.test.ts
@@ -46,6 +47,14 @@ sources=(
   shared/quiet-state.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
+  shared/quiet-state-control-machine.ts
+  shared/quiet-state-control-machine.test.ts
+  shared/quiet-state-dispatch-machine.ts
+  shared/quiet-state-dispatch-machine.test.ts
+  shared/quiet-state-policy-machine.ts
+  shared/quiet-state-policy-machine.test.ts
+  shared/quiet-state-ack-machine.ts
+  shared/quiet-state-ack-machine.test.ts
   shared/idle-admission.ts
   shared/quiet-state.test.ts
   shared/root-prompt-relay.ts
@@ -102,6 +111,10 @@ compileSources=(
   subagent/dashboard.test.ts
   shared/quiet-state.test.ts
   shared/quiet-state-machine.test.ts
+  shared/quiet-state-control-machine.test.ts
+  shared/quiet-state-dispatch-machine.test.ts
+  shared/quiet-state-policy-machine.test.ts
+  shared/quiet-state-ack-machine.test.ts
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
@@ -193,6 +206,10 @@ node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
 node "$workdir/out/shared/quiet-state-machine.test.js"
+node "$workdir/out/shared/quiet-state-control-machine.test.js"
+node "$workdir/out/shared/quiet-state-dispatch-machine.test.js"
+node "$workdir/out/shared/quiet-state-policy-machine.test.js"
+node "$workdir/out/shared/quiet-state-ack-machine.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
 node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
@@ -240,6 +257,7 @@ runtimeTests=(
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/verification-machine.test.ts
+  subagent/verification-projection-machine.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
   subagent/acceptance-manager.test.ts
@@ -247,6 +265,12 @@ runtimeTests=(
   subagent/launch-record.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
+  subagent/native-launch-machine.test.ts
+  subagent/native-lifecycle-machine.test.ts
+  subagent/native-lifecycle-control-machine.test.ts
+  subagent/native-lifecycle-publication-machine.test.ts
+  subagent/native-lifecycle-goal-machine.test.ts
+  subagent/native-lifecycle-observation-machine.test.ts
   subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
@@ -263,6 +287,7 @@ runtimeTests=(
   subagent/group-retention.test.ts
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts
+  shared/worker-job-cleanup-machine.test.ts
   subagent/native-owner-lock.test.ts
   subagent/native-owner-lease.test.ts
   shared/worktree-lock.test.mjs
@@ -280,6 +305,7 @@ runtimeTests=(
   subagent/tui-worker-client-progress.test.ts
   subagent/managed-goal.test.ts
   subagent/tui-worker-server.test.ts
+  subagent/worker-turn-machine.test.ts
   subagent/live-conversation.test.ts
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
@@ -290,9 +316,12 @@ runtimeTests=(
   subagent/tui-worker-extension.test.ts
   subagent/tui-worker-idle.test.ts
   subagent/goal-parent-notification.test.ts
+  subagent/goal-parent-notification-machine.test.ts
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
   subagent/headless-owner-machine.test.ts
+  subagent/headless-launch-machine.test.ts
+  subagent/headless-group-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
