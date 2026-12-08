@@ -3,8 +3,10 @@
   pkgs,
   pi-mcp-adapter ? null,
   pi-openai-fast-mode ? null,
+  piPackage ? null,
 }:
 {
+  tool-rendering = import ./tool-rendering-check.nix { inherit self pkgs piPackage; };
   package = import ./package.nix {
     inherit
       self
