@@ -507,6 +507,98 @@ test("late external answers are ignored after timeout", async (t) => {
   assert.equal(f.doneCalls, 1);
 });
 
+for (const winner of ["terminal", "paseo", "external"])
+  test(`${winner} completion wins once and dismisses its competitor`, async (t) => {
+    const f = fixture(t);
+    let remoteReply, externalReply, remoteSignal;
+    globalThis.__piPaseoRemoteUiV1 = {
+      isConnected: () => true,
+      select(_title, _choices, settings) {
+        remoteSignal = settings.signal;
+        return new Promise((resolve) => {
+          remoteReply = resolve;
+        });
+      },
+    };
+    globalThis.__PI_AGENTSH_GET_QUESTION_ANSWER__ = () =>
+      new Promise((resolve) => {
+        externalReply = resolve;
+      });
+    const pending = f.execute();
+    await f.opened;
+    const external = { answers: [{ id: "scope", value: "external", wasCustom: true }] };
+    if (winner === "terminal") f.component.handleInput("enter");
+    if (winner === "paseo") remoteReply("1. Chosen");
+    if (winner === "external") externalReply(external);
+    const result = await pending;
+    assert.equal(result.details.answers[0].value, winner === "external" ? "external" : "chosen");
+    assert.equal(f.doneCalls, 1);
+    assert.equal(f.abortCalls, 0);
+    if (winner !== "paseo") assert.equal(remoteSignal.aborted, true);
+    f.component.handleInput("escape");
+    remoteReply("Cancel questionnaire");
+    externalReply(external);
+    await flush();
+    assert.equal(f.doneCalls, 1);
+    assert.equal(f.abortCalls, 0);
+    assert.equal(f.events.filter(([type]) => type === "agent.question.answered").length, 1);
+  });
+
+test("external polling rejects invalid evidence and accepts partial answers", async (t) => {
+  const f = fixture(t);
+  const replies = [
+    { answers: [] },
+    { answers: [{ id: "unknown" }] },
+    { answers: [{ id: "scope", value: "partial", wasCustom: true }] },
+  ];
+  let calls = 0;
+  globalThis.__PI_AGENTSH_GET_QUESTION_ANSWER__ = async () => replies[calls++];
+  const pending = f.execute([...questions, { ...questions[0], id: "detail" }]);
+  await f.opened;
+  await flush();
+  assert.equal(f.doneCalls, 0);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(f.doneCalls, 0);
+  t.mock.timers.tick(1000);
+  const result = await pending;
+  assert.equal(result.details.answers.length, 1);
+  assert.equal(result.details.answers[0].value, "partial");
+  assert.equal(f.abortCalls, 0);
+});
+
+test("remote completion never waits for an unmounted terminal promise", async (t) => {
+  const f = fixture(t);
+  globalThis.__piPaseoRemoteUiV1 = {
+    isConnected: () => true,
+    select: async () => "1. Chosen",
+  };
+  f.ctx.ui.custom = () => new Promise(() => {});
+  const result = await f.execute();
+  assert.equal(result.details.answers[0].value, "chosen");
+  assert.equal(result.details.timedOut, undefined);
+});
+
+test("a host-resolved local UI promise still completes through step", async (t) => {
+  const f = fixture(t);
+  f.ctx.ui.custom = async () => ({ questions, answers: [], cancelled: true });
+  const result = await f.execute();
+  assert.equal(result.details.cancelled, true);
+  assert.equal(result.details.timedOut, undefined);
+  assert.equal(f.abortCalls, 0);
+});
+
+test("frontend presentation failures reject and release the invocation deadline", async (t) => {
+  const f = fixture(t);
+  f.ctx.ui.custom = async () => {
+    throw Error("fixture failure");
+  };
+  await assert.rejects(f.execute(), /fixture failure/);
+  t.mock.timers.tick(300000);
+  await flush();
+  assert.equal(f.abortCalls, 0);
+});
+
 test("normal completion and rejection release the deadline timer", async (t) => {
   fixture(t);
   let onTimeout = 0,
