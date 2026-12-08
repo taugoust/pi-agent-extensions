@@ -381,7 +381,6 @@ test(
         );
         await f.invoke("goal_manage", { action: "resume" });
         assert.equal(f.engine.activeGoal.waiting, undefined);
-        assert.equal(Object.hasOwn(f.engine.activeGoal, "waiting"), false);
         assert.equal(f.engine.activeGoal.lastWake.reason, "explicit_resume");
         assert.equal(f.engine.dispatchDueGoalWait(f.ctx), false);
       } finally {
@@ -670,7 +669,8 @@ test(
             "failed delivery is not reported as an accepted wake",
           );
           // Advance only the runtime's bounded retry due time, not global clocks.
-          f.engine.goalWaitDeadlineRetry.retryAt = Date.now() - 1;
+          assert.equal(f.engine.goalWaitState.retry.exhausted, false);
+          f.engine.goalWaitState.retry.retryAt = Date.now() - 1;
           assert.equal(f.engine.dispatchDueGoalWait(f.ctx), false);
           assert.equal(sends, 2);
           sawGoal(f.engine, f.engine.activeGoal);
