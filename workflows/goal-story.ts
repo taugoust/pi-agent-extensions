@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { initialState, step, type Event } from "./goal-story-machine.ts";
+export { emptyGoalStory, GOAL_STORY_LIMIT } from "./goal-story-machine.ts";
+import { GOAL_STORY_LIMIT } from "./goal-story-machine.ts";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
 export type GoalQuestion = {
@@ -51,144 +54,29 @@ export type GoalStory = {
   questions?: GoalQuestion[];
   coverage?: GoalCoverage;
 };
-export function markStoryTruncated(story: GoalStory, key: keyof GoalCoverage): void {
-  (story.coverage ??= {})[key] = true;
+/** Compatibility adapters retain the existing mutable helper API. */
+function reduce(story: GoalStory | undefined, event: Event): GoalStory | undefined {
+  const result = step(initialState("", story), event);
+  if ("rejection" in result) throw new Error(result.rejection);
+  return result.state.story;
 }
-export const GOAL_STORY_LIMIT = 200;
+export function markStoryTruncated(story: GoalStory, key: keyof GoalCoverage): void {
+  Object.assign(story, reduce(story, { type: "truncate", key }));
+}
 export function boundStoryEvents(story: GoalStory): void {
-  for (const key of ["timeline", "activity"] as const)
-    if (story[key].length > GOAL_STORY_LIMIT) {
-      story[key].splice(0, story[key].length - GOAL_STORY_LIMIT);
-      markStoryTruncated(story, key === "timeline" ? "timelineTruncated" : "activityTruncated");
-    }
-  while (Buffer.byteLength(JSON.stringify([story.timeline, story.activity])) > 128 * 1024) {
-    if (!story.timeline.length && !story.activity.length) break;
-    if (
-      !story.activity.length ||
-      (story.timeline.length && story.timeline[0].at <= story.activity[0].at)
-    ) {
-      story.timeline.shift();
-      markStoryTruncated(story, "timelineTruncated");
-    } else {
-      story.activity.shift();
-      markStoryTruncated(story, "activityTruncated");
-    }
-  }
+  Object.assign(story, reduce(story, { type: "bound" }));
 }
 export function boundQuestionHistory(questions: GoalQuestion[]): GoalQuestion[] {
-  const result = [...questions];
-  while (result.length > 100 || Buffer.byteLength(JSON.stringify(result)) > 256 * 1024) {
-    const index = result.findIndex((question) => question.status !== "pending");
-    if (index < 0) throw new Error("Pending goal questions exceed history capacity");
-    result.splice(index, 1);
-  }
-  return result;
+  return reduce(undefined, { type: "questions", questions })!.questions!;
 }
 /** Read only extension-owned records for an already authenticated goal lineage. */
 export function readRecordedGoalStory(branch: unknown[], entryId: string): GoalStory | undefined {
-  let story: GoalStory | undefined,
-    questions: GoalQuestion[] | undefined,
-    questionsTruncated: boolean | undefined;
-  for (const raw of branch) {
-    const entry = raw as {
-      type?: string;
-      customType?: string;
-      data?: {
-        entryId?: string;
-        story?: GoalStory;
-        questions?: GoalQuestion[];
-        truncated?: boolean;
-      };
-    };
-    if (entry.type !== "custom" || entry.data?.entryId !== entryId) continue;
-    if (entry.customType === "delegated-goal-story-v1" && entry.data.story) {
-      validateGoalStory(entry.data.story);
-      story = structuredClone(entry.data.story);
-    }
-    if (entry.customType === "delegated-goal-questions-v1") {
-      validateGoalStory({
-        version: 1,
-        timeline: [],
-        activity: [],
-        questions: entry.data.questions,
-      });
-      questions = structuredClone(entry.data.questions ?? []);
-      questionsTruncated =
-        typeof entry.data.truncated === "boolean" ? entry.data.truncated : undefined;
-    }
-  }
-  const { questionsTruncated: _previousQuestionCoverage, ...eventCoverage } = story?.coverage ?? {};
-  return story || questions
-    ? {
-        ...(story ?? emptyGoalStory()),
-        ...(questions
-          ? {
-              questions,
-              coverage: {
-                ...eventCoverage,
-                ...(questionsTruncated === undefined ? {} : { questionsTruncated }),
-              },
-            }
-          : {}),
-      }
-    : undefined;
+  const result = step(initialState(entryId), { type: "restore", branch, source: "history" });
+  if ("rejection" in result) throw new Error(result.rejection);
+  return result.state.story;
 }
 export function mergeGoalStory(target: GoalStory | undefined, observed: GoalStory): GoalStory {
-  validateGoalStory(observed);
-  const merged = structuredClone(target ?? emptyGoalStory());
-  function merge<T extends GoalActivityEvent>(before: T[], incoming: T[]): T[] {
-    const events = new Map(before.map((event) => [event.id, event]));
-    for (const event of incoming) {
-      const prior = events.get(event.id);
-      if (prior && JSON.stringify(prior) !== JSON.stringify(event))
-        throw new Error("Goal story event identity changed");
-      events.set(event.id, event);
-    }
-    return [...events.values()].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
-  }
-  merged.coverage = {};
-  for (const key of ["timelineTruncated", "activityTruncated", "questionsTruncated"] as const) {
-    const before = target?.coverage?.[key],
-      incoming = observed.coverage?.[key];
-    // Legacy absence is unknown, never evidence of complete history.
-    if (before === true || incoming === true) merged.coverage[key] = true;
-    else if ((!target || before === false) && incoming === false) merged.coverage[key] = false;
-  }
-  merged.timeline = merge(merged.timeline, observed.timeline);
-  merged.activity = merge(merged.activity, observed.activity);
-  const questions = new Map((merged.questions ?? []).map((question) => [question.id, question]));
-  for (const question of observed.questions ?? []) {
-    const prior = questions.get(question.id);
-    if (
-      prior &&
-      (prior.workerEpoch !== question.workerEpoch ||
-        JSON.stringify(prior.request) !== JSON.stringify(question.request) ||
-        JSON.stringify(prior.attachmentIds ?? []) !== JSON.stringify(question.attachmentIds ?? []))
-    )
-      throw new Error("Goal question identity changed");
-    if (!prior || question.revision > prior.revision)
-      questions.set(question.id, structuredClone(question));
-    else if (
-      question.revision === prior.revision &&
-      JSON.stringify(prior) !== JSON.stringify(question)
-    )
-      throw new Error("Goal question revision conflict");
-  }
-  merged.questions = boundQuestionHistory(
-    [...questions.values()].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)),
-  );
-  if (merged.questions.length < questions.size) markStoryTruncated(merged, "questionsTruncated");
-  boundStoryEvents(merged);
-  return merged;
-}
-export function emptyGoalStory(): GoalStory {
-  return {
-    version: 1,
-    timeline: [],
-    activity: [],
-    questions: [],
-    coverage: { timelineTruncated: false, activityTruncated: false, questionsTruncated: false },
-  };
+  return reduce(target, { type: "merge", observed })!;
 }
 export function recordGoalEvent(
   story: GoalStory,
@@ -199,15 +87,20 @@ export function recordGoalEvent(
   taskStatus?: GoalTaskStatus,
   id = randomUUID(),
 ): void {
-  story.timeline.push({
-    id,
-    at,
-    kind,
-    text: text.slice(0, 4000),
-    ...(taskId ? { taskId } : {}),
-    ...(taskStatus ? { taskStatus } : {}),
-  });
-  boundStoryEvents(story);
+  Object.assign(
+    story,
+    reduce(story, {
+      type: "record",
+      event: {
+        id,
+        at,
+        kind,
+        text,
+        taskId,
+        taskStatus,
+      },
+    }),
+  );
 }
 export function validateGoalStory(value: unknown): asserts value is GoalStory | undefined {
   if (value === undefined) return; // old entries have no fabricated history

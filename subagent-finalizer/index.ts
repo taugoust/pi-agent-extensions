@@ -8,10 +8,14 @@
 
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 
-export const SUBAGENT_FINALIZE_THRESHOLD_PERCENT = 90;
-export const SUBAGENT_DEADLINE_WARNING_LEAD_MS = 5 * 60 * 1000;
+import { step, type Event, type State } from "./finalizer-machine.js";
+
+export {
+  SUBAGENT_FINALIZE_THRESHOLD_PERCENT,
+  SUBAGENT_DEADLINE_WARNING_LEAD_MS,
+  subagentDeadlineWarningAt,
+} from "./finalizer-machine.js";
 export const AGENTSH_SUBAGENT_DEADLINE_ENV = "AGENTSH_SUBAGENT_DEADLINE_EPOCH_MS";
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export const SUBAGENT_FINALIZE_MESSAGE =
   "URGENT: Context usage has exceeded 90%. Finish now and return your answer to the original " +
@@ -43,59 +47,52 @@ export function subagentDeadlineEpochMS(env: NodeJS.ProcessEnv = process.env): n
   return deadline;
 }
 
-export function subagentDeadlineWarningAt(now: number, deadline: number): number {
-  const remaining = Math.max(0, deadline - now);
-  const proportionalLead = Math.max(1, Math.floor(remaining / 4));
-  const lead = Math.min(SUBAGENT_DEADLINE_WARNING_LEAD_MS, proportionalLead);
-  return Math.max(now, deadline - lead);
-}
-
 export default function (pi: ExtensionAPI) {
   if (!isSubagentProcess()) return;
 
-  let finalizeMessageSent = false;
+  let state: State = { warning: "not-warned", deadline: { status: "unarmed" } };
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const sendFinalizationMessage = (message: string) => {
-    if (finalizeMessageSent) return;
-    finalizeMessageSent = true;
-    pi.sendUserMessage(message, { deliverAs: "steer" });
-  };
-
-  const clearDeadlineTimer = () => {
-    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-    deadlineTimer = undefined;
+  const dispatch = (event: Event) => {
+    const next = step(state, event);
+    state = next.state;
+    for (const effect of next.effects) {
+      switch (effect.type) {
+        case "clear-timer":
+          if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+          break;
+        case "arm-timer":
+          deadlineTimer = setTimeout(() => {
+            deadlineTimer = undefined;
+            dispatch({ type: "timer-slice", now: Date.now() });
+          }, effect.delayMS);
+          deadlineTimer.unref?.();
+          break;
+        case "warn":
+          pi.sendUserMessage(
+            effect.reason === "context"
+              ? SUBAGENT_FINALIZE_MESSAGE
+              : SUBAGENT_DEADLINE_FINALIZE_MESSAGE,
+            { deliverAs: "steer" },
+          );
+          break;
+      }
+    }
   };
 
   pi.on("session_start", () => {
-    clearDeadlineTimer();
-    const deadline = subagentDeadlineEpochMS();
-    if (deadline === undefined || finalizeMessageSent) return;
-    const warningAt = subagentDeadlineWarningAt(Date.now(), deadline);
-    const waitUntilWarning = () => {
-      const remaining = warningAt - Date.now();
-      if (remaining <= 0) {
-        deadlineTimer = undefined;
-        sendFinalizationMessage(SUBAGENT_DEADLINE_FINALIZE_MESSAGE);
-        return;
-      }
-      deadlineTimer = setTimeout(waitUntilWarning, Math.min(remaining, MAX_TIMER_DELAY_MS));
-      deadlineTimer.unref?.();
-    };
-    waitUntilWarning();
+    dispatch({ type: "session-start", now: Date.now(), deadline: subagentDeadlineEpochMS() });
   });
 
-  pi.on("session_shutdown", clearDeadlineTimer);
+  pi.on("session_shutdown", () => dispatch({ type: "shutdown" }));
 
   pi.on("turn_end", (event, ctx) => {
-    if (finalizeMessageSent) return;
-    if (event.message.role !== "assistant") return;
-    if (event.message.stopReason !== "toolUse" && event.message.stopReason !== "length") return;
-
-    const percent = ctx.getContextUsage()?.percent;
-    if (typeof percent !== "number" || !Number.isFinite(percent)) return;
-    if (percent <= SUBAGENT_FINALIZE_THRESHOLD_PERCENT) return;
-
-    sendFinalizationMessage(SUBAGENT_FINALIZE_MESSAGE);
+    dispatch({
+      type: "turn-end",
+      role: event.message.role,
+      stopReason: "stopReason" in event.message ? event.message.stopReason : undefined,
+      percent: ctx.getContextUsage()?.percent,
+    });
   });
 }
