@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@earendil-works/pi-ai";
+import { Text } from "@earendil-works/pi-tui";
 import {
   GuidanceBroker,
   GUIDANCE_HISTORY_CUSTOM,
@@ -127,6 +128,52 @@ export function installGuidance(
       },
       { additionalProperties: false },
     ),
+    renderCall(args: any, theme: any) {
+      return new Text(
+        `${theme.fg("toolTitle", theme.bold("guidance"))} ` +
+          theme.fg("muted", args.operation ?? ""),
+        0,
+        0,
+      );
+    },
+    renderResult(result: any, options: any, theme: any) {
+      if (result.isError) {
+        const error = result.content?.find((part: any) => part.type === "text")?.text;
+        return new Text(error || "Guidance request failed", 0, 0);
+      }
+      const presentation = result.details?.guidance_presentation;
+      if (!presentation) return new Text("Guidance result unavailable", 0, 0);
+      const line = (label: string, value: unknown) =>
+        typeof value === "string" && value ? `${label}: ${value}` : "";
+      let text = "";
+      if (presentation.operation === "list") {
+        const records = presentation.records ?? [];
+        text = records
+          .map((item: any) => {
+            const question = item.question || "Human questionnaire";
+            const context = options.expanded ? line("Context", item.context) : "";
+            return (
+              `${item.worker} · ${item.status}\n  ${question}` +
+              `${context ? `\n  ${context}` : ""}`
+            );
+          })
+          .join("\n");
+        if (presentation.nextOffset !== undefined)
+          text +=
+            `${text ? "\n" : ""}${presentation.total} total · ` +
+            `next page at ${presentation.nextOffset}`;
+        if (!text) text = "No guidance requests";
+      } else {
+        text = [
+          line("Question", presentation.question),
+          line("Answer", presentation.answer),
+          line("Status", presentation.status),
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+      return new Text(theme.fg("toolOutput", text || "Guidance result unavailable"), 0, 0);
+    },
     async execute(_id, params, signal, _update, ctx) {
       if (!broker || broker.ownerSessionId !== ctx.sessionManager.getSessionId())
         throw new Error("Owning coordinator runtime unavailable");
@@ -217,9 +264,49 @@ export function installGuidance(
             });
         }
       }
+      const records =
+        params.operation === "list" ? (result as any).records : [result as GuidanceRecord];
+      const presentation =
+        params.operation === "list"
+          ? {
+              operation: "list",
+              records: records.map((record: GuidanceRecord) => ({
+                worker: `Worker ${record.childId.slice(0, 8)}`,
+                status: record.status,
+                question:
+                  record.input.kind === "guidance"
+                    ? record.input.prompt
+                    : record.input.questionnaire.questions
+                        .map((question: any) => question.prompt)
+                        .join(" · "),
+                ...(record.input.kind === "guidance" && record.input.context
+                  ? { context: record.input.context }
+                  : {}),
+              })),
+              total: (result as any).total,
+              ...((result as any).nextOffset !== undefined
+                ? { nextOffset: (result as any).nextOffset }
+                : {}),
+            }
+          : {
+              operation: params.operation,
+              question:
+                (records[0] as GuidanceRecord).input.kind === "guidance"
+                  ? (records[0] as GuidanceRecord).input.prompt
+                  : (records[0] as GuidanceRecord).input.questionnaire.questions
+                      .map((question: any) => question.prompt)
+                      .join(" · "),
+              answer:
+                (records[0] as GuidanceRecord).receipt?.answer.kind === "guidance"
+                  ? (records[0] as GuidanceRecord).receipt.answer.guidance
+                  : (records[0] as GuidanceRecord).receipt?.answer.kind === "human"
+                    ? JSON.stringify((records[0] as GuidanceRecord).receipt.answer.answer)
+                    : "",
+              status: (records[0] as GuidanceRecord).status,
+            };
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
-        details: { coordinatorGuidance: true },
+        details: { coordinatorGuidance: true, guidance_presentation: presentation },
       };
     },
   });

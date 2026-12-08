@@ -191,7 +191,98 @@ for (const file of [
   await jiti.import(join(source, file));
 if (process.env.TEST_TMUX && process.env.TEST_RUNNER)
   await jiti.import(join(source, "background-job/retention.test.mjs"));
+const { installGuidance } = await jiti.import(join(source, "subagent/guidance-extension.ts"));
+let guidance;
+installGuidance(
+  {
+    registerTool(tool) {
+      if (tool.name === "guidance") guidance = tool;
+    },
+    on() {},
+  },
+  "/tmp/guidance-rendering-test",
+  () => {},
+);
+const guidanceTheme = { fg: (_color, text) => text, bold: (text) => text };
+const routing = {
+  ownerSessionId: "PRIVATE_SESSION",
+  ownerRuntimeEpoch: "PRIVATE_OWNER_EPOCH",
+  workerEpoch: "PRIVATE_WORKER_EPOCH",
+  workerRuntimeEpoch: "PRIVATE_RUNTIME_EPOCH",
+  requestId: "PRIVATE_REQUEST_ID",
+  revision: 3,
+};
+const guidanceCases = [
+  {
+    operation: "list",
+    value: {
+      operation: "list",
+      records: [
+        {
+          worker: "Worker child-p1",
+          status: "pending",
+          question: "Which branch?",
+          context: "Check compatibility.",
+        },
+        { worker: "Worker child-a2", status: "answered", question: "Which helper?" },
+      ],
+      total: 3,
+      nextOffset: 2,
+    },
+    expected: ["Which branch?", "Which helper?", "pending", "answered", "3 total"],
+  },
+  ...["reply", "escalate", "human"].map((operation) => ({
+    operation,
+    value: { operation, question: "Which branch?", answer: "Use main.", status: "answered" },
+    expected: ["Which branch?", "Use main.", "answered"],
+  })),
+];
+for (const { operation, value, expected } of guidanceCases) {
+  const result = {
+    content: [{ type: "text", text: JSON.stringify({ ...routing, ...value }) }],
+    details: { coordinatorGuidance: true, guidance_presentation: value },
+  };
+  const rendered = guidance
+    .renderResult(result, { expanded: true }, guidanceTheme)
+    .render(120)
+    .join("\n");
+  for (const text of expected) assert.ok(rendered.includes(text), `${operation} omitted ${text}`);
+  for (const privateField of [...Object.keys(routing), ...Object.values(routing)])
+    assert.ok(!rendered.includes(String(privateField)), `${operation} exposed ${privateField}`);
+  assert.ok(
+    result.content[0].text.includes("PRIVATE_OWNER_EPOCH"),
+    "model content retains routing data",
+  );
+}
+const guidanceError = guidance
+  .renderResult(
+    {
+      isError: true,
+      content: [{ type: "text", text: "Unknown, stale or foreign guidance handle" }],
+    },
+    { expanded: false },
+    guidanceTheme,
+  )
+  .render(120)
+  .join("\n");
+assert.match(guidanceError, /Unknown, stale or foreign guidance handle/);
+const paseoGuidance = extractToolPresentation("guidance", {
+  content: [{ type: "text", text: JSON.stringify({ ...routing, prompt: "Which branch?" }) }],
+  details: {
+    coordinatorGuidance: true,
+    guidance_presentation: {
+      operation: "list",
+      records: [{ worker: "Worker child-p1", status: "pending", question: "Which branch?" }],
+    },
+  },
+});
+assert.equal(
+  paseoGuidance.result.details.guidance_presentation.records[0].question,
+  "Which branch?",
+);
+for (const privateField of Object.keys(routing))
+  assert.ok(!JSON.stringify(paseoGuidance).includes(privateField), `Paseo exposed ${privateField}`);
 console.log(
-  "PASS real Pi composition: partial/final, final-only/reload, repaint, expansion, Unicode, " +
+  "PASS real Pi composition: partial/final, final-only/reload, repaint, Unicode, " +
     "intentional repeated lines, report order and retained presentation",
 );

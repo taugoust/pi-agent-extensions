@@ -116,6 +116,18 @@ const schemas = {
     tasks: [overview],
     foreground_tasks: [overview],
   },
+  guidance: {
+    coordinatorGuidance: b,
+    guidance_presentation: {
+      operation: s,
+      question: s,
+      answer: s,
+      status: s,
+      total: n,
+      nextOffset: n,
+      records: [{ worker: s, status: s, question: s, context: s }],
+    },
+  },
   task_outcome: { task_outcome: outcome },
   goal_manage: { presentation: { version: n, tool: s, objective: s } },
   goal_wait: { reason: s, requested_resume_after_ms: n, resume_after_ms: n },
