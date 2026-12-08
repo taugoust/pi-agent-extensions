@@ -200,10 +200,9 @@ export default function questionnaire(
         label: q.label || `Q${i + 1}`,
         allowOther: q.allowOther !== false,
       }));
-      let humanCancellation: QuestionnaireResult | undefined;
       return withQuestionnaireTimeout(
         signal,
-        async (signal) => {
+        async (signal, humanCancellation) => {
           const recorder = (globalThis as any)[GOAL_QUESTION_RECORDER_KEY];
           const goalRecorder =
             recorder?.protocol === 1 &&
@@ -397,7 +396,10 @@ export default function questionnaire(
                   remoteController.abort();
                   break;
                 case "abort-agent":
-                  humanCancellation = effect.result;
+                  humanCancellation({
+                    content: [{ type: "text" as const, text: "User cancelled the questionnaire" }],
+                    details: effect.result,
+                  });
                   ctx.abort();
                   break;
                 case "complete-local":
@@ -802,13 +804,7 @@ export default function questionnaire(
           };
         },
         () => timeoutResult(questions),
-        () =>
-          humanCancellation
-            ? {
-                content: [{ type: "text" as const, text: "User cancelled the questionnaire" }],
-                details: humanCancellation,
-              }
-            : errorResult("Error: Questionnaire aborted", questions),
+        () => errorResult("Error: Questionnaire aborted", questions),
       );
     },
 

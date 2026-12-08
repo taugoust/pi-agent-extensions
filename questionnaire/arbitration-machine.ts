@@ -39,6 +39,7 @@ export const CANCEL_CHOICE = "Cancel questionnaire";
 export type DeadlineState = {
   kind: "deadline";
   phase: "created" | "pending" | "settled" | "closed";
+  humanCancellation?: { value: unknown };
 };
 export type FrontendState = {
   kind: "frontend";
@@ -62,6 +63,7 @@ export type Event =
   | { type: "deadline-start"; aborted: boolean }
   | { type: "run-result"; value: unknown }
   | { type: "run-error"; error: unknown }
+  | { type: "human-cancellation"; value: unknown }
   | { type: "deadline-close" }
   | { type: "caller-abort" }
   | { type: "timeout" }
@@ -185,11 +187,19 @@ export function step(state: State, event: Event): Transition {
     }
     if (state.phase !== "pending") return reject(state, "completed");
     switch (event.type) {
+      case "human-cancellation":
+        return accept({ ...state, humanCancellation: { value: event.value } });
       case "caller-abort":
+        return accept({ ...state, phase: "settled" }, [
+          state.humanCancellation
+            ? { type: "settle-deadline", outcome: "returned", value: state.humanCancellation.value }
+            : { type: "settle-deadline", outcome: "aborted" },
+          { type: "abort-run", reason: "caller" },
+        ]);
       case "timeout":
         return accept({ ...state, phase: "settled" }, [
-          { type: "settle-deadline", outcome: event.type === "timeout" ? "timeout" : "aborted" },
-          { type: "abort-run", reason: event.type === "timeout" ? "timeout" : "caller" },
+          { type: "settle-deadline", outcome: "timeout" },
+          { type: "abort-run", reason: "timeout" },
         ]);
       case "run-result":
         return accept({ ...state, phase: "settled" }, [

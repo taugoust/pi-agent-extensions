@@ -6,7 +6,7 @@ export const QUESTIONNAIRE_TIMEOUT_REASON = Symbol("questionnaire-timeout");
 
 export async function withQuestionnaireTimeout<T>(
   signal: AbortSignal | undefined,
-  run: (signal: AbortSignal) => Promise<T>,
+  run: (signal: AbortSignal, humanCancellation: (value: T) => void) => Promise<T>,
   timedOut: () => T,
   aborted: () => T,
 ): Promise<T> {
@@ -32,7 +32,9 @@ export async function withQuestionnaireTimeout<T>(
         case "run":
           // Observe synchronous throws as well as asynchronous transport failures.
           try {
-            void run(controller.signal).then(
+            void run(controller.signal, (value) =>
+              dispatch({ type: "human-cancellation", value }),
+            ).then(
               (value) => dispatch({ type: "run-result", value }),
               (error) => dispatch({ type: "run-error", error }),
             );

@@ -127,6 +127,23 @@ for (const [event, effects] of [
     ]);
   });
 
+test("deadline retains human cancellation on caller abort but not timeout", () => {
+  const pending = advance(deadline(), { type: "deadline-start", aborted: false }).state;
+  const remembered = advance(pending, { type: "human-cancellation", value: "human" });
+  assert.equal(remembered.state.phase, "pending");
+  assert.deepEqual(remembered.effects, []);
+  const aborted = advance(remembered.state, { type: "caller-abort" });
+  assert.deepEqual(aborted.effects, [
+    { type: "settle-deadline", outcome: "returned", value: "human" },
+    { type: "abort-run", reason: "caller" },
+  ]);
+  rejected(aborted.state, { type: "human-cancellation", value: "late" }, "completed");
+  assert.deepEqual(advance(remembered.state, { type: "timeout" }).effects, [
+    { type: "settle-deadline", outcome: "timeout" },
+    { type: "abort-run", reason: "timeout" },
+  ]);
+});
+
 test("frontend transport rejection is terminal and does not manufacture an answer", () => {
   const result = advance(frontend(), { type: "frontend-error", error: "failure" });
   assert.equal(result.state.phase, "failed");
@@ -405,6 +422,7 @@ test("every event rejected in an incompatible phase is explicit and effect-free"
     { type: "publish" },
     { type: "published" },
     { type: "frontend-error", error: "failure" },
+    { type: "human-cancellation", value: "human" },
     bridge(),
     choice("1. Same"),
     input("custom"),
@@ -414,7 +432,7 @@ test("every event rejected in an incompatible phase is explicit and effect-free"
     [deadline(), ["deadline-start"], "completed"],
     [
       { kind: "deadline", phase: "pending" },
-      ["run-result", "run-error", "timeout", "caller-abort"],
+      ["run-result", "run-error", "timeout", "caller-abort", "human-cancellation"],
       "wrong-phase",
     ],
     [{ kind: "deadline", phase: "settled" }, ["deadline-close"], "completed"],
