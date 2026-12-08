@@ -92,14 +92,18 @@ export function step(state: WorkerTurnState, event: Event): Result {
   };
   switch (event.type) {
     case "substantive-report":
-      return bool(
-        !!d.lastReport &&
-          event.readable &&
-          (!!d.reportOutcome ||
-            (!!event.prior &&
-              !["toolUse", "error", "aborted"].includes(event.prior.assistant?.stopReason) &&
-              text(event.prior.assistant).length > 0)),
-      );
+      try {
+        return bool(
+          !!d.lastReport &&
+            event.readable &&
+            (!!d.reportOutcome ||
+              (!!event.prior &&
+                !["toolUse", "error", "aborted"].includes(event.prior.assistant?.stopReason) &&
+                text(event.prior.assistant).length > 0)),
+        );
+      } catch {
+        return bool(false);
+      }
     case "settlement": {
       const report =
         event.configured && event.delivered

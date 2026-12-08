@@ -406,17 +406,19 @@ export class TuiWorkerServer {
     for (const check of this.idleWaiters) check();
   }
   private hasSubstantiveReport(): boolean {
-    if (!this.state.lastReport) return false;
+    let prior: unknown;
+    let readable = false;
     try {
-      const result = this.evidence({
-        type: "substantive-report",
-        prior: readPrivateJson(this.state.lastReport),
-        readable: true,
-      });
-      return result.effects.some((effect) => effect.type === "boolean" && effect.value);
+      if (this.state.lastReport) {
+        prior = readPrivateJson(this.state.lastReport);
+        readable = true;
+      }
     } catch {
-      return false;
+      /* Preserve unreadable evidence as an observation, not an absent report. */
     }
+    return this.evidence({ type: "substantive-report", prior, readable }).effects.some(
+      (effect) => effect.type === "boolean" && effect.value,
+    );
   }
   awaitJobIds(ids: unknown): void {
     this.evidence({ type: "await-jobs", ids });
@@ -764,16 +766,19 @@ export class TuiWorkerServer {
     return next?.type === "continuation" ? next.message : undefined;
   }
   private successfulSettlement(): boolean {
+    let report: unknown;
+    let readable = false;
     try {
-      if (!this.state.lastReport) return false;
-      return this.evidence({
-        type: "successful-settlement",
-        report: readPrivateJson(this.state.lastReport),
-        readable: true,
-      }).effects.some((effect) => effect.type === "boolean" && effect.value);
+      if (this.state.lastReport) {
+        report = readPrivateJson(this.state.lastReport);
+        readable = true;
+      }
     } catch {
-      return false;
+      /* Failed reads never establish a successful settlement. */
     }
+    return this.evidence({ type: "successful-settlement", report, readable }).effects.some(
+      (effect) => effect.type === "boolean" && effect.value,
+    );
   }
   private deliveredClaim(): boolean {
     try {

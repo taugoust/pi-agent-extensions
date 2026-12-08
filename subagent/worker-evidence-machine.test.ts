@@ -71,6 +71,14 @@ test("unreadable and null prior reports do not become substantive without an out
   const s = state();
   s.durable.lastReport = "/report";
   assert.equal(bool(s, { type: "substantive-report", prior: null, readable: true }), false);
+  assert.equal(
+    bool(s, {
+      type: "substantive-report",
+      prior: report([{ type: "text", text: { toString: null } }]),
+      readable: true,
+    }),
+    false,
+  );
   s.durable.reportOutcome = "/outcome";
   assert.equal(bool(s, { type: "substantive-report", prior: null, readable: true }), true);
 });
