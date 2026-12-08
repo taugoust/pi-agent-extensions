@@ -1,4 +1,11 @@
 import { spawn } from "node:child_process";
+import {
+  retained,
+  step as provisionStep,
+  transition,
+  sameWorktreeIdentity,
+} from "./worktree-provision-machine.ts";
+export { sameWorktreeIdentity } from "./worktree-provision-machine.ts";
 import { tryWorktreeLock } from "./worktree-lock.ts";
 import { allocationStep, type AllocationState } from "./worktree-lock-machine.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -40,15 +47,6 @@ export type WorktreeBorrower = WorktreeIdentity & {
   released: boolean;
   supervisor?: WorktreeIdentity;
 };
-export const sameWorktreeIdentity = (
-  a: WorktreeIdentity | undefined,
-  b: WorktreeIdentity | undefined,
-) =>
-  !!a &&
-  !!b &&
-  a.ownerSessionId === b.ownerSessionId &&
-  a.taskId === b.taskId &&
-  a.childId === b.childId;
 const sameWorktreeTask = (a: WorktreeIdentity | undefined, b: WorktreeIdentity | undefined) =>
   !!a && !!b && a.ownerSessionId === b.ownerSessionId && a.taskId === b.taskId;
 import { validateWorktreeCompletion, type WorktreeCompletion } from "./worktree-completion.ts";
@@ -418,14 +416,14 @@ export async function pruneOwnedWorktrees(
   const candidates = await ownedWorktrees(owner);
   let removed = 0;
   for (const record of candidates) {
+    // Probe retention policy before expensive observations. No deletion is authorized yet.
     if (
-      !record.released ||
-      record.borrowers?.some((borrower) => !borrower.released) ||
-      record.retain ||
-      record.error ||
-      record.state !== "ready" ||
-      (record.completion && !["cleaned", "worktree-removed"].includes(record.completion.phase)) ||
-      (record.reap && record.reap.phase !== "cleaned")
+      !provisionStep(retained(record), {
+        type: "prune",
+        canForget: true,
+        pathAbsent: true,
+        branchAbsent: true,
+      }).ok
     )
       continue;
     await serialized(record.ownerSessionId, record.taskId, async () => {
@@ -462,6 +460,15 @@ export async function pruneOwnedWorktrees(
         );
         if (refs.split("\n").includes(`refs/heads/${record.branch}`)) return;
       }
+      if (
+        !provisionStep(retained(record), {
+          type: "prune",
+          canForget: true,
+          pathAbsent: true,
+          branchAbsent: true,
+        }).ok
+      )
+        return;
       await fs.unlink(file);
       const directory = await fs.open(registry(), "r");
       try {
@@ -659,9 +666,7 @@ function validateBorrowers(value: OwnedWorktree["borrowers"]) {
 export async function releaseWorktree(owner: string, taskId: string, childId: string) {
   const identity = { ownerSessionId: owner, taskId, childId };
   const matches = (await ownedWorktrees()).filter(
-    (row) =>
-      sameWorktreeIdentity(row, identity) ||
-      row.borrowers?.some((b) => sameWorktreeIdentity(b, identity)),
+    (row) => provisionStep(retained(row), { type: "release", identity }).ok,
   );
   for (const match of matches)
     await serialized(match.ownerSessionId, match.taskId, async () => {
@@ -669,14 +674,7 @@ export async function releaseWorktree(owner: string, taskId: string, childId: st
         (row) => row.taskId === match.taskId,
       );
       if (!record) throw new Error("Worktree attachment ownership disappeared during release");
-      const borrowers = record.borrowers?.map((row) =>
-        sameWorktreeIdentity(row, identity) ? { ...row, released: true } : row,
-      );
-      await save({
-        ...record,
-        ...(sameWorktreeIdentity(record, identity) ? { released: true } : {}),
-        ...(borrowers ? { borrowers } : {}),
-      });
+      await save(transition(retained(record), { type: "release", identity }).record!);
     });
 }
 async function capture(repo: string, signal?: AbortSignal) {
@@ -1032,7 +1030,17 @@ async function borrowWorktree(
     };
     if (!prior && borrowers.length >= 32)
       throw new Error("Worktree attachment history is full. Owner review required");
-    await save({ ...record, borrowers: [...borrowers.filter((row) => row !== prior), attachment] });
+    await save(
+      transition(retained(record), {
+        type: "borrow",
+        attachment,
+        supervisors,
+        previousChildId,
+        reusable: true,
+        activityClear: true,
+        contextCurrent: true,
+      }).record!,
+    );
     child.spec.cwd = await fs.realpath(child.spec.cwd!);
     child.spec.worktreeInfo = worktreeInfo(record, true);
     attachContext(child, record);
@@ -1229,7 +1237,16 @@ async function provisionUnlocked(
         if (!list.some((row) => row.path === record.path && row.branch === record.branch))
           throw new Error("Retained worktree moved or was removed");
         if (signal?.aborted || !current()) throw new Error("Worktree resume context changed");
-        await save({ ...record, childId: child.childId, released: false });
+        await save(
+          transition(retained(record), {
+            type: "resume",
+            childId: child.childId,
+            previousChildId,
+            reusable: true,
+            activityClear: true,
+            contextCurrent: true,
+          }).record!,
+        );
         child.spec.worktreeInfo = worktreeInfo({ ...record, childId: child.childId });
         attachContext(child, record);
       });
@@ -1389,7 +1406,25 @@ async function provisionUnlocked(
     attachContext(child, record);
     if (Buffer.byteLength(child.spec.systemPrompt ?? "") > 64 * 1024)
       throw new Error("System prompt plus worktree context exceeds the worker limit");
-    plans.push({ child, record, choice, delta, head });
+    let machine = transition(
+      { phase: "empty" },
+      {
+        type: "plan",
+        record,
+        dirty: !!status,
+        changes: choice.changes,
+        head,
+        sourceInsideCheckout: within(repo, sourceCwd),
+      },
+    );
+    machine = transition(machine, {
+      type: "reserve",
+      branchOccupied: records.some((row) => row.branch === branch),
+      pathOccupied: pathEntryExists(path),
+      unsafeSymlink: !!unresolvableSymlinkAncestor(path),
+      insideCheckout: records.some((row) => within(row.path, path)),
+    });
+    plans.push({ child, record, choice, delta, head, machine });
   }
   const created: OwnedWorktree[] = [];
   try {
@@ -1413,7 +1448,12 @@ async function provisionUnlocked(
             (await capture(record.repo, signal)).digest !== delta.digest)
         )
           throw new Error("Source changes moved during snapshot preparation");
-        await save(record);
+        plan.machine = transition(plan.machine, {
+          type: "prepare",
+          contextCurrent: !signal?.aborted && current(),
+          sourceUnchanged: true,
+        });
+        await save(plan.machine.record!);
         created.push(record);
         if (signal?.aborted || !current()) throw new Error("Worktree launch context changed");
         // Repository-scoped allocation is held from ref/path inspection through this mutation.
@@ -1459,7 +1499,13 @@ async function provisionUnlocked(
           birthtimeMs: String(checkoutStat.birthtimeMs),
           fsType: String(checkoutFs.type),
         };
-        await save(record);
+        plan.machine = transition(plan.machine, {
+          type: "added",
+          valid: true,
+          physicalIdentity: record.physicalIdentity,
+          checkoutIdentity: record.checkoutIdentity,
+        });
+        await save(plan.machine.record!);
         await fs.chmod(record.path, 0o700);
         if (delta) {
           if (delta.staged)
@@ -1515,7 +1561,18 @@ async function provisionUnlocked(
             "Source became dirty during worktree creation. Retry with an explicit changes choice",
           );
         if (signal?.aborted || !current()) throw new Error("Worktree launch context changed");
-        record.state = "ready";
+        if (delta)
+          plan.machine = transition(plan.machine, {
+            type: "include",
+            sourceUnchanged: true,
+          });
+        plan.machine = transition(plan.machine, {
+          type: "ready",
+          cwd: record.cwd,
+          valid: true,
+          contextCurrent: !signal?.aborted && current(),
+        });
+        Object.assign(record, plan.machine.record);
         await save(record);
         plan.child.spec.cwd = record.cwd;
         plan.child.spec.worktreeInfo = worktreeInfo(record);
@@ -1525,13 +1582,12 @@ async function provisionUnlocked(
     for (const record of created)
       await serialized(owner, record.taskId, async () => {
         const latest = (await ownedWorktrees(owner)).find((row) => row.taskId === record.taskId);
-        await save({
-          ...record,
-          ...latest,
-          released: true,
-          state: "failed",
-          error: String(error).slice(0, 2000),
-        });
+        await save(
+          transition(retained({ ...record, ...latest }), {
+            type: "failed",
+            error: String(error),
+          }).record!,
+        );
       });
     throw new Error(
       `${error instanceof Error ? error.message : error}${

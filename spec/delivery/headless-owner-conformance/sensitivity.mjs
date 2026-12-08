@@ -26,28 +26,47 @@ function candidateFor(entry, index) {
   const sourceDir = join(out, `case-${index}`);
   const subagentDir = join(sourceDir, "subagent");
   mkdirSync(subagentDir, { recursive: true });
+  const mutation = entry.mutation ?? entry.fallbackMutation;
+  const mutationFile = mutation?.file ?? "subagent/headless-foreground.ts";
   for (const file of readdirSync(join(root, "subagent"))) {
-    if (file !== "headless-foreground.ts")
+    if (file !== "headless-foreground.ts" && `subagent/${file}` !== mutationFile)
       symlinkSync(join(root, "subagent", file), join(subagentDir, file));
   }
   symlinkSync(join(root, "shared"), join(sourceDir, "shared"));
+  if (mutationFile !== "subagent/headless-foreground.ts")
+    writeFileSync(join(sourceDir, mutationFile), readFileSync(join(root, mutationFile), "utf8"));
   let source;
   if (entry.source.startsWith("origin/main:")) {
     const result = spawnSync("git", ["show", entry.source], {
       cwd: root,
       encoding: "utf8",
     });
-    if (result.status === 0) source = result.stdout;
-    else source = mutate(current, entry.fallbackMutation, entry.id);
+    // Once the fix reaches main, main is no longer a planted buggy candidate.
+    if (
+      result.status === 0 &&
+      result.stdout.includes("this.processToken(prior.pid) === prior.token") &&
+      !result.stdout.includes("!(prior.pid === process.pid")
+    )
+      source = result.stdout;
+    else {
+      source = current;
+      const original = readFileSync(join(root, mutationFile), "utf8");
+      writeFileSync(
+        join(sourceDir, mutationFile),
+        mutate(original, entry.fallbackMutation, entry.id),
+      );
+    }
   } else {
-    source = mutate(current, entry.mutation, entry.id);
+    source = current;
+    const original = readFileSync(join(root, mutationFile), "utf8");
+    writeFileSync(join(sourceDir, mutationFile), mutate(original, entry.mutation, entry.id));
   }
   const target = join(subagentDir, "headless-foreground.ts");
   writeFileSync(target, source);
   return target;
 }
 function mutate(source, mutation, name) {
-  assert.ok(mutation?.file === "subagent/headless-foreground.ts", `${name}: missing mutation`);
+  assert.ok(mutation?.file?.startsWith("subagent/"), `${name}: missing mutation`);
   const find = Array.isArray(mutation.find) ? mutation.find.join("\n") : mutation.find;
   assert.equal(source.split(find).length, 2, `${name}: patch must match once`);
   return source.replace(find, mutation.replace);
