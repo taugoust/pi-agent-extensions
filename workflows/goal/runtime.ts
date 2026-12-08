@@ -7,12 +7,7 @@ import {
   formatTokenCount,
   updateGoalUsage,
 } from "./accounting.js";
-import {
-  createGoalRecord,
-  goalControlFingerprint,
-  isGoalExecutionStopped as goalStatusIsTerminal,
-  transitionGoalRecord,
-} from "../../shared/goal-model.ts";
+import { createGoalRecord, transitionGoalRecord } from "../../shared/goal-model.ts";
 import {
   resolveGoalLimits,
   validateGoalLimitOverrides,
@@ -109,8 +104,6 @@ export interface CompletedGoalRun {
   toolAttempted: boolean;
 }
 
-type StoppedGoalStatus = "paused" | "blocked" | "usage_limited" | "budget_limited";
-
 export type GoalStopRequest =
   | { kind: "explicit_pause"; expectedGoalId: string }
   | { kind: "budget_limit"; expectedGoalId: string; reason: string }
@@ -180,7 +173,7 @@ export interface GoalStateSnapshot {
 
 /** Terminal statuses for Goal persistence and managed-run lifecycle publication. */
 export function isTerminalGoalStatus(status: GoalStateSnapshotStatus): boolean {
-  return goalStatusIsTerminal(status);
+  return stepGoalLifecycle(undefined, { type: "stopped_status", status });
 }
 
 function buildGoalStateSnapshot(
@@ -280,7 +273,7 @@ export class GoalRuntime {
   }
   set activeGoal(goal: ActiveGoal | undefined) {
     const previous = this.currentGoal;
-    if (previous && !sameGoalActivation(previous, goal)) {
+    if (stepGoalLifecycle(undefined, { type: "replace_activation", previous, goal })) {
       // A stable identity is not an execution lease. Revoke every queued owner
       // and captured timer before exposing a different activation.
       this.clearGoalWaitTimer();
@@ -397,11 +390,12 @@ export class GoalRuntime {
   }
 
   ownsWorkflow(goal: ActiveGoal | undefined = this.activeGoal) {
-    return (
-      goal?.status === "active" &&
-      sameGoalActivation(goal, this.activeGoal) &&
-      this.workflowMutex.isOwner(this.workflowOwner)
-    );
+    return stepGoalLifecycle(undefined, {
+      type: "owns_workflow",
+      goal,
+      active: this.activeGoal,
+      owner: this.workflowMutex.isOwner(this.workflowOwner),
+    });
   }
 
   releaseWorkflow() {
@@ -438,12 +432,13 @@ export class GoalRuntime {
   }
 
   canRecordGoalUsage(goalId?: string) {
-    return (
-      this.agentRunGoalId !== null &&
-      (this.agentRunActivationId === undefined ||
-        this.agentRunActivationId === activationIdOf(this.activeGoal)) &&
-      (goalId === undefined || this.agentRunGoalId === undefined || this.agentRunGoalId === goalId)
-    );
+    return stepGoalLifecycle(undefined, {
+      type: "record_usage",
+      goalId,
+      runGoalId: this.agentRunGoalId,
+      runActivationId: this.agentRunActivationId,
+      active: this.activeGoal,
+    });
   }
 
   hasActiveBudgetWrapUp() {
@@ -465,8 +460,11 @@ export class GoalRuntime {
 
   beginAgentRun(goalId: string | null | undefined, origin: GoalRunOrigin | undefined) {
     this.agentRunGoalId = goalId;
-    const ownsActiveGoal = goalId && goalId === this.activeGoal?.id;
-    this.agentRunActivationId = ownsActiveGoal ? activationIdOf(this.activeGoal) : undefined;
+    this.agentRunActivationId = stepGoalLifecycle(undefined, {
+      type: "run_activation",
+      goalId,
+      active: this.activeGoal,
+    });
     this.agentRunOrigin = origin;
     this.agentRunToolAttempted = false;
   }
@@ -794,105 +792,53 @@ export class GoalRuntime {
 
   stopActiveGoal(ctx: StatusContext, request: GoalStopRequest) {
     const currentGoal = this.activeGoal;
-    if (!currentGoal || currentGoal.id !== request.expectedGoalId) return undefined;
-
+    const event = { type: "stop" as const, goal: currentGoal, request, now: Date.now() };
+    let plan = stepGoalLifecycle(undefined, event);
+    if (!plan) return undefined;
     this.clearGoalWaitTimer();
-    let goal = currentGoal;
-    let status: StoppedGoalStatus;
-    let terminalReason: string | undefined;
-    switch (request.kind) {
-      case "explicit_pause":
-        this.recordGoalUsage(goal, ctx);
-        this.cancelContinuationWork();
-        this.clearGoalRecoveryForGoal(goal.id);
-        this.clearBudgetWrapUp();
-        this.blockStaleGoalToolCalls();
-        abortCurrentTurn(ctx);
-        status = "paused";
-        break;
-      case "budget_limit":
-        this.cancelContinuationWork();
-        this.clearGoalRecoveryForGoal(goal.id);
-        this.clearBudgetWrapUp();
-        this.blockStaleGoalToolCalls();
-        abortCurrentTurn(ctx);
-        status = "budget_limited";
-        terminalReason = request.reason;
-        break;
-      case "safety_pause":
-        this.cancelContinuationWork();
-        this.clearGoalRecoveryForGoal(goal.id);
-        this.clearBudgetWrapUp();
-        this.blockStaleGoalToolCalls();
-        if (request.abortTurn) {
-          this.guardAbortGoalId = goal.id;
-          abortCurrentTurn(ctx);
-        }
-        goal = { ...goal, safetyPauseCause: request.cause };
-        status = "paused";
-        terminalReason = request.reason;
-        break;
-      case "retry_exhausted":
-        this.clearGoalRecoveryForGoal(goal.id);
-        this.cancelContinuationWork();
-        this.clearBudgetWrapUp();
-        this.blockStaleGoalToolCalls();
-        status = "blocked";
-        terminalReason = request.reason;
-        break;
-      case "tools_unavailable":
-        if (request.recordUsage) this.recordGoalUsage(goal, ctx);
-        this.cancelContinuationWork();
-        this.clearGoalRecoveryForGoal(goal.id);
-        this.clearBudgetWrapUp();
-        if (request.abortTurn) {
+    for (const effect of plan.effects) {
+      switch (effect) {
+        case "usage":
+          this.recordGoalUsage(currentGoal!, ctx);
+          break;
+        case "cancel":
+          this.cancelContinuationWork();
+          break;
+        case "recovery":
+          this.clearGoalRecoveryForGoal(currentGoal!.id);
+          break;
+        case "budget":
+          this.clearBudgetWrapUp();
+          break;
+        case "block":
           this.blockStaleGoalToolCalls();
-          abortCurrentTurn(ctx);
-        } else {
+          break;
+        case "unblock":
           this.clearStaleGoalToolCallBlock();
-        }
-        status = "paused";
-        break;
-      case "blocker_report":
-        this.recordGoalUsage(goal, ctx);
-        this.cancelContinuationWork();
-        this.clearBudgetWrapUp();
-        this.clearGoalRecoveryForGoal(goal.id);
-        this.blockStaleGoalToolCalls();
-        status = "blocked";
-        terminalReason = request.reason;
-        if (request.evidence !== undefined && request.repeatedTurns !== undefined) {
-          const lastBlocker = {
-            at: Date.now(),
-            reason: request.reason.slice(0, 1_000),
-            evidence: request.evidence.slice(0, 4_000),
-            repeatedTurns: request.repeatedTurns,
-          };
-          goal = { ...goal, lastBlocker };
-        }
-        break;
-      case "agent_interruption":
-        this.cancelContinuationWork();
-        this.clearBudgetWrapUp();
-        this.blockStaleGoalToolCalls();
-        abortCurrentTurn(ctx);
-        status = request.status;
-        terminalReason = request.reason;
-        break;
-      case "activation_rollback":
-        goal = request.restoreGoal;
-        if (request.abortTurn) abortCurrentTurn(ctx);
-        this.blockStaleGoalToolCalls();
-        status = "paused";
-        break;
+          break;
+        case "guard":
+          this.guardAbortGoalId = currentGoal!.id;
+          break;
+        case "abort":
+          abortCurrentTurn(ctx);
+          break;
+      }
     }
-
+    // Accounting is shell-observed data. Reapply the pure patch after its checkpoint.
+    plan = stepGoalLifecycle(undefined, { ...event, now: Date.now() })!;
+    const { goal, status, terminalReason } = plan;
     this.activeGoal = transitionGoal(goal, status);
     if (terminalReason !== undefined) this.setTerminalReason(this.activeGoal.id, terminalReason);
     const stoppedGoal = this.activeGoal;
     this.persistGoal(stoppedGoal);
-    if (request.kind !== "blocker_report") this.ensureInactiveGoalContextContract(ctx);
-    if (this.activeGoal?.id === stoppedGoal.id && this.activeGoal.status === stoppedGoal.status) {
+    if (plan.inactiveContract) this.ensureInactiveGoalContextContract(ctx);
+    if (
+      stepGoalLifecycle(undefined, {
+        type: "same_stopped_state",
+        goal: this.activeGoal,
+        stopped: stoppedGoal,
+      })
+    ) {
       this.updateStatus(ctx, stoppedGoal);
       this.releaseWorkflow();
     }
@@ -1486,8 +1432,15 @@ export class GoalRuntime {
     continuationLimits: Partial<GoalContinuationLimits>,
   ) {
     const goal = this.activeGoal;
-    const sameGoal = goal && goal.id === goalId && goal.status !== "complete";
-    if (!sameGoal || this.policyRevision !== revision) {
+    if (
+      !stepGoalLifecycle(undefined, {
+        type: "policy_revision",
+        goal,
+        goalId,
+        revision,
+        currentRevision: this.policyRevision,
+      })
+    ) {
       throw new Error("Goal identity or policy revision changed");
     }
     const validBudget =
@@ -1496,7 +1449,7 @@ export class GoalRuntime {
     if (continuationLimits === undefined) throw new Error("Explicit continuation limits required");
     validateGoalLimitOverrides(continuationLimits);
     const next = {
-      ...goal,
+      ...goal!,
       tokenBudget: tokenBudget ?? undefined,
       tokenBudgetExplicit: tokenBudget !== null,
       continuationLimits: structuredClone(continuationLimits),
@@ -1529,24 +1482,23 @@ export class GoalRuntime {
    * the model the current state, so it counts as seen and a deliberate retry
    * goes through. */
   staleGoalReason(goal: ActiveGoal): string | undefined {
-    const seen = this.modelSeenGoal;
-    if (!seen) return undefined;
-    const reason =
-      seen.id !== goal.id
-        ? "the goal was replaced"
-        : seen.activationId !== activationIdOf(goal)
-          ? "the goal was resumed or its objective changed"
-          : seen.revision !== (goal.revision ?? 0)
-            ? "the goal changed"
-            : undefined;
-    if (!reason) return undefined;
-    this.markGoalSeen(goal);
-    const now = `now: ${goal.status}, objective "${goal.text}", revision ${goal.revision ?? 0}`;
-    return `${reason} since you last saw it (${now}). Check it still applies and call again`;
+    const reason = stepGoalLifecycle(undefined, {
+      type: "stale_revision",
+      goal,
+      seen: this.modelSeenGoal,
+    });
+    if (reason) this.markGoalSeen(goal);
+    return reason;
   }
 
   persistGoal(goal: ActiveGoal) {
-    if (!isTerminalGoalStatus(goal.status) || this.terminalDetails?.goalId !== goal.id) {
+    if (
+      !stepGoalLifecycle(undefined, {
+        type: "retain_terminal_details",
+        goal,
+        terminalGoalId: this.terminalDetails?.goalId,
+      })
+    ) {
       this.clearTerminalDetails();
     }
     // Compare against the immutable persisted record, not activeGoal: accounting
@@ -1557,20 +1509,16 @@ export class GoalRuntime {
       ?.getBranch?.()
       .findLast((entry) => entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY_TYPE)
       ?.data?.goal;
-    const sameGoal = previous?.id === goal.id;
-    const tasksChanged =
-      sameGoal &&
-      Array.isArray(previous.tasks) &&
-      taskFingerprint(previous.tasks) !== taskFingerprint(goal.tasks);
-    const firstTasks = goal.tasks?.length && !sameGoal;
-    if (firstTasks || tasksChanged) goal.lastTaskUpdateAt = Date.now();
-    const changed = !previous || goalControlFingerprint(previous) !== goalControlFingerprint(goal);
-    const revision = Math.max(
-      goal.revision ?? 0,
-      sameGoal ? (previous.revision ?? 0) : 0,
-      this.activeGoal?.id === goal.id ? (this.activeGoal.revision ?? 0) : 0,
+    Object.assign(
+      goal,
+      stepGoalLifecycle(undefined, {
+        type: "persist_revision",
+        goal,
+        previous,
+        active: this.activeGoal,
+        now: Date.now(),
+      }),
     );
-    goal.revision = Math.max(1, revision + (changed ? 1 : 0));
     this.pi.appendEntry(GOAL_STATE_ENTRY_TYPE, serializeGoalState(goal));
     this.activeGoal = goal;
     this.trackPolicySignature(goal);
@@ -1606,12 +1554,17 @@ export class GoalRuntime {
 
   private clearActiveGoalState(ctx: StatusContext, reason: string, releaseWorkflow: boolean) {
     const clearedGoal = this.activeGoal;
-    if (clearedGoal && (clearedGoal.status === "complete" || reason === "goal cleared")) {
+    const archiveStatus = stepGoalLifecycle(undefined, {
+      type: "archive",
+      goal: clearedGoal,
+      reason,
+    });
+    if (clearedGoal && archiveStatus) {
       try {
         archiveGoal(
           this.pi,
           clearedGoal,
-          clearedGoal.status === "complete" ? "completed" : "cleared",
+          archiveStatus,
           this.terminalDetails?.goalId === clearedGoal.id
             ? (this.terminalDetails.summary ?? null)
             : null,
@@ -1651,7 +1604,15 @@ export class GoalRuntime {
   }
 
   restoreSettingsApplicationState(snapshot: GoalSettingsRuntimeSnapshot) {
-    if (snapshot.activeGoal?.status === "active" && !this.acquireWorkflow()) {
+    if (
+      !stepGoalLifecycle(undefined, {
+        type: "rollback_settings",
+        goal: snapshot.activeGoal,
+        acquired: stepGoalLifecycle(undefined, { type: "is_active", goal: snapshot.activeGoal })
+          ? this.acquireWorkflow()
+          : false,
+      })
+    ) {
       throw new Error("another workflow became active before Goal settings could roll back");
     }
     this.settings = structuredClone(snapshot.settings);
@@ -1672,10 +1633,10 @@ export class GoalRuntime {
 
   pauseGoalForUnavailableTools(ctx: StatusContext, abortTurn = true, recordUsage = true) {
     const goal = this.activeGoal;
-    if (goal?.status !== "active") return false;
+    if (!stepGoalLifecycle(undefined, { type: "is_active", goal })) return false;
     const stoppedGoal = this.stopActiveGoal(ctx, {
       kind: "tools_unavailable",
-      expectedGoalId: goal.id,
+      expectedGoalId: goal!.id,
       abortTurn,
       recordUsage,
     });
@@ -1782,9 +1743,7 @@ export function sameGoalActivation(
   left: ActiveGoal | undefined,
   right: ActiveGoal | undefined,
 ): boolean {
-  return (
-    !!left && !!right && left.id === right.id && activationIdOf(left) === activationIdOf(right)
-  );
+  return stepGoalLifecycle(undefined, { type: "same_activation", left, right });
 }
 
 /** Goals created before activation IDs use their goal ID as the activation. */
@@ -1792,16 +1751,17 @@ function activationIdOf(goal: ActiveGoal | undefined): string | undefined {
   return goal?.activationId ?? goal?.id;
 }
 
-function taskFingerprint(tasks: ActiveGoal["tasks"]) {
-  return JSON.stringify(tasks?.map((task) => [task.id, task.text, task.status]));
-}
-
 function cloneIfSet<T>(value: T | undefined): T | undefined {
   return value ? structuredClone(value) : undefined;
 }
 
 export function nextGoalInstance(goal: ActiveGoal): ActiveGoal {
-  return { ...goal, activationId: randomUUID(), updatedAt: Date.now() };
+  return stepGoalLifecycle(undefined, {
+    type: "next_instance",
+    goal,
+    activationId: randomUUID(),
+    now: Date.now(),
+  });
 }
 
 export function editedGoalStatus(status: GoalStatus): GoalStatus {

@@ -12,6 +12,11 @@ import {
   withHead,
 } from "./prs.ts";
 import { step } from "./pr-record-machine.ts";
+import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
+import type {
+  CompletionQueryEvent,
+  CompletionQueryResultFor,
+} from "../../shared/goal-completion-policy.ts";
 import type { GoalRuntime, StatusContext } from "./runtime.js";
 import { ownedWorktrees, worktreeGit } from "../../shared/subagent-worktrees.ts";
 import { findMergedPrWorktree } from "./merged-pr-worktree.ts";
@@ -38,6 +43,13 @@ const DESCRIPTION = [
 ].join(" ");
 
 const describe = (pr: GoalPr) => `${pr.title ? `"${pr.title}" ` : ""}${pr.url}`;
+
+function completionQuery<E extends CompletionQueryEvent>(event: E): CompletionQueryResultFor<E> {
+  return lifecycleStep(undefined, {
+    type: "completion_query",
+    event,
+  }) as CompletionQueryResultFor<E>;
+}
 
 /** The merge gate: every PR merged with green CI. Returns why not, or undefined. */
 export async function unmergedPrs(
@@ -83,21 +95,17 @@ export async function unmergedPrs(
     }
   }
 
-  const closed = results.filter((result) => result.check.verdict === "closed");
-  if (closed.length)
-    return (
-      `${closed.map((result) => describe(result.pr)).join(", ")} closed without merging. ` +
-      `Report the goal blocked with goal_blocked`
-    );
-  const waiting = results.filter((result) => result.check.verdict !== "ok");
-  if (!waiting.length) return undefined;
-  const lines = waiting.map(
-    ({ pr, check }) => `${describe(pr)}: ${check.state}, CI ${check.ci ?? "unknown"}`,
-  );
-  return (
-    `these PRs are not merged with green CI yet: ${lines.join(". ")}. Wait for them with ` +
-    `goal_wait`
-  );
+  const result = completionQuery({
+    type: "pr_gate",
+    observations: results.map(({ pr, check }) => ({
+      title: pr.title,
+      url: pr.url,
+      verdict: check.verdict,
+      state: check.state,
+      ci: check.ci,
+    })),
+  });
+  return result.type === "pr_gate_result" ? result.rejection : undefined;
 }
 
 /** Complete and clean up the coordinator's worktree that a merged PR came from.

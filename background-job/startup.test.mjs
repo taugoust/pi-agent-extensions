@@ -30,10 +30,8 @@ try {
       name === "runner.mjs" ? runner : new URL("./watch-runner.mjs", import.meta.url),
       path.join(target, name),
     );
-  fs.copyFileSync(
-    new URL("./execution-machine.mjs", import.meta.url),
-    path.join(target, "execution-machine.mjs"),
-  );
+  for (const name of ["execution-machine.mjs", "execution-start.mjs", "execution-adoption.mjs"])
+    fs.copyFileSync(new URL(`./${name}`, import.meta.url), path.join(target, name));
   fs.symlinkSync(target, discovery);
   const pinned = ["runner.mjs", "watch-runner.mjs"].map((name) =>
     pinRuntimePath(pathToFileURL(path.join(discovery, name)), name),
@@ -216,10 +214,8 @@ try {
     if (mode === "cancelled") fs.writeFileSync(path.join(gateDir, "cancel-requested"), "cancel\n");
     const runnerPath = mode === "timeout" ? path.join(gateDir, "runner.mjs") : runner;
     if (mode === "timeout") {
-      fs.copyFileSync(
-        new URL("./execution-machine.mjs", import.meta.url),
-        path.join(gateDir, "execution-machine.mjs"),
-      );
+      for (const name of ["execution-machine.mjs", "execution-start.mjs", "execution-adoption.mjs"])
+        fs.copyFileSync(new URL(`./${name}`, import.meta.url), path.join(gateDir, name));
       fs.writeFileSync(
         runnerPath,
         fs.readFileSync(runner, "utf8").replace("Date.now() + 120_000", "Date.now() + 100"),
