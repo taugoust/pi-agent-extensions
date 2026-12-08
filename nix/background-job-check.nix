@@ -23,6 +23,7 @@ pkgs.runCommand "background-job-extension-check"
     nativeBuildInputs = [
       pkgs.coreutils
       pkgs.findutils
+      pkgs.git
       pkgs.jq
       pkgs.nodejs
       pkgs.tmux

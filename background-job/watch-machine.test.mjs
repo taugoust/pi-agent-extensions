@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { step } from "./watch-machine.mjs";
 const initial = () => ({
   status: "running",
@@ -245,4 +249,39 @@ assert.deepEqual(
   w.events.map((e) => e.kind),
   ["match", "terminal"],
 );
+// State remains usable when the harness and worker are separate linked worktrees.
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "watch-worktrees-"));
+const cwd = process.cwd();
+try {
+  const repository = path.join(fixture, "repository");
+  const harness = path.join(fixture, "harness");
+  const worker = path.join(fixture, "worker");
+  const git = (...args) => execFileSync("git", args, { stdio: "pipe" });
+  git("init", repository);
+  git(
+    "-C",
+    repository,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  git("-C", repository, "worktree", "add", "-b", "harness", harness);
+  git("-C", repository, "worktree", "add", "-b", "worker", worker);
+  process.chdir(harness);
+  w = { ...initial(), jobOutput: {}, resultPath: path.join(worker, "result.json") };
+  const observed = { resultPath: w.resultPath };
+  assert.equal(send("retention-interest", observed).needed, true);
+  fs.rmSync(worker, { recursive: true, force: true });
+  assert.equal(send("retention-interest", observed).needed, true);
+} finally {
+  process.chdir(cwd);
+  fs.rmSync(fixture, { recursive: true, force: true });
+}
 console.log("watch machine tests passed");
