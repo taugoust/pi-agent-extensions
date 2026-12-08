@@ -152,6 +152,19 @@ export type WorkerTurnEvent =
   | { type: "exit"; interactions: InteractionState; idle: boolean; verification: boolean }
   | { type: "reap-check"; interactions: InteractionState; idle: boolean; recheck: boolean }
   | { type: "reap-begin" }
+  | {
+      type: "reap-verification";
+      stage: "begin";
+      openDispatch: boolean;
+      configured: boolean;
+      force: boolean;
+    }
+  | {
+      type: "reap-verification";
+      stage: "current" | "joined" | "checked";
+      passed: boolean;
+      flight: boolean;
+    }
   | { type: "reap-evidence"; artifact?: string }
   | { type: "reap-bypass"; request: TuiWorkerRequest; configured: boolean; now: string }
   | {
@@ -173,7 +186,11 @@ export type WorkerTurnEffect =
   | { type: "reply"; response: TuiWorkerResponse }
   | { type: "shutdown" }
   | { type: "abort" }
-  | { type: "ask-admission" };
+  | { type: "ask-admission" }
+  | {
+      type: "reap-verification";
+      action: "observe-current" | "join" | "observe-joined" | "run" | "observe-checked" | "cleanup";
+    };
 export type WorkerTurnResult = {
   accepted: boolean;
   state: WorkerTurnState;
@@ -728,6 +745,35 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         adapterIdle: event.idle,
       });
       return admission.ok ? done() : reject(admission.code, admission.error);
+    }
+    case "reap-verification": {
+      const effect = (
+        action: Extract<WorkerTurnEffect, { type: "reap-verification" }>["action"],
+      ): WorkerTurnEffect => ({ type: "reap-verification", action });
+      if (event.stage === "begin") {
+        if (event.openDispatch)
+          return reject(
+            "verification_cleanup_incomplete",
+            "Unresolved verification dispatch/evidence blocks recursive reap. " +
+              "Recover the supervised job output before removing its worker",
+          );
+        return done(d, c, [
+          effect(event.configured && !event.force ? "observe-current" : "cleanup"),
+        ]);
+      }
+      if (event.stage === "current")
+        return done(
+          d,
+          c,
+          event.passed
+            ? [effect("cleanup")]
+            : [...(event.flight ? [effect("join")] : []), effect("observe-joined")],
+        );
+      if (event.stage === "joined")
+        return done(d, c, [...(!event.passed ? [effect("run")] : []), effect("observe-checked")]);
+      return event.passed
+        ? done(d, c, [effect("cleanup")])
+        : reject("unavailable", "Current configured verification has not passed. Worker retained");
     }
     case "reap-begin":
       return done(d, { ...c, preparingReap: true, reapInterrupted: false });
