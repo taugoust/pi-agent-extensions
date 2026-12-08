@@ -1446,27 +1446,18 @@ export class TuiWorkerServer {
           const generation = this.runningGeneration;
           const reason = await this.abortAndIdle();
           // Recheck after awaiting: settlement does not preserve command authority.
-          const incomplete =
-            reason ??
-            this.interruptBlocker(generation) ??
-            this.assignedGoalPromptBlocker() ??
-            (!this.adapter.isIdle() ? "Worker activity changed during interrupt" : undefined);
-          if (incomplete) {
-            this.turn({
-              type: "reconcile",
-              generation,
-              clock: "running",
-              idle: this.adapter.isIdle(),
-            });
-            return this.turnResponse({
-              type: "operation-failed",
-              request: r,
-              key: receiptKey,
-              digest,
-              operation: "interrupt",
-              message: incomplete,
-            });
-          }
+          const result = this.turn({
+            type: "interrupt-result",
+            request: r,
+            key: receiptKey,
+            digest,
+            generation,
+            blocker: reason ?? this.interruptBlocker(generation),
+            goalBlocker: this.assignedGoalPromptBlocker(),
+            idle: this.adapter.isIdle(),
+          });
+          const reply = result.effects.find((effect) => effect.type === "reply");
+          if (reply?.type === "reply") return reply.response;
         }
         // The custom-message dispatch starts a new assistant turn without going
         // through the TUI before_agent_start hook. Invalidate the previous turn's
@@ -1853,8 +1844,8 @@ export class TuiWorkerServer {
           ...(allowFinishedWaiters ? { allowFinishedWaiters: true } : {}),
         },
       );
-      if (!artifact)
-        throw new Error("Child-local job cleanup did not preserve a verification report");
+      const evidence = this.turn({ type: "reap-evidence", artifact });
+      if (!evidence.accepted) throw new Error(evidence.reason);
       if (this.reapNoLongerIdle()) {
         throw new Error("Worker activity changed during job cleanup. Refusing reap");
       }
@@ -1875,16 +1866,12 @@ export class TuiWorkerServer {
         if (this.reapNoLongerIdle())
           throw new Error("Worker activity changed during worktree cleanup. Refusing reap");
       }
-      if (r.force === true && this.manifest.verification?.length) {
-        this.state.verificationBypasses ??= [];
-        this.state.verificationBypasses.push({
-          workerEpoch: this.manifest.workerEpoch,
-          attempt: this.manifest.attempt,
-          reason: r.reason!,
-          at: new Date().toISOString(),
-          requestId: r.requestId,
-        });
-      }
+      this.turn({
+        type: "reap-bypass",
+        request: r,
+        configured: !!this.manifest.verification?.length,
+        now: new Date().toISOString(),
+      });
       const sealed = this.turn({
         type: "reap-seal",
         request: r,

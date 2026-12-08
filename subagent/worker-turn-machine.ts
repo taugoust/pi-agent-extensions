@@ -117,6 +117,16 @@ export type WorkerTurnEvent =
   | { type: "prompt-reserve" }
   | { type: "interrupt-check"; generation: number; canRun: boolean }
   | {
+      type: "interrupt-result";
+      request: TuiWorkerRequest;
+      key: string;
+      digest: string;
+      generation: number;
+      blocker?: string;
+      goalBlocker?: string;
+      idle: boolean;
+    }
+  | {
       type: "prompt-admission";
       stage: "begin" | "complete";
       generation: number;
@@ -142,6 +152,8 @@ export type WorkerTurnEvent =
   | { type: "exit"; interactions: InteractionState; idle: boolean; verification: boolean }
   | { type: "reap-check"; interactions: InteractionState; idle: boolean; recheck: boolean }
   | { type: "reap-begin" }
+  | { type: "reap-evidence"; artifact?: string }
+  | { type: "reap-bypass"; request: TuiWorkerRequest; configured: boolean; now: string }
   | {
       type: "reap-seal";
       request: TuiWorkerRequest;
@@ -607,6 +619,24 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
       return event.generation !== c.runningGeneration
         ? reject("interrupt_incomplete", "New worker activity started during interrupt")
         : done();
+    case "interrupt-result": {
+      const blocker =
+        event.blocker ??
+        event.goalBlocker ??
+        (!event.idle ? "Worker activity changed during interrupt" : undefined);
+      if (!blocker) return done();
+      return stepWorkerTurn(
+        { durable: reconcile(event.generation, "running", event.idle), control: c },
+        {
+          type: "operation-failed",
+          request: event.request,
+          key: event.key,
+          digest: event.digest,
+          operation: "interrupt",
+          message: blocker,
+        },
+      );
+    }
     case "prompt-admission":
       if (event.stage === "begin")
         return done(
@@ -701,6 +731,31 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
     }
     case "reap-begin":
       return done(d, { ...c, preparingReap: true, reapInterrupted: false });
+    case "reap-evidence":
+      return event.artifact
+        ? done()
+        : reject(
+            "cleanup_failed",
+            "Child-local job cleanup did not preserve a verification report",
+          );
+    case "reap-bypass": {
+      const r = event.request;
+      return r.operation === "prepare_reap" && r.force === true && event.configured
+        ? done({
+            ...d,
+            verificationBypasses: [
+              ...(d.verificationBypasses ?? []),
+              {
+                workerEpoch: r.workerEpoch,
+                attempt: r.attempt,
+                reason: r.reason!,
+                at: event.now,
+                requestId: r.requestId,
+              },
+            ],
+          })
+        : done();
+    }
     case "reap-seal": {
       const reservation = d.reapReservation ?? event.reservation;
       const value = response(event.request, {

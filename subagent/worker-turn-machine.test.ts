@@ -539,6 +539,33 @@ test("interrupt observations reject lost authority, sealing and newer input", ()
   s.durable.sealed = true;
   refused(s, { type: "interrupt-check", generation: 0, canRun: true }, "interrupt_incomplete");
 });
+test("interrupt completion preserves activity and requires confirmed idle", () => {
+  const event = {
+    type: "interrupt-result",
+    request: request(),
+    key: "key",
+    digest: "d",
+    generation: 0,
+    idle: true,
+  } as const;
+  assert.deepEqual(apply(state(), event).effects, []);
+  for (const extra of [
+    { blocker: "abort refused" },
+    { goalBlocker: "goal changed" },
+    { idle: false },
+  ]) {
+    const result = apply(state(), { ...event, ...extra });
+    const reply = result.state.durable.receipts.key.response!;
+    assert.equal(reply.ok, false);
+    assert.equal(reply.code, "interrupt_incomplete");
+    assert.deepEqual(reply.data, { abortRequested: true, replacementDispatched: false });
+    assert.equal(result.state.durable.active, extra.idle === false);
+  }
+  const newer = state();
+  newer.control.runningGeneration = 1;
+  newer.durable.active = true;
+  assert.equal(apply(newer, { ...event, blocker: "new activity" }).state.durable.active, true);
+});
 test("idle prompt admission consumes compaction exemption once and checks async results", () => {
   const begin = {
     type: "prompt-admission",
@@ -704,6 +731,40 @@ test("reap rechecks live activity and idle decisions after every awaited effect"
     refused(s, { ...event, recheck: true }, "busy");
     apply(s, event);
   }
+});
+test("reap requires retained cleanup evidence and audits only configured forced bypasses", () => {
+  refused(state(), { type: "reap-evidence" }, "cleanup_failed");
+  refused(state(), { type: "reap-evidence", artifact: "" }, "cleanup_failed");
+  apply(state(), { type: "reap-evidence", artifact: "/external/evidence" });
+  for (const configured of [false, true])
+    for (const force of [false, true]) {
+      const r = {
+        ...request("prepare_reap"),
+        force,
+        reason: "operator requested",
+      } as TuiWorkerRequest;
+      const result = apply(state(), {
+        type: "reap-bypass",
+        request: r,
+        configured,
+        now: "observed-time",
+      });
+      assert.deepEqual(
+        result.state.durable.verificationBypasses,
+        configured && force
+          ? [
+              {
+                workerEpoch: "worker",
+                attempt: 2,
+                requestId: "one",
+                reason: "operator requested",
+                at: "observed-time",
+              },
+            ]
+          : undefined,
+      );
+    }
+  apply(state(), { type: "reap-bypass", request: request(), configured: true, now: "now" });
 });
 test("reap reservation, seal, rollback and failed-publication quarantine", () => {
   let s = apply(state(), { type: "reap-begin" }).state;
