@@ -17,6 +17,7 @@ import {
   sameWorktreePhysicalIdentity,
 } from "./worktree-physical-identity.ts";
 import { harnessReadOnlyRegistry } from "./harness-readonly.ts";
+import { initial, step } from "./worktree-completion-machine.ts";
 import {
   formatRemainingPaths,
   type CompletionHost,
@@ -458,24 +459,13 @@ export function ownedWorktreeCompletionHost(
     const r = await record(task),
       state = await inspect(task),
       marker = r.completion;
-    if (
-      !marker ||
-      marker.phase !== (removed ? "worktree-removed" : "removal-pending") ||
-      marker.branchOid !== oid ||
-      state.branchOid !== oid ||
-      !sameWorktreeBranchIdentity(marker, state) ||
-      !state.released ||
-      state.active ||
-      state.retained ||
-      state.identityChanged ||
-      state.remainingFiles ||
-      state.worktreeExists === removed
-    )
-      throw new Error(
-        state.remainingFiles
-          ? `Worktree cleanup preconditions changed${formatRemainingPaths(state.remainingPaths)}`
-          : "Worktree cleanup preconditions changed",
-      );
+    const result = step(initial(marker), {
+      type: "guard",
+      expectedOid: oid,
+      removed,
+      inspection: state,
+    });
+    if (!result.ok) throw new Error(result.error);
     return r;
   }
   const host: Omit<WorktreeReapHost, "removeForReap"> = {
