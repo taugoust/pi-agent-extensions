@@ -37,16 +37,22 @@ export async function replay(steps) {
     );
     const owner = attempt.owner;
     let decision;
-    if (owner?.tag === "ByAttempt" && attempt.notified < attempt.runNo) {
-      const ownerAttempt = before.attempts[`${owner.value[0]}#${owner.value[1]}`];
+    const ownerAttempt =
+      owner?.tag === "ByAttempt"
+        ? before.attempts[`${owner.value[0]}#${owner.value[1]}`]
+        : undefined;
+    if (ownerAttempt?.phase === "Stopped") {
       decision = lifecycleStep(
         { kind: "child", status: "completed" },
         {
-          type: "autoReapDescendant",
-          ownerProcessGone: ownerAttempt?.phase === "Stopped",
-          completionDelivered: attempt.notified === attempt.runNo,
-          settled: descendants.every((child) => !active.has(child.phase)),
-          leaseAvailable: true,
+          type: "autoReapDescendants",
+          descendants: [
+            {
+              ownerProcessGone: true,
+              settled: descendants.every((child) => !active.has(child.phase)),
+              leaseAvailable: true,
+            },
+          ],
         },
       );
     } else {

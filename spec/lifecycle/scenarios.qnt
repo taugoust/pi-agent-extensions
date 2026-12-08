@@ -108,8 +108,8 @@ module scenarios {
       .then(move("goalComplete", canComplete(s), doComplete(s)))
       .expect(s.goal.status == GoalComplete and safety)
 
-  // #596: the owner finished and notified its parent, but the child's completion was
-  // undeliverable. Automatic reap settles the child first and then its owner.
+  // #596: the child's completion reached its owner before the owner exited. Because automatic
+  // reap runs only from a live owner's refresh, it settles the child first and then its owner.
   run autoReapDescendantsAfterOwnerFinishesTest =
     init
       .then(move("fixture", true, s
@@ -121,7 +121,7 @@ module scenarios {
           })
           .put(b1, {
             phase: Stopped, proc: false, gate: true, outcome: Delivered, runNo: 1,
-            verified: 0, notified: 0, sealed: true, owner: ByAttempt(c1),
+            verified: 0, notified: 1, sealed: true, owner: ByAttempt(c1),
           })
         )
       ))

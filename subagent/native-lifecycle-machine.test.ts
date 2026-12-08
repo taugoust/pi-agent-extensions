@@ -282,25 +282,26 @@ test("auto-reap gates completion delivery and descendant settlement", () => {
   assert.equal(result({ ...ready, descendantsReaped: false }), false);
 });
 
-test("auto-reap requires a gone owner, undelivered completion, settled work and lease", () => {
-  const decide = (event: Extract<Event, { type: "autoReapDescendant" }>) => {
-    const result = step({ kind: "child", status: "completed" }, event);
+test("auto-reap descendant cascade requires exited owners, settled trees and all leases", () => {
+  const decide = (descendants: Extract<Event, { type: "autoReapDescendants" }>["descendants"]) => {
+    const result = step(
+      { kind: "child", status: "completed" },
+      { type: "autoReapDescendants", descendants },
+    );
     assert.ok("decision" in result);
     return result.decision;
   };
-  const eligible = {
-    type: "autoReapDescendant" as const,
-    ownerProcessGone: true,
-    completionDelivered: false,
-    settled: true,
-    leaseAvailable: true,
-  };
-  assert.equal(decide(eligible), true);
-  assert.equal(decide({ ...eligible, ownerProcessGone: false }), false);
-  assert.equal(decide({ ...eligible, ownerProcessGone: "unknown" }), "unknown");
-  assert.equal(decide({ ...eligible, completionDelivered: true }), false);
-  assert.equal(decide({ ...eligible, settled: false }), false);
-  assert.equal(decide({ ...eligible, leaseAvailable: false }), false);
+  const finishedOwner = { ownerProcessGone: true, settled: true, leaseAvailable: true };
+  assert.equal(decide([finishedOwner]), true);
+  assert.equal(decide([{ ...finishedOwner, ownerProcessGone: false }]), false);
+  assert.equal(decide([{ ...finishedOwner, ownerProcessGone: "unknown" }]), "unknown");
+  assert.equal(decide([{ ...finishedOwner, settled: false }]), false);
+  assert.equal(decide([{ ...finishedOwner, leaseAvailable: false }]), false);
+  assert.equal(
+    decide([finishedOwner, { ...finishedOwner, settled: false }]),
+    false,
+    "one blocker refuses the entire cascade",
+  );
 });
 
 test("settled and explicit reap decisions cover staged evidence and rechecks", () => {

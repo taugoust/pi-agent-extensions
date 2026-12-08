@@ -171,9 +171,9 @@
   {
     "id": "auto-reap-owner-deadlock",
     "file": "subagent/native-lifecycle-machine.ts",
-    "find": "!event.completionDelivered &&\n              event.settled &&",
-    "replace": "event.completionDelivered &&\n              event.settled &&",
+    "find": "descendant.ownerProcessGone &&",
+    "replace": "descendant.ownerProcessGone === false &&",
     "adapters": ["auto-reap"],
-    "why": "A finished owner's undelivered child completion can never trigger automatic reap."
+    "why": "Exited owners leave their finished descendants unreaped."
   }
 ]

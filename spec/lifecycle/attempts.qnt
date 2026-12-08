@@ -262,9 +262,9 @@ module attempts {
   // detached from every tree. A dead unsealed worker can be reaped, its leftovers are killed.
   pure def canReapBy(s: S, a: AttemptId): bool = canReap(s, a) and controllable(s, a)
 
-  // Automatic reap has the same two gates as the native path: completion reached its owner,
-  // and descendants are already reaped. A stopped owner may reap its undelivered child as
-  // part of its own automatic cleanup once that child's tree is settled.
+  // An attempt reaps itself automatically only after its completion reached its owner and
+  // descendants are reaped. Once an owner is stopped, it may reap any settled child regardless
+  // of whether the child's completion reached that owner.
   pure def canAutoReap(s: S, a: AttemptId): bool = and {
     canReap(s, a),
     att(s, a).notified == att(s, a).runNo,
@@ -275,7 +275,6 @@ module attempts {
     | ByAttempt(p) => and {
       phaseOf(s, a) == Stopped,
       goalLeft(s, a),
-      att(s, a).notified < att(s, a).runNo,
       phaseOf(s, p) == Stopped,
       att(s, p).notified == att(s, p).runNo,
       children(s, a).forall(c => phaseOf(s, c) == Reaped),

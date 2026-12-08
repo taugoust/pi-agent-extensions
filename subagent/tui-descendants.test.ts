@@ -137,40 +137,58 @@ async function fixture() {
   };
 }
 
-test("automatic reap clears finished descendants with exited owners", async () => {
+function prepareAutoReapTree(f: any) {
+  const parent = f.groups[0].children[0];
+  const descendants = f.groups.slice(1, 3);
+  for (const [index, group] of [
+    [0, f.groups[0]],
+    [1, f.groups[1]],
+    [2, f.groups[2]],
+  ] as const) {
+    const child = group.children[0];
+    child.state = "completed";
+    child.reaped = false;
+    child.exited = true;
+    child.lastOutcome = { state: "delivered" };
+    child.report ??= f.stores[index].report(1, {
+      assistant: { stopReason: "stop", content: `result-${index}` },
+    });
+    atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    f.manager.groups.set(group.id, group);
+  }
+  return { parent, descendants };
+}
+
+async function runAutoReapTest(f: any, delivered: boolean) {
+  const { parent, descendants } = prepareAutoReapTree(f);
+  f.manager.completionDelivered = (id: string) => delivered || id.includes(parent.childId);
+  f.manager.notify = () => true;
+  f.manager.tmux.inspect = async () => ({ dead: true });
+  assert.equal(f.manager.finishedRun(parent), true);
+  f.manager.notifyTerminal(f.groups[0], parent);
+  assert.notEqual(f.manager.publication(parent).delivered, undefined);
+  assert.equal(f.manager.reapsOnItsOwn("session-0", f.groups[0], parent), true);
+  await f.manager.reapSettledChild("session-0", f.groups[0], parent);
+  assert.deepEqual(f.reaped, [
+    descendants[1].children[0].childId,
+    descendants[0].children[0].childId,
+    parent.childId,
+  ]);
+}
+
+test("automatic reap clears delivered descendants after their owner exits", async () => {
   const f = await fixture();
   try {
-    const parent = f.groups[0].children[0];
-    const descendants = f.groups.slice(1, 3);
-    for (const [index, group] of [
-      [0, f.groups[0]],
-      [1, f.groups[1]],
-      [2, f.groups[2]],
-    ] as const) {
-      const child = group.children[0];
-      child.state = "completed";
-      child.reaped = false;
-      child.exited = true;
-      child.lastOutcome = { state: "delivered" };
-      child.report ??= f.stores[index].report(1, {
-        assistant: { stopReason: "stop", content: `result-${index}` },
-      });
-      atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
-      f.manager.groups.set(group.id, group);
-    }
-    f.manager.completionDelivered = (id: string) => id.includes(parent.childId);
-    f.manager.notify = () => true;
-    f.manager.tmux.inspect = async () => ({ dead: true });
-    assert.equal(f.manager.finishedRun(parent), true);
-    f.manager.notifyTerminal(f.groups[0], parent);
-    assert.notEqual(f.manager.publication(parent).delivered, undefined);
-    assert.equal(f.manager.reapsOnItsOwn("session-0", f.groups[0], parent), true);
-    await f.manager.reapSettledChild("session-0", f.groups[0], parent);
-    assert.deepEqual(f.reaped, [
-      descendants[1].children[0].childId,
-      descendants[0].children[0].childId,
-      parent.childId,
-    ]);
+    await runAutoReapTest(f, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("automatic reap also clears undelivered descendants after their owner exits", async () => {
+  const f = await fixture();
+  try {
+    await runAutoReapTest(f, false);
   } finally {
     await f.close();
   }

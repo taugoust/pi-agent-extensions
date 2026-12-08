@@ -537,7 +537,13 @@ type RetainedGroupIndex = {
   }>;
 };
 /** Child states whose execution has ended. */
-const STOPPED_CHILD_STATES = new Set<Child["state"]>(["completed", "failed", "cancelled", "lost"]);
+const STOPPED_CHILD_STATES = new Set<Child["state"]>([
+  "completed",
+  "failed",
+  "cancelled",
+  "lost",
+  "skipped",
+]);
 /** A worker attempt, as the worktree activity check identifies it. */
 type AttemptIdentity = WorktreeIdentity & { attempt?: number };
 /** What a new attempt of a task resumes from. Without a session file it starts the task
@@ -4293,11 +4299,7 @@ export class TuiNativeManager {
     // Outside the shared queue, since reap takes it too. A failed reap leaves the group for
     // an explicit reap later.
     for (const { group, child } of autoReapChildren)
-      if (
-        this.descendantsReaped(owner, { ...group, children: [child] }) ||
-        (await this.canAutoReapDescendants(owner, group, child))
-      )
-        await this.reapSettledChild(owner, group, child).catch(() => undefined);
+      await this.reapSettledChild(owner, group, child).catch(() => undefined);
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
@@ -4549,50 +4551,38 @@ export class TuiNativeManager {
     }
     if (!nested.length) return false;
     const ancestors = [{ ...g, children: [c] }, ...nested];
+    const descendants: Extract<LifecycleEvent, { type: "autoReapDescendants" }>["descendants"] = [];
     for (const group of nested) {
       const ownerChild = ancestors
         .flatMap((ancestor) => ancestor.children.map((child) => ({ ancestor, child })))
         .find(({ child }) => child.workerSessionId === group.owner);
-      if (!ownerChild || typeof group.owner !== "string") return false;
-      let ownerProcessGone: boolean | "unknown" = false;
-      try {
-        ownerProcessGone = await this.processGone(ownerChild.child);
-      } catch {
-        ownerProcessGone = "unknown";
+      let ownerProcessGone: boolean | "unknown" = "unknown";
+      if (ownerChild && typeof group.owner === "string") {
+        try {
+          ownerProcessGone = await this.processEvidence(ownerChild.child);
+        } catch {
+          ownerProcessGone = "unknown";
+        }
       }
       let leaseAvailable = false;
-      try {
-        const release = this.observerLease(group.owner);
-        if (release) {
-          leaseAvailable = true;
-          release();
-        }
-      } catch {
-        return false;
-      }
-      for (const descendant of group.children) {
-        let completionDelivered = false;
+      if (typeof group.owner === "string") {
         try {
-          completionDelivered =
-            this.completionDelivered?.(terminalNotificationId(group, descendant)) === true;
+          const release = this.observerLease(group.owner);
+          if (release) {
+            leaseAvailable = true;
+            release();
+          }
         } catch {
-          completionDelivered = true;
+          leaseAvailable = false;
         }
-        if (
-          lifecycleDecision({
-            type: "autoReapDescendant",
-            ownerProcessGone,
-            completionDelivered,
-            settled: ["completed", "failed", "cancelled", "lost", "skipped"].includes(
-              descendant.state,
-            ),
-            leaseAvailable,
-          }) !== true
-        )
-          return false;
       }
+      descendants.push({
+        ownerProcessGone,
+        settled: group.children.every((descendant) => STOPPED_CHILD_STATES.has(descendant.state)),
+        leaseAvailable,
+      });
     }
-    return true;
+    return lifecycleDecision({ type: "autoReapDescendants", descendants }) === true;
   }
   private finishGroupReap(g: Group): LifecycleState {
     const finalized = lifecycleTransition(
@@ -4609,11 +4599,6 @@ export class TuiNativeManager {
   }
   private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
     let reserved = false;
-    if (
-      !this.descendantsReaped(owner, { ...g, children: [c] }) &&
-      !(await this.canAutoReapDescendants(owner, g, c))
-    )
-      return;
     await this.serial(async () => {
       if (
         lifecycleDecision(

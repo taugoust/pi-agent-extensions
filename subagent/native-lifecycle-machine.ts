@@ -93,11 +93,12 @@ export type Event =
   | { type: "settledReapDeliveryProof"; completionDelivered: boolean }
   | { type: "autoReap"; completionDelivered: boolean; descendantsReaped: boolean }
   | {
-      type: "autoReapDescendant";
-      ownerProcessGone: boolean | "unknown";
-      completionDelivered: boolean;
-      settled: boolean;
-      leaseAvailable: boolean;
+      type: "autoReapDescendants";
+      descendants: Array<{
+        ownerProcessGone: boolean | "unknown";
+        settled: boolean;
+        leaseAvailable: boolean;
+      }>;
     }
   | {
       type: "reapChildAdmission";
@@ -273,16 +274,15 @@ export function step(state: State, event: Event): Result {
         accepted: true,
         decision: event.completionDelivered && event.descendantsReaped,
       };
-    case "autoReapDescendant":
+    case "autoReapDescendants":
       return {
         accepted: true,
-        decision:
-          event.ownerProcessGone === "unknown"
-            ? "unknown"
-            : event.ownerProcessGone &&
-              !event.completionDelivered &&
-              event.settled &&
-              event.leaseAvailable,
+        decision: event.descendants.some((descendant) => descendant.ownerProcessGone === "unknown")
+          ? "unknown"
+          : event.descendants.every(
+              (descendant) =>
+                descendant.ownerProcessGone && descendant.settled && descendant.leaseAvailable,
+            ),
       };
     case "reapChildAdmission":
       return {
