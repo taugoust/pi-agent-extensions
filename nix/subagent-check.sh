@@ -309,6 +309,7 @@ runtimeTests=(
   subagent/tui-worker-extension.test.ts
   subagent/tui-worker-idle.test.ts
   subagent/goal-parent-notification.test.ts
+  subagent/goal-parent-notification-machine.test.ts
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
   subagent/headless-owner-machine.test.ts
