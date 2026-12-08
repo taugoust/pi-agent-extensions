@@ -106,6 +106,7 @@ import {
   validateRetainedConversationFile,
 } from "./retained-conversation.ts";
 import { TaskNameStore } from "./task-name-store.ts";
+import { LaunchCommitProtocol } from "./launch-commit.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
 
@@ -738,6 +739,7 @@ export class HeadlessForegroundManager {
     signal?: AbortSignal,
   ): Promise<HeadlessWorkerManifest> {
     let processRequested = false;
+    const protocol = new LaunchCommitProtocol("headless");
     setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
     try {
       const store = new TuiWorkerStore(child.directory, true);
@@ -769,10 +771,13 @@ export class HeadlessForegroundManager {
       child.activityCwd = activityCwd;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
+      protocol.authorize("locked");
       await writeFileSync(store.path("launch.lock"), "committed\n", { flag: "wx", mode: 0o600 });
+      protocol.completed("locked");
       const sessionFile = store.path("session.jsonl"),
         fifoPath = store.path("stdin.fifo"),
         gate = store.path("launch-ready");
+      protocol.authorize("sessionPrepared");
       if (resumeSessionFile) {
         const source = await import("node:fs/promises").then((fs) =>
           fs.realpath(resumeSessionFile),
@@ -780,6 +785,7 @@ export class HeadlessForegroundManager {
         await import("node:fs/promises").then((fs) => fs.copyFile(source, sessionFile, 1));
         chmodSync(sessionFile, 0o600);
       } else writeFileSync(sessionFile, "", { flag: "wx", mode: 0o600 });
+      protocol.completed("sessionPrepared");
       await exec(process.env.TEST_MKFIFO ?? "mkfifo", [fifoPath], { timeout: 5000 });
       chmodSync(fifoPath, 0o600);
       const fifoStat = lstatSync(fifoPath);
@@ -877,6 +883,7 @@ export class HeadlessForegroundManager {
       let childProc: ReturnType<typeof spawn>;
       try {
         stderrFd = this.reserveLaunchStderr(child);
+        protocol.authorize("processCreated");
         processRequested = true;
         childProc = spawn(
           shell,
@@ -901,6 +908,7 @@ export class HeadlessForegroundManager {
       childProc.unref();
       if (!Number.isSafeInteger(childProc.pid) || !childProc.pid)
         throw new Error("Failed to create headless worker launcher");
+      protocol.completed("processCreated");
       const processToken = await processIdentity(childProc.pid);
       child.launcherPid = childProc.pid;
       child.launcherToken = processToken;
@@ -939,12 +947,17 @@ export class HeadlessForegroundManager {
         processToken,
         fifoPath,
       };
+      protocol.authorize("manifestSaved");
       store.writeManifest(manifest);
+      protocol.completed("manifestSaved");
+      protocol.authorize("nameClaimed");
       await new TaskNameStore(child.directory, manifest).claim(
         child.spec.displayName ??
           canonicalSubagentName(child.spec.task, undefined, child.spec.name),
       );
+      protocol.completed("nameClaimed");
       child.launching = false;
+      protocol.authorize("intentSaved");
       atomicPrivateJson(store.path("launch-intent.json"), {
         groupId: group.id,
         childId: child.childId,
@@ -952,9 +965,12 @@ export class HeadlessForegroundManager {
         workerEpoch,
         fifoPath,
       });
+      protocol.completed("intentSaved");
+      protocol.authorize("gateReleased");
       await import("node:fs/promises").then((fs) =>
         fs.writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 }),
       );
+      protocol.completed("gateReleased");
       if (!child.stopRequested) child.status = "running";
       child.workerAlive = true;
       child.updatedAt = new Date().toISOString();
@@ -994,6 +1010,7 @@ export class HeadlessForegroundManager {
       await this.startPrompt(group, child, manifest, signal);
       return manifest;
     } catch (error) {
+      protocol.failed();
       const failure =
         !processRequested && (error as NodeJS.ErrnoException)?.code !== "EEXIST"
           ? new LaunchFailedBeforeProcess(error)
