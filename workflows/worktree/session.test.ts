@@ -36,6 +36,8 @@ registerHooks({
   },
 });
 const { switchToWorktree } = await import("./session.ts");
+const { bindCommand, commandFor } = await import("./command-runtime.ts");
+const { listWorktrees } = await import("./git.ts");
 
 test("cancel retains preparation across separate linked worktrees", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "worktree-session-"));
@@ -83,11 +85,45 @@ test("cancel retains preparation across separate linked worktrees", async (t) =>
       return { cancelled: true };
     },
   } as unknown as ExtensionCommandContext;
-  assert.equal(await switchToWorktree(context, worker), "cancelled");
+  const boundContext = bindCommand({} as any, context);
+  assert.equal(await switchToWorktree(boundContext, worker), "cancelled");
   assert.ok(prepared);
+  assert.deepEqual(commandFor(boundContext).state.session, {
+    phase: "cancelled",
+    sessionPath: prepared,
+  });
   t.after(() => rm(prepared!, { force: true }));
   assert.equal(existsSync(prepared), true);
   assert.equal(source.getCwd(), harness);
   assert.equal(git("-C", harness, "rev-parse", "--absolute-git-dir"), harnessAdmin);
   assert.equal(git("-C", worker, "rev-parse", "--absolute-git-dir"), workerAdmin);
+
+  const pi = {
+    async exec(command: string, args: string[], options: { cwd: string }) {
+      return {
+        stdout: execFileSync(command, args, { cwd: options.cwd, encoding: "utf8" }),
+        stderr: "",
+        code: 0,
+        killed: false,
+      };
+    },
+  } as any;
+  const staleContext = bindCommand(pi, {
+    ...context,
+    async switchSession(sessionPath: string) {
+      prepared = sessionPath;
+      git("-C", main, "worktree", "remove", worker);
+      return { cancelled: true };
+    },
+  } as ExtensionCommandContext);
+  commandFor(staleContext).target(
+    (await listWorktrees(pi, harness)).find((record) => record.path === worker)!,
+  );
+  assert.equal(await switchToWorktree(staleContext, worker), "failed");
+  assert.equal(commandFor(staleContext).state.phase, "cancelled");
+  assert.deepEqual(commandFor(staleContext).state.session, {
+    phase: "failed",
+    sessionPath: prepared,
+  });
+  assert.equal(existsSync(prepared!), true);
 });
