@@ -827,3 +827,35 @@ test("events reject before inventory and repeated inventory after planning", () 
   const removed = advance(state, { type: "removed", record: record("x", "x") });
   assert.deepEqual(removed.report.removed, ["/opaque/x"]);
 });
+
+test("audit inspection gating uses only observed directory and recorded identity", () => {
+  const state = planned();
+  for (const regularDirectory of [true, false])
+    for (const recordedIdentity of [true, false]) {
+      const event = { type: "audit-inspection", regularDirectory, recordedIdentity } as const;
+      assert.equal(step(initial(makeRequest()), event).ok, false);
+      const result = step(state, event);
+      assert.equal(result.ok, true);
+      if (result.ok) assert.equal(result.inspect, regularDirectory && recordedIdentity);
+    }
+});
+test("reconciliation scopes observation before filesystem IO", () => {
+  const own = record("worker-owner", "owned", "child", "/linked/worker");
+  const root = record("root-owner", "root-task", "root-child", "/linked/root");
+  const harness = record("unrelated", "harness", "child", "/linked/harness");
+  const event = { type: "reconcile-scope", inventory: [own, root, harness] } as const;
+  assert.equal(
+    step(initial(makeRequest()), { ...event, inventory: [...event.inventory] }).ok,
+    false,
+  );
+  const result = step(planned(), { ...event, inventory: [...event.inventory] });
+  assert.equal(result.ok, true);
+  if (result.ok) assert.deepEqual(result.scope, [own, root]);
+  const borrowed = record("worker-owner", "borrowed", "borrowed-child", "/linked/shared", {
+    borrowers: [{ ...rootIdentity, released: false }],
+  });
+  const state = planned(makeRequest(), [borrowed]);
+  const retained = step(state, { type: "reconcile-scope", inventory: [borrowed, harness] });
+  assert.equal(retained.ok, true);
+  if (retained.ok) assert.deepEqual(retained.scope, []);
+});

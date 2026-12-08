@@ -85,9 +85,9 @@
   },
   {
     "id": "output-marks-running",
-    "file": "background-job/manager.ts",
-    "find": "    if (notify && snapshotWasTerminal) {",
-    "replace": "    if (notify) {",
+    "file": "background-job/completion-manager-machine.mjs",
+    "find": "return event.notify && event.terminal",
+    "replace": "return event.notify",
     "why": "Reading a running job's output marks it notified, so its completion is never told."
   },
   {
@@ -106,9 +106,9 @@
   },
   {
     "id": "reap-skips-pane",
-    "file": "background-job/manager.ts",
-    "find": "    await this.closeJobPane(record);",
-    "replace": "    if (record.metadata.pane) await this.closeJobPane(record);",
+    "file": "background-job/completion-manager-machine.mjs",
+    "find": "effects.push(\"close-job-pane\");",
+    "replace": "if (event.record.metadata.pane) effects.push(\"close-job-pane\");",
     "why": "Reap closes only adopted panes, so a native job's dead pane stays in the window."
   },
   {

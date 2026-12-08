@@ -33,13 +33,8 @@ function count(value, name) {
 }
 
 /** AgentSH's codes for a read lease token it won't accept; the read returns no content. */
-export const READ_LEASE_REFUSED = [
-  "read_lease_invalid",
-  "read_lease_expired",
-  "read_lease_mismatch",
-  // The policy changed since the lease was granted; the lease has already ended.
-  "read_lease_policy_changed",
-];
+export { READ_LEASE_REFUSED } from "./watch-machine.mjs";
+import { READ_LEASE_REFUSED } from "./watch-machine.mjs";
 
 /** The code of a refused read: `code` over the socket, `domainCode` from the sandbox's client. */
 export function readErrorCode(error) {
@@ -227,7 +222,7 @@ export function releaseReadLease(source, token) {
 }
 
 /** AgentSH's code for a read whose file no longer has the expected device and inode. */
-export const FILE_IDENTITY_CHANGED = "file_identity_changed";
+export { FILE_IDENTITY_CHANGED } from "./watch-machine.mjs";
 
 /**
  * Read up to maxBytes from byteOffset through the supervisor socket. source holds socketPath,

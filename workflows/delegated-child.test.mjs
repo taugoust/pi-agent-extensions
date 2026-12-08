@@ -21,6 +21,121 @@ registerHooks({
 const { createDelegatedChildGoalService } = await import("./delegated-child.ts");
 const { mutateSavedGoalTasks } = await import("./saved-goal-tasks.ts");
 
+function controlledChildFixture() {
+  const entry = {
+    id: "11111111-1111-4111-8111-111111111111",
+    revision: 1,
+    status: "paused",
+    child: null,
+    text: "Goal",
+    tokenBudget: null,
+    tokensUsed: 0,
+    automaticTurns: 0,
+    noProgressTurns: 0,
+    summary: null,
+    waiting: null,
+    tasks: [],
+  };
+  const entries = [];
+  const runtime = {
+    activeGoal: undefined,
+    policyRevision: 1,
+    settings: { continuationLimits: { automaticTurns: 9, noProgressTurns: 8 } },
+    get continuationLimits() {
+      return this.settings.continuationLimits;
+    },
+    snapshotSettingsApplicationState: () => ({}),
+    persistGoal() {},
+  };
+  const ctx = {
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    ui: {},
+    sessionManager: { getSessionId: () => "session", getBranch: () => entries },
+  };
+  const pi = {
+    appendEntry(customType, data) {
+      entries.push({ type: "custom", customType, data });
+    },
+  };
+  const commands = {
+    async startGoal(_text, _budget, _ctx, prepare) {
+      runtime.activeGoal = {
+        id: "engine",
+        activationId: "first",
+        status: "active",
+        tokensUsed: 0,
+        automaticModelTurns: 0,
+        toolFreeRepeatCount: 0,
+      };
+      prepare(runtime.activeGoal);
+    },
+    pauseGoal() {
+      runtime.activeGoal.status = "paused";
+    },
+    async resumeGoal() {
+      runtime.activeGoal = { ...runtime.activeGoal, status: "active", activationId: "next" };
+    },
+  };
+  return { entry, runtime, commands, ctx, pi };
+}
+
+test("serialized lane recovers from rejected activation without a second goal", async () => {
+  const f = controlledChildFixture();
+  const activated = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const start = f.commands.startGoal;
+  f.commands.startGoal = async (...args) => {
+    await start(...args);
+    activated.resolve();
+    await release.promise;
+    f.runtime.activeGoal.status = "paused";
+  };
+  const service = createDelegatedChildGoalService(f.pi, f.ctx, f.runtime, f.commands);
+  const started = service.bootstrap(f.entry);
+  const rejected = assert.rejects(started);
+  await activated.promise;
+  const queued = service.pause(f.entry.id, f.entry.id, "first");
+  release.resolve();
+  await rejected;
+  assert.equal((await queued).goal.status, "paused");
+  await assert.rejects(service.bootstrap(f.entry));
+  assert.equal(service.snapshot().childActivationId, "first");
+  service.dispose();
+});
+
+test("shutdown during start and resume rejects results and queued owner commands", async () => {
+  for (const operation of ["start", "resume"]) {
+    const f = controlledChildFixture();
+    const service = createDelegatedChildGoalService(f.pi, f.ctx, f.runtime, f.commands);
+    if (operation === "resume") {
+      await service.bootstrap(f.entry);
+      await service.pause(f.entry.id, f.entry.id, "first");
+    }
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const command = operation === "start" ? "startGoal" : "resumeGoal";
+    const original = f.commands[command];
+    f.commands[command] = async (...args) => {
+      await original(...args);
+      entered.resolve();
+      await release.promise;
+    };
+    const pending =
+      operation === "start"
+        ? service.bootstrap(f.entry)
+        : service.resume(f.entry.id, f.entry.id, f.entry, "first");
+    const rejected = assert.rejects(pending);
+    await entered.promise;
+    const queued = assert.rejects(service.pause(f.entry.id, f.entry.id, "first"));
+    service.dispose();
+    release.resolve();
+    await Promise.all([rejected, queued]);
+    assert.throws(() => service.snapshot());
+    assert.throws(() => service.recordActivity("late", "Late callback"));
+  }
+});
+
 test(
   "structured child seam uses injected existing engine, binds ownership and seeds " +
     "checklist before dispatch",
