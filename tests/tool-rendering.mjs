@@ -211,6 +211,7 @@ const routing = {
   workerRuntimeEpoch: "PRIVATE_RUNTIME_EPOCH",
   requestId: "PRIVATE_REQUEST_ID",
   revision: 3,
+  handle: "guidance-000000000000000000000000",
 };
 const guidanceCases = [
   {
@@ -253,6 +254,7 @@ for (const { operation, value, expected } of guidanceCases) {
     result.content[0].text.includes("PRIVATE_OWNER_EPOCH"),
     "model content retains routing data",
   );
+  assert.ok(result.content[0].text.includes(routing.handle), "model content retains the handle");
 }
 const guidanceError = guidance
   .renderResult(
