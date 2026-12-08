@@ -3124,13 +3124,19 @@ export class TuiNativeManager {
     // Retry even if the worker settled, died, or was reaped since observation.
     if (!observationOnly && c.pendingActivitySequence !== undefined)
       this.notifyActivity(g, c, c.pendingActivitySequence);
+    // A skipped chain step never launched. Its placeholder launch record is
+    // not an old failed attempt to recover on a later observation.
     if (
       !nativeLaunchAuthorized(
         {},
         {
           type: "authorize",
           action: "observe",
-          facts: { reaped: c.reaped, pending: c.state === "pending" },
+          facts: {
+            reaped: c.reaped,
+            pending: c.state === "pending",
+            skippedUnstarted: c.state === "skipped" && !c.started,
+          },
         },
       )
     )
