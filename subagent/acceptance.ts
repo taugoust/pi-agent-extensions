@@ -15,6 +15,20 @@ import {
 } from "node:fs";
 import { join, dirname } from "node:path";
 import type { JobParams } from "../shared/background-job.ts";
+import { step, type Event } from "./verification-machine.ts";
+import { schemaCheck } from "./verification-output.ts";
+export { applyTypedVerifyOutput } from "./verification-output.ts";
+
+function advance(record: VerificationRecord, event: Event) {
+  const result = step({ record }, event);
+  if (!result.accepted) throw new Error(result.reason);
+  const next = result.state.record;
+  if (record.runs.length === next.runs.length) {
+    next.runs = next.runs.map((run, index) => Object.assign(record.runs[index], run));
+  }
+  Object.assign(record, next);
+  return result.effects;
+}
 
 export type VerificationGate = {
   command: string;
@@ -90,111 +104,6 @@ const scalar = (v: unknown) =>
   typeof v === "boolean" ||
   (typeof v === "number" && Number.isFinite(v));
 
-/** Intentionally bounded, local JSON Schema subset; unsupported keywords fail closed. */
-function schemaCheck(schema: unknown, value: unknown, validateOnly = false, depth = 0): boolean {
-  if (depth > 16 || !object(schema)) throw new Error("Invalid or overly nested gate.schema");
-  const supported = new Set([
-    "type",
-    "properties",
-    "required",
-    "additionalProperties",
-    "items",
-    "enum",
-    "const",
-    "minimum",
-    "maximum",
-    "minItems",
-    "maxItems",
-    "minLength",
-    "maxLength",
-    "description",
-    "title",
-  ]);
-  for (const k of Object.keys(schema))
-    if (!supported.has(k)) throw new Error(`Unsupported gate.schema keyword: ${k}`);
-  if (
-    schema.type !== undefined &&
-    !["object", "array", "string", "number", "integer", "boolean", "null"].includes(schema.type)
-  )
-    throw new Error("Invalid gate.schema.type");
-  if (schema.properties !== undefined && !object(schema.properties))
-    throw new Error("Invalid gate.schema.properties");
-  if (
-    schema.required !== undefined &&
-    (!Array.isArray(schema.required) || schema.required.some((k: unknown) => typeof k !== "string"))
-  )
-    throw new Error("Invalid gate.schema.required");
-  if (schema.additionalProperties !== undefined && typeof schema.additionalProperties !== "boolean")
-    throw new Error("Invalid gate.schema.additionalProperties");
-  if (
-    schema.enum !== undefined &&
-    (!Array.isArray(schema.enum) ||
-      !schema.enum.length ||
-      schema.enum.some((v: unknown) => !scalar(v)))
-  )
-    throw new Error("gate.schema.enum supports nonempty scalar arrays only");
-  if (Object.hasOwn(schema, "const") && !scalar(schema.const))
-    throw new Error("gate.schema.const supports scalars only");
-  for (const k of ["minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength"])
-    if (
-      schema[k] !== undefined &&
-      (typeof schema[k] !== "number" ||
-        !Number.isFinite(schema[k]) ||
-        (k !== "minimum" && k !== "maximum" && (!Number.isSafeInteger(schema[k]) || schema[k] < 0)))
-    )
-      throw new Error(`Invalid gate.schema.${k}`);
-  for (const nested of Object.values(schema.properties ?? {}))
-    schemaCheck(nested, undefined, true, depth + 1);
-  if (schema.items !== undefined) schemaCheck(schema.items, undefined, true, depth + 1);
-  if (validateOnly) return true;
-  const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
-  if (
-    schema.type &&
-    !(
-      schema.type === type ||
-      (schema.type === "integer" && typeof value === "number" && Number.isInteger(value))
-    )
-  )
-    return false;
-  if (
-    (schema.enum && !schema.enum.some((v: unknown) => v === value)) ||
-    (Object.hasOwn(schema, "const") && schema.const !== value)
-  )
-    return false;
-  if (object(value)) {
-    if (schema.required?.some((k: string) => !Object.hasOwn(value, k))) return false;
-    if (
-      schema.additionalProperties === false &&
-      Object.keys(value).some((k) => !Object.hasOwn(schema.properties ?? {}, k))
-    )
-      return false;
-    for (const [k, nested] of Object.entries(schema.properties ?? {}))
-      if (Object.hasOwn(value, k) && !schemaCheck(nested, value[k], false, depth + 1)) return false;
-  }
-  if (Array.isArray(value)) {
-    if (
-      (schema.minItems !== undefined && value.length < schema.minItems) ||
-      (schema.maxItems !== undefined && value.length > schema.maxItems)
-    )
-      return false;
-    if (schema.items && value.some((v) => !schemaCheck(schema.items, v, false, depth + 1)))
-      return false;
-  }
-  if (
-    typeof value === "string" &&
-    ((schema.minLength !== undefined && [...value].length < schema.minLength) ||
-      (schema.maxLength !== undefined && [...value].length > schema.maxLength))
-  )
-    return false;
-  if (
-    typeof value === "number" &&
-    ((schema.minimum !== undefined && value < schema.minimum) ||
-      (schema.maximum !== undefined && value > schema.maximum))
-  )
-    return false;
-  return true;
-}
-
 /** Adapted from upstream parseGateInput; no cwd/env/allowFailure or inferred gates. */
 export function validateVerification(input: unknown): VerificationGate[] {
   if (input === undefined) return [];
@@ -243,13 +152,13 @@ export function initialVerification(
   identity: VerificationIdentity,
   gates: VerificationGate[],
 ): VerificationRecord {
-  return {
-    version: 1,
-    identity: structuredClone(identity),
-    contract: verificationContract(gates),
-    status: gates.length ? "interrupted" : "not-configured",
-    runs: [],
-  };
+  const contract = verificationContract(gates);
+  const result = step(
+    { record: { version: 1, identity, contract, status: "not-configured", runs: [] } },
+    { type: "initialize", identity, gates, contract },
+  );
+  if (!result.accepted) throw new Error(result.reason);
+  return result.state.record;
 }
 
 /** Repository-committed scope for workspace identity, relative to the identity root. */
@@ -404,30 +313,6 @@ export function workspaceIdentity(cwd: string): string {
   return digest.digest("hex");
 }
 
-/** Adapted from upstream applyTypedVerifyOutput. Literal streams are never trimmed. */
-export function applyTypedVerifyOutput(gate: VerificationGate, run: VerificationRun): void {
-  if (run.status !== "passed" || gate.output !== "json") return;
-  try {
-    if (!run.stdout.trim()) throw new Error('output: "json" command printed nothing on stdout');
-    if (run.truncated) throw new Error('output: "json" stdout/stderr was truncated');
-    const value = JSON.parse(run.stdout);
-    if (gate.schema && !schemaCheck(gate.schema, value))
-      throw new Error('output: "json" stdout does not match gate.schema');
-    run.structuredOutput = value;
-    if (gate.verdict) {
-      let actual: unknown = value;
-      for (const key of gate.verdict.path)
-        actual = object(actual) && Object.hasOwn(actual, key) ? actual[key] : undefined;
-      run.businessVerdict = actual === gate.verdict.equals;
-      if (!run.businessVerdict)
-        throw new Error("Configured business verdict rejected output (command exit remains 0)");
-    }
-  } catch (e) {
-    run.status = "failed";
-    run.error = String(e).slice(0, 1024);
-  }
-}
-
 function captureEvidence(run: VerificationRun, response: any): void {
   const d = response?.details;
   if (
@@ -451,51 +336,51 @@ function captureEvidence(run: VerificationRun, response: any): void {
 }
 
 async function cleanupVerificationRun(
-  run: VerificationRun,
-  identity: VerificationIdentity,
+  record: VerificationRecord,
+  index: number,
   jobs: VerificationJobs,
   persist: () => void,
 ): Promise<void> {
-  if (run.dispatchState === "cleaned" || run.dispatchState === "not-dispatched") return;
+  const run = record.runs[index];
+  const identity = record.identity;
+  if (!advance(record, { type: "cleanup-plan", index }).includes("resolve")) return;
   if (!run.dispatchId || !jobs.resolve)
     throw new Error("Supervised dispatch resolution unavailable. Retain intent and job logs");
   // Even an unavailable/throwing start may have launched a durable process. Resolve
   // by trusted backend metadata, never by a persisted arbitrary job ID alone.
   const resolved = await jobs.resolve(run.dispatchId, run.gate.command, run.jobId);
-  if (resolved === null) {
-    run.dispatchState = run.jobId && run.evidenceCaptured ? "cleaned" : "not-dispatched";
+  if (!advance(record, { type: "resolved", index, jobId: resolved }).includes("continue")) {
     persist();
     return;
   }
-  if (!resolved)
-    throw new Error("Dispatch outcome unconfirmed. Retain intent for later recovery, never replay");
-  if (!/^job-[a-f0-9]{24}$/.test(resolved)) throw new Error("Invalid resolved verification job");
-  run.jobId = resolved;
-  run.dispatchState = "cleanup-pending";
+  const jobId = run.jobId!;
   let durable = true;
   try {
     persist();
   } catch {
     durable = false;
   }
-  const status = await jobs.execute(run.dispatchId, { action: "status", job_id: resolved });
-  if (status?.details?.job_id !== resolved)
-    throw new Error("Verification cleanup ownership/observation unavailable");
-  if (["running", "starting"].includes(status.details.status)) {
-    const cancelled = await jobs.execute(run.dispatchId, { action: "cancel", job_id: resolved });
+  const status = await jobs.execute(run.dispatchId, { action: "status", job_id: jobId });
+  const cleanup = advance(record, {
+    type: "supervisor",
+    index,
+    cleanup: true,
+    jobId: status?.details?.job_id,
+    status: status?.details?.status,
+  });
+  if (cleanup.includes("cancel-job")) {
+    const cancelled = await jobs.execute(run.dispatchId, { action: "cancel", job_id: jobId });
     if (cancelled?.isError) throw new Error("Verification cancellation refused");
-  } else if (!["completed", "failed", "cancelled", "lost"].includes(status.details.status))
-    throw new Error("Verification cleanup terminal status unavailable");
-  const output = await jobs.execute(run.dispatchId, { action: "output", job_id: resolved });
+  }
+  const output = await jobs.execute(run.dispatchId, { action: "output", job_id: jobId });
   captureEvidence(run, output);
   if (!jobs.attest || !(await jobs.attest(run, identity)))
     throw new Error("Verification cleanup evidence attestation unavailable. Retain logs");
-  run.evidenceCaptured = true;
+  advance(record, { type: "dispatch", index, observation: "evidence" });
   if (!durable) throw new Error("Evidence persistence failed. Terminal job retained for recovery");
   persist(); // Literal supervisor evidence is durable BEFORE any destructive removal.
-  const reaped = await jobs.execute(run.dispatchId, { action: "reap", job_id: resolved });
-  if (reaped?.isError) throw new Error("Verification job cleanup refused");
-  run.dispatchState = "cleaned";
+  const reaped = await jobs.execute(run.dispatchId, { action: "reap", job_id: jobId });
+  advance(record, { type: "dispatch", index, observation: "cleaned", refused: !!reaped?.isError });
   persist();
 }
 
@@ -508,74 +393,81 @@ export async function runVerification(
   persist: () => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  record.status = "checking";
-  record.runs = [];
+  advance(record, { type: "begin" });
   persist();
   for (const gate of gates) {
     const started = Date.now();
-    const run: VerificationRun = {
-      gate,
-      status: "checking",
-      startedAt: new Date(started).toISOString(),
-      exitCode: null,
-      stdout: "",
-      stderr: "",
-      truncated: false,
-    };
-    record.runs.push(run);
+    advance(record, { type: "add-gate", gate, startedAt: new Date(started).toISOString() });
+    const index = record.runs.length - 1;
+    const run = record.runs[index];
     persist();
     const callId = `verify:${record.identity.workerEpoch}:${randomBytes(12).toString("hex")}`;
-    run.dispatchId = callId;
-    run.dispatchState = "not-dispatched";
+    advance(record, { type: "identify", index, dispatchId: callId });
     persist();
     const deadline = started + (gate.timeoutMs ?? 120_000);
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), gate.timeoutMs ?? 120_000);
     const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
     try {
-      if (signal?.aborted) {
-        run.status = "cancelled";
+      if (
+        advance(record, {
+          type: "gate-control",
+          index,
+          phase: "before-start",
+          aborted: !!signal?.aborted,
+        }).includes("stop")
+      )
         break;
-      }
       if (!jobs) throw new Error("Supervised verification backend/permission unavailable");
       run.workspaceBefore = workspaceIdentity(record.identity.cwd);
       persist();
-      if (Date.now() >= deadline) {
-        run.status = "timed-out";
+      if (
+        advance(record, {
+          type: "gate-control",
+          index,
+          phase: "before-start",
+          timedOut: Date.now() >= deadline,
+        }).includes("stop")
+      )
         break;
-      }
-      run.dispatchState = "intent";
+      advance(record, { type: "dispatch", index, observation: "intent" });
       persist();
       const result = await jobs.start(callId, gate.command, combined);
       const details = result?.details;
-      if (result?.isError || !/^job-[a-f0-9]{24}$/.test(details?.job_id ?? ""))
-        throw new Error(
-          "Verification job start unavailable or ambiguous. " +
-            "Inspect owned jobs, never replay automatically",
-        );
-      run.jobId = details.job_id;
-      run.dispatchState = "observed";
+      advance(record, {
+        type: "dispatch",
+        index,
+        observation: "observed",
+        jobId: details?.job_id,
+        refused: !!result?.isError,
+      });
       persist();
       let terminal: any;
       for (;;) {
-        if (signal?.aborted || Date.now() >= deadline) {
-          run.status = signal?.aborted ? "cancelled" : "timed-out";
+        if (
+          advance(record, {
+            type: "gate-control",
+            index,
+            phase: "poll",
+            aborted: !!signal?.aborted,
+            timedOut: Date.now() >= deadline,
+          }).includes("cancel-job")
+        ) {
           await jobs.execute(callId, { action: "cancel", job_id: run.jobId });
           terminal = await jobs.execute(callId, { action: "output", job_id: run.jobId });
           break;
         }
         terminal = await jobs.execute(callId, { action: "status", job_id: run.jobId });
         if (
-          terminal?.isError &&
-          !["completed", "failed", "cancelled", "lost"].includes(terminal?.details?.status)
+          advance(record, {
+            type: "supervisor",
+            index,
+            isError: terminal?.isError,
+            jobId: terminal?.details?.job_id,
+            status: terminal?.details?.status,
+          }).includes("terminal")
         )
-          throw new Error("Verification job observation failed");
-        if (["completed", "failed", "cancelled", "lost"].includes(terminal?.details?.status)) break;
-        if (
-          terminal?.details?.job_id !== run.jobId ||
-          !["running", "starting"].includes(terminal?.details?.status)
-        )
-          throw new Error("Verification supervisor state unavailable");
+          break;
         // Verification remains an internal synchronous workflow. The public
         // background-job API now yields instead of providing a blocking wait.
         await new Promise((resolve) =>
@@ -586,24 +478,27 @@ export async function runVerification(
       captureEvidence(run, terminal);
       if (!jobs.attest || !(await jobs.attest(run, record.identity)))
         throw new Error("Live supervisor attestation unavailable or evidence mismatched");
-      run.evidenceCaptured = true;
+      advance(record, { type: "dispatch", index, observation: "evidence" });
       if (run.truncated)
         run.error = "Literal verification streams were truncated. Verification cannot pass";
-      if (signal?.aborted) run.status = "cancelled";
-      else if (timeout.signal.aborted) run.status = "timed-out";
-      if (run.status === "checking")
-        run.status =
-          d.status === "completed" && run.exitCode === 0 && !run.truncated ? "passed" : "failed";
-      applyTypedVerifyOutput(gate, run);
-      run.workspaceAfter = workspaceIdentity(record.identity.cwd);
-      if (run.status === "passed" && run.workspaceBefore !== run.workspaceAfter)
-        run.status = "stale";
+      advance(record, {
+        type: "gate-control",
+        index,
+        phase: "terminal",
+        aborted: !!signal?.aborted,
+        timedOut: timeout.signal.aborted,
+        terminalStatus: d.status,
+      });
+      const fingerprint = workspaceIdentity(record.identity.cwd);
+      advance(record, { type: "gate-workspace", index, fingerprint });
     } catch (e) {
-      run.status = signal?.aborted
-        ? "cancelled"
-        : timeout.signal.aborted
-          ? "timed-out"
-          : "unavailable";
+      advance(record, {
+        type: "gate-control",
+        index,
+        phase: "error",
+        aborted: !!signal?.aborted,
+        timedOut: timeout.signal.aborted,
+      });
       run.error = String(e).slice(0, 1024);
     } finally {
       clearTimeout(timer);
@@ -616,16 +511,16 @@ export async function runVerification(
         persist();
       } catch {
         durable = false;
-        run.status = "unavailable";
+        advance(record, { type: "gate-control", index, phase: "persistence-error" });
       }
       if (jobs) {
         try {
-          await cleanupVerificationRun(run, record.identity, jobs, () => {
+          await cleanupVerificationRun(record, index, jobs, () => {
             if (!durable) throw new Error("Evidence persistence failed");
             persist();
           });
         } catch (e) {
-          if (!["timed-out", "cancelled"].includes(run.status)) run.status = "unavailable";
+          advance(record, { type: "gate-control", index, phase: "cleanup-error" });
           run.error =
             `Cleanup incomplete (${run.jobId ?? run.dispatchId}): ` + `${String(e).slice(0, 1024)}`;
           if (durable) persist();
@@ -637,21 +532,13 @@ export async function runVerification(
             `Inspect retained job ${run.jobId ?? "(dispatch unconfirmed)"}`,
         );
     }
-    if (run.status !== "passed") break;
+    if (advance(record, { type: "gate-control", index, phase: "next" }).includes("stop")) break;
   }
-  record.status = !gates.length
-    ? "not-configured"
-    : record.runs.length === gates.length && record.runs.every((r) => r.status === "passed")
-      ? "passed"
-      : (record.runs.find((r) => r.status !== "passed")?.status ?? "interrupted");
-  if (record.status === "passed" && new Set(record.runs.map((r) => r.workspaceAfter)).size !== 1)
-    record.status = "stale";
-  if (record.status === "passed" && signal?.aborted) record.status = "cancelled";
+  const completed = step({ record }, { type: "complete", gates, aborted: !!signal?.aborted });
+  if (!completed.accepted) throw new Error(completed.reason);
+  Object.assign(record, completed.state.record);
   persist();
-  if (
-    record.status === "passed" &&
-    record.runs.every((run) => run.evidenceCaptured && run.dispatchState === "cleaned")
-  )
+  if (completed.effects.includes("mint-receipt"))
     liveReceipts.set(record, hash(JSON.stringify(record)));
 }
 export async function recoverVerification(
@@ -659,36 +546,20 @@ export async function recoverVerification(
   jobs: VerificationJobs | undefined,
   persist: () => void,
 ): Promise<void> {
-  let interrupted = record.status === "checking";
-  for (const run of record.runs) {
-    if (run.status !== "checking") continue;
-    run.status = "interrupted";
-    run.finishedAt = new Date().toISOString();
-    interrupted = true;
-  }
-  if (interrupted) {
-    record.status = "interrupted";
-    persist();
-  }
-  if (
-    !record.runs.some(
-      (r) =>
-        !["cleaned", "not-dispatched"].includes(r.dispatchState ?? "") && (r.dispatchId || r.jobId),
-    )
-  )
-    return;
-  record.status = "interrupted";
-  persist();
+  const recovery = step({ record }, { type: "recover", finishedAt: new Date().toISOString() });
+  if (!recovery.accepted) throw new Error(recovery.reason);
+  Object.assign(record, recovery.state.record);
+  for (const effect of recovery.effects) if (effect === "persist") persist();
+  if (!recovery.effects.includes("cleanup")) return;
   if (!jobs) return; // No backend authority: retain IDs/intents, never replay or accept.
-  for (const run of record.runs) {
-    if (run.dispatchState === "cleaned" || run.dispatchState === "not-dispatched") continue;
+  for (const [index, run] of record.runs.entries()) {
+    if (!advance(record, { type: "recovery-plan", index }).includes("resolve")) continue;
     try {
-      await cleanupVerificationRun(run, record.identity, jobs, persist);
-      run.status = "interrupted";
-      run.finishedAt = new Date().toISOString();
+      await cleanupVerificationRun(record, index, jobs, persist);
+      advance(record, { type: "recovered", index, finishedAt: new Date().toISOString() });
       persist();
     } catch (e) {
-      run.status = "unavailable";
+      advance(record, { type: "gate-control", index, phase: "persistence-error" });
       run.error =
         `Cleanup incomplete (${run.jobId ?? run.dispatchId}): ` + `${String(e).slice(0, 1024)}`;
       persist();
@@ -711,58 +582,33 @@ export function currentVerification(
   identity: VerificationIdentity,
   gates: VerificationGate[],
 ): VerificationRecord {
-  if (!gates.length) return initialVerification(identity, gates);
-  if (
-    !record ||
-    record.version !== 1 ||
-    record.contract !== verificationContract(gates) ||
-    JSON.stringify(record.identity) !== JSON.stringify(identity) ||
-    !Array.isArray(record.runs) ||
-    record.runs.length > gates.length
-  )
-    return initialVerification(identity, gates);
-  const receipt = liveReceipts.get(record);
-  const result = structuredClone(record);
-  if (receipt === hash(JSON.stringify(record)) && receipt === hash(JSON.stringify(result)))
-    liveReceipts.set(result, receipt);
-  for (const [index, run] of result.runs.entries()) {
-    if (
-      !run ||
-      JSON.stringify(run.gate) !== JSON.stringify(gates[index]) ||
-      typeof run.stdout !== "string" ||
-      typeof run.stderr !== "string" ||
-      Buffer.byteLength(run.stdout) > 50 * 1024 ||
-      Buffer.byteLength(run.stderr) > 50 * 1024 ||
-      typeof run.truncated !== "boolean" ||
-      (run.exitCode !== null && !Number.isSafeInteger(run.exitCode))
-    )
-      return initialVerification(identity, gates);
-    if (
-      run.status === "passed" &&
-      (run.exitCode !== 0 ||
-        run.truncated ||
-        !/^[a-f0-9]{64}$/.test(run.workspaceAfter ?? "") ||
-        run.workspaceBefore !== run.workspaceAfter)
-    )
-      run.status = "failed";
-    applyTypedVerifyOutput(gates[index], run);
-  }
-  if (result.status === "passed" && liveReceipts.get(record) !== hash(JSON.stringify(record)))
-    result.status = "interrupted";
-  if (result.status === "passed" && result.runs.some((run) => run.status !== "passed"))
-    result.status = "failed";
-  if (result.status === "checking") result.status = "interrupted";
-  if (result.status === "passed") {
+  const receipt = record && liveReceipts.get(record);
+  const projection = step(
+    { record: record ?? initialVerification(identity, gates) },
+    {
+      type: "project",
+      identity,
+      gates,
+      contract: verificationContract(gates),
+      receipt: !!record && receipt === hash(JSON.stringify(record)),
+    },
+  );
+  if (!projection.accepted) throw new Error(projection.reason);
+  let result = projection.state.record;
+  if (projection.effects.includes("workspace")) {
+    let fingerprint: string | undefined;
     try {
-      const now = workspaceIdentity(identity.cwd);
-      if (
-        result.runs.length !== gates.length ||
-        result.runs.some((r) => r.status !== "passed" || r.workspaceAfter !== now)
-      )
-        result.status = "stale";
+      fingerprint = workspaceIdentity(identity.cwd);
     } catch {
-      result.status = "unavailable";
+      /* Observation unavailable. */
     }
+    const observed = step(
+      { record: result },
+      { type: "workspace", fingerprint, gateCount: gates.length },
+    );
+    if (!observed.accepted) throw new Error(observed.reason);
+    result = observed.state.record;
   }
+  if (receipt && receipt === hash(JSON.stringify(result))) liveReceipts.set(result, receipt);
   return result;
 }

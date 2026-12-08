@@ -235,6 +235,7 @@ runtimeTests=(
   subagent/guidance.test.ts
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
+  subagent/verification-machine.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
   subagent/acceptance-manager.test.ts
