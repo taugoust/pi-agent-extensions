@@ -161,6 +161,94 @@ test("after-start dispatch requires active manager and matching disposition", ()
     refused("sendPromptsAfterStart", facts);
 });
 
+test("refresh group launch gate requires capacity lease, readiness and launcher authority", () => {
+  const decide = (facts: Facts) =>
+    step({}, { type: "authorize", action: "scheduleGroup", facts }).decision;
+  assert.equal(
+    decide({ reapReserved: false, canceled: false, ready: true, correctDisposition: true }),
+    "scheduleGroup",
+  );
+  for (const facts of [
+    { reapReserved: true, canceled: false, ready: true, correctDisposition: true },
+    { reapReserved: false, canceled: true, ready: true, correctDisposition: true },
+    { reapReserved: false, canceled: false, ready: false, correctDisposition: true },
+    { reapReserved: false, canceled: false, ready: true, correctDisposition: false },
+  ])
+    assert.equal(decide(facts), "skipGroup");
+});
+
+test("confirm selection preserves legacy, dispatched, adoption and retain branches", () => {
+  const decide = (facts: Facts) =>
+    step({}, { type: "authorize", action: "confirmPath", facts }).decision;
+  assert.equal(decide({ legacy: true, dispatchDispatched: true }), "recoverLegacy");
+  assert.equal(decide({ legacy: false, dispatchDispatched: true }), "confirmDispatch");
+  assert.equal(
+    decide({ legacy: false, dispatchDispatched: false, processGone: true, epochDifferent: true }),
+    "adopt",
+  );
+  assert.equal(
+    decide({ legacy: false, dispatchDispatched: false, processGone: false, epochDifferent: true }),
+    "retain",
+  );
+});
+
+test("timeout evidence selects defer, uncommitted stop, pane inspect, worker stop or fail", () => {
+  const parentResult = (parentProcessAlive: boolean) =>
+    step(
+      {},
+      {
+        type: "authorize",
+        action: "timeoutParentResult",
+        facts: { parentProcessAlive },
+      },
+    ).decision;
+  assert.equal(parentResult(true), "defer");
+  assert.equal(parentResult(false), "inspectManifest");
+  const manifestResult = (facts: Facts) =>
+    step({}, { type: "authorize", action: "timeoutManifestResult", facts }).decision;
+  assert.equal(manifestResult({ manifestPresent: false }), "stopUncommitted");
+  assert.equal(
+    manifestResult({
+      manifestPresent: true,
+      manifestProcessKnown: true,
+      manifestProcessAlive: true,
+    }),
+    "failLaunch",
+  );
+  assert.equal(
+    manifestResult({
+      manifestPresent: true,
+      manifestProcessKnown: true,
+      manifestProcessAlive: false,
+    }),
+    "inspectPane",
+  );
+  assert.equal(
+    manifestResult({ manifestPresent: true, manifestProcessKnown: false }),
+    "inspectPane",
+  );
+  assert.equal(
+    step({}, { type: "authorize", action: "timeoutInspectResult", facts: { paneDead: true } })
+      .decision,
+    "stopWorker",
+  );
+  assert.equal(
+    step({}, { type: "authorize", action: "timeoutInspectResult", facts: { paneDead: false } })
+      .decision,
+    "defer",
+  );
+});
+
+test("initial prompt receipt distinguishes failed, accepted and undecided results", () => {
+  const decide = (facts: Facts) =>
+    step({}, { type: "authorize", action: "initialPromptReceipt", facts }).decision;
+  assert.equal(decide({ receiptAccepted: false, receipt: "queued" }), "receiptFailure");
+  assert.equal(decide({ receiptAccepted: true, receipt: "queued" }), "receiptAccepted");
+  assert.equal(decide({ receiptAccepted: true, receipt: "accepted" }), "receiptAccepted");
+  assert.equal(decide({ receiptAccepted: true, receipt: "" }), "receiptUndecided");
+  assert.equal(decide({ receiptAccepted: true }), "receiptUndecided");
+});
+
 test("confirm, expire and fail require eligible launch records", () => {
   allowed("confirm", { launching: true });
   refused("confirm", { launching: false });

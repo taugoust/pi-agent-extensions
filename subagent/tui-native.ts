@@ -3615,10 +3615,24 @@ export class TuiNativeManager {
     }
     const evidence = { epoch: parentEpoch(), dispatch, processAlive: !processGone };
     let launch = c.launch;
-    if (legacy) launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
-    else if (dispatch === "dispatched")
+    const confirmPolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "confirmPath",
+        facts: {
+          legacy,
+          dispatchDispatched: dispatch === "dispatched",
+          processGone,
+          epochDifferent: launch.epoch !== evidence.epoch,
+        },
+      },
+    );
+    if (confirmPolicy.decision === "recoverLegacy")
+      launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
+    else if (confirmPolicy.decision === "confirmDispatch")
       launch = doConfirm({ launch, failing: false }, evidence).launch;
-    else if (processGone && launch.rec === "launching" && launch.epoch !== evidence.epoch) {
+    else if (confirmPolicy.decision === "adopt") {
       const store = new TuiWorkerStore(c.directory);
       if (
         (!observationOnly || this.ownsObserverLease(g.owner)) &&
@@ -3719,8 +3733,17 @@ export class TuiNativeManager {
       { operation: "prompt", mode: "steer", message: prompt },
       { requestId: `initial:${c.childId}`, enqueueAck: true },
     );
-    if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
-    if (!["queued", "accepted"].includes(accepted.receipt ?? ""))
+    const receiptPolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "initialPromptReceipt",
+        facts: { receiptAccepted: accepted.ok, receipt: accepted.receipt },
+      },
+    );
+    if (receiptPolicy.decision === "receiptFailure")
+      throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
+    if (receiptPolicy.decision === "receiptUndecided")
       throw new Error("Initial prompt dispatch is undecided");
     this.save(g);
   }
@@ -3748,14 +3771,28 @@ export class TuiNativeManager {
         }
         for (const c of g.children) await this.observe(g, c);
         for (const c of g.children) await this.exitFinishedWorker(g, c);
-        if (
-          !this.reapReserved &&
-          !g.cancelled &&
-          this.ready() &&
-          (g.launchMode === "guard-only"
-            ? this.disposition() === "guard-only"
-            : this.disposition() === "native")
-        ) {
+        let launchReady = false;
+        let launchDispositionMatches = false;
+        if (!this.reapReserved && !g.cancelled) {
+          launchReady = this.ready();
+          if (launchReady)
+            launchDispositionMatches =
+              this.disposition() === (g.launchMode === "guard-only" ? "guard-only" : "native");
+        }
+        const groupLaunchPolicy = nativeLaunchPolicy(
+          {},
+          {
+            type: "authorize",
+            action: "scheduleGroup",
+            facts: {
+              reapReserved: this.reapReserved,
+              canceled: g.cancelled,
+              ready: launchReady,
+              correctDisposition: launchDispositionMatches,
+            },
+          },
+        );
+        if (groupLaunchPolicy.decision === "scheduleGroup") {
           let running = g.children.filter(
             (c) => c.state === "running" || c.state === "launching" || c.state === "waiting",
           ).length;
@@ -3935,20 +3972,49 @@ export class TuiNativeManager {
     );
     if (!timeoutPolicy.accepted || timeoutPolicy.decision === "defer") return false;
     if (timeoutPolicy.decision === "recover") {
-      if (await processIsAlive(Number(epoch.split(":")[0]), epoch)) return false;
+      const parentPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "timeoutParentResult",
+          facts: { parentProcessAlive: await processIsAlive(Number(epoch.split(":")[0]), epoch) },
+        },
+      );
+      if (parentPolicy.decision === "defer") return false;
       const manifest = this.manifest(c);
+      const hasManifestProcess = !!manifest?.panePid && !!manifest.paneProcessToken;
+      const manifestProcessAlive = hasManifestProcess
+        ? await processIsAlive(manifest.panePid!, manifest.paneProcessToken!)
+        : false;
+      const manifestPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "timeoutManifestResult",
+          facts: {
+            manifestPresent: !!manifest,
+            manifestProcessKnown: hasManifestProcess,
+            manifestProcessAlive,
+          },
+        },
+      );
       let stopped = false;
       try {
-        if (!manifest) {
+        if (manifestPolicy.decision === "stopUncommitted") {
           await this.tmux.stopUncommittedStartup(c.directory);
           stopped = true;
           this.confirmLaunch(g, c, true, observationOnly);
-        } else if (
-          !manifest.panePid ||
-          !manifest.paneProcessToken ||
-          !(await processIsAlive(manifest.panePid, manifest.paneProcessToken))
-        ) {
-          if (!(await this.tmux.inspect(manifest)).dead) return false;
+        } else if (manifestPolicy.decision === "inspectPane" && manifest) {
+          const inspection = await this.tmux.inspect(manifest);
+          const inspectionPolicy = nativeLaunchPolicy(
+            {},
+            {
+              type: "authorize",
+              action: "timeoutInspectResult",
+              facts: { paneDead: inspection.dead },
+            },
+          );
+          if (inspectionPolicy.decision === "defer") return false;
           stopped = true;
           await this.workerGone(g, c, observationOnly);
         }

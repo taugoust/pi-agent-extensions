@@ -9,6 +9,12 @@ export type Action =
   | "sendPromptsAfterStartWrapper"
   | "afterStartPromptResult"
   | "confirm"
+  | "confirmPath"
+  | "initialPromptReceipt"
+  | "scheduleGroup"
+  | "timeoutParentResult"
+  | "timeoutManifestResult"
+  | "timeoutInspectResult"
   | "expire"
   | "timeoutPath"
   | "fail";
@@ -38,11 +44,21 @@ export type Facts = {
   epochCurrent?: boolean;
   validPreviousEpoch?: boolean;
   manifestPresent?: boolean;
+  legacy?: boolean;
+  dispatchDispatched?: boolean;
+  processGone?: boolean;
+  epochDifferent?: boolean;
+  parentProcessAlive?: boolean;
+  manifestProcessKnown?: boolean;
+  manifestProcessAlive?: boolean;
+  paneDead?: boolean;
+  receiptAccepted?: boolean;
+  receipt?: string;
+  reapReserved?: boolean;
   beforeProcessFailure?: boolean;
   hasWorktree?: boolean;
   queuedOk?: boolean;
   promptMatches?: boolean;
-  reaped?: boolean;
 };
 export type Event =
   | { type: "authorize"; action: Action; facts: Facts }
@@ -78,9 +94,22 @@ export type Result =
         | "launchSuccessor"
         | "joinFlight"
         | "failPrompt"
-        | "return"
         | "consumePrompt"
-        | "consumePromptRunning";
+        | "consumePromptRunning"
+        | "recoverLegacy"
+        | "confirmDispatch"
+        | "adopt"
+        | "retain"
+        | "inspectManifest"
+        | "stopUncommitted"
+        | "inspectPane"
+        | "stopWorker"
+        | "failLaunch"
+        | "receiptFailure"
+        | "receiptAccepted"
+        | "receiptUndecided"
+        | "scheduleGroup"
+        | "skipGroup";
     }
   | { accepted: false; reason: string };
 
@@ -143,6 +172,14 @@ export function step(_state: State, event: Event): Result {
     case "confirm":
       accepted = !!f.launching && !f.failing;
       break;
+    case "confirmPath":
+    case "initialPromptReceipt":
+    case "scheduleGroup":
+    case "timeoutParentResult":
+    case "timeoutManifestResult":
+    case "timeoutInspectResult":
+      accepted = true;
+      break;
     case "expire":
       accepted = !!f.launching && !!f.deadlinePassed;
       break;
@@ -160,6 +197,50 @@ export function step(_state: State, event: Event): Result {
     return { accepted: false, reason: `Native launch action is not authorized: ${action}` };
   if (action === "observeFailure")
     return { accepted: true, decision: f.canRetry ? "retryFailure" : "return" };
+  if (action === "confirmPath")
+    return {
+      accepted: true,
+      decision: f.legacy
+        ? "recoverLegacy"
+        : f.dispatchDispatched
+          ? "confirmDispatch"
+          : f.processGone && f.epochDifferent
+            ? "adopt"
+            : "retain",
+    };
+  if (action === "initialPromptReceipt")
+    return {
+      accepted: true,
+      decision: !f.receiptAccepted
+        ? "receiptFailure"
+        : f.receipt === "queued" || f.receipt === "accepted"
+          ? "receiptAccepted"
+          : "receiptUndecided",
+    };
+  if (action === "scheduleGroup")
+    return {
+      accepted: true,
+      decision:
+        !f.reapReserved && !f.canceled && f.ready && f.correctDisposition
+          ? "scheduleGroup"
+          : "skipGroup",
+    };
+  if (action === "timeoutParentResult")
+    return {
+      accepted: true,
+      decision: f.parentProcessAlive ? "defer" : "inspectManifest",
+    };
+  if (action === "timeoutManifestResult")
+    return {
+      accepted: true,
+      decision: !f.manifestPresent
+        ? "stopUncommitted"
+        : f.manifestProcessKnown && f.manifestProcessAlive
+          ? "failLaunch"
+          : "inspectPane",
+    };
+  if (action === "timeoutInspectResult")
+    return { accepted: true, decision: f.paneDead ? "stopWorker" : "defer" };
   if (action === "timeoutPath")
     return {
       accepted: true,
