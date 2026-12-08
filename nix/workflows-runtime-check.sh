@@ -59,6 +59,7 @@ tests=(
   workflows/goal-limits.test.mjs
   workflows/goal/workflow-mutex-machine.test.ts
   workflows/goal/managed-run-machine.test.ts
+  workflows/goal/continuation-machine.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts

@@ -114,6 +114,7 @@ else
         done
         cp ${self}/workflows/goal/prs.ts ${self}/workflows/goal/pr-record-machine.ts \
           ${self}/workflows/goal/accounting.ts ${self}/workflows/goal/wait.ts \
+          ${self}/workflows/goal/continuation-machine.ts \
           ${self}/workflows/goal/completion-summary.ts "$out/workflows/goal/"
       ''
     }
