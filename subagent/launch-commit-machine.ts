@@ -269,6 +269,7 @@ export function step(state: State, event: Event): Result {
     return accept({ ...r, phase: "status" });
   }
   if (event.type === "authorize") {
+    if (state.recovery || state.readiness) return reject();
     const order = orders[state.transport];
     if (state.pending || order[order.indexOf(state.stage) + 1] !== event.stage) return reject();
     return { ok: true, state: { ...state, pending: event.stage } };

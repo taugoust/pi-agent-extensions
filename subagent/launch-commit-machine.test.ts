@@ -192,6 +192,24 @@ test("readiness authorizes one observation at a time and rejects all out of orde
   assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: false }).inspectedAt, 20);
   assert.equal(apply("pause", { type: "readyPaused" }).phase, "status");
 });
+test("startup needs a successful status and explicit prompt readiness", () => {
+  for (const statusOk of [false, true])
+    for (const readyForPrompts of [false, true]) {
+      const begin = step(
+        { transport: "tmux", stage: "gateReleased" },
+        { type: "readyBegin", now: 0, timeoutMs: 100 },
+      );
+      assert.ok(begin.ok);
+      const result = step(begin.state, {
+        type: "readyStatus",
+        answered: true,
+        statusOk,
+        readyForPrompts,
+      });
+      assert.ok(result.ok);
+      assert.equal(result.state.readiness!.phase, statusOk && readyForPrompts ? "ready" : "poll");
+    }
+});
 test("timeout diagnosis authorizes one bounded failure record from observed facts", () => {
   for (const answered of [false, true])
     for (const reportedReady of [false, true]) {
@@ -263,6 +281,7 @@ test("uncommitted recovery authorizes abort and exact process stop before effect
     token: "epoch:7",
   });
   assert.equal(step(state, { type: "recoverPane", panePresent: false }).ok, false);
+  assert.equal(step(state, { type: "authorize", stage: "locked" }).ok, false);
   state = run(state, { type: "recoverAborted" });
   assert.equal(state.recovery!.phase, "stopFound");
   state = run(state, { type: "recoverStopped" });
