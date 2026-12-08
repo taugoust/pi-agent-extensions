@@ -77,25 +77,14 @@ export function createGoalRecord(input: {
   tokenBudget?: number;
   status?: GoalStatus;
 }): GoalRecord {
-  return {
-    id: input.id ?? randomUUID(),
-    activationId: input.activationId ?? randomUUID(),
-    revision: 0,
-    tasks: [],
-    text: input.text,
-    status: input.status ?? "paused",
-    startedAt: input.now,
-    updatedAt: input.now,
-    iteration: 0,
-    tokenBudget: input.tokenBudget,
-    tokenBudgetExplicit: input.tokenBudget !== undefined,
-    tokensUsed: 0,
-    timeUsedSeconds: 0,
-    baselineTokens: input.baselineTokens,
-    activeStartedAt: input.status === "active" ? input.now : undefined,
-    automaticModelTurns: 0,
-    toolFreeRepeatCount: 0,
-  };
+  return step(undefined, {
+    type: "create",
+    input: {
+      ...input,
+      id: input.id ?? randomUUID(),
+      activationId: input.activationId ?? randomUUID(),
+    },
+  });
 }
 
 /** The one lifecycle policy used by both execution and catalog adapters. */
@@ -114,14 +103,9 @@ export function transitionGoalRecord<T extends GoalRecord>(
   requestedStatus: GoalStatus,
   now: number,
 ): T {
-  const status = resolveGoalTransitionStatus(goal, requestedStatus);
-  const next = {
-    ...goal,
-    status,
-    updatedAt: now,
-    ...(status === "active" ? {} : { waiting: undefined }),
-  } as T;
-  return checkpointGoalRecordTime(next, now, status === "active" && !next.waiting);
+  const result = step(goal, { type: "transition_record", status: requestedStatus, now });
+  if (!result.accepted) throw new Error("Goal is terminal");
+  return result.goal;
 }
 
 /** Stable-ID checklist patch semantics shared by tool/UI and saved Goal mutation adapters. */
@@ -159,16 +143,9 @@ export function updateGoalRecordAccounting<T extends GoalAccountingRecord>(
   goal: T,
   totalTokens: number,
   now: number,
-  continueClock = goal.status === "active",
+  continueClock?: boolean,
 ): T {
-  const baseline = nonNegative(goal.baselineTokens);
-  const next = {
-    ...goal,
-    baselineTokens: baseline,
-    tokensUsed: Math.max(0, nonNegative(totalTokens) - baseline),
-    updatedAt: now,
-  };
-  return checkpointGoalRecordTime(next, now, continueClock);
+  return step(goal, { type: "accounting", totalTokens, now, continueClock });
 }
 
 export function checkpointGoalRecordTime<T extends GoalAccountingRecord>(
@@ -176,16 +153,7 @@ export function checkpointGoalRecordTime<T extends GoalAccountingRecord>(
   now: number,
   continueClock: boolean,
 ): T {
-  const accumulated = nonNegative(goal.timeUsedSeconds);
-  const elapsed =
-    typeof goal.activeStartedAt === "number" && Number.isFinite(goal.activeStartedAt)
-      ? Math.max(0, now - goal.activeStartedAt) / 1000
-      : 0;
-  return {
-    ...goal,
-    timeUsedSeconds: accumulated + elapsed,
-    activeStartedAt: continueClock ? now : undefined,
-  };
+  return step(goal, { type: "checkpoint", now, continueClock });
 }
 
 /**
@@ -221,8 +189,4 @@ export function isFinalGoalStatus(status: GoalStatus | "cleared"): boolean {
 
 export function isGoalExecutionStopped(status: GoalStatus | "cleared"): boolean {
   return status !== "active";
-}
-
-function nonNegative(value: number) {
-  return Number.isFinite(value) && value >= 0 ? value : 0;
 }

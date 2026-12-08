@@ -1,18 +1,25 @@
-export const MAX_COMPLETION_SUMMARY_LENGTH = 4_000;
-const CONTRADICTORY_COMPLETION_PATTERNS = [
-  /(?<!could\s)\bnot\s+(?:yet\s+)?(?:complete|completed|done|finished)\b/i,
-  /\bstill\s+(?:incomplete|failing|failing\s+tests?|fails?)\b/i,
-  /\btests?\s+(?:still\s+)?fail(?:ing)?\b/i,
-] as const;
-export function isContradictoryCompletionSummary(summary: string) {
-  return CONTRADICTORY_COMPLETION_PATTERNS.some((pattern) => pattern.test(summary));
+import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
+import {
+  MAX_COMPLETION_SUMMARY_LENGTH,
+  type CompletionQueryEvent,
+  type CompletionQueryResultFor,
+} from "../../shared/goal-completion-policy.ts";
+
+export { MAX_COMPLETION_SUMMARY_LENGTH };
+
+function completionQuery<E extends CompletionQueryEvent>(event: E): CompletionQueryResultFor<E> {
+  return lifecycleStep(undefined, {
+    type: "completion_query",
+    event,
+  }) as CompletionQueryResultFor<E>;
 }
+
+export function isContradictoryCompletionSummary(summary: string) {
+  const result = completionQuery({ type: "summary", summary, mode: "contradiction" });
+  return result.type === "summary_result" && result.contradictory;
+}
+
 export function completionSummaryRejection(summary: string): string | undefined {
-  return !summary
-    ? "summary is empty"
-    : summary.length > MAX_COMPLETION_SUMMARY_LENGTH
-      ? "summary is too long"
-      : isContradictoryCompletionSummary(summary)
-        ? "summary says the goal is not complete"
-        : undefined;
+  const result = completionQuery({ type: "summary", summary });
+  return result.type === "summary_result" ? result.rejection : undefined;
 }
