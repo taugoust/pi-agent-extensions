@@ -643,10 +643,7 @@ export function registerGoalLifecycle(
       resetSafetyEpoch: queuedNonGoalInput?.resetSafetyEpoch,
     });
     if (queued.beginFollowUp) beginNonGoalFollowUp(ctx, queued.resetSafetyEpoch === true);
-    // Unlike a busy steer, this hook admits a fresh user-prompt run. Stopped
-    // Goal cleanup no longer owns an unmarked, non-automation prompt (including
-    // idle human prompts delivered through ExtensionAPI.sendUserMessage).
-    // Marker tombstones remain excluded after their pending ownership is gone.
+    // Fresh unmarked input is distinct from queued steers and marker tombstones.
     const boundary = runtime.goalPromptBoundary({
       type: "manual_boundary",
       ownedGoalId: ownedPromptGoalId,
