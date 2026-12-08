@@ -284,4 +284,353 @@ try {
   process.chdir(cwd);
   fs.rmSync(fixture, { recursive: true, force: true });
 }
+// Stage two admission, byte paging, lease and service protocols.
+const transition = (type, fields = {}, state = initial()) => {
+  const before = structuredClone(state);
+  const result = step(state, { type, now: 1000, ...fields });
+  assert.deepEqual(state, before);
+  return result;
+};
+const request = { patterns: [{ name: "a", match: "b" }] };
+assert.equal(transition("create-validation", { request }).pollMs, 2000);
+for (const patterns of [
+  undefined,
+  [],
+  Array(17).fill(request.patterns[0]),
+  [null],
+  [{ ...request.patterns[0], extra: true }],
+  [{ name: 1, match: "b" }],
+  [{ name: " ", match: "b" }],
+  [{ name: "a".repeat(65), match: "b" }],
+  [{ name: "a", match: 1 }],
+  [{ name: "a", match: " " }],
+  [{ name: "a", match: "b".repeat(257) }],
+  Array(2).fill(request.patterns[0]),
+])
+  assert.ok(transition("create-validation", { request: { patterns } }).rejected);
+for (const poll_ms of [0, 249, 60001, 250.5, NaN])
+  assert.ok(transition("create-validation", { request: { ...request, poll_ms } }).rejected);
+for (const poll_ms of [250, 60000])
+  assert.equal(
+    transition("create-validation", { request: { ...request, poll_ms } }).pollMs,
+    poll_ms,
+  );
+for (const watch_timeout_ms of [0, 999, 604800001, 1000.5])
+  assert.ok(
+    transition("create-validation", { request: { ...request, watch_timeout_ms } }).rejected,
+  );
+for (const watch_timeout_ms of [1000, 604800000])
+  assert.ok(transition("create-validation", { request: { ...request, watch_timeout_ms } }).state);
+assert.ok(transition("create-validation", { request: { ...request, from: "bad" } }).rejected);
+for (const from of ["start", "end"])
+  assert.ok(transition("create-validation", { request: { ...request, from } }).state);
+const owned = { version: 1, owner: "owner", childId: "child" };
+assert.ok(transition("owner", { owner: "owner", childId: "child" }, owned).state);
+assert.ok(transition("owner", { owner: "owner" }, owned).state);
+for (const state of [
+  { ...owned, version: 2 },
+  { ...owned, owner: "other" },
+  { ...owned, childId: "other" },
+])
+  assert.ok(transition("owner", { owner: "owner", childId: "child" }, state).rejected);
+const metadata = { sessionId: "owner", childId: "child" };
+assert.equal(transition("job-admission", { metadata, owner: "owner" }).childId, "child");
+assert.equal(transition("job-admission", { metadata, owner: "owner" }).jobOutput, true);
+assert.equal(
+  transition("job-admission", { metadata, owner: "owner", logPath: "log" }).jobOutput,
+  false,
+);
+assert.equal(
+  transition("job-admission", { metadata: { ...metadata, observed: {} }, owner: "owner" })
+    .jobOutput,
+  false,
+);
+for (const fields of [
+  { owner: "other" },
+  { owner: "owner", childId: "other" },
+  { owner: "owner", metadata: { ...metadata, pane: {} } },
+])
+  assert.ok(transition("job-admission", { metadata, ...fields }).rejected);
+assert.ok(
+  transition("job-admission", {
+    metadata: { ...metadata, pane: {} },
+    owner: "owner",
+    logPath: "log",
+  }).state,
+);
+for (const fields of [{ outside: true, ownedLog: false }, { regular: false }, { sameUser: false }])
+  assert.ok(transition("native-admission", { regular: true, sameUser: true, ...fields }).rejected);
+assert.ok(
+  transition("native-admission", { regular: true, sameUser: true, outside: true, ownedLog: true })
+    .state,
+);
+assert.ok(transition("create-admission", { records: [] }).state);
+assert.ok(
+  transition("create-admission", { records: Array(256).fill({ status: "stopped" }) }).rejected,
+);
+assert.ok(
+  transition("create-admission", { records: Array(64).fill({ status: "running" }) }).rejected,
+);
+assert.ok(transition("create-admission", { records: Array(63).fill({ status: "running" }) }).state);
+const created = transition("create-record", {
+  record: owned,
+  info: { dev: 1, ino: 2, size: 12 },
+  timeout: 5000,
+}).state;
+assert.equal(created.offset, 12);
+assert.equal(created.deadline, 6000);
+assert.equal(created.status, "running");
+assert.equal(
+  transition("create-record", { record: owned, info: { size: 12 }, from: "start" }).state.offset,
+  0,
+);
+assert.equal(
+  transition("create-record", { record: owned, info: { size: 12 } }).state.deadline,
+  undefined,
+);
+assert.equal(transition("startup-failed").state.status, "failed");
+assert.equal(transition("recover-needed", { records: [] }).needed, false);
+assert.equal(transition("recover-needed", { records: [created] }).needed, true);
+assert.equal(transition("service-admission", { inflight: true }).scan, false);
+assert.equal(
+  transition("service-admission", { inflight: false }, { supervised: {} }).supervised,
+  true,
+);
+assert.equal(transition("service-admission", { inflight: false }).scan, true);
+assert.equal(transition("grant-view").identity, "1:2");
+assert.equal(transition("grant-view", { stop: true }).running, false);
+assert.equal(transition("grant-view", {}, { ...initial(), status: "stopped" }).identity, undefined);
+assert.equal(transition("grant-view", {}, { ...initial(), device: undefined }).identity, undefined);
+assert.equal(transition("grant-view", {}, { leasing: true }).granting, false);
+assert.equal(transition("grant-view", {}, { leasing: true, leaseLimited: true }).granting, true);
+const maxTtl = 86400000;
+assert.equal(transition("lease-initial-request", { maxTtl }).ttl, 14400000);
+assert.equal(transition("lease-initial-request", { maxTtl }).lease, undefined);
+assert.deepEqual(
+  transition("lease-initial-request", { maxTtl, supported: true, timeout: 5000 }).lease,
+  { ttl_ms: 5000 },
+);
+assert.equal(
+  transition("lease-initial-request", { maxTtl, timeout: maxTtl * 2 }).grantExpiresAt,
+  1000 + maxTtl,
+);
+assert.equal(transition("lease-initial-request", { maxTtl, serverMax: 2000 }).ttl, 2000);
+for (const supported of [false, true]) {
+  for (const outcome of [
+    undefined,
+    { status: "used" },
+    { status: "granted", token: "token", lease_id: "id", expires_at: "expiry" },
+    { status: "not_granted", reason: "target_changed" },
+    { status: "not_granted", reason: "lease_limit" },
+  ]) {
+    const r = transition("lease-initial-result", { supported, outcome, ttl: 5000 }, {});
+    assert.equal(r.state.leasing, supported || undefined);
+    assert.equal(r.resetIdentity, supported && outcome?.reason === "target_changed");
+    assert.equal(r.limited, supported && outcome?.reason === "lease_limit");
+    assert.equal(r.state.lease?.token, supported ? outcome?.token : undefined);
+  }
+}
+assert.equal(
+  transition("lease-end", {}, { lease: { token: "token" }, relet: true }).token,
+  "token",
+);
+assert.equal(
+  transition("lease-end", {}, { lease: { token: "token" }, relet: true }).state.relet,
+  undefined,
+);
+assert.equal(transition("lease-end").token, undefined);
+for (const supervised of [false, true]) {
+  assert.equal(
+    transition(
+      "scan-admission",
+      { supervised },
+      { ...created, supervised: supervised ? {} : undefined },
+    ).scan,
+    true,
+  );
+  assert.equal(
+    transition("scan-admission", { supervised }, { ...created, version: 2 }).scan,
+    false,
+  );
+  assert.equal(
+    transition("scan-admission", { supervised }, { ...created, status: "stopped" }).scan,
+    false,
+  );
+}
+assert.equal(transition("log-open-error", { code: "ENOENT" }, { jobOutput: {} }).absent, true);
+assert.equal(transition("log-open-error", { code: "ENOENT" }).absent, false);
+assert.equal(transition("log-open-error", { code: "EACCES" }, { jobOutput: {} }).absent, false);
+assert.ok(transition("log-stat", { regular: true, sameUser: true }).state);
+assert.ok(transition("log-stat", { regular: false, sameUser: true }).rejected);
+assert.ok(transition("log-stat", { regular: true, sameUser: false }).rejected);
+assert.equal(transition("read-plan", { maxBytes: 64, budget: 32, end: 100 }).bytes, 32);
+assert.equal(transition("read-plan", { maxBytes: 64, budget: 100 }).bytes, 64);
+assert.equal(transition("read-plan", { maxBytes: 64, budget: 100, end: 3 }).bytes, 3);
+assert.equal(transition("read-plan", { maxBytes: 64, budget: 0, end: 3 }).backlog, true);
+assert.equal(transition("read-plan", { maxBytes: 64, budget: 100, end: 0 }).backlog, false);
+assert.equal(transition("read-plan", { maxBytes: 64, budget: 100 }, {}).known, false);
+const chunk = { device: 1, inode: 2, size: 10, byteOffset: 0 };
+for (const [action, fields, state] of [
+  ["consume", {}, initial()],
+  ["bind", {}, {}],
+  ["rotate", { chunk: { ...chunk, inode: 3 } }, initial()],
+  ["truncate", { chunk: { ...chunk, size: -1 } }, initial()],
+  ["reject", { chunk: { ...chunk, byteOffset: 1 } }, initial()],
+  [
+    "relet",
+    {
+      asked: { ttl_ms: 1 },
+      chunk: { ...chunk, lease: { status: "not_granted", reason: "target_changed" } },
+    },
+    initial(),
+  ],
+])
+  assert.equal(transition("read-reply", { chunk, ...fields }, state).action, action);
+for (const [action, fields, state] of [
+  ["lease-refused", { code: "read_lease_expired" }, { ...initial(), leasing: true }],
+  ["rotate", { code: "file_identity_changed" }, initial()],
+  ["error", { code: "file_identity_changed" }, {}],
+  ["error", { code: "read_lease_expired" }, initial()],
+  ["denied", { denied: true }, initial()],
+  ["error", {}, initial()],
+])
+  assert.equal(transition("read-failure", fields, state).action, action);
+for (const [eof, length, budget, done, backlog] of [
+  [true, 1, 0, true, false],
+  [false, 0, 0, true, false],
+  [false, 1, 0, true, true],
+  [false, 1, 1, false, false],
+]) {
+  const r = transition("page-end", { eof, length, budget });
+  assert.equal(r.done, done);
+  assert.equal(r.backlog, backlog);
+}
+const source = { path: "original", jobOutput: { position: "position" } };
+assert.equal(transition("source", {}, source).logPath, "original");
+assert.equal(transition("source", {}, source).positionPath, "position");
+assert.equal(
+  transition("source", { handoff: true, retainedLog: "retained", retainedPosition: "rp" }, source)
+    .logPath,
+  "retained",
+);
+assert.equal(
+  transition("source", { handoff: true, retainedPosition: "rp" }, source).positionPath,
+  "rp",
+);
+for (const [currentExists, retainedExists, expected] of [
+  [true, true, "c"],
+  [false, true, "r"],
+  [false, false, "c"],
+])
+  assert.equal(
+    transition("position-source", { current: "c", retained: "r", currentExists, retainedExists })
+      .path,
+    expected,
+  );
+assert.deepEqual(transition("position", { absent: true }).position, { start: 0 });
+for (const position of [
+  null,
+  {},
+  { schemaVersion: 1, start: -1 },
+  { schemaVersion: 1, start: 1.5 },
+])
+  assert.ok(transition("position", { position }).rejected);
+const position = { schemaVersion: 1, start: 4, inode: 2, sourceInode: 3, size: 10 };
+for (const inode of [2, 3])
+  assert.deepEqual(transition("position", { position, inode, size: 10 }).position, position);
+assert.equal(transition("position", { position, inode: 4, size: 10 }).position, undefined);
+assert.equal(transition("position", { position, inode: 2, size: 11 }).position, undefined);
+for (const status of ["completed", "failed", "cancelled", "lost"])
+  assert.equal(transition("finish-observation", { result: { status } }).state.status, "completed");
+assert.equal(
+  transition("finish-observation", { result: { status: "running" } }).state.status,
+  "running",
+);
+assert.equal(
+  transition("finish-observation", { result: { status: "completed" }, backlog: true }).state.status,
+  "running",
+);
+assert.equal(
+  transition(
+    "finish-observation",
+    { result: { status: "completed" } },
+    { ...initial(), status: "stopped" },
+  ).state.status,
+  "stopped",
+);
+const retainedState = { ...initial(), jobOutput: {}, resultPath: "worker/result" };
+for (const reaped of [false, true]) {
+  const r = transition("finish-observation", { reaped }, retainedState);
+  assert.equal(r.state.events[0].status, reaped ? "reaped" : "lost");
+}
+for (const fields of [{ resultExists: true }, { metadataExists: true }])
+  assert.equal(transition("finish-observation", fields, retainedState).state.status, "running");
+assert.equal(transition("service-tick", { stop: true }, {}).stop, true);
+assert.equal(
+  transition("service-tick", { active: 1 }, { emptySince: 0 }).state.emptySince,
+  undefined,
+);
+assert.equal(transition("service-tick", { active: 0 }, {}).state.emptySince, 1000);
+assert.equal(
+  transition("service-tick", { active: 0, now: 16000 }, { emptySince: 1000 }).stop,
+  false,
+);
+assert.equal(
+  transition("service-tick", { active: 0, now: 16001 }, { emptySince: 1000 }).stop,
+  true,
+);
+assert.equal(transition("output-end-observation", { absent: true }, {}).end, 0);
+assert.equal(
+  transition("output-end-observation", { position: { start: 5 }, size: 12 }, {}).end,
+  17,
+);
+let cursor = {};
+for (let attempt = 1; attempt < 20; attempt++) {
+  const r = transition("output-end-observation", {}, cursor);
+  assert.equal(r.retry, true);
+  assert.equal(r.state.endAttempts, attempt);
+  cursor = r.state;
+}
+assert.ok(transition("output-end-observation", {}, cursor).rejected);
+assert.equal(
+  transition("output-end-observation", { position: { start: 0 }, size: 5 }, cursor).end,
+  5,
+);
+assert.equal(
+  transition(
+    "lease-initial-result",
+    { supported: true, outcome: { status: "granted" }, ttl: 5000 },
+    {},
+  ).state.lease,
+  undefined,
+);
+for (const code of [
+  "read_lease_invalid",
+  "read_lease_expired",
+  "read_lease_mismatch",
+  "read_lease_policy_changed",
+])
+  assert.equal(
+    transition("read-failure", { code }, { ...initial(), leasing: true }).action,
+    "lease-refused",
+  );
+assert.equal(
+  transition("read-error", { supervised: true, status: 409, message: "conflict" }).state.conflicts,
+  1,
+);
+assert.equal(
+  transition("initial-source", { jobOutput: true, supervisor: true }).source,
+  "job-output",
+);
+assert.equal(transition("initial-source", { jobOutput: true }).locateEnd, true);
+assert.equal(transition("initial-source", { jobOutput: true, from: "start" }).locateEnd, false);
+assert.equal(transition("initial-source", { supervisor: true }).source, "supervised");
+assert.equal(transition("initial-source", {}).source, "native");
+assert.equal(transition("read-failure", { code: "read_lease_mismatch" }).mismatch, true);
+assert.equal(transition("read-failure", { code: "read_lease_expired" }).mismatch, false);
+assert.equal(transition("read-failure", {}, { leasing: true }).relet, true);
+assert.equal(transition("read-failure").relet, false);
+assert.equal(transition("lease-cleanup", {}, { supervised: {}, status: "stopped" }).cleanup, true);
+assert.equal(transition("lease-cleanup", {}, { supervised: {}, status: "running" }).cleanup, false);
+assert.equal(transition("lease-cleanup", {}, { status: "stopped" }).cleanup, false);
 console.log("watch machine tests passed");
