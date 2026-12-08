@@ -19,18 +19,20 @@ copy_sources() {
 }
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
+  verification-machine.ts verification-output.ts
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
   agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
-  quiet-state.test.ts
+  quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
 )
 background_sources=(
   index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs
   legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
+  reader-gate-machine.ts reader-gate-machine.test.mjs
   types.ts
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
@@ -69,6 +71,7 @@ tsc \
   "$srcdir/background-job/terminal-helper.ts" \
   "$srcdir/shared/agentsh-mode.ts" \
   "$srcdir/shared/quiet-state.test.ts" \
+  "$srcdir/shared/quiet-state-machine.test.ts" \
   "$srcdir/shared/verification-worker.test.ts" \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
@@ -93,6 +96,8 @@ node --test "$outdir/background-job/reaped-watch.test.js"
 node "$outdir/background-job/supervisor-auth.test.mjs"
 cp "$srcdir/background-job/owned-lock-machine.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/owned-lock-machine.test.mjs"
+cp "$srcdir/background-job/reader-gate-machine.test.mjs" "$outdir/background-job/"
+node "$outdir/background-job/reader-gate-machine.test.mjs"
 node "$outdir/background-job/lock-races.test.mjs"
 cp "$srcdir/background-job/identity-race.test.mjs" "$outdir/background-job/"
 node "$outdir/background-job/identity-race.test.mjs"
@@ -151,6 +156,7 @@ substituteInPlace "$outdir/background-job/yield.test.mjs" \
   --replace-fail '../shared/background-job.ts' '../shared/background-job.js'
 node "$outdir/background-job/yield.test.mjs"
 node "$outdir/shared/quiet-state.test.js"
+node "$outdir/shared/quiet-state-machine.test.js"
 PI_CODING_AGENT_DIR="$workdir/completion-agent" node "$outdir/background-job/completion.test.mjs"
 node "$outdir/background-job/completion-delivery.test.mjs"
 PI_CODING_AGENT_DIR="$workdir/retention-agent" node "$outdir/background-job/retention.test.mjs"

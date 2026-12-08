@@ -1,34 +1,18 @@
 import { createHash } from "node:crypto";
 import { constants, openSync, closeSync, unlinkSync, readdirSync, watch, lstatSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
+import {
+  type Identity,
+  type TaskNameRecord,
+  type Event,
+  identityKeys as keys,
+  identityOnly,
+  sameIdentity as same,
+  step,
+} from "./task-name-machine.ts";
+export type { TaskNameRecord } from "./task-name-machine.ts";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
-import { validateSubagentDisplayName, subagentTmuxAlias } from "./tui-names.ts";
-
-type Identity = Pick<
-  TuiWorkerManifest,
-  "ownerSessionId" | "taskId" | "groupId" | "childId" | "attempt" | "runtimeId" | "workerEpoch"
->;
-export type TaskNameRecord = Identity & {
-  version: 1;
-  revision: number;
-  displayName: string;
-  alias: string;
-  source: "parent" | "pi" | "paseo";
-  previousName?: string;
-};
-const keys = [
-  "ownerSessionId",
-  "taskId",
-  "groupId",
-  "childId",
-  "attempt",
-  "runtimeId",
-  "workerEpoch",
-] as const;
-const identityOnly = (identity: Identity): Identity =>
-  Object.fromEntries(keys.map((key) => [key, identity[key]])) as Identity;
-const same = (a: Identity, b: Identity) => keys.every((key) => a[key] === b[key]);
+import { validateSubagentDisplayName } from "./tui-names.ts";
 
 /** Stable task metadata. Only the currently claimed attempt/epoch may rename.
  * The private root lock serializes claims, revisions and alias collision allocation.
@@ -165,33 +149,36 @@ export class TaskNameStore {
       ...(record.previousName ? { previousName: record.previousName } : {}),
     };
   }
-  private alias(name: string): string {
+  private occupiedAliases(): string[] {
     const occupied: string[] = [];
     for (const file of readdirSync(this.root)) {
       if (!/^[a-f0-9]{64}\.json$/.test(file) || join(this.root, file) === this.path) continue;
       const record = readPrivateJson(join(this.root, file)) as TaskNameRecord;
       if (typeof record.alias === "string") occupied.push(record.alias);
     }
-    return subagentTmuxAlias(name, occupied);
+    return occupied;
+  }
+  private apply(prior: TaskNameRecord | undefined, event: Event): TaskNameRecord {
+    let result = step(prior, event);
+    if (!result.ok) throw new Error(result.reason);
+    // Only inspect other records when step requests a fresh alias. Idempotent
+    // claims and successor claims must not acquire new failure dependencies.
+    if (result.allocateAlias) result = step(prior, { ...event, occupied: this.occupiedAliases() });
+    if (!result.ok) throw new Error(result.reason);
+    if (result.write) atomicPrivateJson(this.path, result.state);
+    return result.state;
   }
   async claim(name: string): Promise<TaskNameRecord> {
     const displayName = validateSubagentDisplayName(name);
     if (!displayName) throw new Error("Canonical task name is required");
     return this.locked(() => {
       const prior = this.read(false);
-      if (prior && !same(prior, this.identity) && this.identity.attempt <= prior.attempt)
-        throw new Error("Cannot reclaim canonical name from newer or competing attempt");
-      if (prior && same(prior, this.identity)) return prior;
-      const record: TaskNameRecord = {
-        ...this.identity,
-        version: 1,
-        revision: (prior?.revision ?? 0) + 1,
-        displayName: prior?.displayName ?? displayName,
-        alias: prior?.alias ?? this.alias(displayName),
-        source: prior?.source ?? "parent",
-      };
-      atomicPrivateJson(this.path, record);
-      return record;
+      return this.apply(prior, {
+        type: "claim",
+        identity: this.identity,
+        name: displayName,
+        occupied: [],
+      });
     });
   }
   async rename(
@@ -202,20 +189,14 @@ export class TaskNameStore {
     const displayName = validateSubagentDisplayName(name);
     if (!displayName) throw new Error("Canonical task name is required");
     return this.locked(() => {
-      const prior = this.read();
-      if (!prior || prior.revision !== expectedRevision)
-        throw new Error("Canonical name revision conflict");
-      if (prior.displayName === displayName) return prior;
-      const record: TaskNameRecord = {
-        ...prior,
-        displayName,
-        alias: this.alias(displayName),
-        previousName: prior.displayName,
+      return this.apply(this.read(false), {
+        type: "rename",
+        identity: this.identity,
+        name: displayName,
+        expectedRevision,
         source,
-        revision: prior.revision + 1,
-      };
-      atomicPrivateJson(this.path, record);
-      return record;
+        occupied: [],
+      });
     });
   }
 }
