@@ -24,6 +24,7 @@ tests=(
   shared/goal-runtime-policy.test.ts
   shared/goal-completion-policy.test.ts
   shared/worktree-completion.test.ts
+  shared/worktree-completion-machine.test.ts
   shared/worktree-physical-identity.test.ts
   shared/process-quit.test.ts
   shared/worktree-completion.integration.test.mjs
@@ -36,6 +37,8 @@ tests=(
   workflows/worktree/repositories.test.ts
   workflows/delegated-goals.test.ts
   workflows/delegated-goal-machine.test.ts
+  workflows/delegated-goal-control.test.ts
+  workflows/delegated-goal-observation.test.ts
   workflows/saved-goal-tasks.test.ts
   workflows/goal-story.test.ts
   workflows/goal-planning.test.ts

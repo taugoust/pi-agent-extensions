@@ -95,6 +95,37 @@ What a new attempt gets:
 - **When is `started` true?** When the first prompt was dispatched, not merely queued. A restarted
   parent reads the receipt from disk, so it can record it after the worker died.
 
+## Launch commit reducer, stage 1
+
+`subagent/launch-commit-machine.ts` authorizes each launch I/O stage before it runs and accepts
+completion only for the pending stage. Failed stages fence further launch I/O. Both launchers use
+`LaunchCommitProtocol` to interpret these decisions. The tmux order saves intent before process
+creation. The headless order still saves intent after the manifest and canonical name claim. This
+existing difference is tracked in
+[#531](https://github.com/taugoust/pi-agent-extensions/issues/531).
+
+`subagent/task-name-machine.ts` decides canonical claim and rename authority, revisions, identity
+replacement and alias allocation. The store retains its root lock and private atomic writes. The
+differential drivers still call the real store and real tmux launcher.
+
+This is not a thin shell yet. The remaining manager policy includes the following.
+
+- Native recovery and successor selection in `subagent/tui-native.ts`. Functions `launchSuccessor`,
+  `relaunchUnstarted`, `failLaunch` and `observe`.
+- Native ready and prompt orchestration in `subagent/tui-native.ts`. Functions `startPrompt`,
+  `sendPromptsAfterStartOnce` and the launch scheduling path. Ready polling and startup timeout
+  policy lives in `TuiWorkerTmux.waitReady` in `subagent/tui-worker-tmux.ts`.
+- Headless recovery in `subagent/headless-foreground.ts`. Functions `launchWorker`, `failLaunch`,
+  `observe`, `fenceUnspawnedLaunch` and `stopUnreleasedLauncher`.
+- Headless ready and prompt orchestration in `subagent/headless-foreground.ts`. Functions
+  `waitReady` and `startPrompt`, plus their decisions in `launchWorker`.
+
+The native manager launch regions around `launchSuccessor` and `relaunchUnstarted` (original lines
+3209 to 3280), and startup through `failLaunch` (original lines 3303 to 3763), were left unchanged
+to avoid the concurrent native owner lease extraction. Stage 2 can move recovery, ready and prompt
+policy into `step` after the native lease PR merges. The existing launch record reducer still owns
+durable confirm, fail, stop and adopt decisions.
+
 ## Launch record implementation
 
 `subagent/launch-record.ts` defines the record and pure confirm, fail, stop and adopt transitions.

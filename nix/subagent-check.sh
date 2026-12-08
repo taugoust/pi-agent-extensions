@@ -44,6 +44,8 @@ sources=(
   shared/watch-menu.ts
   shared/task-interactions.ts
   shared/quiet-state.ts
+  shared/quiet-state-machine.ts
+  shared/quiet-state-machine.test.ts
   shared/idle-admission.ts
   shared/quiet-state.test.ts
   shared/root-prompt-relay.ts
@@ -99,6 +101,7 @@ compileSources=(
   subagent/dashboard.ts
   subagent/dashboard.test.ts
   shared/quiet-state.test.ts
+  shared/quiet-state-machine.test.ts
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
@@ -189,6 +192,7 @@ node "$workdir/out/subagent/resume.test.js"
 node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
+node "$workdir/out/shared/quiet-state-machine.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
 node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
@@ -235,12 +239,15 @@ runtimeTests=(
   subagent/guidance.test.ts
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
+  subagent/verification-machine.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
   subagent/acceptance-manager.test.ts
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
   subagent/launch-record-machine.test.ts
+  subagent/launch-commit-machine.test.ts
+  subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
   subagent/launch-pane-recovery.test.ts

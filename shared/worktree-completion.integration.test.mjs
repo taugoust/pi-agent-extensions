@@ -240,6 +240,19 @@ test(
       assert.ok(await fs.stat(f.repo));
     }),
 );
+test("completion works with harness and worker in separate linked checkouts", () =>
+  fixture(async (f) => {
+    const harness = join(f.root, "harness");
+    await git(["worktree", "add", "-b", "fixture-harness", harness], f.repo);
+    f.ctx.cwd = harness;
+    await mark(f.host, task, "Reviewed worker output from linked harness");
+    const result = await cleanup(f.host, task);
+    assert.equal(result.phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+    assert.ok(await fs.stat(harness));
+    assert.equal((await git(["branch", "--show-current"], harness)).trim(), "fixture-harness");
+    assert.equal((await git(["branch", "--list", f.row.branch], harness)).trim(), "");
+  }));
 test("busy owner outside the target does not block merged cleanup", () =>
   fixture(async (f) => {
     f.ctx.isIdle = () => false;

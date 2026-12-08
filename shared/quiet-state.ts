@@ -2,6 +2,20 @@ import { readExtensionDefaults } from "./extension-defaults.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { admitHarnessWake } from "./idle-admission.js";
+import {
+  step,
+  alreadyHandled as handledByMachine,
+  activityAlreadyRecorded as activityRecordedByMachine,
+  completionSuperseded as supersededByMachine,
+  type Event as ReceiptEvent,
+  type Item,
+  type HistoryEntry,
+  isControlRequest,
+  isCompletion,
+  completionIdentity,
+  hasSequence,
+  isIdleWake,
+} from "./quiet-state-machine.js";
 
 // Quiet harness state.
 //
@@ -83,9 +97,6 @@ export type JobClaimSource = (
   ctx: ExtensionContext,
   id: string,
 ) => DeliveryDecision | Promise<DeliveryDecision>;
-
-/** A queued update plus its identity, content hash and size. */
-type Item = { key: string; revision: string; bytes: number; data: QuietUpdate; queuedAt: number };
 
 type Stats = {
   accepted: number;
@@ -185,18 +196,11 @@ const MAX_BATCH_ITEMS = 16;
 const MIN_GUIDANCE_INTERVAL_MS = 30_000;
 const MAX_RETRY_MS = 300_000;
 const ACK_TIMEOUT_MS = 10_000;
-/** A new wake waits this many poll intervals (3 s in production) for others arriving close
- * behind it, so they share one wake. */
-const WAKE_SETTLE_POLLS = 3;
-/** No wake waits more than this many poll intervals (15 s in production) for company. */
-const WAKE_MAX_HOLD_POLLS = 15;
 
 // Identity formats.
 const CHILD_ID_PATTERN = /^subagent-child-[0-9a-f]{24}$/;
 const JOB_ID_PATTERN = /^(?:job|subagent-job)-[0-9a-f]{24}$/;
 const WATCH_ID_PATTERN = /^watch-[0-9a-f]{24}$/;
-const IDLE_REQUEST_ID_PATTERN = /^idle:[0-9a-f]{32}$/;
-const WORKER_EPOCH_PATTERN = /^[0-9a-f]{32}$/;
 
 /** Receipt states that mean an update needs no further delivery. */
 const SETTLED_STATES = ["delivered", "consumed", "recorded"];
@@ -336,16 +340,6 @@ function nextPollMs(delayMs: number): number {
 // Update classification: completion, watch alert, guidance, control
 // ---------------------------------------------------------------------------
 
-function isCompletion(data: QuietUpdate): boolean {
-  return (data.kind === "subagent" || data.kind === "job") && data.completion === true;
-}
-/** Which worker a completion belongs to. Newer completions replace older ones. */
-function completionIdentity(data: QuietUpdate): string {
-  return JSON.stringify([data.kind, data.job_id ?? data.id, data.child_id ?? data.id]);
-}
-function hasSequence(data: QuietUpdate): boolean {
-  return Number.isSafeInteger(data.through_sequence) && data.through_sequence! >= 0;
-}
 /** New events on one of this session's watches. Delivered like completions:
  * idle-only, coalesced per watch, and consumed by events/ack/unwatch. */
 function isWatchAlert(data: QuietUpdate): boolean {
@@ -356,10 +350,6 @@ function isProgressNotice(data: QuietUpdate): boolean {
   return (
     data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true
   );
-}
-/** Completions, watch alerts and progress wait until the parent is idle. */
-function isIdleWake(data: QuietUpdate): boolean {
-  return isCompletion(data) || isWatchAlert(data) || isProgressNotice(data);
 }
 /** A worker request that waits for a parent answer. */
 function needsGuidance(data: QuietUpdate): boolean {
@@ -372,18 +362,6 @@ function isBrokerGuidance(data: QuietUpdate): boolean {
 /** Guidance requests are paced and grouped per worker. */
 function guidanceGroup(data: QuietUpdate): string {
   return data.guidance?.childId ?? data.child_id ?? data.id;
-}
-/** An idle-decision request from a subagent child, with an exact identity. */
-function isControlRequest(data: QuietUpdate): boolean {
-  return (
-    data.kind === "notification" &&
-    data.requires_guidance === true &&
-    !!data.child_id &&
-    CHILD_ID_PATTERN.test(data.child_id) &&
-    data.admission_control?.kind === "idle-decision" &&
-    IDLE_REQUEST_ID_PATTERN.test(data.admission_control.request_id) &&
-    WORKER_EPOCH_PATTERN.test(data.admission_control.worker_epoch)
-  );
 }
 /** The parent's answer to an idle-decision request. */
 function isControlResolution(data: QuietUpdate): boolean {
@@ -533,6 +511,11 @@ function controlResolved(hub: Hub, data: QuietUpdate): boolean {
 // Receipts and persistence
 // ---------------------------------------------------------------------------
 
+function transition(hub: Hub, event: ReceiptEvent) {
+  const result = step(hub, event);
+  Object.assign(hub, result.state);
+  return result;
+}
 function latestReceipt(hub: Hub, key: string) {
   return hub.receipts.get(key);
 }
@@ -541,12 +524,7 @@ function hasSettledReceipt(hub: Hub, key: string): boolean {
 }
 /** This update needs no delivery. Guidance matches by key alone; others by revision. */
 function alreadyHandled(hub: Hub, key: string, rev: string) {
-  const receipt = latestReceipt(hub, key);
-  return (
-    !!receipt &&
-    (key.startsWith("guidance:") || receipt.revision === rev) &&
-    (receipt.state === "recorded" || receipt.state === "delivered" || receipt.state === "consumed")
-  );
+  return handledByMachine(hub, key, rev);
 }
 /** Parse a persisted receipt entry, or undefined if the entry is not a valid receipt. */
 function receiptFrom(entry: any): QuietStateReceipt | undefined {
@@ -591,14 +569,14 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
   } catch {
     return failed();
   }
-  hub.receipts.set(item.key, receipt);
+  transition(hub, { type: "receipt-observed", receipt });
   return true;
 }
 /** Record delivery. If the receipt write fails, still remember it in memory: the
  * persisted message itself prevents a replay after restart. */
 function markDelivered(hub: Hub, item: Item, key = item.key): void {
   if (!appendReceipt(hub, item, "delivered"))
-    hub.receipts.set(key, deliveredReceipt(key, item, Date.now()));
+    transition(hub, { type: "receipt-observed", receipt: deliveredReceipt(key, item, Date.now()) });
   acknowledgeProducer(hub, key);
 }
 /** A failed producer write is retried when it offers the saved delivery again. */
@@ -614,8 +592,8 @@ function acknowledgeProducer(hub: Hub, key: string): void {
 }
 /** Return a not-yet-sent item to the queue, or remember it for a later retry. */
 function requeueUnsent(hub: Hub, item: Item): void {
-  if (appendReceipt(hub, item, "queued")) hub.unsent?.delete(item.key);
-  else (hub.unsent ??= new Map()).set(item.key, item);
+  const success = appendReceipt(hub, item, "queued");
+  transition(hub, { type: "requeue-written", item, success });
 }
 
 // ---------------------------------------------------------------------------
@@ -624,49 +602,11 @@ function requeueUnsent(hub: Hub, item: Item): void {
 
 /** An activity receipt at or past this item's sequence is already persisted. */
 function activityAlreadyRecorded(hub: Hub, key: string, item: Item): boolean {
-  const prior = latestReceipt(hub, key);
-  return (
-    prior?.update.activity === true &&
-    hasSequence(prior.update) &&
-    prior.update.through_sequence! >= item.data.through_sequence!
-  );
-}
-function hasActivityRetry(hub: Hub, identity: string): boolean {
-  return [...(hub.activityRetries?.values() ?? [])].some(
-    (retry) => completionIdentity(retry.data) === identity,
-  );
-}
-function hasNewerActivityRetry(hub: Hub, identity: string, sequence: number): boolean {
-  return [...(hub.activityRetries?.values() ?? [])].some(
-    (item) => completionIdentity(item.data) === identity && item.data.through_sequence! > sequence,
-  );
-}
-/** A receipt shows newer activity, or an equal-or-newer completion that was already handled. */
-function receiptSupersedes(receipt: QuietStateReceipt, identity: string, sequence: number) {
-  const update = receipt.update;
-  if (completionIdentity(update) !== identity || !hasSequence(update)) return false;
-  const newerActivity =
-    update.activity === true && receipt.state === "recorded" && update.through_sequence! > sequence;
-  const handledCompletion =
-    isCompletion(update) &&
-    (receipt.state === "consumed" || receipt.state === "delivered") &&
-    update.through_sequence! >= sequence;
-  return newerActivity || handledCompletion;
+  return activityRecordedByMachine(hub, key, item);
 }
 /** This completion is out of date and must not wake the model. */
 function completionSuperseded(hub: Hub, data: QuietUpdate): boolean {
-  if (!isCompletion(data) || !hasSequence(data)) return false;
-  const identity = completionIdentity(data);
-  // Failed persistence must not make an already-observed old generation live
-  // again. The retry high-water mark survives same-process extension reload.
-  if (hasNewerActivityRetry(hub, identity, data.through_sequence!)) return true;
-  return [...hub.receipts.values()].some((receipt) =>
-    receiptSupersedes(receipt, identity, data.through_sequence!),
-  );
-}
-function dropSupersededCompletions(hub: Hub): void {
-  for (const [key, pending] of hub.pending)
-    if (completionSuperseded(hub, pending.data)) hub.pending.delete(key);
+  return supersededByMachine(hub, data);
 }
 function retryActivity(hub: Hub): void {
   for (const [key, item] of hub.activityRetries ?? []) {
@@ -713,22 +653,33 @@ function entryTimestamp(entry: any): number | undefined {
 /** Rebuild the hub from the session log: receipts, controls, diagnostics and the queue. */
 function restore(hub: Hub, ctx: any, restarting = false) {
   const entries = sessionEntries(ctx);
-  resetForRestore(hub);
+  resetForRestore(hub, restarting ? "restart" : "reload");
+  const history: HistoryEntry[] = [];
   for (const entry of entries) {
     if (isCustomEntry(entry, DIAGNOSTIC_CUSTOM)) restoreDiagnostic(hub, entry.data);
     if (isCustomEntry(entry, CONTROL_CUSTOM) && entry.data?.v === 1)
       restoreControl(hub, entry.data);
     const receipt = receiptFrom(entry);
-    if (receipt) hub.receipts.set(receipt.key, receipt);
-    else restoreLegacyMessage(hub, entry);
+    if (receipt) history.push({ type: "receipt", receipt });
+    else
+      history.push({
+        type: "message",
+        at: entryTimestamp(entry),
+        items: (messageUpdates(entry) ?? []).filter(validUpdate).map((data) => toItem(data)),
+      });
   }
+  transition(hub, { type: "restore-history", entries: history });
   for (const receipt of hub.receipts.values()) {
-    if (restarting && receipt.state === "dispatching" && isIdleWake(receipt.update))
-      requeueUnsent(hub, toItem(receipt.update, receipt.at));
+    const restored = transition(hub, {
+      type: "restore-open",
+      receipt,
+      item: toItem(receipt.update, receipt.at),
+      restarting,
+    });
+    for (const effect of restored.effects) requeueUnsent(hub, effect.item);
     if (receipt.state === "delivered") acknowledgeProducer(hub, receipt.key);
     if (receipt.state === "consumed") hub.onDelivered?.delete(receipt.key);
     restoreGuidancePacing(hub, receipt);
-    requeueOpenReceipt(hub, receipt);
   }
   // Report sequence, not receipt time, orders child turns. Consuming an older
   // result later must not suppress a newer unseen completion after reload.
@@ -742,11 +693,10 @@ function restore(hub: Hub, ctx: any, restarting = false) {
     uncertainDispatchKeys(hub, false),
   );
 }
-function resetForRestore(hub: Hub): void {
+function resetForRestore(hub: Hub, reason: "reload" | "restart" | "branch-move"): void {
   hub.diagnostic = undefined;
   hub.retryAt = 0;
-  hub.receipts.clear();
-  hub.pending.clear();
+  transition(hub, { type: "restore-begin", reason });
   hub.inFlight.clear();
   hub.localDisabled = defaultDisabled();
   hub.guidanceDisabled = false;
@@ -771,27 +721,6 @@ function restoreControl(hub: Hub, data: any): void {
   hub.localDisabled = data.disabled;
   if (!data.disabled) hub.guidanceDisabled = false;
 }
-/**
- * Backward compatibility: pre-remediation hidden messages count as delivered and must never
- * replay.
- */
-function restoreLegacyMessage(hub: Hub, entry: any): void {
-  for (const data of messageUpdates(entry) ?? []) {
-    if (!validUpdate(data)) continue;
-    const item = toItem(data),
-      prior = hub.receipts.get(item.key);
-    // A historical message is delivery evidence, not a new delivery now.
-    // Preserve explicit receipts (including consumption), and never let an
-    // older message acknowledge a newer revision of a queued request.
-    const priorStillOpen =
-      !!prior &&
-      ["queued", "dispatching"].includes(prior.state) &&
-      prior.revision === item.revision;
-    if (prior && !priorStillOpen) continue;
-    const at = entryTimestamp(entry) ?? prior?.at ?? 0;
-    hub.receipts.set(item.key, deliveredReceipt(item.key, item, at));
-  }
-}
 /** Rebuild guidance stats and the pacing clock from guidance receipts. */
 function restoreGuidancePacing(hub: Hub, receipt: QuietStateReceipt): void {
   if (!needsGuidance(receipt.update)) return;
@@ -806,12 +735,6 @@ function restoreGuidancePacing(hub: Hub, receipt: QuietStateReceipt): void {
     hub.lastGuidanceAt = Math.min(Date.now(), receipt.at);
     hub.lastGuidanceChild = guidanceGroup(receipt.update);
   }
-}
-/** Put a queued or dispatching wake back into the pending queue. */
-function requeueOpenReceipt(hub: Hub, receipt: QuietStateReceipt): void {
-  const open = receipt.state === "queued" || receipt.state === "dispatching";
-  const wakesModel = receipt.update.requires_guidance === true || isIdleWake(receipt.update);
-  if (open && wakesModel) hub.pending.set(receipt.key, toItem(receipt.update, receipt.at));
 }
 /** Retained child notifications are operator-visible records. Routine notifications stay
  * retained only; guidance and progress wakes are re-queued until delivered/consumed. */
@@ -1037,7 +960,7 @@ function acknowledgeLoggedDispatches(hub: Hub): void {
     if (latestReceipt(hub, key)?.state === "dispatching" && hasDeliveryMessage(hub, item)) {
       // The message journal is independent delivery evidence if the receipt write fails.
       markDelivered(hub, item, key);
-      hub.pending.delete(key);
+      transition(hub, { type: "delivery-observed", item });
       if (needsGuidance(item.data)) hub.stats.guidanceDelivered++;
     }
 }
@@ -1146,35 +1069,21 @@ function adoptLegacyReceipt(hub: Hub, data: QuietUpdate, item: Item): boolean {
 // Guidance: batching and delivery
 // ---------------------------------------------------------------------------
 
-/** Can this item join the next guidance batch? While idle-decision controls are
- * pending, only controls go out. */
-function readyForGuidanceBatch(hub: Hub, item: Item, controls: boolean): boolean {
-  if (!item.data.requires_guidance || isCompletion(item.data)) return false;
-  if (latestReceipt(hub, item.key)?.state === "dispatching") return false;
-  return controls ? isControlRequest(item.data) : !hub.wakeAdmission;
-}
 /** Oldest-first, fair across workers, within the batch item and byte limits. */
 function selectBatch(hub: Hub) {
-  const out: Item[] = [];
-  const controls = controlPending(hub);
-  const candidates = [...hub.pending.values()]
-    .filter((item) => readyForGuidanceBatch(hub, item, controls))
-    .sort((a, b) => a.queuedAt - b.queuedAt);
-  for (const item of roundRobin(candidates, (i) => guidanceGroup(i.data), hub.lastGuidanceChild)) {
-    if (out.length >= MAX_BATCH_ITEMS) break;
-    const next = [...out, item];
-    if (guidanceBatchBytes(next.map((i) => i.data)) > MAX_BATCH_BYTES) {
-      if (!out.length)
-        reportFailure(
-          hub,
-          "Oversized guidance payload. Inspect exact request and dismiss or answer it",
-          [item.key],
-        );
-      continue;
-    }
-    out.push(item);
-  }
-  return out;
+  const selected = transition(hub, {
+    type: "guidance-batch",
+    admission: !!hub.wakeAdmission,
+    after: hub.lastGuidanceChild,
+    prefixBytes: { structured: bytes(GUIDANCE_PREFIX), legacy: bytes(NOTICE_GUIDANCE_PREFIX) },
+  });
+  for (const key of selected.oversizedKeys!)
+    reportFailure(
+      hub,
+      "Oversized guidance payload. Inspect exact request and dismiss or answer it",
+      [key],
+    );
+  return selected.items!;
 }
 /** Nothing should arm the guidance timer right now. */
 function guidanceTimerBlocked(hub: Hub): boolean {
@@ -1489,48 +1398,34 @@ async function claimCompletions(hub: Hub, items: Item[]): Promise<Item[]> {
 /** How much longer to wait so notices arriving close together share one wake. Zero once the
  * newest has settled for a moment, or the oldest has waited long enough. */
 function wakeSettleDelay(items: Item[], pollMs: number, now = Date.now()): number {
-  if (!items.length) return 0;
-  const newest = Math.max(...items.map((item) => item.queuedAt));
-  const oldest = Math.min(...items.map((item) => item.queuedAt));
-  const settle = newest + WAKE_SETTLE_POLLS * pollMs - now;
-  const cap = oldest + WAKE_MAX_HOLD_POLLS * pollMs - now;
-  return Math.max(0, Math.min(settle, cap));
-}
-/** Is `item` the same age or newer than `prior` for the same worker? */
-function isSameOrNewerWake(item: Item, prior: Item): boolean {
-  // Legacy reports have no sequence; retain their enqueue order. New
-  // native reports are monotonic even when reads race scheduler polling.
-  return hasSequence(prior.data) && hasSequence(item.data)
-    ? prior.data.through_sequence! <= item.data.through_sequence!
-    : prior.queuedAt <= item.queuedAt;
+  return step(
+    { pending: new Map(), receipts: new Map() },
+    {
+      type: "settle-delay",
+      items,
+      pollMs,
+      now,
+    },
+  ).waitMs!;
 }
 /** The newest pending wake per worker. Drops superseded completions from the queue. */
 function collectLatestWakes(hub: Hub): Map<string, Item> {
-  const latest = new Map<string, Item>();
-  for (const [key, item] of hub.pending) {
-    if (!isIdleWake(item.data) || latestReceipt(hub, key)?.state === "dispatching") continue;
-    if (completionSuperseded(hub, item.data)) {
-      hub.pending.delete(key);
-      continue;
-    }
-    const identity = completionIdentity(item.data);
-    // Hold even a later completion for this worker until its invalidation is
-    // durable. Other workers remain independently deliverable.
-    if (hasActivityRetry(hub, identity)) continue;
-    const prior = latest.get(identity);
-    if (!prior || isSameOrNewerWake(item, prior)) latest.set(identity, item);
-  }
-  return latest;
+  const result = transition(hub, { type: "collect-wakes" });
+  return new Map(result.items!.map((item) => [completionIdentity(item.data), item]));
 }
 /** As many wakes as fit in one message. */
 function fitCompletionBatch(latest: Map<string, Item>): Item[] {
-  const items: Item[] = [];
-  for (const item of latest.values()) {
-    const updates = [...items, item].map((i) => i.data);
-    if (items.length >= MAX_BATCH_ITEMS || completionBatchBytes(updates) > MAX_BATCH_BYTES) break;
-    items.push(item);
-  }
-  return items;
+  const items = [...latest.values()];
+  return step(
+    { pending: new Map(), receipts: new Map() },
+    {
+      type: "fit-batch",
+      items,
+      batchBytes: items
+        .slice(0, MAX_BATCH_ITEMS)
+        .map((_, index) => completionBatchBytes(items.slice(0, index + 1).map((i) => i.data))),
+    },
+  ).items!;
 }
 /** Supersede every older queued revision for a child before delivery.
  * Safe idle-only dispatch means no historical completion steers an active
@@ -1791,18 +1686,11 @@ function recordWorkerActivity(hub: Hub, data: QuietUpdate, delayMs: number): boo
     completion: false,
     requires_guidance: false,
   });
-  const retries = (hub.activityRetries ??= new Map());
-  const retry = retries.get(item.key);
-  if (retry && retry.data.through_sequence! > item.data.through_sequence!) item = retry;
-  if (activityAlreadyRecorded(hub, item.key, item)) {
-    retries.delete(item.key);
-    return true;
-  }
-  // Reserve suppression before attempting the durable write, not after.
-  retries.set(item.key, item);
+  const planned = transition(hub, { type: "activity", item });
+  if (planned.decision === "recorded") return true;
+  item = planned.effects[0].item;
   const persisted = appendReceipt(hub, item, "recorded");
-  if (persisted) retries.delete(item.key);
-  dropSupersededCompletions(hub);
+  transition(hub, { type: "activity-written", item, success: persisted });
   revokeConsumedWake(hub);
   schedule(hub, delayMs);
   return persisted;
@@ -1813,49 +1701,45 @@ function exceedsUpdateBudget(item: Item, data: QuietUpdate): boolean {
     (isIdleWake(data) && completionBatchBytes([data]) > MAX_BATCH_BYTES)
   );
 }
-/** Already queued, handled or out of date: accept without queueing again. */
-function isDuplicateUpdate(hub: Hub, item: Item, data: QuietUpdate): boolean {
-  if (completionSuperseded(hub, data) || alreadyHandled(hub, item.key, item.revision)) return true;
-  // A completion with any settled receipt is never queued again, whatever its revision.
-  if (isCompletion(data) && hasSettledReceipt(hub, item.key)) return true;
-  // Broker guidance is deduplicated by key; everything else by exact revision.
-  return data.guidance ? hub.pending.has(item.key) : isStillPending(hub, item);
-}
 /** A regular update: queue it if it may wake the model, otherwise just record it. */
 function enqueueUpdate(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
-  if (controlResolved(hub, data)) {
-    hub.stats.duplicate++;
-    return true;
-  }
-  if (disabled(hub)) {
-    hub.stats.disabled++;
-    return false;
-  }
   const item = toItem(data);
-  if (exceedsUpdateBudget(item, data))
-    throw new Error("Quiet state update exceeds its metadata budget");
-  if (isDuplicateUpdate(hub, item, data)) {
-    hub.stats.duplicate++;
-    return true;
-  }
-  if (hub.pending.size >= MAX_PENDING && !hub.pending.has(item.key)) {
-    hub.stats.dropped++;
-    reportFailure(hub, "Notification queue full. Producer must retain and retry", [item.key]);
-    schedule(hub, delayMs);
-    return false;
-  }
-  hub.stats.accepted++;
-  if (data.requires_guidance === true || isIdleWake(data)) {
-    if (!appendReceipt(hub, item, "queued")) {
+  const planned = transition(hub, {
+    type: "offer",
+    item,
+    disabled: disabled(hub),
+    oversized: exceedsUpdateBudget(item, data),
+    resolved: controlResolved(hub, data),
+  });
+  switch (planned.decision) {
+    case "duplicate":
+      hub.stats.duplicate++;
+      return true;
+    case "disabled":
+      hub.stats.disabled++;
+      return false;
+    case "oversized":
+      throw new Error("Quiet state update exceeds its metadata budget");
+    case "full":
+      hub.stats.dropped++;
+      reportFailure(hub, "Notification queue full. Producer must retain and retry", [item.key]);
       schedule(hub, delayMs);
       return false;
-    }
-    hub.pending.set(item.key, item);
-    schedule(hub, delayMs);
-    return true;
   }
-  hub.pending.delete(item.key);
-  if (!appendReceipt(hub, item, "recorded")) return false;
+  hub.stats.accepted++;
+  const effect = planned.effects[0];
+  const success = appendReceipt(hub, effect.item, effect.state);
+  const outcome = transition(hub, {
+    type: "offer-written",
+    item,
+    wake: effect.state === "queued",
+    success,
+  });
+  if (effect.state === "queued") {
+    schedule(hub, delayMs);
+    return !outcome.rejected;
+  }
+  if (!success) return false;
   hub.stats.routineRecorded++;
   refreshStatus(hub);
   return true;
@@ -2016,10 +1900,16 @@ export function installQuietState(
       });
       // Persist even when the direct result read wins the race with polling.
       // Unknown/legacy sequence numbers authorize consuming only this exact ID.
-      if (!appendReceipt(hub, target, "consumed")) return;
-      for (const [pendingKey, item] of hub.pending)
-        if (pendingKey === key || completionSuperseded(hub, item.data))
-          hub.pending.delete(pendingKey);
+      const success = appendReceipt(hub, target, "consumed");
+      if (
+        transition(hub, {
+          type: "consume-written",
+          item: target,
+          success,
+          supersede: true,
+        }).rejected
+      )
+        return;
       revokeConsumedWake(hub);
       refreshStatus(hub);
     },
@@ -2037,7 +1927,7 @@ export function installQuietState(
       const coveredByThrough =
         through === undefined || (item?.data.through_sequence ?? 0) <= through;
       if (item && coveredByThrough && appendReceipt(hub, item, "consumed")) {
-        hub.pending.delete(key);
+        transition(hub, { type: "consume-written", item, success: true, supersede: false });
         hub.onDelivered?.delete(key);
       }
       revokeConsumedWake(hub);
