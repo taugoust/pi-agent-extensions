@@ -58,6 +58,7 @@ tests=(
   workflows/goal-review-registration-machine.test.ts
   questionnaire/goal-attachments.test.mjs
   workflows/delegated-child.test.mjs
+  workflows/delegated-child-machine.test.ts
   workflows/goal-limits.test.mjs
   workflows/goal/goal-policy-machine.test.ts
   workflows/goal/goal-boundary-machine.test.ts
