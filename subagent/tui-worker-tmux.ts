@@ -114,8 +114,6 @@ export const prepareReapBudget = (manifest: Pick<TuiWorkerManifest, "verificatio
   verificationBudget(manifest) + JOB_REAP_TIMEOUT_MS + REAP_RESPONSE_MARGIN_MS;
 const NONCE = "@pi_tui_worker_nonce";
 const GROUP = "@pi_subagent_group_id";
-/** Startup status calls get longer each try, since a loaded worker answers slowly. */
-const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, WORKER_STATUS_TIMEOUT_MS];
 /** How long a failed worker gets to end after each stop step. */
 const STARTUP_STOP_GRACE_MS = 5000;
 
@@ -1275,7 +1273,7 @@ export class TuiWorkerTmux {
     for (;;) {
       switch (ready.phase) {
         case "status": {
-          const status = await this.startupStatus(manifest, ready.tries);
+          const status = await this.startupStatus(manifest, ready.statusTimeoutMs!);
           ready = apply({ type: "readyStatus", ...status });
           break;
         }
@@ -1292,7 +1290,7 @@ export class TuiWorkerTmux {
             dead: inspected.dead,
             gone: inspected.gone,
           });
-          if (ready.phase === "exited") await this.failExitedStartup(manifest, inspected);
+          if (ready.phase === "exited") await this.failExitedStartup(manifest, inspected, apply);
           break;
         }
         case "pause":
@@ -1310,14 +1308,9 @@ export class TuiWorkerTmux {
     }
   }
   /** One status call. Each try waits longer, since a loaded worker answers slowly. */
-  private async startupStatus(manifest: TuiWorkerManifest, tries: number) {
-    const step = Math.min(tries, STARTUP_STATUS_TIMEOUTS_MS.length - 1);
+  private async startupStatus(manifest: TuiWorkerManifest, timeoutMs: number) {
     try {
-      const status = await callTuiWorker(
-        manifest,
-        { operation: "status" },
-        { timeoutMs: STARTUP_STATUS_TIMEOUTS_MS[step] },
-      );
+      const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs });
       if (isRetainedWorkerStatus(status))
         return { answered: false, statusOk: false, readyForPrompts: false };
       return {
@@ -1332,14 +1325,10 @@ export class TuiWorkerTmux {
   private async failExitedStartup(
     manifest: TuiWorkerManifest,
     inspected: Awaited<ReturnType<TuiWorkerTmux["inspect"]>>,
+    apply: (event: LaunchEvent) => Readiness,
   ): Promise<never> {
     const exit = await this.startupExitDetails(manifest, inspected);
-    if (!exit.authorized)
-      throw new Error(
-        "Worker exited before control became ready. Startup diagnostics were not retained " +
-          "because pane ownership changed.",
-      );
-    const reason = exit.exitSignal ? "worker-signaled-before-ready" : "worker-exited-before-ready";
+    const reason = apply({ type: "readyExitDiagnosed", ...exit }).exitReason!;
     const presentation =
       manifest.presentation === "foreground-staged" || manifest.presentation === "background"
         ? manifest.presentation

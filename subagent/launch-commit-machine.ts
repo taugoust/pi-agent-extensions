@@ -68,8 +68,10 @@ export type Readiness = {
   deadline: number;
   inspectedAt: number;
   tries: number;
+  statusTimeoutMs?: number;
   answered: boolean;
   reportedReady: boolean;
+  exitReason?: "worker-signaled-before-ready" | "worker-exited-before-ready";
   timeoutReason?:
     | "no-ready-report"
     | "status-unanswered"
@@ -82,7 +84,8 @@ type ReadyEvent =
   | { type: "readyPoll"; now: number; reportedReady: boolean }
   | { type: "readyInspected"; now: number; dead: boolean; gone?: boolean }
   | { type: "readyPaused" }
-  | { type: "readyTimeoutDiagnosed"; trustPrompt: boolean };
+  | { type: "readyTimeoutDiagnosed"; trustPrompt: boolean }
+  | { type: "readyExitDiagnosed"; authorized: boolean; exitSignal?: number };
 export type Event =
   | { type: "authorize"; stage: Action }
   | { type: "completed"; stage: Action }
@@ -229,6 +232,7 @@ export function step(state: State, event: Event): Result {
         deadline: e.now + e.timeoutMs,
         inspectedAt: -Infinity,
         tries: 0,
+        statusTimeoutMs: 1000,
         answered: false,
         reportedReady: false,
       });
@@ -262,6 +266,20 @@ export function step(state: State, event: Event): Result {
       if (r.phase !== "inspect") return reject();
       return accept({ ...r, inspectedAt: e.now, phase: e.dead ? "exited" : "pause" });
     }
+    if (e.type === "readyExitDiagnosed") {
+      if (r.phase !== "exited" || r.exitReason) return reject();
+      if (!e.authorized)
+        return {
+          ok: false,
+          reason:
+            "Worker exited before control became ready. Startup diagnostics were not retained " +
+            "because pane ownership changed.",
+        };
+      return accept({
+        ...r,
+        exitReason: e.exitSignal ? "worker-signaled-before-ready" : "worker-exited-before-ready",
+      });
+    }
     if (e.type === "readyTimeoutDiagnosed") {
       if (r.phase !== "timeout" || r.timeoutReason) return reject();
       return accept({
@@ -276,7 +294,12 @@ export function step(state: State, event: Event): Result {
       });
     }
     if (r.phase !== "pause") return reject();
-    return accept({ ...r, phase: "status" });
+    const timeouts = [1000, 2000, 5000, 10_000];
+    return accept({
+      ...r,
+      phase: "status",
+      statusTimeoutMs: timeouts[Math.min(r.tries, timeouts.length - 1)],
+    });
   }
   if (event.type === "authorize") {
     if (state.recovery || state.readiness) return reject();

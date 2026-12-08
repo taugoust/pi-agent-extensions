@@ -100,6 +100,7 @@ test("readiness begins only after commit and cannot restart", () => {
     deadline: 30_100,
     inspectedAt: -Infinity,
     tries: 0,
+    statusTimeoutMs: 1000,
     answered: false,
     reportedReady: false,
   });
@@ -191,6 +192,73 @@ test("readiness authorizes one observation at a time and rejects all out of orde
   assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: true }).phase, "exited");
   assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: false }).inspectedAt, 20);
   assert.equal(apply("pause", { type: "readyPaused" }).phase, "status");
+});
+test("startup exit diagnostics need unchanged ownership and preserve signal diagnosis", () => {
+  const readiness: Readiness = {
+    phase: "exited",
+    started: 0,
+    timeoutMs: 1,
+    deadline: 1,
+    inspectedAt: 0,
+    tries: 1,
+    answered: false,
+    reportedReady: false,
+  };
+  const state: State = { transport: "tmux", stage: "gateReleased", readiness };
+  assert.equal(step(state, { type: "readyExitDiagnosed", authorized: false }).ok, false);
+  for (const exitSignal of [undefined, 0, 9]) {
+    const result = step(state, { type: "readyExitDiagnosed", authorized: true, exitSignal });
+    assert.ok(result.ok);
+    assert.equal(
+      result.state.readiness!.exitReason,
+      exitSignal ? "worker-signaled-before-ready" : "worker-exited-before-ready",
+    );
+    assert.equal(step(result.state, { type: "readyExitDiagnosed", authorized: true }).ok, false);
+  }
+  for (const phase of ["status", "poll", "inspect", "pause", "ready", "timeout"] as const) {
+    assert.equal(
+      step(
+        { ...state, readiness: { ...readiness, phase } },
+        { type: "readyExitDiagnosed", authorized: true },
+      ).ok,
+      false,
+    );
+  }
+  assert.equal(
+    step(
+      { transport: "tmux", stage: "gateReleased" },
+      { type: "readyExitDiagnosed", authorized: true },
+    ).ok,
+    false,
+  );
+});
+test("startup status budgets rise and remain bounded after every retry", () => {
+  for (const [tries, expected] of [
+    [1, 2000],
+    [2, 5000],
+    [3, 10_000],
+    [20, 10_000],
+  ]) {
+    const result = step(
+      {
+        transport: "tmux",
+        stage: "gateReleased",
+        readiness: {
+          phase: "pause",
+          started: 0,
+          timeoutMs: 100,
+          deadline: 100,
+          inspectedAt: 0,
+          tries,
+          answered: false,
+          reportedReady: false,
+        },
+      },
+      { type: "readyPaused" },
+    );
+    assert.ok(result.ok);
+    assert.equal(result.state.readiness!.statusTimeoutMs, expected);
+  }
 });
 test("startup needs a successful status and explicit prompt readiness", () => {
   for (const statusOk of [false, true])
