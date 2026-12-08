@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { step as executionStep } from "./execution-machine.mjs";
 import {
   lstat,
   realpath,
@@ -571,33 +572,34 @@ export class TmuxBackend implements JobProcessBackend {
     const serverStartToken = await processStartToken(serverPid);
     const readyPath = this.store.path(id, "runner-ready");
     const deadline = Date.now() + 30_000;
-    let ready:
-      | { schemaVersion: number; pid: number; startToken: string; startedAt: string }
-      | undefined;
-    while (!ready && Date.now() < deadline) {
-      try {
-        ready = JSON.parse(await readFile(readyPath, "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    let readiness: any = { status: "empty" };
+    const decideReady = (event: any) => {
+      const transition = executionStep(readiness, event);
+      if (transition.rejected) throw new Error(transition.rejected);
+      readiness = transition.state;
+      if (transition.effect === "runner-ready-error") throw new Error(readiness.startError);
+      return transition.effect;
+    };
+    let action = decideReady({ type: "start-ready-begin", panePid });
+    while (action !== "probe-runner-identity") {
+      if (action === "runner-ready-clock")
+        action = decideReady({ type: "start-ready-clock", expired: Date.now() >= deadline });
+      else if (action === "read-runner-ready") {
+        let ready;
+        try {
+          ready = JSON.parse(await readFile(readyPath, "utf8"));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        action = decideReady({ type: "start-ready-read", ready });
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        action = decideReady({ type: "start-ready-slept" });
       }
-      if (!ready) await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    if (
-      !ready ||
-      ready.schemaVersion !== 1 ||
-      ready.pid !== panePid ||
-      !Number.isSafeInteger(ready.pid) ||
-      typeof ready.startToken !== "string" ||
-      !/^linux-proc:[0-9]+$/.test(ready.startToken) ||
-      !Number.isFinite(Date.parse(ready.startedAt))
-    ) {
-      throw new Error("background-job runner did not publish a matching startup identity");
-    }
-    // Runner remains behind launch-ready until this controller validates its
-    // identity, so the token must still match a live proc entry here.
+    // Runner remains behind launch-ready until this controller validates its identity.
     const paneStartToken = await processStartToken(panePid);
-    if (paneStartToken !== ready.startToken)
-      throw new Error("background-job runner process identity changed during startup");
+    decideReady({ type: "start-ready-identity", token: paneStartToken });
     await this.run(
       ["set-option", "-p", "-t", paneId, "@pi_background_job_start_token", paneStartToken],
       false,

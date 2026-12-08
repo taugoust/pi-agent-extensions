@@ -71,32 +71,38 @@ async function waitForLaunchReady() {
   const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
   const deadline = Date.now() + 120_000;
   for (;;) {
-    try {
-      readFileSync(launchReadyPath);
-      return;
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-    try {
-      readFileSync(cancelPath);
-      throw new Error("launch was cancelled");
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-    try {
-      readFileSync(resultPath);
-      throw new Error("launch controller published a terminal result");
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-    if (Date.now() >= deadline) throw new Error("launch controller handshake timed out");
-    if (!controllerIsAlive(metadata.ownerPid, metadata.ownerToken))
-      throw new Error("launch controller exited before opening launch gate");
-    await sleep(25);
+    const probe = execution.launchProbe ?? "ready";
+    const facts =
+      probe === "controller"
+        ? { ...controllerIdentity(metadata.ownerPid), expectedToken: metadata.ownerToken }
+        : {
+            present:
+              probe === "deadline"
+                ? Date.now() >= deadline
+                : markerPresent(
+                    { ready: launchReadyPath, cancel: cancelPath, result: resultPath }[probe],
+                  ),
+          };
+    const transition = step(execution, { type: "launch-probe", probe, ...facts });
+    if (transition.rejected) throw new Error(transition.rejected);
+    execution = transition.state;
+    if (transition.effect === "launch-ready") return;
+    if (transition.effect === "launch-error") throw new Error(execution.launchError);
+    if (transition.effect === "wait-launch") await sleep(25);
   }
 }
 
-function controllerIsAlive(pid, expectedToken) {
+function markerPresent(path) {
+  try {
+    readFileSync(path);
+    return true;
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
+function controllerIdentity(pid) {
   if (process.platform === "linux") {
     try {
       const text = readFileSync(`/proc/${pid}/stat`, "utf8"),
@@ -105,16 +111,17 @@ function controllerIsAlive(pid, expectedToken) {
         .slice(close + 2)
         .trim()
         .split(/\s+/);
-      return fields[19] && `linux-proc:${fields[19]}` === expectedToken;
+      return { actualToken: fields[19] ? `linux-proc:${fields[19]}` : undefined };
     } catch {
-      return false;
+      return { unreadable: true };
     }
   }
   const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
-  return (
-    !!result.stdout?.trim() &&
-    `ps-lstart:${result.stdout.trim().replace(/\s+/g, " ")}` === expectedToken
-  );
+  return {
+    actualToken: result.stdout?.trim()
+      ? `ps-lstart:${result.stdout.trim().replace(/\s+/g, " ")}`
+      : undefined,
+  };
 }
 
 function parseEnvironment(bytes) {
@@ -343,12 +350,10 @@ try {
   tryFlush();
   renameSync(readyTemporary, runnerReadyPath);
   await waitForLaunchReady();
-  try {
-    readFileSync(cancelPath);
-    throw new Error("launch was cancelled");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
+  const guarded = step(execution, { type: "prelaunch-cancel", present: markerPresent(cancelPath) });
+  if (guarded.rejected) throw new Error(guarded.rejected);
+  execution = guarded.state;
+  if (guarded.effect === "launch-error") throw new Error(execution.launchError);
   const environment = parseEnvironment(readFileSync(environmentPath));
   // The actual tmux-created runner pane wins over the controller snapshot.
   if (process.env.TMUX) environment.TMUX = process.env.TMUX;

@@ -43,7 +43,6 @@ import {
   releasePane,
   signalPane,
   requireSamePane,
-  requireAvailablePane,
   PaneGoneError,
   type PaneObservation,
 } from "./external-pane.ts";
@@ -64,8 +63,10 @@ const MAX_RUNNING = 64;
 const MAX_RUNNING_PER_CWD = 32;
 const MAX_WAIT_MS = 12 * 60 * 60 * 1000;
 const STARTING_GRACE_MS = 30_000;
-/** How long a supervised cancel waits for AgentSH to confirm the kill before dropping it. */
-const SUPERVISED_CANCEL_MS = 5_000;
+function adoptionWithin(cwd: string, candidate: string): boolean {
+  const rel = relative(cwd, candidate);
+  return rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+}
 
 export type StartRequest = {
   command: string;
@@ -266,19 +267,6 @@ function startTicks(token: string | undefined): string {
   return match[1]!;
 }
 
-/** Refuse unless what is there now is exactly what AgentSH approved. */
-function requireApproved(
-  kind: string,
-  approved: Record<string, unknown>,
-  current: Record<string, string>,
-): void {
-  for (const [key, value] of Object.entries(current))
-    if (approved[key] !== value)
-      throw new PaneGoneError(
-        `The ${kind} changed after approval (${key}). Adopt it again to ask for a new approval`,
-      );
-}
-
 /**
  * Read a log once through the supervisor and record its identity for later reads. With read
  * leases the read also leases the log for four hours (capped at the server's maximum), so later
@@ -419,47 +407,64 @@ export class BackgroundJobManager {
     const records = await this.list(1000, false);
     await this.prune(records, async () => {});
     const excluded = await this.reconcileStartCandidates();
-    const metadata = await this.store.withSessionLock(request.sessionId ?? "", () =>
-      this.store.withLock(async (assertOwned) => {
+    let execution: any = { status: "empty" };
+    const decide = (event: any) => {
+      const transition = executionStep(execution, event);
+      if (transition.rejected) throw new Error(transition.rejected);
+      execution = transition.state;
+      return transition.effect;
+    };
+    decide({
+      type: "start-begin",
+      request: {
+        infrastructure: request.infrastructure,
+        cwd,
+        maxRunning: MAX_RUNNING,
+        maxPerCwd: MAX_RUNNING_PER_CWD,
+      },
+    });
+    const publishStartCandidate = async (id: string) => {
+      const candidate = execution.startCandidate;
+      return this.store.publishResult(
+        id,
+        result(candidate.status, candidate.exitCode, candidate.reason, candidate.signal),
+      );
+    };
+    const metadata = await this.store.withSessionLock(request.sessionId ?? "", () => {
+      decide({ type: "start-session-locked" });
+      return this.store.withLock(async (assertOwned) => {
+        decide({ type: "start-state-locked" });
         // Old creators know only State, not the index. Enumerate again while excluding them.
         const candidates = new Set([
           ...(await this.store.listIdsReadOnly()),
           ...((await this.store.readStartReservations()) ?? []),
         ]);
-        const active: JobMetadata[] = [];
-        const reservations: string[] = [];
         for (const id of candidates) {
-          // Terminal results and adoption kinds cannot become native running reservations again.
-          if (excluded.has(id)) continue;
+          if (
+            decide({ type: "start-candidate", excluded: excluded.has(id) }) === "scan-reservations"
+          )
+            continue;
           let existing: JobMetadata;
           try {
             existing = await this.store.readMetadata(id);
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+              decide({ type: "start-candidate-metadata" });
+              continue;
+            }
             throw error;
           }
           if (
-            existing.observed ||
-            existing.pane ||
-            existing.infrastructure ||
-            (await this.store.readResult(id))
+            decide({ type: "start-candidate-metadata", metadata: existing }) ===
+            "read-candidate-result"
           )
-            continue;
-          active.push(existing);
-          reservations.push(id);
+            decide({ type: "start-candidate-result", result: await this.store.readResult(id) });
         }
+        decide({ type: "start-scan-finished" });
         await assertOwned();
-        await this.store.writeStartReservations(reservations);
-        if (!request.infrastructure && active.length >= MAX_RUNNING)
-          throw new Error(`Background job limit reached (${MAX_RUNNING} running)`);
-        if (
-          !request.infrastructure &&
-          active.filter((record) => record.cwd === cwd).length >= MAX_RUNNING_PER_CWD
-        ) {
-          throw new Error(
-            `Background job limit reached for ${cwd} (${MAX_RUNNING_PER_CWD} running)`,
-          );
-        }
+        await this.store.writeStartReservations(execution.reservations);
+        if (decide({ type: "start-reservations-written" }) === "start-refused")
+          throw new Error(execution.startError);
 
         const id = `job-${randomBytes(12).toString("hex")}`;
         const supervised = request.supervised && supervisedRequest(request.supervised, request);
@@ -479,34 +484,36 @@ export class BackgroundJobManager {
           ...(request.verification ? { verification: true as const } : {}),
           ...(supervised ? { supervised: supervised.metadata } : {}),
         };
-        if (!request.infrastructure) {
-          reservations.push(id);
+        if (decide({ type: "start-allocated", metadata: reserved }) === "write-new-reservation") {
           await assertOwned();
-          await this.store.writeStartReservations(reservations);
+          await this.store.writeStartReservations(execution.reservations);
+          decide({ type: "start-new-reservation-written" });
         }
         try {
           await assertOwned();
           await this.store.create(reserved, request.command, environment, supervised?.request);
           await assertOwned();
+          decide({ type: "start-created" });
         } catch (error) {
           try {
             await assertOwned();
           } catch {
-            if (await this.store.exists(this.store.jobDir(id)))
-              await this.store
-                .publishResult(id, result("failed", 125, "Start reservation lost its state lock"))
-                .catch(() => false);
+            const outcome = decide({
+              type: "start-create-failed",
+              lockOwned: false,
+              directoryExists: await this.store.exists(this.store.jobDir(id)),
+            });
+            if (outcome === "publish-lock-failure")
+              await publishStartCandidate(id).catch(() => false);
             throw error;
           }
-          if (!request.infrastructure) {
-            reservations.pop();
-            await this.store.writeStartReservations(reservations);
-          }
+          if (decide({ type: "start-create-failed", lockOwned: true }) === "rollback-reservation")
+            await this.store.writeStartReservations(execution.reservations);
           throw error;
         }
         return reserved;
-      }),
-    );
+      });
+    });
     const id = metadata.id;
     const cancelPath = join(this.store.jobDir(id), "cancel-requested");
     let acceptingAbort = true;
@@ -530,14 +537,13 @@ export class BackgroundJobManager {
           .catch(() => undefined),
       ]);
     // A pane launched but not yet in launch.json is only this start's to close.
-    let unrecordedLaunch: JobLaunch | undefined;
     try {
-      if (signal?.aborted) {
+      if (
+        decide({ type: "start-before-launch", aborted: !!signal?.aborted }) ===
+        "abort-before-launch"
+      ) {
         onAbort();
-        await this.store.publishResult(
-          id,
-          result("cancelled", null, "start was aborted before launch", "SIGTERM"),
-        );
+        await publishStartCandidate(id);
         await removeStartArtifacts();
         throw abortError();
       }
@@ -546,58 +552,60 @@ export class BackgroundJobManager {
         infrastructure: request.infrastructure,
         name: metadata.name,
       });
-      unrecordedLaunch = launch;
+      decide({ type: "start-launched", launch });
       await this.store.writeLaunch(id, launch);
-      unrecordedLaunch = undefined;
+      decide({ type: "start-launch-written" });
       const cancelled = await this.store.readResult(id);
-      if (
-        cancelled ||
-        signal?.aborted ||
-        (await this.store.exists(join(this.store.jobDir(id), "cancel-requested")))
-      ) {
+      let launchAction = decide({
+        type: "start-launch-guard",
+        result: cancelled,
+        aborted: !!signal?.aborted,
+      });
+      if (launchAction === "read-launch-cancel")
+        launchAction = decide({
+          type: "start-launch-marker",
+          cancelled: await this.store.exists(cancelPath),
+        });
+      if (launchAction === "cancel-launch") {
         await this.backend.kill(id, launch).catch(() => undefined);
         await removeStartArtifacts();
-        if (!cancelled)
-          await this.store.publishResult(
-            id,
-            result("cancelled", null, "start was cancelled during launch", "SIGTERM"),
-          );
-        if (signal?.aborted) throw abortError();
+        if (execution.startCandidate) await publishStartCandidate(id);
+        if (decide({ type: "start-cancel-return", aborted: !!signal?.aborted }) === "throw-abort")
+          throw abortError();
         return await this.get(id);
       }
       await writeFile(join(this.store.jobDir(id), "launch-ready"), "ready\n", {
         mode: 0o600,
         flag: "wx",
       });
-      if (
-        signal?.aborted ||
-        (await this.store.exists(join(this.store.jobDir(id), "cancel-requested")))
-      ) {
+      let gateAction = decide({ type: "start-gate-opened", aborted: !!signal?.aborted });
+      if (gateAction === "read-gate-cancel")
+        gateAction = decide({
+          type: "start-gate-marker",
+          cancelled: await this.store.exists(cancelPath),
+        });
+      if (gateAction === "cancel-open-gate") {
         await this.backend.kill(id, launch).catch(() => undefined);
-        await this.store.publishResult(
-          id,
-          result("cancelled", null, "start was cancelled as its launch gate opened", "SIGTERM"),
-        );
-        if (signal?.aborted) throw abortError();
+        await publishStartCandidate(id);
+        if (decide({ type: "start-cancel-return", aborted: !!signal?.aborted }) === "throw-abort")
+          throw abortError();
         return await this.get(id);
       }
       return { metadata, launch, status: "running" };
     } catch (error) {
       // The job may have been cancelled and reaped during launch (#394).
-      if (unrecordedLaunch) await this.closeUnrecordedPane(id, unrecordedLaunch);
-      if (!(error instanceof Error && error.name === "AbortError")) {
+      let rollback = decide({
+        type: "start-launch-error",
+        abortError: error instanceof Error && error.name === "AbortError",
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      if (rollback === "close-unrecorded-pane") {
+        await this.closeUnrecordedPane(id, execution.unrecordedLaunch);
+        rollback = decide({ type: "start-unrecorded-closed" });
+      }
+      if (rollback === "publish-launch-failure") {
         await removeStartArtifacts();
-        await this.store.publishResult(
-          id,
-          result(
-            "failed",
-            125,
-            `launch failed: ${error instanceof Error ? error.message : String(error)}`.slice(
-              0,
-              1024,
-            ),
-          ),
-        );
+        await publishStartCandidate(id);
       }
       await this.releaseStartReservation(id);
       throw error;
@@ -624,14 +632,22 @@ export class BackgroundJobManager {
           const id = candidates[next++];
           try {
             const metadata = await this.store.readMetadata(id);
-            if (
-              metadata.observed ||
-              metadata.pane ||
-              metadata.infrastructure ||
-              (await this.store.readResult(id)) ||
-              (await this.get(id)).result
-            )
-              excluded.add(id);
+            let selection = executionStep(
+              { status: "empty" },
+              { type: "start-reconcile-metadata", metadata },
+            );
+            if (selection.effect === "reconcile-result")
+              selection = executionStep(selection.state!, {
+                type: "start-reconcile-result",
+                result: await this.store.readResult(id),
+              });
+            if (selection.effect === "reconcile-inspect")
+              selection = executionStep(selection.state!, {
+                type: "start-reconcile-inspected",
+                result: (await this.get(id)).result,
+              });
+            if (selection.rejected) throw new Error(selection.rejected);
+            if (selection.effect === "exclude-candidate") excluded.add(id);
           } catch (error) {
             if (error instanceof BackgroundJobNotFoundError) continue;
             // A job that cannot be checked still counts as running. It must not block
@@ -647,9 +663,14 @@ export class BackgroundJobManager {
   private async releaseStartReservation(id: string): Promise<void> {
     await this.store.withLock(async (assertOwned) => {
       const reservations = (await this.store.readStartReservations()) ?? [];
-      if (!reservations.includes(id)) return;
+      const released = executionStep(
+        { status: "empty" },
+        { type: "start-release-reservation", reservations, id },
+      );
+      if (released.rejected) throw new Error(released.rejected);
+      if (released.effect === "release-done") return;
       await assertOwned();
-      await this.store.writeStartReservations(reservations.filter((reserved) => reserved !== id));
+      await this.store.writeStartReservations(released.state!.reservations);
     });
   }
 
@@ -695,27 +716,74 @@ export class BackgroundJobManager {
     name?: string;
     gate?: AdoptionGate;
   }): Promise<JobRecord> {
-    if (
-      !request.sessionId ||
-      Buffer.byteLength(request.sessionId) > 512 ||
-      (request.name !== undefined && (!request.name.trim() || Buffer.byteLength(request.name) > 80))
-    )
-      throw new Error("Invalid pane adoption owner/name");
+    let adoptionState: any = { status: "empty" };
+    const decide = (event: any) => {
+      const transition = executionStep(adoptionState, { type: "adoption", event });
+      if (transition.rejected) {
+        if (transition.errorKind === "pane-gone") throw new PaneGoneError(transition.rejected);
+        throw new Error(transition.rejected);
+      }
+      adoptionState = transition.state;
+      return transition;
+    };
+    decide({
+      type: "request",
+      kind: "pane",
+      request: {
+        paneId: request.paneId,
+        cwd: request.cwd,
+        sessionId: request.sessionId,
+        childId: request.childId,
+        name: request.name,
+        logPath: request.logPath,
+      },
+      gated: !!request.gate,
+      hasLogPath: !!request.logPath,
+    });
     const tmux = await resolveExecutable("tmux");
     let pane = await inspectPane(tmux, request.paneId, request.socket);
     const cwd = await realpath(request.cwd);
     const currentSocket = process.env.TMUX?.split(",")[0];
-    if (
-      process.env.TMUX_PANE === pane.identity.paneId &&
-      currentSocket &&
-      (await realpath(currentSocket).catch(() => currentSocket)) === pane.identity.socket
-    )
-      throw new Error("Cannot adopt the pane hosting this Pi session");
-    await requireAvailablePane(pane);
-    const within = (value: string) => {
+    const resolvedCurrentSocket =
+      process.env.TMUX_PANE === pane.identity.paneId && currentSocket
+        ? await realpath(currentSocket).catch(() => currentSocket)
+        : undefined;
+    decide({
+      type: "pane-host",
+      currentPaneId: process.env.TMUX_PANE,
+      currentSocket: resolvedCurrentSocket,
+      paneSocket: pane.identity.socket,
+    });
+    const checkPaneAvailability = async (observation: PaneObservation) => {
+      let piPidToken: string | undefined;
+      if (observation.piPid) {
+        try {
+          piPidToken = await processStartToken(observation.piPid);
+        } catch {}
+      }
+      decide({
+        type: "pane-controller",
+        piPid: observation.piPid,
+        piPidToken,
+      });
+      const ownerProbe = decide({
+        type: "pane-owner-probe",
+        owner: observation.owner,
+        controlToken: observation.identity.controlToken,
+        currentPid: process.pid,
+      });
+      if (ownerProbe.effect === "probe-pane-owner") {
+        let ownerProcessToken: string | undefined;
+        try {
+          ownerProcessToken = await processStartToken(ownerProbe.ownerPid);
+        } catch {}
+        decide({ type: "pane-owner-result", ownerProcessToken });
+      }
+    };
+    await checkPaneAvailability(pane);
+    const withinFact = (value: string) => {
       const rel = relative(cwd, value);
-      if (rel === ".." || rel.startsWith("../") || isAbsolute(rel))
-        throw new Error("Pane and optional log must be within the delegated cwd");
+      return rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
     };
     let supervisedLog: JobMetadata["observed"] | undefined;
     // The log's read lease, kept with a new adoption and given back otherwise.
@@ -723,30 +791,96 @@ export class BackgroundJobManager {
     // Supervised adoption covers the job in the pane's foreground, not the shell around it.
     let job: { pid: number; token: string } | undefined;
     // Fail on a supervisor that can't read the log before asking for approval.
-    if (request.gate && request.logPath) request.gate.logPath(request.logPath);
-    if (request.gate && !(await this.ownsPane(pane, request.sessionId, request.childId))) {
+    if (request.gate && request.logPath) {
+      try {
+        request.gate.logPath(request.logPath);
+      } catch (error) {
+        executionStep(adoptionState, {
+          type: "adoption",
+          event: {
+            type: "pane-log-authorization",
+            authorized: false,
+            reason: error instanceof Error ? error.message : String(error),
+          },
+        });
+        throw error;
+      }
+      decide({ type: "pane-log-authorization", authorized: true });
+    }
+    const ownershipRecords = request.gate ? await this.list(1000) : [];
+    let paneAuthorization = decide({
+      type: "pane-authorization",
+      gated: !!request.gate,
+      records: ownershipRecords,
+      paneIdentity: pane.identity,
+      paneDead: pane.dead,
+      currentPid: process.pid,
+    });
+    if (paneAuthorization.effect === "probe-pane-owned-job") {
+      let currentPaneJob: { pid: number; token: string } | undefined;
+      try {
+        currentPaneJob = await foregroundJob(pane.identity.panePid);
+      } catch {}
+      paneAuthorization = decide({ type: "pane-job-owner", currentJob: currentPaneJob });
+    }
+    const needsApproval = paneAuthorization.effect === "check-pane-approval-cwd";
+    if (needsApproval) {
+      decide({
+        type: "pane-approval-cwd",
+        within: !pane.cwd || withinFact(await realpath(pane.cwd)),
+      });
+    }
+    if (needsApproval) {
       // The approval names this exact pane and job. A replaced pane or a new foreground job
       // fails the identity checks below.
-      if (pane.cwd) within(await realpath(pane.cwd));
       job = pane.dead ? undefined : await foregroundJob(pane.identity.panePid);
-      if (!job) throw new Error("The pane has no foreground job to adopt");
-      const approvedSubject = await request.gate.approve(await paneSubject(tmux, pane, job));
-      const approved = pane.identity;
+      decide({ type: "pane-approval-job", job });
+      let approvedSubject: Record<string, unknown>;
+      try {
+        approvedSubject = await request.gate!.approve(await paneSubject(tmux, pane, job!));
+      } catch (error) {
+        executionStep(adoptionState, {
+          type: "adoption",
+          event: {
+            type: "pane-approval-refused",
+            reason: error instanceof Error ? error.message : String(error),
+          },
+        });
+        throw error;
+      }
+      const approvedPane = pane.identity;
       pane = await inspectPane(tmux, request.paneId, request.socket);
-      requireSamePane(approved, pane);
-      if (!pane.dead && !pane.identity.paneToken)
-        throw new PaneGoneError("Pane process identity changed after approval");
-      await requireSameJob({ ...pane.identity, job });
-      // The pane and job there now are exactly the ones AgentSH approved.
-      const current = await foregroundJob(pane.identity.panePid);
-      requireApproved("pane", approvedSubject, {
-        tmux_socket: pane.identity.socket,
-        pane_id: pane.identity.paneId,
-        pane_start: startTicks(pane.identity.paneToken),
-        pid: String(current?.pid ?? ""),
-        start_token: startTicks(current?.token),
+      let paneIdentity = executionStep(adoptionState, {
+        type: "adoption",
+        event: {
+          type: "pane-recheck",
+          approvedPane,
+          currentPane: pane.identity,
+          paneDead: pane.dead,
+        },
       });
-      await requireAvailablePane(pane);
+      if (paneIdentity.rejected) throw new PaneGoneError(paneIdentity.rejected);
+      adoptionState = paneIdentity.state;
+      const firstJob = pane.dead ? undefined : await foregroundJob(pane.identity.panePid);
+      const firstJobCheck = executionStep(adoptionState, {
+        type: "adoption",
+        event: { type: "pane-job-rechecked", approvedJob: job, firstJob },
+      });
+      if (firstJobCheck.rejected) throw jobEnded();
+      adoptionState = firstJobCheck.state;
+      const current = pane.dead ? undefined : await foregroundJob(pane.identity.panePid);
+      const approval = executionStep(adoptionState, {
+        type: "adoption",
+        event: {
+          type: "pane-approved",
+          currentPane: pane.identity,
+          currentJob: current,
+          approvedSubject,
+        },
+      });
+      if (approval.rejected) throw new PaneGoneError(approval.rejected);
+      adoptionState = approval.state;
+      await checkPaneAvailability(pane);
       if (request.logPath)
         ({ observed: supervisedLog, lease } = await openSupervisedLog(
           request.gate,
@@ -761,13 +895,14 @@ export class BackgroundJobManager {
       try {
         const metadata = await this.store.readMetadata(id);
         const launch = await this.store.readLaunch(id);
-        if (
-          (metadata.pane?.socket === pane.identity.socket &&
-            metadata.pane.paneId === pane.identity.paneId) ||
-          ((launch?.socketPath ?? this.store.socketPath) === pane.identity.socket &&
-            launch?.paneId === pane.identity.paneId)
-        )
-          sessionIds.add(metadata.sessionId ?? "");
+        const candidate = decide({
+          type: "pane-lock-candidate",
+          metadata,
+          launch,
+          paneIdentity: pane.identity,
+          defaultSocket: this.store.socketPath,
+        });
+        if (candidate.sessionId !== undefined) sessionIds.add(candidate.sessionId);
       } catch {
         // Ignore records that cannot identify this pane.
       }
@@ -777,51 +912,35 @@ export class BackgroundJobManager {
     const adoption: Promise<JobRecord> = this.withSessionLocks([...sessionIds], () =>
       this.store.withPaneLock(paneLockKey, async (assertOwned) => {
         // An ended supervised adoption doesn't stand in for the job approved now.
-        const records = (await this.list(1000)).filter((r) => !(request.gate && r.result));
-        const existing =
-          records.find(
-            (r) =>
-              r.metadata.pane?.socket === pane.identity.socket &&
-              r.metadata.pane?.paneId === pane.identity.paneId,
-          ) ??
-          records.find(
-            (r) =>
-              (r.launch?.socketPath ?? this.store.socketPath) === pane.identity.socket &&
-              r.launch?.paneId === pane.identity.paneId &&
-              r.launch.panePid === pane.identity.panePid,
-          );
-        if (existing && !sessionIds.has(existing.metadata.sessionId ?? ""))
-          throw new Error("Pane owner changed during adoption. Retry the adoption.");
-        if (existing?.metadata.pane) requireSamePane(existing.metadata.pane, pane);
-        else if (
-          existing?.launch &&
-          !pane.dead &&
-          existing.launch.paneStartToken !== pane.identity.paneToken
-        )
-          throw new PaneGoneError("Saved native pane process identity changed");
-        within(await realpath(pane.cwd || existing?.metadata.cwd || ""));
-        if (existing) {
-          let liveOwner: string | undefined;
-          try {
-            liveOwner = await processStartToken(existing.metadata.ownerPid);
-          } catch {}
-          if (
-            existing.metadata.ownerPid !== process.pid &&
-            liveOwner &&
-            (!existing.metadata.ownerToken || liveOwner === existing.metadata.ownerToken)
-          )
-            throw new Error("Pane is managed by another live Pi session");
-          if (
-            request.childId &&
-            existing.metadata.sessionId === request.sessionId &&
-            existing.metadata.childId !== request.childId
-          )
-            throw new Error("Pane belongs to another task in this session");
-          if (
-            existing.metadata.sessionId === request.sessionId &&
-            existing.metadata.ownerPid === process.pid
-          )
-            return existing;
+        const records = await this.list(1000);
+        const deduplication = decide({
+          type: "pane-deduplication",
+          records,
+          excludeCompleted: !!request.gate,
+          paneIdentity: pane.identity,
+          paneDead: pane.dead,
+          defaultSocket: this.store.socketPath,
+          lockedSessions: [...sessionIds],
+        });
+        const existing = deduplication.record as JobRecord | undefined;
+        const existingCwd = await realpath(pane.cwd || existing?.metadata.cwd || "");
+        const cwdDecision = decide({ type: "pane-cwd", within: withinFact(existingCwd) });
+        if (cwdDecision.effect === "create-pane") {
+          // Continue with a new adopted pane record below.
+        } else {
+          let liveOwnerToken: string | undefined;
+          if (existing) {
+            try {
+              liveOwnerToken = await processStartToken(existing.metadata.ownerPid);
+            } catch {}
+          }
+          const ownerDecision = decide({
+            type: "pane-owner",
+            lockedSessions: [...sessionIds],
+            currentPid: process.pid,
+            liveOwnerToken,
+          });
+          if (ownerDecision.effect === "return-existing") return existing!;
           const metadata = {
             ...existing.metadata,
             sessionId: request.sessionId,
@@ -831,8 +950,7 @@ export class BackgroundJobManager {
           };
           return await this.store.withJobLock(metadata.id, async (assertJobOwned) => {
             const current = await this.store.readMetadata(metadata.id);
-            if (JSON.stringify(current) !== JSON.stringify(existing.metadata))
-              throw new Error("Pane owner changed during adoption. Retry the adoption.");
+            decide({ type: "pane-update-record", current });
             if (metadata.pane) {
               await assertOwned();
               await assertJobOwned();
@@ -849,10 +967,14 @@ export class BackgroundJobManager {
         let observed: JobMetadata["observed"] = supervisedLog;
         if (request.logPath && !request.gate) {
           const logPath = await realpath(request.logPath);
-          within(logPath);
+          decide({ type: "pane-log-path", within: withinFact(logPath) });
           const info = await lstat(logPath);
-          if (!info.isFile() || info.uid !== process.getuid?.())
-            throw new Error("Log must be a same-user regular file");
+          decide({
+            type: "pane-log-facts",
+            uid: info.uid,
+            currentUid: process.getuid?.(),
+            regular: info.isFile(),
+          });
           observed = {
             pid: pane.identity.panePid,
             startToken: pane.identity.paneToken ?? "(ended pane)",
@@ -912,59 +1034,114 @@ export class BackgroundJobManager {
     name?: string;
     gate?: AdoptionGate;
   }): Promise<JobRecord> {
-    if (process.platform !== "linux" || !Number.isSafeInteger(request.pid) || request.pid < 1)
-      throw new Error("adopt requires a Linux process identity");
+    let adoptionState: any = { status: "empty" };
+    const decide = (event: any) => {
+      const transition = executionStep(adoptionState, { type: "adoption", event });
+      if (transition.rejected) throw new Error(transition.rejected);
+      adoptionState = transition.state;
+      return transition;
+    };
+    decide({
+      type: "request",
+      kind: "process",
+      request: {
+        pid: request.pid,
+        logPath: request.logPath,
+        cwd: request.cwd,
+        sessionId: request.sessionId,
+        childId: request.childId,
+        name: request.name,
+      },
+      linux: process.platform === "linux",
+      gated: !!request.gate,
+      hasLogPath: !!request.logPath,
+    });
     const cwd = await realpath(request.cwd);
     const gate = request.gate;
     // In a supervised session the log is only read through AgentSH, never on the host.
-    const logPath = gate ? gate.logPath(request.logPath) : await realpath(request.logPath);
-    const processCwd = await realpath(`/proc/${request.pid}/cwd`);
-    for (const candidate of gate ? [processCwd] : [logPath, processCwd]) {
-      const rel = relative(cwd, candidate);
-      if (rel === ".." || rel.startsWith("../") || isAbsolute(rel))
-        throw new Error("Adopted process and log must be within the delegated cwd");
+    let logPath: string;
+    if (gate) {
+      try {
+        logPath = gate.logPath(request.logPath);
+      } catch (error) {
+        executionStep(adoptionState, {
+          type: "adoption",
+          event: {
+            type: "process-log-authorization",
+            authorized: false,
+            reason: error instanceof Error ? error.message : String(error),
+          },
+        });
+        throw error;
+      }
+      decide({ type: "process-log-authorization", authorized: true });
+    } else {
+      logPath = await realpath(request.logPath);
     }
+    const processCwd = await realpath(`/proc/${request.pid}/cwd`);
+    decide({
+      type: "process-paths",
+      processWithin: adoptionWithin(cwd, processCwd),
+      logWithin: !!gate || adoptionWithin(cwd, logPath),
+    });
     const owner = await lstat(`/proc/${request.pid}`);
     const log = gate ? undefined : await lstat(logPath);
-    if (
-      owner.uid !== process.getuid?.() ||
-      (log && (log.uid !== process.getuid?.() || !log.isFile()))
-    )
-      throw new Error("Adoption requires same-user process and regular log");
+    decide({
+      type: "process-facts",
+      ownerUid: owner.uid,
+      currentUid: process.getuid?.(),
+      logStat: log && { uid: log.uid, regular: log.isFile() },
+      supervised: !!gate,
+    });
     const startToken = await processStartToken(request.pid);
     let supervisedLog: JobMetadata["observed"] | undefined;
     let lease: ReadLeaseState | undefined;
     if (gate) {
       // Only this Pi process's own live adoption is reused without a new approval.
-      const existing = (await this.list(1000)).find(
-        (r) =>
-          !r.result &&
-          r.metadata.ownerPid === process.pid &&
-          r.metadata.sessionId === request.sessionId &&
-          r.metadata.childId === request.childId &&
-          r.metadata.observed?.pid === request.pid &&
-          r.metadata.observed?.startToken === startToken &&
-          r.metadata.observed?.logPath === logPath,
-      );
-      if (existing) return existing;
-      const description = await describeProcess(request.pid);
-      const approvedSubject = await gate.approve({
-        kind: "process",
-        summary: `Let Pi check that pid ${request.pid} is alive and read its log through AgentSH`,
-        subject: {
-          pid: String(request.pid),
-          start_token: startTicks(startToken),
-          cmdline: redactCommandLine(description.commandLine),
-          cwd: description.cwd || processCwd,
-          log_path: logPath,
-        },
+      const reuse = decide({
+        type: "process-reuse",
+        records: await this.list(1000),
+        currentPid: process.pid,
+        startToken,
+        logPath,
       });
-      if ((await processStartToken(request.pid)) !== startToken)
-        throw new Error("Process identity changed during adoption");
-      requireApproved("process", approvedSubject, {
-        pid: String(request.pid),
-        start_token: startTicks(await processStartToken(request.pid)),
-        log_path: logPath,
+      if (reuse.effect === "return-existing") return reuse.record;
+      const description = await describeProcess(request.pid);
+      let approvedSubject: Record<string, unknown>;
+      try {
+        approvedSubject = await gate.approve({
+          kind: "process",
+          summary: `Let Pi check that pid ${request.pid} is alive and read its log through AgentSH`,
+          subject: {
+            pid: String(request.pid),
+            start_token: startTicks(startToken),
+            cmdline: redactCommandLine(description.commandLine),
+            cwd: description.cwd || processCwd,
+            log_path: logPath,
+          },
+        });
+      } catch (error) {
+        executionStep(adoptionState, {
+          type: "adoption",
+          event: {
+            type: "process-approval-refused",
+            reason: error instanceof Error ? error.message : String(error),
+          },
+        });
+        throw error;
+      }
+      const firstApprovalToken = await processStartToken(request.pid);
+      decide({
+        type: "process-approval-identity",
+        originalToken: startToken,
+        firstToken: firstApprovalToken,
+      });
+      const approvedSubjectToken = await processStartToken(request.pid);
+      const approval = decide({
+        type: "process-approved",
+        currentToken: approvedSubjectToken,
+        approvedSubject,
+        logPath,
       });
       ({ observed: supervisedLog, lease } = await openSupervisedLog(
         gate,
@@ -978,15 +1155,13 @@ export class BackgroundJobManager {
       request.sessionId,
       async (assertOwned) => {
         const records = await this.list(1000);
-        const existing = records.find(
-          (r) =>
-            r.metadata.sessionId === request.sessionId &&
-            r.metadata.childId === request.childId &&
-            r.metadata.observed?.pid === request.pid &&
-            r.metadata.observed?.startToken === startToken &&
-            r.metadata.observed?.logPath === logPath,
-        );
-        if (existing) return existing;
+        const deduplication = decide({
+          type: "process-deduplication",
+          records,
+          startToken,
+          logPath,
+        });
+        if (deduplication.effect === "return-existing") return deduplication.record;
         const metadata: JobMetadata = {
           schemaVersion: 1,
           id: `job-${randomBytes(12).toString("hex")}`,
@@ -1008,8 +1183,12 @@ export class BackgroundJobManager {
         };
         // shell remains nonempty for compatibility with the existing metadata schema.
         metadata.shell = "(external)";
-        if ((await processStartToken(request.pid)) !== startToken)
-          throw new Error("Process identity changed during adoption");
+        decide({
+          type: "process-cwd",
+          expectedToken: startToken,
+          currentToken: await processStartToken(request.pid),
+          within: adoptionWithin(cwd, processCwd),
+        });
         const adopted = executionStep({ status: "empty" }, { type: "adopt-process", metadata });
         if (adopted.rejected) throw new Error(adopted.rejected);
         await assertOwned();
@@ -1683,35 +1862,6 @@ export class BackgroundJobManager {
     };
   }
 
-  /** Whether this session already manages the pane, so re-adopting needs no new approval. */
-  private async ownsPane(
-    pane: PaneObservation,
-    sessionId: string,
-    childId?: string,
-  ): Promise<boolean> {
-    const existing = (await this.list(1000)).find(
-      (r) =>
-        !r.result &&
-        r.metadata.pane?.socket === pane.identity.socket &&
-        r.metadata.pane?.paneId === pane.identity.paneId,
-    );
-    // The parent and each child approve their own adoptions.
-    if (
-      !existing?.metadata.pane ||
-      existing.metadata.sessionId !== sessionId ||
-      existing.metadata.ownerPid !== process.pid ||
-      existing.metadata.childId !== childId
-    )
-      return false;
-    try {
-      requireSamePane(existing.metadata.pane, pane);
-      await requireSameJob(existing.metadata.pane);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   async wait(
     id: string,
     timeoutMs = 1000,
@@ -1766,44 +1916,49 @@ export class BackgroundJobManager {
 
   async cancel(id: string): Promise<JobRecord> {
     const record = await this.get(id);
-    if (record.metadata.pane?.job) {
-      if (record.result) return record;
-      const tmux = await resolveExecutable("tmux");
-      await this.cachePane(record.metadata, tmux).catch(() => undefined);
-      await cancelJob(tmux, record.metadata.pane);
+    let cancellation: any = { status: "empty" };
+    const decide = (event: any) => {
+      const transition = executionStep(cancellation, event);
+      if (transition.rejected) throw new Error(transition.rejected);
+      cancellation = transition.state;
+      return transition.effect;
+    };
+    const publishCancellation = async () => {
+      const candidate = cancellation.candidate;
       await this.store.publishResult(
         id,
-        result(
-          "cancelled",
-          null,
-          "The adopted foreground job was cancelled. The pane and its shell keep running",
-        ),
+        result(candidate.status, candidate.exitCode, candidate.reason, candidate.signal),
       );
-      await releasePane(tmux, record.metadata.pane).catch(() => undefined);
-      return await this.get(id);
-    }
-    if (record.metadata.pane) {
-      if (record.result) return record;
+    };
+    const target = decide({ type: "cancel-begin", record });
+    if (target === "return-record") return record;
+    if (target === "cancel-job") {
       const tmux = await resolveExecutable("tmux");
       await this.cachePane(record.metadata, tmux).catch(() => undefined);
-      await cancelPane(tmux, record.metadata.pane);
-      await this.store.publishResult(
-        id,
-        result(
-          "cancelled",
-          null,
-          "The adopted tmux pane was cancelled and retained for inspection. Explicit reap closes " +
-            "it. Independently detached work is outside that pane",
-        ),
-      );
+      await cancelJob(tmux, record.metadata.pane!);
+      decide({ type: "cancel-adopted-signalled" });
+      await publishCancellation();
+      await releasePane(tmux, record.metadata.pane!).catch(() => undefined);
       return await this.get(id);
     }
-    if (record.metadata.observed)
-      throw new Error("Adopted jobs are observation-only. No cancellation authority was acquired");
-    if (record.result) {
-      if (record.status === "lost" && (await this.commandProcess(id))) {
+    if (target === "cancel-pane") {
+      const tmux = await resolveExecutable("tmux");
+      await this.cachePane(record.metadata, tmux).catch(() => undefined);
+      await cancelPane(tmux, record.metadata.pane!);
+      decide({ type: "cancel-adopted-signalled" });
+      await publishCancellation();
+      return await this.get(id);
+    }
+    if (target === "probe-lost-process") {
+      if (
+        decide({ type: "cancel-lost-process", alive: !!(await this.commandProcess(id)) }) ===
+        "kill-lost-process"
+      ) {
         await this.signalCommandProcess(id, "SIGKILL");
-        if (await this.commandProcess(id))
+        if (
+          decide({ type: "cancel-lost-killed", alive: !!(await this.commandProcess(id)) }) ===
+          "lost-kill-failed"
+        )
           throw new Error(`Failed to terminate lost background job ${id}`);
       }
       return record;
@@ -1814,15 +1969,17 @@ export class BackgroundJobManager {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    if (!record.launch) {
-      const cancelled = result("cancelled", null, "cancelled before launch", "SIGTERM");
-      await this.store.publishResult(id, cancelled);
+    const markerOutcome = decide({ type: "cancel-marker-written" });
+    if (markerOutcome === "publish-cancel") await publishCancellation();
+    if (markerOutcome === "publish-cancel" || markerOutcome === "get-record")
       return await this.get(id);
-    }
     try {
-      await this.backend.signal(id, record.launch, "SIGTERM");
+      await this.backend.signal(id, record.launch!, "SIGTERM");
+      decide({ type: "cancel-term-signalled", succeeded: true });
     } catch {
+      decide({ type: "cancel-term-signalled", succeeded: false });
       await this.signalCommandProcess(id, "SIGTERM");
+      decide({ type: "cancel-command-term-signalled" });
     }
     const settled = async (milliseconds: number) => {
       const deadline = Date.now() + milliseconds;
@@ -1832,20 +1989,30 @@ export class BackgroundJobManager {
       }
       return false;
     };
-    if (await settled(2000)) return await this.get(id);
-    if (record.metadata.supervised) {
+    let escalation = decide({
+      type: "cancel-settled",
+      settled: await settled(cancellation.waitMilliseconds),
+    });
+    if (escalation === "get-record") return await this.get(id);
+    if (escalation === "request-supervised-kill") {
       // SIGUSR2 makes the client cancel the request, and AgentSH kills the command's group.
       // Killing the client below only drops its connection, which AgentSH also treats as cancel.
-      await this.backend.requestKill?.(id, record.launch).catch(() => undefined);
-      if (await settled(SUPERVISED_CANCEL_MS)) return await this.get(id);
+      await this.backend.requestKill?.(id, record.launch!).catch(() => undefined);
+      decide({ type: "cancel-supervised-requested" });
+      escalation = decide({
+        type: "cancel-settled",
+        settled: await settled(cancellation.waitMilliseconds),
+      });
+      if (escalation === "get-record") return await this.get(id);
     }
     await this.signalCommandProcess(id, "SIGKILL");
-    await this.backend.kill(id, record.launch).catch(() => undefined);
-    if (await this.commandProcess(id)) throw new Error(`Failed to terminate background job ${id}`);
-    await this.store.publishResult(
-      id,
-      result("cancelled", null, "cancelled by background_job", "SIGKILL"),
-    );
+    await this.backend.kill(id, record.launch!).catch(() => undefined);
+    if (
+      decide({ type: "cancel-native-killed", alive: !!(await this.commandProcess(id)) }) ===
+      "native-kill-failed"
+    )
+      throw new Error(`Failed to terminate background job ${id}`);
+    await publishCancellation();
     return await this.get(id);
   }
 

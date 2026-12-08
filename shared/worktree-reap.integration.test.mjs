@@ -227,6 +227,23 @@ test("authenticated idle coordinator can reap its own current root checkout", as
       process.chdir(originalCwd);
     }
   }));
+test("reap preserves a separate linked harness checkout", async () =>
+  fixture(async (root, records) => {
+    const harness = join(root, "harness");
+    await git(["worktree", "add", "-b", "harness", harness], records[0].repo);
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(harness);
+      const request = req(records);
+      request.context.cwd = harness;
+      const report = await reapOwnedWorktrees(request);
+      assert.equal(report.removed.length, 3);
+      assert.equal(await fs.readFile(join(harness, "tracked"), "utf8"), "fixture\n");
+      assert.equal((await git(["rev-parse", "--show-toplevel"], harness)).trim(), harness);
+    } finally {
+      process.chdir(originalCwd);
+    }
+  }));
 test("reap accepts NFS device changes for current and legacy identities", async () => {
   await fixture(async (root, records) =>
     withNfsStatfs(root, async () => {
