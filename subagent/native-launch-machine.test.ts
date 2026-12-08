@@ -256,6 +256,7 @@ test("confirm, expire and fail require eligible launch records", () => {
   allowed("expire", { launching: true, deadlinePassed: true });
   refused("expire", { launching: true, deadlinePassed: false });
   refused("expire", { launching: false, deadlinePassed: true });
+  refused("timeoutPath", { launching: false, epochCurrent: true });
   assert.equal(
     step(
       {},
