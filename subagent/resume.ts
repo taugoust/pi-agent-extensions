@@ -185,6 +185,18 @@ export class NativeTaskStore {
     }
   }
   get(owner: string, id: string): NativeTaskRecord {
+    try {
+      return this.readRecord(owner, id);
+    } catch (error) {
+      const result = step(undefined, {
+        type: "invalid",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (result.error) throw error;
+      throw new Error("Invalid boundary observation was accepted");
+    }
+  }
+  private readRecord(owner: string, id: string): NativeTaskRecord {
     const file = join(this.dir(id), "state.json");
     let r: NativeTaskRecord;
     try {
@@ -329,8 +341,8 @@ export class NativeTaskStore {
     }
   }
   async beginResume(owner: string, id: string, childId: string): Promise<NativeTaskRecord> {
-    if (!/^subagent-child-[0-9a-f]{24}$/.test(childId))
-      throw new Error("Invalid successor child identity");
+    const admission = step(undefined, { type: "admit-resume", childId });
+    if (admission.error) throw new Error(admission.error);
     return await this.lock(id, () => {
       const r = this.get(owner, id);
       const sessionValid = this.verifySession(r);
