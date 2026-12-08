@@ -21,6 +21,7 @@ sources=(
   subagent/profiles.ts
   subagent/profiles.test.ts
   shared/session-routing.ts
+  shared/session-routing-machine.ts
   shared/subagent-routing.ts
   shared/account-controls.ts
   shared/session-routing.test.ts
@@ -282,6 +283,7 @@ runtimeTests=(
   subagent/group-retention.test.ts
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts
+  shared/worker-job-cleanup-machine.test.ts
   subagent/native-owner-lock.test.ts
   subagent/native-owner-lease.test.ts
   shared/worktree-lock.test.mjs

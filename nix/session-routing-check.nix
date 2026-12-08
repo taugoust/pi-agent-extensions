@@ -4,6 +4,7 @@ pkgs.runCommand "pi-session-routing-check"
     nativeBuildInputs = [
       pkgs.nodejs
       pkgs.typescript
+      pkgs.git
     ];
   }
   ''

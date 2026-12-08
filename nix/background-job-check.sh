@@ -20,10 +20,13 @@ copy_sources() {
 subagent_sources=(
   readonly-job-ancestry.test.ts tui-worker-store.ts acceptance.ts managed-goal.ts goal-policy.ts
   verification-machine.ts verification-output.ts
+  worker-turn-machine.ts continuation-budget-machine.ts worker-interactions-machine.ts outcome.ts
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
+  task-interactions.ts foreground-tasks.ts tool-presentation.ts
   agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
+  worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
@@ -82,6 +85,7 @@ tsc \
   "$srcdir/background-job/types.ts" \
   "$srcdir/background-job/terminal-helper.ts" \
   "$srcdir/shared/agentsh-mode.ts" \
+  "$srcdir/shared/worker-job-cleanup-machine.test.ts" \
   "$srcdir/shared/quiet-state.test.ts" \
   "$srcdir/shared/quiet-state-machine.test.ts" \
   "$srcdir/shared/quiet-state-control-machine.test.ts" \
@@ -92,6 +96,7 @@ tsc \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 node --test "$outdir/shared/verification-worker.test.js"
+node --test "$outdir/shared/worker-job-cleanup-machine.test.js"
 background_tests=(
   completion-manager-machine.mjs completion-manager-machine.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs

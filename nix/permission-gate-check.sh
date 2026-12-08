@@ -5,6 +5,8 @@ workdir="$TMPDIR/permission-gate-check"
 mkdir -p "$workdir/src/permission-gate" "$workdir/src/shared" "$workdir/out"
 cp "$src"/permission-gate/index.ts "$workdir/src/permission-gate/index.ts"
 cp "$src"/permission-gate/settings.ts "$workdir/src/permission-gate/settings.ts"
+cp "$src"/permission-gate/wire-machine.ts "$workdir/src/permission-gate/"
+cp "$src"/permission-gate/wire-machine.test.ts "$workdir/src/permission-gate/"
 cp "$src"/shared/extension-defaults.ts "$workdir/src/shared/extension-defaults.ts"
 mkdir -p "$workdir/out/shared"
 cp "$src"/shared/extension-config-manifest.json "$workdir/out/shared/extension-config-manifest.json"
@@ -19,6 +21,7 @@ printf '%s\n' '{"type":"module"}' >"$workdir/src/package.json"
 sources=(
   "$workdir/src/permission-gate/index.ts"
   "$workdir/src/permission-gate/settings.ts"
+  "$workdir/src/permission-gate/wire-machine.test.ts"
   "$workdir/src/shared/extension-defaults.ts"
   "$workdir/src/shared/agentsh-mode.ts"
   "$workdir/src/shared/bash-command-transform.ts"
@@ -48,5 +51,6 @@ export PI_CODING_AGENT_DIR="$workdir/agent"
 mkdir -p "$PI_CODING_AGENT_DIR"
 export NODE_OPTIONS="--import=$workdir/fixture-hooks.mjs"
 node --test out/shared/subagent-permission-machine.test.js
+node --test out/permission-gate/wire-machine.test.js
 node test.mjs
 touch "$out"

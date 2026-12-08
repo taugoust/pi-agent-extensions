@@ -1,5 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import type { TuiWorkerJobParams } from "./tui-worker-protocol.ts";
+import type { JobRecord } from "../background-job/types.ts";
+import { initial as cleanupInitial, step as cleanupStep } from "./worker-job-cleanup-machine.ts";
 
 /** Trusted in-process controller, permanently bound to the actual local Pi
  * session. Never accepts a model-selected session or delegated owner override. */
@@ -20,13 +22,11 @@ export function isWorkerOwnedActiveJob(
   sessionId: string,
 ): boolean {
   return (
-    record.metadata.sessionId === sessionId &&
-    !record.metadata.infrastructure &&
-    !record.metadata.verification &&
-    !record.metadata.observed &&
-    !record.metadata.pane &&
-    !record.result &&
-    (record.status === "running" || record.status === "starting")
+    cleanupStep(cleanupInitial("session", sessionId), {
+      type: "inventory",
+      mode: "active",
+      records: [record as JobRecord],
+    }).ids.length > 0
   );
 }
 
@@ -35,9 +35,10 @@ export function isConfirmedWorkerJobStopped(record: {
   result?: { status: string };
 }): boolean {
   return (
-    !!record.result &&
-    record.status === record.result.status &&
-    ["cancelled", "completed", "failed"].includes(record.status)
+    cleanupStep(cleanupInitial("environment"), {
+      type: "stopped",
+      record,
+    }).effect === "confirmed"
   );
 }
 
@@ -57,7 +58,11 @@ export function countOwnedActiveJobs(
   }>,
   sessionId: string,
 ): number {
-  return records.filter((record) => isWorkerOwnedActiveJob(record, sessionId)).length;
+  return cleanupStep(cleanupInitial("session", sessionId), {
+    type: "inventory",
+    mode: "active",
+    records: records as JobRecord[],
+  }).ids.length;
 }
 
 export type LocalJobController = {
