@@ -10,6 +10,8 @@ export type FinishInfo = {
   execution?: string;
 };
 export type Event =
+  | { type: "admit-resume"; childId: string }
+  | { type: "invalid"; error: string }
   | { type: "create"; record: NativeTaskRecord }
   | { type: "read"; owner: string; taskId: string }
   | { type: "bind"; childId: string; pid: number; token?: string }
@@ -39,6 +41,11 @@ export type Result = { state: State; save: boolean; error?: string };
 export function step(state: State, event: Event): Result {
   const r = state ? structuredClone(state) : undefined;
   const reject = (error: string, save = false): Result => ({ state: r, save, error });
+  if (event.type === "invalid") return reject(event.error);
+  if (event.type === "admit-resume")
+    return /^subagent-child-[0-9a-f]{24}$/.test(event.childId)
+      ? { state: r, save: false }
+      : reject("Invalid successor child identity");
   if (event.type === "create") return { state: structuredClone(event.record), save: true };
   if (!r) return reject("Unknown task_id");
   if (event.type === "read") {

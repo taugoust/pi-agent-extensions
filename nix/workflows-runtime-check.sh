@@ -35,6 +35,10 @@ tests=(
   workflows/worktree/session-machine.test.ts
   workflows/worktree/session.test.ts
   workflows/worktree/operation-machine.test.ts
+  workflows/worktree/command-machine.test.ts
+  workflows/worktree/command-runtime.test.ts
+  workflows/worktree/add-machine.test.ts
+  workflows/worktree/add-flow.test.ts
   workflows/delegated-goals.test.ts
   workflows/delegated-goal-machine.test.ts
   workflows/delegated-goal-control.test.ts
