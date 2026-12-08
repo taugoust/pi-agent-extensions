@@ -108,6 +108,28 @@ module scenarios {
       .then(move("goalComplete", canComplete(s), doComplete(s)))
       .expect(s.goal.status == GoalComplete and safety)
 
+  // #596: the owner finished and notified its parent, but the child's completion was
+  // undeliverable. Automatic reap settles the child first and then its owner.
+  run autoReapDescendantsAfterOwnerFinishesTest =
+    init
+      .then(move("fixture", true, s
+        .with("goal", s.goal.with("status", GoalCleared))
+        .with("attempts", s.attempts
+          .put(c1, {
+            phase: Stopped, proc: false, gate: true, outcome: Delivered, runNo: 1,
+            verified: 0, notified: 1, sealed: true, owner: Root,
+          })
+          .put(b1, {
+            phase: Stopped, proc: false, gate: true, outcome: Delivered, runNo: 1,
+            verified: 0, notified: 0, sealed: true, owner: ByAttempt(c1),
+          })
+        )
+      ))
+      .expect(canAutoReapDescendant(s, b1) and not(canAutoReap(s, c1)))
+      .then(move("autoReap", canAutoReapDescendant(s, b1), doAutoReap(s, b1)))
+      .then(move("autoReap", canAutoReap(s, c1), doAutoReap(s, c1)))
+      .expect(phaseOf(s, b1) == Reaped and phaseOf(s, c1) == Reaped and safety)
+
   // A coordinator dies while its worker runs. The orphan stops itself, and the root
   // session reaps both, child first.
   run orphanIsCleanedUpTest =

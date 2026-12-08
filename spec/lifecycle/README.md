@@ -146,6 +146,17 @@ request blocks settling, prompting and exit. Cancelling the run ends it. So does
 
 Guard-only snapshots live in `worktreeGuards.qnt` and are not replayed against the real code.
 
+Automatic reap is modeled separately from manual reap. Its `autoReap` move requires both gates from
+the native manager: the worker completion reached its owner, and descendants are reaped. The bounded
+`autoReapClosure` invariant repeatedly applies only automatic-reap moves. It checks stopped,
+Goal-released attempts whose completion is delivered, or whose stopped owner received its own
+completion, and whose descendant tree is settled. A stopped owner may reap a settled descendant
+whose completion was not delivered, then reap itself. The lifecycle differential driver checks the
+pure reducer decision with the model's owner, completion, settlement, active-descendant, and lease
+facts. The focused `TuiNativeManager` integration test covers the wiring through `reapsOnItsOwn` and
+`reapSettledChild`. This intentionally keeps the driver headless while testing the native shell path
+separately.
+
 `nix run .#spec -- lifecycle` runs everything below, then the differential tests. The flake checks
 `spec-lifecycle` and `spec-lifecycle-diff` run the same in the nix sandbox.
 
@@ -203,6 +214,7 @@ real code and compares the real state with the model after every step.
 | `goals`     | the saved Goal registry, with a scripted executor             |
 | `jobs`      | the background job store, manager and watch runner            |
 | `attempts`  | a real subagent manager with the test provider                |
+| `auto-reap` | the native lifecycle reducer decision against model scenarios |
 
 A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
 issue that explains it, or with `bug` for a bug that has no issue yet, or with `design` for a

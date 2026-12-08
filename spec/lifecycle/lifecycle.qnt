@@ -55,6 +55,14 @@ module lifecycle {
     move("launch", canLaunch(s, t, o), doLaunch(s, t, o))
   }
 
+  action autoReapMove = {
+    nondet a = ATTEMPT_IDS.oneOf()
+    any {
+      move("autoReap", canAutoReap(s, a), doAutoReap(s, a)),
+      move("autoReap", canAutoReapDescendant(s, a), doAutoReap(s, a)),
+    }
+  }
+
   action attemptMove = {
     nondet a = ATTEMPT_IDS.oneOf()
     nondet o = OUTCOMES.oneOf()
@@ -140,7 +148,7 @@ module lifecycle {
     }
   }
 
-  action step = any { environment, launch, attemptMove, goalMove, treeMove, jobMove }
+  action step = any { environment, launch, attemptMove, autoReapMove, goalMove, treeMove, jobMove }
 
   // Focused steps for differential testing (diff/). Each leaves out the moves its adapter
   // can't replay, so its traces spend their length on the part under test.
@@ -287,6 +295,14 @@ module lifecycle {
   action jobStepCalm = any { workerSteps, jobMove }
   action attemptStepCalm = any { workerSteps }
 
+  // A bounded closure deliberately applies no launches, notifications, or manual reaps.
+  // Repeating a sweep lets an undeliverable leaf reap before its stopped owner.
+  pure def autoReapSweep(x: S): S = ATTEMPT_IDS.fold(x, (acc, a) =>
+    if (canAutoReap(acc, a) or canAutoReapDescendant(acc, a)) doAutoReap(acc, a) else acc)
+
+  pure def autoReapClosure(x: S): S =
+    1.to(MAX_ATTEMPT).fold(x, (acc, _) => autoReapSweep(acc))
+
   // ================================================================ Safety
   // Attempts ---------------------------------------------------------------
   // The manager never believes a worker is gone while its process exists.
@@ -376,12 +392,27 @@ module lifecycle {
   val watchesDrained = JOBS.forall(j =>
     s.watches.get(j).phase == WatchDone implies s.watches.get(j).scanned == job(s, j).log)
 
+  // Repeatedly applying only autoReap must settle every stopped, Goal-released attempt whose
+  // completion is delivered or whose owner is stopped and has delivered its own completion.
+  val autoReapProgress = ATTEMPT_IDS.forall(a => {
+    val ownerCompletion = match att(s, a).owner {
+      | Root => att(s, a).notified == att(s, a).runNo
+      | ByAttempt(p) =>
+        att(s, a).notified == att(s, a).runNo or
+        (phaseOf(s, p) == Stopped and att(s, p).notified == att(s, p).runNo)
+    }
+    val settled = children(s, a).forall(c => Set(Stopped, Reaped).contains(phaseOf(s, c)))
+    if (phaseOf(s, a) == Stopped and goalLeft(s, a) and ownerCompletion and settled)
+      phaseOf(autoReapClosure(s), a) == Reaped
+    else true
+  })
+
   val safety = and {
     noFalseDeath, processHasPhase, oneLiveAttemptPerTask, liveIsLatest, noOrphans,
     childrenHaveOwners, requestsNeedRun, perRunMarks, noEffectMeansNoGate,
     noUntrackedCoordinator, runningMeansActive, activeHasAttempt, completeHasGates,
     finalHasNoIntent, removedClean, workersHaveTrees, attachedAreUnreaped, noLostCommits,
-    locksFromPast, jobsHaveOwners, watchesDrained,
+    locksFromPast, jobsHaveOwners, watchesDrained, autoReapProgress,
   }
 
   // ================================================================ Recoverability
