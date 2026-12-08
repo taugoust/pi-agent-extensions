@@ -102,9 +102,9 @@
   },
   {
     "id": "claim-refuses-newer",
-    "file": "subagent/task-name-store.ts",
-    "find": "this.identity.attempt <= prior.attempt)",
-    "replace": "this.identity.attempt >= prior.attempt)",
+    "file": "subagent/task-name-machine.ts",
+    "find": "event.identity.attempt <= prior.attempt)",
+    "replace": "event.identity.attempt >= prior.attempt)",
     "why": "A resumed attempt can never take the task's name, so every resume launch fails."
   },
   {
@@ -116,9 +116,9 @@
   },
   {
     "id": "claim-keeps-old",
-    "file": "subagent/task-name-store.ts",
-    "find": "      if (prior && same(prior, this.identity)) return prior;",
-    "replace": "      if (prior) return prior;",
+    "file": "subagent/task-name-machine.ts",
+    "find": "if (prior && sameIdentity(prior, event.identity))",
+    "replace": "if (prior)",
     "why": "A resumed attempt runs but the task name still points at the old, dead attempt."
   }
 ]
