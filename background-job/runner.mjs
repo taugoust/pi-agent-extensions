@@ -16,6 +16,7 @@ import { isatty } from "node:tty";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
+import { step } from "./execution-machine.mjs";
 
 const [, , jobDir, shell, maximumRaw = "1048576"] = process.argv;
 const maximum = Number(maximumRaw);
@@ -321,6 +322,7 @@ function publishResult(result) {
   }
 }
 
+let execution = step({ status: "empty" }, { type: "reserve" }).state;
 let child;
 let childClosed;
 let requestedSignal;
@@ -367,6 +369,7 @@ try {
   // makes it the controlling terminal and puts the job in its foreground.
   const takeTerminal =
     !supervised && terminalHandoff() ? "[ -t 0 ] && true 9<>/proc/self/fd/0 2>/dev/null; " : "";
+  execution = step(execution, { type: "spawn" }).state;
   child = spawn(
     shell,
     [
@@ -391,6 +394,7 @@ try {
   child.stdout.on("data", (chunk) => capture(chunk, 1));
   child.stderr.on("data", (chunk) => capture(chunk, 2));
   publishProcess(child.pid);
+  execution = step(execution, { type: "release-gate", cancelled: false }).state;
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => {
       requestedSignal = signal;
@@ -421,9 +425,8 @@ try {
   });
   // A cancel counts only if it was requested before the command exited (#395). The runner
   // learns of the exit here, while its output may still be draining before close.
-  let cancelledBeforeExit;
   child.once("exit", () => {
-    cancelledBeforeExit = cancelRequested();
+    execution = step(execution, { type: "command-exit", cancelled: cancelRequested() }).state;
   });
   child.on("close", (code, signal) => {
     if (flushTimer) clearTimeout(flushTimer);
@@ -433,13 +436,15 @@ try {
       loggerFailed = true;
     }
     // A command that never spawned has no exit event.
-    const cancelled = cancelledBeforeExit ?? cancelRequested();
-    const effectiveCode = loggerFailed && code === 0 ? 125 : code;
-    const status = cancelled
-      ? "cancelled"
-      : effectiveCode === 0 && signal === null
-        ? "completed"
-        : "failed";
+    const decision = step(execution, {
+      type: "command-close",
+      code,
+      signal,
+      loggerFailed,
+      cancelled: execution.cancelledBeforeExit ?? cancelRequested(),
+    });
+    execution = decision.state;
+    const { status, exitCode: effectiveCode } = execution.candidate;
     publishResult({
       schemaVersion: 1,
       status,
@@ -486,10 +491,14 @@ try {
       return false;
     }
   })();
+  const decision = step(execution, {
+    type: "launch-failed",
+    cancelled,
+    reason: error instanceof Error ? error.message.slice(0, 512) : String(error).slice(0, 512),
+  });
   publishResult({
     schemaVersion: 1,
-    status: cancelled ? "cancelled" : "failed",
-    exitCode: cancelled ? null : 125,
+    ...decision.state.candidate,
     ...(cancelled ? { signal: "SIGTERM" } : {}),
     finishedAt: new Date().toISOString(),
     reason: error instanceof Error ? error.message.slice(0, 512) : String(error).slice(0, 512),
