@@ -304,6 +304,21 @@ test("watch cleanup keeps controller and supervisor identity exact", () => {
     rejects(state, { type: "watch-record", metadata: changed, expected: metadata }, true);
 });
 
+test("legacy stopped-job projections go through the same reducer predicate", () => {
+  for (const status of ["completed", "cancelled", "failed"])
+    accepts(
+      environment(),
+      { type: "stopped", record: { status, result: { status } } },
+      "confirmed",
+    );
+  for (const record of [
+    { status: "running" },
+    { status: "lost", result: { status: "lost" } },
+    { status: "completed", result: { status: "failed" } },
+  ])
+    accepts(environment(), { type: "stopped", record }, "skip");
+});
+
 test("cleanup admission observes deadline and exact current controller context", () => {
   const event = {
     type: "service" as const,
@@ -362,6 +377,7 @@ test("every event rejects a state from the wrong machine", () => {
     { type: "final-inventory", ids: [] },
     { type: "active-record", record: job(), expected: job() },
     { type: "cancelled-record", record: job() },
+    { type: "stopped", record: { status: "running" } },
     { type: "watches", watches: [] },
     { type: "watch-candidate", controllerPid: 1, controllerToken: "x", owner: "unknown" },
     { type: "watch-record", expected: job().metadata },
@@ -373,6 +389,7 @@ test("every event rejects a state from the wrong machine", () => {
       "watches",
       "watch-candidate",
       "watch-record",
+      "stopped",
       "service",
       "leftovers",
     ].includes(event.type)

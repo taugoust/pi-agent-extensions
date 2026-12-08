@@ -48,6 +48,7 @@ export type Event =
   | { type: "final-inventory"; ids: string[] }
   | { type: "active-record"; record: JobRecord; expected: JobRecord }
   | { type: "cancelled-record"; record: JobRecord }
+  | { type: "stopped"; record: { status: string; result?: { status: string } } }
   | { type: "watches"; watches: Array<{ watch_id: string; status: string }> }
   | {
       type: "watch-candidate";
@@ -97,7 +98,7 @@ const active = (record: JobRecord, sessionId?: string) =>
   !adopted(record) &&
   !record.result &&
   ["starting", "running"].includes(record.status);
-const stopped = (record: JobRecord) =>
+const stopped = (record: { status: string; result?: { status: string } }) =>
   !!record.result &&
   record.status === record.result.status &&
   ["cancelled", "completed", "failed"].includes(record.status);
@@ -353,6 +354,9 @@ export function step(state: State, event: Event): Decision {
       return stopped(event.record)
         ? accept(event.record.status === "cancelled" ? "count-cancelled" : "continue")
         : reject(`Background job ${event.record.metadata.id} cancellation was not confirmed`);
+    case "stopped":
+      if (state.kind !== "environment") return invalid();
+      return accept(stopped(event.record) ? "confirmed" : "skip");
     case "watches": {
       if (state.kind !== "environment") return invalid();
       const active = event.watches.filter((watch) => watch.status === "running");

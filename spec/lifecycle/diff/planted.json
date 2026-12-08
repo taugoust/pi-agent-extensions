@@ -122,9 +122,9 @@
   },
   {
     "id": "worker-cancel-skips-running-jobs",
-    "file": "shared/background-job.ts",
-    "find": "(record.status === \"running\" || record.status === \"starting\")",
-    "replace": "record.status === \"starting\"",
+    "file": "shared/worker-job-cleanup-machine.ts",
+    "find": "[\"starting\", \"running\"].includes(record.status);",
+    "replace": "record.status === \"starting\";",
     "adapters": ["jobs"],
     "why": "Cancelling a worker leaves its running jobs behind with no owner."
   },
