@@ -12,14 +12,13 @@ import {
 import { listWorktrees, worktreeInventory } from "../workflows/worktree/git.ts";
 import {
   isNfsFileSystemType,
-  sameWorktreeBranchIdentity,
   sameWorktreeDirectoryIdentity,
   sameWorktreePhysicalIdentity,
 } from "./worktree-physical-identity.ts";
 import { harnessReadOnlyRegistry } from "./harness-readonly.ts";
 import { initial, step } from "./worktree-completion-machine.ts";
+import { initial as initialReapPlan, step as reapPlanStep } from "./worktree-reap-plan-machine.ts";
 import {
-  formatRemainingPaths,
   type CompletionHost,
   type CompletionInspection,
   type WorktreeCompletion,
@@ -518,31 +517,22 @@ export function ownedWorktreeCompletionHost(
       current();
       const r = await record(task, subjectOwner, true),
         state = await inspect(task, allowReservedUnreleased, subjectOwner);
-      if (!state.owned) throw new Error("Harness ownership cannot be verified");
-      if (!allowReservedUnreleased && !state.released)
-        throw new Error("Worktree lifecycle is not released");
-      if (state.retained)
-        throw new Error("Explicit retention or retained evidence prevents worktree reap");
-      if (state.activityUnavailable) throw new Error(state.activityUnavailable);
-      if (state.active) throw new Error("An agent, process, or user is still using the worktree");
-      if (state.identityChanged)
-        throw new Error("Worktree path, physical identity, repository, or branch identity changed");
-      if (state.remainingFiles)
-        throw new Error(
-          "Worktree contains remaining files or protected repository state" +
-            formatRemainingPaths(state.remainingPaths),
-        );
-      if (!state.worktreeExists)
-        throw new Error("Recorded worktree path is missing before removal");
-      const expected = r.reap
-        ? {
-            ...r.reap,
-            branchOid: oid,
-            branchIdentity: expectedBranchIdentity ?? r.reap.branchIdentity,
-          }
-        : { branchOid: oid, branchIdentity: expectedBranchIdentity, branchName: r.branch };
-      if (!sameWorktreeBranchIdentity(expected, state))
-        throw new Error("Branch identity or history changed since reap intent");
+      const result = reapPlanStep(
+        initialReapPlan({
+          actorSessionId: owner,
+          descendants: [],
+          ownedSessionIds: [],
+        }),
+        {
+          type: "removal-guard",
+          record: r,
+          inspection: state,
+          root: allowReservedUnreleased,
+          branchOid: oid,
+          branchIdentity: expectedBranchIdentity,
+        },
+      );
+      if (!result.ok) throw new Error(result.error);
       await removeIgnoredWorktreeFiles(r.path, signal);
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
     },

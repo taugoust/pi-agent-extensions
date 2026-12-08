@@ -3,6 +3,7 @@ import {
   extractToolPresentationArguments,
 } from "../shared/tool-presentation.ts";
 import net from "node:net";
+import { stepWorkerTurn } from "./worker-turn-machine.ts";
 import {
   step as stepInteractions,
   type Event as InteractionEvent,
@@ -183,40 +184,15 @@ export class TuiWorkerServer {
           this.state.phase = "settled";
         }
       }
-      for (const receipt of Object.values(this.state.receipts)) {
-        if (
-          receipt.response?.receipt === "accepted" &&
-          (receipt.response.data as any)?.operation === "verify"
-        ) {
-          receipt.response = {
-            ...receipt.response,
-            ok: false,
-            code: "unavailable",
-            receipt: "failed",
-            message:
-              "Verification was interrupted by worker reload. Inspect status and explicitly retry",
-          } as TuiWorkerResponse;
-        }
-      }
-      this.persist();
     }
-    const interruptedPrompts: TuiWorkerResponse[] = [];
-    for (const receipt of Object.values(this.state.receipts)) {
-      if (receipt.response?.receipt !== "queued") continue;
-      receipt.response = {
-        ...receipt.response,
-        ok: false,
-        code: "unavailable",
-        receipt: "failed",
-        message:
-          "Queued prompt was interrupted before dispatch.\nInspect status and explicitly retry.",
-        data: { operation: "prompt", status: "not_dispatched" },
-      };
-      interruptedPrompts.push(receipt.response);
-    }
-    if (interruptedPrompts.length) {
-      this.persist();
-      for (const response of interruptedPrompts) this.reportQueuedPromptFailure(response);
+    const recovery = stepWorkerTurn(this.state, {
+      type: "restart",
+      verification: !!this.manifest.verification?.length,
+    });
+    this.state.receipts = recovery.state.receipts;
+    for (const effect of recovery.effects) {
+      if (effect.type === "persist") this.persist();
+      if (effect.type === "prompt-failed") this.reportQueuedPromptFailure(effect.response);
     }
   }
   private verificationIdentity(): VerificationIdentity {
@@ -1067,19 +1043,17 @@ export class TuiWorkerServer {
     } as TuiWorkerResponse;
   }
   async handle(r: TuiWorkerRequest): Promise<TuiWorkerResponse> {
-    if (r.operation === "prompt" && r.acknowledgment === "enqueue") return this.enqueuePrompt(r);
-    // Admission holds the prompt queue until the parent answers this decision.
-    if (r.operation === "idle_decision" && this.idleDecisions.has(r.decisionRequestId))
-      return await this.dispatch(r);
-    // Status/events always bypass mutation serialization. Cancellation also
-    // bypasses while checks/reap are pending, including the interval before a
-    // reap-triggered verification flight is installed.
-    if (
-      ["capabilities", "status", "receipt", "events", "rebind_guidance"].includes(r.operation) ||
-      (r.operation === "cancel" &&
-        (this.verificationFlight !== undefined || this.pendingNormalReapRequests > 0))
-    )
-      return await this.dispatch(r);
+    const routing = stepWorkerTurn(this.state, {
+      type: "route",
+      request: r,
+      idleDecisionPending:
+        r.operation === "idle_decision" && this.idleDecisions.has(r.decisionRequestId),
+      verificationFlight: this.verificationFlight !== undefined,
+      pendingNormalReaps: this.pendingNormalReapRequests,
+    }).effects[0];
+    if (routing.type !== "route") throw new Error("Missing worker queue route");
+    if (routing.route === "enqueue") return this.enqueuePrompt(r);
+    if (routing.route === "direct") return await this.dispatch(r);
     const pendingNormalReap =
       r.operation === "prepare_reap" && r.force !== true && !!this.manifest.verification?.length;
     if (pendingNormalReap) this.pendingNormalReapRequests++;
