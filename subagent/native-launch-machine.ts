@@ -10,7 +10,10 @@ export type Action =
   | "afterStartPromptResult"
   | "confirm"
   | "confirmPath"
-  | "confirmOutcome"
+  | "confirmRecordOutcome"
+  | "startPromptMode"
+  | "observeMissingManifest"
+  | "failState"
   | "resendInitialPrompt"
   | "initialPromptReceipt"
   | "scheduleGroup"
@@ -45,6 +48,11 @@ export type Facts = {
   compactBeforePrompt?: boolean;
   launching?: boolean;
   launchRecord?: string;
+  sameRecord?: boolean;
+  alreadyFailing?: boolean;
+  launchEpoch?: string;
+  currentEpoch?: string;
+  processAlive?: boolean;
   failing?: boolean;
   canRetry?: boolean;
   deadlinePassed?: boolean;
@@ -124,7 +132,12 @@ export type Result =
         | "unstartedFailure"
         | "confirmed"
         | "resendPrompt"
-        | "retainPrompt";
+        | "retainPrompt"
+        | "sendMode"
+        | "skipMode"
+        | "keepUncommitted"
+        | "alreadyFailing"
+        | "beginFailure";
       childState?: "failed";
     }
   | { accepted: false; reason: string };
@@ -196,7 +209,10 @@ export function step(_state: State, event: Event): Result {
       accepted = !!f.launching && !f.failing;
       break;
     case "confirmPath":
-    case "confirmOutcome":
+    case "confirmRecordOutcome":
+    case "startPromptMode":
+    case "observeMissingManifest":
+    case "failState":
     case "resendInitialPrompt":
     case "initialPromptReceipt":
     case "scheduleGroup":
@@ -234,10 +250,31 @@ export function step(_state: State, event: Event): Result {
             ? "adopt"
             : "retain",
     };
-  if (action === "confirmOutcome")
-    return f.started
-      ? { accepted: true, decision: "confirmed" }
-      : { accepted: true, decision: "unstartedFailure", childState: "failed" };
+  if (action === "confirmRecordOutcome")
+    return f.sameRecord
+      ? { accepted: true, decision: "retain" }
+      : f.started
+        ? { accepted: true, decision: "confirmed" }
+        : { accepted: true, decision: "unstartedFailure", childState: "failed" };
+  if (action === "startPromptMode")
+    return {
+      accepted: true,
+      decision: f.launchMode === "guard-only" ? "sendMode" : "skipMode",
+    };
+  if (action === "observeMissingManifest")
+    return {
+      accepted: true,
+      decision:
+        f.launchRecord === "launching" &&
+        (f.launchEpoch === f.currentEpoch || (!!f.launchEpoch && f.processAlive === true))
+          ? "keepUncommitted"
+          : "stopUncommitted",
+    };
+  if (action === "failState")
+    return {
+      accepted: true,
+      decision: f.alreadyFailing ? "alreadyFailing" : "beginFailure",
+    };
   if (action === "resendInitialPrompt")
     return {
       accepted: true,

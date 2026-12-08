@@ -241,6 +241,13 @@ test("refresh group launch gate requires capacity lease, readiness and launcher 
     assert.equal(decide(facts), "skipGroup");
 });
 
+test("startPrompt selects guard-only mode delivery from launch mode", () => {
+  const decide = (launchMode: string) =>
+    step({}, { type: "authorize", action: "startPromptMode", facts: { launchMode } }).decision;
+  assert.equal(decide("guard-only"), "sendMode");
+  assert.equal(decide("none"), "skipMode");
+});
+
 test("launch contract selection compares reducer inputs", () => {
   const decide = (contractLaunchMode: string, launchMode: string) =>
     step(
@@ -331,21 +338,49 @@ test("observe selects initial prompt resend only with matching uncommitted evide
     assert.equal(decide(facts), "retainPrompt");
 });
 
-test("confirm outcome selects unstarted failure or started continuation", () => {
-  const unstarted = step(
-    {},
-    {
-      type: "authorize",
-      action: "confirmOutcome",
-      facts: { started: false },
-    },
+test("missing-manifest observe retains current/live launches and stops otherwise", () => {
+  const decide = (facts: Facts) =>
+    step({}, { type: "authorize", action: "observeMissingManifest", facts }).decision;
+  assert.equal(
+    decide({ launchRecord: "launching", launchEpoch: "11:22", currentEpoch: "11:22" }),
+    "keepUncommitted",
   );
+  assert.equal(
+    decide({
+      launchRecord: "launching",
+      launchEpoch: "11:22",
+      currentEpoch: "33:44",
+      processAlive: true,
+    }),
+    "keepUncommitted",
+  );
+  assert.equal(
+    decide({
+      launchRecord: "launching",
+      launchEpoch: "11:22",
+      currentEpoch: "33:44",
+      processAlive: false,
+    }),
+    "stopUncommitted",
+  );
+  assert.equal(decide({ launchRecord: "started", currentEpoch: "33:44" }), "stopUncommitted");
+});
+
+test("fail launch selects existing failure or starts a new failure", () => {
+  const decide = (alreadyFailing: boolean) =>
+    step({}, { type: "authorize", action: "failState", facts: { alreadyFailing } }).decision;
+  assert.equal(decide(true), "alreadyFailing");
+  assert.equal(decide(false), "beginFailure");
+});
+
+test("confirm outcome selects retain, unstarted failure or started continuation", () => {
+  const decide = (facts: Facts) =>
+    step({}, { type: "authorize", action: "confirmRecordOutcome", facts });
+  assert.equal(decide({ sameRecord: true, started: false }).decision, "retain");
+  const unstarted = decide({ sameRecord: false, started: false });
   assert.equal(unstarted.decision, "unstartedFailure");
   assert.equal(unstarted.childState, "failed");
-  assert.equal(
-    step({}, { type: "authorize", action: "confirmOutcome", facts: { started: true } }).decision,
-    "confirmed",
-  );
+  assert.equal(decide({ sameRecord: false, started: true }).decision, "confirmed");
 });
 
 test("timeout evidence selects defer, uncommitted stop, pane inspect, worker stop or fail", () => {

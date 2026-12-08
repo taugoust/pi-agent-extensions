@@ -3029,9 +3029,26 @@ export class TuiNativeManager {
     if (!m) {
       if (observationOnly && !this.ownsObserverLease(g.owner)) return;
       try {
-        const epoch = c.launch?.rec === "launching" ? c.launch.epoch : undefined;
-        if (epoch === parentEpoch()) return;
-        if (epoch && (await processIsAlive(Number(epoch.split(":")[0]), epoch))) return;
+        const launchEpoch = c.launch?.rec === "launching" ? c.launch.epoch : undefined;
+        const currentEpoch = parentEpoch();
+        const processAlive =
+          launchEpoch && launchEpoch !== currentEpoch
+            ? await processIsAlive(Number(launchEpoch.split(":")[0]), launchEpoch)
+            : undefined;
+        const missingManifestPolicy = nativeLaunchPolicy(
+          {},
+          {
+            type: "authorize",
+            action: "observeMissingManifest",
+            facts: {
+              launchRecord: c.launch?.rec,
+              launchEpoch,
+              currentEpoch,
+              processAlive,
+            },
+          },
+        );
+        if (missingManifestPolicy.decision === "keepUncommitted") return;
         await this.tmux.stopUncommittedStartup(c.directory);
         this.confirmLaunch(g, c, true, observationOnly);
       } catch (error) {
@@ -3648,16 +3665,16 @@ export class TuiNativeManager {
         writeFileSync(store.path("launch-abort"), "abort\n", { mode: 0o600 });
       launch = doAdopt({ launch, failing: false }, evidence).launch;
     }
-    if (launch === c.launch) return dispatch;
-    setLaunchRecord(c, launch);
     const confirmOutcome = nativeLaunchPolicy(
       {},
       {
         type: "authorize",
-        action: "confirmOutcome",
-        facts: { started: c.started },
+        action: "confirmRecordOutcome",
+        facts: { sameRecord: launch === c.launch, started: c.started },
       },
     );
+    if (confirmOutcome.decision === "retain") return dispatch;
+    setLaunchRecord(c, launch);
     if (confirmOutcome.decision === "unstartedFailure") {
       c.state = confirmOutcome.childState ?? "failed";
       c.error = "The previous launch ended without dispatching its prompt";
@@ -3708,9 +3725,15 @@ export class TuiNativeManager {
     );
     if (!promptPolicy.accepted) return;
     if (!c.launch) restoreLaunchRecord(c, parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS, true);
-    if (g.launchMode === "guard-only") {
-      await this.sendMode(g, c, m);
-    }
+    const modePolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "startPromptMode",
+        facts: { launchMode: g.launchMode },
+      },
+    );
+    if (modePolicy.decision === "sendMode") await this.sendMode(g, c, m);
     if (promptPolicy.decision === "goal") {
       // The same managed worker owns the task. Its authenticated Goal engine,
       // not an additional generic task prompt, performs the initial dispatch.
@@ -4086,9 +4109,18 @@ export class TuiNativeManager {
         dispatch: "none" as InitialDispatch,
         processAlive: !!processAlive,
       };
-      const failing = this.failingLaunches.has(c)
-        ? { launch: c.launch, failing: true }
-        : doFail({ launch: c.launch, failing: false }, evidence);
+      const failureStatePolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "failState",
+          facts: { alreadyFailing: this.failingLaunches.has(c) },
+        },
+      );
+      const failing =
+        failureStatePolicy.decision === "alreadyFailing"
+          ? { launch: c.launch, failing: true }
+          : doFail({ launch: c.launch, failing: false }, evidence);
       this.failingLaunches.add(c);
       const stopPolicy = nativeLaunchPolicy(
         {},
