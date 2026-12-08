@@ -305,6 +305,42 @@ const failing = run(begin.state, {
 });
 assert.equal(failing.accepted, true);
 if (!failing.accepted) throw new Error(failing.reason);
+assert.equal(
+  run(begin.state, {
+    type: "failureObservation",
+    recordLaunching: false,
+    epochChanged: false,
+    alreadyFailing: false,
+  }).decision,
+  "none",
+);
+assert.equal(
+  run(begin.state, {
+    type: "failureObservation",
+    recordLaunching: true,
+    epochChanged: false,
+    alreadyFailing: false,
+  }).decision,
+  "stop",
+);
+assert.equal(
+  run(begin.state, {
+    type: "failureObservation",
+    recordLaunching: true,
+    epochChanged: true,
+    alreadyFailing: false,
+  }).decision,
+  "observe",
+);
+assert.equal(
+  run(begin.state, {
+    type: "failureObservation",
+    recordLaunching: true,
+    epochChanged: true,
+    alreadyFailing: true,
+  }).decision,
+  "stop",
+);
 assert.equal(run(begin.state, { type: "failureStopped", dispatch: "none" }).accepted, false);
 assert.equal(
   run(failing.state, { type: "failureStopped", dispatch: "none" }).decision,

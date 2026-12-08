@@ -68,6 +68,12 @@ export type Event =
       unspawnedCandidate: boolean;
     }
   | {
+      type: "failureObservation";
+      recordLaunching: boolean;
+      epochChanged: boolean;
+      alreadyFailing: boolean;
+    }
+  | {
       type: "authorizeFailure";
       recordLaunching: boolean;
       epochChanged: boolean;
@@ -89,6 +95,7 @@ export type Decision =
   | "probeNeverSpawned"
   | "fail"
   | "stop"
+  | "observe"
   | "beforeProcess"
   | "launch"
   | "refuseFallback"
@@ -272,6 +279,9 @@ export function step(state: State, event: Event): Result {
         return accept({ ...state, phase: "failed" }, "expireStopped");
       if (event.unspawnedCandidate) return accept(state, "probeNeverSpawned");
       return accept(state, "fail");
+    case "failureObservation":
+      if (!event.recordLaunching) return accept(state, "none");
+      return accept(state, !event.alreadyFailing && event.epochChanged ? "observe" : "stop");
     case "authorizeFailure":
       if (!event.recordLaunching) return accept(state, "none");
       if (!event.alreadyFailing && event.epochChanged && !event.processAlive)

@@ -312,6 +312,12 @@ runtimeTests=(
   subagent/headless-owner-machine.test.ts
   subagent/headless-launch-machine.test.ts
   subagent/headless-group-machine.test.ts
+  subagent/headless-concurrency-machine.test.ts
+  subagent/headless-identity-machine.test.ts
+  subagent/headless-delivery-machine.test.ts
+  subagent/headless-child-machine.test.ts
+  subagent/headless-control-machine.test.ts
+  subagent/headless-admission-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
