@@ -12,6 +12,10 @@ import type {
 
 export type ChildGroup = { sessionId: string; children: Map<number, Child>; updatedAt: string };
 export type State = {
+  discovery?: { candidate: boolean; adopt: boolean };
+  migrated?: Set<string>;
+  activeCount?: number;
+  survivesShutdown?: boolean;
   optedIn?: BackgroundSubagentChildDescriptor[];
   audit?: LegacyWorktreeReapAudit;
   registry?: Partial<RuntimeRegistry>;
@@ -34,9 +38,50 @@ export type State = {
   session?: { phase: "active" | "reloading" | "closed"; generation: number };
   child?: Child;
   notifications?: BackgroundSubagentNotificationState;
+  abi?: {
+    kind: "manager" | "manager-registry" | "legacy-adopter" | "child-tracker" | "notifications";
+    selection: "keep" | "replace" | "adopt" | "migrate" | "create";
+    candidate?: unknown;
+    fallback?: unknown;
+    value?: unknown;
+  };
+  resultPage?: {
+    artifact?: NonNullable<Record["artifacts"]>[number];
+    child?: number;
+    offset: number;
+    limit: number;
+    migrationText?: string;
+  };
+  waitPlan?: WaitPlan;
+};
+export type WaitPlan = {
+  deadline?: number;
+  candidates?: Array<{ jobId: string; child: number }>;
+  activeRecordIds?: string[];
+  delay?: number;
+  result?: {
+    record?: Record;
+    child?: Child;
+    records?: Record[];
+    timedOut: boolean;
+    remainingChildren?: number;
+  };
 };
 export type StorageIdentity = { dev: number; ino: number; size?: number; mtimeMs?: number };
 export type Event =
+  | {
+      type: "result-page-select";
+      record: Record;
+      childOrId?: number | string;
+    }
+  | {
+      type: "result-page";
+      record: Record;
+      childOrId?: number | string;
+      offset: number;
+      limit: number;
+      maximum: number;
+    }
   | {
       type: "storage-entry";
       observation: {
@@ -67,6 +112,44 @@ export type Event =
       observer: "absent" | "returned" | "failed";
       error?: string;
     }
+  | {
+      type: "discovery-directory";
+      path: string;
+      directory: boolean;
+      symlink: boolean;
+      ownerUid: number;
+      uid?: number;
+      mode: number;
+    }
+  | { type: "discovery-candidate"; name: string; directory: boolean }
+  | { type: "discovery-state"; file: boolean; symlink: boolean; bytes: number }
+  | { type: "discovery-record"; name: string; adoptLegacy: unknown }
+  | { type: "migration-refresh"; id: string; persisted: Record }
+  | { type: "capacity-project"; records: Record[] }
+  | { type: "shutdown-policy"; reason: unknown }
+  | { type: "abi-manager-registry"; managers: unknown; legacyManagers: unknown; root: string }
+  | {
+      type: "abi-manager";
+      candidate: unknown;
+      version: unknown;
+      expectedVersion: unknown;
+      root: unknown;
+      expectedRoot: unknown;
+      methods: string[];
+      legacy?: unknown;
+      legacyRoot?: unknown;
+      legacyMarker?: unknown;
+      legacyRootExpected?: unknown;
+      legacyAdoptMethod?: boolean;
+    }
+  | {
+      type: "abi-child-tracker";
+      candidate: unknown;
+      identityVersion: unknown;
+      expectedVersion: unknown;
+      methods: string[];
+    }
+  | { type: "abi-notifications"; candidate: unknown }
   | { type: "registry-initialize" }
   | { type: "handle"; action: "replace" | "remove" | "coalesce"; id: string; token?: unknown }
   | { type: "session-idle"; records: Record[]; sessionId: string }
@@ -132,6 +215,19 @@ export type Event =
   | { type: "child-terminal"; record: Record; failedPendingChild?: number; now: string }
   | { type: "prune"; index: number; maximum: number; cutoff: number }
   | { type: "retention"; records: Record[]; maximum: number; cutoff: number }
+  | { type: "wait-start" }
+  | { type: "wait-deadline"; now: number; timeoutMs: number }
+  | { type: "wait-delay"; now: number }
+  | { type: "wait-any-start"; records: Record[] }
+  | { type: "wait-any-candidates"; records: Array<{ record: Record; children: Child[] }> }
+  | { type: "wait-all-start"; records: Record[] }
+  | { type: "wait-record"; record: Record; now: number }
+  | {
+      type: "wait-any-observe";
+      observations: Array<{ record: Record; children: Child[] }>;
+      now: number;
+    }
+  | { type: "wait-all-result"; records: Array<{ record: Record; timedOut: boolean }> }
   | { type: "notify-marker"; reserved: boolean }
   | { type: "notify-reconcile"; id: string; kind: "notification" | "operation"; durable: boolean }
   | {
@@ -207,6 +303,227 @@ export function step(state: State, event: Event): Result {
     Number(state.writes?.has(id) ?? false) +
     (state.storageReaders?.get(directory) ?? 0);
   switch (event.type) {
+    case "abi-manager-registry": {
+      const managers = event.managers instanceof Map ? event.managers : new Map();
+      const legacy =
+        event.legacyManagers instanceof Map ? event.legacyManagers.get(event.root) : undefined;
+      return accept({
+        ...state,
+        abi: {
+          kind: "manager-registry",
+          selection: event.managers instanceof Map ? "keep" : "create",
+          candidate: managers,
+          fallback: legacy,
+        },
+      });
+    }
+    case "abi-manager": {
+      const methods = [
+        "initialize",
+        "start",
+        "get",
+        "list",
+        "wait",
+        "cancel",
+        "readResult",
+        "beginReloadAdoption",
+        "activateSession",
+        "adoptReload",
+        "requestCancelSession",
+        "isNotified",
+        "markNotified",
+      ];
+      const compatible =
+        event.version === event.expectedVersion &&
+        event.root === event.expectedRoot &&
+        methods.every((method) => event.methods.includes(method));
+      const legacyCompatible =
+        !compatible &&
+        event.legacyRoot === event.legacyRootExpected &&
+        event.legacyMarker === undefined &&
+        event.legacyAdoptMethod === true;
+      return accept({
+        ...state,
+        abi: {
+          kind: "manager",
+          selection: compatible ? "keep" : "replace",
+          candidate: compatible ? event.candidate : undefined,
+          fallback: legacyCompatible ? event.legacy : undefined,
+        },
+      });
+    }
+    case "abi-child-tracker": {
+      const methods = ["register", "update", "reconcile", "removeSession"];
+      const compatible =
+        event.identityVersion === event.expectedVersion &&
+        methods.every((method) => event.methods.includes(method));
+      return accept({
+        ...state,
+        abi: {
+          kind: "child-tracker",
+          selection: compatible ? "keep" : "replace",
+          candidate: compatible ? event.candidate : undefined,
+        },
+      });
+    }
+    case "abi-notifications": {
+      const existing = event.candidate as Partial<BackgroundSubagentNotificationState> | undefined;
+      const fullShape =
+        existing?.idlePending instanceof Set &&
+        existing.idleInFlight instanceof Set &&
+        existing.deliveryClaims instanceof Map &&
+        existing.consumed instanceof Set &&
+        existing.consumptionPending instanceof Set;
+      const legacyShape =
+        existing?.idlePending instanceof Set && existing.idleInFlight instanceof Set;
+      if (fullShape)
+        return accept({
+          ...state,
+          abi: {
+            kind: "notifications",
+            selection: "keep",
+            candidate: event.candidate,
+            value: event.candidate,
+          },
+        });
+      if (legacyShape) {
+        const value: BackgroundSubagentNotificationState = {
+          idlePending: existing.idlePending,
+          idleInFlight: existing.idleInFlight,
+          deliveryClaims:
+            existing.deliveryClaims instanceof Map
+              ? existing.deliveryClaims
+              : new Map<string, symbol>(),
+          consumed:
+            existing.consumptionPending instanceof Set && existing.consumed instanceof Set
+              ? existing.consumed
+              : new Set<string>(),
+          consumptionPending:
+            existing.consumptionPending instanceof Set
+              ? existing.consumptionPending
+              : new Set<string>(),
+        };
+        return accept({
+          ...state,
+          abi: { kind: "notifications", selection: "migrate", candidate: event.candidate, value },
+        });
+      }
+      const value: BackgroundSubagentNotificationState = {
+        idlePending: new Set<string>(),
+        idleInFlight: new Set<string>(),
+        deliveryClaims: new Map<string, symbol>(),
+        consumed: new Set<string>(),
+        consumptionPending: new Set<string>(),
+      };
+      return accept({
+        ...state,
+        abi: { kind: "notifications", selection: "create", value },
+      });
+    }
+    case "result-page-select": {
+      if (!state.resultPage) return reject("Result page was not admitted");
+      const artifacts = event.record.artifacts ?? [];
+      if (artifacts.length === 0)
+        return reject("No retained result artifact is available for this background subagent");
+      if (artifacts.length > 1 && event.childOrId === undefined)
+        return reject("Parallel and chain results require a child number or child_id");
+      let artifact: NonNullable<Record["artifacts"]>[number] | undefined;
+      if (typeof event.childOrId === "string") {
+        const descriptorIndex =
+          event.record.children?.findIndex((child) => child.childId === event.childOrId) ?? -1;
+        if (descriptorIndex >= 0)
+          artifact = artifacts.find((candidate) => candidate.child === descriptorIndex + 1);
+        if (!artifact)
+          return reject(`Background subagent result child_id ${event.childOrId} is unavailable`);
+      } else {
+        const child = event.childOrId ?? artifacts[0].child;
+        artifact = artifacts.find((candidate) => candidate.child === child);
+        if (!artifact) return reject(`Background subagent result child ${child} is unavailable`);
+      }
+      return accept({
+        ...state,
+        resultPage: {
+          ...state.resultPage,
+          artifact,
+          child: artifact.child,
+        },
+      });
+    }
+    case "result-page": {
+      const { record: resultRecord } = event;
+      if (active(resultRecord)) return reject("Background subagent result is not ready");
+      if (!Number.isSafeInteger(event.offset) || event.offset < 0)
+        return reject("Result offset must be a non-negative integer");
+      if (!Number.isSafeInteger(event.limit) || event.limit < 4 || event.limit > event.maximum)
+        return reject(`Result limit must be between 4 and ${event.maximum} bytes`);
+      if (
+        typeof event.childOrId === "number" &&
+        (!Number.isSafeInteger(event.childOrId) || event.childOrId < 1 || event.childOrId > 8)
+      )
+        return reject("Result child must be an integer between 1 and 8");
+      if (
+        typeof event.childOrId === "string" &&
+        !/^subagent-child-[0-9a-f]{24}$/.test(event.childOrId)
+      )
+        return reject("Result child_id is invalid");
+      const artifacts = resultRecord.artifacts ?? [];
+      const legacyResult = resultRecord.result || resultRecord.latest;
+      const migrationText = artifacts.length === 0 && legacyResult ? legacyResult : undefined;
+      const planned = {
+        ...state,
+        resultPage: {
+          offset: event.offset,
+          limit: event.limit,
+          ...(migrationText ? { migrationText, child: 1 } : {}),
+        },
+      };
+      if (migrationText) return accept(planned);
+      const selection = step(planned, {
+        type: "result-page-select",
+        record: resultRecord,
+        childOrId: event.childOrId,
+      });
+      return selection.accepted ? selection : reject(selection.reason);
+    }
+    case "discovery-directory":
+      if (!event.directory || event.symlink) return reject(`${event.path} is not a directory`);
+      if (event.uid !== undefined && event.ownerUid !== event.uid)
+        return reject(`${event.path} is owned by another user`);
+      if ((event.mode & 0o077) !== 0)
+        return reject(`${event.path} must not be accessible by group or other users`);
+      return accept(state, false);
+    case "discovery-candidate":
+      return accept({
+        ...state,
+        discovery: {
+          candidate: event.directory && /^subagent-job-[0-9a-f]{24}$/.test(event.name),
+          adopt: false,
+        },
+      });
+    case "discovery-state":
+      return accept({
+        ...state,
+        discovery: {
+          candidate: event.file && !event.symlink && event.bytes <= 128 * 1024,
+          adopt: false,
+        },
+      });
+    case "discovery-record": {
+      if (!record || record.id !== event.name) return reject("Discovery record identity mismatch");
+      return accept({
+        ...state,
+        discovery: { candidate: true, adopt: Boolean(event.adoptLegacy) && active(record) },
+      });
+    }
+    case "migration-refresh": {
+      const migrated = new Set(state.migrated);
+      if (!active(event.persisted)) migrated.delete(event.id);
+      return accept({ ...state, migrated });
+    }
+    case "shutdown-policy":
+      return accept({ ...state, survivesShutdown: event.reason === "reload" });
+    case "capacity-project":
+      return accept({ ...state, activeCount: event.records.filter(active).length });
     case "storage-entry": {
       const info = event.observation;
       if (
@@ -892,6 +1209,112 @@ export function step(state: State, event: Event): Result {
       )
         status = "skipped";
       return accept({ ...state, child: { ...child, status, updatedAt: event.now } });
+    }
+    case "wait-start":
+      return accept({ ...state, waitPlan: {} });
+    case "wait-deadline": {
+      if (!state.waitPlan) return reject("unknown wait plan");
+      return accept({
+        ...state,
+        waitPlan: { ...state.waitPlan, deadline: event.now + event.timeoutMs },
+      });
+    }
+    case "wait-delay": {
+      const plan = state.waitPlan;
+      if (!plan || plan.deadline === undefined) return reject("unknown wait deadline");
+      return accept({
+        ...state,
+        waitPlan: { ...plan, delay: Math.min(100, Math.max(1, plan.deadline - event.now)) },
+      });
+    }
+    case "wait-any-start": {
+      const projected = event.records.filter(active);
+      const activeRecordIds = projected.map(({ id }) => id);
+      return accept({ ...state, projected, waitPlan: { activeRecordIds } });
+    }
+    case "wait-any-candidates": {
+      const plan = state.waitPlan;
+      if (!plan?.activeRecordIds) return reject("unknown child wait plan");
+      const activeIds = new Set(plan.activeRecordIds);
+      const candidates = event.records
+        .filter(({ record }) => activeIds.has(record.id))
+        .flatMap(({ record, children }) =>
+          children.filter(childActive).map((child) => ({ jobId: record.id, child: child.child })),
+        );
+      return accept({
+        ...state,
+        waitPlan: {
+          ...plan,
+          candidates,
+          ...(candidates.length === 0 ? { result: { timedOut: false, remainingChildren: 0 } } : {}),
+        },
+      });
+    }
+    case "wait-all-start": {
+      const activeRecordIds = event.records.filter(active).map(({ id }) => id);
+      return accept({
+        ...state,
+        waitPlan: {
+          activeRecordIds,
+          ...(activeRecordIds.length === 0 ? { result: { records: [], timedOut: false } } : {}),
+        },
+      });
+    }
+    case "wait-record": {
+      const plan = state.waitPlan;
+      if (!plan || plan.deadline === undefined) return reject("unknown wait deadline");
+      const timedOut = active(event.record) && event.now >= plan.deadline;
+      if (active(event.record) && !timedOut) return accept(state, false);
+      return accept({
+        ...state,
+        waitPlan: { ...plan, result: { record: event.record, timedOut } },
+      });
+    }
+    case "wait-any-observe": {
+      const plan = state.waitPlan;
+      if (!plan?.candidates || plan.deadline === undefined)
+        return reject("unknown child wait deadline");
+      let remainingChildren = 0;
+      let terminal: { record: Record; child: Child } | undefined;
+      const observations = new Map(
+        event.observations.map((observation) => [observation.record.id, observation]),
+      );
+      for (const candidate of plan.candidates) {
+        const observation = observations.get(candidate.jobId);
+        if (!observation) continue;
+        const child = observation.children.find((item) => item.child === candidate.child);
+        if (child && !childActive(child)) terminal ??= { record: observation.record, child };
+        else if (child) remainingChildren += 1;
+      }
+      if (terminal)
+        return accept({
+          ...state,
+          waitPlan: {
+            ...plan,
+            result: { ...terminal, timedOut: false, remainingChildren },
+          },
+        });
+      return accept({
+        ...state,
+        waitPlan: {
+          ...plan,
+          result: { timedOut: event.now >= plan.deadline, remainingChildren },
+        },
+      });
+    }
+    case "wait-all-result": {
+      const plan = state.waitPlan;
+      if (!plan) return reject("unknown wait plan");
+      return accept({
+        ...state,
+        waitPlan: {
+          ...plan,
+          result: {
+            records: event.records.map(({ record }) => record),
+            timedOut: event.records.some(({ timedOut }) => timedOut),
+          },
+        },
+      });
     }
     case "notify-marker":
       if (event.reserved)
