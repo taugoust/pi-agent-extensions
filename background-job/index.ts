@@ -12,6 +12,8 @@ import { pinRuntimePath } from "./runtime-path.ts";
 import { isAbsolute, join, dirname, resolve } from "node:path";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { completionMessage, quietRunningHint, selectLines } from "./output-hints.ts";
+import { step as completionStep } from "./completion-removal-machine.mjs";
+import { initialDeliveryState } from "./completion-delivery-machine.mjs";
 import { readNativeVerificationManifest } from "../shared/verification-worker.ts";
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -780,12 +782,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
   let managerPromise: Promise<BackgroundJobManager> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   let sessionContext: ExtensionContext | undefined;
-  let pollRunning = false;
   let pollCompletion: Promise<void> | undefined;
   let resolvePollCompletion: (() => void) | undefined;
-  let sessionGeneration = 0;
+  let deliveryState = initialDeliveryState();
   let runningReminderArmed = false;
-  const deliveryClaims = new Set<string>();
   let broker: ParentJobBroker | undefined;
   let localController: LocalJobController | undefined;
   const readonlyJobsByContext = new WeakMap<object, HarnessReadOnlyJobs>();
@@ -840,6 +840,16 @@ export default function backgroundJob(pi: ExtensionAPI) {
     return managerPromise;
   };
 
+  const reduceDelivery = (event: Parameters<typeof completionStep>[1]) => {
+    const result = completionStep(deliveryState, event);
+    if (result.accepted) deliveryState = result.state;
+    return result;
+  };
+  const dispatchDelivery = (event: Parameters<typeof completionStep>[1]) => {
+    const result = reduceDelivery(event);
+    return result.accepted ? result.effects : [];
+  };
+
   const claimJobDelivery = async (ctx: ExtensionContext, id: string) => {
     const service = await manager();
     return await service.store.claimDelivery(
@@ -882,13 +892,17 @@ export default function backgroundJob(pi: ExtensionAPI) {
     record: JobRecord,
   ): Promise<void> => {
     const id = record.metadata.id;
-    if (
-      !record.result ||
-      record.metadata.infrastructure ||
-      record.metadata.sessionId !== sessionId(ctx) ||
-      sessionContext !== ctx
-    )
-      return;
+    const candidate = {
+      type: "completion-candidate" as const,
+      sessionId: sessionId(ctx),
+      storedSession: record.metadata.sessionId,
+      activeSession: sessionContext === ctx,
+      terminal: Boolean(record.result),
+      infrastructure: Boolean(record.metadata.infrastructure),
+      outputRead: false,
+    };
+    const admission = dispatchDelivery(candidate);
+    if (!admission.some((effect) => effect.type === "read-completion")) return;
     if (await service.store.isNotified(id)) return;
     let output = "";
     try {
@@ -897,7 +911,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
       /* No log is reported as no output. */
     }
     const message = completionMessage(record.result, output);
-    if (sessionContext === ctx)
+    const effects = dispatchDelivery({
+      type: "completion-candidate",
+      ...candidate,
+      sessionId: sessionId(ctx),
+      activeSession: sessionContext === ctx,
+      outputRead: true,
+    });
+    if (effects.some((effect) => effect.type === "deliver-completion"))
       quietState.enqueue(
         ctx,
         { kind: "job", id, state: record.status, completion: true, message },
@@ -912,11 +933,10 @@ export default function backgroundJob(pi: ExtensionAPI) {
   // or shutdown. Shutdown stops it and waits only briefly.
   let expiryFlight: Promise<void> | undefined;
   let expiryAbort: AbortController | undefined;
-  const expireRetrievedJobs = () => {
-    if (expiryFlight || !reapReservation.available) return;
+  const expireRetrievedJobs = (token: number) => {
     const abort = new AbortController();
     expiryAbort = abort;
-    expiryFlight = (async () => {
+    const flight = (async () => {
       try {
         const service = await manager();
         await reapExpiredRetrieved(service, service.store, Date.now(), abort.signal);
@@ -924,9 +944,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
         /* Expiry retries on the next poll. */
       }
     })().finally(() => {
-      expiryFlight = undefined;
+      if (expiryFlight === flight) expiryFlight = undefined;
       if (expiryAbort === abort) expiryAbort = undefined;
+      dispatchDelivery({ type: "expiry-finished", token });
     });
+    expiryFlight = flight;
   };
   const stopExpiry = async () => {
     expiryAbort?.abort();
@@ -940,12 +962,19 @@ export default function backgroundJob(pi: ExtensionAPI) {
     clearTimeout(timer);
   };
 
-  const poll = async () => {
-    if (pollRunning) return;
+  const poll = async (token: number, generation: number) => {
     const ctx = sessionContext;
-    if (!ctx) return;
-    const generation = sessionGeneration;
-    pollRunning = true;
+    if (!ctx) {
+      dispatchDelivery({
+        type: "poll-finished",
+        token,
+        generation,
+        aborted: true,
+        reapAvailable: false,
+        now: Date.now(),
+      });
+      return;
+    }
     pollCompletion = new Promise((resolve) => {
       resolvePollCompletion = resolve;
     });
@@ -953,7 +982,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
     // Cleanup stops the poll between steps instead of waiting for all of it.
     const interrupted = new AbortController();
     const current = () =>
-      generation === sessionGeneration && sessionContext === ctx && !interrupted.signal.aborted;
+      reduceDelivery({
+        type: "poll-current",
+        token,
+        generation,
+        activeSession: sessionContext === ctx,
+        aborted: interrupted.signal.aborted,
+      }).accepted;
     try {
       releasePoll = reapReservation.enter(() => interrupted.abort());
       const ownerSessionId = sessionId(ctx);
@@ -986,7 +1021,6 @@ export default function backgroundJob(pi: ExtensionAPI) {
       }
       for (const record of records) {
         if (!current()) return;
-        if (!record.result) continue;
         await deliverTerminal(ctx, service, record);
       }
       if (current()) await updateStatus(ctx);
@@ -995,28 +1029,57 @@ export default function backgroundJob(pi: ExtensionAPI) {
         ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     } finally {
       releasePoll?.();
-      pollRunning = false;
       resolvePollCompletion?.();
       resolvePollCompletion = undefined;
       pollCompletion = undefined;
-      if (!interrupted.signal.aborted && generation === sessionGeneration) expireRetrievedJobs();
+      const effects = dispatchDelivery({
+        type: "poll-finished",
+        token,
+        generation,
+        aborted: interrupted.signal.aborted,
+        reapAvailable: reapReservation.available,
+        now: Date.now(),
+      });
+      for (const effect of effects)
+        if (effect.type === "expire-retrieved-jobs") expireRetrievedJobs(effect.token);
+    }
+  };
+  const startPoll = (token: number, generation: number) => void poll(token, generation);
+  const requestPoll = () => {
+    for (const effect of dispatchDelivery({ type: "poll-tick" }))
+      if (effect.type === "poll-session") startPoll(effect.token, effect.generation);
+  };
+  const runDeliveryEffects = (effects: ReturnType<typeof dispatchDelivery>) => {
+    for (const effect of effects) {
+      if (effect.type === "clear-poll-timer") {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = undefined;
+      } else if (effect.type === "start-poll-timer") {
+        pollTimer = setInterval(requestPoll, POLL_MS);
+        pollTimer.unref();
+      } else if (effect.type === "poll-session") {
+        startPoll(effect.token, effect.generation);
+      }
     }
   };
 
   pi.on("session_start", async (_event, ctx) => {
-    sessionGeneration += 1;
     sessionContext = ctx;
+    const startEffects = dispatchDelivery({
+      type: "session-start",
+      sessionId: sessionId(ctx),
+    });
     watchNotified.clear();
     for (const [id, sequence] of watchDeliveryCursors(ctx.sessionManager.getBranch?.() ?? []))
       watchNotified.set(id, sequence);
     const owner = sessionId(ctx);
-    const readonlyGeneration = sessionGeneration;
+    const readonlyGeneration = deliveryState.generation;
     let readonlyJobs!: HarnessReadOnlyJobs;
     const assertReadonlyOwner = () => {
       if (
         sessionContext !== ctx ||
         sessionId(ctx) !== owner ||
-        sessionGeneration !== readonlyGeneration ||
+        deliveryState.generation !== readonlyGeneration ||
         (globalThis as any)[HARNESS_READONLY_KEY]?.jobs !== readonlyJobs
       )
         throw new Error("Read-only jobs service is stale or unavailable");
@@ -1455,14 +1518,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
     };
     (globalThis as any)[LOCAL_JOB_CONTROLLER_KEY] = localController;
     await updateStatus(ctx);
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(() => void poll(), POLL_MS);
-    pollTimer.unref();
-    void poll();
+    runDeliveryEffects(startEffects);
     void manager()
       .then(async (service) => {
         const records = await service.list(1000);
-        if (sessionContext !== ctx || sessionGeneration !== readonlyGeneration) return;
+        if (sessionContext !== ctx || deliveryState.generation !== readonlyGeneration) return;
         for (const record of records)
           if (record.metadata.sessionId === owner && !record.metadata.infrastructure) {
             reapedJobNames.set(
@@ -1533,15 +1593,17 @@ export default function backgroundJob(pi: ExtensionAPI) {
     }
     readonlyJobsByContext.delete(ctx as object);
 
-    sessionGeneration += 1;
+    const shutdownEffects = dispatchDelivery({
+      type: "session-shutdown",
+      sessionId: owner,
+    });
     sessionContext = undefined;
     runningReminderArmed = false;
     watchNotified.clear();
-    deliveryClaims.clear();
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = undefined;
-    await pollCompletion;
-    await stopExpiry();
+    runDeliveryEffects(shutdownEffects);
+    if (shutdownEffects.some((effect) => effect.type === "wait-poll")) await pollCompletion;
+    if (shutdownEffects.some((effect) => effect.type === "abort-expiry-and-wait"))
+      await stopExpiry();
     await cleanupWatchRuntime(owner);
   });
 
@@ -1555,7 +1617,7 @@ export default function backgroundJob(pi: ExtensionAPI) {
       const records = (await service.list(1000)).filter(
         (record) => record.metadata.sessionId === ownerSessionId,
       );
-      for (const record of records) if (record.result) await deliverTerminal(ctx, service, record);
+      for (const record of records) await deliverTerminal(ctx, service, record);
     } catch (error) {
       if (ctx.hasUI) ctx.ui.setStatus("background-jobs", ctx.ui.theme.fg("error", "jobs ✗"));
     }
