@@ -1,3 +1,5 @@
+import { step, type State, type Result } from "./continuation-machine.ts";
+
 export interface GoalWait {
   reason: string;
   resumeAt?: number;
@@ -88,31 +90,52 @@ export function normalizeGoalWait(value: unknown): GoalWait | undefined {
 }
 
 export class GoalWaitTimer {
-  private generation = 0;
+  private state: State = { generation: 0 };
   private timer?: NodeJS.Timeout;
 
   clear() {
-    this.generation += 1;
-    if (!this.timer) return;
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.apply(step(this.state, { type: "clear" }), () => {});
   }
 
   schedule(resumeAt: number, onDue: () => void) {
-    this.clear();
-    const generation = this.generation;
-    const delay = Math.max(0, Math.min(MAX_GOAL_WAIT_DELAY_MS, resumeAt - Date.now()));
-    this.timer = setTimeout(() => {
-      if (generation !== this.generation) return;
-      this.timer = undefined;
-      // Timer delays do not track wall-clock corrections. Preserve the absolute
-      // deadline when a backward correction or a capped delay makes this fire early.
-      if (Date.now() < resumeAt) {
-        this.schedule(resumeAt, onDue);
-        return;
+    this.apply(
+      step(this.state, {
+        type: "schedule",
+        deadline: resumeAt,
+        now: Date.now(),
+        maxDelay: MAX_GOAL_WAIT_DELAY_MS,
+      }),
+      onDue,
+    );
+  }
+
+  private apply(result: Result, onDue: () => void) {
+    this.state = result.state;
+    for (const effect of result.effects) {
+      switch (effect.type) {
+        case "cancel_timer":
+          if (this.timer) clearTimeout(this.timer);
+          this.timer = undefined;
+          break;
+        case "schedule_timer":
+          this.timer = setTimeout(() => {
+            this.apply(
+              step(this.state, {
+                type: "timer",
+                generation: effect.generation,
+                now: Date.now(),
+                maxDelay: MAX_GOAL_WAIT_DELAY_MS,
+              }),
+              onDue,
+            );
+          }, effect.delay);
+          break;
+        case "wake_due":
+          this.timer = undefined;
+          onDue();
+          break;
       }
-      onDue();
-    }, delay);
+    }
   }
 }
 
