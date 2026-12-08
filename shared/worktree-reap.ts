@@ -105,9 +105,10 @@ export async function reapOwnedWorktrees(
     dispatch({ type: "remaining", observations: await observePaths(records) });
   }
   async function reconcile(auditOnly: boolean) {
+    const scope = dispatch({ type: "reconcile-scope", inventory: await ownedWorktrees() }).scope!;
     dispatch({
       type: "reconcile",
-      observations: await observePaths(await ownedWorktrees()),
+      observations: await observePaths(scope),
       auditOnly,
     });
   }
@@ -158,7 +159,13 @@ export async function reapOwnedWorktrees(
               birthtimeMs: String(stat.birthtimeMs),
             };
             observation.regularDirectory = stat.isDirectory() && !stat.isSymbolicLink();
-            if (observation.regularDirectory && record.physicalIdentity) {
+            if (
+              dispatch({
+                type: "audit-inspection",
+                regularDirectory: observation.regularDirectory,
+                recordedIdentity: !!record.physicalIdentity,
+              }).inspect
+            ) {
               observation.inspection = await host.inspectForReap(
                 record.taskId,
                 root,
