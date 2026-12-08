@@ -6,6 +6,8 @@ import {
   type Stage,
   type State,
   type Transport,
+  type Event,
+  type Readiness,
 } from "./launch-commit-machine.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
 
@@ -79,6 +81,109 @@ for (const transport of ["tmux", "headless"] as Transport[]) {
     });
   }
 }
+test("readiness begins only after commit and cannot restart", () => {
+  const event: Event = { type: "readyBegin", now: 100, timeoutMs: 30_000 };
+  for (const stage of stages) {
+    assert.equal(step({ transport: "tmux", stage }, event).ok, stage === "gateReleased");
+  }
+  assert.equal(
+    step({ transport: "tmux", stage: "gateReleased", pending: "gateReleased" }, event).ok,
+    false,
+  );
+  const result = step({ transport: "tmux", stage: "gateReleased" }, event);
+  assert.ok(result.ok);
+  assert.deepEqual(result.state.readiness, {
+    phase: "status",
+    started: 100,
+    timeoutMs: 30_000,
+    deadline: 30_100,
+    inspectedAt: -Infinity,
+    tries: 0,
+    answered: false,
+    reportedReady: false,
+  });
+  assert.equal(step(result.state, event).ok, false);
+});
+test("readiness authorizes one observation at a time and rejects all out of order results", () => {
+  const base: Readiness = {
+    phase: "status",
+    started: 0,
+    timeoutMs: 100,
+    deadline: 100,
+    inspectedAt: 0,
+    tries: 2,
+    answered: false,
+    reportedReady: false,
+  };
+  const events: [Event, Readiness["phase"]][] = [
+    [{ type: "readyStatus", answered: true, ready: false }, "status"],
+    [{ type: "readyPoll", now: 10, reportedReady: false }, "poll"],
+    [{ type: "readyInspected", now: 10, dead: false }, "inspect"],
+    [{ type: "readyPaused" }, "pause"],
+  ];
+  for (const phase of [
+    "status",
+    "poll",
+    "inspect",
+    "pause",
+    "ready",
+    "timeout",
+    "exited",
+  ] as const) {
+    const state: State = {
+      transport: "tmux",
+      stage: "gateReleased",
+      readiness: { ...base, phase },
+    };
+    for (const [event, expected] of events) {
+      assert.equal(step(state, event).ok, phase === expected);
+      assert.equal(step({ transport: "tmux", stage: "gateReleased" }, event).ok, false);
+      assert.equal(step({ ...state, failed: true }, event).ok, false);
+    }
+  }
+  const apply = (phase: Readiness["phase"], event: Event, patch: Partial<Readiness> = {}) => {
+    const result = step(
+      { transport: "tmux", stage: "gateReleased", readiness: { ...base, phase, ...patch } },
+      event,
+    );
+    assert.ok(result.ok);
+    return result.state.readiness!;
+  };
+  assert.deepEqual(apply("status", { type: "readyStatus", answered: true, ready: true }), {
+    ...base,
+    phase: "ready",
+    tries: 3,
+    answered: true,
+  });
+  assert.equal(
+    apply("status", { type: "readyStatus", answered: false, ready: false }, { answered: true })
+      .answered,
+    true,
+  );
+  assert.equal(
+    step(
+      { transport: "tmux", stage: "gateReleased", readiness: base },
+      { type: "readyStatus", answered: false, ready: true },
+    ).ok,
+    false,
+  );
+  assert.equal(
+    apply("poll", { type: "readyPoll", now: 100, reportedReady: false }).phase,
+    "timeout",
+  );
+  assert.equal(
+    apply("poll", { type: "readyPoll", now: 100, reportedReady: true }).deadline,
+    60_100,
+  );
+  assert.equal(
+    apply("poll", { type: "readyPoll", now: 2000, reportedReady: false }, { deadline: 5000 }).phase,
+    "inspect",
+  );
+  assert.equal(apply("poll", { type: "readyPoll", now: 10, reportedReady: false }).phase, "pause");
+  assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: true }).phase, "exited");
+  assert.equal(apply("inspect", { type: "readyInspected", now: 20, dead: false }).inspectedAt, 20);
+  assert.equal(apply("pause", { type: "readyPaused" }).phase, "status");
+});
 test("adapter reports failures and never authorizes another launch stage", () => {
   const protocol = new LaunchCommitProtocol("tmux");
   protocol.authorize("locked");

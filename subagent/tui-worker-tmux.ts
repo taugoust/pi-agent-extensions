@@ -1,6 +1,11 @@
 import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
+import {
+  step as launchStep,
+  type State as LaunchState,
+  type Event as LaunchEvent,
+} from "./launch-commit-machine.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -109,10 +114,6 @@ const NONCE = "@pi_tui_worker_nonce";
 const GROUP = "@pi_subagent_group_id";
 /** Startup status calls get longer each try, since a loaded worker answers slowly. */
 const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, WORKER_STATUS_TIMEOUT_MS];
-/** Extra startup time for a worker whose own state says it is up but has not answered. */
-const STARTUP_READY_GRACE_MS = 60_000;
-/** A pane check costs several tmux calls, so startup runs it at most this often. */
-const STARTUP_INSPECT_INTERVAL_MS = 2000;
 /** How long a failed worker gets to end after each stop step. */
 const STARTUP_STOP_GRACE_MS = 5000;
 
@@ -1264,42 +1265,63 @@ export class TuiWorkerTmux {
     }
   }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
-    const started = Date.now();
-    const probe: StartupProbe = { tries: 0, answered: false, reportedReady: false };
-    let deadline = started + timeoutMs;
-    let inspectedAt = -Infinity;
+    let state: LaunchState = { transport: "tmux", stage: "gateReleased" };
+    const apply = (event: LaunchEvent) => {
+      const result = launchStep(state, event);
+      if (!result.ok) throw new Error(result.reason);
+      state = result.state;
+      return state.readiness!;
+    };
+    let ready = apply({ type: "readyBegin", now: Date.now(), timeoutMs });
     for (;;) {
-      // Ask the worker first: tmux checks are slow on a loaded host.
-      if (await this.startupStatus(manifest, probe)) return;
-      if (!probe.reportedReady && workerReportedReady(manifest)) {
-        probe.reportedReady = true;
-        deadline = Math.max(deadline, started + timeoutMs + STARTUP_READY_GRACE_MS);
+      switch (ready.phase) {
+        case "status": {
+          const status = await this.startupStatus(manifest, ready.tries);
+          ready = apply({ type: "readyStatus", ...status });
+          break;
+        }
+        case "poll": {
+          const reportedReady = ready.reportedReady || workerReportedReady(manifest);
+          ready = apply({ type: "readyPoll", now: Date.now(), reportedReady });
+          break;
+        }
+        case "inspect": {
+          const inspected = await this.inspect(manifest);
+          ready = apply({ type: "readyInspected", now: Date.now(), dead: inspected.dead });
+          if (ready.phase === "exited") await this.failExitedStartup(manifest, inspected);
+          break;
+        }
+        case "pause":
+          await pause(50);
+          ready = apply({ type: "readyPaused" });
+          break;
+        case "ready":
+          return;
+        case "timeout":
+          await this.failStartupTimeout(manifest, ready);
+          return;
+        case "exited":
+          throw new Error("Worker exited before control became ready");
       }
-      if (Date.now() >= deadline) break;
-      if (Date.now() - inspectedAt >= STARTUP_INSPECT_INTERVAL_MS) {
-        const inspected = await this.inspect(manifest);
-        inspectedAt = Date.now();
-        if (inspected.dead) await this.failExitedStartup(manifest, inspected);
-      }
-      await pause(50);
     }
-    await this.failStartupTimeout(manifest, probe);
   }
   /** One status call. Each try waits longer, since a loaded worker answers slowly. */
-  private async startupStatus(manifest: TuiWorkerManifest, probe: StartupProbe) {
-    const step = Math.min(probe.tries, STARTUP_STATUS_TIMEOUTS_MS.length - 1);
-    probe.tries++;
+  private async startupStatus(manifest: TuiWorkerManifest, tries: number) {
+    const step = Math.min(tries, STARTUP_STATUS_TIMEOUTS_MS.length - 1);
     try {
       const status = await callTuiWorker(
         manifest,
         { operation: "status" },
         { timeoutMs: STARTUP_STATUS_TIMEOUTS_MS[step] },
       );
-      if (isRetainedWorkerStatus(status)) return false;
-      probe.answered = true;
-      return status.ok && (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true;
+      if (isRetainedWorkerStatus(status)) return { answered: false, ready: false };
+      return {
+        answered: true,
+        ready:
+          status.ok && (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true,
+      };
     } catch {
-      return false;
+      return { answered: false, ready: false };
     }
   }
   private async failExitedStartup(
