@@ -5313,26 +5313,18 @@ export default function sandbox(pi: ExtensionAPI) {
   const connectStandaloneEgressApprovals = async (ctx: ExtensionContext) => {
     const parentSession = env("AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID");
     const parentSocket = env("AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR");
-    const parentToken =
-      env("AGENTSH_HOST_EGRESS_APPROVAL_TOKEN") ||
-      env("AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE");
-    const hasParentBinding = Boolean(parentSession || parentSocket || parentToken);
-    if (hasParentBinding) {
-      if (!parentSession || !parentSocket || !parentToken)
-        throw new Error("AgentSH delegated host egress approval binding is incomplete");
-      return;
-    }
-
-    const controlFile = env(EGRESS_CONTROL_FILE_ENV);
-    if (!controlFile) {
-      if (unattended)
-        throw new Error("Unattended standalone Draft has no host egress control binding");
-      return;
-    }
-    const sessionId = env(EGRESS_SESSION_ID_ENV);
-    if (!sessionId)
-      throw new Error("AgentSH standalone host egress approval has no Draft session identity");
-    const client = new EgressControlApprovalClient(controlFile, sessionId);
+    const parentToken = env("AGENTSH_HOST_EGRESS_APPROVAL_TOKEN");
+    const parentCredentialFile = env("AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE");
+    const client = EgressControlApprovalClient.standalone({
+      parentSession,
+      parentSocket,
+      parentToken,
+      parentCredentialFile,
+      controlFile: env(EGRESS_CONTROL_FILE_ENV),
+      sessionId: env(EGRESS_SESSION_ID_ENV),
+      unattended,
+    });
+    if (!client) return;
     const approvals = await client.listApprovals();
     syncPendingApprovals(state, approvals, client);
     state.egressWatcher = new RestApprovalWatcher(
