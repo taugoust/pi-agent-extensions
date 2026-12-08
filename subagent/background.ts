@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { step, active, childActive, type Event } from "./background-machine.js";
+import { step, active, childActive, boundedText, type Event } from "./background-machine.js";
 import {
   constants,
   closeSync,
@@ -177,7 +177,7 @@ export type BackgroundSubagentRunner = (
 
 type BackgroundSessionPhase = "active" | "reloading" | "closed";
 
-type RuntimeRegistry = {
+export type RuntimeRegistry = {
   controllers: Map<string, AbortController>;
   flushTimers: Map<string, NodeJS.Timeout>;
   pendingLaunches: Map<string, { sessionId: string; controller: AbortController }>;
@@ -197,36 +197,28 @@ const MAX_TRACKED_CHILD_GROUPS = 256;
 function runtimeRegistry(): RuntimeRegistry {
   const root = globalThis as Record<string, unknown>;
   const existing = root[RUNTIME_KEY] as Partial<RuntimeRegistry> | undefined;
-  if (existing) {
-    existing.controllers ??= new Map();
-    existing.flushTimers ??= new Map();
-    existing.pendingLaunches ??= new Map();
-    existing.sessions ??= new Map();
-    existing.storageReaders ??= new Map();
-    existing.reaped ??= new Set();
-    existing.reaping ??= new Set();
-    return existing as RuntimeRegistry;
-  }
-  const created: RuntimeRegistry = {
-    controllers: new Map(),
-    flushTimers: new Map(),
-    pendingLaunches: new Map(),
-    sessions: new Map(),
-    storageReaders: new Map(),
-    reaped: new Set(),
-    reaping: new Set(),
-  };
-  root[RUNTIME_KEY] = created;
-  return created;
+  const next = step({ registry: existing }, { type: "registry-initialize" });
+  if (!next.accepted) throw new Error(next.reason);
+  const registry = Object.assign(existing ?? {}, next.state.registry) as RuntimeRegistry;
+  root[RUNTIME_KEY] = registry;
+  return registry;
 }
 
 /** Snapshot only logical identities. Controllers remain shell-owned process handles. */
-function runtimeStep(runtime: RuntimeRegistry, event: Event) {
+function runtimeStep(
+  runtime: RuntimeRegistry,
+  event: Event,
+  extra: Parameters<typeof step>[0] = {},
+) {
   const next = step(
     {
       pendingLaunches: new Map(
         [...runtime.pendingLaunches].map(([id, pending]) => [id, pending.sessionId]),
       ),
+      controllers: new Set(runtime.controllers.keys()),
+      flushTimers: new Set(runtime.flushTimers.keys()),
+      storageReaders: new Map(runtime.storageReaders),
+      ...extra,
       reaping: new Set(runtime.reaping),
       reaped: new Set(runtime.reaped),
     },
@@ -236,28 +228,14 @@ function runtimeStep(runtime: RuntimeRegistry, event: Event) {
   for (const id of runtime.pendingLaunches.keys()) {
     if (!next.state.pendingLaunches?.has(id)) runtime.pendingLaunches.delete(id);
   }
+  runtime.storageReaders.clear();
+  for (const [directory, count] of next.state.storageReaders!)
+    runtime.storageReaders.set(directory, count);
   for (const key of ["reaping", "reaped"] as const) {
     runtime[key].clear();
     for (const directory of next.state[key]!) runtime[key].add(directory);
   }
   return next.state;
-}
-
-function boundedText(value: unknown, maximum = MAX_BACKGROUND_SUBAGENT_TEXT_BYTES): string {
-  const text = typeof value === "string" ? value : value === undefined ? "" : String(value);
-  const bytes = Buffer.from(text, "utf8");
-  if (bytes.length <= maximum) return text;
-  const suffix = Buffer.from(`\n\n… truncated at ${maximum} bytes`, "utf8");
-  let prefix = bytes.subarray(0, Math.max(0, maximum - suffix.length));
-  while (prefix.length > 0) {
-    try {
-      new TextDecoder("utf-8", { fatal: true }).decode(prefix);
-      break;
-    } catch {
-      prefix = prefix.subarray(0, -1);
-    }
-  }
-  return Buffer.concat([prefix, suffix]).subarray(0, maximum).toString("utf8");
 }
 
 function requiredString(value: unknown, label: string, maximum: number): string {
@@ -546,7 +524,7 @@ async function exists(path: string): Promise<boolean> {
 
 type LegacyReloadAdopter = (sessionId: string) => boolean;
 
-function legacyReloadAdopter(value: unknown, root: string): LegacyReloadAdopter | undefined {
+function legacyReloadAdopterFacts(value: unknown, root: string) {
   try {
     const candidate = value as
       | {
@@ -555,26 +533,47 @@ function legacyReloadAdopter(value: unknown, root: string): LegacyReloadAdopter 
           adoptReload?: (sessionId: string) => unknown;
         }
       | undefined;
-    // V3 did not carry an ABI marker. Never expose that object as the current
-    // manager or call its storage/lifecycle methods; retain only the narrow
-    // reload acknowledgement needed to disarm its already-running watchdog.
-    if (
-      !candidate ||
-      candidate.managerAbiVersion !== undefined ||
-      candidate.root !== root ||
-      typeof candidate.adoptReload !== "function"
-    )
-      return undefined;
-    return (sessionId) => {
-      try {
-        return candidate.adoptReload!.call(candidate, sessionId) === true;
-      } catch {
-        return false;
-      }
+    return {
+      legacy: value,
+      legacyRoot: candidate?.root,
+      legacyMarker: candidate?.managerAbiVersion,
+      legacyRootExpected: root,
+      legacyAdoptMethod: !!candidate && typeof candidate.adoptReload === "function",
     };
   } catch {
-    return undefined;
+    return {
+      legacy: value,
+      legacyRoot: undefined,
+      legacyMarker: null,
+      legacyRootExpected: root,
+      legacyAdoptMethod: false,
+    };
   }
+}
+
+function legacyReloadAdopter(value: unknown, root: string): LegacyReloadAdopter | undefined {
+  const selected = step(
+    {},
+    {
+      type: "abi-manager",
+      candidate: undefined,
+      version: undefined,
+      expectedVersion: 4,
+      root: undefined,
+      expectedRoot: root,
+      methods: [],
+      ...legacyReloadAdopterFacts(value, root),
+    },
+  );
+  if (!selected.accepted || selected.state.abi?.fallback === undefined) return undefined;
+  const candidate = selected.state.abi.fallback as { adoptReload(sessionId: string): unknown };
+  return (sessionId) => {
+    try {
+      return candidate.adoptReload.call(candidate, sessionId) === true;
+    } catch {
+      return false;
+    }
+  };
 }
 
 export class BackgroundSubagentManager {
@@ -583,7 +582,7 @@ export class BackgroundSubagentManager {
   private readonly runtime = runtimeRegistry();
   private readonly writeChains = new Map<string, Promise<void>>();
   private readonly reloadAdoptionTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly migratedRecordIds = new Set<string>();
+  private migratedRecordIds = new Set<string>();
   private readonly adoptLegacyReload?: LegacyReloadAdopter;
   private initialized?: Promise<void>;
   private ownerStartToken = "";
@@ -596,17 +595,23 @@ export class BackgroundSubagentManager {
   }
 
   private sessionState(sessionId: string): { phase: BackgroundSessionPhase; generation: number } {
-    let state = this.runtime.sessions.get(sessionId);
-    if (!state) {
-      state = { phase: "active", generation: 1 };
-      this.runtime.sessions.set(sessionId, state);
-    }
-    return state;
+    const next = step(
+      { session: this.runtime.sessions.get(sessionId) },
+      { type: "session-initialize" },
+    );
+    if (!next.accepted) throw new Error(next.reason);
+    this.runtime.sessions.set(sessionId, next.state.session!);
+    return next.state.session!;
   }
 
   private clearReloadWatchdog(sessionId: string): void {
     const timer = this.reloadAdoptionTimers.get(sessionId);
-    if (timer) clearTimeout(timer);
+    const next = step(
+      { handles: this.reloadAdoptionTimers },
+      { type: "handle", action: "remove", id: sessionId },
+    );
+    if (!next.accepted) throw new Error(next.reason);
+    if (next.state.removedHandle) clearTimeout(timer);
     this.reloadAdoptionTimers.delete(sessionId);
   }
 
@@ -639,24 +644,56 @@ export class BackgroundSubagentManager {
     await mkdir(this.jobsRoot, { recursive: true, mode: 0o700 });
     for (const directory of [this.root, this.jobsRoot]) {
       const info = await lstat(directory);
-      if (!info.isDirectory() || info.isSymbolicLink())
-        throw new Error(`${directory} is not a directory`);
-      if (process.getuid && info.uid !== process.getuid())
-        throw new Error(`${directory} is owned by another user`);
-      if ((info.mode & 0o077) !== 0)
-        throw new Error(`${directory} must not be accessible by group or other users`);
+      const admission = step(
+        {},
+        {
+          type: "discovery-directory",
+          path: directory,
+          directory: info.isDirectory(),
+          symlink: info.isSymbolicLink(),
+          ownerUid: info.uid,
+          uid: process.getuid?.(),
+          mode: info.mode,
+        },
+      );
+      if (!admission.accepted) throw new Error(admission.reason);
     }
     this.ownerStartToken =
       (await processStartToken(process.pid)) ??
       `${process.pid}:${Math.floor(Date.now() - process.uptime() * 1000)}`;
     const entries = await readdir(this.jobsRoot, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory() || !BACKGROUND_SUBAGENT_ID_PATTERN.test(entry.name)) continue;
+      const candidate = step(
+        {},
+        {
+          type: "discovery-candidate",
+          name: entry.name,
+          directory: entry.isDirectory(),
+        },
+      );
+      if (!candidate.accepted || !candidate.state.discovery!.candidate) continue;
       try {
         const info = await lstat(this.statePath(entry.name));
-        if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_STATE_BYTES) continue;
+        const admission = step(
+          {},
+          {
+            type: "discovery-state",
+            file: info.isFile(),
+            symlink: info.isSymbolicLink(),
+            bytes: info.size,
+          },
+        );
+        if (!admission.accepted || !admission.state.discovery!.candidate) continue;
         const record = parseRecord(JSON.parse(await readFile(this.statePath(entry.name), "utf8")));
-        if (record.id !== entry.name) continue;
+        const discovered = step(
+          { record },
+          {
+            type: "discovery-record",
+            name: entry.name,
+            adoptLegacy: this.adoptLegacyReload,
+          },
+        );
+        if (!discovered.accepted) continue;
         const recovered = step(
           { record },
           {
@@ -673,7 +710,15 @@ export class BackgroundSubagentManager {
           await this.persist(record);
         }
         this.records.set(record.id, record);
-        if (this.adoptLegacyReload && isBackgroundSubagentActive(record)) {
+        const adoption = step(
+          { record },
+          {
+            type: "discovery-record",
+            name: entry.name,
+            adoptLegacy: this.adoptLegacyReload,
+          },
+        );
+        if (adoption.accepted && adoption.state.discovery!.adopt) {
           this.migratedRecordIds.add(record.id);
         }
       } catch {
@@ -688,12 +733,29 @@ export class BackgroundSubagentManager {
     for (const id of [...this.migratedRecordIds]) {
       try {
         const info = await lstat(this.statePath(id));
-        if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_STATE_BYTES) continue;
+        const admission = step(
+          {},
+          {
+            type: "discovery-state",
+            file: info.isFile(),
+            symlink: info.isSymbolicLink(),
+            bytes: info.size,
+          },
+        );
+        if (!admission.accepted || !admission.state.discovery!.candidate) continue;
         const persisted = parseRecord(JSON.parse(await readFile(this.statePath(id), "utf8")));
         const current = this.records.get(id);
         const refreshed = step({ record: current }, { type: "refresh", record: persisted });
         if (refreshed.accepted) this.records.set(id, refreshed.state.record!);
-        if (!isBackgroundSubagentActive(persisted)) this.migratedRecordIds.delete(id);
+        const membership = step(
+          { migrated: this.migratedRecordIds },
+          {
+            type: "migration-refresh",
+            id,
+            persisted,
+          },
+        );
+        if (membership.accepted) this.migratedRecordIds = membership.state.migrated!;
       } catch {
         // A V3 owner may be between its atomic write and rename. Keep the last
         // trusted snapshot and retry on the next operation.
@@ -710,11 +772,20 @@ export class BackgroundSubagentManager {
         runtimeStep(this.runtime, { type: "storage-write", directory: this.jobDir(record.id) });
         return writeAtomicBytes(this.statePath(record.id), serializeBoundedState(snapshot));
       });
-    this.writeChains.set(record.id, current);
+    const replacement = step(
+      { handles: this.writeChains },
+      { type: "handle", action: "replace", id: record.id, token: current },
+    );
+    if (!replacement.accepted) throw new Error(replacement.reason);
+    this.writeChains.set(record.id, replacement.state.handles!.get(record.id) as Promise<void>);
     try {
       await current;
     } finally {
-      if (this.writeChains.get(record.id) === current) this.writeChains.delete(record.id);
+      const removed = step(
+        { handles: this.writeChains },
+        { type: "handle", action: "remove", id: record.id, token: current },
+      );
+      if (removed.accepted) this.writeChains.delete(record.id);
     }
   }
 
@@ -750,13 +821,15 @@ export class BackgroundSubagentManager {
       throw initialized.aborted && launchSignal?.reason instanceof Error
         ? launchSignal.reason
         : new Error(initialized.reason);
-    const active = [...this.records.values()].filter(isBackgroundSubagentActive);
+    const projection = step({}, { type: "capacity-project", records: [...this.records.values()] });
+    if (!projection.accepted) throw new Error(projection.reason);
+    const activeCount = projection.state.activeCount!;
     const capacity = step(
       { session },
       {
         type: "launch-check",
         generation: launchGeneration,
-        active: active.length,
+        active: activeCount,
         limit: MAX_BACKGROUND_SUBAGENTS,
       },
     );
@@ -795,7 +868,7 @@ export class BackgroundSubagentManager {
       {
         type: "start",
         record,
-        active: active.length,
+        active: activeCount,
         limit: MAX_BACKGROUND_SUBAGENTS,
         generation: launchGeneration,
       },
@@ -874,7 +947,11 @@ export class BackgroundSubagentManager {
     );
     if (!next.accepted || !record) return;
     Object.assign(record, next.state.record);
-    if (this.runtime.flushTimers.has(id)) return;
+    const coalesced = step(
+      { handles: this.runtime.flushTimers },
+      { type: "handle", action: "coalesce", id },
+    );
+    if (!coalesced.accepted || !coalesced.changed) return;
     const timer = setTimeout(() => {
       this.runtime.flushTimers.delete(id);
       const current = this.records.get(id);
@@ -997,8 +1074,12 @@ export class BackgroundSubagentManager {
     const record = this.records.get(id);
     const next = step({ record }, { type: "settle", ...outcome, now: new Date().toISOString() });
     if (!next.accepted || !record) return;
-    const timer = this.runtime.flushTimers.get(id);
-    if (timer) clearTimeout(timer);
+    const removed = step(
+      { handles: this.runtime.flushTimers },
+      { type: "handle", action: "remove", id },
+    );
+    if (!removed.accepted) throw new Error(removed.reason);
+    if (removed.state.removedHandle) clearTimeout(removed.state.removedHandle as NodeJS.Timeout);
     this.runtime.flushTimers.delete(id);
     if (taskOutcomes) record.taskOutcomes = validateOutcomeSummaries(taskOutcomes);
     record.result = boundedText(text || record.latest || "(no output)");
@@ -1032,13 +1113,15 @@ export class BackgroundSubagentManager {
     Object.assign(record, finished.state.record);
     await this.persist(record);
     this.runtime.controllers.delete(id);
-    if (
-      ![...this.records.values()].some(
-        (candidate) =>
-          candidate.sessionId === record.sessionId && isBackgroundSubagentActive(candidate),
-      )
-    )
-      this.clearReloadWatchdog(record.sessionId);
+    const idle = step(
+      {},
+      {
+        type: "session-idle",
+        records: [...this.records.values()],
+        sessionId: record.sessionId,
+      },
+    );
+    if (idle.accepted && idle.state.idle) this.clearReloadWatchdog(record.sessionId);
     await this.prune();
   }
 
@@ -1046,8 +1129,11 @@ export class BackgroundSubagentManager {
     await this.initialize();
     await this.refreshMigratedRecords();
     const record = this.records.get(id);
-    if (!record || this.runtime.reaped.has(this.jobDir(id)))
-      throw new Error(`Unknown background subagent: ${id}`);
+    const next = step(
+      { record, reaped: this.runtime.reaped },
+      { type: "get", directory: this.jobDir(id) },
+    );
+    if (!next.accepted || !record) throw new Error(`Unknown background subagent: ${id}`);
     return structuredClone(record);
   }
 
@@ -1059,13 +1145,11 @@ export class BackgroundSubagentManager {
     diagnostics = false,
   ): Promise<BackgroundSubagentResultPage> {
     const key = this.jobDir(id);
-    this.runtime.storageReaders.set(key, (this.runtime.storageReaders.get(key) ?? 0) + 1);
+    runtimeStep(this.runtime, { type: "reader", directory: key, action: "acquire" });
     try {
       return await this.readResultPage(id, childOrId, offset, limit, diagnostics);
     } finally {
-      const remaining = (this.runtime.storageReaders.get(key) ?? 1) - 1;
-      if (remaining) this.runtime.storageReaders.set(key, remaining);
-      else this.runtime.storageReaders.delete(key);
+      runtimeStep(this.runtime, { type: "reader", directory: key, action: "release" });
     }
   }
 
@@ -1077,57 +1161,42 @@ export class BackgroundSubagentManager {
     diagnostics = false,
   ): Promise<BackgroundSubagentResultPage> {
     const record = await this.get(id);
-    if (isBackgroundSubagentActive(record))
-      throw new Error("Background subagent result is not ready");
-    if (!Number.isSafeInteger(offset) || offset < 0)
-      throw new Error("Result offset must be a non-negative integer");
-    if (!Number.isSafeInteger(limit) || limit < 4 || limit > MAX_SUBAGENT_RESULT_PAGE_BYTES)
-      throw new Error(`Result limit must be between 4 and ${MAX_SUBAGENT_RESULT_PAGE_BYTES} bytes`);
-    if (
-      typeof childOrId === "number" &&
-      (!Number.isSafeInteger(childOrId) || childOrId < 1 || childOrId > 8)
-    ) {
-      throw new Error("Result child must be an integer between 1 and 8");
-    }
-    if (typeof childOrId === "string" && !SUBAGENT_CHILD_ID_PATTERN.test(childOrId)) {
-      throw new Error("Result child_id is invalid");
-    }
-    let artifacts = record.artifacts ?? [];
-    const legacyResult = record.result || record.latest;
-    if (artifacts.length === 0 && legacyResult) {
+    const decision = step(
+      {},
+      {
+        type: "result-page",
+        record,
+        childOrId,
+        offset,
+        limit,
+        maximum: MAX_SUBAGENT_RESULT_PAGE_BYTES,
+      },
+    );
+    if (!decision.accepted) throw new Error(decision.reason);
+    let selected = decision.state.resultPage!;
+    if (selected.migrationText !== undefined) {
       const current = this.records.get(id);
       if (!current) throw new Error(`Unknown background subagent: ${id}`);
       current.artifacts = await this.persistReports(current, [
         {
-          child: 1,
+          child: selected.child,
           label: "result",
-          text: legacyResult,
-          totalBytes: Buffer.byteLength(legacyResult, "utf8") + 1,
+          text: selected.migrationText,
+          totalBytes: Buffer.byteLength(selected.migrationText, "utf8") + 1,
           complete: false,
         },
       ]);
       await this.persist(current);
-      artifacts = current.artifacts;
+      const selection = step(decision.state, {
+        type: "result-page-select",
+        record: { ...record, artifacts: current.artifacts },
+        childOrId,
+      });
+      if (!selection.accepted) throw new Error(selection.reason);
+      selected = selection.state.resultPage!;
     }
-    if (artifacts.length === 0)
-      throw new Error("No retained result artifact is available for this background subagent");
-    if (artifacts.length > 1 && childOrId === undefined) {
-      throw new Error("Parallel and chain results require a child number or child_id");
-    }
-    let artifact: BackgroundSubagentArtifact | undefined;
-    if (typeof childOrId === "string") {
-      const descriptorIndex =
-        record.children?.findIndex((child) => child.childId === childOrId) ?? -1;
-      if (descriptorIndex >= 0)
-        artifact = artifacts.find((candidate) => candidate.child === descriptorIndex + 1);
-      if (!artifact)
-        throw new Error(`Background subagent result child_id ${childOrId} is unavailable`);
-    } else {
-      const child = childOrId ?? artifacts[0].child;
-      artifact = artifacts.find((candidate) => candidate.child === child);
-      if (!artifact) throw new Error(`Background subagent result child ${child} is unavailable`);
-    }
-    const child = artifact.child;
+    const artifact = selected.artifact!;
+    const child = selected.child!;
     const path = this.artifactPath(id, child);
     const info = await lstat(path);
     if (!info.isFile() || info.isSymbolicLink() || info.size !== artifact.bytes)
@@ -1199,16 +1268,16 @@ export class BackgroundSubagentManager {
   async list(sessionId?: string, limit = 50): Promise<BackgroundSubagentRecord[]> {
     await this.initialize();
     await this.refreshMigratedRecords();
-    return [...this.records.values()]
-      .filter(
-        (record) =>
-          !this.runtime.pendingLaunches.has(record.id) &&
-          !this.runtime.reaped.has(this.jobDir(record.id)),
-      )
-      .filter((record) => !sessionId || record.sessionId === sessionId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, Math.max(1, Math.min(limit, 1000)))
-      .map((record) => structuredClone(record));
+    const next = runtimeStep(this.runtime, {
+      type: "list",
+      entries: [...this.records.values()].map((record) => ({
+        record,
+        directory: this.jobDir(record.id),
+      })),
+      sessionId,
+      limit,
+    });
+    return next.projected!.map((record) => structuredClone(record));
   }
 
   async wait(
@@ -1216,21 +1285,31 @@ export class BackgroundSubagentManager {
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<{ record: BackgroundSubagentRecord; timedOut: boolean }> {
-    const deadline = Date.now() + timeoutMs;
+    let wait = step({}, { type: "wait-start" });
+    if (!wait.accepted) throw new Error(wait.reason);
+    wait = step(wait.state, { type: "wait-deadline", now: Date.now(), timeoutMs });
+    if (!wait.accepted) throw new Error(wait.reason);
     for (;;) {
       if (signal?.aborted)
         throw signal.reason instanceof Error
           ? signal.reason
           : new Error("Background subagent wait cancelled");
       const record = await this.get(id);
-      if (!isBackgroundSubagentActive(record) || Date.now() >= deadline)
-        return { record, timedOut: isBackgroundSubagentActive(record) };
+      wait = step(wait.state, { type: "wait-record", record, now: Date.now() });
+      if (!wait.accepted) throw new Error(wait.reason);
+      if (wait.state.waitPlan?.result?.record)
+        return {
+          record: wait.state.waitPlan.result.record,
+          timedOut: wait.state.waitPlan.result.timedOut,
+        };
+      wait = step(wait.state, { type: "wait-delay", now: Date.now() });
+      if (!wait.accepted) throw new Error(wait.reason);
       await new Promise<void>((resolve, reject) => {
         const done = () => {
           signal?.removeEventListener("abort", abort);
           resolve();
         };
-        const delay = setTimeout(done, Math.min(100, Math.max(1, deadline - Date.now())));
+        const delay = setTimeout(done, wait.state.waitPlan!.delay);
         const abort = () => {
           clearTimeout(delay);
           signal?.removeEventListener("abort", abort);
@@ -1264,49 +1343,51 @@ export class BackgroundSubagentManager {
     // finish/progress/result migration, reload, notification, or another reap.
     const current = this.records.get(id);
     const directory = this.jobDir(id);
-    const admitted = step(
-      { record: current },
+    const admitted = runtimeStep(
+      this.runtime,
       {
         type: "reap",
         sessionId,
         force: options.force,
         reason: options.reason,
         reasonBytes: Buffer.byteLength(options.reason ?? ""),
-        busy:
-          this.runtime.controllers.has(id) ||
-          this.runtime.pendingLaunches.has(id) ||
-          this.runtime.flushTimers.has(id) ||
-          this.writeChains.has(id) ||
-          this.runtime.storageReaders.has(directory) ||
-          this.runtime.reaping.has(directory),
+        id,
+        directory,
       },
+      { record: current, writes: new Set(this.writeChains.keys()) },
     );
-    if (!admitted.accepted || !current)
-      throw new Error(admitted.accepted ? `Unknown background subagent: ${id}` : admitted.reason);
+    if (!admitted.record || !current) throw new Error(`Unknown background subagent: ${id}`);
+    const observe = (event: Event) => {
+      const next = step({}, event);
+      if (!next.accepted) throw new Error(next.reason);
+    };
     const privateEntry = (file: string, directory = false) => {
       const info = lstatSync(file);
-      if (
-        info.isSymbolicLink() ||
-        (directory ? !info.isDirectory() : !info.isFile()) ||
-        (process.getuid && info.uid !== process.getuid()) ||
-        (info.mode & 0o077) !== 0
-      ) {
-        throw new Error("Legacy native storage identity is invalid or not private");
-      }
+      observe({
+        type: "storage-entry",
+        observation: {
+          symlink: info.isSymbolicLink(),
+          directory: info.isDirectory(),
+          file: info.isFile(),
+          uid: info.uid,
+          mode: info.mode,
+        },
+        directory,
+        uid: process.getuid?.(),
+      });
       return info;
     };
     const rootInfo = privateEntry(this.root, true);
     const jobsInfo = privateEntry(this.jobsRoot, true);
     const directoryInfo = privateEntry(directory, true);
     const stateInfo = privateEntry(this.statePath(id));
-    if (stateInfo.size > MAX_STATE_BYTES) throw new Error("Legacy native state is too large");
+    observe({ type: "storage-size", bytes: stateInfo.size });
     const fd = openSync(this.statePath(id), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     let persisted: BackgroundSubagentRecord;
     let persistedText: string;
     try {
       const opened = fstatSync(fd);
-      if (opened.dev !== stateInfo.dev || opened.ino !== stateInfo.ino)
-        throw new Error("Legacy native state identity changed");
+      observe({ type: "storage-identity", actual: opened, expected: stateInfo, phase: "open" });
       persistedText = readFileSync(fd, "utf8");
       persisted = parseRecord(JSON.parse(persistedText));
     } finally {
@@ -1354,9 +1435,8 @@ export class BackgroundSubagentManager {
       string,
       { dev: number; ino: number; size: number; mtimeMs: number }
     >();
+    observe({ type: "storage-inventory", files });
     for (const file of files) {
-      if (!/^(?:state\.json|notified|result-[1-8]\.md)$/.test(file))
-        throw new Error("Unexpected legacy storage entry. No state was removed");
       const info = privateEntry(join(directory, file));
       fileSnapshots.set(file, {
         dev: info.dev,
@@ -1365,152 +1445,44 @@ export class BackgroundSubagentManager {
         mtimeMs: info.mtimeMs,
       });
     }
-    const optedIn = (persisted.children ?? []).filter(
-      (child) => child.cleanupWorktreesOnReap === true,
-    );
     const worktrees = step(
       { record: persisted },
-      { type: "reap-worktrees", optedIn: optedIn.length > 0, force: options.force === true },
+      { type: "reap-worktrees", force: options.force === true },
     );
     if (!worktrees.accepted) throw new Error(worktrees.reason);
+    const optedIn = worktrees.state.optedIn!;
 
     runtimeStep(this.runtime, { type: "reap-reserve", directory });
     let auditResult: (LegacyWorktreeReapAudit & { auditPath: string }) | undefined;
     try {
       if (optedIn.length) {
-        const uncertainty = [
-          "Legacy subprocess records do not retain authenticated recursive " +
-            "child-session ancestry. No complete worktree inventory " +
-            "or cleanup proof is available.",
-        ];
+        let observer: "absent" | "returned" | "failed" = "absent";
+        let inventoryError: string | undefined;
         let inventory: LegacyWorktreeReapInventory = {};
         if (options.worktreeInventory) {
           try {
             inventory = await options.worktreeInventory(structuredClone(persisted));
+            observer = "returned";
           } catch (error) {
-            uncertainty.push(
-              `Known worktree inventory query failed: ${String(error).slice(0, 1000)}`,
-            );
+            observer = "failed";
+            inventoryError = String(error);
           }
-        } else uncertainty.push("No trusted worktree registry observer was available.");
-        for (const item of inventory.uncertainty ?? []) {
-          if (typeof item === "string" && item.trim()) uncertainty.push(item.trim().slice(0, 1000));
-          else
-            uncertainty.push("Worktree registry observer returned malformed uncertainty metadata.");
         }
-        const optedKeys = new Set(
-          optedIn.filter((c) => c.childId && c.taskId).map((c) => `${c.taskId}\\0${c.childId}`),
+        const inventoried = step(
+          { record: persisted },
+          {
+            type: "reap-inventory",
+            sessionId,
+            now: new Date().toISOString(),
+            reason: options.reason!,
+            inventory,
+            observer,
+            error: inventoryError,
+          },
         );
-        const provenChildSessions: LegacyWorktreeReapAudit["provenChildSessions"] = [];
-        for (const value of inventory.provenChildSessions ?? []) {
-          const row = value as any;
-          if (
-            !row ||
-            typeof row.taskId !== "string" ||
-            typeof row.childId !== "string" ||
-            typeof row.sessionId !== "string" ||
-            !optedKeys.has(`${row.taskId}\\0${row.childId}`) ||
-            !/^[a-f0-9-]{36}$/.test(row.sessionId) ||
-            row.provenance !== "native-task-store" ||
-            provenChildSessions.some(
-              (proven) => proven.taskId === row.taskId && proven.childId === row.childId,
-            )
-          ) {
-            uncertainty.push(
-              "Task store returned a child session that could not be tied " +
-                "to one opted-in child identity.",
-            );
-            continue;
-          }
-          provenChildSessions.push({
-            taskId: row.taskId,
-            childId: row.childId,
-            sessionId: row.sessionId,
-            provenance: row.provenance,
-          });
-        }
-        const provenSessionIds = new Set(provenChildSessions.map((proven) => proven.sessionId));
-        const knownWorktrees: LegacyWorktreeReapAudit["knownWorktrees"] = [];
-        const seenWorktrees = new Set<string>();
-        for (const value of inventory.knownWorktrees ?? []) {
-          const row = value as any;
-          const physical = row?.physicalIdentity;
-          const parentProvisioned =
-            row?.ownerSessionId === sessionId &&
-            typeof row?.taskId === "string" &&
-            typeof row?.childId === "string" &&
-            optedKeys.has(`${row.taskId}\\0${row.childId}`);
-          const directlyProvenChild =
-            typeof row?.ownerSessionId === "string" && provenSessionIds.has(row.ownerSessionId);
-          if (
-            !row ||
-            (!parentProvisioned && !directlyProvenChild) ||
-            typeof row.taskId !== "string" ||
-            typeof row.childId !== "string" ||
-            ![row.path, row.repo, row.commonDir].every(
-              (v: unknown) =>
-                typeof v === "string" && v.startsWith("/") && Buffer.byteLength(v) <= 4096,
-            ) ||
-            typeof row.branch !== "string" ||
-            !row.branch ||
-            Buffer.byteLength(row.branch) > 256 ||
-            (physical !== undefined &&
-              (!physical ||
-                ![physical.dev, physical.ino, physical.birthtimeMs].every(
-                  (v: unknown) => typeof v === "string" && v.length <= 128,
-                )))
-          ) {
-            uncertainty.push(
-              "Registry observer returned a worktree that could not be tied " +
-                "to an opted-in child identity. Omitted from known leftovers.",
-            );
-            continue;
-          }
-          const key = `${row.taskId}\\0${row.childId}`;
-          if (seenWorktrees.has(key)) continue;
-          seenWorktrees.add(key);
-          knownWorktrees.push({
-            ownerSessionId: row.ownerSessionId,
-            taskId: row.taskId,
-            childId: row.childId,
-            path: row.path,
-            repo: row.repo,
-            commonDir: row.commonDir,
-            branch: row.branch,
-            ...(physical
-              ? {
-                  physicalIdentity: {
-                    dev: physical.dev,
-                    ino: physical.ino,
-                    birthtimeMs: physical.birthtimeMs,
-                  },
-                }
-              : {}),
-          });
-        }
-        const uniqueUncertainty = [...new Set(uncertainty)].slice(0, 16);
-        const audit: LegacyWorktreeReapAudit = {
-          schemaVersion: 1,
-          jobId: id,
-          sessionId,
-          attemptedAt: new Date().toISOString(),
-          reason: options.reason!.trim(),
-          optedInChildren: optedIn.map((child) => ({
-            ...(child.childId ? { childId: child.childId } : {}),
-            ...(child.taskId ? { taskId: child.taskId } : {}),
-            label: child.label.slice(0, 256),
-          })),
-          provenChildSessions,
-          knownWorktrees,
-          uncertainty: uniqueUncertainty,
-          cleanupAttempted: false,
-        };
+        if (!inventoried.accepted) throw new Error(inventoried.reason);
+        const audit = inventoried.state.audit!;
         const auditDocument = `${JSON.stringify(audit)}\n`;
-        if (Buffer.byteLength(auditDocument) > MAX_STATE_BYTES)
-          throw new Error(
-            "Legacy worktree reap audit exceeds its durable size bound. " +
-              "No retained storage was removed",
-          );
         const auditPath = join(
           this.root,
           `worktree-reap-audit-${id}-${randomBytes(8).toString("hex")}.json`,
@@ -1522,66 +1494,43 @@ export class BackgroundSubagentManager {
       // the retained record or storage. Recheck every destructive authority
       // immediately before deletion, synchronously and without an intervening
       // await; any discrepancy leaves the job storage intact.
-      runtimeStep(this.runtime, {
-        type: "reap-revalidate",
-        directory,
-        unchanged:
-          this.records.get(id) === current && JSON.stringify(current) === JSON.stringify(persisted),
-        busy:
-          isBackgroundSubagentActive(current) ||
-          this.runtime.controllers.has(id) ||
-          this.runtime.pendingLaunches.has(id) ||
-          this.runtime.flushTimers.has(id) ||
-          this.writeChains.has(id) ||
-          this.runtime.storageReaders.has(directory),
-      });
+      runtimeStep(
+        this.runtime,
+        {
+          type: "reap-revalidate",
+          id,
+          directory,
+          unchanged:
+            this.records.get(id) === current &&
+            JSON.stringify(current) === JSON.stringify(persisted),
+        },
+        { record: current, writes: new Set(this.writeChains.keys()) },
+      );
       const sameEntry = (
         path: string,
         expected: { dev: number; ino: number },
         isDirectory = false,
       ) => {
         const actual = privateEntry(path, isDirectory);
-        if (actual.dev !== expected.dev || actual.ino !== expected.ino)
-          throw new Error(
-            "Legacy native storage identity changed during reap. Retained storage was not removed",
-          );
+        observe({ type: "storage-identity", actual, expected, phase: "entry" });
       };
       sameEntry(this.root, rootInfo, true);
       sameEntry(this.jobsRoot, jobsInfo, true);
       sameEntry(directory, directoryInfo, true);
       const finalFiles = readdirSync(directory);
-      if (
-        finalFiles.length !== files.length ||
-        finalFiles.some((file) => !fileSnapshots.has(file))
-      ) {
-        throw new Error(
-          "Legacy native storage contents changed during reap. Retained storage was not removed",
-        );
-      }
+      observe({ type: "storage-inventory", files: finalFiles, previous: files });
       for (const file of files) {
         const info = privateEntry(join(directory, file));
         const expected = fileSnapshots.get(file)!;
-        if (
-          info.dev !== expected.dev ||
-          info.ino !== expected.ino ||
-          info.size !== expected.size ||
-          info.mtimeMs !== expected.mtimeMs
-        ) {
-          throw new Error(
-            "Legacy native storage file changed during reap. Retained storage was not removed",
-          );
-        }
+        observe({ type: "storage-identity", actual: info, expected, phase: "file" });
       }
       const finalStateInfo = privateEntry(this.statePath(id));
-      if (
-        finalStateInfo.dev !== stateInfo.dev ||
-        finalStateInfo.ino !== stateInfo.ino ||
-        finalStateInfo.size > MAX_STATE_BYTES
-      ) {
-        throw new Error(
-          "Legacy native state identity changed during reap. Retained storage was not removed",
-        );
-      }
+      observe({
+        type: "storage-identity",
+        actual: finalStateInfo,
+        expected: stateInfo,
+        phase: "state",
+      });
       const finalFd = openSync(
         this.statePath(id),
         constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
@@ -1589,19 +1538,12 @@ export class BackgroundSubagentManager {
       let finalText: string;
       try {
         const opened = fstatSync(finalFd);
-        if (opened.dev !== stateInfo.dev || opened.ino !== stateInfo.ino)
-          throw new Error(
-            "Legacy native state identity changed during reap. Retained storage was not removed",
-          );
+        observe({ type: "storage-identity", actual: opened, expected: stateInfo, phase: "reopen" });
         finalText = readFileSync(finalFd, "utf8");
       } finally {
         closeSync(finalFd);
       }
-      if (finalText !== persistedText)
-        throw new Error(
-          "Legacy native owner/backend/status/contents changed during reap. " +
-            "Retained storage was not removed",
-        );
+      observe({ type: "storage-text", actual: finalText, expected: persistedText });
       // Also repeat the liveness proof after the asynchronous interval.
       verifyExecutorStopped();
       runtimeStep(this.runtime, { type: "reap-publish", directory });
@@ -1770,42 +1712,59 @@ export class BackgroundSubagentManager {
   }
 }
 
-function compatibleV4Manager(value: unknown, root: string): value is BackgroundSubagentManager {
+function managerAbiEvent(value: unknown, root: string, legacy: unknown) {
   const candidate = value as Record<string, unknown> | undefined;
-  return (
-    candidate?.managerAbiVersion === 4 &&
-    candidate.root === root &&
-    [
-      "initialize",
-      "start",
-      "get",
-      "list",
-      "wait",
-      "cancel",
-      "readResult",
-      "beginReloadAdoption",
-      "activateSession",
-      "adoptReload",
-      "requestCancelSession",
-      "isNotified",
-      "markNotified",
-    ].every((method) => typeof candidate[method] === "function")
-  );
+  const methods = [
+    "initialize",
+    "start",
+    "get",
+    "list",
+    "wait",
+    "cancel",
+    "readResult",
+    "beginReloadAdoption",
+    "activateSession",
+    "adoptReload",
+    "requestCancelSession",
+    "isNotified",
+    "markNotified",
+  ].filter((method) => typeof candidate?.[method] === "function");
+  return {
+    type: "abi-manager" as const,
+    candidate: value,
+    version: candidate?.managerAbiVersion,
+    expectedVersion: 4,
+    root: candidate?.root,
+    expectedRoot: root,
+    methods,
+    ...legacyReloadAdopterFacts(legacy, root),
+  };
 }
 
 export function sharedBackgroundSubagentManager(root: string): BackgroundSubagentManager {
   const globals = globalThis as Record<string, unknown>;
-  let managers = globals[MANAGERS_KEY] as Map<string, BackgroundSubagentManager> | undefined;
-  if (!(managers instanceof Map)) {
-    managers = new Map();
-    globals[MANAGERS_KEY] = managers;
-  }
-  let manager: BackgroundSubagentManager | undefined = managers.get(root);
-  if (!compatibleV4Manager(manager, root)) {
-    const legacyManagers = globals[LEGACY_MANAGERS_KEY];
-    const legacy = legacyManagers instanceof Map ? legacyManagers.get(root) : undefined;
-    manager = new BackgroundSubagentManager(root, legacy);
-    managers.set(root, manager);
+  const registry = step(
+    {},
+    {
+      type: "abi-manager-registry",
+      managers: globals[MANAGERS_KEY],
+      legacyManagers: globals[LEGACY_MANAGERS_KEY],
+      root,
+    },
+  );
+  if (!registry.accepted) throw new Error(registry.reason);
+  const managerMap = registry.state.abi!.candidate as Map<string, BackgroundSubagentManager>;
+  if (registry.state.abi!.selection === "create") globals[MANAGERS_KEY] = managerMap;
+  let manager = managerMap.get(root);
+  const selected = step({}, managerAbiEvent(manager, root, undefined));
+  if (!selected.accepted) throw new Error(selected.reason);
+  const abi = selected.state.abi!;
+  if (abi.selection === "keep") manager = abi.candidate as BackgroundSubagentManager;
+  else {
+    const fallback = step({}, managerAbiEvent(manager, root, registry.state.abi!.fallback));
+    if (!fallback.accepted) throw new Error(fallback.reason);
+    manager = new BackgroundSubagentManager(root, fallback.state.abi!.fallback);
+    managerMap.set(root, manager);
   }
   // ABI-compatible reader refresh: keep live runners and their manager intact,
   // but do not retain the old presentation behavior across extension reload.
@@ -1827,26 +1786,6 @@ type TrackedChildGroup = {
   updatedAt: string;
 };
 
-function inferredChildDescriptors(
-  record: BackgroundSubagentRecord,
-): BackgroundSubagentChildDescriptor[] {
-  if (record.children?.length) return record.children.map((child) => ({ ...child }));
-  const countMatch = record.summary.match(/^(?:parallel|chain) ([1-8]):/);
-  const count =
-    record.mode === "single"
-      ? 1
-      : Math.max(1, record.artifacts?.length ?? 0, Number(countMatch?.[1] ?? 1));
-  return Array.from({ length: Math.min(8, count) }, (_, index) => ({
-    label:
-      record.artifacts?.[index]?.label ||
-      (record.mode === "chain"
-        ? `step ${index + 1}`
-        : record.mode === "parallel"
-          ? `task ${index + 1}`
-          : "subagent"),
-  }));
-}
-
 /** Process-owned child progress, independent of the hot-reloadable manager class ABI. */
 export class BackgroundSubagentChildTracker {
   readonly childIdentityVersion = 2;
@@ -1859,69 +1798,23 @@ export class BackgroundSubagentChildTracker {
 
   register(
     record: BackgroundSubagentRecord,
-    descriptors: BackgroundSubagentChildDescriptor[] = inferredChildDescriptors(record),
+    descriptors?: BackgroundSubagentChildDescriptor[],
   ): void {
-    const selected = descriptors.slice(0, 8);
-    if (selected.length === 0)
-      selected.push({ label: record.mode === "single" ? "subagent" : "child 1" });
     this.apply({
       type: "child-register",
       record,
       now: new Date().toISOString(),
-      descriptors: selected.map((descriptor) => ({
-        ...descriptor,
-        childId: SUBAGENT_CHILD_ID_PATTERN.test(descriptor.childId ?? "")
-          ? descriptor.childId
-          : undefined,
-        label: boundedText(descriptor.label, 256),
-        task: descriptor.task?.trim() ? boundedText(descriptor.task, 2048) : undefined,
-      })),
+      descriptors,
     });
     this.reconcile(record);
     this.prune(record.id);
   }
 
   update(jobId: string, progress: BackgroundSubagentChildProgress[]): void {
-    const group = this.groups.get(jobId);
-    if (!group) return;
-    const now = new Date().toISOString();
-    for (const candidate of progress.slice(0, 8)) {
-      const existing = group.children.get(candidate.child);
-      const suppliedChildId = SUBAGENT_CHILD_ID_PATTERN.test(candidate.childId ?? "")
-        ? candidate.childId
-        : undefined;
-
-      // Registration is backed by the persisted group descriptor. Updates may
-      // confirm that identity, but a legacy/pre-identity update cannot create it.
-      const childId = existing?.childId;
-      const next: BackgroundSubagentChild = {
-        ...(childId ? { childId } : {}),
-        ...(existing?.taskId ? { taskId: existing.taskId } : {}),
-        child: candidate.child,
-        label: boundedText(candidate.label, 256) || existing?.label || `child ${candidate.child}`,
-        ...(candidate.task?.trim()
-          ? { task: boundedText(candidate.task, 2048) }
-          : existing?.task
-            ? { task: existing.task }
-            : {}),
-        status: candidate.status,
-        updatedAt: now,
-      };
-      const updated = step(
-        { child: existing },
-        {
-          type: "child-progress",
-          child: { ...next, childId: suppliedChildId },
-        },
-      );
-      if (!updated.accepted) continue;
-      group.children.set(candidate.child, updated.state.child!);
-      group.updatedAt = now;
-    }
+    this.apply({ type: "child-update", jobId, progress, now: new Date().toISOString() });
   }
 
   reconcile(record: BackgroundSubagentRecord): BackgroundSubagentChild[] {
-    if (!this.groups.has(record.id)) this.register(record, inferredChildDescriptors(record));
     this.apply({ type: "child-reconcile", record, now: new Date().toISOString() });
     const group = this.groups.get(record.id)!;
     const children = [...group.children.values()]
@@ -1943,26 +1836,32 @@ export class BackgroundSubagentChildTracker {
 export function sharedBackgroundSubagentChildTracker(): BackgroundSubagentChildTracker {
   const root = globalThis as Record<string, unknown>;
   const existing = root[CHILD_TRACKER_KEY] as BackgroundSubagentChildTracker | undefined;
-  if (
-    existing?.childIdentityVersion === 2 &&
-    typeof existing.register === "function" &&
-    typeof existing.update === "function" &&
-    typeof existing.reconcile === "function" &&
-    typeof existing.removeSession === "function"
-  )
-    return existing;
+  const candidate = existing as unknown as Record<string, unknown> | undefined;
+  const event: Event = {
+    type: "abi-child-tracker",
+    candidate: existing,
+    identityVersion: candidate?.childIdentityVersion,
+    expectedVersion: 2,
+    methods: ["register", "update", "reconcile", "removeSession"].filter(
+      (method) => typeof candidate?.[method] === "function",
+    ),
+  };
+  const selected = step({}, event);
+  if (!selected.accepted) throw new Error(selected.reason);
+  if (selected.state.abi?.selection === "keep")
+    return selected.state.abi.candidate as BackgroundSubagentChildTracker;
   const created = new BackgroundSubagentChildTracker();
   root[CHILD_TRACKER_KEY] = created;
   return created;
 }
 
-async function waitPollDelay(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+async function waitPollDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const done = () => {
       signal?.removeEventListener("abort", abort);
       resolve();
     };
-    const timer = setTimeout(done, Math.max(1, Math.min(100, timeoutMs)));
+    const timer = setTimeout(done, delayMs);
     const abort = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
@@ -1995,36 +1894,44 @@ export async function waitForAnyBackgroundSubagentChild(
     throw signal.reason instanceof Error
       ? signal.reason
       : new Error("Background subagent wait cancelled");
-  const activeRecords = records.filter(isBackgroundSubagentActive);
-  const initialChildren = activeRecords.map((record) => ({
+  let wait = step({}, { type: "wait-any-start", records });
+  if (!wait.accepted) throw new Error(wait.reason);
+  const activeRecordIds = wait.state.waitPlan?.activeRecordIds ?? [];
+  const initialChildren = wait.state.projected!.map((record) => ({
     record,
     children: tracker.reconcile(record),
   }));
-  const candidates = initialChildren.flatMap(({ record, children }) =>
-    children
-      .filter(isBackgroundSubagentChildActive)
-      .map((child) => ({ jobId: record.id, child: child.child })),
-  );
-  if (candidates.length === 0) return { timedOut: false, remainingChildren: 0 };
-  const deadline = Date.now() + timeoutMs;
+  wait = step(wait.state, { type: "wait-any-candidates", records: initialChildren });
+  if (!wait.accepted) throw new Error(wait.reason);
+  if (wait.state.waitPlan?.result) return { timedOut: false, remainingChildren: 0 };
+  wait = step(wait.state, { type: "wait-deadline", now: Date.now(), timeoutMs });
+  if (!wait.accepted) throw new Error(wait.reason);
   for (;;) {
     if (signal?.aborted)
       throw signal.reason instanceof Error
         ? signal.reason
         : new Error("Background subagent wait cancelled");
     const current = new Map<string, BackgroundSubagentRecord>();
-    for (const record of activeRecords) current.set(record.id, await manager.get(record.id));
-    let remainingChildren = 0;
-    let terminal: { record: BackgroundSubagentRecord; child: BackgroundSubagentChild } | undefined;
-    for (const candidate of candidates) {
+    for (const id of activeRecordIds) current.set(id, await manager.get(id));
+    const observations = wait.state.waitPlan!.candidates!.map((candidate) => {
       const record = current.get(candidate.jobId)!;
-      const child = tracker.reconcile(record).find((item) => item.child === candidate.child);
-      if (child && !isBackgroundSubagentChildActive(child)) terminal ??= { record, child };
-      else if (child) remainingChildren += 1;
-    }
-    if (terminal) return { ...terminal, timedOut: false, remainingChildren };
-    if (Date.now() >= deadline) return { timedOut: true, remainingChildren };
-    await waitPollDelay(deadline - Date.now(), signal);
+      return { record, children: tracker.reconcile(record) };
+    });
+    wait = step(wait.state, { type: "wait-any-observe", observations, now: Date.now() });
+    if (!wait.accepted) throw new Error(wait.reason);
+    const result = wait.state.waitPlan?.result;
+    if (result?.child && result.record)
+      return {
+        record: result.record,
+        child: result.child,
+        timedOut: false,
+        remainingChildren: result.remainingChildren ?? 0,
+      };
+    if (result?.timedOut)
+      return { timedOut: true, remainingChildren: result.remainingChildren ?? 0 };
+    wait = step(wait.state, { type: "wait-delay", now: Date.now() });
+    if (!wait.accepted) throw new Error(wait.reason);
+    await waitPollDelay(wait.state.waitPlan!.delay!, signal);
   }
 }
 
@@ -2038,19 +1945,25 @@ export async function waitForAllBackgroundSubagentGroups(
     throw signal.reason instanceof Error
       ? signal.reason
       : new Error("Background subagent wait cancelled");
-  const active = records.filter(isBackgroundSubagentActive);
-  if (active.length === 0) return { records: [], timedOut: false };
+  let wait = step({}, { type: "wait-all-start", records });
+  if (!wait.accepted) throw new Error(wait.reason);
+  const activeRecordIds = wait.state.waitPlan?.activeRecordIds ?? [];
+  if (wait.state.waitPlan?.result)
+    return { records: wait.state.waitPlan.result.records ?? [], timedOut: false };
+  wait = step(wait.state, { type: "wait-deadline", now: Date.now(), timeoutMs });
+  if (!wait.accepted) throw new Error(wait.reason);
   const waited = await Promise.all(
-    active.map((record) => manager.wait(record.id, timeoutMs, signal)),
+    activeRecordIds.map((id) => manager.wait(id, timeoutMs, signal)),
   );
-  return {
-    records: waited.map((entry) => entry.record),
-    timedOut: waited.some((entry) => entry.timedOut),
-  };
+  wait = step(wait.state, { type: "wait-all-result", records: waited });
+  if (!wait.accepted) throw new Error(wait.reason);
+  const result = wait.state.waitPlan?.result;
+  return { records: result?.records ?? [], timedOut: result?.timedOut ?? false };
 }
 
 export function backgroundSubagentsSurviveShutdown(reason: unknown): boolean {
-  return reason === "reload";
+  const next = step({}, { type: "shutdown-policy", reason });
+  return next.accepted && next.state.survivesShutdown!;
 }
 
 export type BackgroundSubagentNotificationState = {
@@ -2093,46 +2006,13 @@ export function sharedBackgroundSubagentNotificationState(): BackgroundSubagentN
   const existing = root[NOTIFICATION_STATE_KEY] as
     | Partial<BackgroundSubagentNotificationState>
     | undefined;
-  if (
-    existing?.idlePending instanceof Set &&
-    existing.idleInFlight instanceof Set &&
-    existing.deliveryClaims instanceof Map &&
-    existing.consumed instanceof Set &&
-    existing.consumptionPending instanceof Set
-  ) {
-    return existing as BackgroundSubagentNotificationState;
-  }
-  if (existing?.idlePending instanceof Set && existing.idleInFlight instanceof Set) {
-    const migrated: BackgroundSubagentNotificationState = {
-      idlePending: existing.idlePending,
-      idleInFlight: existing.idleInFlight,
-      // Legacy state used a Set for transient old-owner claims. Preserve the
-      // accepted-message sets, but claims themselves cannot cross that ABI.
-      deliveryClaims:
-        existing.deliveryClaims instanceof Map
-          ? existing.deliveryClaims
-          : new Map<string, symbol>(),
-      consumed:
-        existing.consumptionPending instanceof Set && existing.consumed instanceof Set
-          ? existing.consumed
-          : new Set<string>(),
-      consumptionPending:
-        existing.consumptionPending instanceof Set
-          ? existing.consumptionPending
-          : new Set<string>(),
-    };
-    root[NOTIFICATION_STATE_KEY] = migrated;
-    return migrated;
-  }
-  const created: BackgroundSubagentNotificationState = {
-    idlePending: new Set<string>(),
-    idleInFlight: new Set<string>(),
-    deliveryClaims: new Map<string, symbol>(),
-    consumed: new Set<string>(),
-    consumptionPending: new Set<string>(),
-  };
-  root[NOTIFICATION_STATE_KEY] = created;
-  return created;
+  const event: Event = { type: "abi-notifications", candidate: existing };
+  const selected = step({}, event);
+  if (!selected.accepted) throw new Error(selected.reason);
+  const abi = selected.state.abi!;
+  const state = abi.value as BackgroundSubagentNotificationState;
+  if (abi.selection !== "keep") root[NOTIFICATION_STATE_KEY] = state;
+  return state;
 }
 
 export function backgroundSubagentLine(record: BackgroundSubagentRecord): string {
