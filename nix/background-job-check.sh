@@ -33,7 +33,9 @@ background_sources=(
   legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts reader-gate-machine.test.mjs
-  execution-machine.mjs execution-machine.test.mjs
+  execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
+  execution-start.mjs execution-start.test.mjs
+  execution-adoption.mjs execution-adoption.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs
   types.ts
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
@@ -80,7 +82,9 @@ node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 node --test "$outdir/shared/verification-worker.test.js"
 background_tests=(
   completion-removal-machine.mjs completion-removal-machine.test.mjs
-  execution-machine.mjs execution-machine.test.mjs
+  execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
+  execution-start.mjs execution-start.test.mjs
+  execution-adoption.mjs execution-adoption.test.mjs
   test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
   runner.mjs watch-runner.mjs
   watch.test.mjs watch-job.test.mjs pane.test.mjs external-pane-reap.test.mjs
@@ -95,6 +99,9 @@ for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
 node --test "$outdir/background-job/execution-machine.test.mjs"
+node --test "$outdir/background-job/execution-control.test.mjs"
+node --test "$outdir/background-job/execution-start.test.mjs"
+node --test "$outdir/background-job/execution-adoption.test.mjs"
 node "$outdir/background-job/completion-removal-machine.test.mjs"
 node --test "$outdir/background-job/pane-read-race.test.js"
 node --test "$outdir/background-job/read-races.test.js"

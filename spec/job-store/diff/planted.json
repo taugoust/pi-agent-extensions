@@ -64,9 +64,9 @@
   },
   {
     "id": "limit-off-by-one",
-    "file": "background-job/manager.ts",
-    "find": ".length >= MAX_RUNNING_PER_CWD",
-    "replace": ".length > MAX_RUNNING_PER_CWD",
+    "file": "background-job/execution-start.mjs",
+    "find": ".length >= request.maxPerCwd",
+    "replace": ".length > request.maxPerCwd",
     "why": "One more job than the per-directory limit can run."
   },
   {
@@ -92,9 +92,9 @@
   },
   {
     "id": "cancel-before-launch-hangs",
-    "file": "background-job/manager.ts",
-    "find": "      await this.store.publishResult(id, cancelled);\n",
-    "replace": "",
+    "file": "background-job/execution-machine.mjs",
+    "find": "return propose(\"cancelled before launch\", \"SIGTERM\");",
+    "replace": "return accept(\"get-record\");",
     "why": "A job cancelled before its pane exists stays starting and holds a slot."
   },
   {
@@ -113,9 +113,9 @@
   },
   {
     "id": "runner-trusts-unreadable-starter",
-    "file": "background-job/runner.mjs",
-    "find": "=== expectedToken;\n    } catch {\n      return false;",
-    "replace": "=== expectedToken;\n    } catch {\n      return true;",
+    "file": "background-job/execution-machine.mjs",
+    "find": "if (event.unreadable) present = false;",
+    "replace": "if (event.unreadable) present = true;",
     "why": "A runner whose starter crashed waits at its gate for two minutes and holds a slot."
   },
   {
