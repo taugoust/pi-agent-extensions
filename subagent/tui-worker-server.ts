@@ -3,6 +3,12 @@ import {
   extractToolPresentationArguments,
 } from "../shared/tool-presentation.ts";
 import net from "node:net";
+import { step as stepEvidence, type Event as EvidenceEvent } from "./worker-evidence-machine.ts";
+import {
+  step as stepCleanup,
+  initialState as initialCleanup,
+  type Event as CleanupEvent,
+} from "./worker-cleanup-machine.ts";
 import {
   stepWorkerTurn,
   initialWorkerTurnControl,
@@ -213,6 +219,25 @@ export class TuiWorkerServer {
     }
     return result;
   }
+  private evidence(event: EvidenceEvent) {
+    const result = stepEvidence({ durable: this.state, control: this.turnControl }, event);
+    Object.assign(this.state, result.state.durable);
+    for (const effect of result.effects) {
+      if (effect.type === "persist") this.persist();
+      if (effect.type === "append-timeline") {
+        try {
+          this.store.appendTimeline(effect.event);
+        } catch (error) {
+          this.turn({ type: "failed" });
+          void this.adapter.abort();
+          throw error;
+        }
+      }
+      if (effect.type === "retain-event")
+        this.evidence({ type: "retain-event", event: effect.event });
+    }
+    return result;
+  }
   private recordReceipt(key: string, digest: string, response?: TuiWorkerResponse): void {
     this.turn({ type: "receipt", key, digest, response });
   }
@@ -273,26 +298,14 @@ export class TuiWorkerServer {
     }
   }
   private event(kind: TuiWorkerEvent["kind"], data?: unknown): void {
-    const event: TuiWorkerEvent = {
-      protocol: 1,
-      workerEpoch: this.manifest.workerEpoch,
-      sequence: ++this.state.sequence,
-      timestamp: new Date().toISOString(),
+    this.evidence({
+      type: "event",
       kind,
-      ...(data === undefined ? {} : { data }),
-    };
-    if (this.manifest.execution === "rpc-headless") {
-      try {
-        this.store.appendTimeline(event);
-      } catch (error) {
-        this.turn({ type: "failed" });
-        void this.adapter.abort();
-        throw error;
-      }
-    }
-    this.state.events.push(event);
-    this.state.events = this.state.events.slice(-256);
-    this.persist();
+      data,
+      epoch: this.manifest.workerEpoch,
+      now: new Date().toISOString(),
+      timeline: this.manifest.execution === "rpc-headless",
+    });
   }
   /** Only deliberate input can release a parent's cancellation. */
   explicitInput(newTurn = false): boolean {
@@ -370,130 +383,55 @@ export class TuiWorkerServer {
       });
       return;
     }
-    const reportData =
-      this.manifest.verification?.length && this.deliveredClaim()
-        ? {
-            ...(report && typeof report === "object" && !Array.isArray(report)
-              ? (report as object)
-              : { report }),
-            runtimeVerification: this.state.verification,
-          }
-        : report;
-    const settledData = reportData as any;
-    const nextReport = this.mergeReportWake(reportData);
-    const reportPath = this.store.report(this.state.sequence + 1, nextReport);
+    const shaped = this.evidence({
+      type: "settlement",
+      report,
+      prior:
+        this.state.reportWake && this.state.lastReport
+          ? readPrivateJson(this.state.lastReport)
+          : undefined,
+      configured: !!this.manifest.verification?.length,
+      delivered: !!this.manifest.verification?.length && this.deliveredClaim(),
+    });
+    if (!shaped.accepted) throw new Error(shaped.reason);
+    const next = shaped.effects.find((effect) => effect.type === "report")!;
+    if (next.type !== "report") throw new Error("Missing settled report");
+    const reportPath = this.store.report(this.state.sequence + 1, next.report);
     this.turn({
       type: "settled",
       report: reportPath,
-      waiting: settledData?.activeJobs > 0 || !!this.state.waitingJobIds?.length,
+      waiting: next.waiting,
     });
     this.event("settled", { report: this.state.lastReport });
     for (const check of this.idleWaiters) check();
   }
   private hasSubstantiveReport(): boolean {
-    if (!this.state.lastReport) return false;
+    let prior: unknown;
+    let readable = false;
     try {
-      const prior = readPrivateJson(this.state.lastReport) as any;
-      if (this.state.reportOutcome) return true;
-      if (["toolUse", "error", "aborted"].includes(prior.assistant?.stopReason)) return false;
-      const content = prior.assistant?.content;
-      const text =
-        typeof content === "string"
-          ? content
-          : Array.isArray(content)
-            ? content
-                .filter((part: any) => part?.type === "text")
-                .map((part: any) => String(part.text ?? ""))
-                .join("\n")
-            : "";
-      return text.trim().length > 0;
+      if (this.state.lastReport) {
+        prior = readPrivateJson(this.state.lastReport);
+        readable = true;
+      }
     } catch {
-      return false;
+      /* Preserve unreadable evidence as an observation, not an absent report. */
     }
+    return this.evidence({ type: "substantive-report", prior, readable }).effects.some(
+      (effect) => effect.type === "boolean" && effect.value,
+    );
   }
   awaitJobIds(ids: unknown): void {
-    if (!Array.isArray(ids)) return;
-    const valid = ids.filter(
-      (id): id is string => typeof id === "string" && /^job-[a-f0-9]{24}$/.test(id),
-    );
-    if (!valid.length) return;
-    this.state.waitingJobIds = [...new Set([...(this.state.waitingJobIds ?? []), ...valid])].slice(
-      -1000,
-    );
-    this.persist();
+    this.evidence({ type: "await-jobs", ids });
   }
   consumeJobWake(ids: unknown): void {
-    if (!Array.isArray(ids)) return;
-    this.resolveWaitingJobs(
-      ids.filter((update: any) => update?.kind === "job").map((update: any) => update.id),
-    );
+    this.evidence({ type: "job-wake", updates: ids });
   }
   async observeJobResult(action: unknown, details: any): Promise<void> {
-    if (action === "yield") {
-      this.awaitJobIds(
-        (details?.jobs ?? [])
-          .filter((job: any) => ["running", "starting"].includes(job.status))
-          .map((job: any) => job.job_id),
-      );
-    } else {
-      const results = Array.isArray(details?.jobs) ? details.jobs : [details];
-      const completed = results
-        .filter(
-          (job: any) =>
-            typeof job?.job_id === "string" && !["running", "starting"].includes(job.status),
-        )
-        .map((job: any) => job.job_id);
-      this.resolveWaitingJobs(completed);
+    const result = this.evidence({ type: "job-result", action, details });
+    for (const effect of result.effects) {
+      if (effect.type === "query-active-jobs")
+        this.evidence({ type: "jobs-observed", activeJobs: await this.adapter.activeJobs?.() });
     }
-    if (!this.state.waitingJobIds?.length && (await this.adapter.activeJobs?.()) === 0) {
-      this.state.waitingReport = undefined;
-      this.persist();
-    }
-  }
-  private resolveWaitingJobs(ids: unknown[]): void {
-    if (!this.state.waitingJobIds?.length) return;
-    const completed = new Set(
-      ids.filter((id): id is string => typeof id === "string" && /^job-[a-f0-9]{24}$/.test(id)),
-    );
-    const remaining = this.state.waitingJobIds.filter((id) => !completed.has(id));
-    if (remaining.length === this.state.waitingJobIds.length) return;
-    this.state.waitingJobIds = remaining.length ? remaining : undefined;
-    this.persist();
-  }
-  private mergeReportWake(report: unknown): unknown {
-    if (!this.state.reportWake || !this.state.lastReport) return report;
-    const prior = readPrivateJson(this.state.lastReport) as any;
-    const current = report && typeof report === "object" ? (report as any) : { report };
-    const text = (message: any) =>
-      typeof message?.content === "string"
-        ? message.content.trim()
-        : Array.isArray(message?.content)
-          ? message.content
-              .filter((part: any) => part?.type === "text")
-              .map((part: any) => String(part.text ?? ""))
-              .join("\n")
-              .trim()
-          : "";
-    const reply = text(current.assistant);
-    const followups = [...(Array.isArray(prior.followups) ? prior.followups : [])];
-    if (reply) followups.push(current.assistant);
-    const boundedFollowups = followups.slice(-8).map((message: any) => {
-      const reply = text(message);
-      if (Buffer.byteLength(reply) <= 4096) return message;
-      return {
-        ...message,
-        content: [{ type: "text", text: truncateUtf8(reply, 4096, true).text }],
-      };
-    });
-    return {
-      ...prior,
-      ...current,
-      assistant: prior.assistant ?? current.assistant,
-      followups: boundedFollowups,
-      ...(current.assistant?.stopReason === "error" || current.assistant?.stopReason === "aborted"
-        ? { wakeStopReason: current.assistant.stopReason }
-        : {}),
-    };
   }
   private interruptBlocker(generation: number): string | undefined {
     let canRun = false;
@@ -601,41 +539,19 @@ export class TuiWorkerServer {
   }
   /** Records a notification, optionally deduplicated by its latest meaningful state. */
   notification(data: unknown, dedupe?: { key: string; revision: string }[]): string {
-    if (dedupe?.length && dedupe.every((state) => this.hasNotificationState(state))) return "";
-    if (dedupe && !this.validNotificationStates(dedupe))
-      throw new Error("Invalid notification state identity");
-    if ((data as any)?.requires_guidance === true) this.inhibitAutoContinuation();
-    const artifact = this.store.artifact(
-      "notification",
-      this.state.sequence + 1,
-      dedupe ? { ...(data as object), dedupe_state: dedupe } : data,
-    );
-    if (dedupe?.length) {
-      this.state.notificationStates ??= {};
-      for (const state of dedupe) this.state.notificationStates[state.key] = state.revision;
-    }
+    const admission = this.evidence({ type: "notification-check", data, dedupe });
+    if (!admission.accepted) throw new Error(admission.reason);
+    const record = admission.effects.find((effect) => effect.type === "notification");
+    if (!record || record.type !== "notification") return "";
+    const artifact = this.store.artifact("notification", this.state.sequence + 1, record.data);
+    this.evidence({ type: "notification-recorded", dedupe });
     this.event("notification", { artifact });
     return `${this.manifest.groupId}:${this.manifest.childId}:${this.state.sequence}`;
   }
   hasNotificationState(state: { key: string; revision: string }): boolean {
-    return this.state.notificationStates?.[state.key] === state.revision;
-  }
-  private validNotificationStates(states: { key: string; revision: string }[]): boolean {
-    if (!states.length || states.length > 16) return false;
-    const keys = new Set<string>();
-    for (const state of states) {
-      if (
-        !state ||
-        typeof state.key !== "string" ||
-        !state.key.length ||
-        state.key.length > 256 ||
-        keys.has(state.key) ||
-        !/^[a-f0-9]{64}$/.test(state.revision)
-      )
-        return false;
-      keys.add(state.key);
-    }
-    return true;
+    return this.evidence({ type: "notification-known", identity: state }).effects.some(
+      (effect) => effect.type === "boolean" && effect.value,
+    );
   }
   async outcome(data: unknown, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted)
@@ -836,53 +752,33 @@ export class TuiWorkerServer {
   /** Synchronous reservation before Pi's final actionable boundary. No replay after
    * a crash between durable reservation and Pi accepting the continuation. */
   claimAutoContinuation(): string | undefined {
-    const runnable =
-      !this.sealed &&
-      !this.preparingReap &&
-      this.state.phase === "running" &&
-      this.adapter.canRun?.() !== false;
-    const outcome =
-      runnable &&
-      !this.state.autoContinuation?.used &&
-      !this.state.autoContinuation?.inhibited &&
-      this.state.lastOutcome
-        ? readTaskOutcome(this.state.lastOutcome, this.manifest.acceptance ?? [])
-        : undefined;
-    const transition = stepContinuationBudget(this.state.autoContinuation, {
-      type: "continue",
-      runnable,
-      outcome,
+    const admission = this.evidence({ type: "continuation-check" });
+    if (!admission.effects.some((effect) => effect.type === "check-authority")) return;
+    const authority = this.evidence({
+      type: "continuation-authority",
+      canRun: this.adapter.canRun?.() !== false,
     });
-    if (!transition.accepted) return;
-    this.state.autoContinuation = transition.state;
-    this.state.lastOutcome = undefined;
-    this.state.reportOutcome = undefined;
-    this.state.lastReport = undefined;
-    this.persist();
-    return (
-      "One automatic continuation of the same assignment. Continue only the routine remaining " +
-      "work already authorized by the original task and acceptance criteria. No additional " +
-      "authority is granted. Stop and report blocked if external input, permissions, safety " +
-      "decisions or scope changes are needed. This budget is now exhausted. Report an " +
-      "updated task_outcome before returning. Recorded next action (model-reported): " +
-      outcome!.next_action
-    );
+    const read = authority.effects.find((effect) => effect.type === "read-outcome");
+    if (!read || read.type !== "read-outcome") return;
+    const outcome = readTaskOutcome(read.artifact, this.manifest.acceptance ?? []);
+    const claim = this.evidence({ type: "continuation-claim", outcome });
+    const next = claim.effects.find((effect) => effect.type === "continuation");
+    return next?.type === "continuation" ? next.message : undefined;
   }
   private successfulSettlement(): boolean {
+    let report: unknown;
+    let readable = false;
     try {
-      if (!this.state.lastReport) return false;
-      const report = readPrivateJson(this.state.lastReport) as any;
-      return (
-        !!report &&
-        !report.error &&
-        !report.wakeStopReason &&
-        !this.state.waitingReport &&
-        !this.state.waitingJobIds?.length &&
-        !["error", "aborted"].includes(report.assistant?.stopReason)
-      );
+      if (this.state.lastReport) {
+        report = readPrivateJson(this.state.lastReport);
+        readable = true;
+      }
     } catch {
-      return false;
+      /* Failed reads never establish a successful settlement. */
     }
+    return this.evidence({ type: "successful-settlement", report, readable }).effects.some(
+      (effect) => effect.type === "boolean" && effect.value,
+    );
   }
   private deliveredClaim(): boolean {
     try {
@@ -1230,25 +1126,13 @@ export class TuiWorkerServer {
       return this.response(r, { ok: true, receipt: "applied", sequence: this.state.sequence });
     }
     if (r.operation === "events") {
-      const events = this.state.events.filter((event) => event.sequence > r.afterSequence);
-      // Bound response bytes even if event producers attach large data.
-      const selected: TuiWorkerEvent[] = [];
-      const oldestSequence = this.state.events[0]?.sequence ?? this.state.sequence;
-      for (const event of events) {
-        // The readonly validator bounds the whole page, not just its array.
-        const page = { events: [...selected, event], oldestSequence, nextSequence: event.sequence };
-        if (Buffer.byteLength(JSON.stringify(page)) > 96 * 1024) break;
-        selected.push(event);
-      }
+      const page = this.evidence({ type: "events-page", after: r.afterSequence }).effects[0];
+      if (page.type !== "page") throw new Error("Missing event page");
       return this.response(r, {
         ok: true,
         receipt: "applied",
         sequence: this.state.sequence,
-        data: {
-          events: selected,
-          oldestSequence,
-          nextSequence: selected.at(-1)?.sequence ?? r.afterSequence,
-        },
+        data: page.data,
       });
     }
     const operationAdmission = this.turn({
@@ -1305,17 +1189,13 @@ export class TuiWorkerServer {
       if (!admission.accepted) return fail(admission.code!, admission.reason!);
     }
     if (r.operation === "promote") {
-      if (this.manifest.execution === "rpc-headless" || !this.manifest.placement)
-        return fail("invalid", "Headless worker promotion is unsupported");
-      const old = this.manifest.placement,
-        next = r.placement;
-      if (
-        old.socketPath !== next.socketPath ||
-        old.serverEpoch !== next.serverEpoch ||
-        old.paneId !== next.paneId ||
-        old.ownershipNonce !== next.ownershipNonce
-      )
-        return fail("invalid", "Promotion must preserve server and owned pane");
+      const promotion = this.evidence({
+        type: "promotion",
+        execution: this.manifest.execution,
+        old: this.manifest.placement,
+        next: r.placement,
+      });
+      if (!promotion.accepted) return fail("invalid", promotion.reason!);
     }
     const capacity = this.turn({ type: "capacity", mutation, operation: r.operation });
     if (!capacity.accepted) return fail(capacity.code!, capacity.reason!);
@@ -1347,58 +1227,8 @@ export class TuiWorkerServer {
         );
       return accepted;
     }
-    if (r.operation === "prepare_reap" && this.hasOpenVerificationDispatch())
-      return fail(
-        "verification_cleanup_incomplete",
-        "Unresolved verification dispatch/evidence blocks recursive reap. Recover the supervised " +
-          "job output before removing its worker",
-      );
-    if (r.operation === "prepare_reap" && r.force !== true && this.manifest.verification?.length) {
-      const current = currentVerification(
-        this.state.verification,
-        this.verificationIdentity(),
-        this.manifest.verification,
-      );
-      if (
-        !this.verificationPolicy(
-          { type: "flight", action: "reap-current" },
-          current,
-        ).effects.includes("passed")
-      ) {
-        if (this.verificationFlight) await this.verificationFlight;
-        const fresh = currentVerification(
-          this.state.verification,
-          this.verificationIdentity(),
-          this.manifest.verification,
-        );
-        if (
-          !this.verificationPolicy({ type: "flight", action: "passed" }, fresh).effects.includes(
-            "passed",
-          )
-        ) {
-          try {
-            await this.verify();
-          } catch {
-            /* Fail closed below; preserve controller and evidence. */
-          }
-        }
-        if (
-          !this.verificationPolicy(
-            { type: "flight", action: "passed" },
-            currentVerification(
-              this.state.verification,
-              this.verificationIdentity(),
-              this.manifest.verification,
-            ),
-          ).effects.includes("passed")
-        )
-          return fail(
-            "unavailable",
-            "Current configured verification has not passed. Worker retained",
-          );
-      }
-    }
-    if (r.operation === "prepare_reap") return await this.prepareReap(r, receiptKey, digest);
+    if (r.operation === "prepare_reap")
+      return await this.prepareVerifiedReap(r, receiptKey, digest);
     // Persist intent before side effects. A lost post-dispatch write is explicitly ambiguous.
     this.recordReceipt(receiptKey, digest);
     this.persist();
@@ -1576,8 +1406,6 @@ export class TuiWorkerServer {
         break;
       }
       case "promote":
-        if (!this.manifest.placement)
-          return fail("invalid", "Headless worker promotion is unsupported");
         this.manifest.placement = r.placement;
         this.manifest.presentation = "background";
         this.store.writeManifest(this.manifest);
@@ -1809,6 +1637,70 @@ export class TuiWorkerServer {
       signal?.removeEventListener("abort", abort);
     }
   }
+  private async prepareVerifiedReap(
+    r: TuiWorkerRequest,
+    receiptKey: string,
+    digest: string,
+  ): Promise<TuiWorkerResponse> {
+    type Preflight = Extract<WorkerTurnEvent, { type: "reap-verification" }>;
+    const advance = async (event: Preflight): Promise<TuiWorkerResponse> => {
+      const result = this.turn(event);
+      if (!result.accepted)
+        return this.response(r, { ok: false, code: result.code, message: result.reason });
+      for (const effect of result.effects) {
+        if (effect.type !== "reap-verification") continue;
+        switch (effect.action) {
+          case "join":
+            await this.verificationFlight;
+            break;
+          case "run":
+            try {
+              await this.verify();
+            } catch {
+              /* Final observed verification evidence decides whether cleanup may continue. */
+            }
+            break;
+          case "cleanup":
+            return await this.prepareReap(r, receiptKey, digest);
+          case "observe-current":
+          case "observe-joined":
+          case "observe-checked": {
+            const current = currentVerification(
+              this.state.verification,
+              this.verificationIdentity(),
+              this.manifest.verification!,
+            );
+            const passed = this.verificationPolicy(
+              {
+                type: "flight",
+                action: effect.action === "observe-current" ? "reap-current" : "passed",
+              },
+              current,
+            ).effects.includes("passed");
+            return await advance({
+              type: "reap-verification",
+              stage:
+                effect.action === "observe-current"
+                  ? "current"
+                  : effect.action === "observe-joined"
+                    ? "joined"
+                    : "checked",
+              passed,
+              flight: !!this.verificationFlight,
+            });
+          }
+        }
+      }
+      throw new Error("Missing reap preflight effect");
+    };
+    return await advance({
+      type: "reap-verification",
+      stage: "begin",
+      openDispatch: this.hasOpenVerificationDispatch(),
+      configured: !!this.manifest.verification?.length,
+      force: r.force === true,
+    });
+  }
   private async prepareReap(
     r: TuiWorkerRequest,
     receiptKey: string,
@@ -1819,84 +1711,94 @@ export class TuiWorkerServer {
     this.turn({ type: "reap-begin" });
     let release: (() => void) | undefined;
     let artifact: string | undefined;
-    let worktreeCleanupStarted = false;
-    try {
-      if (!this.adapter.prepareJobReap)
-        throw new Error(
-          "Child-local job cleanup controller unavailable. Keep worker alive and reload/recover " +
-            "its controller",
-        );
-      const goal = this.adapter.goalState?.();
-      const allowFinishedWaiters =
-        this.manifest.assignedGoal &&
-        goal?.entryId === this.manifest.assignedGoal.entryId &&
-        goal.status === "complete";
-      release = await this.adapter.prepareJobReap(
-        async (report) => {
-          artifact = this.store.artifact("job-cleanup", this.state.sequence + 1, {
-            workerEpoch: this.manifest.workerEpoch,
-            retainedAt: new Date().toISOString(),
-            report,
-          });
-        },
-        {
-          ...(r.force === true ? { force: true, reason: r.reason! } : {}),
-          ...(allowFinishedWaiters ? { allowFinishedWaiters: true } : {}),
-        },
-      );
-      const evidence = this.turn({ type: "reap-evidence", artifact });
-      if (!evidence.accepted) throw new Error(evidence.reason);
-      if (this.reapNoLongerIdle()) {
-        throw new Error("Worker activity changed during job cleanup. Refusing reap");
-      }
-      if (this.manifest.cleanupWorktreesOnReap === true) {
-        if (!this.adapter.prepareWorktreeReap)
-          throw new Error(
-            "Policy requires guarded worktree cleanup. Recover the child controller before reaping",
-          );
-        worktreeCleanupStarted = true;
-        const worktrees = await this.adapter.prepareWorktreeReap(
-          r.force === true ? { force: true, reason: r.reason! } : {},
-        );
-        artifact = this.store.artifact("job-cleanup", this.state.sequence + 1, {
-          workerEpoch: this.manifest.workerEpoch,
-          retainedAt: new Date().toISOString(),
-          report: { ...(readPrivateJson(artifact) as any).report, worktrees },
-        });
-        if (this.reapNoLongerIdle())
-          throw new Error("Worker activity changed during worktree cleanup. Refusing reap");
-      }
-      this.turn({
-        type: "reap-bypass",
-        request: r,
-        configured: !!this.manifest.verification?.length,
-        now: new Date().toISOString(),
-      });
-      const sealed = this.turn({
-        type: "reap-seal",
-        request: r,
-        key: receiptKey,
-        digest,
-        reservation: randomBytes(16).toString("hex"),
-        artifact,
-      });
-      const reply = sealed.effects.find((effect) => effect.type === "reply")!;
-      if (reply.type !== "reply") throw new Error("Missing reap receipt");
-      // Leave job creation reserved until process shutdown. The parent only
-      // removes the owned pane after observing actual process death.
-      release = undefined;
-      setTimeout(() => this.adapter.shutdown(), 25);
-      return reply.response;
-    } catch (error) {
-      this.turn({ type: "reap-failed", key: receiptKey });
-      let failureArtifact: string | undefined;
-      if (worktreeCleanupStarted) {
-        try {
-          failureArtifact = this.store.retainWorktreeReapFailure(error);
-        } catch {
-          /* Persistence failure never permits sealing or deletion. */
+    let cleanup = initialCleanup();
+    let reply: TuiWorkerResponse | undefined;
+    let failureArtifact: string | undefined;
+    let failure: unknown;
+    const advance = async (event: CleanupEvent): Promise<void> => {
+      const result = stepCleanup(cleanup, event);
+      cleanup = result.state;
+      if (!result.accepted) throw new Error(result.reason);
+      for (const effect of result.effects) {
+        switch (effect.type) {
+          case "observe-goal":
+            await advance({ type: "goal-observed", goal: this.adapter.goalState?.() });
+            break;
+          case "reserve-jobs":
+            release = await this.adapter.prepareJobReap!(async (report) => {
+              artifact = this.store.artifact("job-cleanup", this.state.sequence + 1, {
+                workerEpoch: this.manifest.workerEpoch,
+                retainedAt: new Date().toISOString(),
+                report,
+              });
+            }, effect.options);
+            await advance({ type: "jobs-cleaned", artifact });
+            break;
+          case "check-idle":
+            await advance({ type: "idle-observed", idle: !this.reapNoLongerIdle() });
+            break;
+          case "cleanup-worktrees": {
+            const worktrees = await this.adapter.prepareWorktreeReap!(effect.options);
+            artifact = this.store.artifact("job-cleanup", this.state.sequence + 1, {
+              workerEpoch: this.manifest.workerEpoch,
+              retainedAt: new Date().toISOString(),
+              report: { ...(readPrivateJson(artifact!) as any).report, worktrees },
+            });
+            await advance({ type: "worktrees-cleaned", artifact });
+            break;
+          }
+          case "seal":
+            this.turn({
+              type: "reap-bypass",
+              request: r,
+              configured: !!this.manifest.verification?.length,
+              now: new Date().toISOString(),
+            });
+            reply = this.turnResponse({
+              type: "reap-seal",
+              request: r,
+              key: receiptKey,
+              digest,
+              reservation: randomBytes(16).toString("hex"),
+              artifact: effect.artifact,
+            });
+            await advance({ type: "sealed" });
+            break;
+          case "shutdown":
+            // Retain the reservation until actual process death, not just the seal receipt.
+            release = undefined;
+            setTimeout(() => this.adapter.shutdown(), 25);
+            break;
+          case "rollback":
+            this.turn({ type: "reap-failed", key: receiptKey });
+            break;
+          case "retain-failure":
+            try {
+              failureArtifact = this.store.retainWorktreeReapFailure(failure);
+            } catch {
+              /* Persistence failure never permits sealing or deletion. */
+            }
+            break;
+          case "release-jobs":
+            release?.();
+            break;
         }
       }
+    };
+    try {
+      await advance({
+        type: "begin",
+        jobsCapable: !!this.adapter.prepareJobReap,
+        worktreePolicy: this.manifest.cleanupWorktreesOnReap === true,
+        worktreeCapable: !!this.adapter.prepareWorktreeReap,
+        assignedEntry: this.manifest.assignedGoal?.entryId,
+        force: r.force === true,
+        reason: r.reason,
+      });
+      return reply!;
+    } catch (error) {
+      failure = error;
+      await advance({ type: "failed" });
       const message =
         `Worker reap refused: ` + `${error instanceof Error ? error.message : String(error)}`;
       const bytes = Buffer.from(message);
@@ -1912,7 +1814,7 @@ export class TuiWorkerServer {
         ...(failureArtifact ? { data: { worktreeCleanupFailure: failureArtifact } } : {}),
       });
     } finally {
-      release?.();
+      await advance({ type: "finish" });
       this.turn({ type: "reap-release" });
     }
   }
