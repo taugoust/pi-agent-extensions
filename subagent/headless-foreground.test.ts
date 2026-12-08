@@ -64,6 +64,38 @@ async function scaleLongTimeouts(run: () => Promise<void>) {
   return delays;
 }
 
+test("launch flights reserve reap until their reducer-owned lifetime settles", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-launch-flight-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  manager.owner = identity.ownerSessionId;
+  let finish!: (value: unknown) => void;
+  const held = new Promise((resolve) => {
+    finish = resolve;
+  });
+  manager.launchImpl = () => held;
+  const launched = manager.launch({}, identity.ownerSessionId, root);
+  try {
+    assert.equal(manager.activeLaunches.size, 1);
+    await assert.rejects(manager.prepareReap(identity.ownerSessionId, async () => {}));
+    assert.equal(manager.reapReserved, false);
+    finish({});
+    await launched;
+    assert.equal(manager.activeLaunches.size, 0);
+    const release = await manager.prepareReap(identity.ownerSessionId, async () => {});
+    assert.equal(manager.reapReserved, true);
+    release();
+    assert.equal(manager.reapReserved, false);
+  } finally {
+    finish({});
+    await launched;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("headless gated interim turns wait for guidance without failed delivery", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-interim-gates-"));
   const owner = identity.ownerSessionId;
