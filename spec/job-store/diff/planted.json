@@ -120,9 +120,9 @@
   },
   {
     "id": "runner-or-for-and",
-    "file": "background-job/runner.mjs",
-    "find": "      : effectiveCode === 0 && signal === null",
-    "replace": "      : effectiveCode === 0 || signal === null",
+    "file": "background-job/execution-machine.mjs",
+    "find": "        : effectiveCode === 0 && signal === null",
+    "replace": "        : effectiveCode === 0 || signal === null",
     "why": "A command that exits with an error is reported completed."
   },
   {
