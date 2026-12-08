@@ -81,6 +81,22 @@ export type WorkerTurnEvent =
       unavailable: boolean;
     }
   | { type: "receipt"; key: string; digest: string; response?: TuiWorkerResponse }
+  | { type: "complete"; request: TuiWorkerRequest; key: string; digest: string; data?: unknown }
+  | {
+      type: "operation-failed";
+      request: TuiWorkerRequest;
+      key: string;
+      digest: string;
+      operation: "prompt" | "interrupt" | "compact" | "cancel";
+      message: string;
+    }
+  | {
+      type: "verification-receipt";
+      request: TuiWorkerRequest;
+      key: string;
+      digest: string;
+      data: unknown;
+    }
   | {
       type: "queued-result";
       key: string;
@@ -388,6 +404,58 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
     }
     case "receipt":
       return done(receipt(event.key, event.digest, event.response));
+    case "complete": {
+      const value = response(event.request, {
+        ok: true,
+        receipt: ["prompt", "user_prompt"].includes(event.request.operation)
+          ? "accepted"
+          : "applied",
+        sequence: d.sequence,
+        ...(event.data === undefined ? {} : { data: event.data }),
+      });
+      return done(receipt(event.key, event.digest, value), c, [
+        { type: "persist" },
+        { type: "reply", response: value },
+      ]);
+    }
+    case "operation-failed": {
+      const code = {
+        prompt: "unavailable",
+        interrupt: "interrupt_incomplete",
+        compact: "compact_failed",
+        cancel: "cancel_incomplete",
+      }[event.operation];
+      const value = response(event.request, {
+        ok: false,
+        code,
+        receipt: "failed",
+        ...(event.operation === "prompt" ? {} : { sequence: d.sequence }),
+        message:
+          event.operation === "interrupt"
+            ? `${event.message}. Cancellation was requested. Replacement was not ` +
+              "dispatched. Same request ID returns this receipt without retrying. Inspect " +
+              "worker state, then use a new request ID to explicitly retry."
+            : event.message,
+        ...(event.operation === "interrupt"
+          ? { data: { abortRequested: true, replacementDispatched: false } }
+          : {}),
+      });
+      return done(receipt(event.key, event.digest, value), c, [
+        { type: "persist" },
+        { type: "reply", response: value },
+      ]);
+    }
+    case "verification-receipt": {
+      if (d.receipts[event.key]?.digest !== event.digest)
+        return reject("stale", "Verification receipt changed");
+      const value = response(event.request, {
+        ok: true,
+        receipt: "applied",
+        sequence: d.sequence,
+        data: event.data,
+      });
+      return done(receipt(event.key, event.digest, value), c, [{ type: "persist" }]);
+    }
     case "queued-result": {
       const value =
         event.ambiguous || event.response.ok

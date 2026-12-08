@@ -293,6 +293,82 @@ for (const ok of [false, true])
       );
     });
   }
+test("operation completion chooses accepted prompts and applied controls", () => {
+  for (const operation of ["prompt", "user_prompt", "compact", "cancel", "exit", "jobs"]) {
+    for (const data of [undefined, { result: "done" }]) {
+      const result = apply(state(), {
+        type: "complete",
+        request: request(operation),
+        key: "key",
+        digest: "d",
+        data,
+      });
+      const reply = result.state.durable.receipts.key.response!;
+      assert.equal(
+        reply.receipt,
+        ["prompt", "user_prompt"].includes(operation) ? "accepted" : "applied",
+      );
+      assert.equal(reply.sequence, 0);
+      assert.deepEqual(reply.data, data);
+      assert.deepEqual(
+        result.effects.map((effect) => effect.type),
+        ["persist", "reply"],
+      );
+    }
+  }
+});
+test("definitive adapter failures become terminal non-replayable receipts", () => {
+  for (const operation of ["prompt", "interrupt", "compact", "cancel"] as const) {
+    const result = apply(state(), {
+      type: "operation-failed",
+      request: request(),
+      key: "key",
+      digest: "d",
+      operation,
+      message: "Observed failure",
+    });
+    const reply = result.state.durable.receipts.key.response!;
+    assert.equal(reply.ok, false);
+    assert.equal(reply.receipt, "failed");
+    assert.equal(
+      reply.code,
+      {
+        prompt: "unavailable",
+        interrupt: "interrupt_incomplete",
+        compact: "compact_failed",
+        cancel: "cancel_incomplete",
+      }[operation],
+    );
+    assert.equal(reply.sequence, operation === "prompt" ? undefined : 0);
+    assert.deepEqual(
+      reply.data,
+      operation === "interrupt"
+        ? { abortRequested: true, replacementDispatched: false }
+        : undefined,
+    );
+    assert.deepEqual(
+      result.effects.map((effect) => effect.type),
+      ["persist", "reply"],
+    );
+  }
+});
+test("verification completion rejects stale receipt identity", () => {
+  const event = {
+    type: "verification-receipt",
+    request: request("verify"),
+    key: "key",
+    digest: "d",
+    data: { operation: "verify" },
+  } as const;
+  refused(state(), event, "stale");
+  const s = state();
+  s.durable.receipts.key = { digest: "other" };
+  refused(s, event, "stale");
+  s.durable.receipts.key.digest = "d";
+  const result = apply(s, event);
+  assert.equal(result.state.durable.receipts.key.response?.receipt, "applied");
+  assert.deepEqual(result.effects, [{ type: "persist" }]);
+});
 test("queued cancellation fails only undispatched receipts and releases acknowledgments", () => {
   let s = apply(state(), enqueue()).state;
   s.control.queued.finished = value("accepted");

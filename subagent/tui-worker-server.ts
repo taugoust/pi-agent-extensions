@@ -216,6 +216,11 @@ export class TuiWorkerServer {
   private recordReceipt(key: string, digest: string, response?: TuiWorkerResponse): void {
     this.turn({ type: "receipt", key, digest, response });
   }
+  private turnResponse(event: WorkerTurnEvent): TuiWorkerResponse {
+    const reply = this.turn(event).effects.find((effect) => effect.type === "reply");
+    if (!reply || reply.type !== "reply") throw new Error("Missing worker turn response");
+    return reply.response;
+  }
   private verificationIdentity(): VerificationIdentity {
     const m = this.manifest;
     return {
@@ -1330,19 +1335,13 @@ export class TuiWorkerServer {
       if (flight)
         void flight.then(
           () => {
-            const receipt = this.state.receipts[receiptKey];
-            if (receipt?.digest !== digest) return;
-            this.recordReceipt(
-              receiptKey,
+            this.turn({
+              type: "verification-receipt",
+              request: r,
+              key: receiptKey,
               digest,
-              this.response(r, {
-                ok: true,
-                receipt: "applied",
-                sequence: this.state.sequence,
-                data: { operation: "verify", verification: this.verificationSnapshot() },
-              }),
-            );
-            this.persist();
+              data: { operation: "verify", verification: this.verificationSnapshot() },
+            });
           },
           () => undefined,
         );
@@ -1409,21 +1408,18 @@ export class TuiWorkerServer {
         throw new Error("Worker-owned background job cancellation unavailable");
       return 0;
     };
-    const cancellationFailure = (error: unknown) => {
-      const response = this.response(r, {
-        ok: false,
-        code: "cancel_incomplete",
-        receipt: "failed",
-        sequence: this.state.sequence,
+    const cancellationFailure = (error: unknown) =>
+      this.turnResponse({
+        type: "operation-failed",
+        request: r,
+        key: receiptKey,
+        digest,
+        operation: "cancel",
         message:
           error instanceof Error
             ? error.message
             : "Worker-owned background job cancellation failed",
       });
-      this.recordReceipt(receiptKey, digest, response);
-      this.persist();
-      return response;
-    };
     let data: unknown;
     switch (r.operation) {
       case "jobs":
@@ -1434,15 +1430,14 @@ export class TuiWorkerServer {
       case "prompt": {
         const blocker = await this.promptAdmissionBlocker(r.operation === "prompt");
         if (blocker) {
-          const response = this.response(r, {
-            ok: false,
-            code: "unavailable",
-            receipt: "failed",
+          return this.turnResponse({
+            type: "operation-failed",
+            request: r,
+            key: receiptKey,
+            digest,
+            operation: "prompt",
             message: blocker,
           });
-          this.recordReceipt(receiptKey, digest, response);
-          this.persist();
-          return response;
         }
         this.turn({ type: "deliberate-prompt", user: r.operation === "user_prompt" });
         this.turn({ type: "prompt-reserve" });
@@ -1463,20 +1458,14 @@ export class TuiWorkerServer {
               clock: "running",
               idle: this.adapter.isIdle(),
             });
-            const response = this.response(r, {
-              ok: false,
-              code: "interrupt_incomplete",
-              receipt: "failed",
-              sequence: this.state.sequence,
-              message:
-                `${incomplete}. Cancellation was requested. Replacement was not ` +
-                `dispatched. Same request ID returns this receipt without retrying. Inspect ` +
-                `worker state, then use a new request ID to explicitly retry.`,
-              data: { abortRequested: true, replacementDispatched: false },
+            return this.turnResponse({
+              type: "operation-failed",
+              request: r,
+              key: receiptKey,
+              digest,
+              operation: "interrupt",
+              message: incomplete,
             });
-            this.recordReceipt(receiptKey, digest, response);
-            this.persist();
-            return response;
           }
         }
         // The custom-message dispatch starts a new assistant turn without going
@@ -1516,16 +1505,14 @@ export class TuiWorkerServer {
           while (end > 0 && end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
           const message =
             bytes.subarray(0, end).toString("utf8") + (end < bytes.length ? suffix : "");
-          const response = this.response(r, {
-            ok: false,
-            code: "compact_failed",
-            receipt: "failed",
-            sequence: this.state.sequence,
+          return this.turnResponse({
+            type: "operation-failed",
+            request: r,
+            key: receiptKey,
+            digest,
+            operation: "compact",
             message,
           });
-          this.recordReceipt(receiptKey, digest, response);
-          this.persist();
-          return response;
         }
         break;
       }
@@ -1652,15 +1639,7 @@ export class TuiWorkerServer {
         break;
       }
     }
-    const response = this.response(r, {
-      ok: true,
-      receipt: r.operation === "prompt" || r.operation === "user_prompt" ? "accepted" : "applied",
-      sequence: this.state.sequence,
-      ...(data === undefined ? {} : { data }),
-    });
-    this.recordReceipt(receiptKey, digest, response);
-    this.persist();
-    return response;
+    return this.turnResponse({ type: "complete", request: r, key: receiptKey, digest, data });
   }
   private cancelPendingIdleDecisions(): void {
     const cancelled = this.interactionStep({
