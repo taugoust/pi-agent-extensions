@@ -1,6 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readGoalTasks } from "../../shared/goal-progress.ts";
-import { step } from "../../shared/goal-lifecycle-machine.ts";
+import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
+import type {
+  CompletionQueryEvent,
+  CompletionQueryResultFor,
+} from "../../shared/goal-completion-policy.ts";
 import { notifyTerminal } from "./errors.js";
 import type { ActiveGoal } from "./persistence.js";
 import { formatFooterStatus, STATUS_KEY, transitionGoal, type GoalRuntime } from "./runtime.js";
@@ -8,13 +12,16 @@ import { formatFooterStatus, STATUS_KEY, transitionGoal, type GoalRuntime } from
 import { completionSummaryRejection } from "./completion-summary.ts";
 export { completionSummaryRejection, MAX_COMPLETION_SUMMARY_LENGTH } from "./completion-summary.ts";
 
+function completionQuery<E extends CompletionQueryEvent>(event: E): CompletionQueryResultFor<E> {
+  return lifecycleStep(undefined, {
+    type: "completion_query",
+    event,
+  }) as CompletionQueryResultFor<E>;
+}
+
 export function sameGoalCompletionState(expected: ActiveGoal, current?: ActiveGoal): boolean {
-  return (
-    current?.id === expected.id &&
-    current.activationId === expected.activationId &&
-    current.revision === expected.revision &&
-    current.status === expected.status
-  );
+  const result = completionQuery({ type: "same_goal_completion_state", expected, current });
+  return result.type === "completion_state_result" && result.matches;
 }
 
 /** Callers must authorize the lifecycle transition before invoking shared verification/cleanup. */
@@ -31,7 +38,7 @@ export function completeVerifiedGoal(
   const unfinished = userOverride
     ? []
     : readGoalTasks(ctx, goal).filter((step) => step.status !== "completed");
-  const decision = step(goal, {
+  const decision = lifecycleStep(goal, {
     type: "complete",
     unfinishedTasks: unfinished.map((task) => task.text),
     userOverride,
@@ -45,8 +52,9 @@ export function completeVerifiedGoal(
   runtime.clearGoalWaitTimer();
   runtime.activeGoal = transitionGoal(goal, "complete");
   runtime.setCompletionSummary(runtime.activeGoal.id, summary);
-  // Paused goals already checkpointed their usage. Unrelated chat since pause is not Goal work.
-  if (goal.status !== "paused") runtime.recordGoalUsage(runtime.activeGoal, ctx);
+  const effects = completionQuery({ type: "completion_effects", status: goal.status });
+  if (effects.type === "completion_effects_result" && effects.recordUsage)
+    runtime.recordGoalUsage(runtime.activeGoal, ctx);
   runtime.persistGoal(runtime.activeGoal);
 
   ctx.ui.setStatus(
