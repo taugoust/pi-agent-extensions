@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readGoalTasks } from "../../shared/goal-progress.ts";
+import { step } from "../../shared/goal-lifecycle-machine.ts";
 import { notifyTerminal } from "./errors.js";
 import type { ActiveGoal } from "./persistence.js";
 import { formatFooterStatus, STATUS_KEY, transitionGoal, type GoalRuntime } from "./runtime.js";
@@ -30,7 +31,12 @@ export function completeVerifiedGoal(
   const unfinished = userOverride
     ? []
     : readGoalTasks(ctx, goal).filter((step) => step.status !== "completed");
-  if (unfinished.length)
+  const decision = step(goal, {
+    type: "complete",
+    unfinishedTasks: unfinished.map((task) => task.text),
+    userOverride,
+  });
+  if (!decision.accepted && decision.reason === "unfinished_tasks")
     throw new Error(
       `Goal completion rejected: ${unfinished.length} required tasks remain unfinished: ` +
         `${unfinished.map((step) => step.text).join(". ")}`,

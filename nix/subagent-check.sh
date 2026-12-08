@@ -7,6 +7,10 @@ workdir="$TMPDIR/subagent-check"
 mkdir -p "$workdir/src/subagent" "$workdir/src/shared" "$workdir/out"
 cp -R "$srcRoot/workflows" "$workdir/src/"
 sources=(
+  subagent/worker-interactions-machine.ts
+  subagent/worker-interactions-machine.test.ts
+  subagent/continuation-budget-machine.ts
+  subagent/continuation-budget-machine.test.ts
   subagent/child-control-machine.ts
   subagent/background-machine.ts
   subagent/background-machine.test.ts
@@ -38,6 +42,7 @@ sources=(
   subagent/dashboard.test.ts
   shared/task-presentation.ts
   shared/watch-menu.ts
+  shared/task-interactions.ts
   shared/quiet-state.ts
   shared/idle-admission.ts
   shared/quiet-state.test.ts
@@ -56,6 +61,10 @@ sources=(
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -69,6 +78,8 @@ substituteInPlace "$workdir/src/shared/extension-defaults.ts" \
 printf '%s\n' '{ "type": "module" }' >"$workdir/src/package.json"
 
 compileSources=(
+  subagent/continuation-budget-machine.test.ts
+  subagent/worker-interactions-machine.test.ts
   subagent/background-machine.test.ts
   subagent/backend.ts
   subagent/background.ts
@@ -101,6 +112,8 @@ compileSources=(
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -156,6 +169,8 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
+node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
@@ -167,6 +182,8 @@ cp -R "$srcRoot/subagent/agents" "$workdir/out/subagent/agents"
 node --test "$workdir/out/subagent/profiles.test.js"
 node --test "$workdir/out/shared/session-routing.test.js"
 node --test "$workdir/out/shared/model-tiers.test.js"
+node "$workdir/out/subagent/continuation-budget-machine.test.js"
+node "$workdir/out/subagent/worker-interactions-machine.test.js"
 node "$workdir/out/subagent/outcome.test.js"
 node "$workdir/out/subagent/resume.test.js"
 node "$workdir/out/subagent/dashboard.test.js"
@@ -224,6 +241,8 @@ runtimeTests=(
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
   subagent/launch-record-machine.test.ts
+  subagent/launch-commit-machine.test.ts
+  subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
   subagent/launch-pane-recovery.test.ts
@@ -240,8 +259,10 @@ runtimeTests=(
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts
   subagent/native-owner-lock.test.ts
+  subagent/native-owner-lease.test.ts
   shared/worktree-lock.test.mjs
   shared/worktree-lock-machine.test.mjs
+  shared/worktree-provision-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts
@@ -265,6 +286,7 @@ runtimeTests=(
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
+  subagent/headless-owner-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
@@ -272,6 +294,7 @@ runtimeTests=(
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
   subagent/tui-root-wait.test.ts
+  subagent/tui-root-observe.test.ts
   subagent/tui-root.test.ts
   subagent/tui-root-reload.test.ts
 )

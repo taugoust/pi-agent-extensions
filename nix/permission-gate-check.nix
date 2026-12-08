@@ -5,6 +5,7 @@ pkgs.runCommand "permission-gate-check"
     fixtures = ./permission-gate-check;
     nativeBuildInputs = [
       pkgs.nodejs
+      pkgs.git
       pkgs.typescript
     ];
   }

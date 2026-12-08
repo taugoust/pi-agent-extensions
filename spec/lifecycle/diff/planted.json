@@ -1,7 +1,7 @@
 [
   {
     "id": "identity-ignores-owner",
-    "file": "shared/subagent-worktrees.ts",
+    "file": "shared/worktree-provision-machine.ts",
     "find": "  a.ownerSessionId === b.ownerSessionId &&\n",
     "replace": "",
     "adapters": ["worktrees"],
@@ -9,8 +9,8 @@
   },
   {
     "id": "borrower-release-frees-creator",
-    "file": "shared/subagent-worktrees.ts",
-    "find": "...(sameWorktreeIdentity(record, identity) ? { released: true } : {}),",
+    "file": "shared/worktree-provision-machine.ts",
+    "find": "...(same(record, event.identity) ? { released: true } : {}),",
     "replace": "released: true,",
     "adapters": ["worktrees"],
     "why": "Reaping a reviewer releases the tree's creator, so its tree can go under it."
@@ -33,9 +33,9 @@
   },
   {
     "id": "resume-not-reattached",
-    "file": "shared/subagent-worktrees.ts",
-    "find": "childId: child.childId, released: false",
-    "replace": "childId: child.childId",
+    "file": "shared/worktree-provision-machine.ts",
+    "find": "childId: event.childId, released: false",
+    "replace": "childId: event.childId",
     "adapters": ["worktrees"],
     "why": "A resumed worker's tree stays released, so cleanup may remove it under the worker."
   },

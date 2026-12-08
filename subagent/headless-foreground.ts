@@ -1,4 +1,5 @@
 import { resultPage } from "./result-page.ts";
+import { step as ownerStep, type OwnerState, type OwnerEvent } from "./headless-owner-machine.ts";
 import {
   LaunchFailedBeforeProcess,
   HEADLESS_LAUNCH_DEADLINE_MS,
@@ -105,6 +106,7 @@ import {
   validateRetainedConversationFile,
 } from "./retained-conversation.ts";
 import { TaskNameStore } from "./task-name-store.ts";
+import { LaunchCommitProtocol } from "./launch-commit.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
 
@@ -371,6 +373,13 @@ export class HeadlessForegroundManager {
   private inventoryErrors: string[] = [];
   private epoch = randomBytes(16).toString("hex");
   private owner?: string;
+  private ownerMachine: OwnerState = { phase: "inactive" };
+  private ownerTransition(event: OwnerEvent) {
+    const result = ownerStep(this.ownerMachine, event);
+    if (!result.accepted) throw new Error(result.error);
+    this.ownerMachine = result.state;
+    return result.effect;
+  }
   private ownerToken?: string;
   private closed = false;
   private reapReserved = false;
@@ -484,16 +493,23 @@ export class HeadlessForegroundManager {
       `headless-owner-${createHash("sha256").update(owner).digest("hex").slice(0, 32)}.lock`,
     );
     const registered = ownerRegistry.get(lock);
-    if (registered) {
-      if (registered.closing) return this.awaitOwnerShutdown(owner, registered.closing);
-      if (registered.manager === this) return;
-      throw new Error("Another live parent owns this session's headless task service");
-    }
-    if (this.ownerLock && this.ownerLock !== lock)
-      throw new Error("Headless manager already owns another session");
+    const effect = this.ownerTransition({
+      type: "activate",
+      owner,
+      lock,
+      token: this.processToken(process.pid),
+      registered: registered?.closing
+        ? "closing"
+        : registered?.manager === this
+          ? "self"
+          : registered
+            ? "other"
+            : "absent",
+    });
+    if (effect === "wait") return this.awaitOwnerShutdown(owner, registered!.closing!);
+    if (effect === "none") return;
     this.owner = owner;
-    this.ownerToken = this.processToken(process.pid);
-    if (!this.ownerToken) throw new Error("Cannot verify foreground owner process identity");
+    this.ownerToken = this.ownerMachine.token;
     for (let retry = 0; ; retry++) {
       try {
         writeFileSync(lock, JSON.stringify({ pid: process.pid, token: this.ownerToken }), {
@@ -502,19 +518,22 @@ export class HeadlessForegroundManager {
         });
         break;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST" || retry >= 2)
-          throw new Error("Another live parent owns this session's headless task service");
-        const prior = readPrivateJson(lock) as any;
-        if (
-          !Number.isSafeInteger(prior.pid) ||
-          typeof prior.token !== "string" ||
-          (this.processToken(prior.pid) === prior.token &&
-            !(prior.pid === process.pid && prior.token === this.ownerToken))
-        )
-          throw new Error("Another live parent owns this session's headless task service");
+        const exists = (error as NodeJS.ErrnoException).code === "EEXIST";
+        // Do not read an unrelated or exhausted acquisition failure.
+        const prior = exists && retry < 2 ? (readPrivateJson(lock) as any) : {};
+        const valid = Number.isSafeInteger(prior.pid) && typeof prior.token === "string";
+        const observed = valid ? this.processToken(prior.pid) : undefined;
+        this.ownerTransition({
+          type: "acquisition-failed",
+          exists,
+          valid,
+          proof: observed === undefined ? "unknown" : observed === prior.token ? "alive" : "dead",
+          selfIdentity: prior.pid === process.pid && prior.token === this.ownerToken,
+        });
         unlinkSync(lock);
       }
     }
+    this.ownerTransition({ type: "acquired" });
     this.ownerLock = lock;
     ownerRegistry.set(lock, { manager: this });
     this.shutdownPromise = undefined;
@@ -720,6 +739,7 @@ export class HeadlessForegroundManager {
     signal?: AbortSignal,
   ): Promise<HeadlessWorkerManifest> {
     let processRequested = false;
+    const protocol = new LaunchCommitProtocol("headless");
     setLaunchRecord(child, doBegin(parentEpoch(), Date.now() + HEADLESS_LAUNCH_DEADLINE_MS).launch);
     try {
       const store = new TuiWorkerStore(child.directory, true);
@@ -751,10 +771,13 @@ export class HeadlessForegroundManager {
       child.activityCwd = activityCwd;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
+      protocol.authorize("locked");
       await writeFileSync(store.path("launch.lock"), "committed\n", { flag: "wx", mode: 0o600 });
+      protocol.completed("locked");
       const sessionFile = store.path("session.jsonl"),
         fifoPath = store.path("stdin.fifo"),
         gate = store.path("launch-ready");
+      protocol.authorize("sessionPrepared");
       if (resumeSessionFile) {
         const source = await import("node:fs/promises").then((fs) =>
           fs.realpath(resumeSessionFile),
@@ -762,6 +785,7 @@ export class HeadlessForegroundManager {
         await import("node:fs/promises").then((fs) => fs.copyFile(source, sessionFile, 1));
         chmodSync(sessionFile, 0o600);
       } else writeFileSync(sessionFile, "", { flag: "wx", mode: 0o600 });
+      protocol.completed("sessionPrepared");
       await exec(process.env.TEST_MKFIFO ?? "mkfifo", [fifoPath], { timeout: 5000 });
       chmodSync(fifoPath, 0o600);
       const fifoStat = lstatSync(fifoPath);
@@ -859,6 +883,7 @@ export class HeadlessForegroundManager {
       let childProc: ReturnType<typeof spawn>;
       try {
         stderrFd = this.reserveLaunchStderr(child);
+        protocol.authorize("processCreated");
         processRequested = true;
         childProc = spawn(
           shell,
@@ -883,6 +908,7 @@ export class HeadlessForegroundManager {
       childProc.unref();
       if (!Number.isSafeInteger(childProc.pid) || !childProc.pid)
         throw new Error("Failed to create headless worker launcher");
+      protocol.completed("processCreated");
       const processToken = await processIdentity(childProc.pid);
       child.launcherPid = childProc.pid;
       child.launcherToken = processToken;
@@ -921,12 +947,17 @@ export class HeadlessForegroundManager {
         processToken,
         fifoPath,
       };
+      protocol.authorize("manifestSaved");
       store.writeManifest(manifest);
+      protocol.completed("manifestSaved");
+      protocol.authorize("nameClaimed");
       await new TaskNameStore(child.directory, manifest).claim(
         child.spec.displayName ??
           canonicalSubagentName(child.spec.task, undefined, child.spec.name),
       );
+      protocol.completed("nameClaimed");
       child.launching = false;
+      protocol.authorize("intentSaved");
       atomicPrivateJson(store.path("launch-intent.json"), {
         groupId: group.id,
         childId: child.childId,
@@ -934,9 +965,12 @@ export class HeadlessForegroundManager {
         workerEpoch,
         fifoPath,
       });
+      protocol.completed("intentSaved");
+      protocol.authorize("gateReleased");
       await import("node:fs/promises").then((fs) =>
         fs.writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 }),
       );
+      protocol.completed("gateReleased");
       if (!child.stopRequested) child.status = "running";
       child.workerAlive = true;
       child.updatedAt = new Date().toISOString();
@@ -976,6 +1010,7 @@ export class HeadlessForegroundManager {
       await this.startPrompt(group, child, manifest, signal);
       return manifest;
     } catch (error) {
+      protocol.failed();
       const failure =
         !processRequested && (error as NodeJS.ErrnoException)?.code !== "EEXIST"
           ? new LaunchFailedBeforeProcess(error)
@@ -2249,7 +2284,8 @@ export class HeadlessForegroundManager {
     return await deliverMode(targets);
   }
   shutdown(cancelForeground: boolean): Promise<void> {
-    if (this.shutdownPromise) return this.shutdownPromise;
+    const effect = this.ownerTransition({ type: "shutdown-start" });
+    if (effect === "none") return this.shutdownPromise!;
     this.closed = true;
     const closing = this.finishShutdown(cancelForeground);
     this.shutdownPromise = closing;
@@ -2287,13 +2323,22 @@ export class HeadlessForegroundManager {
       if (this.ownerLock) {
         try {
           const lock = readPrivateJson(this.ownerLock) as any;
-          if (lock.pid === process.pid && lock.token === this.ownerToken)
-            unlinkSync(this.ownerLock);
+          const effect = this.ownerTransition({
+            type: "shutdown-lock",
+            pid: lock.pid,
+            token: lock.token,
+            currentPid: process.pid,
+          });
+          if (effect === "release-lock") unlinkSync(this.ownerLock);
         } catch {}
-        if (ownerRegistry.get(this.ownerLock)?.manager === this)
-          ownerRegistry.delete(this.ownerLock);
+        const effect = this.ownerTransition({
+          type: "shutdown-registration",
+          self: ownerRegistry.get(this.ownerLock)?.manager === this,
+        });
+        if (effect === "unregister") ownerRegistry.delete(this.ownerLock);
         this.ownerLock = undefined;
       }
+      this.ownerTransition({ type: "shutdown-finish" });
     }
   }
   private task(group: Group, child: Child): ForegroundTask {
