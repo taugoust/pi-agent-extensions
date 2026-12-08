@@ -26,6 +26,7 @@ export type State = {
 export type Event =
   | { type: "begin"; epoch: string; deadline: number }
   | { type: "authorizeProcess"; parentActive: boolean }
+  | { type: "validateContract"; committedLaunchMode: string; observedLaunchMode: string }
   | { type: "processCreated" }
   | { type: "ready"; ready: boolean; runtimeAuthenticated: boolean }
   | { type: "readyBegin"; now: number; timeoutMs: number }
@@ -73,6 +74,7 @@ export type Event =
       alreadyFailing: boolean;
     }
   | { type: "failureStopped"; dispatch: Dispatch }
+  | { type: "failureStopError"; stopped: boolean }
   | { type: "cancelDecision"; fenced?: boolean; epochChanged?: boolean }
   | { type: "workerDeath"; tombstoneMatches: boolean; runActive: boolean };
 export type Decision =
@@ -86,6 +88,10 @@ export type Decision =
   | "fail"
   | "stop"
   | "beforeProcess"
+  | "launch"
+  | "refuseFallback"
+  | "terminalStopError"
+  | "retryStop"
   | "probeFence"
   | "cancelBeforeProcess"
   | "ready"
@@ -132,6 +138,11 @@ export function step(state: State, event: Event): Result {
       if (!event.parentActive)
         return reject(state, "Parent authority is not active. Refusing headless launch");
       return accept({ ...state, phase: "launching", processRequested: true });
+    case "validateContract":
+      return accept(
+        state,
+        event.committedLaunchMode === event.observedLaunchMode ? "launch" : "refuseFallback",
+      );
     case "processCreated":
       if (state.phase !== "launching" || !state.processRequested)
         return reject(state, "process creation was not authorized");
@@ -256,6 +267,11 @@ export function step(state: State, event: Event): Result {
     case "failureStopped":
       if (state.phase !== "failing") return reject(state, "launch failure was not authorized");
       return accept({ ...state, phase: "failed" }, "settleTerminal");
+    case "failureStopError":
+      return accept(
+        { ...state, phase: event.stopped ? "failed" : "failing" },
+        event.stopped ? "terminalStopError" : "retryStop",
+      );
     case "cancelDecision":
       if (event.fenced === undefined) return accept(state, "probeFence");
       if (event.fenced && event.epochChanged) return accept(state, "adopt");

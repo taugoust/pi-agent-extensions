@@ -772,12 +772,19 @@ export class HeadlessForegroundManager {
         type: "authorizeProcess",
         parentActive: !signal?.aborted && this.ready() && !this.closed,
       });
-      const store = new TuiWorkerStore(child.directory, true);
       const contract = tuiWorkerLaunchContract(this.disposition());
-      if (group.launchMode !== contract.launchMode)
+      const contractDecision = this.launchTransition(child, {
+        type: "validateContract",
+        committedLaunchMode: group.launchMode,
+        observedLaunchMode: contract.launchMode,
+      });
+      if (contractDecision === "refuseFallback")
         throw new Error(
           "Current launcher authority does not match committed task. Refusing fallback",
         );
+      if (contractDecision !== "launch")
+        throw new Error("Headless launch contract was not authorized");
+      const store = new TuiWorkerStore(child.directory, true);
       child.launching = true;
       child.updatedAt = new Date().toISOString();
       this.persist(group);
@@ -2319,16 +2326,20 @@ export class HeadlessForegroundManager {
       child.status = "failed";
       child.error = reason;
     } catch (stopError) {
-      if (stopped) {
+      const stopErrorDecision = this.launchTransition(child, {
+        type: "failureStopError",
+        stopped,
+      });
+      if (stopErrorDecision === "terminalStopError") {
         setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
         this.failingLaunches.delete(child);
         child.launching = false;
         child.status = "failed";
         child.error = "The launch was stopped. Its first prompt could not be read.";
-      } else {
+      } else if (stopErrorDecision === "retryStop") {
         child.launching = true;
         child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
-      }
+      } else throw new Error("Launch stop failure was not authorized");
     }
     child.updatedAt = new Date().toISOString();
     this.persist(group);

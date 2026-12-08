@@ -13,6 +13,22 @@ const auth = run(begin.state, { type: "authorizeProcess", parentActive: true });
 assert.equal(auth.accepted, true);
 if (!auth.accepted) throw new Error(auth.reason);
 assert.equal(auth.state.processRequested, true);
+assert.equal(
+  run(auth.state, {
+    type: "validateContract",
+    committedLaunchMode: "guard-only",
+    observedLaunchMode: "guard-only",
+  }).decision,
+  "launch",
+);
+assert.equal(
+  run(auth.state, {
+    type: "validateContract",
+    committedLaunchMode: "guard-only",
+    observedLaunchMode: "full",
+  }).decision,
+  "refuseFallback",
+);
 assert.equal(run(begin.state, { type: "processCreated" }).accepted, false);
 const created = run(auth.state, { type: "processCreated" });
 assert.equal(created.accepted, true);
@@ -293,6 +309,14 @@ assert.equal(run(begin.state, { type: "failureStopped", dispatch: "none" }).acce
 assert.equal(
   run(failing.state, { type: "failureStopped", dispatch: "none" }).decision,
   "settleTerminal",
+);
+assert.equal(
+  run(failing.state, { type: "failureStopError", stopped: true }).decision,
+  "terminalStopError",
+);
+assert.equal(
+  run(failing.state, { type: "failureStopError", stopped: false }).decision,
+  "retryStop",
 );
 assert.equal(run(begin.state, { type: "cancelDecision" }).decision, "probeFence");
 assert.equal(run(begin.state, { type: "cancelDecision", fenced: false }).decision, "fail");
