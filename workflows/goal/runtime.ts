@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { step as stepGoalLifecycle } from "../../shared/goal-lifecycle-machine.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   checkpointGoalActiveTime,
@@ -1804,8 +1805,9 @@ export function nextGoalInstance(goal: ActiveGoal): ActiveGoal {
 }
 
 export function editedGoalStatus(status: GoalStatus): GoalStatus {
-  if (status === "paused" || status === "blocked" || status === "usage_limited") return status;
-  return "active";
+  const result = stepGoalLifecycle({ status, tokensUsed: 0 }, { type: "edit" });
+  if (!result.accepted) throw new Error("Goal edit rejected");
+  return result.status;
 }
 
 export function incrementGoal(goal: ActiveGoal): ActiveGoal {
