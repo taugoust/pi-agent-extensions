@@ -319,9 +319,10 @@ for (const [fields, outcome] of [
     assert.deepEqual(result.effects, [{ type: "remote-complete", outcome }]);
   });
 test("empty remote questionnaire completes without opening a card", () => {
-  assert.deepEqual(advance(paseo([]), bridge()).effects, [
-    { type: "remote-complete", outcome: { kind: "answered", answers: [] } },
-  ]);
+  for (const aborted of [false, true])
+    assert.deepEqual(advance(paseo([]), bridge({ aborted })).effects, [
+      { type: "remote-complete", outcome: { kind: "answered", answers: [] } },
+    ]);
 });
 test("remote selected and literal custom answers progress in order", () => {
   let result = advance(paseo([question, second]), bridge());

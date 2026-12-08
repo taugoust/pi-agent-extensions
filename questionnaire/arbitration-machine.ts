@@ -303,10 +303,10 @@ export function step(state: State, event: Event): Transition {
   if (event.type === "bridge") {
     if (state.phase !== "created") return reject(state);
     if (event.availability === "absent") return remoteComplete(state, null);
-    if (event.availability === "unknown" || event.aborted)
-      return remoteComplete(state, { kind: "cancelled" });
+    if (event.availability === "unknown") return remoteComplete(state, { kind: "cancelled" });
     if (state.questions.length === 0)
       return remoteComplete(state, { kind: "answered", answers: [] });
+    if (event.aborted) return remoteComplete(state, { kind: "cancelled" });
     return accept({ ...state, phase: "selecting", hasInput: event.hasInput }, [
       { type: "select", index: 0 },
     ]);
