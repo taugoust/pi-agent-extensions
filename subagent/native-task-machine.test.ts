@@ -99,6 +99,24 @@ test("create and reconstruct exact owner without mutating input", () => {
     assert.ok(step(record, event).error);
   assert.ok(step(undefined, verify).error);
 });
+test("admission and invalid boundary observations reject through step", () => {
+  assert.equal(step(undefined, { type: "admit-resume", childId: next }).error, undefined);
+  assert.ok(step(undefined, { type: "admit-resume", childId: "bad" }).error);
+  const invalid = step(record, { type: "invalid", error: "invalid boundary" });
+  assert.ok(invalid.error);
+  assert.equal(invalid.save, false);
+  assert.deepEqual(invalid.state, record);
+});
+test("synchronous resume acquisition admits exactly one successor", () => {
+  const idle = { ...record, state: "idle" as const };
+  const winner = step(idle, resume);
+  assert.equal(winner.error, undefined);
+  const loser = step(winner.state, { ...resume, childId, ownerMatches: true });
+  assert.ok(loser.error);
+  assert.equal(loser.save, false);
+  assert.deepEqual(loser.state, winner.state);
+  assert.equal(winner.state!.attempt, 2);
+});
 test("bind only the running exact child", () => {
   const bound = step(record, { type: "bind", childId, pid: 3, token: "child" });
   assert.equal(bound.state!.childPid, 3);

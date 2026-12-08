@@ -1,8 +1,9 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { resolve as normalizeTargetPath } from "node:path";
-import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { stripTerminalControls } from "./git.js";
+import { maybeCommandFor } from "./command-runtime.ts";
 import { step, type State, type Event } from "./session-machine.js";
 
 export type WorktreeSwitchResult = "switched" | "cancelled" | "failed";
@@ -12,16 +13,24 @@ export async function switchToWorktree(
   targetPath: string,
 ): Promise<WorktreeSwitchResult> {
   let state: State = { phase: "idle" };
+  const runtime = maybeCommandFor(ctx);
   const advance = (event: Event): State => {
+    if (runtime) {
+      const result = runtime.session(event);
+      if (!result.accepted)
+        throw new Error(result.reason ?? "Invalid workspace switch transition.");
+      state = result.state;
+      return state;
+    }
     const result = step(state, event);
-    if (!result.accepted) throw new Error("Invalid workspace switch transition.");
+    if (!result.accepted) throw new Error(result.reason ?? "Invalid workspace switch transition.");
     state = result.state;
     return state;
   };
   advance({ type: "prepare" });
   let sessionPath: string | undefined;
   try {
-    sessionPath = createTargetSession(ctx, targetPath);
+    sessionPath = createTargetSession(ctx, targetPath, advance);
     advance({ type: "prepared", sessionPath });
     const result = await ctx.switchSession(sessionPath, {
       withSession: async (replacementCtx) => {
@@ -63,61 +72,82 @@ export async function switchToWorktree(
   }
 }
 
-export function createTargetSession(ctx: ExtensionCommandContext, targetPath: string): string {
+export function createTargetSession(
+  ctx: ExtensionCommandContext,
+  targetPath: string,
+  transition?: (event: Event) => State,
+): string {
+  let state: State = { phase: "preparing" };
+  const advance = (event: Event): State => {
+    if (transition) return transition(event);
+    const result = step(state, event);
+    if (!result.accepted)
+      throw new Error(result.reason ?? "Invalid session preparation transition.");
+    state = result.state;
+    return state;
+  };
   const sourceFile = ctx.sessionManager.getSessionFile();
-  if (sourceFile && existsSync(sourceFile)) {
-    const persisted = SessionManager.open(sourceFile);
-    const activeLeaf = ctx.sessionManager.getLeafId();
-    if (persisted.getLeafId() === activeLeaf) {
-      const forked = SessionManager.forkFrom(sourceFile, targetPath);
-      const targetFile = forked.getSessionFile();
-      if (!targetFile || !existsSync(targetFile)) {
-        throw new Error("Pi did not create the target worktree session file.");
-      }
-      return targetFile;
-    }
-    if (activeLeaf !== null && !persisted.getEntry(activeLeaf)) {
-      throw new Error("The active Pi session branch is not present in the persisted source file.");
-    }
-    return writeTargetSession(targetPath, ctx.sessionManager.getBranch(), sourceFile, activeLeaf);
+  const sourceExists = !!sourceFile && existsSync(sourceFile);
+  const activeLeaf = ctx.sessionManager.getLeafId();
+  const persisted = sourceExists && sourceFile ? SessionManager.open(sourceFile) : undefined;
+  const decision = advance({
+    type: "source-observed",
+    targetPath,
+    expectedCwd: normalizeTargetPath(targetPath),
+    sourceFile,
+    sourceExists,
+    persistedLeaf: persisted?.getLeafId() ?? null,
+    activeLeaf,
+    persistedHasActiveLeaf: activeLeaf === null || !!persisted?.getEntry(activeLeaf),
+    branch: ctx.sessionManager.getBranch(),
+    entries: ctx.sessionManager.getEntries(),
+  });
+  if (decision.phase === "fork-requested") {
+    const forked = SessionManager.forkFrom(sourceFile!, targetPath);
+    const targetFile = forked.getSessionFile();
+    const ready = advance({
+      type: "fork-created",
+      sessionPath: targetFile,
+      exists: !!targetFile && existsSync(targetFile),
+    });
+    if (ready.phase !== "ready") throw new Error("Invalid fork result state.");
+    return ready.sessionPath;
   }
-
-  if (ctx.sessionManager.getEntries().length > 0) {
-    return writeTargetSession(
-      targetPath,
-      ctx.sessionManager.getBranch(),
-      undefined,
-      ctx.sessionManager.getLeafId(),
-    );
+  if (decision.phase !== "serialization-requested") {
+    throw new Error("Invalid session preparation decision.");
   }
-
-  return writeTargetSession(targetPath, [], undefined, null);
+  return writeTargetSession(decision, advance);
 }
 
 function writeTargetSession(
-  targetPath: string,
-  entries: readonly SessionEntry[],
-  parentSession: string | undefined,
-  expectedLeaf: string | null,
+  serialization: Extract<State, { phase: "serialization-requested" }>,
+  advance: (event: Event) => State,
 ): string {
-  const target = SessionManager.create(targetPath, undefined, { parentSession });
+  const target = SessionManager.create(serialization.targetPath, undefined, {
+    parentSession: serialization.parentSession,
+  });
   const targetFile = target.getSessionFile();
   const header = target.getHeader();
-  if (!targetFile || !header) throw new Error("Pi could not prepare a target session.");
-  const document = [header, ...entries].map((entry) => JSON.stringify(entry)).join("\n");
-  writeFileSync(targetFile, `${document}\n`, {
+  const created = advance({
+    type: "target-created",
+    targetFile,
+    headerAvailable: !!header,
+  });
+  if (created.phase !== "target-created") throw new Error("Invalid target preparation state.");
+  const document = [header!, ...created.entries].map((entry) => JSON.stringify(entry)).join("\n");
+  writeFileSync(created.targetFile, `${document}\n`, {
     encoding: "utf8",
     flag: "wx",
     mode: 0o600,
   });
-  const verified = SessionManager.open(targetFile);
-  if (
-    normalizeTargetPath(verified.getCwd()) !== normalizeTargetPath(targetPath) ||
-    verified.getLeafId() !== expectedLeaf
-  ) {
-    throw new Error("Pi could not verify the target session cwd and active branch.");
-  }
-  return targetFile;
+  const verified = SessionManager.open(created.targetFile);
+  const ready = advance({
+    type: "serialized",
+    cwd: normalizeTargetPath(verified.getCwd()),
+    leaf: verified.getLeafId(),
+  });
+  if (ready.phase !== "ready") throw new Error("Invalid serialized session state.");
+  return ready.sessionPath;
 }
 
 function formatError(error: unknown): string {
