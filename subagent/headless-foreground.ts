@@ -4770,13 +4770,20 @@ export class HeadlessForegroundManager {
           task: child.taskId,
         });
         if (concurrency.rejection) throw new Error(concurrency.rejection);
+        this.concurrencyTransition({ type: "resume-started", task: child.taskId });
       }
       try {
-        if (!child.started && !launchDidNothing(child.launch))
+        const resumeEntry = headlessControlStep(initialHeadlessControl(), {
+          type: "resume-entry",
+          started: child.started,
+          launchNoEffect: launchDidNothing(child.launch),
+          hasManifest: manifest !== undefined,
+        });
+        if (resumeEntry.decision === "resume-undecided")
           throw new Error("Launch effect is undecided. Resume is refused");
-        if (launchDidNothing(child.launch))
+        if (resumeEntry.decision === "resume-from-retained-session")
           return await this.resumeAttempt(child, manifest, owner, params, signal);
-        if (!manifest)
+        if (resumeEntry.decision === "resume-no-manifest")
           throw new Error(
             "Worker has no committed endpoint. Use explicit resume to start a new attempt",
           );

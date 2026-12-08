@@ -176,6 +176,42 @@ test("resume admission, launch source, runtime, compaction, and endpoint decisio
     "allow",
   );
   assert.equal(
+    decision(initial(), {
+      type: "resume-entry",
+      started: false,
+      launchNoEffect: false,
+      hasManifest: true,
+    }).decision,
+    "resume-undecided",
+  );
+  assert.equal(
+    decision(initial(), {
+      type: "resume-entry",
+      started: false,
+      launchNoEffect: true,
+      hasManifest: false,
+    }).decision,
+    "resume-from-retained-session",
+  );
+  assert.equal(
+    decision(initial(), {
+      type: "resume-entry",
+      started: true,
+      launchNoEffect: false,
+      hasManifest: false,
+    }).decision,
+    "resume-no-manifest",
+  );
+  assert.equal(
+    decision(initial(), {
+      type: "resume-entry",
+      started: true,
+      launchNoEffect: false,
+      hasManifest: true,
+    }).decision,
+    "allow",
+  );
+  assert.equal(
     decision(initial(), { type: "resume-source", launch: "undecided", hasManifest: false })
       .decision,
     "resume-undecided",

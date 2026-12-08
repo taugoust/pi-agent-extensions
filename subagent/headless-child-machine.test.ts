@@ -505,72 +505,74 @@ test("completion notification is eligible once and records only successful deliv
   );
 });
 
-test("rejects invalid child transitions and stale observations", () => {
-  const reject = (state: State, event: Event) => {
-    assert.equal(step(state, event).accepted, false);
-  };
-  reject(
-    { ...base, reaped: true },
-    { type: "launch-result", status: "running", workerAlive: true },
-  );
-  reject(
-    { ...base, stopRequested: true },
-    { type: "launch-result", status: "running", workerAlive: true },
-  );
-  reject({ ...base, reaped: true }, { type: "launch-preparing" });
-  reject(
-    { ...base, reaped: true },
-    {
-      type: "observation",
-      stopRequested: false,
-      runActive: true,
-      hasReport: false,
-      invalidReport: false,
-      cancelled: false,
-      verificationConfigured: false,
-      deliveredOutcome: false,
-      verificationPassed: false,
-    },
-  );
-  reject(
-    { ...base, reaped: true },
-    {
-      type: "process-death",
-      tombstoneMatches: false,
-      runActive: false,
-      reportRead: true,
-      verificationConfigured: false,
-      cancelled: false,
-    },
-  );
-  reject({ ...base, reaped: true }, { type: "launch-expired" });
-  reject({ ...base, reaped: true }, { type: "launch-failed", error: "failure" });
-  reject(base, { type: "stop-confirmed" });
-  reject({ ...base, initialPromptDispatching: true }, { type: "prompt-start" });
-  reject(base, {
-    type: "completion",
-    token: "",
-    closed: false,
-    guidanceYielded: true,
-    children: [],
-    groupCancelled: false,
-    notified: true,
-  });
-  reject(base, {
+test("retains existing repeated observations and limits rejection to upstream guards", () => {
+  const stale = step(base, {
     type: "observation-current",
     child: "child-a",
     generation: 1,
     currentChild: "child-a",
     currentGeneration: 2,
   });
+  assert.equal(stale.accepted, false);
+  assert.equal(step(base, { type: "stop-cancel-result", confirmed: false }).accepted, false);
+
+  const reaped: State = { ...base, status: "reaped", reaped: true, workerAlive: false };
+  const deadEvidence = {
+    type: "process-death" as const,
+    tombstoneMatches: true,
+    runActive: false,
+    reportRead: false,
+    verificationConfigured: false,
+    cancelled: false,
+  };
+  const repeatedDeath = run(run(reaped, deadEvidence).state, deadEvidence);
+  assert.equal(repeatedDeath.state.status, "reaped");
+  assert.equal(repeatedDeath.state.workerAlive, false);
+
+  const observedAgain = run(reaped, {
+    type: "observation",
+    stopRequested: false,
+    runActive: false,
+    hasReport: false,
+    invalidReport: false,
+    cancelled: false,
+    verificationConfigured: false,
+    deliveredOutcome: false,
+    verificationPassed: false,
+  });
+  assert.equal(observedAgain.state.status, "pending");
+  assert.equal(observedAgain.state.workerAlive, true);
+
+  const stoppedLaunch = run(
+    { ...base, status: "cancelled", stopRequested: true },
+    {
+      type: "launch-result",
+      status: "running",
+      workerAlive: true,
+    },
+  );
+  assert.equal(stoppedLaunch.state.status, "cancelled");
+  assert.equal(stoppedLaunch.state.workerAlive, true);
+
+  assert.equal(run(reaped, { type: "launch-preparing" }).state.launching, true);
+  assert.equal(run(reaped, { type: "launch-expired" }).state.status, "failed");
+  assert.equal(run(reaped, { type: "launch-failed", error: "failure" }).state.status, "failed");
+  assert.equal(run(base, { type: "stop-confirmed" }).state.status, "cancelled");
+  assert.equal(
+    run({ ...base, initialPromptDispatching: true }, { type: "prompt-start" }).state
+      .initialPromptDispatching,
+    true,
+  );
   assert.equal(
     run(base, {
-      type: "observation-current",
-      child: "child-a",
-      generation: 2,
-      currentChild: "child-a",
-      currentGeneration: 2,
-    }).accepted,
-    true,
+      type: "completion",
+      token: "",
+      closed: false,
+      guidanceYielded: true,
+      children: [],
+      groupCancelled: false,
+      notified: false,
+    }).decision,
+    "notify-completed",
   );
 });

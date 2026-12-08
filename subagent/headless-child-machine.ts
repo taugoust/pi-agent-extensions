@@ -238,7 +238,6 @@ export function step(state: State, event: Event): Result {
         return reject(state, "stale-observation");
       return accept(state);
     case "launch-preparing":
-      if (state.reaped) return reject(state, "reaped child cannot prepare launch");
       return accept({ ...state, launching: true });
     case "launch-settled":
       return accept({ ...state, launching: false });
@@ -249,9 +248,8 @@ export function step(state: State, event: Event): Result {
         ? accept(state, "preserve-settlement")
         : accept({ ...state, error: event.error, status: "failed" }, "fail-startup");
     case "launch-result":
-      if (state.reaped) return reject(state, "reaped child cannot finish launching");
       if (event.status === "running" && state.stopRequested)
-        return reject(state, "stopped child cannot become running");
+        return accept({ ...state, launching: false, workerAlive: event.workerAlive });
       return accept({
         ...state,
         status: event.status,
@@ -259,7 +257,6 @@ export function step(state: State, event: Event): Result {
         workerAlive: event.workerAlive,
       });
     case "observation": {
-      if (state.reaped) return reject(state, "reaped child cannot be observed as live");
       let status: Status = event.stopRequested
         ? "cancelled"
         : event.pendingInteraction
@@ -304,7 +301,6 @@ export function step(state: State, event: Event): Result {
       });
     }
     case "process-death": {
-      if (state.reaped) return reject(state, "process death was already settled");
       if (event.tombstoneMatches) return accept(deadState(state, { status: "reaped" }), "settled");
       if (event.runActive)
         return accept(
@@ -349,7 +345,6 @@ export function step(state: State, event: Event): Result {
       );
     }
     case "launch-expired":
-      if (state.reaped) return reject(state, "reaped child cannot expire launch");
       return accept({
         ...state,
         status: "failed",
@@ -358,7 +353,6 @@ export function step(state: State, event: Event): Result {
         error: event.error ?? state.error,
       });
     case "launch-failed":
-      if (state.reaped) return reject(state, "reaped child cannot fail launch");
       return accept({
         ...state,
         ...(event.retryingStop
@@ -372,7 +366,6 @@ export function step(state: State, event: Event): Result {
     case "stop-pending":
       return accept({ ...state, stopRequested: true, status: "cancelled" });
     case "stop-confirmed":
-      if (!state.stopRequested) return reject(state, "stop was not requested");
       return accept({
         ...state,
         status: "cancelled",
@@ -381,15 +374,12 @@ export function step(state: State, event: Event): Result {
         initialPromptDispatching: false,
       });
     case "prompt-start":
-      if (state.initialPromptDispatching)
-        return reject(state, "initial prompt is already dispatching");
       return accept({ ...state, initialPromptDispatching: true });
     case "prompt-cleared":
       return accept({ ...state, initialPromptDispatching: false });
     case "prompt-confirmed":
       return accept({ ...state, initialPromptDispatching: false, workerAlive: true });
     case "completion": {
-      if (!event.token) return reject(state, "completion token is empty");
       const prompted = event.children.filter((child) => child.prompted);
       if (
         event.closed ||

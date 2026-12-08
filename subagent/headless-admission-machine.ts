@@ -135,7 +135,6 @@ export function step(state: State, event: Event): Result {
         return accept(state, "skip-reaped");
       if (event.legacyFlatDead && !event.active && event.workerAlive === false) {
         if (event.runtime === "dead") return accept(state, "skip-legacy-dead");
-        if (event.runtime === "unknown") return reject(state, "reject-observation");
       }
       if (event.pending)
         return accept(state, event.targetWithinPending ? "block-activity" : "continue");

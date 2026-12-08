@@ -792,7 +792,7 @@ test(
       atomicPrivateJson(join(f.root, "headless-groups", `${group.id}.json`), group);
       f.manager.reapReserved = true;
       foreground.owner = "session-0";
-      foreground.reapReserved = true;
+      foreground.concurrencyTransition({ type: "reap-admit", ownerMatches: true, closed: false });
       const owners = f.manager.worktreeReapOwners("session-0");
       assert.deepEqual(owners, ["session-0", "session-1", "session-2", "session-3"]);
       const native = f.manager.worktreeReapTargets("session-0");
@@ -810,7 +810,7 @@ test(
       assert.throws(() => f.manager.worktreeReapOwners("session-0"), /session header unavailable/);
     } finally {
       f.manager.reapReserved = false;
-      foreground.reapReserved = false;
+      foreground.concurrencyTransition({ type: "reap-released" });
       await foreground.shutdown(false);
       await f.close();
     }

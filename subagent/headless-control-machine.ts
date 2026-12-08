@@ -72,6 +72,7 @@ export type Event =
       latestChildId: string;
       siblings: Array<{ taskId: string; childId: string; status: string }>;
     }
+  | { type: "resume-entry"; started: boolean; launchNoEffect: boolean; hasManifest: boolean }
   | { type: "resume-source"; launch: "no-effect" | "started" | "undecided"; hasManifest: boolean }
   | {
       type: "resume-compaction";
@@ -171,6 +172,7 @@ export type Decision =
   | "stop-pending"
   | "stop-group"
   | "resume-undecided"
+  | "resume-no-manifest"
   | "resume-from-retained-session"
   | "resume-from-worker-session"
   | "compaction-required"
@@ -324,6 +326,10 @@ export function step(state: State, event: Event): Result {
       )
         return result("attempt-active");
       return result("allow");
+    case "resume-entry":
+      if (!event.started && !event.launchNoEffect) return result("resume-undecided");
+      if (event.launchNoEffect) return result("resume-from-retained-session");
+      return result(event.hasManifest ? "allow" : "resume-no-manifest");
     case "resume-source":
       if (event.launch === "no-effect") return result("resume-from-retained-session");
       if (event.launch === "started" && event.hasManifest)

@@ -73,7 +73,27 @@ test("worktree candidates preserve supervisor, reaped and legacy runtime guards"
   const legacy = { legacyFlatDead: true, active: false, workerAlive: false } as const;
   assert.equal(decision(candidateEvent({ ...legacy, runtime: "dead" })), "skip-legacy-dead");
   assert.equal(decision(candidateEvent({ ...legacy, runtime: "alive" })), "block-activity");
-  assert.equal(decision(candidateEvent({ ...legacy, runtime: "unknown" })), "reject-observation");
+  assert.equal(decision(candidateEvent({ ...legacy, runtime: "unknown" })), "block-activity");
+  assert.equal(
+    decision(
+      candidateEvent({
+        ...legacy,
+        runtime: "unknown",
+        hasActivityIdentity: false,
+      }),
+    ),
+    "reject-activity-identity",
+  );
+  assert.equal(
+    decision(
+      candidateEvent({
+        ...legacy,
+        runtime: "unknown",
+        targetWithinActivity: false,
+      }),
+    ),
+    "continue",
+  );
 });
 test("pending, physical identity, observation and settled activity branches are explicit", () => {
   assert.equal(
