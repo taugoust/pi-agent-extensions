@@ -46,6 +46,14 @@ sources=(
   shared/quiet-state.ts
   shared/quiet-state-machine.ts
   shared/quiet-state-machine.test.ts
+  shared/quiet-state-control-machine.ts
+  shared/quiet-state-control-machine.test.ts
+  shared/quiet-state-dispatch-machine.ts
+  shared/quiet-state-dispatch-machine.test.ts
+  shared/quiet-state-policy-machine.ts
+  shared/quiet-state-policy-machine.test.ts
+  shared/quiet-state-ack-machine.ts
+  shared/quiet-state-ack-machine.test.ts
   shared/idle-admission.ts
   shared/quiet-state.test.ts
   shared/root-prompt-relay.ts
@@ -102,6 +110,10 @@ compileSources=(
   subagent/dashboard.test.ts
   shared/quiet-state.test.ts
   shared/quiet-state-machine.test.ts
+  shared/quiet-state-control-machine.test.ts
+  shared/quiet-state-dispatch-machine.test.ts
+  shared/quiet-state-policy-machine.test.ts
+  shared/quiet-state-ack-machine.test.ts
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
@@ -193,6 +205,10 @@ node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
 node "$workdir/out/shared/quiet-state-machine.test.js"
+node "$workdir/out/shared/quiet-state-control-machine.test.js"
+node "$workdir/out/shared/quiet-state-dispatch-machine.test.js"
+node "$workdir/out/shared/quiet-state-policy-machine.test.js"
+node "$workdir/out/shared/quiet-state-ack-machine.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
 node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
