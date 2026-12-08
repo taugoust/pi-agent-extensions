@@ -1020,13 +1020,18 @@ export class HeadlessForegroundManager {
         );
         if (!applied.ok) throw new Error(`Child operator mode rejected: ${applied.code}`);
       }
-      if (child.stopRequested || group.cancelled) {
+      const prePromptDecision = this.launchTransition(child, {
+        type: "beforeInitialPrompt",
+        cancelled: child.stopRequested || group.cancelled,
+        compact: child.compactBeforePrompt === true,
+      });
+      if (prePromptDecision === "cancelWorker") {
         await this.sealAndReap(group, child, manifest);
         child.status = "cancelled";
         this.persist(group);
         return manifest;
       }
-      if (child.compactBeforePrompt) {
+      if (prePromptDecision === "compact") {
         const compacted = await callTuiWorker(
           manifest,
           { operation: "compact" },
@@ -1036,13 +1041,21 @@ export class HeadlessForegroundManager {
           throw new Error(
             `Resume compaction not confirmed: ${compacted.code}: ${compacted.message}`,
           );
+      } else if (prePromptDecision !== "continue") {
+        throw new Error("Initial prompt policy did not authorize launch continuation");
       }
-      if (child.stopRequested || group.cancelled) {
+      const promptDecision = this.launchTransition(child, {
+        type: "afterCompaction",
+        cancelled: child.stopRequested || group.cancelled,
+      });
+      if (promptDecision === "cancelWorker") {
         await this.sealAndReap(group, child, manifest);
         child.status = "cancelled";
         this.persist(group);
         return manifest;
       }
+      if (promptDecision !== "dispatchPrompt")
+        throw new Error("Initial prompt policy did not authorize dispatch");
       await this.startPrompt(group, child, manifest, signal);
       return manifest;
     } catch (error) {
@@ -2309,12 +2322,7 @@ export class HeadlessForegroundManager {
         failureDecision === "beforeProcess"
           ? "none"
           : readInitialDispatch(child.directory, child.childId);
-      this.launchTransition(child, {
-        type: "stopped",
-        launcher: "dead",
-        runtime: "dead",
-        dispatch,
-      });
+      this.launchTransition(child, { type: "failureStopped", dispatch });
       setLaunchRecord(
         child,
         doStopFailed(failing, { ...evidence, dispatch, processAlive: false }).launch,

@@ -329,6 +329,26 @@ assert.equal(
   "adopt",
 );
 assert.equal(
+  run(begin.state, { type: "beforeInitialPrompt", cancelled: true, compact: true }).decision,
+  "cancelWorker",
+);
+assert.equal(
+  run(begin.state, { type: "beforeInitialPrompt", cancelled: false, compact: true }).decision,
+  "compact",
+);
+assert.equal(
+  run(begin.state, { type: "beforeInitialPrompt", cancelled: false, compact: false }).decision,
+  "continue",
+);
+assert.equal(
+  run(begin.state, { type: "afterCompaction", cancelled: true }).decision,
+  "cancelWorker",
+);
+assert.equal(
+  run(begin.state, { type: "afterCompaction", cancelled: false }).decision,
+  "dispatchPrompt",
+);
+assert.equal(
   run(begin.state, { type: "workerDeath", tombstoneMatches: true, runActive: true }).decision,
   "settleReaped",
 );

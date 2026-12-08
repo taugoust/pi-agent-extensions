@@ -43,6 +43,8 @@ export type Event =
   | { type: "readyIdentity"; authenticated: boolean; identityConfirmed: boolean }
   | { type: "readyRuntime"; process: "alive" | "dead" | "unknown" }
   | { type: "readyRetry" }
+  | { type: "beforeInitialPrompt"; cancelled: boolean; compact: boolean }
+  | { type: "afterCompaction"; cancelled: boolean }
   | { type: "authorizePrompt" }
   | { type: "promptResult"; dispatch: Dispatch }
   | {
@@ -105,6 +107,10 @@ export type Decision =
   | "timeoutUnauthenticated"
   | "ownerShutdown"
   | "cancelled"
+  | "compact"
+  | "continue"
+  | "cancelWorker"
+  | "dispatchPrompt"
   | "settleLost"
   | "settleTerminal"
   | "settleReaped";
@@ -236,6 +242,13 @@ export function step(state: State, event: Event): Result {
     case "readyRetry":
       if (!state.readiness) return reject(state, "readiness was not started");
       return accept(state, "retry");
+    case "beforeInitialPrompt":
+      return accept(
+        state,
+        event.cancelled ? "cancelWorker" : event.compact ? "compact" : "continue",
+      );
+    case "afterCompaction":
+      return accept(state, event.cancelled ? "cancelWorker" : "dispatchPrompt");
     case "authorizePrompt":
       return accept({ ...state, phase: "prompting" });
     case "promptResult":
