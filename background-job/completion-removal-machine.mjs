@@ -1,9 +1,16 @@
+import { managerStep } from "./completion-manager-machine.mjs";
+import { storeStep } from "./completion-store-machine.mjs";
+import { deliveryStep } from "./completion-delivery-machine.mjs";
+
 /**
  * Durable completion and removal decisions. All observations, including time and
- * owner identity comparisons, are supplied by the shell while holding its locks.
+ * owner identity fields, are supplied by the shell while holding its locks.
  * Unknown saved-message and owner liveness evidence never authorizes takeover.
  *
- * @typedef {{kind: 'completion', phase: 'unclaimed'|'claimed'|'notified'} |
+ * @typedef {import('./completion-manager-machine.mjs').State |
+ * import('./completion-store-machine.mjs').State |
+ * import('./completion-delivery-machine.mjs').State |
+ * {kind: 'completion', phase: 'unclaimed'|'claimed'|'notified'} |
  * {kind: 'retention', phase: 'unread'|'retrieved'|'eligible'} |
  * {kind: 'removal', phase: 'decided'|'renamed'|'deleted'|'receipt'|'expired'}} State
  * @typedef {{type: 'claim', exists: boolean|'unknown', notified: boolean,
@@ -19,11 +26,17 @@
  * {type: 'renamed'} | {type: 'deleted', complete: boolean} |
  * {type: 'recovery', complete: boolean, sourceRemains: boolean,
  * tombstoneRemains: boolean, cleanedAt: number|undefined, now: number,
- * receiptTtl: number, reapVerified: boolean}} Event
+ * receiptTtl: number, reapVerified: boolean} |
+ * import('./completion-manager-machine.mjs').Event |
+ * import('./completion-store-machine.mjs').Event |
+ * import('./completion-delivery-machine.mjs').Event} Event
  */
 
 /** @param {State} state @param {Event} event */
 export function step(state, event) {
+  if (state.kind === "manager") return managerStep(state, event);
+  if (state.kind === "store") return storeStep(state, event);
+  if (state.kind === "delivery") return deliveryStep(state, event);
   const accept = (phase, effect) => ({
     accepted: true,
     state: { ...state, phase },

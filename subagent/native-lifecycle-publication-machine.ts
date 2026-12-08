@@ -1,3 +1,5 @@
+import { step as verificationProjectionStep } from "./verification-projection-machine.ts";
+
 /** Completion publication and in-memory flight ownership. Tokens are opaque shell identities. */
 export type Retry = { token: string; attempts: number; error: string; retryAt?: number };
 export type Failure = Omit<Retry, "retryAt">;
@@ -121,9 +123,13 @@ export function step<T>(state: State<T>, event: Event<T>): Result<T> {
     case "identifyToken": {
       if (state.kind !== "publication") return { accepted: false, reason: "wrongState" };
       const run = event.report ?? `terminal:${event.attempt ?? 1}:${event.sequence ?? 0}`;
-      const token = event.verificationRequired
-        ? `${run}:verification:${event.verificationStatus ?? "unavailable"}`
-        : run;
+      const token = verificationProjectionStep(
+        {
+          configured: event.verificationRequired,
+          verification: { status: event.verificationStatus },
+        },
+        { type: "terminal", childState: "", run },
+      ).value.token;
       return { accepted: true, state, token };
     }
     case "notificationState":
@@ -131,12 +137,18 @@ export function step<T>(state: State<T>, event: Event<T>): Result<T> {
       return {
         accepted: true,
         state,
-        notificationStatus:
-          event.verificationRequired &&
-          event.deliveredClaim &&
-          !["passed", "checking"].includes(event.verificationStatus ?? "")
-            ? "failed"
-            : event.status,
+        notificationStatus: verificationProjectionStep(
+          {
+            configured: event.verificationRequired,
+            verification: { status: event.verificationStatus },
+          },
+          {
+            type: "terminal",
+            outcome: event.deliveredClaim ? "delivered" : undefined,
+            childState: event.status,
+            run: "",
+          },
+        ).value.notificationState,
       };
     case "scanGroup":
       if (state.kind !== "refresh") return { accepted: false, reason: "wrongState" };
