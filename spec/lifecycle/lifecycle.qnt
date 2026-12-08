@@ -392,6 +392,8 @@ module lifecycle {
   val watchesDrained = JOBS.forall(j =>
     s.watches.get(j).phase == WatchDone implies s.watches.get(j).scanned == job(s, j).log)
 
+  // The bounded closure applies only autoReap. Memoize it once for this invariant evaluation.
+  val autoReapClosed = autoReapClosure(s)
   // Repeatedly applying only autoReap must settle every stopped, Goal-released attempt whose
   // completion is delivered or whose owner is stopped and has delivered its own completion.
   val autoReapProgress = ATTEMPT_IDS.forall(a => {
@@ -403,7 +405,7 @@ module lifecycle {
     }
     val settled = children(s, a).forall(c => Set(Stopped, Reaped).contains(phaseOf(s, c)))
     if (phaseOf(s, a) == Stopped and goalLeft(s, a) and ownerCompletion and settled)
-      phaseOf(autoReapClosure(s), a) == Reaped
+      phaseOf(autoReapClosed, a) == Reaped
     else true
   })
 
