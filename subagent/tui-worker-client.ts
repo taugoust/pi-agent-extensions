@@ -69,7 +69,15 @@ export async function callTuiWorker(
   }
   const request = workerRequest(manifest, selectedOperation, requestId);
   try {
-    return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, options);
+    return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, {
+      ...options,
+      ...(options.enqueueAck && operation.operation === "prompt"
+        ? {
+            readProgress: () =>
+              new TuiWorkerStore(dirname(manifest.sessionFile)).readState(false).sequence,
+          }
+        : {}),
+    });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (operation.operation === "status" && ["ENOENT", "ECONNREFUSED"].includes(code ?? "")) {
@@ -254,7 +262,11 @@ export async function exchangeTuiWorker(
   socketPath: string,
   request: { requestId: string },
   workerEpoch: string,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    readProgress?: () => number;
+  } = {},
 ): Promise<TuiWorkerResponse> {
   const timeoutMs = options.timeoutMs ?? 10_000;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12 * 60 * 60 * 1000 + 5000)
@@ -278,10 +290,33 @@ export async function exchangeTuiWorker(
       else resolve(value!);
     };
     const abort = () => finish(new Error("Worker observation cancelled. Execution is unchanged"));
-    const timer = setTimeout(
-      () => finish(new Error("Worker response timeout. Dispatch may have been accepted")),
-      timeoutMs,
-    );
+    const readProgress = () => {
+      try {
+        return options.readProgress?.();
+      } catch {
+        return undefined;
+      }
+    };
+    let progress = readProgress();
+    // Unrelated worker activity cannot hold one uncertain request forever.
+    const deadline = Date.now() + timeoutMs * 6;
+    let timer = setTimeout(onTimeout, timeoutMs);
+    function onTimeout() {
+      const next = readProgress();
+      // A progressing worker may still be persisting or dispatching the one
+      // request. Extend observation only. Never resend an uncertain mutation.
+      if (
+        progress !== undefined &&
+        next !== undefined &&
+        next > progress &&
+        Date.now() < deadline
+      ) {
+        progress = next;
+        timer = setTimeout(onTimeout, Math.min(timeoutMs, deadline - Date.now()));
+        return;
+      }
+      finish(new Error("Worker response timeout. Dispatch may have been accepted"));
+    }
     options.signal?.addEventListener("abort", abort, { once: true });
     socket.on("error", (error) => finish(error));
     socket.on("close", () =>

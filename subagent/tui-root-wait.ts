@@ -15,22 +15,33 @@ export interface RootPaneWaitOptions<T> extends RootPaneObservationOptions {
   readValue: () => Promise<T>;
   isReady: (value: T) => boolean;
   pollMs?: number;
+  readProgress?: () => Promise<string>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Wait for a root fixture condition, failing immediately if its Pi pane exits. */
 export async function waitForRootPaneCondition<T>(options: RootPaneWaitOptions<T>): Promise<T> {
-  const deadline = Date.now() + options.timeoutMs;
+  const now = options.now ?? Date.now;
+  const pause = options.sleep ?? sleep;
+  let deadline = now() + options.timeoutMs;
+  let progress: string | undefined;
   const pollMs = options.pollMs ?? 100;
   for (;;) {
     await assertRootPaneAlive(options);
     const value = await options.readValue();
     if (options.isReady(value)) return value;
-    if (Date.now() >= deadline) {
+    if (options.readProgress) {
+      const next = await options.readProgress();
+      if (progress !== undefined && next !== progress) deadline = now() + options.timeoutMs;
+      progress = next;
+    }
+    if (now() >= deadline) {
       throw await failure(options, `Timed out waiting for ${options.description}`);
     }
-    await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+    await pause(Math.min(pollMs, Math.max(1, deadline - now())));
   }
 }
 

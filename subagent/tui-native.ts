@@ -2956,7 +2956,9 @@ export class TuiNativeManager {
     // Retry even if the worker settled, died, or was reaped since observation.
     if (!observationOnly && c.pendingActivitySequence !== undefined)
       this.notifyActivity(g, c, c.pendingActivitySequence);
-    if (c.reaped || c.state === "pending") return;
+    // A skipped chain step never launched. Its placeholder launch record is
+    // not an old failed attempt to recover on a later observation.
+    if (c.reaped || c.state === "pending" || (c.state === "skipped" && !c.started)) return;
     if (this.failingLaunches.has(c)) {
       if (!observationOnly || this.ownsObserverLease(g.owner)) {
         const reason = c.error?.split("\n")[0] || "Launch stop is pending";

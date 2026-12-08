@@ -1219,6 +1219,8 @@ test(
       directory: join(root, "workers", "f".repeat(24)),
       spec: { task: "next" },
       state: "pending",
+      launch: { rec: "failed", started: false, noEffect: false },
+      started: false,
       notifiedSequence: 0,
     };
     const group = {
@@ -1230,6 +1232,7 @@ test(
       caller: manifest.placement,
       children: [child, next],
     };
+    new TuiWorkerStore(next.directory, true);
     const notifications: any[] = [];
     manager.notify = (update: any) => {
       notifications.push(update);
@@ -1300,6 +1303,8 @@ test(
       server.settled({ assistant: { stopReason: "aborted" } });
       await manager.refresh("parent");
       assert.equal(child.state, "cancelled");
+      assert.equal(next.state, "skipped");
+      await manager.refresh("parent");
       assert.equal(next.state, "skipped");
       assert.equal(launches, 0);
       assert.equal(

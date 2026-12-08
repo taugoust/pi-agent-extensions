@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 test(
   "actual root subagent tool: guarded/native launch, crash hydration, group control, explicit " +
     "resume and reap",
-  { skip: !launcher, timeout: 360_000 },
+  { skip: !launcher, timeout: 900_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-root-"));
     const socket = join(root, "tmux.sock"),
@@ -124,10 +124,31 @@ test(
         capturePane: capture,
       });
     const waitForReady = () => waitForPaneText("ROOT_FIXTURE_READY", 30_000);
+    // Commands exercise many workers. Renew the silence budget on durable
+    // worker transitions, not spinner frames or repeated status polling.
+    const readProgress = async () => {
+      const workers = join(root, "state", "workers");
+      const directories = (await readdir(workers).catch(() => [])).sort();
+      const states = await Promise.all(
+        directories.map(async (directory) => {
+          try {
+            const state = JSON.parse(
+              await readFile(join(workers, directory, "state.json"), "utf8"),
+            );
+            return [directory, state.sequence];
+          } catch {
+            return [directory, null];
+          }
+        }),
+      );
+      const session = await stat(join(root, "parent-session.jsonl")).catch(() => undefined);
+      return JSON.stringify([session?.size, states]);
+    };
     const waitFile = (path: string, timeout: number) =>
       waitForRootPaneCondition({
         description: `result file ${path}`,
         timeoutMs: timeout,
+        readProgress,
         readPaneStatus,
         readValue: async () => {
           try {
