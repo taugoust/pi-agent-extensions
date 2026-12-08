@@ -11,6 +11,12 @@ import {
 } from "../shared/readonly-job-ancestry.ts";
 import type { JobPlacement } from "../shared/background-job.ts";
 import { JOB_REAP_TIMEOUT_MS } from "../shared/job-reap-timeout.ts";
+import {
+  initial as cleanupInitial,
+  step as cleanupStep,
+  requireCleanup,
+  type Owner as CleanupOwner,
+} from "../shared/worker-job-cleanup-machine.ts";
 import { redactCommandLine } from "../shared/redact-command.ts";
 import { constants, writeFileSync } from "node:fs";
 import { access, lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
@@ -2061,7 +2067,8 @@ export class BackgroundJobManager {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
-    if (metadata.sessionId !== sessionId) return undefined;
+    const cleanup = cleanupInitial("session", sessionId);
+    if (cleanupStep(cleanup, { type: "metadata", metadata }).effect === "skip") return undefined;
     let record: JobRecord;
     try {
       record = await this.get(id);
@@ -2069,8 +2076,7 @@ export class BackgroundJobManager {
       if (await this.removedMeanwhile(id, error)) return undefined;
       throw error;
     }
-    if (record.metadata.sessionId !== sessionId)
-      throw new Error(`Background job ${id} changed owner during cleanup`);
+    requireCleanup(cleanupStep(cleanup, { type: "record", record, adoptedAllowed: true }));
     return record;
   }
 
@@ -2093,30 +2099,39 @@ export class BackgroundJobManager {
   ): Promise<void> {
     await this.store.withSessionLock(sessionId, async () => {
       const records = await this.sessionInventory(sessionId);
-      const adopted = records.filter((record) => record.metadata.pane || record.metadata.observed);
-      for (const record of records) {
-        if (
-          !record.metadata.pane &&
-          !record.metadata.observed &&
-          (await this.ownerIsAlive(record.metadata))
-        )
-          throw new Error("A live job owner blocks dead worker cleanup.");
-      }
-      if (adopted.length) {
+      const decision = requireCleanup(
+        cleanupStep(cleanupInitial("session", sessionId), {
+          type: "inventory",
+          mode: "discard",
+          records,
+          owners: await this.cleanupOwners(records),
+        }),
+      );
+      if (decision.ids.length) {
+        const adopted = records.filter((record) => decision.ids.includes(record.metadata.id));
         const summary = adopted.map((record) => ({
           id: record.metadata.id,
           kind: record.metadata.pane ? ("pane" as const) : ("observed" as const),
         }));
-        if (!(await confirm(summary)))
-          throw new Error("Adopted job record cleanup was not confirmed.");
+        const confirmed = requireCleanup(
+          cleanupStep(decision.state, {
+            type: "confirmed-discard",
+            confirmed: await confirm(summary),
+          }),
+        );
         for (const record of adopted) {
           await this.store.withJobLock(record.metadata.id, async () => {
             const current = await this.sessionRecord(record.metadata.id, sessionId);
-            if (!current) return;
-            if (current.metadata.pane || current.metadata.observed) {
-              if (current.metadata.observed) await this.endReadLease(current.metadata.id);
-              await this.withLegacyRetention(current, () => this.removeFiles(current));
-            }
+            const discard = requireCleanup(
+              cleanupStep(confirmed.state, {
+                type: "discard-record",
+                record: current,
+              }),
+            );
+            if (discard.effect === "skip") return;
+            if (discard.effect === "end-lease-discard-record")
+              await this.endReadLease(current!.metadata.id);
+            await this.withLegacyRetention(current!, () => this.removeFiles(current!));
           });
         }
       }
@@ -2127,25 +2142,45 @@ export class BackgroundJobManager {
   private async cancelDeadSessionLocked(sessionId: string): Promise<void> {
     const records = await this.sessionInventory(sessionId);
     // Check the whole inventory before stopping anything. Adoption never grants host cleanup.
-    for (const record of records) {
-      if (record.metadata.pane || record.metadata.observed)
-        throw new Error("Adopted jobs need explicit user cleanup before worker reap.");
-      if (await this.ownerIsAlive(record.metadata))
-        throw new Error("A live job owner blocks dead worker cleanup.");
-    }
+    const decision = requireCleanup(
+      cleanupStep(cleanupInitial("session", sessionId), {
+        type: "inventory",
+        mode: "dead",
+        records,
+        owners: await this.cleanupOwners(records),
+      }),
+    );
     for (const record of records) {
       await this.store.withJobLock(record.metadata.id, async () => {
         const current = await this.sessionRecord(record.metadata.id, sessionId);
-        if (!current) return;
-        if (
-          current.metadata.pane ||
-          current.metadata.observed ||
-          (await this.ownerIsAlive(current.metadata))
-        )
-          throw new Error("Job ownership changed during dead worker cleanup.");
-        await this.cancel(record.metadata.id);
+        const cancellation = requireCleanup(
+          cleanupStep(decision.state, {
+            type: "dead-record",
+            record: current,
+            owner: current ? await this.cleanupOwner(current.metadata) : "absent",
+          }),
+        );
+        if (cancellation.effect === "cancel") await this.cancel(record.metadata.id);
       });
     }
+  }
+
+  private async cleanupOwner(metadata: JobMetadata): Promise<CleanupOwner> {
+    if (!metadata.ownerToken) return "absent";
+    try {
+      return (await processStartToken(metadata.ownerPid)) === metadata.ownerToken ? "live" : "dead";
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === "ENOENT" || code === "ESRCH" ? "dead" : "unknown";
+    }
+  }
+
+  private async cleanupOwners(records: JobRecord[]): Promise<Record<string, CleanupOwner>> {
+    const owners: Record<string, CleanupOwner> = {};
+    for (const record of records)
+      if (!record.metadata.pane && !record.metadata.observed)
+        owners[record.metadata.id] = await this.cleanupOwner(record.metadata);
+    return owners;
   }
 
   /** A proven dead worker cannot read its jobs. Retain their output before removing them. */
@@ -2179,36 +2214,25 @@ export class BackgroundJobManager {
   ): Promise<void> {
     assertAvailable();
     const records = await this.sessionInventory(sessionId, assertAvailable);
-    const blocked = records.filter(
-      (record) =>
-        !record.result ||
-        record.status === "running" ||
-        record.status === "starting" ||
-        record.metadata.pane ||
-        record.metadata.observed,
-    );
-    const ids = (records: JobRecord[]) =>
-      records
-        .slice(0, 100)
-        .map((record) => record.metadata.id)
-        .join(", ") +
-      (records.length > 100
-        ? `. ${records.length - 100} more (${records.length} total). Inspect the child job ` +
-          `inventory`
-        : "");
-    if (blocked.length)
-      throw new Error(
-        `Cannot prepare worker reap: active/starting or adopted background jobs: ${ids(blocked)}`,
-      );
-    let remaining = 256 * 1024;
-    const jobs = [];
+    let cleanup = requireCleanup(
+      cleanupStep(cleanupInitial("session", sessionId), {
+        type: "inventory",
+        mode: "reap",
+        records,
+      }),
+    ).state;
     for (const record of records) {
       assertAvailable();
       const snapshot = await this.store.withJobLock(record.metadata.id, async () => {
         if (!(await this.store.exists(this.store.jobDir(record.metadata.id)))) return undefined;
         const current = await this.get(record.metadata.id);
-        if (current.metadata.sessionId !== sessionId)
-          throw new Error(`Background job ${record.metadata.id} changed owner during cleanup`);
+        requireCleanup(
+          cleanupStep(cleanup, {
+            type: "record",
+            record: current,
+            adoptedAllowed: true,
+          }),
+        );
         return {
           record: current,
           output: await this.readOutput(record.metadata.id, false),
@@ -2216,36 +2240,27 @@ export class BackgroundJobManager {
         };
       });
       if (!snapshot) continue;
-      const bytes = Buffer.from(snapshot.output.text);
-      const budget = Math.min(16 * 1024, remaining);
-      let start = Math.max(0, bytes.length - budget);
-      // Keep the final errors, without splitting a UTF-8 code point.
-      while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
-      const output = bytes.subarray(start).toString("utf8");
-      remaining -= bytes.length - start;
-      jobs.push({
-        metadata: snapshot.record.metadata,
-        status: snapshot.record.status,
-        result: snapshot.record.result,
-        output,
-        outputTruncated: snapshot.output.truncated || bytes.length > budget,
-        retrievedAt: snapshot.retrievedAt,
-      });
+      cleanup = requireCleanup(cleanupStep(cleanup, { type: "snapshot", ...snapshot })).state;
     }
     assertAvailable();
-    await preserve({ jobs });
-    for (const record of records) {
+    cleanup = requireCleanup(cleanupStep(cleanup, { type: "publish-evidence" })).state;
+    await preserve(cleanup.evidence);
+    const removal = requireCleanup(cleanupStep(cleanup, { type: "evidence-saved" }));
+    cleanup = removal.state;
+    for (const id of removal.ids) {
+      const record = records.find((record) => record.metadata.id === id)!;
       assertAvailable();
       await this.store.withJobLock(record.metadata.id, async () => {
         if (!(await this.store.exists(this.store.jobDir(record.metadata.id)))) return;
         const current = await this.get(record.metadata.id);
         assertAvailable();
-        if (
-          current.metadata.sessionId !== sessionId ||
-          current.metadata.pane ||
-          current.metadata.observed
-        )
-          throw new Error(`Background job ${record.metadata.id} changed owner during cleanup`);
+        requireCleanup(
+          cleanupStep(cleanup, {
+            type: "record",
+            record: current,
+            adoptedAllowed: false,
+          }),
+        );
         await this.reapLocked(record.metadata.id);
       });
     }
@@ -2259,8 +2274,13 @@ export class BackgroundJobManager {
       });
     }
     assertAvailable();
-    if (remainingIds.length)
-      throw new Error(`Background jobs remain after cleanup: ${remainingIds.join(", ")}`);
+    cleanup = requireCleanup(
+      cleanupStep(cleanup, {
+        type: "final-inventory",
+        ids: remainingIds,
+      }),
+    ).state;
+    requireCleanup(cleanupStep(cleanup, { type: "seal" }));
   }
 
   /** Session precedes State or LegacyRetention -> Job. Never take State below Legacy or Job. */
@@ -2544,36 +2564,44 @@ export class BackgroundJobManager {
 
 /** In-process exclusion: enter/reserve run before callers' first await. */
 export class ReapReservation {
-  private reserved = false;
-  private operations = 0;
+  private state = cleanupInitial("admission");
+  private nextOperation = 0;
   private resolveIdle?: () => void;
-  private readonly interruptible = new Set<() => void>();
+  private readonly interruptible = new Map<string, () => void>();
 
   get available(): boolean {
-    return !this.reserved;
+    return cleanupStep(this.state, { type: "available" }).accepted;
   }
 
   /** An interrupt callback marks routine work (the poll) that cleanup may stop early. */
   enter(interrupt?: () => void): () => void {
-    if (this.reserved)
-      throw new Error("Background job cleanup is reserved. New operations are unavailable");
-    this.operations++;
-    if (interrupt) this.interruptible.add(interrupt);
+    const id = String(++this.nextOperation);
+    this.state = requireCleanup(
+      cleanupStep(this.state, {
+        type: "enter",
+        id,
+        routine: !!interrupt,
+      }),
+    ).state;
+    if (interrupt) this.interruptible.set(id, interrupt);
     let released = false;
     return () => {
-      if (!released) {
-        released = true;
-        if (interrupt) this.interruptible.delete(interrupt);
-        this.operations--;
-        if (this.operations === 0) this.resolveIdle?.();
-      }
+      if (released) return;
+      released = true;
+      // The old callback set deduplicated equal callbacks and removed them on either release.
+      for (const [key, callback] of this.interruptible)
+        if (callback === interrupt) this.interruptible.delete(key);
+      const decision = requireCleanup(cleanupStep(this.state, { type: "leave", id }));
+      this.state = decision.state;
+      if (decision.effect === "idle") this.resolveIdle?.();
     };
   }
 
-  private interruptRoutineWork(): void {
-    for (const interrupt of [...this.interruptible]) {
+  private interruptRoutineWork(ids: string[]): void {
+    const callbacks = new Set(ids.map((id) => this.interruptible.get(id)));
+    for (const interrupt of callbacks) {
       try {
-        interrupt();
+        interrupt?.();
       } catch {
         /* Cleanup still waits for the operation to end. */
       }
@@ -2584,8 +2612,8 @@ export class ReapReservation {
     cleanup: () => Promise<void>,
     timeoutMs = JOB_REAP_TIMEOUT_MS,
   ): Promise<() => void> {
-    if (this.reserved) throw new Error("Background job cleanup is already reserved");
-    this.reserved = true;
+    const prepared = requireCleanup(cleanupStep(this.state, { type: "prepare" }));
+    this.state = prepared.state;
     let released = false;
     const idle = new Promise<void>((resolve) => {
       this.resolveIdle = resolve;
@@ -2594,12 +2622,12 @@ export class ReapReservation {
     const release = () => {
       if (!released) {
         released = true;
-        this.reserved = false;
+        this.state = requireCleanup(cleanupStep(this.state, { type: "release" })).state;
       }
     };
     try {
-      this.interruptRoutineWork();
-      if (this.operations) {
+      this.interruptRoutineWork(prepared.ids);
+      if (requireCleanup(cleanupStep(this.state, { type: "drain" })).effect === "wait-idle") {
         const timeout = new Promise<never>((_, reject) => {
           timer = setTimeout(
             () =>
@@ -2612,8 +2640,11 @@ export class ReapReservation {
       if (timer !== undefined) clearTimeout(timer);
       this.resolveIdle = undefined;
       await cleanup();
+      this.state = requireCleanup(cleanupStep(this.state, { type: "cleanup-complete" })).state;
+      this.state = requireCleanup(cleanupStep(this.state, { type: "seal" })).state;
       return release;
     } catch (error) {
+      this.state = requireCleanup(cleanupStep(this.state, { type: "failed" })).state;
       release();
       throw error;
     } finally {
