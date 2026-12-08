@@ -765,6 +765,8 @@ function workerBoundary(t, key) {
   tmux.jobManager = async () => t.manager;
   t.manager.ownerIsAlive = async (metadata) =>
     [...t.instances.values()].some((inst) => inst.alive && inst.sessionId === metadata.sessionId);
+  t.manager.cleanupOwner = async (metadata) =>
+    (await t.manager.ownerIsAlive(metadata)) ? "live" : "dead";
   const native = Object.create(t.modules.native.TuiNativeManager.prototype);
   native.tmux = tmux;
   native.confirmLaunch = () => {};
