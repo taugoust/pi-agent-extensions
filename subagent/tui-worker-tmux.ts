@@ -1,5 +1,6 @@
 import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
+import { LaunchCommitProtocol } from "./launch-commit.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -375,6 +376,7 @@ type ProcessIdentityStatus = "alive" | "gone" | "unknown";
 
 /** Launch state carried from preparation into the commit that opens the gate. */
 interface LaunchCommit {
+  protocol: LaunchCommitProtocol;
   caller: TuiWorkerLaunch["caller"];
   store: TuiWorkerStore;
   gate: string;
@@ -700,6 +702,7 @@ export class TuiWorkerTmux {
   }
   async launch(input: TuiWorkerLaunch): Promise<TuiWorkerManifest> {
     let paneRequested = false;
+    const protocol = new LaunchCommitProtocol("tmux");
     const requestPane = () => {
       paneRequested = true;
     };
@@ -742,7 +745,9 @@ export class TuiWorkerTmux {
       const store = new TuiWorkerStore(input.directory, true);
       // Never reuse a committed launch gate or spawn a second Pi for an attempt.
       // Reconnect through the existing manifest instead of retrying launch.
+      protocol.authorize("locked");
       await writeFile(store.path("launch.lock"), "allocated\n", { flag: "wx", mode: 0o600 });
+      protocol.completed("locked");
       const caller = input.caller;
       if ((await this.epoch(caller.socketPath)) !== caller.serverEpoch)
         throw new Error("Calling tmux server changed");
@@ -758,6 +763,7 @@ export class TuiWorkerTmux {
       const workerEpoch = randomBytes(16).toString("hex");
       const controlSocket = join(store.directory, "control.sock");
       const sessionFile = join(store.directory, "session.jsonl");
+      protocol.authorize("sessionPrepared");
       if (input.resumeSessionFile) {
         await copyFile(input.resumeSessionFile, sessionFile, constants.COPYFILE_EXCL);
         await chmod(sessionFile, 0o600);
@@ -766,6 +772,7 @@ export class TuiWorkerTmux {
         // left absent, its default create mode may be group/world-readable.
         await writeFile(sessionFile, "", { flag: "wx", mode: 0o600 });
       }
+      protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");
       const extension =
         input.workerExtension ??
@@ -871,6 +878,7 @@ export class TuiWorkerTmux {
         ownerPid: process.pid,
         command,
       });
+      protocol.authorize("intentSaved");
       atomicPrivateJson(intentPath, {
         schemaVersion: 1,
         launchToken: nonce,
@@ -885,10 +893,12 @@ export class TuiWorkerTmux {
         ownerToken: await processIdentity(process.pid),
         presentation: input.foreground ? "foreground-staged" : "background",
       });
+      protocol.completed("intentSaved");
       try {
         return await this.commitLaunch(
           input,
           {
+            protocol,
             caller,
             store,
             gate,
@@ -911,6 +921,7 @@ export class TuiWorkerTmux {
         throw error;
       }
     } catch (error) {
+      protocol.failed();
       if (!paneRequested && (error as NodeJS.ErrnoException)?.code !== "EEXIST")
         throw new LaunchFailedBeforeProcess(error);
       throw error;
@@ -925,6 +936,7 @@ export class TuiWorkerTmux {
     const { controlSocket, sessionFile, windowName, paneTitle, activityCwd } = launch;
     let paneId: string;
     const format = "#{pane_id} #{pane_pid}";
+    launch.protocol.authorize("processCreated");
     if (input.groupWindowId) {
       if (!/^@[0-9]+$/.test(input.groupWindowId)) throw new Error("Invalid group window");
       const group = await this.run(caller.socketPath, [
@@ -1033,6 +1045,7 @@ export class TuiWorkerTmux {
         windowName,
       ]);
     }
+    launch.protocol.completed("processCreated");
     const [createdPaneId, createdPid] = paneId.split(" ");
     paneId = createdPaneId;
     if (!/^%[0-9]+$/.test(paneId)) throw new Error("Invalid launched pane identity");
@@ -1131,14 +1144,20 @@ export class TuiWorkerTmux {
         ? { operatorCapabilityHash: input.operatorCapabilityHash }
         : {}),
     };
+    launch.protocol.authorize("manifestSaved");
     store.writeManifest(m);
+    launch.protocol.completed("manifestSaved");
     if (input.assignedGoal)
       atomicPrivateJson(store.path("goal-settings.json"), {
         rpc: { enabled: false },
         ...input.assignedGoal.policy,
       });
+    launch.protocol.authorize("nameClaimed");
     if (input.displayName) await new TaskNameStore(input.directory, m).claim(input.displayName);
+    launch.protocol.completed("nameClaimed");
+    launch.protocol.authorize("gateReleased");
     await writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 });
+    launch.protocol.completed("gateReleased");
     return m;
   }
   async rename(manifest: TuiWorkerManifest, alias: string, nameWindow = true): Promise<void> {
