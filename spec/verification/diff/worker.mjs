@@ -25,6 +25,7 @@
 // model. Where the model refuses a reap, it also asks the real worker for one and expects a
 // refusal. A mismatch with a rule listed in expected.json doesn't end the trace. The fields that
 // differ are masked until they agree again, and the rest is still compared.
+import assert from "node:assert/strict";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,6 +47,9 @@ const root = new URL("../../../", import.meta.url);
 const { TuiWorkerServer } = await import(new URL("subagent/tui-worker-server.ts", root).href);
 const { TuiWorkerStore } = await import(new URL("subagent/tui-worker-store.ts", root).href);
 const { workerRequest } = await import(new URL("subagent/tui-worker-client.ts", root).href);
+const { step: stepEvidence } = await import(
+  new URL("subagent/worker-evidence-machine.ts", root).href
+);
 
 export const name = "worker";
 export const step = "step";
@@ -418,6 +422,15 @@ async function realView(ctx) {
     read = STATUS[ctx.server.getVerificationSummary().status] ?? "unknown";
     const reply = await ctx.server.handle(request(ctx, { operation: "status" }));
     acceptedDelivery = reply.data?.accepted_delivery === true;
+    // Drive the pure retained-event projection and the real transport on every model step.
+    // The existing status, phase, seal and verification comparisons still drive the real shell.
+    const afterSequence = Math.max(0, state.sequence - 4);
+    const projected = stepEvidence(
+      { durable: state, control: ctx.server.turnControl },
+      { type: "events-page", after: afterSequence },
+    );
+    const events = await ctx.server.handle(request(ctx, { operation: "events", afterSequence }));
+    assert.deepEqual(events.data, projected.effects.find((effect) => effect.type === "page").data);
   }
   return {
     up: ctx.up,

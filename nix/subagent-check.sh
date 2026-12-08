@@ -299,6 +299,8 @@ runtimeTests=(
   subagent/managed-goal.test.ts
   subagent/tui-worker-server.test.ts
   subagent/worker-turn-machine.test.ts
+  subagent/worker-evidence-machine.test.ts
+  subagent/worker-cleanup-machine.test.ts
   subagent/live-conversation.test.ts
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
