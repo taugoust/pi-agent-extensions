@@ -197,9 +197,10 @@ export function recordGoalEvent(
   taskId?: string,
   at = Date.now(),
   taskStatus?: GoalTaskStatus,
+  id = randomUUID(),
 ): void {
   story.timeline.push({
-    id: randomUUID(),
+    id,
     at,
     kind,
     text: text.slice(0, 4000),

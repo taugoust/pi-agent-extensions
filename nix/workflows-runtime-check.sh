@@ -33,6 +33,8 @@ tests=(
   workflows/worktree/repositories.test.ts
   workflows/delegated-goals.test.ts
   workflows/delegated-goal-machine.test.ts
+  workflows/delegated-goal-control.test.ts
+  workflows/delegated-goal-observation.test.ts
   workflows/saved-goal-tasks.test.ts
   workflows/goal-story.test.ts
   workflows/goal-planning.test.ts
