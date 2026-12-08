@@ -82,8 +82,8 @@
   {
     "id": "observe-resends-unready",
     "file": "subagent/native-launch-machine.ts",
-    "find": "f.launchRecord === \"launching\" &&\n        f.dispatchNone &&\n        f.readyForPrompts &&\n        !f.canceled",
-    "replace": "f.launchRecord === \"launching\" &&\n        f.dispatchNone &&\n        !f.canceled",
+    "find": "        f.readyForPrompts &&\n",
+    "replace": "",
     "why": "A restarted parent sends the first prompt to a worker that is still loading."
   },
   {
