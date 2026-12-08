@@ -218,6 +218,16 @@ export function registerWorktreeCommand(
   });
 }
 
+async function confirmWorktree(
+  ctx: ExtensionCommandContext,
+  title: string,
+  message: string,
+): Promise<boolean> {
+  const preview = operationStep({ phase: "inspect" }, { type: "preview" });
+  const accepted = await ctx.ui.confirm(title, message);
+  return operationStep(preview.state, { type: "confirm", accepted }).state.phase === "confirmed";
+}
+
 async function configureRootFlow(
   ctx: ExtensionCommandContext,
   settings: WorktreeSettingsRuntime,
@@ -319,7 +329,7 @@ export async function addFlow(
   }
 
   const summary = formatAddPreview(branch, branchExists, provenance, targetPath);
-  if (!(await ctx.ui.confirm("Create Git worktree", summary))) return;
+  if (!(await confirmWorktree(ctx, "Create Git worktree", summary))) return;
 
   assertTargetFilesystemAvailable(targetPath);
   const latestRecords = await listWorktrees(pi, ctx.cwd, ctx.signal);
@@ -392,7 +402,8 @@ export async function addFlow(
 
   if (
     offerSessionSwitch &&
-    (await ctx.ui.confirm(
+    (await confirmWorktree(
+      ctx,
       "Switch Pi workspace?",
       stripTerminalControls(`Continue this conversation in ${targetPath}?`),
     ))
@@ -545,7 +556,8 @@ export async function removeFlow(
         ? "Remove worktree and discard recovery history"
         : "Remove Git worktree";
   if (
-    !(await ctx.ui.confirm(
+    !(await confirmWorktree(
+      ctx,
       confirmationTitle,
       `Delete the worktree directory ${stripTerminalControls(selected.path)}? ` +
         `Branches are preserved. Detached commits may be lost.` +
@@ -647,7 +659,8 @@ export async function pruneFlow(
   const recoveryWarning = formatAdministrativeRecoveryWarning(approvedHistoryRisks);
   ctx.ui.notify(`git worktree prune --dry-run --verbose\n${safePreview}`, "warning");
   if (
-    !(await ctx.ui.confirm(
+    !(await confirmWorktree(
+      ctx,
       recoveryWarning
         ? "Prune metadata and discard recovery history"
         : "Prune stale worktree metadata",
