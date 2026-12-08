@@ -301,6 +301,7 @@ runtimeTests=(
   subagent/tui-worker-tmux.test.ts
   subagent/tui-root-wait.test.ts
   subagent/tui-root-progress.test.ts
+  subagent/tui-root-diagnostics.test.ts
   subagent/tui-root-observe.test.ts
   subagent/tui-root.test.ts
   subagent/tui-root-reload.test.ts

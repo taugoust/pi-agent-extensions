@@ -25,6 +25,12 @@ test("a slow worker can progress beyond the former total deadline", async () => 
   assert.equal(await observeTerminal(options), 180_000);
 });
 
+test("worker progress cannot exceed the hard observation ceiling", async () => {
+  const options = { ...fixture(true), maxMs: 120_000 };
+  await assert.rejects(observeTerminal(options), { code: "ERR_ASSERTION" });
+  assert.equal(options.now(), 120_000);
+});
+
 test("a stuck worker fails after one silence budget", async () => {
   const options = fixture(false);
   await assert.rejects(observeTerminal(options), { code: "ERR_ASSERTION" });

@@ -12,6 +12,7 @@ export interface RootPaneObservationOptions {
 
 export interface RootPaneWaitOptions<T> extends RootPaneObservationOptions {
   timeoutMs: number;
+  maxMs?: number;
   readValue: () => Promise<T>;
   isReady: (value: T) => boolean;
   pollMs?: number;
@@ -26,6 +27,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function waitForRootPaneCondition<T>(options: RootPaneWaitOptions<T>): Promise<T> {
   const now = options.now ?? Date.now;
   const pause = options.sleep ?? sleep;
+  const ceiling = now() + (options.maxMs ?? options.timeoutMs * 6);
   let deadline = now() + options.timeoutMs;
   let progress: string | undefined;
   const pollMs = options.pollMs ?? 100;
@@ -38,10 +40,11 @@ export async function waitForRootPaneCondition<T>(options: RootPaneWaitOptions<T
       if (progress !== undefined && next !== progress) deadline = now() + options.timeoutMs;
       progress = next;
     }
-    if (now() >= deadline) {
+    const end = Math.min(deadline, ceiling);
+    if (now() >= end) {
       throw await failure(options, `Timed out waiting for ${options.description}`);
     }
-    await pause(Math.min(pollMs, Math.max(1, deadline - now())));
+    await pause(Math.min(pollMs, Math.max(1, end - now())));
   }
 }
 

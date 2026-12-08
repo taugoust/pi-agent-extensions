@@ -9,6 +9,7 @@ for (const advancing of [true, false]) {
     const work = waitForRootPaneCondition({
       description: "command result",
       timeoutMs: 100,
+      maxMs: 400,
       pollMs: 25,
       now: () => now,
       sleep: async (ms) => {
@@ -33,3 +34,26 @@ for (const advancing of [true, false]) {
     assert.ok(observations.length > 1);
   });
 }
+
+test("root command progress cannot exceed its hard ceiling", async () => {
+  let now = 0;
+  await assert.rejects(
+    waitForRootPaneCondition({
+      description: "command result",
+      timeoutMs: 100,
+      maxMs: 150,
+      pollMs: 25,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+      readPaneStatus: async () => ({ dead: false }),
+      readValue: async () => false,
+      isReady: Boolean,
+      readProgress: async () => String(now),
+      capturePane: async () => "",
+    }),
+    Error,
+  );
+  assert.equal(now, 150);
+});
