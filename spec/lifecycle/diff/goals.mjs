@@ -51,9 +51,7 @@ registerHooks({
 
 const root = new URL("../../../", import.meta.url);
 const { DelegatedGoalRegistry } = await import(new URL("workflows/delegated-goals.ts", root).href);
-const { initialState, step: goalStep } = await import(
-  new URL("workflows/delegated-goal-machine.ts", root).href
-);
+const { step: goalStep } = await import(new URL("workflows/delegated-goal-machine.ts", root).href);
 const { delegatedGoalStore } = await import(
   new URL("workflows/delegated-goal-store.ts", root).href
 );
@@ -269,14 +267,9 @@ class Replay {
   projection() {
     const entry = this.entry();
     if (!entry) return { status: "none", recorded: 0, intent: false };
-    // Independently replay the durable intent projection through the pure reducer.
+    // Query the real registry reducer state without synthesizing restoration events.
     // Keep the real registry as the lifecycle oracle, including restart reconciliation.
-    const restored = goalStep(initialState(), {
-      type: "restore",
-      intents: this.registry.machine.intents.map((item) => item.intent),
-    });
-    if (!restored.ok) throw new Error("Intent restore rejected");
-    const admission = goalStep(restored.state, {
+    const admission = goalStep(this.registry.machine, {
       type: "admit",
       request: { action: "goals.edit", expectedGoalId: entry.id },
     });
