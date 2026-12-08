@@ -28,6 +28,7 @@ import { readTaskOutcome, validateTaskOutcome } from "./outcome.ts";
 import { stepContinuationBudget } from "./continuation-budget-machine.ts";
 import {
   validateVerification,
+  verificationContract,
   initialVerification,
   currentVerification,
   runVerification,
@@ -37,6 +38,10 @@ import {
   type VerificationJobs,
 } from "./acceptance.ts";
 import type { WorkerState } from "./tui-worker-store.ts";
+import {
+  step as stepVerification,
+  type Event as VerificationEvent,
+} from "./verification-machine.ts";
 
 export type TuiWorkerAdapter = {
   isIdle(): boolean;
@@ -169,7 +174,9 @@ export class TuiWorkerServer {
         });
       }
       // Restart never replays a command. Existing owned jobs remain visible to ordinary cleanup.
-      if (this.state.verification.status !== "checking") {
+      if (
+        this.verificationPolicy({ type: "flight", action: "loaded" }).effects.includes("inactive")
+      ) {
         this.state.active = false;
         if (this.state.verificationReport && !this.state.lastReport) {
           this.state.lastReport = this.state.verificationReport;
@@ -229,10 +236,14 @@ export class TuiWorkerServer {
   }
   private verificationSnapshot() {
     const gates = validateVerification(this.manifest.verification);
-    const record =
-      this.verificationFlight && this.state.verification
-        ? this.state.verification
-        : currentVerification(this.state.verification, this.verificationIdentity(), gates);
+    const record = this.verificationPolicy({
+      type: "flight",
+      action: "snapshot",
+      retained: !!this.state.verification,
+      active: !!this.verificationFlight && !!this.state.verification,
+    }).effects.includes("use-live")
+      ? this.state.verification!
+      : currentVerification(this.state.verification, this.verificationIdentity(), gates);
     return verificationSummary(record);
   }
   /**
@@ -292,11 +303,25 @@ export class TuiWorkerServer {
     }
     return this.running(newTurn);
   }
+  private verificationPolicy(
+    event: Extract<VerificationEvent, { type: "flight" }>,
+    record = this.state.verification,
+  ) {
+    const result = stepVerification(
+      {
+        record:
+          record ??
+          initialVerification(this.verificationIdentity(), this.manifest.verification ?? []),
+        generation: this.verificationGeneration,
+      },
+      event,
+    );
+    if (!result.accepted) throw new Error(result.reason);
+    return result;
+  }
   private hasOpenVerificationDispatch(): boolean {
-    return !!this.state.verification?.runs.some(
-      (run) =>
-        !["cleaned", "not-dispatched"].includes(run.dispatchState ?? "") &&
-        !!(run.jobId || run.dispatchId),
+    return this.verificationPolicy({ type: "flight", action: "open" }).effects.includes(
+      "open-dispatch",
     );
   }
   /** Call synchronously from input/before_agent_start, before awaiting anything. */
@@ -315,16 +340,20 @@ export class TuiWorkerServer {
       void this.adapter.abort();
       return false;
     }
-    this.verificationAbort?.abort();
-    this.verificationGeneration++;
-    if (this.manifest.verification?.length && !this.verificationFlight) {
-      if (this.hasOpenVerificationDispatch()) this.state.verification!.status = "interrupted";
-      else
-        this.state.verification = initialVerification(
-          this.verificationIdentity(),
-          this.manifest.verification,
-        );
-    }
+    const turn = this.verificationPolicy({
+      type: "flight",
+      action: "new-turn",
+      configured: !!this.manifest.verification?.length,
+      active: !!this.verificationFlight,
+      retained: !!this.state.verification,
+      identity: this.verificationIdentity(),
+      contract: verificationContract(this.manifest.verification ?? []),
+    });
+    if (turn.effects.includes("abort")) this.verificationAbort?.abort();
+    this.verificationGeneration = turn.state.generation!;
+    if (turn.effects.includes("replace-record")) this.state.verification = turn.state.record;
+    if (turn.effects.includes("update-record"))
+      Object.assign(this.state.verification!, turn.state.record);
     this.activityGeneration++;
     this.runningGeneration++;
     for (const check of this.idleWaiters) check();
@@ -362,10 +391,24 @@ export class TuiWorkerServer {
       (this.state.phase === "settled" && !this.state.active)
     )
       return;
-    if (this.verificationFlight) {
+    if (
+      this.verificationPolicy({
+        type: "flight",
+        action: "settle",
+        active: !!this.verificationFlight,
+        phase: this.state.phase,
+      }).effects.includes("join-flight")
+    ) {
       const generation = this.verificationGeneration;
-      void this.verificationFlight.then(() => {
-        if (generation === this.verificationGeneration) this.settled(report);
+      void this.verificationFlight!.then(() => {
+        if (
+          this.verificationPolicy({
+            type: "flight",
+            action: "settled-generation",
+            expectedGeneration: generation,
+          }).effects.includes("continue")
+        )
+          this.settled(report);
       });
       return;
     }
@@ -660,12 +703,16 @@ export class TuiWorkerServer {
     owned: boolean;
   } {
     const gates = validateVerification(this.manifest.verification);
-    if (!gates.length) throw new Error("No verification gates are configured");
     const existing = this.verificationFlight;
-    if (!existing && this.hasOpenVerificationDispatch())
-      throw new Error("Verification cleanup must finish before starting another check");
+    const policy = this.verificationPolicy({
+      type: "flight",
+      action: "ensure",
+      configured: !!gates.length,
+      active: !!existing,
+    });
     const priorGeneration = this.verificationGeneration;
-    if (!existing) void this.startVerification().catch(() => undefined);
+    if (policy.effects.includes("start-flight"))
+      void this.startVerification().catch(() => undefined);
     const flight = this.verificationFlight;
     const record = this.state.verification;
     if (!flight || !record) throw new Error("Verification could not be started");
@@ -673,17 +720,26 @@ export class TuiWorkerServer {
       generation: this.verificationGeneration,
       flight,
       record,
-      owned: !existing && this.verificationGeneration !== priorGeneration,
+      owned: this.verificationPolicy({
+        type: "flight",
+        action: "owned",
+        existed: !!existing,
+        priorGeneration,
+      }).effects.includes("owned"),
     };
   }
   private cancelVerification(generation: number): boolean {
     if (
-      generation !== this.verificationGeneration ||
-      !this.verificationFlight ||
-      !this.verificationAbort
+      !this.verificationPolicy({
+        type: "flight",
+        action: "cancel",
+        expectedGeneration: generation,
+        active: !!this.verificationFlight,
+        controller: !!this.verificationAbort,
+      }).effects.includes("abort")
     )
       return false;
-    this.verificationAbort.abort(new Error("Verification tool cancelled"));
+    this.verificationAbort!.abort(new Error("Verification tool cancelled"));
     return true;
   }
   private async awaitVerification(
@@ -694,14 +750,20 @@ export class TuiWorkerServer {
     const cancelled = new Promise<void>((resolve) => {
       cancelWaiting = resolve;
     });
+    const waiter = this.verificationPolicy({
+      type: "flight",
+      action: "waiter",
+      owned: lease.owned,
+      signal: !!signal,
+    });
     const onAbort = () => {
-      if (lease.owned) this.cancelVerification(lease.generation);
+      if (waiter.effects.includes("abort")) this.cancelVerification(lease.generation);
       else cancelWaiting();
     };
     if (signal?.aborted) onAbort();
     else signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      if (lease.owned || !signal) await lease.flight;
+      if (waiter.effects.includes("wait-flight")) await lease.flight;
       else
         await Promise.race([
           lease.flight,
@@ -716,31 +778,40 @@ export class TuiWorkerServer {
   }
   private async startVerification(): Promise<void> {
     const gates = validateVerification(this.manifest.verification);
-    if (!gates.length) return;
-    if (this.verificationFlight) return this.verificationFlight;
-    const record = (this.state.verification = initialVerification(
-      this.verificationIdentity(),
-      gates,
-    ));
-    record.status = "checking";
-    const generation = ++this.verificationGeneration;
+    const policy = this.verificationPolicy({
+      type: "flight",
+      action: "start",
+      configured: !!gates.length,
+      active: !!this.verificationFlight,
+      identity: this.verificationIdentity(),
+      contract: verificationContract(gates),
+    });
+    if (policy.effects.includes("join-flight")) return this.verificationFlight;
+    if (!policy.effects.includes("start-flight")) return;
+    const record = (this.state.verification = policy.state.record);
+    const generation = (this.verificationGeneration = policy.state.generation!);
     const controller = new AbortController();
     this.verificationAbort = controller;
     this.persist();
     const flight = new Promise<void>((resolve) => setImmediate(resolve))
       .then(() => {
-        if (
-          generation !== this.verificationGeneration ||
-          controller.signal.aborted ||
-          this.closing ||
-          this.failed
-        ) {
-          if (record === this.state.verification && record.status === "checking") {
-            record.status = controller.signal.aborted || this.closing ? "cancelled" : "unavailable";
-            this.persist();
-          }
-          return;
+        const guard = this.verificationPolicy(
+          {
+            type: "flight",
+            action: "guard",
+            expectedGeneration: generation,
+            aborted: controller.signal.aborted,
+            closing: this.closing,
+            failed: this.failed,
+            sameRecord: record === this.state.verification,
+          },
+          record,
+        );
+        if (guard.effects.includes("persist")) {
+          Object.assign(record, guard.state.record);
+          this.persist();
         }
+        if (!guard.effects.includes("run")) return;
         return runVerification(
           record,
           gates,
@@ -750,18 +821,42 @@ export class TuiWorkerServer {
         );
       })
       .catch((error) => {
-        record.status = controller.signal.aborted ? "cancelled" : "unavailable";
+        Object.assign(
+          record,
+          this.verificationPolicy(
+            { type: "flight", action: "failure", aborted: controller.signal.aborted },
+            record,
+          ).state.record,
+        );
         if (record.runs.at(-1)) record.runs.at(-1)!.error = String(error);
         this.persist();
       })
       .then(() => {
-        if (generation !== this.verificationGeneration || this.closing || this.failed) return;
+        if (
+          !this.verificationPolicy(
+            {
+              type: "flight",
+              action: "publish",
+              expectedGeneration: generation,
+              closing: this.closing,
+              failed: this.failed,
+            },
+            record,
+          ).effects.includes("publish")
+        )
+          return;
         this.event("verification_settled", { verification: record.status });
         const artifact = this.state.lastOutcome;
         if (artifact) this.event("outcome", { artifact, verification: record.status });
       })
       .finally(() => {
-        if (this.verificationFlight === flight) this.verificationFlight = undefined;
+        if (
+          this.verificationPolicy(
+            { type: "flight", action: "clear", sameFlight: this.verificationFlight === flight },
+            record,
+          ).effects.includes("clear-flight")
+        )
+          this.verificationFlight = undefined;
       });
     this.verificationFlight = flight;
     return flight;
@@ -908,17 +1003,23 @@ export class TuiWorkerServer {
       verification,
       verification_quarantine: this.state.verificationQuarantine,
       verification_bypasses: structuredClone(this.state.verificationBypasses ?? []),
-      accepted_delivery:
-        this.state.phase === "settled" &&
-        !this.state.active &&
-        !queuedPrompts &&
-        this.idleDecisions.size === 0 &&
-        (!this.manifest.verification?.length || verification?.status === "passed") &&
-        (activeJobs ?? 0) <= 0 &&
-        !this.state.waitingReport &&
-        !this.state.waitingJobIds?.length &&
-        this.successfulSettlement() &&
-        this.deliveredClaim(),
+      accepted_delivery: this.verificationPolicy(
+        {
+          type: "flight",
+          action: "accept",
+          settled: this.state.phase === "settled",
+          busy: this.state.active,
+          queued: queuedPrompts,
+          idleDecisions: this.idleDecisions.size,
+          configured: !!this.manifest.verification?.length,
+          activeJobs,
+          waitingReport: !!this.state.waitingReport,
+          waitingJobs: !!this.state.waitingJobIds?.length,
+          successfulSettlement: this.successfulSettlement(),
+          delivered: this.deliveredClaim(),
+        },
+        { ...verification, runs: [] },
+      ).effects.includes("accept"),
       review: "not-configured",
       recursiveCleanup: this.adapter.recursiveCleanup === true,
       readyForPrompts:
@@ -1348,14 +1449,23 @@ export class TuiWorkerServer {
         this.verificationIdentity(),
         this.manifest.verification,
       );
-      if (current.status !== "passed") {
+      if (
+        !this.verificationPolicy(
+          { type: "flight", action: "reap-current" },
+          current,
+        ).effects.includes("passed")
+      ) {
         if (this.verificationFlight) await this.verificationFlight;
         const fresh = currentVerification(
           this.state.verification,
           this.verificationIdentity(),
           this.manifest.verification,
         );
-        if (fresh.status !== "passed") {
+        if (
+          !this.verificationPolicy({ type: "flight", action: "passed" }, fresh).effects.includes(
+            "passed",
+          )
+        ) {
           try {
             await this.verify();
           } catch {
@@ -1363,11 +1473,14 @@ export class TuiWorkerServer {
           }
         }
         if (
-          currentVerification(
-            this.state.verification,
-            this.verificationIdentity(),
-            this.manifest.verification,
-          ).status !== "passed"
+          !this.verificationPolicy(
+            { type: "flight", action: "passed" },
+            currentVerification(
+              this.state.verification,
+              this.verificationIdentity(),
+              this.manifest.verification,
+            ),
+          ).effects.includes("passed")
         )
           return fail(
             "unavailable",
@@ -2065,7 +2178,13 @@ export class TuiWorkerServer {
           }
         }
       } catch {
-        this.state.verification.status = "unavailable";
+        Object.assign(
+          this.state.verification,
+          this.verificationPolicy({
+            type: "flight",
+            action: "failure",
+          }).state.record,
+        );
         this.persist();
       }
     }

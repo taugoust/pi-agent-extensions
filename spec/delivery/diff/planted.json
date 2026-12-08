@@ -17,7 +17,7 @@
   },
   {
     "id": "restart-forgets-dispatching",
-    "file": "shared/quiet-state.ts",
+    "file": "shared/quiet-state-machine.ts",
     "find": "receipt.state === \"queued\" || receipt.state === \"dispatching\";",
     "replace": "receipt.state === \"queued\";",
     "adapters": ["hub", "hub-trunk"],
@@ -25,7 +25,7 @@
   },
   {
     "id": "delivered-wake-requeued",
-    "file": "shared/quiet-state.ts",
+    "file": "shared/quiet-state-machine.ts",
     "find": " || receipt.state === \"delivered\" || receipt.state === \"consumed\")\n",
     "replace": " || receipt.state === \"consumed\")\n",
     "adapters": ["guidance", "broker-steady"],
@@ -49,9 +49,9 @@
   },
   {
     "id": "restore-first-receipt-wins",
-    "file": "shared/quiet-state.ts",
+    "file": "shared/quiet-state-machine.ts",
     "find": "receipts.set(receipt.key, receipt);",
-    "replace": "receipts.set(receipt.key, hub.receipts.get(receipt.key) ?? receipt);",
+    "replace": "receipts.set(receipt.key, state.receipts.get(receipt.key) ?? receipt);",
     "adapters": ["hub", "hub-trunk"],
     "why": "After a turn the hub reads the oldest receipt, so a delivered wake is sent again."
   },
@@ -65,9 +65,9 @@
   },
   {
     "id": "receipt-failure-swallowed",
-    "file": "shared/quiet-state.ts",
-    "find": "\"queued\")) {\n      schedule(hub, delayMs);\n      return false;",
-    "replace": "\"queued\")) {\n      schedule(hub, delayMs);\n      return true;",
+    "file": "shared/quiet-state-machine.ts",
+    "find": "if (!event.success) return { ...result, rejected: \"write-failed\" };",
+    "replace": "if (!event.success) return result;",
     "adapters": ["hub-trunk"],
     "why": "A completion whose receipt write failed counts as accepted, so it is never resent."
   },

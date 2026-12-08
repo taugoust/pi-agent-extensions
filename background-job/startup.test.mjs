@@ -30,6 +30,10 @@ try {
       name === "runner.mjs" ? runner : new URL("./watch-runner.mjs", import.meta.url),
       path.join(target, name),
     );
+  fs.copyFileSync(
+    new URL("./execution-machine.mjs", import.meta.url),
+    path.join(target, "execution-machine.mjs"),
+  );
   fs.symlinkSync(target, discovery);
   const pinned = ["runner.mjs", "watch-runner.mjs"].map((name) =>
     pinRuntimePath(pathToFileURL(path.join(discovery, name)), name),
@@ -211,11 +215,16 @@ try {
     fs.writeFileSync(path.join(gateDir, "environment"), Buffer.alloc(0));
     if (mode === "cancelled") fs.writeFileSync(path.join(gateDir, "cancel-requested"), "cancel\n");
     const runnerPath = mode === "timeout" ? path.join(gateDir, "runner.mjs") : runner;
-    if (mode === "timeout")
+    if (mode === "timeout") {
+      fs.copyFileSync(
+        new URL("./execution-machine.mjs", import.meta.url),
+        path.join(gateDir, "execution-machine.mjs"),
+      );
       fs.writeFileSync(
         runnerPath,
         fs.readFileSync(runner, "utf8").replace("Date.now() + 120_000", "Date.now() + 100"),
       );
+    }
     await exec(process.execPath, [runnerPath, gateDir, "bash"]).catch((error) => {
       if (error.code !== 125) throw error;
     });

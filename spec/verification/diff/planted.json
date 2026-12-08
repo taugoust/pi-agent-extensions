@@ -15,128 +15,128 @@
   },
   {
     "id": "next-gate-after-failure",
-    "file": "subagent/acceptance.ts",
-    "find": "    if (run.status !== \"passed\") break;",
-    "replace": "    if (run.status === \"cancelled\") break;",
+    "file": "subagent/verification-machine.ts",
+    "find": "effects.push(run.status !== \"passed\" ? \"stop\" : \"continue\");",
+    "replace": "effects.push(run.status === \"cancelled\" ? \"stop\" : \"continue\");",
     "why": "After a gate fails the next gate still runs, for a run that can't pass any more."
   },
   {
     "id": "gate-skips-rehash",
     "file": "subagent/acceptance.ts",
-    "find": "run.workspaceAfter = workspaceIdentity(record.identity.cwd);",
-    "replace": "run.workspaceAfter = run.workspaceBefore;",
+    "find": "const fingerprint = workspaceIdentity(record.identity.cwd);",
+    "replace": "const fingerprint = run.workspaceBefore!;",
     "why": "A gate that writes into the tree still passes, so nobody checked the final bytes."
   },
   {
     "id": "mixed-bytes-pass",
-    "file": "subagent/acceptance.ts",
+    "file": "subagent/verification-machine.ts",
     "find": ".workspaceAfter)).size !== 1",
     "replace": ".workspaceAfter)).size > 2",
     "why": "Two gates that passed on different trees count as a pass of one tree."
   },
   {
     "id": "timeout-reads-as-failed",
-    "file": "subagent/acceptance.ts",
-    "find": "run.status = signal?.aborted ? \"cancelled\" : \"timed-out\";",
-    "replace": "run.status = signal?.aborted ? \"cancelled\" : \"failed\";",
+    "file": "subagent/verification-machine.ts",
+    "find": "run.status = event.aborted ? \"cancelled\" : \"timed-out\";",
+    "replace": "run.status = event.aborted ? \"cancelled\" : \"failed\";",
     "why": "A gate that ran out of time reports failed, so the parent hunts a failing test."
   },
   {
     "id": "stopped-run-starts-next-gate",
-    "file": "subagent/acceptance.ts",
-    "find": "if (signal?.aborted) {",
-    "replace": "if (signal?.aborted && gate === gates[0]) {",
+    "file": "subagent/verification-machine.ts",
+    "find": "if (event.aborted) {\n            run.status = \"cancelled\";",
+    "replace": "if (event.aborted && event.index === 0) {\n            run.status = \"cancelled\";",
     "why": "A run stopped by a new turn still starts its next gate job, which runs for nothing."
   },
   {
     "id": "stop-after-exit-ignored",
-    "file": "subagent/acceptance.ts",
-    "find": "if (signal?.aborted) run.status = \"cancelled\";",
-    "replace": "if (signal?.aborted && run.status !== \"checking\") run.status = \"cancelled\";",
+    "file": "subagent/verification-machine.ts",
+    "find": "if (event.aborted) run.status = \"cancelled\";",
+    "replace": "if (event.aborted && run.status !== \"checking\") run.status = \"cancelled\";",
     "why": "A gate that exits right after a stop still passes, for a turn that already ended."
   },
   {
     "id": "reap-refusal-swallowed",
-    "file": "subagent/acceptance.ts",
-    "find": "if (reaped?.isError) throw new Error(\"Verification job cleanup refused\");",
-    "replace": "if (reaped?.isError) run.error = \"Verification job cleanup refused\";",
+    "file": "subagent/verification-machine.ts",
+    "find": "if (event.refused) return reject(\"Verification job cleanup refused\");",
+    "replace": "if (event.refused) run.error = \"Verification job cleanup refused\";",
     "why": "A refused reap counts as cleaned, so the kept gate job is never cleaned up."
   },
   {
     "id": "recovery-skips-intent",
-    "file": "subagent/acceptance.ts",
-    "find": "=== \"not-dispatched\") continue;",
-    "replace": "=== \"not-dispatched\" || run.dispatchState === \"intent\") continue;",
+    "file": "subagent/verification-machine.ts",
+    "find": "=== \"not-dispatched\") break;",
+    "replace": "=== \"not-dispatched\" ||run.dispatchState===\"intent\") break;",
     "why": "Recovery skips a job that launched during a crash, so it runs on and blocks reap."
   },
   {
     "id": "recovered-run-keeps-status",
-    "file": "subagent/acceptance.ts",
-    "find": "      run.status = \"interrupted\";\n",
-    "replace": "",
+    "file": "subagent/verification-machine.ts",
+    "find": "run.status = \"interrupted\";\n      run.finishedAt",
+    "replace": "run.finishedAt",
     "why": "A gate cleaned up by recovery still says checking or passed, though it never ended."
   },
   {
     "id": "recovery-keeps-record-status",
-    "file": "subagent/acceptance.ts",
-    "find": "  record.status = \"interrupted\";\n  persist();\n  if (!jobs) return;",
-    "replace": "  persist();\n  if (!jobs) return;",
+    "file": "subagent/verification-machine.ts",
+    "find": "record.status = \"interrupted\";\n        effects.push(\"persist\", \"cleanup\");",
+    "replace": "        effects.push(\"persist\", \"cleanup\");",
     "why": "A record with open gate jobs keeps its old result after a restart."
   },
   {
     "id": "restart-keeps-pass",
-    "file": "subagent/acceptance.ts",
-    "find": "if (result.status === \"passed\" && liveReceipts.get(record) !==",
-    "replace": "if (result.status === \"checking\" && liveReceipts.get(record) !==",
+    "file": "subagent/verification-machine.ts",
+    "find": "if (result.status === \"passed\" && !receipt)",
+    "replace": "if (result.status === \"checking\" && !receipt)",
     "why": "A pass read from disk after a restart counts as current, without a live receipt."
   },
   {
     "id": "full-record-rejected",
-    "file": "subagent/acceptance.ts",
+    "file": "subagent/verification-machine.ts",
     "find": "    record.runs.length > gates.length",
     "replace": "    record.runs.length >= gates.length",
     "why": "A restart throws away a record that ran every gate, with its evidence and job IDs."
   },
   {
     "id": "new-turn-keeps-record",
-    "file": "subagent/tui-worker-server.ts",
-    "find": "      this.state.verification = initialVerification(",
-    "replace": "      this.state.verification ??= initialVerification(",
+    "file": "subagent/verification-machine.ts",
+    "find": "else {\n              // A new turn replaces the prior record.",
+    "replace": "else if(!event.retained) {\n              // A new turn replaces the prior record.",
     "why": "A pass from the previous turn stays current after the worker is prompted again."
   },
   {
     "id": "accepted-without-pass",
-    "file": "subagent/tui-worker-server.ts",
-    "find": "verification?.status === \"passed\") &&",
-    "replace": "verification?.status !== \"failed\") &&",
+    "file": "subagent/verification-machine.ts",
+    "find": "(!event.configured || record.status === \"passed\") &&",
+    "replace": "(!event.configured || record.status !== \"failed\") &&",
     "why": "The parent sees accepted delivery for a run that was interrupted or never checked."
   },
   {
     "id": "reap-ignores-intent",
-    "file": "subagent/tui-worker-server.ts",
-    "find": "[\"cleaned\", \"not-dispatched\"]",
-    "replace": "[\"cleaned\", \"not-dispatched\", \"intent\"]",
+    "file": "subagent/verification-machine.ts",
+    "find": "![\"cleaned\", \"not-dispatched\"].includes(run.dispatchState ?? \"\")",
+    "replace": "![\"cleaned\", \"not-dispatched\", \"intent\"].includes(run.dispatchState ?? \"\")",
     "why": "Reap goes ahead past an unresolved gate dispatch, so its job may keep running."
   },
   {
     "id": "unforced-reap-without-pass",
-    "file": "subagent/tui-worker-server.ts",
-    "find": "      if (current.status !== \"passed\") {",
-    "replace": "      if (current.status === \"failed\") {",
+    "file": "subagent/verification-machine.ts",
+    "find": "case \"reap-current\":\n          if (record.status === \"passed\")",
+    "replace": "case \"reap-current\":\n          if (record.status !== \"failed\")",
     "why": "A normal reap seals a worker whose verification was interrupted or stale."
   },
   {
     "id": "snapshot-skips-downgrade",
-    "file": "subagent/tui-worker-server.ts",
-    "find": "      this.verificationFlight && this.state.verification\n",
-    "replace": "      this.state.verification\n",
+    "file": "subagent/verification-machine.ts",
+    "find": "case \"snapshot\":\n          if (event.active)",
+    "replace": "case \"snapshot\":\n          if (event.retained)",
     "why": "Status reads report a pass after the tree changed, so the parent trusts stale checks."
   },
   {
     "id": "settle-during-flight",
-    "file": "subagent/tui-worker-server.ts",
-    "find": "if (this.verificationFlight) {",
-    "replace": "if (this.verificationFlight && this.state.phase === \"settled\") {",
+    "file": "subagent/verification-machine.ts",
+    "find": "case \"settle\":\n          if (event.active)",
+    "replace": "case \"settle\":\n          if (event.active && event.phase === \"settled\")",
     "why": "A worker settles while its gates still run, so its report lacks the result."
   }
 ]

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { step as executionStep } from "./execution-machine.mjs";
 import { retainWatchedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
@@ -879,8 +880,10 @@ export class BackgroundJobManager {
           pane: identity,
           observed,
         };
+        const adopted = executionStep({ status: "empty" }, { type: "adopt-pane", metadata });
+        if (adopted.rejected) throw new Error(adopted.rejected);
         await assertOwned();
-        await this.store.create(metadata, "", Buffer.alloc(0));
+        await this.store.create(adopted.state!.metadata, "", Buffer.alloc(0));
         if (lease) {
           await assertOwned();
           await this.store.writeReadLease(id, lease);
@@ -1006,14 +1009,16 @@ export class BackgroundJobManager {
         metadata.shell = "(external)";
         if ((await processStartToken(request.pid)) !== startToken)
           throw new Error("Process identity changed during adoption");
+        const adopted = executionStep({ status: "empty" }, { type: "adopt-process", metadata });
+        if (adopted.rejected) throw new Error(adopted.rejected);
         await assertOwned();
-        await this.store.create(metadata, "", Buffer.alloc(0));
+        await this.store.create(adopted.state!.metadata, "", Buffer.alloc(0));
         if (lease) {
           await assertOwned();
           await this.store.writeReadLease(metadata.id, lease);
         }
         lease = undefined;
-        return { metadata, status: "running" };
+        return { metadata, status: adopted.state!.status as JobRecord["status"] };
       },
     );
     return await adoption.finally(() => this.giveBackReadLease(lease));
@@ -1109,92 +1114,129 @@ export class BackgroundJobManager {
     authorize?.(metadata);
     const terminal = await this.store.readResult(id);
     const launch = await this.store.readLaunch(id);
-    if (terminal) return { metadata, launch, result: terminal, status: terminal.status };
-    if (metadata.pane) {
-      try {
-        const tmux = await resolveExecutable("tmux");
-        const pane = await inspectPane(tmux, metadata.pane.paneId, metadata.pane.socket);
-        requireSamePane(metadata.pane, pane);
-        // A supervised adoption ends with its foreground job, and nothing is captured after.
-        if (metadata.pane.job) {
-          if (pane.dead) throw jobEnded();
-          await requireSameJob(metadata.pane);
-        }
-        let observationError: string | undefined;
-        if (reconcile) {
-          try {
-            await this.cachePane(metadata, tmux);
-          } catch (e) {
-            if (e instanceof JobEndedError) throw e;
-            observationError = String(e);
-          }
-        }
-        if (!pane.dead) return { metadata, status: "running", observationError };
-        // Only a native adoption, which tracks the pane's root process, gets here: a supervised
-        // one ended with its foreground job above (jobEnded).
-        const ended = result(
-          pane.exitCode === undefined ? "lost" : pane.exitCode === 0 ? "completed" : "failed",
-          pane.exitCode ?? null,
-          "Adopted pane root process finished. Task delivery is a separate outcome",
-        );
-        if (reconcile) await this.store.publishResult(id, ended);
-        const final = reconcile ? ((await this.store.readResult(id)) ?? ended) : ended;
-        return { metadata, result: final, status: final.status };
-      } catch (error) {
-        if (!(error instanceof PaneGoneError))
-          return { metadata, status: "unavailable", observationError: String(error) };
-        const lost = result("lost", null, String(error));
-        if (reconcile) await this.store.publishResult(id, lost);
-        // Leave the pane free for others once the adopted job is gone.
-        if (reconcile && error instanceof JobEndedError)
-          await releasePane(await resolveExecutable("tmux"), metadata.pane).catch(() => undefined);
-        const final = reconcile ? ((await this.store.readResult(id)) ?? lost) : lost;
-        return { metadata, result: final, status: final.status };
-      }
-    }
-    if (metadata.observed) {
-      try {
-        if ((await processStartToken(metadata.observed.pid)) === metadata.observed.startToken)
-          return { metadata, status: "running" };
-      } catch {}
-      const ended = result(
-        "lost",
-        null,
-        "Observed process ended or changed identity. Exit status is unavailable (not a success " +
-          "assertion)",
-      );
-      if (reconcile) await this.store.publishResult(id, ended);
-      return { metadata, result: ended, status: "lost" };
-    }
-    if (!launch) {
-      if (
-        reconcile &&
-        Date.now() - Date.parse(metadata.createdAt) > STARTING_GRACE_MS &&
-        !(await this.ownerIsAlive(metadata))
-      ) {
-        const lost = result("lost", null, "launch metadata was never published");
-        await this.store.publishResult(id, lost);
-        return { metadata, result: (await this.store.readResult(id)) ?? lost, status: "lost" };
-      }
-      return { metadata, status: "starting" };
-    }
-    const pane = await this.backend.paneState(id, launch);
-    if (pane.exists && !pane.dead) return { metadata, launch, status: "running" };
-    await sleep(50);
-    const lateResult = await this.store.readResult(id);
-    if (lateResult) return { metadata, launch, result: lateResult, status: lateResult.status };
-    if (await this.commandProcess(id)) return { metadata, launch, status: "running" };
-    if (!reconcile) return { metadata, launch, status: "lost" };
-    const lost = result(
-      "lost",
-      null,
-      pane.dead
-        ? "tmux pane exited without a result"
-        : "owned tmux pane is missing or has a different process identity",
+    let decision = executionStep(
+      { status: "empty" },
+      {
+        type: "restore",
+        record: { metadata, launch, result: terminal },
+        reconcile,
+      },
     );
-    await this.store.publishResult(id, lost);
-    const final = (await this.store.readResult(id)) ?? lost;
-    return { metadata, launch, result: final, status: final.status };
+    const advance = (event: { type: string; [key: string]: any }) => {
+      const next = executionStep(decision.state!, event);
+      if (next.rejected) throw new Error(next.rejected);
+      decision = next;
+    };
+    for (;;) {
+      const state = decision.state!;
+      if (decision.effect === "return") {
+        return {
+          metadata,
+          ...(state.includeLaunch ? { launch } : {}),
+          ...(state.result
+            ? { result: state.result }
+            : state.candidate
+              ? {
+                  result: result(
+                    state.candidate.status,
+                    state.candidate.exitCode,
+                    state.candidate.reason,
+                  ),
+                }
+              : {}),
+          status: state.status as JobRecord["status"],
+          ...(state.observationError ? { observationError: state.observationError } : {}),
+        };
+      }
+      if (decision.effect === "publish") {
+        const candidate = result(
+          state.candidate.status,
+          state.candidate.exitCode,
+          state.candidate.reason,
+        );
+        try {
+          await this.store.publishResult(id, candidate);
+          if (state.releasePane)
+            await releasePane(await resolveExecutable("tmux"), metadata.pane!).catch(
+              () => undefined,
+            );
+          advance({
+            type: "published",
+            candidate,
+            winner: state.readWinner === false ? undefined : await this.store.readResult(id),
+          });
+        } catch (error) {
+          if (!state.publicationErrorsUnavailable) throw error;
+          advance({ type: "publication-error", reason: String(error) });
+        }
+        continue;
+      }
+      if (decision.effect === "pane") {
+        if (!metadata.pane) throw new Error("Missing pane observation identity");
+        try {
+          const tmux = await resolveExecutable("tmux");
+          const pane = await inspectPane(tmux, metadata.pane.paneId, metadata.pane.socket);
+          requireSamePane(metadata.pane, pane);
+          // A supervised adoption ends with its foreground job, and nothing is captured after.
+          if (metadata.pane.job) {
+            if (pane.dead) throw jobEnded();
+            await requireSameJob(metadata.pane);
+          }
+          let observationError: string | undefined;
+          if (reconcile) {
+            try {
+              await this.cachePane(metadata, tmux);
+            } catch (e) {
+              if (e instanceof JobEndedError) throw e;
+              observationError = String(e);
+            }
+          }
+          advance({ type: "pane", dead: pane.dead, exitCode: pane.exitCode, observationError });
+        } catch (error) {
+          advance({
+            type: "pane",
+            unknown: !(error instanceof PaneGoneError),
+            gone: error instanceof PaneGoneError,
+            jobEnded: error instanceof JobEndedError,
+            reason: String(error),
+          });
+        }
+        continue;
+      }
+      if (decision.effect === "process") {
+        if (!metadata.observed) throw new Error("Missing process observation identity");
+        let alive: boolean | undefined;
+        try {
+          alive = (await processStartToken(metadata.observed.pid)) === metadata.observed.startToken;
+        } catch {}
+        advance({ type: "process", alive });
+        continue;
+      }
+      if (decision.effect === "owner") {
+        const expired = Date.now() - Date.parse(metadata.createdAt) > STARTING_GRACE_MS;
+        advance({
+          type: "owner",
+          expired,
+          alive: reconcile && expired ? await this.ownerIsAlive(metadata) : true,
+        });
+        continue;
+      }
+      if (decision.effect === "runner") {
+        const pane = await this.backend.paneState(id, launch!);
+        advance({ type: "runner", exists: pane.exists, dead: pane.dead });
+        continue;
+      }
+      if (decision.effect === "late-result") {
+        await sleep(50);
+        advance({ type: "late-result", result: await this.store.readResult(id) });
+        continue;
+      }
+      if (decision.effect === "command-process") {
+        advance({ type: "command-process", alive: !!(await this.commandProcess(id)) });
+        continue;
+      }
+      throw new Error("Invalid execution effect");
+    }
   }
 
   async list(limit = 50, reconcile = true): Promise<JobRecord[]> {
