@@ -267,6 +267,10 @@ runtimeTests=(
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts
   subagent/native-lifecycle-machine.test.ts
+  subagent/native-lifecycle-control-machine.test.ts
+  subagent/native-lifecycle-publication-machine.test.ts
+  subagent/native-lifecycle-goal-machine.test.ts
+  subagent/native-lifecycle-observation-machine.test.ts
   subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
@@ -298,6 +302,7 @@ runtimeTests=(
   subagent/completion.test.ts
   subagent/tui-worker-jobs.test.ts
   subagent/tui-worker-protocol.test.ts
+  subagent/tui-worker-client-progress.test.ts
   subagent/managed-goal.test.ts
   subagent/tui-worker-server.test.ts
   subagent/worker-turn-machine.test.ts
@@ -330,6 +335,8 @@ runtimeTests=(
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
   subagent/tui-root-wait.test.ts
+  subagent/tui-root-progress.test.ts
+  subagent/tui-root-diagnostics.test.ts
   subagent/tui-root-observe.test.ts
   subagent/tui-root.test.ts
   subagent/tui-root-reload.test.ts

@@ -32,6 +32,7 @@ export type Facts = {
   closed?: boolean;
   reaped?: boolean;
   pending?: boolean;
+  skippedUnstarted?: boolean;
   runningCount?: number;
   chainReady?: boolean;
   resuming?: boolean;
@@ -167,7 +168,7 @@ export function step(_state: State, event: Event): Result {
   let accepted: boolean;
   switch (action) {
     case "observe":
-      accepted = !f.reaped && !f.pending;
+      accepted = !f.reaped && !f.pending && !f.skippedUnstarted;
       break;
     case "observeFailure":
       accepted = !!f.failing;

@@ -10,6 +10,33 @@ import { installQuietState } from "../shared/quiet-state.ts";
 
 const { completionWasDelivered, TuiNativeManager } = native;
 
+test("exit admission collects Goal evidence only after the original early blockers", () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  let goalReads = 0;
+  manager.goalLeftAttempt = () => {
+    goalReads++;
+    return true;
+  };
+  const child = {
+    state: "completed",
+    spec: { assignedGoal: { entryId: "goal" } },
+    report: "report",
+    terminalNotification: "report",
+  };
+  for (const [group, candidate] of [
+    [{}, { ...child, state: "running" }],
+    [{}, { ...child, reaped: true }],
+    [{}, { ...child, exited: true }],
+    [{ reaping: true }, child],
+  ])
+    assert.equal(manager.finishedWorkerCanExit(group, candidate), false);
+  assert.equal(goalReads, 0);
+  assert.equal(manager.finishedWorkerCanExit({}, { ...child, needsAttention: true }), false);
+  assert.equal(goalReads, 1);
+  assert.equal(manager.finishedWorkerCanExit({}, child), true);
+  assert.equal(goalReads, 2);
+});
+
 const activityStarts = [
   "prompt",
   "human",
