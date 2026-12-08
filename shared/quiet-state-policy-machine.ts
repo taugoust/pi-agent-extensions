@@ -1,5 +1,5 @@
 import type { QuietStateReceipt, QuietStateReceiptState, QuietUpdate } from "./quiet-state.js";
-import type { Item } from "./quiet-state-machine.js";
+import { alreadyHandled as handled, type Item } from "./quiet-state-machine.js";
 
 export type Diagnostic = {
   cause: string;
@@ -135,14 +135,6 @@ function cloneState(previous: State, event: Event): State {
 
 function latestReceipt(state: State, key: string): QuietStateReceipt | undefined {
   return state.receipts.get(key);
-}
-function handled(state: State, key: string, revision: string): boolean {
-  const receipt = state.receipts.get(key);
-  return (
-    !!receipt &&
-    (key.startsWith("guidance:") || receipt.revision === revision) &&
-    ["recorded", "delivered", "consumed"].includes(receipt.state)
-  );
 }
 function isBrokerGuidance(data: QuietUpdate): boolean {
   return !!data.guidance || (data.kind === "notification" && data.id.startsWith("guidance:"));

@@ -1,5 +1,5 @@
 import type { QuietStateReceipt } from "./quiet-state.js";
-import type { Item } from "./quiet-state-machine.js";
+import { alreadyHandled, type Item } from "./quiet-state-machine.js";
 
 /** The acknowledgement machine owns only these durable delivery maps from the Hub. */
 export type State = {
@@ -59,14 +59,6 @@ export type Result = {
   rejected?: "nothing-to-do";
 };
 
-function alreadyHandled(state: State, key: string, revision: string): boolean {
-  const receipt = state.receipts.get(key);
-  return (
-    !!receipt &&
-    (key.startsWith("guidance:") || receipt.revision === revision) &&
-    ["recorded", "delivered", "consumed"].includes(receipt.state)
-  );
-}
 function activityAlreadyRecorded(state: State, key: string, item: Item): boolean {
   const prior = state.receipts.get(key);
   return (
