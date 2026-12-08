@@ -10,20 +10,24 @@ export type Action =
   | "afterStartPromptResult"
   | "confirm"
   | "confirmPath"
+  | "confirmOutcome"
+  | "resendInitialPrompt"
   | "initialPromptReceipt"
   | "scheduleGroup"
+  | "launchContract"
   | "timeoutParentResult"
   | "timeoutManifestResult"
   | "timeoutInspectResult"
   | "expire"
   | "timeoutPath"
-  | "fail";
+  | "fail"
+  | "failurePath";
 export type State = Record<string, never>;
 export type Facts = {
   closed?: boolean;
   reaped?: boolean;
   pending?: boolean;
-  capacityAvailable?: boolean;
+  runningCount?: number;
   chainReady?: boolean;
   resuming?: boolean;
   currentAttempt?: boolean;
@@ -32,12 +36,15 @@ export type Facts = {
   reaping?: boolean;
   exited?: boolean;
   ready?: boolean;
-  correctDisposition?: boolean;
+  disposition?: string;
+  launchMode?: string;
+  contractLaunchMode?: string;
   started?: boolean;
   hasPendingPrompts?: boolean;
   assignedGoal?: boolean;
   compactBeforePrompt?: boolean;
   launching?: boolean;
+  launchRecord?: string;
   failing?: boolean;
   canRetry?: boolean;
   deadlinePassed?: boolean;
@@ -59,12 +66,15 @@ export type Facts = {
   hasWorktree?: boolean;
   queuedOk?: boolean;
   promptMatches?: boolean;
+  parentCancelledIdle?: boolean;
+  dispatchNone?: boolean;
+  readyForPrompts?: boolean;
 };
 export type Event =
   | { type: "authorize"; action: Action; facts: Facts }
   | {
       type: "scheduleCandidate";
-      facts: { closed: boolean; candidatePending: boolean; capacityAvailable: boolean };
+      facts: { closed: boolean; candidatePending: boolean; runningCount: number };
     }
   | {
       type: "scheduleChain";
@@ -109,7 +119,13 @@ export type Result =
         | "receiptAccepted"
         | "receiptUndecided"
         | "scheduleGroup"
-        | "skipGroup";
+        | "skipGroup"
+        | "rejectContract"
+        | "unstartedFailure"
+        | "confirmed"
+        | "resendPrompt"
+        | "retainPrompt";
+      childState?: "failed";
     }
   | { accepted: false; reason: string };
 
@@ -117,8 +133,7 @@ export type Result =
 export function step(_state: State, event: Event): Result {
   if (event.type === "scheduleCandidate") {
     const f = event.facts;
-    const decision =
-      f.closed || !f.candidatePending || !f.capacityAvailable ? "continue" : "launch";
+    const decision = f.closed || !f.candidatePending || f.runningCount >= 4 ? "continue" : "launch";
     return { accepted: true, decision };
   }
   if (event.type === "scheduleChain") {
@@ -151,7 +166,13 @@ export function step(_state: State, event: Event): Result {
       accepted = !!f.noEffect;
       break;
     case "startPrompt":
-      accepted = !f.closed && !f.canceled && !!f.ready && !!f.correctDisposition;
+      accepted =
+        !f.closed &&
+        !f.canceled &&
+        !!f.ready &&
+        (f.launchMode === "guard-only"
+          ? f.disposition === "guard-only"
+          : f.disposition === "native");
       break;
     case "sendPromptsAfterStart":
       accepted =
@@ -161,7 +182,9 @@ export function step(_state: State, event: Event): Result {
         !f.reaped &&
         !f.exited &&
         !!f.ready &&
-        !!f.correctDisposition;
+        (f.launchMode === "guard-only"
+          ? f.disposition === "guard-only"
+          : f.disposition === "native");
       break;
     case "sendPromptsAfterStartWrapper":
       accepted = true;
@@ -173,8 +196,11 @@ export function step(_state: State, event: Event): Result {
       accepted = !!f.launching && !f.failing;
       break;
     case "confirmPath":
+    case "confirmOutcome":
+    case "resendInitialPrompt":
     case "initialPromptReceipt":
     case "scheduleGroup":
+    case "launchContract":
     case "timeoutParentResult":
     case "timeoutManifestResult":
     case "timeoutInspectResult":
@@ -194,7 +220,7 @@ export function step(_state: State, event: Event): Result {
       break;
   }
   if (!accepted)
-    return { accepted: false, reason: `Native launch action is not authorized: ${action}` };
+    return { accepted: false, reason: `Native launch action ${action} is not authorized.` };
   if (action === "observeFailure")
     return { accepted: true, decision: f.canRetry ? "retryFailure" : "return" };
   if (action === "confirmPath")
@@ -207,6 +233,22 @@ export function step(_state: State, event: Event): Result {
           : f.processGone && f.epochDifferent
             ? "adopt"
             : "retain",
+    };
+  if (action === "confirmOutcome")
+    return f.started
+      ? { accepted: true, decision: "confirmed" }
+      : { accepted: true, decision: "unstartedFailure", childState: "failed" };
+  if (action === "resendInitialPrompt")
+    return {
+      accepted: true,
+      decision:
+        !f.parentCancelledIdle &&
+        f.launchRecord === "launching" &&
+        f.dispatchNone &&
+        f.readyForPrompts &&
+        !f.canceled
+          ? "resendPrompt"
+          : "retainPrompt",
     };
   if (action === "initialPromptReceipt")
     return {
@@ -221,9 +263,19 @@ export function step(_state: State, event: Event): Result {
     return {
       accepted: true,
       decision:
-        !f.reapReserved && !f.canceled && f.ready && f.correctDisposition
+        !f.reapReserved &&
+        !f.canceled &&
+        f.ready &&
+        (f.launchMode === "guard-only"
+          ? f.disposition === "guard-only"
+          : f.disposition === "native")
           ? "scheduleGroup"
           : "skipGroup",
+    };
+  if (action === "launchContract")
+    return {
+      accepted: true,
+      decision: f.contractLaunchMode === f.launchMode ? "launch" : "rejectContract",
     };
   if (action === "timeoutParentResult")
     return {

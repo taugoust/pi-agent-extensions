@@ -3283,14 +3283,21 @@ export class TuiNativeManager {
         }
       }
       // Only a missing receipt allows a resend. A queued prompt is already owned by the worker.
-      if (
-        state.parentCancelledIdle !== true &&
-        c.launch?.rec === "launching" &&
-        dispatch === "none" &&
-        state.readyForPrompts &&
-        !g.cancelled
-      )
-        await this.startPrompt(g, c, m);
+      const resendPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "resendInitialPrompt",
+          facts: {
+            parentCancelledIdle: state.parentCancelledIdle === true,
+            launchRecord: c.launch?.rec,
+            dispatchNone: dispatch === "none",
+            readyForPrompts: state.readyForPrompts,
+            canceled: g.cancelled,
+          },
+        },
+      );
+      if (resendPolicy.decision === "resendPrompt") await this.startPrompt(g, c, m);
     } catch (error) {
       this.invalidateVerification(
         c,
@@ -3543,8 +3550,8 @@ export class TuiNativeManager {
               reaped: c.reaped,
               exited: c.exited,
               ready: this.ready(),
-              correctDisposition:
-                this.disposition() === (g.launchMode === "guard-only" ? "guard-only" : "native"),
+              disposition: this.disposition(),
+              launchMode: g.launchMode,
             },
           },
         )
@@ -3643,8 +3650,16 @@ export class TuiNativeManager {
     }
     if (launch === c.launch) return dispatch;
     setLaunchRecord(c, launch);
-    if (!c.started) {
-      c.state = "failed";
+    const confirmOutcome = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "confirmOutcome",
+        facts: { started: c.started },
+      },
+    );
+    if (confirmOutcome.decision === "unstartedFailure") {
+      c.state = confirmOutcome.childState ?? "failed";
       c.error = "The previous launch ended without dispatching its prompt";
       if (!observationOnly) this.save(g);
       return dispatch;
@@ -3684,8 +3699,8 @@ export class TuiNativeManager {
           closed: this.closed || this.reapReserved,
           canceled: g.cancelled,
           ready: this.ready(),
-          correctDisposition:
-            this.disposition() === (g.launchMode === "guard-only" ? "guard-only" : "native"),
+          disposition: this.disposition(),
+          launchMode: g.launchMode,
           assignedGoal: !!c.spec.assignedGoal,
           compactBeforePrompt: c.compactBeforePrompt,
         },
@@ -3772,12 +3787,10 @@ export class TuiNativeManager {
         for (const c of g.children) await this.observe(g, c);
         for (const c of g.children) await this.exitFinishedWorker(g, c);
         let launchReady = false;
-        let launchDispositionMatches = false;
+        let launchDisposition: Disposition | undefined;
         if (!this.reapReserved && !g.cancelled) {
           launchReady = this.ready();
-          if (launchReady)
-            launchDispositionMatches =
-              this.disposition() === (g.launchMode === "guard-only" ? "guard-only" : "native");
+          if (launchReady) launchDisposition = this.disposition();
         }
         const groupLaunchPolicy = nativeLaunchPolicy(
           {},
@@ -3788,7 +3801,8 @@ export class TuiNativeManager {
               reapReserved: this.reapReserved,
               canceled: g.cancelled,
               ready: launchReady,
-              correctDisposition: launchDispositionMatches,
+              disposition: launchDisposition,
+              launchMode: g.launchMode,
             },
           },
         );
@@ -3804,7 +3818,7 @@ export class TuiNativeManager {
                 facts: {
                   closed: this.closed || this.reapReserved,
                   candidatePending: c.state === "pending",
-                  capacityAvailable: running < 4,
+                  runningCount: running,
                 },
               },
             );
@@ -3855,7 +3869,15 @@ export class TuiNativeManager {
             try {
               const existing = g.children.map((child) => this.manifest(child)).find(Boolean);
               const contract = tuiWorkerLaunchContract(this.disposition());
-              if (contract.launchMode !== g.launchMode)
+              const contractPolicy = nativeLaunchPolicy(
+                {},
+                {
+                  type: "authorize",
+                  action: "launchContract",
+                  facts: { contractLaunchMode: contract.launchMode, launchMode: g.launchMode },
+                },
+              );
+              if (contractPolicy.decision === "rejectContract")
                 throw new Error("Current launcher does not match retained group authority");
               g.launcher = contract.launcher; // disk executable paths never authorize new launches
               const roleModel = this.resolveRoleModel(c.spec.model);

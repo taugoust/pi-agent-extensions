@@ -14,17 +14,38 @@ test("schedule candidate selects continue or launch", () => {
       {},
       {
         type: "scheduleCandidate",
-        facts: { closed: false, candidatePending: true, capacityAvailable: true },
+        facts: { closed: false, candidatePending: true, runningCount: 0 },
       },
     ).decision,
     "launch",
   );
   for (const facts of [
-    { closed: true, candidatePending: true, capacityAvailable: true },
-    { closed: false, candidatePending: false, capacityAvailable: true },
-    { closed: false, candidatePending: true, capacityAvailable: false },
+    { closed: true, candidatePending: true, runningCount: 0 },
+    { closed: false, candidatePending: false, runningCount: 0 },
+    { closed: false, candidatePending: true, runningCount: 4 },
   ])
     assert.equal(step({}, { type: "scheduleCandidate", facts }).decision, "continue");
+  assert.equal(
+    step(
+      {},
+      {
+        type: "scheduleCandidate",
+        facts: { closed: false, candidatePending: true, runningCount: 3 },
+      },
+    ).decision,
+    "launch",
+  );
+  for (const overCapacity of [4, 5])
+    assert.equal(
+      step(
+        {},
+        {
+          type: "scheduleCandidate",
+          facts: { closed: false, candidatePending: true, runningCount: overCapacity },
+        },
+      ).decision,
+      "continue",
+    );
 });
 
 test("chain scheduling preserves active, skipped and launch branches", () => {
@@ -81,7 +102,7 @@ test("unstarted relaunch requires proof that launch had no effect", () => {
 });
 
 test("initial prompt requires a ready manager and matching disposition", () => {
-  const ready = { ready: true, correctDisposition: true };
+  const ready = { ready: true, launchMode: "guard-only", disposition: "guard-only" };
   allowed("startPrompt", ready);
   assert.equal(
     step({}, { type: "authorize", action: "startPrompt", facts: ready }).decision,
@@ -113,7 +134,7 @@ test("initial prompt requires a ready manager and matching disposition", () => {
     { ...ready, closed: true },
     { ...ready, canceled: true },
     { ...ready, ready: false },
-    { ...ready, correctDisposition: false },
+    { ...ready, disposition: "native" },
   ])
     refused("startPrompt", facts);
 });
@@ -146,7 +167,8 @@ test("after-start receipt selects failure, retention and running branches", () =
 test("after-start dispatch requires active manager and matching disposition", () => {
   const ready = {
     ready: true,
-    correctDisposition: true,
+    launchMode: "none",
+    disposition: "native",
   };
   allowed("sendPromptsAfterStart", ready);
   for (const facts of [
@@ -156,7 +178,7 @@ test("after-start dispatch requires active manager and matching disposition", ()
     { ...ready, reaped: true },
     { ...ready, exited: true },
     { ...ready, ready: false },
-    { ...ready, correctDisposition: false },
+    { ...ready, disposition: "guard-only" },
   ])
     refused("sendPromptsAfterStart", facts);
 });
@@ -165,16 +187,73 @@ test("refresh group launch gate requires capacity lease, readiness and launcher 
   const decide = (facts: Facts) =>
     step({}, { type: "authorize", action: "scheduleGroup", facts }).decision;
   assert.equal(
-    decide({ reapReserved: false, canceled: false, ready: true, correctDisposition: true }),
+    decide({
+      reapReserved: false,
+      canceled: false,
+      ready: true,
+      launchMode: "guard-only",
+      disposition: "guard-only",
+    }),
+    "scheduleGroup",
+  );
+  assert.equal(
+    decide({
+      reapReserved: false,
+      canceled: false,
+      ready: true,
+      launchMode: "none",
+      disposition: "native",
+    }),
     "scheduleGroup",
   );
   for (const facts of [
-    { reapReserved: true, canceled: false, ready: true, correctDisposition: true },
-    { reapReserved: false, canceled: true, ready: true, correctDisposition: true },
-    { reapReserved: false, canceled: false, ready: false, correctDisposition: true },
-    { reapReserved: false, canceled: false, ready: true, correctDisposition: false },
+    { reapReserved: true, canceled: false, ready: true, launchMode: "none", disposition: "native" },
+    { reapReserved: false, canceled: true, ready: true, launchMode: "none", disposition: "native" },
+    {
+      reapReserved: false,
+      canceled: false,
+      ready: false,
+      launchMode: "none",
+      disposition: "native",
+    },
+    {
+      reapReserved: false,
+      canceled: false,
+      ready: true,
+      launchMode: "guard-only",
+      disposition: "native",
+    },
+    {
+      reapReserved: false,
+      canceled: false,
+      ready: true,
+      launchMode: "none",
+      disposition: "guard-only",
+    },
+    {
+      reapReserved: false,
+      canceled: false,
+      ready: true,
+      launchMode: "none",
+      disposition: "unavailable",
+    },
   ])
     assert.equal(decide(facts), "skipGroup");
+});
+
+test("launch contract selection compares reducer inputs", () => {
+  const decide = (contractLaunchMode: string, launchMode: string) =>
+    step(
+      {},
+      {
+        type: "authorize",
+        action: "launchContract",
+        facts: { contractLaunchMode, launchMode },
+      },
+    ).decision;
+  assert.equal(decide("guard-only", "guard-only"), "launch");
+  assert.equal(decide("none", "none"), "launch");
+  assert.equal(decide("none", "guard-only"), "rejectContract");
 });
 
 test("confirm selection preserves legacy, dispatched, adoption and retain branches", () => {
@@ -189,6 +268,83 @@ test("confirm selection preserves legacy, dispatched, adoption and retain branch
   assert.equal(
     decide({ legacy: false, dispatchDispatched: false, processGone: false, epochDifferent: true }),
     "retain",
+  );
+});
+
+test("observe selects initial prompt resend only with matching uncommitted evidence", () => {
+  const decide = (facts: Facts) =>
+    step({}, { type: "authorize", action: "resendInitialPrompt", facts }).decision;
+  assert.equal(
+    decide({
+      parentCancelledIdle: false,
+      launchRecord: "launching",
+      dispatchNone: true,
+      readyForPrompts: true,
+      canceled: false,
+    }),
+    "resendPrompt",
+  );
+  for (const facts of [
+    {
+      parentCancelledIdle: true,
+      launchRecord: "launching",
+      dispatchNone: true,
+      readyForPrompts: true,
+      canceled: false,
+    },
+    {
+      parentCancelledIdle: false,
+      launchRecord: "started",
+      dispatchNone: true,
+      readyForPrompts: true,
+      canceled: false,
+    },
+    {
+      parentCancelledIdle: false,
+      launchRecord: "failed",
+      dispatchNone: true,
+      readyForPrompts: true,
+      canceled: false,
+    },
+    {
+      parentCancelledIdle: false,
+      launchRecord: "launching",
+      dispatchNone: false,
+      readyForPrompts: true,
+      canceled: false,
+    },
+    {
+      parentCancelledIdle: false,
+      launchRecord: "launching",
+      dispatchNone: true,
+      readyForPrompts: false,
+      canceled: false,
+    },
+    {
+      parentCancelledIdle: false,
+      launchRecord: "launching",
+      dispatchNone: true,
+      readyForPrompts: true,
+      canceled: true,
+    },
+  ])
+    assert.equal(decide(facts), "retainPrompt");
+});
+
+test("confirm outcome selects unstarted failure or started continuation", () => {
+  const unstarted = step(
+    {},
+    {
+      type: "authorize",
+      action: "confirmOutcome",
+      facts: { started: false },
+    },
+  );
+  assert.equal(unstarted.decision, "unstartedFailure");
+  assert.equal(unstarted.childState, "failed");
+  assert.equal(
+    step({}, { type: "authorize", action: "confirmOutcome", facts: { started: true } }).decision,
+    "confirmed",
   );
 });
 
