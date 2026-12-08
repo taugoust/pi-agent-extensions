@@ -861,6 +861,59 @@ test("deliberate prompts and explicit compaction use existing continuation polic
   );
   assert.equal(apply(s, { type: "compact-begin" }).state.control.compactedPromptGeneration, 0);
 });
+for (const configured of [false, true])
+  for (const force of [false, true])
+    for (const openDispatch of [false, true]) {
+      test(`reap verification preflight ${configured} ${force} ${openDispatch}`, () => {
+        const s = state();
+        const event: WorkerTurnEvent = {
+          type: "reap-verification",
+          stage: "begin",
+          configured,
+          force,
+          openDispatch,
+        };
+        if (openDispatch) {
+          refused(s, event, "verification_cleanup_incomplete");
+          return;
+        }
+        assert.deepEqual(apply(s, event).effects, [
+          {
+            type: "reap-verification",
+            action: configured && !force ? "observe-current" : "cleanup",
+          },
+        ]);
+      });
+    }
+for (const stage of ["current", "joined", "checked"] as const)
+  for (const passed of [false, true])
+    for (const flight of [false, true]) {
+      test(`reap verification ordering ${stage} ${passed} ${flight}`, () => {
+        const s = state();
+        const event: WorkerTurnEvent = { type: "reap-verification", stage, passed, flight };
+        if (stage === "checked" && !passed) {
+          refused(s, event, "unavailable");
+          return;
+        }
+        const actions =
+          stage === "current"
+            ? passed
+              ? ["cleanup"]
+              : [...(flight ? ["join"] : []), "observe-joined"]
+            : stage === "joined"
+              ? [...(!passed ? ["run"] : []), "observe-checked"]
+              : ["cleanup"];
+        const result = apply(s, event);
+        assert.deepEqual(result.state, s);
+        assert.deepEqual(
+          result.effects,
+          actions.map((action) => ({
+            type: "reap-verification",
+            action,
+          })),
+        );
+      });
+    }
 test("shutdown is idempotent and only a healthy lock holder publishes closing", () => {
   const s = apply(state(), { type: "shutdown" }).state;
   assert.equal(workerTurnSealed(s), true);

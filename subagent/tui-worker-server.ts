@@ -1227,58 +1227,8 @@ export class TuiWorkerServer {
         );
       return accepted;
     }
-    if (r.operation === "prepare_reap" && this.hasOpenVerificationDispatch())
-      return fail(
-        "verification_cleanup_incomplete",
-        "Unresolved verification dispatch/evidence blocks recursive reap. Recover the supervised " +
-          "job output before removing its worker",
-      );
-    if (r.operation === "prepare_reap" && r.force !== true && this.manifest.verification?.length) {
-      const current = currentVerification(
-        this.state.verification,
-        this.verificationIdentity(),
-        this.manifest.verification,
-      );
-      if (
-        !this.verificationPolicy(
-          { type: "flight", action: "reap-current" },
-          current,
-        ).effects.includes("passed")
-      ) {
-        if (this.verificationFlight) await this.verificationFlight;
-        const fresh = currentVerification(
-          this.state.verification,
-          this.verificationIdentity(),
-          this.manifest.verification,
-        );
-        if (
-          !this.verificationPolicy({ type: "flight", action: "passed" }, fresh).effects.includes(
-            "passed",
-          )
-        ) {
-          try {
-            await this.verify();
-          } catch {
-            /* Fail closed below; preserve controller and evidence. */
-          }
-        }
-        if (
-          !this.verificationPolicy(
-            { type: "flight", action: "passed" },
-            currentVerification(
-              this.state.verification,
-              this.verificationIdentity(),
-              this.manifest.verification,
-            ),
-          ).effects.includes("passed")
-        )
-          return fail(
-            "unavailable",
-            "Current configured verification has not passed. Worker retained",
-          );
-      }
-    }
-    if (r.operation === "prepare_reap") return await this.prepareReap(r, receiptKey, digest);
+    if (r.operation === "prepare_reap")
+      return await this.prepareVerifiedReap(r, receiptKey, digest);
     // Persist intent before side effects. A lost post-dispatch write is explicitly ambiguous.
     this.recordReceipt(receiptKey, digest);
     this.persist();
@@ -1686,6 +1636,70 @@ export class TuiWorkerServer {
     } finally {
       signal?.removeEventListener("abort", abort);
     }
+  }
+  private async prepareVerifiedReap(
+    r: TuiWorkerRequest,
+    receiptKey: string,
+    digest: string,
+  ): Promise<TuiWorkerResponse> {
+    type Preflight = Extract<WorkerTurnEvent, { type: "reap-verification" }>;
+    const advance = async (event: Preflight): Promise<TuiWorkerResponse> => {
+      const result = this.turn(event);
+      if (!result.accepted)
+        return this.response(r, { ok: false, code: result.code, message: result.reason });
+      for (const effect of result.effects) {
+        if (effect.type !== "reap-verification") continue;
+        switch (effect.action) {
+          case "join":
+            await this.verificationFlight;
+            break;
+          case "run":
+            try {
+              await this.verify();
+            } catch {
+              /* Final observed verification evidence decides whether cleanup may continue. */
+            }
+            break;
+          case "cleanup":
+            return await this.prepareReap(r, receiptKey, digest);
+          case "observe-current":
+          case "observe-joined":
+          case "observe-checked": {
+            const current = currentVerification(
+              this.state.verification,
+              this.verificationIdentity(),
+              this.manifest.verification!,
+            );
+            const passed = this.verificationPolicy(
+              {
+                type: "flight",
+                action: effect.action === "observe-current" ? "reap-current" : "passed",
+              },
+              current,
+            ).effects.includes("passed");
+            return await advance({
+              type: "reap-verification",
+              stage:
+                effect.action === "observe-current"
+                  ? "current"
+                  : effect.action === "observe-joined"
+                    ? "joined"
+                    : "checked",
+              passed,
+              flight: !!this.verificationFlight,
+            });
+          }
+        }
+      }
+      throw new Error("Missing reap preflight effect");
+    };
+    return await advance({
+      type: "reap-verification",
+      stage: "begin",
+      openDispatch: this.hasOpenVerificationDispatch(),
+      configured: !!this.manifest.verification?.length,
+      force: r.force === true,
+    });
   }
   private async prepareReap(
     r: TuiWorkerRequest,
