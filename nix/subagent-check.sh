@@ -265,6 +265,10 @@ runtimeTests=(
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts
   subagent/native-lifecycle-machine.test.ts
+  subagent/native-lifecycle-control-machine.test.ts
+  subagent/native-lifecycle-publication-machine.test.ts
+  subagent/native-lifecycle-goal-machine.test.ts
+  subagent/native-lifecycle-observation-machine.test.ts
   subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
