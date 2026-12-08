@@ -1,3 +1,13 @@
+import {
+  step,
+  TERMINAL_CHOICE,
+  OTHER_CHOICE,
+  CANCEL_CHOICE,
+  type PaseoState,
+  type Event,
+  type Connection,
+} from "./arbitration-machine.ts";
+
 const PASEO_REMOTE_UI_KEY = "__piPaseoRemoteUiV1";
 
 export interface PaseoQuestionOption {
@@ -46,10 +56,6 @@ type PaseoRemoteUi = {
   ): Promise<string | undefined>;
 };
 
-const TERMINAL_CHOICE = "Answer in terminal";
-const OTHER_CHOICE = "Other (write an answer)";
-const CANCEL_CHOICE = "Cancel questionnaire";
-
 function getRemoteUi(): PaseoRemoteUi | null | undefined {
   const bridge = (globalThis as Record<string, unknown>)[PASEO_REMOTE_UI_KEY] as
     | PaseoRemoteUi
@@ -64,17 +70,12 @@ function getRemoteUi(): PaseoRemoteUi | null | undefined {
   }
 }
 
-function unavailableReply(bridge: PaseoRemoteUi, signal?: AbortSignal): PaseoQuestionnaireOutcome {
-  // Losing the daemon is not a user cancellation: the existing terminal UI
-  // remains usable and must not abort the model's tool execution.
-  if (!signal?.aborted) {
-    try {
-      if (!bridge.isConnected()) return { kind: "terminal" };
-    } catch {
-      /* Preserve explicit failure behavior. */
-    }
+function connection(bridge: PaseoRemoteUi): Connection {
+  try {
+    return bridge.isConnected() ? "connected" : "disconnected";
+  } catch {
+    return "unknown";
   }
-  return { kind: "cancelled" };
 }
 
 function optionChoice(option: PaseoQuestionOption, index: number): string {
@@ -106,77 +107,72 @@ export async function answerQuestionnaireInPaseo(
   toolCallId?: string,
 ): Promise<PaseoQuestionnaireOutcome | null> {
   const bridge = getRemoteUi();
-  if (bridge === null) return null;
-  if (bridge === undefined) return { kind: "cancelled" };
-
-  const answers: PaseoAnswer[] = [];
-  for (const [questionIndex, question] of questions.entries()) {
-    if (signal?.aborted) return { kind: "cancelled" };
-    const optionChoices = question.options.map(optionChoice);
-    const hasInput = typeof bridge.input === "function";
-    const canInput = question.allowOther !== false && hasInput;
-    const settings: RemoteQuestionnaireSettings = {
-      signal,
-      ...(toolCallId
-        ? {
-            paseoQuestionnaire: {
-              v: 1 as const,
-              toolCallId,
-              index: questionIndex,
-              input: hasInput,
-            },
-          }
-        : {}),
-    };
-    const choices = [
-      ...optionChoices,
-      ...(canInput ? [OTHER_CHOICE] : []),
-      TERMINAL_CHOICE,
-      CANCEL_CHOICE,
-    ];
-    let choice: string | undefined;
-    try {
-      choice = await bridge.select(
-        questionTitle(question, questionIndex, questions.length),
-        choices,
-        settings,
-      );
-    } catch {
-      return { kind: "cancelled" };
-    }
-
-    if (signal?.aborted) return { kind: "cancelled" };
-    if (choice === TERMINAL_CHOICE) return { kind: "terminal" };
-    if (choice === undefined) return unavailableReply(bridge, signal);
-    if (choice === CANCEL_CHOICE) return { kind: "cancelled", byUser: true };
-    if (choice === OTHER_CHOICE && canInput) {
-      let value: string | undefined;
+  let state: PaseoState = {
+    kind: "paseo",
+    phase: "created",
+    questions,
+    answers: [],
+    index: 0,
+    hasInput: false,
+  };
+  let transition = step(state, {
+    type: "bridge",
+    availability: bridge === null ? "absent" : bridge === undefined ? "unknown" : "connected",
+    hasInput: typeof bridge?.input === "function",
+    aborted: signal?.aborted === true,
+  });
+  while (true) {
+    state = transition.state as PaseoState;
+    for (const effect of transition.effects) {
+      if (effect.type === "remote-complete") return effect.outcome;
+      if (effect.type !== "select" && effect.type !== "input") continue;
+      const question = questions[effect.index];
+      const hasInput =
+        effect.type === "select" ? typeof bridge?.input === "function" : state.hasInput;
+      const settings: RemoteQuestionnaireSettings = {
+        signal,
+        ...(toolCallId
+          ? { paseoQuestionnaire: { v: 1, toolCallId, index: effect.index, input: hasInput } }
+          : {}),
+      };
+      let event: Event;
       try {
-        value = await bridge.input!(
-          questionTitle(question, questionIndex, questions.length),
-          "Type your answer",
-          settings,
-        );
+        if (effect.type === "select") {
+          const choices = [
+            ...question.options.map(optionChoice),
+            ...(question.allowOther !== false && hasInput ? [OTHER_CHOICE] : []),
+            TERMINAL_CHOICE,
+            CANCEL_CHOICE,
+          ];
+          const choice = await bridge!.select(
+            questionTitle(question, effect.index, questions.length),
+            choices,
+            settings,
+          );
+          event = {
+            type: "choice",
+            choice,
+            hasInput,
+            aborted: signal?.aborted === true,
+            connection: choice === undefined && !signal?.aborted ? connection(bridge!) : "unknown",
+          };
+        } else {
+          const value = await bridge!.input!(
+            questionTitle(question, effect.index, questions.length),
+            "Type your answer",
+            settings,
+          );
+          event = {
+            type: "input",
+            value,
+            aborted: signal?.aborted === true,
+            connection: value === undefined && !signal?.aborted ? connection(bridge!) : "unknown",
+          };
+        }
       } catch {
-        return { kind: "cancelled" };
+        event = { type: "transport-error" };
       }
-      if (signal?.aborted) return { kind: "cancelled" };
-      if (value === undefined) return unavailableReply(bridge, signal);
-      if (!value.trim()) return { kind: "cancelled" };
-      answers.push({ id: question.id, value, label: value, wasCustom: true });
-      continue;
+      transition = step(state, event);
     }
-    const optionIndex = optionChoices.indexOf(choice);
-    if (optionIndex < 0) return { kind: "cancelled" };
-    const option = question.options[optionIndex];
-    answers.push({
-      id: question.id,
-      value: option.value,
-      label: option.label,
-      wasCustom: false,
-      index: optionIndex + 1,
-    });
   }
-
-  return { kind: "answered", answers };
 }

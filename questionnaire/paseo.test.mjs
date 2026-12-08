@@ -199,6 +199,16 @@ test(
   },
 );
 
+test("an empty connected remote questionnaire is already answered even if aborted", async () => {
+  bridge(async () => assert.fail("empty questionnaire must not open a card"));
+  const controller = new AbortController();
+  controller.abort();
+  assert.deepEqual(await answerQuestionnaireInPaseo([], controller.signal), {
+    kind: "answered",
+    answers: [],
+  });
+});
+
 test("missing or disconnected bridge remains a terminal-only path", async () => {
   assert.equal(await answerQuestionnaireInPaseo([question]), null);
   globalThis[key] = {
