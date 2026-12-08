@@ -67,6 +67,30 @@ function fixture() {
   return { registry, executor, calls, saves, create, act, launches: () => launches };
 }
 
+test("pending pause retains clear authority and accepts exact stopped proof", async () => {
+  const f = fixture();
+  await f.create("Preserve parent history");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  f.executor.observe = async () => ({ status: "cleared" });
+  const registry = new DelegatedGoalRegistry("parent", f.executor, () => {}, state, {
+    initial: [
+      {
+        requestId: "pause",
+        action: "goals.pause",
+        entryId: entry.id,
+        expectedEntryRevision: entry.revision,
+      },
+    ],
+    save() {},
+  });
+  await registry.refresh();
+  assert.equal(registry.snapshot().entries[0].status, "paused");
+  assert.equal(registry.blockedReason(entry.id), null);
+  assert.ok(f.calls.includes(`verified-stopped:${entry.id}`));
+});
+
 test(
   "parent completes a verified paused child without resuming it and completion survives " +
     "reload",

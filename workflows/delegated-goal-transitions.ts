@@ -1,0 +1,606 @@
+import type {
+  DelegatedGoalEntry,
+  DelegatedGoalRequest,
+  DelegatedGoalObservation,
+  DelegatedGoalChild,
+  DelegatedGoals,
+} from "./delegated-goals.ts";
+import { MAX_GOAL_PRS, normalizeGoalChecks, normalizeGoalPrs } from "./goal/prs.ts";
+import {
+  createGoalRecord,
+  goalControlFingerprint,
+  isFinalGoalStatus,
+  mergeGoalChecklist,
+  resolveGoalTransitionStatus,
+  type GoalStatus,
+} from "../shared/goal-model.ts";
+import {
+  emptyGoalStory,
+  recordGoalEvent,
+  validateGoalStory,
+  mergeGoalStory,
+  type GoalTimelineKind,
+} from "./goal-story.ts";
+import {
+  validateGoalPlanning,
+  pruneGoalDependencies,
+  setGoalDependencies,
+  addGoalBlocker,
+  clearGoalBlocker,
+  goalPlanningFields,
+  type GoalPlanning,
+} from "./goal-planning.ts";
+import { validateGoalDiagnostics, type GoalDiagnostics } from "./goal-diagnostics.ts";
+import { validateGoalReview, mergeGoalReview, type GoalReviewReference } from "./goal-review.ts";
+import {
+  validateGoalLimitOverrides,
+  type GoalContinuationLimits,
+} from "../shared/delegated-goal-policy.ts";
+import { completionSummaryRejection } from "./goal/completion-summary.ts";
+import { savedGoalTaskText, mutateSavedGoalTasks } from "./saved-goal-tasks.ts";
+
+const MAX_GOAL_ENTRIES = 1000;
+const MAX_GOAL_TASKS = 50;
+const MAX_OBJECTIVE_LENGTH = 4000;
+const MAX_ID_LENGTH = 128;
+const MAX_MODEL_LENGTH = 512;
+const MAX_SUMMARY_LENGTH = 6000;
+const MAX_WAITING_LENGTH = 1000;
+const MAX_TOKEN_BUDGET = 1_000_000;
+const MAX_COMPLETION_REQUEST_BYTES = 48 * 1024;
+const MAX_TASK_EVIDENCE_BYTES = 1000;
+const GOAL_STATUSES = [
+  "paused",
+  "active",
+  "blocked",
+  "usage_limited",
+  "budget_limited",
+  "complete",
+  "cleared",
+];
+const TASK_STATUSES = ["pending", "in_progress", "completed", "blocked"];
+const PAUSE_OR_RESUME = ["goals.pause", "goals.resume"];
+const FINAL_GOAL_ACTIONS = ["goals.reference", "goals.blocker.clear"];
+
+/** Fields a child observation overwrites on its registry entry. */
+export const OBSERVED_FIELDS = [
+  "status",
+  "tasks",
+  "tokensUsed",
+  "automaticTurns",
+  "noProgressTurns",
+  "summary",
+  "waiting",
+  "diagnostics",
+  "prs",
+  "checks",
+] as const;
+type ObservedField = (typeof OBSERVED_FIELDS)[number];
+/** Pause decides the status itself. */
+export const PAUSE_OBSERVED_FIELDS = OBSERVED_FIELDS.filter((key) => key !== "status");
+
+/** Request fields every action accepts. */
+const BASE_REQUEST_FIELDS = [
+  "operation",
+  "sessionId",
+  "serviceEpoch",
+  "requestId",
+  "action",
+  "expectedGoalId",
+];
+const CREATE_REQUEST_FIELDS = [
+  "expectedRegistryRevision",
+  "objective",
+  "tokenBudget",
+  "continuationLimits",
+  "initialTasks",
+  "initialPrs",
+];
+const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
+  ["goals.edit", ["objective", "tokenBudget", "continuationLimits"]],
+  ["goals.limits", ["tokenBudget", "continuationLimits"]],
+  ["goals.add_task", ["text"]],
+  ["goals.tasks", ["taskEdits", "removeTaskIds"]],
+  ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
+  ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
+  ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
+]);
+const EVENT_KINDS = new Map<string, GoalTimelineKind>([
+  ["goals.create", "created"],
+  ["goals.start", "started"],
+  ["goals.resume", "resumed"],
+  ["goals.edit", "edited"],
+  ["goals.limits", "edited"],
+  ["goals.clear", "cleared"],
+  ["goals.complete", "completed"],
+  ["goals.add_task", "task"],
+  ["goals.tasks", "edited"],
+  ["goals.reference", "edited"],
+  ["goals.dependencies", "edited"],
+  ["goals.blocker.add", "edited"],
+  ["goals.blocker.clear", "edited"],
+]);
+
+export type MutationFacts = { ids: string[]; now: number };
+const copy = <T>(value: T): T => structuredClone(value);
+const isPositiveInteger = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 1;
+const isCount = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+const isLinkId = (id: unknown) =>
+  typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
+
+function consumeId(facts: MutationFacts): string {
+  const id = facts.ids.shift();
+  if (!id) throw new Error("Missing delegated goal identity");
+  return id;
+}
+
+function goalRecord(entry: DelegatedGoalEntry) {
+  const waiting = entry.waiting
+    ? { reason: entry.waiting, resumeAt: entry.diagnostics?.waitDeadline ?? undefined }
+    : undefined;
+  return {
+    id: entry.id,
+    text: entry.text,
+    status: entry.status,
+    tasks: entry.tasks,
+    tokensUsed: entry.tokensUsed,
+    tokenBudget: entry.tokenBudget ?? undefined,
+    tokenBudgetExplicit: entry.tokenBudget !== null,
+    continuationLimits: entry.continuationLimits,
+    waiting,
+  };
+}
+export function controlFingerprint(entry: DelegatedGoalEntry) {
+  const record = goalControlFingerprint(goalRecord(entry));
+  return JSON.stringify([record, entry.child, entry.story?.questions, entry.planning]);
+}
+export function nextStatus(entry: DelegatedGoalEntry, status: GoalStatus) {
+  return resolveGoalTransitionStatus(goalRecord(entry), status);
+}
+export function bumpPolicyRevision(entry: DelegatedGoalEntry) {
+  entry.policyRevision = (entry.policyRevision ?? 1) + 1;
+}
+function checklist(
+  previous: DelegatedGoalEntry["tasks"],
+  additions: string[],
+  facts: MutationFacts,
+) {
+  const pending = additions.map((text) => ({
+    text: savedGoalTaskText(text),
+    status: "pending" as const,
+  }));
+  return mergeGoalChecklist(previous, pending, [], () => consumeId(facts)).map((task) => ({
+    ...task,
+    id: task.id!,
+  }));
+}
+function objective(value: unknown, max: number) {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > max) {
+    throw new Error(`Expected text of 1–${max} characters`);
+  }
+  return value.trim();
+}
+export function budget(value: unknown) {
+  const inRange =
+    Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= MAX_TOKEN_BUDGET;
+  if (value !== undefined && !inRange) throw new Error("Invalid token budget");
+  return value as number | undefined;
+}
+
+export function allowedRequestFields(action: string): string[] {
+  const planning = goalPlanningFields(action);
+  if (action === "goals.create")
+    return [...BASE_REQUEST_FIELDS, ...CREATE_REQUEST_FIELDS, ...planning];
+  const revisionField =
+    action === "goals.limits" ? "expectedPolicyRevision" : "expectedEntryRevision";
+  return [
+    ...BASE_REQUEST_FIELDS,
+    revisionField,
+    ...(ACTION_REQUEST_FIELDS.get(action) ?? []),
+    ...planning,
+  ];
+}
+export function validateRequestFields(request: DelegatedGoalRequest): void {
+  const allowed = allowedRequestFields(request.action);
+  if (Object.keys(request).some((key) => !allowed.includes(key)))
+    throw new Error("Unknown delegated goal request fields");
+}
+
+export function createEntry(
+  next: DelegatedGoals,
+  request: DelegatedGoalRequest,
+  facts: MutationFacts,
+): DelegatedGoalEntry {
+  const r = request;
+  if (r.expectedGoalId !== null || r.expectedEntryRevision !== undefined)
+    throw new Error("Create requires null goal identity");
+  if (r.expectedRegistryRevision !== undefined && r.expectedRegistryRevision !== next.revision)
+    throw new Error("Registry changed");
+  if (next.entries.length >= MAX_GOAL_ENTRIES)
+    throw new Error("Delegated goal history limit reached");
+  const validInitialTasks =
+    r.initialTasks === undefined ||
+    (Array.isArray(r.initialTasks) &&
+      r.initialTasks.length <= MAX_GOAL_TASKS &&
+      r.initialTasks.every(
+        (task) =>
+          typeof task === "string" ||
+          (task &&
+            Object.keys(task).every((key) => key === "text" || key === "status") &&
+            typeof task.text === "string" &&
+            ["pending", "in_progress", "completed", "blocked"].includes(task.status)),
+      ));
+  if (!validInitialTasks) throw new Error("Invalid initial Goal checklist");
+  const initialPrs = r.initialPrs ?? { prs: [], checks: [] };
+  if (
+    !Array.isArray(initialPrs.prs) ||
+    initialPrs.prs.length > MAX_GOAL_PRS ||
+    !Array.isArray(initialPrs.checks) ||
+    initialPrs.checks.length > MAX_GOAL_PRS ||
+    normalizeGoalPrs(initialPrs.prs)?.length !== initialPrs.prs.length ||
+    normalizeGoalChecks(initialPrs.checks)?.length !== initialPrs.checks.length
+  )
+    throw new Error("Invalid initial Goal PR metadata");
+  const record = createGoalRecord({
+    id: consumeId(facts),
+    activationId: consumeId(facts),
+    text: objective(r.objective, MAX_OBJECTIVE_LENGTH),
+    tokenBudget: budget(r.tokenBudget),
+    baselineTokens: 0,
+    now: facts.now,
+  });
+  const initialTasks = (r.initialTasks ?? []).map((task) =>
+    typeof task === "string"
+      ? { text: savedGoalTaskText(task), status: "pending" as const }
+      : { text: savedGoalTaskText(task.text), status: task.status },
+  );
+  const tasks = mergeGoalChecklist([], initialTasks, [], () => consumeId(facts)).map((task) => ({
+    ...task,
+    id: task.id!,
+  }));
+  const limits =
+    r.continuationLimits === undefined ? {} : { continuationLimits: copy(r.continuationLimits) };
+  const entry: DelegatedGoalEntry = {
+    id: record.id,
+    revision: 1,
+    policyRevision: 1,
+    text: record.text,
+    status: record.status,
+    tasks,
+    child: null,
+    ...limits,
+    tokenBudget: record.tokenBudget ?? null,
+    tokensUsed: record.tokensUsed,
+    automaticTurns: record.automaticModelTurns,
+    noProgressTurns: record.toolFreeRepeatCount,
+    summary: null,
+    waiting: null,
+    prs: copy(initialPrs.prs),
+    checks: copy(initialPrs.checks),
+  };
+  next.entries.push(entry);
+  return entry;
+}
+
+export function applyEntryAction(
+  entry: DelegatedGoalEntry,
+  request: DelegatedGoalRequest,
+  facts: MutationFacts,
+): void {
+  const r = request;
+  switch (r.action) {
+    case "goals.edit":
+      if (entry.status === "active") throw new Error("Pause goal before editing metadata");
+      entry.text = objective(r.objective, MAX_OBJECTIVE_LENGTH);
+      if (r.tokenBudget !== undefined)
+        entry.tokenBudget = r.tokenBudget === null ? null : budget(r.tokenBudget)!;
+      if (r.continuationLimits !== undefined) entry.continuationLimits = copy(r.continuationLimits);
+      return;
+    case "goals.dependencies":
+      entry.planning = setGoalDependencies(entry.planning, entry.tasks, r.taskId!, r.waitsFor!);
+      return;
+    case "goals.blocker.add":
+      entry.planning = addGoalBlocker(
+        entry.planning,
+        entry.tasks,
+        r.blockerReason!,
+        r.blockerEvidence!,
+        r.blockerTaskId,
+        { id: consumeId(facts), now: facts.now },
+      );
+      return;
+    case "goals.blocker.clear":
+      entry.planning = clearGoalBlocker(entry.planning, entry.tasks, r.blockerId!, facts.now);
+      return;
+    case "goals.add_task":
+      if (entry.status === "active") throw new Error("Pause goal before editing tasks");
+      if (entry.tasks.length >= MAX_GOAL_TASKS) throw new Error("Goal task limit reached");
+      entry.tasks = checklist(entry.tasks, [savedGoalTaskText(r.text)], facts);
+      return;
+    case "goals.tasks":
+      if (entry.status === "active") throw new Error("Pause goal before editing tasks");
+      entry.tasks = mutateSavedGoalTasks(
+        entry.tasks,
+        r.taskEdits ?? [],
+        r.removeTaskIds ?? [],
+        () => consumeId(facts),
+      );
+      pruneGoalDependencies(entry.planning, entry.tasks);
+      return;
+    default:
+      throw new Error("Unknown pure delegated goal action");
+  }
+}
+
+export function normalizeTaskDescriptions(
+  entry: DelegatedGoalEntry,
+  facts: { id: string; now: number },
+): void {
+  const dependencies = JSON.stringify(entry.planning?.dependencies);
+  pruneGoalDependencies(entry.planning, entry.tasks);
+  if (dependencies !== JSON.stringify(entry.planning?.dependencies)) {
+    const story = (entry.story ??= emptyGoalStory());
+    recordGoalEvent(
+      story,
+      "edited",
+      "Task dependencies updated after a recorded task removal",
+      undefined,
+      facts.now,
+      undefined,
+      facts.id,
+    );
+  }
+  if (Array.isArray(entry.tasks))
+    entry.tasks = entry.tasks.map((task) => ({
+      ...task,
+      text: typeof task.text === "string" ? task.text.trim() : task.text,
+    }));
+}
+
+export function applyEntryEvent(
+  entry: DelegatedGoalEntry,
+  request: DelegatedGoalRequest,
+  facts: { id: string; now: number },
+): void {
+  entry.story ??= emptyGoalStory();
+  if (request.action === "goals.answer") return;
+  const kind =
+    request.action === "goals.pause"
+      ? entry.status === "complete"
+        ? "completed"
+        : "paused"
+      : EVENT_KINDS.get(request.action);
+  if (!kind) throw new Error("Unknown delegated goal event kind");
+  let text: string;
+  switch (request.action) {
+    case "goals.dependencies":
+      text = "Advisory task dependencies updated";
+      break;
+    case "goals.blocker.add":
+      text = `Recorded blocker: ${request.blockerReason?.trim()}`;
+      break;
+    case "goals.blocker.clear": {
+      const blocker = entry.planning?.blockers.find((item) => item.id === request.blockerId);
+      text = `Recorded blocker cleared: ${blocker?.reason}`;
+      break;
+    }
+    case "goals.complete":
+      text = `Parent verified completion: ${entry.summary}`;
+      break;
+    case "goals.add_task":
+      text = `Task added: ${request.text?.trim()}`;
+      break;
+    case "goals.tasks":
+      text = "Saved-Goal checklist edited";
+      break;
+    default:
+      text = `Goal ${kind}`;
+  }
+  recordGoalEvent(entry.story, kind, text, undefined, facts.now, undefined, facts.id);
+}
+
+export function validateDelegatedGoals(state: DelegatedGoals): void {
+  const validRegistry =
+    state?.version === 1 &&
+    Number.isSafeInteger(state.revision) &&
+    state.revision >= 0 &&
+    Array.isArray(state.entries) &&
+    state.entries.length <= MAX_GOAL_ENTRIES;
+  if (!validRegistry) throw new Error("Invalid delegated registry");
+  const ids = new Set<string>();
+  const childTasks = new Set<string>();
+  for (const entry of state.entries) validateEntry(entry, ids, childTasks);
+}
+function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<string>): void {
+  const validIdentity =
+    e && /^[a-f0-9-]{36}$/i.test(e.id) && !ids.has(e.id) && isPositiveInteger(e.revision);
+  if (!validIdentity) throw new Error("Invalid delegated identity");
+  if (e.policyRevision !== undefined && !isPositiveInteger(e.policyRevision))
+    throw new Error("Invalid goal policy revision");
+  ids.add(e.id);
+  objective(e.text, MAX_OBJECTIVE_LENGTH);
+  if (!GOAL_STATUSES.includes(e.status)) throw new Error("Invalid delegated status");
+  budget(e.tokenBudget === null ? undefined : e.tokenBudget);
+  validateGoalLimitOverrides(e.continuationLimits);
+  validateGoalStory(e.story);
+  validateGoalReview(e.review, e.id);
+  if (e.reviewTruncated !== undefined && typeof e.reviewTruncated !== "boolean")
+    throw Error("Invalid review coverage");
+  for (const question of e.story?.questions ?? [])
+    for (const id of question.attachmentIds ?? []) {
+      const ref = e.review?.find((item) => item.id === id);
+      if (
+        !(ref
+          ? ref.questionId === question.id && ref.workerEpoch === question.workerEpoch
+          : e.reviewTruncated === true)
+      )
+        throw Error("Question review reference ownership changed");
+    }
+  validateGoalDiagnostics(e.diagnostics);
+  validateGoalPlanning(e.planning, e.tasks);
+  if (![e.tokensUsed, e.automaticTurns, e.noProgressTurns].every(isCount))
+    throw new Error("Invalid delegated accounting");
+  validateTasks(e.tasks);
+  validateChild(e.child, childTasks);
+  if (e.status === "active" && !e.child)
+    throw new Error("Active delegated goal requires child linkage");
+  if (e.prs !== undefined && normalizeGoalPrs(e.prs)?.length !== e.prs.length)
+    throw new Error("Invalid goal PRs");
+  if (e.checks !== undefined && normalizeGoalChecks(e.checks)?.length !== e.checks.length)
+    throw new Error("Invalid goal checks");
+  for (const [value, max] of [
+    [e.summary, MAX_SUMMARY_LENGTH],
+    [e.waiting, 1000],
+  ] as const)
+    if (value !== null && (typeof value !== "string" || value.length > max))
+      throw new Error("Invalid delegated status detail");
+}
+function validateTasks(tasks: DelegatedGoalEntry["tasks"]): void {
+  const validList =
+    Array.isArray(tasks) &&
+    tasks.length <= MAX_GOAL_TASKS &&
+    new Set(tasks.map((t) => t.id)).size === tasks.length;
+  if (!validList) throw new Error("Invalid delegated tasks");
+  if (new Set(tasks.map((task) => savedGoalTaskText(task.text))).size !== tasks.length)
+    throw new Error("Goal tasks need distinct descriptions after trimming");
+  for (const task of tasks) {
+    if (
+      typeof task.id !== "string" ||
+      !task.id ||
+      task.id.length > MAX_ID_LENGTH ||
+      !TASK_STATUSES.includes(task.status)
+    )
+      throw new Error("Invalid delegated task");
+    savedGoalTaskText(task.text);
+  }
+}
+function validateChild(child: DelegatedGoalChild | null, childTasks: Set<string>): void {
+  if (child === null) return;
+  if (
+    !child ||
+    ![child.taskId, child.childId, child.jobId].every(isLinkId) ||
+    !isPositiveInteger(child.attempt)
+  )
+    throw new Error("Invalid child linkage");
+  if (
+    child.model !== undefined &&
+    !(
+      typeof child.model === "string" &&
+      child.model.trim() &&
+      child.model.length <= MAX_MODEL_LENGTH
+    )
+  )
+    throw new Error("Invalid child launch model");
+  if (childTasks.has(child.taskId))
+    throw new Error("Dedicated child task cannot belong to multiple goals");
+  childTasks.add(child.taskId);
+}
+
+export function belongsToAttempt(ref: GoalReviewReference, child: DelegatedGoalChild | null) {
+  return (
+    ref.taskId === child?.taskId && ref.childId === child?.childId && ref.attempt === child?.attempt
+  );
+}
+export function applyObservedFields(
+  entry: DelegatedGoalEntry,
+  observed: DelegatedGoalObservation,
+  fields: readonly ObservedField[],
+): void {
+  for (const key of fields)
+    if (Object.hasOwn(observed, key)) (entry as any)[key] = copy(observed[key]);
+}
+export function mergeObservedMetadata(
+  entry: DelegatedGoalEntry,
+  observed: DelegatedGoalObservation,
+): void {
+  if (observed.story) entry.story = mergeGoalStory(entry.story, observed.story);
+  if (!observed.review) return;
+  validateGoalReview(observed.review, entry.id);
+  for (const ref of observed.review) {
+    const known = entry.review?.some((previous) => previous.id === ref.id);
+    if (!known && !belongsToAttempt(ref, entry.child))
+      throw Error("Observed review belongs to another child attempt");
+  }
+  const pendingAttachments = (entry.story?.questions ?? [])
+    .filter((question) => question.status === "pending")
+    .flatMap((question) => question.attachmentIds ?? []);
+  const merged = mergeGoalReview(entry.review, observed.review, pendingAttachments);
+  entry.review = merged.refs;
+  if (merged.truncated) entry.reviewTruncated = true;
+}
+export function mayHaveCompleted(entry: DelegatedGoalEntry, request: DelegatedGoalRequest) {
+  return (
+    !!entry.child &&
+    !["complete", "cleared"].includes(entry.status) &&
+    PAUSE_OR_RESUME.includes(request.action)
+  );
+}
+export function verifiedTaskEvidence(
+  entry: DelegatedGoalEntry,
+  request: DelegatedGoalRequest,
+): Map<string, string> {
+  if (Buffer.byteLength(JSON.stringify(request), "utf8") > MAX_COMPLETION_REQUEST_BYTES)
+    throw new Error("Completion evidence exceeds request budget");
+  if (entry.planning?.blockers.some((blocker) => blocker.clearedAt === undefined))
+    throw new Error("Resolve recorded blockers before completion");
+  if (entry.story?.questions.some((question) => question.status === "pending"))
+    throw new Error("Resolve pending questions before completion");
+  const evidence = request.taskEvidence ?? [];
+  if (!Array.isArray(evidence) || evidence.length > MAX_GOAL_TASKS)
+    throw new Error("Invalid task completion evidence");
+  const verified = new Map<string, string>();
+  for (const item of evidence) {
+    const validTask =
+      item &&
+      Object.keys(item).sort().join(",") === "evidence,taskId" &&
+      typeof item.taskId === "string" &&
+      !verified.has(item.taskId) &&
+      entry.tasks.some((task) => task.id === item.taskId);
+    if (!validTask) throw new Error("Completion evidence requires unique existing task IDs");
+    const validEvidence =
+      typeof item.evidence === "string" &&
+      item.evidence.trim() &&
+      Buffer.byteLength(item.evidence, "utf8") <= MAX_TASK_EVIDENCE_BYTES &&
+      !completionSummaryRejection(item.evidence.trim());
+    if (!validEvidence) throw new Error("Invalid task verification evidence");
+    verified.set(item.taskId, item.evidence.trim());
+  }
+  if (entry.tasks.some((task) => task.status !== "completed" && !verified.has(task.id)))
+    throw new Error(
+      "Required tasks remain unfinished. Supply explicit verification evidence for each",
+    );
+  return verified;
+}
+export function applyMergeGate(
+  entry: DelegatedGoalEntry,
+  checked: DelegatedGoalRequest["checkedPrs"],
+) {
+  if (!entry.prs?.length) return;
+  if (!checked) throw new Error("Goal completion rejected: its PRs were not checked.");
+  const wellFormed =
+    Array.isArray(checked.prs) &&
+    Array.isArray(checked.checks) &&
+    checked.prs.length === checked.checks.length &&
+    normalizeGoalPrs(checked.prs)?.length === checked.prs.length &&
+    normalizeGoalChecks(checked.checks)?.length === checked.checks.length;
+  const refs = new Set(wellFormed ? checked.prs.map((pr) => pr.ref) : []);
+  const coversEveryPr = refs.size === entry.prs.length && entry.prs.every((pr) => refs.has(pr.ref));
+  if (!wellFormed || !coversEveryPr)
+    throw new Error("Goal completion rejected: its PR checks don't match its recorded PRs.");
+  const unmerged = checked.prs.flatMap((pr, index) =>
+    checked.checks[index].verdict === "ok"
+      ? []
+      : [`${pr.url}: ${checked.checks[index].detail ?? checked.checks[index].verdict}`],
+  );
+  if (unmerged.length)
+    throw new Error(
+      [
+        "Goal completion rejected: its PRs aren't merged with green CI.",
+        ...unmerged,
+        "Only the user can override this, from the Work tab.",
+      ].join("\n"),
+    );
+  entry.prs = copy(checked.prs);
+  entry.checks = copy(checked.checks);
+}
