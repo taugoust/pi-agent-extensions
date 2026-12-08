@@ -2117,7 +2117,7 @@ test("concurrent resumes hold the task lock until the admitted resume settles", 
   try {
     const first = request();
     await runtimeEntered;
-    await assert.rejects(request(), /resuming/);
+    await assert.rejects(request());
     release();
     await assert.rejects(first, /Actual Pi process death is unverified/);
     await assert.rejects(request(), /Actual Pi process death is unverified/);

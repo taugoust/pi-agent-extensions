@@ -4769,7 +4769,7 @@ export class HeadlessForegroundManager {
           type: "resume-admit",
           task: child.taskId,
         });
-        if (concurrency.rejection) throw new Error(concurrency.rejection);
+        if (concurrency.rejection) throw new Error("A resume is already in progress for this task");
         this.concurrencyTransition({ type: "resume-started", task: child.taskId });
       }
       try {
