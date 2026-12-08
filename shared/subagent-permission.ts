@@ -1,3 +1,9 @@
+import {
+  initialAuthorityState,
+  stepAuthority,
+  type AuthorityState,
+} from "./subagent-permission-machine.ts";
+
 export const SUBAGENT_PERMISSION_AUTHORITY_KEY = "__paeSubagentPermissionAuthorityV1";
 export const SUBAGENT_PERMISSION_SELECTION_KEY = "__paeSubagentPermissionSelectionV1";
 export const SUBAGENT_PERMISSION_SOCKET_ENV = "PI_SUBAGENT_PERMISSION_SOCKET";
@@ -136,17 +142,6 @@ function copyRequest(request: SubagentPermissionRequest): SubagentPermissionRequ
   });
 }
 
-function sameRequest(left: SubagentPermissionRequest, right: SubagentPermissionRequest): boolean {
-  return (
-    left.subagentId === right.subagentId &&
-    left.label === right.label &&
-    left.task === right.task &&
-    left.command === right.command &&
-    left.cwd === right.cwd &&
-    left.toolCallId === right.toolCallId
-  );
-}
-
 function copyResult(result: SubagentPermissionResult): SubagentPermissionResult {
   if (
     !result ||
@@ -190,54 +185,59 @@ export function createReloadableSubagentPermissionAuthority(
     );
   }
 
-  let state: SubagentPermissionAuthorityPhase = "unbound";
-  let binding:
-    | {
-        owner: symbol;
-        sessionId: string;
-        delegate: SubagentPermissionAuthorityDelegate;
-        validateCommit: () => void;
-        controller: AbortController;
-      }
-    | undefined;
-  let reloadOwner: symbol | undefined;
-  let reloadSessionId = "";
+  type BindingResource = {
+    owner: symbol;
+    sessionId: string;
+    delegate: SubagentPermissionAuthorityDelegate;
+    validateCommit: () => void;
+    controller: AbortController;
+  };
+  let policyState: AuthorityState<BindingResource> = initialAuthorityState();
+  const applyPolicy = (event: Parameters<typeof stepAuthority<BindingResource>>[1]) => {
+    const decision = stepAuthority(policyState, event);
+    policyState = decision.state;
+    return decision;
+  };
+  const binding = () => policyState.binding;
+  const rejectionError = (decision: { code: string; reason: string }): Error => {
+    if (
+      terminalError &&
+      (decision.code === "invalid-ticket" ||
+        decision.code === "stale-ticket" ||
+        decision.code === "authority-changed")
+    ) {
+      return terminalError;
+    }
+    return new Error(decision.reason);
+  };
   let reloadHandoff: Deferred | undefined;
   let drainWaiter: Deferred | undefined;
-  let activeCalls = 0;
-  let generation = 0;
   let terminalError: Error | undefined;
+  let terminalEffectsDone = false;
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   const revokedController = new AbortController();
-  const tickets = new Map<
-    SubagentPermissionTicket,
-    {
-      request: SubagentPermissionRequest;
-      result: SubagentPermissionResult;
-      binding: NonNullable<typeof binding>;
-      generation: number;
-    }
-  >();
 
   const finishLease = () => {
-    activeCalls -= 1;
-    if (activeCalls === 0 && drainWaiter) {
+    if (policyState.activeCalls === 0 && drainWaiter) {
       drainWaiter.resolve();
       drainWaiter = undefined;
     }
   };
 
-  const terminate = (next: "inactive" | "failed", error: Error) => {
-    if (state === "inactive" || state === "failed") return;
+  const terminate = (
+    next: "inactive" | "failed",
+    error: Error,
+    resourceBinding?: BindingResource,
+  ) => {
+    if (terminalEffectsDone) return;
+    terminalEffectsDone = true;
     terminalError = error;
-    state = next;
+    const terminalBinding = resourceBinding ?? binding();
+    applyPolicy({ type: "terminate", phase: next });
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = undefined;
-    binding?.controller.abort(error);
+    terminalBinding?.controller.abort(error);
     revokedController.abort(error);
-    binding = undefined;
-    reloadOwner = undefined;
-    reloadSessionId = "";
     reloadHandoff?.reject(error);
     reloadHandoff = undefined;
     drainWaiter?.resolve();
@@ -280,8 +280,8 @@ export function createReloadableSubagentPermissionAuthority(
     for (;;) {
       if (signal?.aborted)
         throw errorValue(signal.reason ?? "Native subagent launch was cancelled");
-      if (state === "active" && binding) return;
-      if (state !== "draining" && state !== "reloading") {
+      if (policyState.phase === "active" && binding()) return;
+      if (policyState.phase !== "draining" && policyState.phase !== "reloading") {
         throw terminalError ?? new Error("Parent AgentSH Permission Gate session is not active");
       }
       await waitForReloadBinding(signal);
@@ -295,48 +295,44 @@ export function createReloadableSubagentPermissionAuthority(
     for (;;) {
       if (signal?.aborted)
         throw errorValue(signal.reason ?? "Native subagent authorization was cancelled");
-      if (state === "draining" || state === "reloading") {
+      if (policyState.phase === "draining" || policyState.phase === "reloading") {
         await waitForReloadBinding(signal);
         continue;
       }
-      const selected = binding;
-      const selectedGeneration = generation;
-      if (state !== "active" || !selected) {
+      const selected = binding();
+      const lease = applyPolicy({ type: "lease-start" });
+      if (!lease.accepted || !selected) {
         throw terminalError ?? new Error("Parent AgentSH Permission Gate session is not active");
       }
+      const selectedGeneration = lease.state.generation;
 
       // Keep this lease until the relay synchronously commits its encoded
       // response. beginReload therefore cannot cross an uncommitted allow.
-      activeCalls += 1;
       let ticketCreated = false;
       try {
         const exactRequest = copyRequest(request);
         const result = copyResult(
           await selected.delegate(exactRequest, signal, selected.controller.signal),
         );
-        if (
-          (state !== "active" && state !== "draining") ||
-          binding !== selected ||
-          generation !== selectedGeneration
-        ) {
-          throw (
-            terminalError ??
-            new Error("Parent AgentSH Permission Gate authority changed during authorization")
-          );
-        }
         if (signal?.aborted)
           throw errorValue(signal.reason ?? "Native subagent authorization was cancelled");
         const ticket = Object.freeze({});
-        tickets.set(ticket, {
+        const record = {
+          ticket,
           request: exactRequest,
           result,
           binding: selected,
           generation: selectedGeneration,
-        });
+        };
+        const prepared = applyPolicy({ type: "prepare", record });
+        if (!prepared.accepted) throw rejectionError(prepared);
         ticketCreated = true;
         return { ticket, result };
       } finally {
-        if (!ticketCreated) finishLease();
+        if (!ticketCreated) {
+          applyPolicy({ type: "prepare-failed" });
+          finishLease();
+        }
       }
     }
   };
@@ -345,42 +341,32 @@ export function createReloadableSubagentPermissionAuthority(
     ticket: SubagentPermissionTicket,
     request: SubagentPermissionRequest,
   ): SubagentPermissionResult => {
-    const prepared = tickets.get(ticket);
-    if (!prepared)
-      throw (
-        terminalError ??
-        new Error("Subagent Permission Gate authorization ticket is invalid or already used")
-      );
-    tickets.delete(ticket);
+    const policyCheck = applyPolicy({ type: "commit-check", ticket, request });
+    if (!policyCheck.accepted) {
+      finishLease();
+      throw rejectionError(policyCheck);
+    }
+    const prepared = policyCheck.record!;
     try {
-      if (!sameRequest(prepared.request, request)) {
-        throw new Error(
-          "Subagent Permission Gate authorization ticket does not match the exact request",
-        );
-      }
-      if (
-        (state !== "active" && state !== "draining") ||
-        binding !== prepared.binding ||
-        generation !== prepared.generation
-      ) {
-        throw terminalError ?? new Error("Subagent Permission Gate authorization ticket is stale");
-      }
       try {
         prepared.binding.validateCommit();
       } catch (error) {
         const failure = errorValue(error);
-        terminate("failed", failure);
+        applyPolicy({ type: "commit", ticket, request, validated: false });
+        terminate("failed", failure, prepared.binding);
         throw failure;
       }
-      return prepared.result;
+      const policyCommit = applyPolicy({ type: "commit", ticket, request, validated: true });
+      if (!policyCommit.accepted) throw rejectionError(policyCommit);
+      return policyCommit.result!;
     } finally {
       finishLease();
     }
   };
 
   const abandon = (ticket: SubagentPermissionTicket): void => {
-    if (!tickets.delete(ticket)) return;
-    finishLease();
+    const decision = applyPolicy({ type: "abandon", ticket });
+    if (decision.accepted) finishLease();
   };
 
   const authority: SubagentPermissionAuthority = Object.freeze({
@@ -388,7 +374,7 @@ export function createReloadableSubagentPermissionAuthority(
     protocol: SUBAGENT_PERMISSION_PROTOCOL_VERSION as 1,
     selected: true as const,
     get active() {
-      return state === "active";
+      return policyState.phase === "active";
     },
     revoked: revokedController.signal,
     waitUntilActive,
@@ -408,7 +394,7 @@ export function createReloadableSubagentPermissionAuthority(
     authorityAbi: 2 as const,
     protocol: SUBAGENT_PERMISSION_PROTOCOL_VERSION as 1,
     authority,
-    phase: () => state,
+    phase: () => policyState.phase,
     bind(owner, sessionId, delegate, validateCommit = () => undefined) {
       if (
         typeof owner !== "symbol" ||
@@ -418,54 +404,46 @@ export function createReloadableSubagentPermissionAuthority(
       ) {
         throw new Error("Invalid Subagent Permission Gate authority binding");
       }
-      if (state !== "unbound" && state !== "reloading") {
-        throw new Error(`Subagent Permission Gate authority cannot bind while ${state}`);
-      }
-      if (
-        state === "reloading" &&
-        (reloadOwner === undefined || reloadOwner === owner || reloadSessionId !== sessionId)
-      ) {
-        const error = new Error(
-          reloadSessionId !== sessionId
-            ? "Subagent Permission Gate reload tried to bind a different Pi session"
-            : "Subagent Permission Gate reload tried to reuse the stale extension owner",
-        );
-        terminate("failed", error);
+      const nextBinding = {
+        owner,
+        sessionId,
+        delegate,
+        validateCommit,
+        controller: new AbortController(),
+      };
+      const policyBind = applyPolicy({ type: "bind", owner, sessionId, binding: nextBinding });
+      if (!policyBind.accepted) {
+        const error = new Error(policyBind.reason);
+        if (policyState.phase === "failed") terminate("failed", error);
         throw error;
       }
       const previousHandoff = reloadHandoff;
       if (reloadTimer) clearTimeout(reloadTimer);
       reloadTimer = undefined;
-      generation += 1;
-      binding = { owner, sessionId, delegate, validateCommit, controller: new AbortController() };
-      reloadOwner = undefined;
-      reloadSessionId = "";
       reloadHandoff = undefined;
       terminalError = undefined;
-      state = "active";
+      terminalEffectsDone = false;
       previousHandoff?.resolve();
     },
     async beginReload(owner, sessionId) {
-      if (state !== "active" || binding?.owner !== owner || binding.sessionId !== sessionId)
-        return false;
-      state = "draining";
-      reloadOwner = owner;
-      reloadSessionId = sessionId;
+      const policyReload = applyPolicy({ type: "begin-reload", owner, sessionId });
+      if (!policyReload.accepted) return false;
       reloadHandoff = deferred();
       armReloadTimer(
         `Parent AgentSH Permission Gate did not drain within ${drainTimeoutMs}ms for reload`,
         drainTimeoutMs,
       );
-      if (activeCalls > 0) {
+      if (policyState.activeCalls > 0) {
         drainWaiter = deferred();
         await drainWaiter.promise;
       }
-      if (state !== "draining") return false;
-      binding.controller.abort(
+      if (policyState.phase !== "draining") return false;
+      const previousBinding = binding();
+      const drained = applyPolicy({ type: "finish-drain" });
+      if (!drained.accepted || !previousBinding) return false;
+      previousBinding.controller.abort(
         new Error("Parent AgentSH Permission Gate session context was replaced by reload"),
       );
-      binding = undefined;
-      state = "reloading";
       armReloadTimer(
         `Parent AgentSH Permission Gate did not rebind within ${rebindTimeoutMs}ms after reload`,
         rebindTimeoutMs,
@@ -473,7 +451,7 @@ export function createReloadableSubagentPermissionAuthority(
       return true;
     },
     deactivate(owner, error) {
-      if (binding?.owner !== owner && reloadOwner !== owner) return false;
+      if (!applyPolicy({ type: "deactivate-check", owner }).accepted) return false;
       terminate("inactive", errorValue(error));
       return true;
     },

@@ -108,6 +108,30 @@ async function fixture(action) {
     await fs.rm(root, { recursive: true, force: true });
   }
 }
+test("harness and worker use separate linked checkouts of the same repository", async () =>
+  fixture(async ({ root, repo }) => {
+    const harness = join(root, "harness");
+    await git(["worktree", "add", "-b", "harness", harness], repo);
+    const original = process.cwd();
+    try {
+      process.chdir(harness);
+      const child = makeChild(99, join(harness, "sub"));
+      await provision([child]);
+      const [record] = await ownedWorktrees("owner");
+      assert.equal(record.repo, harness);
+      assert.equal(record.commonDir, join(repo, ".git"));
+      assert.notEqual(record.path, harness);
+      assert.equal(child.spec.cwd, join(record.path, "sub"));
+      assert.equal(
+        (await git(["rev-parse", "--git-common-dir"], record.path)).trim(),
+        join(repo, ".git"),
+      );
+      await releaseWorktree("owner", child.taskId, child.childId);
+      assert.equal((await ownedWorktrees("owner"))[0].released, true);
+    } finally {
+      process.chdir(original);
+    }
+  }));
 const provision = (
   children,
   owner = "owner",
