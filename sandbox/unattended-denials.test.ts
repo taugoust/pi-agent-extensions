@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -212,5 +213,44 @@ totalPoll = pollHostEgressAudit(totalThreshold);
 assert.equal(totalPoll.state.totalDenials, TOTAL_DENIAL_LIMIT);
 assert.equal(totalPoll.state.consecutiveDenials, 1);
 assert.equal(totalPoll.state.stopped, true);
+
+// The harness reads the worker's absolute audit binding, not a path under its own worktree.
+const repo = join(root, "repo");
+const harness = join(root, "harness-worktree");
+const worker = join(root, "worker-worktree");
+mkdirSync(repo);
+const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { stdio: "pipe" });
+git("init");
+git(
+  "-c",
+  "user.name=Fixture",
+  "-c",
+  "user.email=fixture@example.test",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "commit",
+  "--allow-empty",
+  "-m",
+  "fixture",
+);
+git("worktree", "add", "-b", "harness", harness);
+git("worktree", "add", "-b", "worker", worker);
+const workerAudit = join(worker, "audit.jsonl");
+writeFileSync(workerAudit, JSON.stringify(event("linked-worktree", "cmd", "deny")) + "\n", {
+  mode: 0o600,
+});
+const cwd = process.cwd();
+try {
+  process.chdir(harness);
+  const linked = initialUnattendedDenialState(sessionId, workerAudit);
+  assert.equal(pollHostEgressAudit(linked).events[0]?.id, "linked-worktree");
+  assert.equal(linked.auditFile, workerAudit);
+  const resumed = initialUnattendedDenialState(sessionId, workerAudit, structuredClone(linked));
+  assert.deepEqual(pollHostEgressAudit(resumed).events, []);
+  assert.equal(resumed.totalDenials, 1);
+} finally {
+  process.chdir(cwd);
+  rmSync(root, { recursive: true, force: true });
+}
 
 console.log("unattended denial policy checks passed");
