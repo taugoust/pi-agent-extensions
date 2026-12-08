@@ -11,6 +11,21 @@
  */
 
 import { permissionGateTimeoutPreference } from "./settings.js";
+import {
+  initialState,
+  step,
+  oversizedCommand,
+  exactUTF8,
+  type State,
+  type Event,
+  type Effect,
+  type JsonObject,
+  type Request,
+  type PromptMetadata,
+  type PromptObservation,
+  type PromptResolution,
+  type AuthorizationResult,
+} from "./wire-machine.js";
 import { createConnection, Socket } from "node:net";
 import { isAbsolute } from "node:path";
 import {
@@ -55,14 +70,11 @@ const GATE_SOCKET_ENV = "AGENTSH_PERMISSION_GATE_SOCKET";
 const GATE_TIMEOUT_ENV = "PI_AGENTSH_PERMISSION_GATE_TIMEOUT_MS";
 
 const PROTOCOL_VERSION = 1;
-const MAX_FRAME_BYTES = 64 * 1024;
+// Also used by the separate command receipt and authority adapters.
 const MAX_COMMAND_BYTES = 32 * 1024;
 const MAX_CWD_BYTES = 4 * 1024;
 const MAX_ID_BYTES = 256;
 const MAX_REQUESTS = 4096;
-const MAX_JSON_DEPTH = 64;
-const MAX_PROMPT_PREVIEW_BYTES = 4 * 1024;
-const MAX_PROMPT_LABELS = 64;
 const DEFAULT_GATE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
 
@@ -133,25 +145,6 @@ type PaseoRemoteUi = {
     localSelect: (signal: AbortSignal) => Promise<string | undefined>,
     settings?: { signal?: AbortSignal },
   ): Promise<string | undefined>;
-};
-
-type JsonObject = Record<string, unknown>;
-
-type PromptMetadata = {
-  title: string;
-  message: string;
-  labels: string[];
-  commandPreview: string;
-  commandTruncated: boolean;
-};
-
-type PromptResolution =
-  | { kind: "resolve"; decision: "allow" | "deny" }
-  | { kind: "cancel"; reason: string };
-
-type AuthorizationResult = {
-  allowed: boolean;
-  reason: string;
 };
 
 type CommandReceipt = { command: string; cwd: string };
@@ -315,10 +308,6 @@ function paseoRemoteSelect(
   }
 }
 
-function byteLength(value: string): number {
-  return Buffer.byteLength(value, "utf8");
-}
-
 function truncateUTF8(value: string, maximum: number): string {
   const bytes = Buffer.from(value, "utf8");
   if (bytes.length <= maximum) return value;
@@ -333,474 +322,184 @@ function truncateUTF8(value: string, maximum: number): string {
   return "";
 }
 
-function oversizedCommand(command: string): AuthorizationResult | undefined {
-  if (byteLength(command) <= MAX_COMMAND_BYTES) return;
-  return {
-    allowed: false,
-    reason: "Command is longer than 32 KiB. Write large files with the write tool.",
-  };
-}
-
-function exactUTF8(value: string, field: string, maximum: number, allowEmpty = true): string {
-  if (
-    (!allowEmpty && value.length === 0) ||
-    Buffer.from(value, "utf8").toString("utf8") !== value
-  ) {
-    throw new Error(`AgentSH Permission Gate ${field} is not valid UTF-8`);
-  }
-  if (byteLength(value) > maximum) {
-    throw new Error(`AgentSH Permission Gate ${field} exceeds ${maximum} bytes`);
-  }
-  return value;
-}
-
-function plainObject(value: unknown, name: string): JsonObject {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`AgentSH Permission Gate ${name} must be an object`);
-  }
-  return value as JsonObject;
-}
-
-function exactKeys(
-  object: JsonObject,
-  name: string,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): void {
-  const allowed = new Set([...required, ...optional]);
-  for (const key of Object.keys(object)) {
-    if (!allowed.has(key)) {
-      throw new Error(
-        `AgentSH Permission Gate ${name} contains unknown field ${JSON.stringify(key)}`,
-      );
-    }
-  }
-  for (const key of required) {
-    if (!Object.prototype.hasOwnProperty.call(object, key)) {
-      throw new Error(`AgentSH Permission Gate ${name} is missing field ${JSON.stringify(key)}`);
-    }
-  }
-}
-
-function protocolEnvelope(object: JsonObject, type: string, id?: string): void {
-  if (object.v !== PROTOCOL_VERSION || object.type !== type) {
-    throw new Error(`AgentSH Permission Gate returned an invalid ${type} envelope`);
-  }
-  if (id !== undefined && object.id !== id) {
-    throw new Error("AgentSH Permission Gate response ID does not match the request");
-  }
-}
-
-function parseHelloResponse(value: unknown): void {
-  const object = plainObject(value, "hello response");
-  exactKeys(object, "hello response", ["v", "type", "service", "capabilities"]);
-  protocolEnvelope(object, "hello");
-  if (object.service !== "agentsh-permission-gate") {
-    throw new Error("AgentSH Permission Gate hello named an unexpected service");
-  }
-  if (!Array.isArray(object.capabilities) || object.capabilities.length > 16) {
-    throw new Error("AgentSH Permission Gate hello has invalid capabilities");
-  }
-  const capabilities = object.capabilities.map((value) => {
-    if (typeof value !== "string")
-      throw new Error("AgentSH Permission Gate capability must be a string");
-    return exactUTF8(value, "capability", 64, false);
-  });
-  if (
-    new Set(capabilities).size !== capabilities.length ||
-    !["bash", "resolve", "cancel"].every((capability) => capabilities.includes(capability))
-  ) {
-    throw new Error("AgentSH Permission Gate does not advertise the required capabilities");
-  }
-}
-
-function parsePrompt(value: unknown): PromptMetadata {
-  const object = plainObject(value, "prompt metadata");
-  exactKeys(
-    object,
-    "prompt metadata",
-    ["title", "message", "labels", "command_preview"],
-    ["command_truncated"],
-  );
-  if (
-    typeof object.title !== "string" ||
-    typeof object.message !== "string" ||
-    typeof object.command_preview !== "string" ||
-    !Array.isArray(object.labels)
-  ) {
-    throw new Error("AgentSH Permission Gate returned malformed prompt metadata");
-  }
-  if (object.command_truncated !== undefined && typeof object.command_truncated !== "boolean") {
-    throw new Error("AgentSH Permission Gate returned malformed prompt truncation metadata");
-  }
-  if (object.labels.length > MAX_PROMPT_LABELS) {
-    throw new Error("AgentSH Permission Gate returned too many prompt labels");
-  }
-  const labels = object.labels.map((label) => {
-    if (typeof label !== "string")
-      throw new Error("AgentSH Permission Gate prompt label must be a string");
-    return exactUTF8(label, "prompt label", 256, false);
-  });
-  return {
-    title: exactUTF8(object.title, "prompt title", 1024, false),
-    message: exactUTF8(object.message, "prompt message", 4096),
-    labels,
-    commandPreview: exactUTF8(
-      object.command_preview,
-      "command preview",
-      MAX_PROMPT_PREVIEW_BYTES,
-      false,
-    ),
-    commandTruncated: object.command_truncated === true,
-  };
-}
-
-function parseDecisionResponse(
-  value: unknown,
-  id: string,
-): { decision: "allow" } | { decision: "prompt"; prompt: PromptMetadata } {
-  const object = plainObject(value, "decision response");
-  exactKeys(object, "decision response", ["v", "type", "id", "decision"], ["prompt"]);
-  protocolEnvelope(object, "decision", id);
-  if (object.decision === "allow") {
-    if (object.prompt !== undefined && object.prompt !== null) {
-      throw new Error("AgentSH Permission Gate attached a prompt to an allow decision");
-    }
-    return { decision: "allow" };
-  }
-  if (object.decision === "prompt" && object.prompt !== undefined && object.prompt !== null) {
-    return { decision: "prompt", prompt: parsePrompt(object.prompt) };
-  }
-  throw new Error("AgentSH Permission Gate returned an unsupported decision");
-}
-
-function parseCompleteResponse(
-  value: unknown,
-  id: string,
-): { decision: "allow" | "deny"; reason: string } {
-  const object = plainObject(value, "complete response");
-  exactKeys(object, "complete response", ["v", "type", "id", "decision"], ["reason"]);
-  protocolEnvelope(object, "complete", id);
-  if (object.decision !== "allow" && object.decision !== "deny") {
-    throw new Error("AgentSH Permission Gate returned an unsupported completion decision");
-  }
-  if (object.reason !== undefined && typeof object.reason !== "string") {
-    throw new Error("AgentSH Permission Gate returned a malformed completion reason");
-  }
-  return {
-    decision: object.decision,
-    reason: object.reason === undefined ? "" : exactUTF8(object.reason, "completion reason", 512),
-  };
-}
-
-/**
- * JSON.parse accepts duplicate object names. Check the complete JSON grammar
- * first so ambiguous protocol frames are rejected rather than last-key-wins.
- */
-function parseStrictJSON(text: string): unknown {
-  let index = 0;
-
-  const fail = (message: string): never => {
-    throw new Error(`AgentSH Permission Gate returned malformed JSON (${message})`);
-  };
-  const whitespace = () => {
-    while (index < text.length && /[\t\n\r ]/.test(text[index]!)) index += 1;
-  };
-  const string = (): string => {
-    if (text[index] !== '"') fail("expected string");
-    const start = index;
-    index += 1;
-    while (index < text.length) {
-      const code = text.charCodeAt(index);
-      const character = text[index++]!;
-      if (character === '"') {
-        try {
-          return JSON.parse(text.slice(start, index)) as string;
-        } catch {
-          fail("invalid string escape");
-        }
-      }
-      if (code < 0x20) fail("control character in string");
-      if (character !== "\\") continue;
-      if (index >= text.length) fail("unterminated escape");
-      const escape = text[index++]!;
-      if ('"\\/bfnrt'.includes(escape)) continue;
-      if (escape !== "u" || !/^[0-9a-fA-F]{4}$/.test(text.slice(index, index + 4))) {
-        fail("invalid string escape");
-      }
-      index += 4;
-    }
-    return fail("unterminated string");
-  };
-  const value = (depth: number): void => {
-    if (depth > MAX_JSON_DEPTH) fail("maximum nesting depth exceeded");
-    whitespace();
-    const character = text[index];
-    if (character === "{") {
-      index += 1;
-      whitespace();
-      const keys = new Set<string>();
-      if (text[index] === "}") {
-        index += 1;
-        return;
-      }
-      for (;;) {
-        whitespace();
-        const key = string();
-        if (keys.has(key)) fail(`duplicate field ${JSON.stringify(key)}`);
-        keys.add(key);
-        whitespace();
-        if (text[index++] !== ":") fail("expected colon");
-        value(depth + 1);
-        whitespace();
-        const separator = text[index++];
-        if (separator === "}") return;
-        if (separator !== ",") fail("expected object separator");
-      }
-    }
-    if (character === "[") {
-      index += 1;
-      whitespace();
-      if (text[index] === "]") {
-        index += 1;
-        return;
-      }
-      for (;;) {
-        value(depth + 1);
-        whitespace();
-        const separator = text[index++];
-        if (separator === "]") return;
-        if (separator !== ",") fail("expected array separator");
-      }
-    }
-    if (character === '"') {
-      string();
-      return;
-    }
-    for (const literal of ["true", "false", "null"]) {
-      if (text.startsWith(literal, index)) {
-        index += literal.length;
-        return;
-      }
-    }
-    const number = text.slice(index).match(/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/);
-    if (!number) fail("invalid value");
-    index += number[0].length;
-  };
-
-  value(0);
-  whitespace();
-  if (index !== text.length) fail("trailing data");
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return fail("invalid JSON");
-  }
-}
+type Prompt = (
+  metadata: PromptMetadata,
+  timeoutMs: number,
+  transportSignal: AbortSignal,
+) => Promise<PromptResolution>;
+type AuthorizationSlot = {
+  signal?: AbortSignal;
+  prompt: Prompt;
+  resolve(result: AuthorizationResult): void;
+  reject(error: Error): void;
+};
 
 class AgentSHPermissionGateClient {
   readonly timeoutMs: number;
   readonly #socket: Socket;
-  #buffer = Buffer.alloc(0);
+  #state: State = initialState(`pi-${process.pid}`);
   #waiter?: FrameWaiter;
-  #fatal?: Error;
   #failureController = new AbortController();
   #failureHandler?: (error: Error) => void;
-  #ready?: Promise<void>;
-  #tail: Promise<void> = Promise.resolve();
-  #requestNumber = 0;
+  #ready: Promise<void>;
+  #readyResolve!: () => void;
+  #readyReject!: (error: Error) => void;
+  #slots = new Map<number, AuthorizationSlot>();
+  // Callback correlation only. Protocol request IDs belong to the reducer.
+  #nextToken = 0;
 
   constructor(socketPath: string, timeoutMs: number) {
     this.timeoutMs = timeoutMs;
+    this.#ready = new Promise((resolve, reject) => {
+      this.#readyResolve = resolve;
+      this.#readyReject = reject;
+    });
+    void this.#ready.catch(() => undefined);
     this.#socket = createConnection({ path: socketPath });
     this.#socket.unref();
-    this.#socket.on("data", (chunk: Buffer) => this.#receive(Buffer.from(chunk)));
-    this.#socket.on("end", () => this.#end());
+    this.#socket.on("data", (chunk: Buffer) => this.#dispatch({ type: "data", chunk }));
+    this.#socket.on("end", () => this.#dispatch({ type: "end" }));
     this.#socket.on("error", (error) =>
-      this.#fail(new Error(`AgentSH Permission Gate transport error: ${error.message}`)),
+      this.#dispatch({
+        type: "failure",
+        error: new Error(`AgentSH Permission Gate transport error: ${error.message}`),
+      }),
     );
-    this.#socket.on("close", () => {
-      if (!this.#fatal)
-        this.#fail(new Error("AgentSH Permission Gate transport closed unexpectedly"));
-    });
+    this.#socket.on("close", () =>
+      this.#dispatch({
+        type: "failure",
+        error: new Error("AgentSH Permission Gate transport closed unexpectedly"),
+      }),
+    );
   }
 
   get failure(): Error | undefined {
-    return this.#fatal;
+    return this.#state.fatal;
   }
 
   setFailureHandler(handler: (error: Error) => void): void {
     this.#failureHandler = handler;
-    if (this.#fatal) handler(this.#fatal);
+    this.#dispatch({ type: "observe-failure" });
   }
 
   initialize(): Promise<void> {
-    if (this.#ready) return this.#ready;
-    this.#ready = this.#initialize().catch((error) => {
-      const failure = asError(error);
-      this.#fail(failure);
-      throw failure;
-    });
+    this.#dispatch({ type: "initialize" });
     return this.#ready;
   }
 
   authorize(
-    request: { command: string; cwd: string; toolCallId: string; sessionId?: string },
+    request: Request,
     signal: AbortSignal | undefined,
-    prompt: (
-      metadata: PromptMetadata,
-      timeoutMs: number,
-      transportSignal: AbortSignal,
-    ) => Promise<PromptResolution>,
+    prompt: Prompt,
   ): Promise<AuthorizationResult> {
-    const operation = this.#tail
-      .then(async () => {
-        await this.initialize();
-        return await this.#authorize(request, signal, prompt);
-      })
-      .catch((error) => {
-        const failure = asError(error);
-        this.#fail(failure);
-        throw failure;
-      });
-    this.#tail = operation.then(
-      () => undefined,
-      () => undefined,
-    );
-    return operation;
+    return new Promise((resolve, reject) => {
+      const token = ++this.#nextToken;
+      this.#slots.set(token, { signal, prompt, resolve, reject });
+      this.#dispatch({ type: "enqueue", token, request });
+    });
   }
 
-  async #initialize(): Promise<void> {
-    parseHelloResponse(
-      await this.#exchange(
-        { v: PROTOCOL_VERSION, type: "hello", client: "pi-permission-gate" },
-        "hello",
-      ),
-    );
+  #dispatch(event: Event) {
+    const transition = step(this.#state, event);
+    this.#state = transition.state;
+    for (const effect of transition.effects) this.#perform(effect);
+    return transition;
   }
 
-  async #authorize(
-    request: { command: string; cwd: string; toolCallId: string; sessionId?: string },
-    signal: AbortSignal | undefined,
-    prompt: (
-      metadata: PromptMetadata,
-      timeoutMs: number,
-      transportSignal: AbortSignal,
-    ) => Promise<PromptResolution>,
-  ): Promise<AuthorizationResult> {
-    if (this.#fatal) throw this.#fatal;
-    if (signal?.aborted) return { allowed: false, reason: "Permission Gate tool call was aborted" };
-    if (this.#requestNumber >= MAX_REQUESTS) {
-      throw this.#protocolFailure("request limit exceeded");
-    }
-
-    // A command size refusal is local input validation, not a broken transport.
-    const rejected = oversizedCommand(request.command);
-    if (rejected) return rejected;
-    exactUTF8(request.command, "command", MAX_COMMAND_BYTES, false);
-    exactUTF8(request.cwd, "cwd", MAX_CWD_BYTES);
-    exactUTF8(request.toolCallId, "tool call ID", MAX_ID_BYTES, false);
-    if (request.sessionId !== undefined)
-      exactUTF8(request.sessionId, "session ID", MAX_ID_BYTES, false);
-
-    const id = `pi-${process.pid}-${++this.#requestNumber}`;
-    // Install the bounded reader before writing. A fast local broker can reply
-    // before Node invokes the write callback, and unsolicited frames are fatal.
-    const decision = parseDecisionResponse(
-      await this.#exchange(
-        {
-          v: PROTOCOL_VERSION,
-          type: "authorize",
-          id,
-          kind: "bash",
-          command: request.command,
-          cwd: request.cwd,
-          tool_call_id: request.toolCallId,
-          ...(request.sessionId === undefined ? {} : { session_id: request.sessionId }),
-        },
-        "authorization decision",
-      ),
-      id,
-    );
-    if (this.#fatal) throw this.#fatal;
-    if (decision.decision === "allow") {
-      return signal?.aborted
-        ? { allowed: false, reason: "Permission Gate tool call was aborted" }
-        : { allowed: true, reason: "allowed by AgentSH Permission Gate" };
-    }
-
-    let resolution: PromptResolution;
-    if (signal?.aborted) {
-      resolution = { kind: "cancel", reason: "caller aborted" };
-    } else {
-      try {
-        resolution = await prompt(decision.prompt, this.timeoutMs, this.#failureController.signal);
-        if (this.#fatal) throw this.#fatal;
-      } catch {
-        resolution = {
-          kind: "cancel",
-          reason: signal?.aborted ? "caller aborted" : "authorization prompt failed",
-        };
+  #perform(effect: Effect): void {
+    switch (effect.type) {
+      case "admit":
+        queueMicrotask(() =>
+          this.#dispatch({
+            type: "admit",
+            token: effect.token,
+            aborted: this.#slots.get(effect.token)?.signal?.aborted ?? false,
+          }),
+        );
+        break;
+      case "exchange": {
+        const slot = this.#slots.get(effect.token ?? -1);
+        void this.#exchange(effect.message, effect.phase).then(
+          (value) =>
+            this.#dispatch({ type: "response", value, aborted: slot?.signal?.aborted ?? false }),
+          (error) => this.#dispatch({ type: "failure", error: asError(error) }),
+        );
+        break;
       }
+      case "prompt": {
+        const slot = this.#slots.get(effect.token)!;
+        void Promise.resolve()
+          .then(() => slot.prompt(effect.metadata, this.timeoutMs, this.#failureController.signal))
+          .then(
+            (resolution) =>
+              this.#dispatch({
+                type: "resolution",
+                resolution,
+                aborted: slot.signal?.aborted ?? false,
+              }),
+            () =>
+              this.#dispatch({
+                type: "prompt-failed",
+                aborted: slot.signal?.aborted ?? false,
+              }),
+          );
+        break;
+      }
+      case "notify-failure":
+        this.#failureHandler!(effect.error);
+        break;
+      case "ready":
+        this.#readyResolve();
+        break;
+      case "result":
+        this.#slots.get(effect.token)!.resolve(effect.result);
+        this.#slots.delete(effect.token);
+        break;
+      case "reject":
+        this.#slots.get(effect.token)?.reject(effect.error);
+        this.#slots.delete(effect.token);
+        break;
+      case "frame": {
+        const waiter = this.#waiter!;
+        this.#waiter = undefined;
+        clearTimeout(waiter.timer);
+        waiter.resolve(effect.value);
+        break;
+      }
+      case "failed": {
+        this.#failureController.abort(effect.error);
+        this.#readyReject(effect.error);
+        try {
+          this.#failureHandler?.(effect.error);
+        } catch {}
+        if (this.#waiter) {
+          clearTimeout(this.#waiter.timer);
+          this.#waiter.reject(effect.error);
+          this.#waiter = undefined;
+        }
+        this.#socket.destroy();
+        break;
+      }
+      // These effects are interpreted by the bounded I/O methods below.
+      case "arm-reader":
+      case "write-frame":
+      case "presentation-resolution":
+        break;
     }
-
-    if (signal?.aborted) resolution = { kind: "cancel", reason: "caller aborted" };
-    let finish: JsonObject;
-    if (resolution.kind === "cancel") {
-      exactUTF8(resolution.reason, "cancellation reason", 512, false);
-      finish = {
-        v: PROTOCOL_VERSION,
-        type: "cancel",
-        id,
-        reason: resolution.reason,
-      };
-    } else {
-      finish = {
-        v: PROTOCOL_VERSION,
-        type: "resolve",
-        id,
-        decision: resolution.decision,
-      };
-    }
-
-    const complete = parseCompleteResponse(
-      await this.#exchange(finish, "authorization completion"),
-      id,
-    );
-    if (this.#fatal) throw this.#fatal;
-    const expected = resolution.kind === "cancel" ? "deny" : resolution.decision;
-    if (complete.decision !== expected) {
-      throw this.#protocolFailure("completion decision does not match the submitted resolution");
-    }
-    if (signal?.aborted) {
-      return { allowed: false, reason: "Permission Gate tool call was aborted" };
-    }
-    return {
-      allowed: complete.decision === "allow",
-      reason:
-        complete.reason ||
-        (complete.decision === "allow"
-          ? "allowed by AgentSH Permission Gate"
-          : "denied by AgentSH Permission Gate"),
-    };
   }
 
   async #exchange(message: JsonObject, phase: string): Promise<unknown> {
+    // Arm before writing. Observe rejection while the write callback is pending.
     const response = this.#readFrame(phase);
-    // Keep a rejection observer attached while a slow/failed write is awaited.
-    // Awaiting the original promise below still propagates the same failure.
     void response.catch(() => undefined);
     await this.#writeFrame(message);
     return await response;
   }
 
   async #writeFrame(message: JsonObject): Promise<void> {
-    if (this.#fatal) throw this.#fatal;
-    const frame = Buffer.from(`${JSON.stringify(message)}\n`, "utf8");
-    if (frame.length - 1 > MAX_FRAME_BYTES) {
-      throw this.#protocolFailure("outgoing frame is oversized");
-    }
-
+    const transition = this.#dispatch({ type: "write", message });
+    if (transition.rejection) throw transition.rejection;
+    const effect = transition.effects[0] as Extract<Effect, { type: "write-frame" }>;
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const finish = (error?: Error) => {
@@ -811,16 +510,11 @@ class AgentSHPermissionGateClient {
         if (error) reject(error);
         else resolve();
       };
-      const onTransportFailure = () =>
-        finish(this.#fatal ?? new Error("AgentSH Permission Gate transport failed"));
-      const timer = setTimeout(() => {
-        const error = new Error("AgentSH Permission Gate timed out writing a protocol frame");
-        this.#fail(error);
-        finish(error);
-      }, this.timeoutMs);
+      const onTransportFailure = () => finish(this.#state.fatal);
+      const timer = setTimeout(() => this.#dispatch({ type: "write-timeout" }), this.timeoutMs);
       this.#failureController.signal.addEventListener("abort", onTransportFailure, { once: true });
       try {
-        this.#socket.write(frame, (error?: Error | null) =>
+        this.#socket.write(effect.bytes, (error?: Error | null) =>
           finish(error ? asError(error) : undefined),
         );
       } catch (error) {
@@ -830,93 +524,15 @@ class AgentSHPermissionGateClient {
   }
 
   #readFrame(phase: string): Promise<unknown> {
-    if (this.#fatal) return Promise.reject(this.#fatal);
-    if (this.#waiter) return Promise.reject(this.#protocolFailure("concurrent frame read"));
-
-    return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#fail(new Error(`AgentSH Permission Gate timed out waiting for ${phase}`));
-      }, this.timeoutMs);
+    const transition = this.#dispatch({ type: "read", phase });
+    if (transition.rejection) return Promise.reject(transition.rejection);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => this.#dispatch({ type: "read-timeout", phase }),
+        this.timeoutMs,
+      );
       this.#waiter = { resolve, reject, timer };
     });
-  }
-
-  #receive(chunk: Buffer): void {
-    if (this.#fatal || chunk.length === 0) return;
-    if (!this.#waiter) {
-      this.#fail(new Error("AgentSH Permission Gate sent an unsolicited frame"));
-      return;
-    }
-    if (this.#buffer.length + chunk.length > MAX_FRAME_BYTES + 1) {
-      this.#fail(new Error("AgentSH Permission Gate receive buffer is oversized"));
-      return;
-    }
-    this.#buffer = Buffer.concat([this.#buffer, chunk]);
-
-    const newline = this.#buffer.indexOf(0x0a);
-    if (newline < 0) {
-      if (this.#buffer.length > MAX_FRAME_BYTES) {
-        this.#fail(new Error("AgentSH Permission Gate frame exceeds 65536 bytes"));
-      }
-      return;
-    }
-    if (newline === 0 || newline > MAX_FRAME_BYTES) {
-      this.#fail(new Error("AgentSH Permission Gate returned an empty or oversized frame"));
-      return;
-    }
-    if (newline !== this.#buffer.length - 1) {
-      this.#fail(new Error("AgentSH Permission Gate sent coalesced unsolicited data"));
-      return;
-    }
-    const bytes = this.#buffer.subarray(0, newline);
-    this.#buffer = Buffer.alloc(0);
-
-    let value: unknown;
-    try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      value = parseStrictJSON(text);
-    } catch (error) {
-      this.#fail(asError(error));
-      return;
-    }
-
-    const waiter = this.#waiter;
-    this.#waiter = undefined;
-    clearTimeout(waiter.timer);
-    waiter.resolve(value);
-  }
-
-  #end(): void {
-    if (this.#fatal) return;
-    this.#fail(
-      new Error(
-        this.#buffer.length > 0
-          ? "AgentSH Permission Gate ended with an unterminated frame"
-          : "AgentSH Permission Gate reached unexpected EOF",
-      ),
-    );
-  }
-
-  #protocolFailure(message: string): Error {
-    const error = new Error(`AgentSH Permission Gate protocol violation: ${message}`);
-    this.#fail(error);
-    return error;
-  }
-
-  #fail(error: Error): void {
-    if (this.#fatal) return;
-    this.#fatal = error;
-    this.#failureController.abort(error);
-    try {
-      this.#failureHandler?.(error);
-    } catch {}
-    if (this.#waiter) {
-      const waiter = this.#waiter;
-      this.#waiter = undefined;
-      clearTimeout(waiter.timer);
-      waiter.reject(error);
-    }
-    this.#socket.destroy();
   }
 }
 
@@ -1057,13 +673,33 @@ async function resolveAgentSHPrompt(
   callerSignal: AbortSignal | undefined = ctx.signal,
 ): Promise<PromptResolution> {
   const deadline = promptDeadline([callerSignal, transportSignal], timeoutMs);
+  // Presentation facts are interpreted through step too. This projection does
+  // not grant wire authority. The session mode adapter can still replace the
+  // resolution before the live wire machine submits and checks it.
+  const observed = (source: PromptObservation["source"], value: unknown, failed = false) => {
+    const transition = step(initialState("presentation"), {
+      type: "prompt-observed",
+      source,
+      value,
+      failed,
+      callerAborted: callerSignal?.aborted ?? false,
+      transportFailed: transportSignal.aborted,
+      transportError: transportSignal.reason,
+      timedOut: deadline.timedOut(),
+    });
+    if (transition.rejection) throw transition.rejection;
+    return (transition.effects[0] as Extract<Effect, { type: "presentation-resolution" }>)
+      .resolution;
+  };
   try {
     const title = promptTitle(metadata);
     const options = [DENY_CHOICE, ALLOW_CHOICE];
     const interactions = workerInteractionsService("permission");
     if (interactions) {
+      let answer: unknown;
+      let failed = false;
       try {
-        const answer = await interactions.request(
+        answer = await interactions.request(
           {
             kind: "permission",
             title: safePromptText(metadata.title),
@@ -1072,38 +708,15 @@ async function resolveAgentSHPrompt(
           },
           deadline.signal,
         );
-        if (callerSignal?.aborted) return { kind: "cancel", reason: "caller aborted" };
-        if (transportSignal.aborted)
-          throw transportSignal.reason ?? new Error("Permission Gate transport failed");
-        if (deadline.timedOut())
-          return { kind: "cancel", reason: "authorization prompt timed out" };
-        if (!answer || answer.kind !== "permission" || typeof answer.cancelled !== "boolean")
-          return { kind: "cancel", reason: "authorization prompt returned an invalid response" };
-        if (answer.cancelled) return { kind: "cancel", reason: "authorization prompt cancelled" };
-        if (answer.value === ALLOW_CHOICE) return { kind: "resolve", decision: "allow" };
-        if (answer.value === DENY_CHOICE) return { kind: "resolve", decision: "deny" };
-        return { kind: "cancel", reason: "authorization prompt returned an invalid option" };
       } catch {
-        return {
-          kind: "cancel",
-          reason: callerSignal?.aborted
-            ? "caller aborted"
-            : transportSignal.aborted
-              ? "transport failed"
-              : deadline.timedOut()
-                ? "authorization prompt timed out"
-                : "authorization prompt failed",
-        };
+        failed = true;
       }
+      return observed("worker", answer, failed);
     }
     if (isSubagentProcess()) {
-      const choice = await askMainSession(title, options, deadline.signal);
-      if (callerSignal?.aborted) return { kind: "cancel", reason: "caller aborted" };
-      if (choice === ALLOW_CHOICE) return { kind: "resolve", decision: "allow" };
-      if (choice === DENY_CHOICE) return { kind: "resolve", decision: "deny" };
-      return { kind: "cancel", reason: "no answer from the main session" };
+      return observed("subagent", await askMainSession(title, options, deadline.signal));
     }
-    if (!ctx.hasUI) return { kind: "cancel", reason: "no UI available" };
+    if (!ctx.hasUI) return observed("unavailable", undefined);
     const localSelect = (signal: AbortSignal) => ctx.ui.select(title, options, { signal });
     const remote = paseoRemoteSelect(title, options, localSelect, deadline.signal);
     let choice: string | undefined;
@@ -1113,15 +726,7 @@ async function resolveAgentSHPrompt(
     } catch {
       choice = undefined;
     }
-
-    if (callerSignal?.aborted) return { kind: "cancel", reason: "caller aborted" };
-    if (deadline.timedOut()) return { kind: "cancel", reason: "authorization prompt timed out" };
-    if (transportSignal.aborted) {
-      throw transportSignal.reason ?? new Error("AgentSH Permission Gate transport failed");
-    }
-    if (choice === ALLOW_CHOICE) return { kind: "resolve", decision: "allow" };
-    if (choice === DENY_CHOICE) return { kind: "resolve", decision: "deny" };
-    return { kind: "cancel", reason: "authorization prompt cancelled" };
+    return observed("local", choice);
   } finally {
     deadline.dispose();
   }

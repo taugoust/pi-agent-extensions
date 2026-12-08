@@ -10,6 +10,7 @@ mkdir -p "$srcdir/questionnaire" "$outdir"
 cp "$src"/questionnaire/paseo.ts "$srcdir/questionnaire/paseo.ts"
 cp "$src"/questionnaire/index.ts "$srcdir/questionnaire/index.ts"
 cp "$src"/questionnaire/timeout.ts "$srcdir/questionnaire/timeout.ts"
+cp "$src"/questionnaire/arbitration-machine.ts "$srcdir/questionnaire/arbitration-machine.ts"
 mkdir -p "$srcdir/shared"
 cp "$src"/shared/foreground-tasks.ts "$srcdir/shared/foreground-tasks.ts"
 cp "$src"/shared/tool-presentation.ts "$srcdir/shared/tool-presentation.ts"
@@ -38,6 +39,7 @@ sources=(
 )
 tsc \
   --strict \
+  --rewriteRelativeImportExtensions \
   --skipLibCheck \
   --module nodenext \
   --moduleResolution nodenext \
@@ -58,6 +60,7 @@ cp "$fixtures/sinclair-typebox.mjs" "$outdir/node_modules/@sinclair/typebox/inde
 node "$src"/questionnaire/headless.test.mjs "$outdir"
 tests=(
   "$src/questionnaire/paseo.test.mjs"
+  "$src/questionnaire/arbitration-machine.test.mjs"
   "$src/questionnaire/timeout.test.mjs"
 )
 node --experimental-strip-types --test "${tests[@]}"

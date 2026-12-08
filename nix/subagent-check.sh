@@ -287,6 +287,7 @@ runtimeTests=(
   subagent/group-retention.test.ts
   subagent/retained-goal-lookups.test.ts
   shared/worker-leftovers.test.ts
+  shared/worker-job-cleanup-machine.test.ts
   subagent/native-owner-lock.test.ts
   subagent/native-owner-lease.test.ts
   shared/worktree-lock.test.mjs
