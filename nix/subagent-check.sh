@@ -256,6 +256,7 @@ runtimeTests=(
   subagent/guidance-machine.test.ts
   subagent/guidance-handle.test.ts
   subagent/verification-machine.test.ts
+  subagent/verification-projection-machine.test.ts
   subagent/acceptance.test.ts
   subagent/acceptance-adversarial.test.ts
   subagent/acceptance-manager.test.ts
@@ -297,6 +298,7 @@ runtimeTests=(
   subagent/tui-worker-protocol.test.ts
   subagent/managed-goal.test.ts
   subagent/tui-worker-server.test.ts
+  subagent/worker-turn-machine.test.ts
   subagent/live-conversation.test.ts
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
