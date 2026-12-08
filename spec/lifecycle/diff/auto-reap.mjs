@@ -1,0 +1,78 @@
+// Automatic-reap conformance: model autoReap moves use the reducer decision that the native
+// shell also calls. The focused native integration test covers the surrounding TuiNativeManager
+// wiring and verifies deepest-first order.
+import { step as lifecycleStep } from "../../../subagent/native-lifecycle-machine.ts";
+
+export const name = "auto-reap";
+export const scenarios = true;
+export const traces = 1;
+export const sandbox = true;
+
+const active = new Set(["Pending", "Starting", "Running", "Idle", "Stopping"]);
+
+export async function replay(steps) {
+  const mismatches = [];
+  const covered = [];
+  for (const traceStep of steps) {
+    if (traceStep.move !== "autoReap") continue;
+    const before = traceStep.before;
+    const after = traceStep.state;
+    const changed = Object.entries(after.attempts).find(
+      ([key, attempt]) => before?.attempts[key]?.phase === "Stopped" && attempt.phase === "Reaped",
+    );
+    if (!changed) {
+      mismatches.push({
+        rule: "auto-reap-target-missing",
+        step: traceStep.index,
+        move: traceStep.move,
+        detail: "Model autoReap did not identify one stopped attempt",
+      });
+      continue;
+    }
+    const [key, attempt] = changed;
+    const descendants = Object.values(before.attempts).filter(
+      (candidate) =>
+        candidate.owner?.tag === "ByAttempt" &&
+        `${candidate.owner.value?.[0]}#${candidate.owner.value?.[1]}` === key,
+    );
+    const owner = attempt.owner;
+    let decision;
+    const ownerAttempt =
+      owner?.tag === "ByAttempt"
+        ? before.attempts[`${owner.value[0]}#${owner.value[1]}`]
+        : undefined;
+    if (ownerAttempt?.phase === "Stopped") {
+      decision = lifecycleStep(
+        { kind: "child", status: "completed" },
+        {
+          type: "autoReapDescendants",
+          descendants: [
+            {
+              ownerProcessGone: true,
+              settled: descendants.every((child) => !active.has(child.phase)),
+              leaseAvailable: true,
+            },
+          ],
+        },
+      );
+    } else {
+      decision = lifecycleStep(
+        { kind: "child", status: "completed" },
+        {
+          type: "autoReap",
+          completionDelivered: attempt.notified === attempt.runNo,
+          descendantsReaped: descendants.every((child) => child.phase === "Reaped"),
+        },
+      );
+    }
+    covered.push("autoReap");
+    if (!("decision" in decision) || decision.decision !== true)
+      mismatches.push({
+        rule: "auto-reap-reducer-diverged",
+        step: traceStep.index,
+        move: traceStep.move,
+        detail: `${key}: ${JSON.stringify(decision)}`,
+      });
+  }
+  return { mismatches, covered, lastStep: steps.at(-1)?.index };
+}

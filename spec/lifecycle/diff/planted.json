@@ -167,5 +167,13 @@
     "replace": "this.waiters.delete(frame.cancel);",
     "adapters": ["attempts"],
     "why": "A cancelled run's guidance request stays open, so the user answers it for nothing."
+  },
+  {
+    "id": "auto-reap-owner-deadlock",
+    "file": "subagent/native-lifecycle-machine.ts",
+    "find": "descendant.ownerProcessGone &&",
+    "replace": "descendant.ownerProcessGone === false &&",
+    "adapters": ["auto-reap"],
+    "why": "Exited owners leave their finished descendants unreaped."
   }
 ]

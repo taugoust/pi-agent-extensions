@@ -266,6 +266,44 @@ test("descendant evidence and Goal auto-reap candidates are explicit", () => {
     assert.equal(decide({ ...candidate, ...patch }), false);
 });
 
+test("auto-reap gates completion delivery and descendant settlement", () => {
+  const result = (event: Extract<Event, { type: "autoReap" }>) => {
+    const decision = step({ kind: "child", status: "completed" }, event);
+    assert.ok("decision" in decision);
+    return decision.decision;
+  };
+  const ready = {
+    type: "autoReap" as const,
+    completionDelivered: true,
+    descendantsReaped: true,
+  };
+  assert.equal(result(ready), true);
+  assert.equal(result({ ...ready, completionDelivered: false }), false);
+  assert.equal(result({ ...ready, descendantsReaped: false }), false);
+});
+
+test("auto-reap descendant cascade requires exited owners, settled trees and all leases", () => {
+  const decide = (descendants: Extract<Event, { type: "autoReapDescendants" }>["descendants"]) => {
+    const result = step(
+      { kind: "child", status: "completed" },
+      { type: "autoReapDescendants", descendants },
+    );
+    assert.ok("decision" in result);
+    return result.decision;
+  };
+  const finishedOwner = { ownerProcessGone: true, settled: true, leaseAvailable: true };
+  assert.equal(decide([finishedOwner]), true);
+  assert.equal(decide([{ ...finishedOwner, ownerProcessGone: false }]), false);
+  assert.equal(decide([{ ...finishedOwner, ownerProcessGone: "unknown" }]), "unknown");
+  assert.equal(decide([{ ...finishedOwner, settled: false }]), false);
+  assert.equal(decide([{ ...finishedOwner, leaseAvailable: false }]), false);
+  assert.equal(
+    decide([finishedOwner, { ...finishedOwner, settled: false }]),
+    false,
+    "one blocker refuses the entire cascade",
+  );
+});
+
 test("settled and explicit reap decisions cover staged evidence and rechecks", () => {
   const decide = (event: Event) => {
     const result = step({ kind: "child", status: "completed" }, event);

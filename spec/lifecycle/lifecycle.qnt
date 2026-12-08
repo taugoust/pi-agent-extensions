@@ -55,6 +55,14 @@ module lifecycle {
     move("launch", canLaunch(s, t, o), doLaunch(s, t, o))
   }
 
+  action autoReapMove = {
+    nondet a = ATTEMPT_IDS.oneOf()
+    any {
+      move("autoReap", canAutoReap(s, a), doAutoReap(s, a)),
+      move("autoReap", canAutoReapDescendant(s, a), doAutoReap(s, a)),
+    }
+  }
+
   action attemptMove = {
     nondet a = ATTEMPT_IDS.oneOf()
     nondet o = OUTCOMES.oneOf()
@@ -140,7 +148,7 @@ module lifecycle {
     }
   }
 
-  action step = any { environment, launch, attemptMove, goalMove, treeMove, jobMove }
+  action step = any { environment, launch, attemptMove, autoReapMove, goalMove, treeMove, jobMove }
 
   // Focused steps for differential testing (diff/). Each leaves out the moves its adapter
   // can't replay, so its traces spend their length on the part under test.
@@ -375,6 +383,22 @@ module lifecycle {
   // A finished watch read the whole log.
   val watchesDrained = JOBS.forall(j =>
     s.watches.get(j).phase == WatchDone implies s.watches.get(j).scanned == job(s, j).log)
+
+  // This checks the two-step, bottom-up autoReap-only closure without enumerating whole states.
+  // Every stopped, Goal-released attempt with a settled tree and an available completion must
+  // be reaped by the closure.
+  val autoReapProgress = ATTEMPT_IDS.forall(a => {
+    val ownerCompletion = match att(s, a).owner {
+      | Root => att(s, a).notified == att(s, a).runNo
+      | ByAttempt(p) =>
+        att(s, a).notified == att(s, a).runNo or
+        (phaseOf(s, p) == Stopped and att(s, p).notified == att(s, p).runNo)
+    }
+    val settled = children(s, a).forall(c => Set(Stopped, Reaped).contains(phaseOf(s, c)))
+    if (phaseOf(s, a) == Stopped and goalLeft(s, a) and ownerCompletion and settled)
+      autoReapClosureCanReap(s, a)
+    else true
+  })
 
   val safety = and {
     noFalseDeath, processHasPhase, oneLiveAttemptPerTask, liveIsLatest, noOrphans,

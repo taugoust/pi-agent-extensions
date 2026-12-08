@@ -262,6 +262,38 @@ module attempts {
   // detached from every tree. A dead unsealed worker can be reaped, its leftovers are killed.
   pure def canReapBy(s: S, a: AttemptId): bool = canReap(s, a) and controllable(s, a)
 
+  // An attempt reaps itself automatically only after its completion reached its owner and
+  // descendants are reaped. Once an owner is stopped, it may reap any settled child regardless
+  // of whether the child's completion reached that owner.
+  pure def canAutoReap(s: S, a: AttemptId): bool = and {
+    canReap(s, a),
+    att(s, a).notified == att(s, a).runNo,
+  }
+
+  pure def canAutoReapDescendant(s: S, a: AttemptId): bool = match att(s, a).owner {
+    | Root => false
+    | ByAttempt(p) => and {
+      phaseOf(s, a) == Stopped,
+      goalLeft(s, a),
+      phaseOf(s, p) == Stopped,
+      att(s, p).notified == att(s, p).runNo,
+      children(s, a).forall(c => phaseOf(s, c) == Reaped),
+    }
+  }
+
+  // A bounded bottom-up closure predicate. The task graph has one worker-child level, so a
+  // stopped owner can settle after each direct child is already reaped or auto-reap eligible.
+  pure def autoReapClosureCanReap(s: S, a: AttemptId): bool =
+    phaseOf(s, a) == Reaped or canAutoReap(s, a) or canAutoReapDescendant(s, a) or and {
+      phaseOf(s, a) == Stopped,
+      goalLeft(s, a),
+      att(s, a).notified == att(s, a).runNo,
+      children(s, a).forall(c =>
+        phaseOf(s, c) == Reaped or canAutoReap(s, c) or canAutoReapDescendant(s, c)),
+    }
+
+  pure def doAutoReap(s: S, a: AttemptId): S = doReap(s, a)
+
   pure def doReap(s: S, a: AttemptId): S = {
     val stopped = setAttempt(s, a, att(s, a).with("phase", Reaped))
     val s2 = stopped.with("jobs", stopped.jobs.keys().mapBy(j => {

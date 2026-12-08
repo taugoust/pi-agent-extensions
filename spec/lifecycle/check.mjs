@@ -152,6 +152,7 @@ const safety = simulate("safety");
 record("safety", "safety", "holds", safety);
 if (safety !== "holds")
   for (const invariant of SAFETY) record("safety-detail", invariant, "holds", simulate(invariant));
+record("progress", "autoReapProgress", "holds", simulate("autoReapProgress"));
 record(
   "recovery",
   "recoverable",

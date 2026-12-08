@@ -537,7 +537,13 @@ type RetainedGroupIndex = {
   }>;
 };
 /** Child states whose execution has ended. */
-const STOPPED_CHILD_STATES = new Set<Child["state"]>(["completed", "failed", "cancelled", "lost"]);
+const STOPPED_CHILD_STATES = new Set<Child["state"]>([
+  "completed",
+  "failed",
+  "cancelled",
+  "lost",
+  "skipped",
+]);
 /** A worker attempt, as the worktree activity check identifies it. */
 type AttemptIdentity = WorktreeIdentity & { attempt?: number };
 /** What a new attempt of a task resumes from. Without a session file it starts the task
@@ -2750,33 +2756,61 @@ export class TuiNativeManager {
   }
   private async reapStoppedDescendants(
     groups: Group[],
-    options: { force?: true; reason?: string; allowFinishedWaiters?: true } = {},
-  ): Promise<void> {
-    for (let nested of [...groups].reverse()) {
-      const release = this.observerLease(nested.owner);
-      if (!release) continue; // Live parents recurse through their own cleanup boundary.
+    options: {
+      force?: true;
+      reason?: string;
+      allowFinishedWaiters?: true;
+      requireAll?: true;
+    } = {},
+  ): Promise<boolean> {
+    const ordered = [...groups].reverse();
+    const reserved = new Map<string, () => void>();
+    if (options.requireAll) {
       try {
-        const fresh = this.readGroupFromDisk(nested.id);
-        this.restoreGroup(fresh);
-        if (!fresh || fresh.owner !== nested.owner)
-          throw new Error("Descendant ownership changed before reap");
-        nested = fresh;
-        for (const c of nested.children) {
-          await this.observe(nested, c, true);
-          if (
-            lifecycleDecision({
-              type: "reapChildAdmission",
-              status: c.state,
-              allowFinishedWaiter: this.idleFinishedWaiter(c, options.allowFinishedWaiters),
-            }) !== true
-          )
-            throw new Error(`Active descendant blocks reap: ${nested.id}/${c.childId}`);
-          if (c.report) this.retainedArtifact(c, c.report, "report");
-          await this.reapChild(nested, c, options);
+        for (const nested of ordered) {
+          if (reserved.has(nested.owner)) continue;
+          const release = this.observerLease(nested.owner);
+          if (!release) {
+            for (const held of reserved.values()) held();
+            return false;
+          }
+          reserved.set(nested.owner, release);
         }
-      } finally {
-        release();
+      } catch {
+        for (const held of reserved.values()) held();
+        return false;
       }
+    }
+    try {
+      for (let nested of ordered) {
+        const release = reserved.get(nested.owner) ?? this.observerLease(nested.owner);
+        if (!release) continue; // Live parents recurse through their own cleanup boundary.
+        try {
+          const fresh = this.readGroupFromDisk(nested.id);
+          this.restoreGroup(fresh);
+          if (!fresh || fresh.owner !== nested.owner)
+            throw new Error("Descendant ownership changed before reap");
+          nested = fresh;
+          for (const c of nested.children) {
+            await this.observe(nested, c, true);
+            if (
+              lifecycleDecision({
+                type: "reapChildAdmission",
+                status: c.state,
+                allowFinishedWaiter: this.idleFinishedWaiter(c, options.allowFinishedWaiters),
+              }) !== true
+            )
+              throw new Error(`Active descendant blocks reap: ${nested.id}/${c.childId}`);
+            if (c.report) this.retainedArtifact(c, c.report, "report");
+            await this.reapChild(nested, c, options);
+          }
+        } finally {
+          if (!options.requireAll) release();
+        }
+      }
+      return true;
+    } finally {
+      for (const release of reserved.values()) release();
     }
   }
   private verificationProjection(c: Child, event: VerificationProjectionEvent) {
@@ -4506,7 +4540,49 @@ export class TuiNativeManager {
       }) !== true
     )
       return false;
-    return this.descendantsReaped(owner, { ...g, children: [c] });
+    return true;
+  }
+  private async canAutoReapDescendants(owner: string, g: Group, c: Child): Promise<boolean> {
+    let nested: Group[];
+    try {
+      nested = this.descendantGroups(owner, [{ ...g, children: [c] }]);
+    } catch {
+      return false;
+    }
+    if (!nested.length) return false;
+    const ancestors = [{ ...g, children: [c] }, ...nested];
+    const descendants: Extract<LifecycleEvent, { type: "autoReapDescendants" }>["descendants"] = [];
+    for (const group of nested) {
+      const ownerChild = ancestors
+        .flatMap((ancestor) => ancestor.children.map((child) => ({ ancestor, child })))
+        .find(({ child }) => child.workerSessionId === group.owner);
+      let ownerProcessGone: boolean | "unknown" = "unknown";
+      if (ownerChild && typeof group.owner === "string") {
+        try {
+          ownerProcessGone = await this.processEvidence(ownerChild.child);
+        } catch {
+          ownerProcessGone = "unknown";
+        }
+      }
+      let leaseAvailable = false;
+      if (typeof group.owner === "string") {
+        try {
+          const release = this.observerLease(group.owner);
+          if (release) {
+            leaseAvailable = true;
+            release();
+          }
+        } catch {
+          leaseAvailable = false;
+        }
+      }
+      descendants.push({
+        ownerProcessGone,
+        settled: group.children.every((descendant) => STOPPED_CHILD_STATES.has(descendant.state)),
+        leaseAvailable,
+      });
+    }
+    return lifecycleDecision({ type: "autoReapDescendants", descendants }) === true;
   }
   private finishGroupReap(g: Group): LifecycleState {
     const finalized = lifecycleTransition(
@@ -4552,6 +4628,26 @@ export class TuiNativeManager {
     });
     if (!reserved) return;
     try {
+      if (!this.descendantsReaped(owner, { ...g, children: [c] })) {
+        if (!(await this.canAutoReapDescendants(owner, g, c))) return;
+        const nested = this.descendantGroups(owner, [{ ...g, children: [c] }]);
+        const reaped = await this.reapStoppedDescendants(nested, { requireAll: true });
+        if (!reaped || !this.descendantsReaped(owner, { ...g, children: [c] })) return;
+      }
+      let completionDelivered = false;
+      try {
+        completionDelivered = this.completionDelivered?.(terminalNotificationId(g, c)) === true;
+      } catch {
+        return;
+      }
+      if (
+        lifecycleDecision({
+          type: "autoReap",
+          completionDelivered,
+          descendantsReaped: this.descendantsReaped(owner, { ...g, children: [c] }),
+        }) !== true
+      )
+        return;
       await this.reapChild(g, c);
     } finally {
       await this.serial(async () => {
