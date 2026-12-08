@@ -265,6 +265,7 @@ runtimeTests=(
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts
+  subagent/native-lifecycle-machine.test.ts
   subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
@@ -311,6 +312,7 @@ runtimeTests=(
   subagent/model-inactivity-machine.test.ts
   subagent/headless-owner-machine.test.ts
   subagent/headless-launch-machine.test.ts
+  subagent/headless-group-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts

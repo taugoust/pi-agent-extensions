@@ -1,5 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { mergeGoalChecklist } from "../../shared/goal-model.ts";
+import { step } from "../../shared/goal-lifecycle-machine.ts";
+import type { GoalAdmissionDecision } from "../../shared/goal-admission-policy.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   GOAL_MUTATION_EVENT,
@@ -17,7 +19,21 @@ import { currentTokenTotal } from "./accounting.js";
 import { createGoal, type GoalRuntime } from "./runtime.js";
 import type { ActiveGoal } from "./persistence.js";
 
-const MAX_TOKEN_BUDGET = 1_000_000;
+function createAdmissionMessage(decision: Exclude<GoalAdmissionDecision, { accepted: true }>) {
+  const messages = {
+    "child-create-forbidden":
+      "Dedicated child goals are owned by their authenticated parent. Creation is forbidden",
+    "automatic-create-forbidden": "An automatic continuation cannot create a replacement goal",
+    "goal-already-exists": "A goal already exists. Explicitly clear it before creating another",
+    "model-required": "Select a model before enabling Goal",
+    "pending-messages": "Resolve pending messages before starting a new goal",
+    "tools-unavailable":
+      "goal_complete and goal_blocked are unavailable. Include them in the active tool allowlist " +
+      "or leave the restrictive tool mode first.",
+    "workflow-busy": "Another workflow currently owns this session",
+  } as const;
+  return messages[decision.reason] ?? "Goal creation rejected";
+}
 
 export function mergeGoalTasks(
   previous: readonly ProgressStep[],
@@ -46,7 +62,16 @@ export function bindGoalMutations(
 ) {
   const dispose = pi.events.on(GOAL_MUTATION_EVENT, (payload: unknown) => {
     const request = payload as GoalMutationRequest;
-    if (!request || request.ctx?.sessionManager !== ctx.sessionManager) return;
+    if (!request) return;
+    const requestOwner = step(undefined, {
+      type: "admission",
+      event: {
+        type: "mutation.request-owner",
+        requestSession: request.ctx?.sessionManager,
+        activeSession: ctx.sessionManager,
+      },
+    });
+    if (!requestOwner.accepted) return;
     try {
       request.result = apply(request);
     } catch (error) {
@@ -57,9 +82,16 @@ export function bindGoalMutations(
     const input = request.mutation;
     if (input.action === "replace_tasks") {
       const goal = runtime.activeGoal;
-      if (!goal || goal.id !== input.goal_id || goal.status === "complete") {
-        throw new Error("Goal changed");
-      }
+      const admission = step(undefined, {
+        type: "admission",
+        event: {
+          type: "mutation.replace-tasks",
+          currentGoalId: goal?.id,
+          requestedGoalId: input.goal_id,
+          currentStatus: goal?.status,
+        },
+      });
+      if (!admission.accepted || !goal) throw new Error("Goal changed");
       const previous = readGoalTasks(ctx, goal);
       const steps = validateProgressArguments({ steps: input.steps }).steps;
       const known = new Set(previous.map((step) => step.id));
@@ -76,12 +108,16 @@ export function bindGoalMutations(
     }
     const mutation = validateProgressMutation(input);
     const budget = request.initialTokenBudget;
-    const validBudget =
-      mutation.action === "create" &&
-      Number.isSafeInteger(budget) &&
-      budget! >= 1 &&
-      budget! <= MAX_TOKEN_BUDGET;
-    if (budget !== undefined && !validBudget) throw new Error("Invalid initial token budget");
+    const budgetAdmission = step(undefined, {
+      type: "admission",
+      event: {
+        type: "mutation.budget",
+        action: mutation.action,
+        budgetProvided: budget !== undefined,
+        budget,
+      },
+    });
+    if (!budgetAdmission.accepted) throw new Error("Invalid initial token budget");
     const fingerprint = createHash("sha256")
       .update(JSON.stringify([mutation, budget ?? null]))
       .digest("hex");
@@ -97,48 +133,105 @@ export function bindGoalMutations(
       }
       return structuredClone(receipt.result);
     }
-    if (options.busy()) {
+    const busyAdmission = step(undefined, {
+      type: "admission",
+      event: { type: "mutation.busy", busy: options.busy() },
+    });
+    if (!busyAdmission.accepted) {
       throw new Error("Finish pending permission/workflow operations before changing the goal");
     }
     const previous = runtime.activeGoal;
     let next: ActiveGoal;
     if (mutation.action === "create") {
-      if (options.child) {
-        throw new Error(
-          "Dedicated child goals are owned by their authenticated parent. Creation is forbidden",
-        );
+      const earlyDecision = step(undefined, {
+        type: "admission",
+        event: {
+          type: "mutation.create-admission",
+          child: options.child,
+          automaticRun: runtime.agentRunOrigin === "automatic",
+          existingGoal: previous !== undefined,
+          legacyQueue: runtime.legacyQueueState !== undefined,
+        },
+      });
+      if (!earlyDecision.accepted) throw new Error(createAdmissionMessage(earlyDecision));
+      const statusDecision = step(undefined, {
+        type: "admission",
+        event: { type: "mutation.create-status", start: mutation.start },
+      });
+      if (!statusDecision.accepted || !statusDecision.status) {
+        throw new Error("Goal creation status rejected");
       }
-      if (runtime.agentRunOrigin === "automatic") {
-        throw new Error("An automatic continuation cannot create a replacement goal");
-      }
-      if (previous || runtime.legacyQueueState) {
-        throw new Error("A goal already exists. Explicitly clear it before creating another");
-      }
-      const status = mutation.start === false ? "paused" : "active";
+      const status = statusDecision.status;
       next = createGoal(mutation.objective, budget, currentTokenTotal(ctx), status);
       next.tasks = mergeGoalTasks([], mutation.steps);
       // Retain configured finite limits on the goal. Null keeps the existing
       // configured-default inheritance semantics.
       next.continuationLimits = { ...runtime.settings.continuationLimits };
-      if (next.status === "active") {
-        if (!ctx.model) throw new Error("Select a model before enabling Goal");
-        if (ctx.hasPendingMessages()) {
-          throw new Error("Resolve pending messages before starting a new goal");
-        }
-        runtime.assertGoalToolsAvailable();
+      if (statusDecision.needsModel) {
+        const modelDecision = step(undefined, {
+          type: "admission",
+          event: {
+            type: "mutation.create-prerequisite",
+            stage: "model",
+            available: Boolean(ctx.model),
+          },
+        });
+        if (!modelDecision.accepted) throw new Error(createAdmissionMessage(modelDecision));
+      }
+      if (statusDecision.needsPendingProbe) {
+        const pendingDecision = step(undefined, {
+          type: "admission",
+          event: {
+            type: "mutation.create-prerequisite",
+            stage: "pending",
+            available: !ctx.hasPendingMessages(),
+          },
+        });
+        if (!pendingDecision.accepted) throw new Error(createAdmissionMessage(pendingDecision));
+      }
+      if (statusDecision.needsTools) {
+        const toolsDecision = step(undefined, {
+          type: "admission",
+          event: {
+            type: "mutation.create-prerequisite",
+            stage: "tools",
+            available: runtime.goalToolsAvailable(),
+          },
+        });
+        if (!toolsDecision.accepted) throw new Error(createAdmissionMessage(toolsDecision));
       }
       // Draft creation must also respect workflow ownership, but holds no lease.
-      if (!runtime.acquireWorkflow(ctx.sessionManager)) {
-        throw new Error("Another workflow currently owns this session");
-      }
+      const workflow = step(undefined, {
+        type: "admission",
+        event: {
+          type: "command.prerequisite",
+          stage: "workflow",
+          available: runtime.acquireWorkflow(ctx.sessionManager),
+        },
+      });
+      if (!workflow.accepted) throw new Error("Another workflow currently owns this session");
     } else {
-      if (!previous || previous.status === "complete") {
-        throw new Error("No current goal. Create one with action:create");
-      }
-      const stale = runtime.staleGoalReason(previous);
-      if (stale) throw new Error(`Task update rejected: ${stale}`);
-      if (options.child && mutation.remove_task_ids?.length) {
-        throw new Error("Dedicated child scope removal is owned by its authenticated parent");
+      const decision = step(undefined, {
+        type: "admission",
+        event: {
+          type: "mutation.update",
+          currentGoalExists: previous !== undefined,
+          currentStatus: previous?.status,
+          goal: previous,
+          seen: runtime.modelSeenGoal,
+          child: options.child,
+          removeTaskIds: mutation.remove_task_ids ?? [],
+        },
+      });
+      if (!decision.accepted) {
+        const messages = {
+          "no-current-goal": "No current goal. Create one with action:create",
+          "stale-goal": `Task update rejected: ${decision.detail}`,
+          "child-removal-forbidden":
+            "Dedicated child scope removal is owned by its authenticated parent",
+        } as const;
+        if (decision.reason === "stale-goal" && previous) runtime.markGoalSeen(previous);
+        throw new Error(messages[decision.reason] ?? "Goal task update rejected");
       }
       const previousTasks = readGoalTasks(ctx, previous);
       const tasks = mergeGoalTasks(previousTasks, mutation.steps, mutation.remove_task_ids);
@@ -146,8 +239,13 @@ export function bindGoalMutations(
     }
     // A new receipt always changes the mutation projection, even for a no-op
     // task patch. Reserve its one increment; accounting checkpoints add none.
-    next.revision = Math.max(next.revision ?? 0, previous?.revision ?? 0);
-    const result = { ...snapshot(next), revision: next.revision + 1 };
+    const revisionPlan = step(undefined, {
+      type: "mutation_revision_plan",
+      currentRevision: next.revision,
+      previousRevision: previous?.revision,
+    });
+    next.revision = revisionPlan.baseRevision;
+    const result = { ...snapshot(next), revision: revisionPlan.revision };
     // The immutable branch history is the durable request journal. Retain only
     // this receipt in the new record, rather than copying an ever-growing ledger
     // (and every old checklist snapshot) into every accounting checkpoint.
@@ -161,7 +259,11 @@ export function bindGoalMutations(
     runtime.activeGoal = next;
     runtime.markGoalSeen(next);
     if (mutation.action === "create") {
-      if (next.status === "active") {
+      const createEffects = step(undefined, {
+        type: "admission",
+        event: { type: "mutation.create-effects", status: next.status },
+      });
+      if (createEffects.accepted && createEffects.startAgentRun) {
         runtime.beginAgentRun(next.id, "manual");
         runtime.markAgentToolAttempted();
         runtime.ensureGoalContextContract(ctx, next);
