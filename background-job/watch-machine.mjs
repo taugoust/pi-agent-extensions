@@ -4,11 +4,12 @@
  * events: Array<object>, droppedThrough: number, patterns: Array<object>}} State
  * @typedef {'poll' | 'emit' | 'identity' | 'bind-identity' | 'rotate' | 'truncate' |
  * 'lease-refused' | 'denied' | 'terminal' | 'chunk' | 'read-success' | 'read-error' |
- * 'ack' | 'events' | 'stop-request'} EventType
+ * 'ack' | 'events' | 'stop-request' | 'runner-recovery' | 'retention-interest' |
+ * 'retention-sweep' | 'lease-request' | 'lease-result'} EventType
  * @typedef {{type: EventType, now?: number, [key: string]: any}} Event
  */
 export const MAX_EVENTS = 128;
-/** @param {State} state @param {Event} event */
+/** @param {State | Record<string, any>} state @param {Event} event */
 export function step(state, event) {
   const w = structuredClone(state);
   const emit = (kind, detail = {}) => {
@@ -25,7 +26,31 @@ export function step(state, event) {
     w.offset = 0;
     w.pending = "";
   };
-  if (event.type === "ack") {
+  if (event.type === "retention-interest") {
+    return {
+      state: w,
+      needed:
+        w.status === "running" &&
+        Boolean(w.jobOutput) &&
+        w.resultPath === event.resultPath &&
+        !event.stop,
+    };
+  } else if (event.type === "retention-sweep") {
+    return {
+      state: w,
+      remove: !event.handoff || !event.services.some((service) => service.valid && service.alive),
+    };
+  } else if (event.type === "runner-recovery") {
+    const previous = event.previous;
+    if (previous?.metadata.sessionId !== event.owner) return { state: w, action: "start" };
+    if (["starting", "running"].includes(previous.status)) return { state: w, action: "keep" };
+    const finished = Date.parse(previous.result?.finishedAt);
+    const created = Date.parse(previous.metadata.createdAt);
+    return {
+      state: w,
+      action: finished - created < 1000 && event.now - finished < 30000 ? "delay" : "start",
+    };
+  } else if (event.type === "ack") {
     if (!Number.isSafeInteger(event.through) || event.through < 0 || event.through > w.sequence)
       return { rejected: "Invalid acknowledgement cursor" };
     w.acknowledged = Math.max(event.previous, event.through);
@@ -79,7 +104,41 @@ export function step(state, event) {
           w.inode = event.inode;
         }
         break;
+      case "lease-request": {
+        const ttl = Math.max(
+          1000,
+          Math.min(
+            w.leaseTtlMs ?? event.maxTtl,
+            event.maxTtl,
+            (w.deadline ?? Infinity) - event.now,
+          ),
+        );
+        const token = w.lease?.token;
+        const lease =
+          !w.leasing || w.leaseLimited
+            ? undefined
+            : w.relet
+              ? token
+                ? { token, fallback: "approval", ttl_ms: ttl }
+                : { ttl_ms: ttl }
+              : token
+                ? { token, fallback: "fail" }
+                : undefined;
+        return { state: w, lease };
+      }
+      case "lease-result": {
+        if (!event.asked) break;
+        const outcome = event.outcome;
+        if (outcome?.status === "granted" && outcome.token)
+          w.lease = { token: outcome.token, id: outcome.lease_id, expiresAt: outcome.expires_at };
+        else if (outcome && outcome.status !== "used") delete w.lease;
+        const limited = outcome?.status === "not_granted" && outcome.reason === "lease_limit";
+        if (limited) w.leaseLimited = true;
+        if (event.asked.ttl_ms) delete w.relet;
+        return { state: w, limited };
+      }
       case "rotate":
+        if (event.relet) w.relet = true;
         emit("rotated");
         reset();
         delete w.device;

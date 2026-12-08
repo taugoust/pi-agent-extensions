@@ -1,6 +1,13 @@
 import { rootPromptEnvironment } from "../shared/root-prompt-relay.ts";
 import { LaunchFailedBeforeProcess } from "./launch-record.ts";
 import { LaunchCommitProtocol } from "./launch-commit.ts";
+import {
+  step as launchStep,
+  type State as LaunchState,
+  type Event as LaunchEvent,
+  type Readiness,
+  type Recovery,
+} from "./launch-commit-machine.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -107,16 +114,9 @@ export const prepareReapBudget = (manifest: Pick<TuiWorkerManifest, "verificatio
   verificationBudget(manifest) + JOB_REAP_TIMEOUT_MS + REAP_RESPONSE_MARGIN_MS;
 const NONCE = "@pi_tui_worker_nonce";
 const GROUP = "@pi_subagent_group_id";
-/** Startup status calls get longer each try, since a loaded worker answers slowly. */
-const STARTUP_STATUS_TIMEOUTS_MS = [1000, 2000, 5000, WORKER_STATUS_TIMEOUT_MS];
-/** Extra startup time for a worker whose own state says it is up but has not answered. */
-const STARTUP_READY_GRACE_MS = 60_000;
-/** A pane check costs several tmux calls, so startup runs it at most this often. */
-const STARTUP_INSPECT_INTERVAL_MS = 2000;
 /** How long a failed worker gets to end after each stop step. */
 const STARTUP_STOP_GRACE_MS = 5000;
 
-type StartupProbe = { tries: number; answered: boolean; reportedReady: boolean };
 type StartupTimeoutReason =
   | "no-ready-report"
   | "status-unanswered"
@@ -128,10 +128,6 @@ const STARTUP_TIMEOUT_DETAIL: Record<StartupTimeoutReason, string> = {
   "not-ready-for-prompts": "The worker answered but never became ready for prompts.",
   "project-trust-prompt": "The worker is waiting on a project trust prompt.",
 };
-function startupTimeoutReason(probe: StartupProbe): StartupTimeoutReason {
-  if (probe.answered) return "not-ready-for-prompts";
-  return probe.reportedReady ? "status-unanswered" : "no-ready-report";
-}
 /** The worker's own durable ready event, from a process that is still alive. */
 function workerReportedReady(manifest: TuiWorkerManifest): boolean {
   try {
@@ -921,9 +917,11 @@ export class TuiWorkerTmux {
         throw error;
       }
     } catch (error) {
-      protocol.failed();
-      if (!paneRequested && (error as NodeJS.ErrnoException)?.code !== "EEXIST")
-        throw new LaunchFailedBeforeProcess(error);
+      const failureKind = protocol.failed({
+        processRequested: paneRequested,
+        exclusiveConflict: (error as NodeJS.ErrnoException)?.code === "EEXIST",
+      });
+      if (failureKind === "beforeProcess") throw new LaunchFailedBeforeProcess(error);
       throw error;
     }
   }
@@ -1264,55 +1262,73 @@ export class TuiWorkerTmux {
     }
   }
   async waitReady(manifest: TuiWorkerManifest, timeoutMs = 30_000): Promise<void> {
-    const started = Date.now();
-    const probe: StartupProbe = { tries: 0, answered: false, reportedReady: false };
-    let deadline = started + timeoutMs;
-    let inspectedAt = -Infinity;
+    let state: LaunchState = { transport: "tmux", stage: "gateReleased" };
+    const apply = (event: LaunchEvent) => {
+      const result = launchStep(state, event);
+      if (!result.ok) throw new Error(result.reason);
+      state = result.state;
+      return state.readiness!;
+    };
+    let ready = apply({ type: "readyBegin", now: Date.now(), timeoutMs });
     for (;;) {
-      // Ask the worker first: tmux checks are slow on a loaded host.
-      if (await this.startupStatus(manifest, probe)) return;
-      if (!probe.reportedReady && workerReportedReady(manifest)) {
-        probe.reportedReady = true;
-        deadline = Math.max(deadline, started + timeoutMs + STARTUP_READY_GRACE_MS);
+      switch (ready.phase) {
+        case "status": {
+          const status = await this.startupStatus(manifest, ready.statusTimeoutMs!);
+          ready = apply({ type: "readyStatus", ...status });
+          break;
+        }
+        case "poll": {
+          const reportedReady = ready.reportedReady || workerReportedReady(manifest);
+          ready = apply({ type: "readyPoll", now: Date.now(), reportedReady });
+          break;
+        }
+        case "inspect": {
+          const inspected = await this.inspect(manifest);
+          ready = apply({
+            type: "readyInspected",
+            now: Date.now(),
+            dead: inspected.dead,
+            gone: inspected.gone,
+          });
+          if (ready.phase === "exited") await this.failExitedStartup(manifest, inspected, apply);
+          break;
+        }
+        case "pause":
+          await pause(50);
+          ready = apply({ type: "readyPaused" });
+          break;
+        case "ready":
+          return;
+        case "timeout":
+          await this.failStartupTimeout(manifest, ready, apply);
+          return;
+        case "exited":
+          throw new Error("Worker exited before control became ready");
       }
-      if (Date.now() >= deadline) break;
-      if (Date.now() - inspectedAt >= STARTUP_INSPECT_INTERVAL_MS) {
-        const inspected = await this.inspect(manifest);
-        inspectedAt = Date.now();
-        if (inspected.dead) await this.failExitedStartup(manifest, inspected);
-      }
-      await pause(50);
     }
-    await this.failStartupTimeout(manifest, probe);
   }
   /** One status call. Each try waits longer, since a loaded worker answers slowly. */
-  private async startupStatus(manifest: TuiWorkerManifest, probe: StartupProbe) {
-    const step = Math.min(probe.tries, STARTUP_STATUS_TIMEOUTS_MS.length - 1);
-    probe.tries++;
+  private async startupStatus(manifest: TuiWorkerManifest, timeoutMs: number) {
     try {
-      const status = await callTuiWorker(
-        manifest,
-        { operation: "status" },
-        { timeoutMs: STARTUP_STATUS_TIMEOUTS_MS[step] },
-      );
-      if (isRetainedWorkerStatus(status)) return false;
-      probe.answered = true;
-      return status.ok && (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true;
+      const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs });
+      if (isRetainedWorkerStatus(status))
+        return { answered: false, statusOk: false, readyForPrompts: false };
+      return {
+        answered: true,
+        statusOk: status.ok,
+        readyForPrompts: (status.data as { readyForPrompts?: boolean })?.readyForPrompts === true,
+      };
     } catch {
-      return false;
+      return { answered: false, statusOk: false, readyForPrompts: false };
     }
   }
   private async failExitedStartup(
     manifest: TuiWorkerManifest,
     inspected: Awaited<ReturnType<TuiWorkerTmux["inspect"]>>,
+    apply: (event: LaunchEvent) => Readiness,
   ): Promise<never> {
     const exit = await this.startupExitDetails(manifest, inspected);
-    if (!exit.authorized)
-      throw new Error(
-        "Worker exited before control became ready. Startup diagnostics were not retained " +
-          "because pane ownership changed.",
-      );
-    const reason = exit.exitSignal ? "worker-signaled-before-ready" : "worker-exited-before-ready";
+    const reason = apply({ type: "readyExitDiagnosed", ...exit }).exitReason!;
     const presentation =
       manifest.presentation === "foreground-staged" || manifest.presentation === "background"
         ? manifest.presentation
@@ -1343,10 +1359,14 @@ export class TuiWorkerTmux {
     throw new Error(`Worker exited before control became ready with ${detail}.`);
   }
   /** Records which startup condition was never met, then fails the launch. */
-  private async failStartupTimeout(manifest: TuiWorkerManifest, probe: StartupProbe) {
+  private async failStartupTimeout(
+    manifest: TuiWorkerManifest,
+    probe: Readiness,
+    apply: (event: LaunchEvent) => Readiness,
+  ) {
     // Preserve a bounded diagnosis, never terminal contents (which may contain
     // credentials). Revalidate ownership on both sides of the read-only capture.
-    let reason = startupTimeoutReason(probe);
+    let trustPrompt = false;
     try {
       const before = await this.inspect(manifest);
       const p = before.placement;
@@ -1360,10 +1380,11 @@ export class TuiWorkerTmux {
       ]);
       const after = await this.inspect(manifest);
       if (after.placement.paneId === p.paneId && /Trust project folder\?/.test(pane))
-        reason = "project-trust-prompt";
+        trustPrompt = true;
     } catch {
       /* Missing or changed placement is not authority to capture elsewhere. */
     }
+    const reason = apply({ type: "readyTimeoutDiagnosed", trustPrompt }).timeoutReason!;
     atomicPrivateJson(
       new TuiWorkerStore(dirname(manifest.sessionFile)).path("startup-failure.json"),
       {
@@ -1397,16 +1418,24 @@ export class TuiWorkerTmux {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    if (pane?.panePid !== undefined || pane?.paneProcessToken !== undefined) {
-      if (
-        !Number.isSafeInteger(pane.panePid) ||
-        (pane.panePid ?? 0) < 1 ||
-        typeof pane.paneProcessToken !== "string" ||
-        !/^[a-zA-Z0-9:._-]{1,256}$/.test(pane.paneProcessToken)
-      )
-        throw new Error("Launch process identity is unknown");
+    let state: LaunchState = { transport: "tmux", stage: "reserved" };
+    const apply = (event: LaunchEvent) => {
+      const result = launchStep(state, event);
+      if (!result.ok) throw new Error(result.reason);
+      state = result.state;
+      return state.recovery!;
+    };
+    let recovery = apply({
+      type: "recoverPane",
+      panePresent: !!pane,
+      pid: pane?.panePid,
+      token: pane?.paneProcessToken,
+    });
+    if (recovery.phase === "abortKnown") {
       await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
-      await stopLaunchProcess(pane.panePid!, pane.paneProcessToken);
+      recovery = apply({ type: "recoverAborted" });
+      await stopLaunchProcess(recovery.pid!, recovery.token!);
+      apply({ type: "recoverStopped" });
       return;
     }
     let intent: unknown;
@@ -1414,47 +1443,57 @@ export class TuiWorkerTmux {
       intent = readPrivateJson(store.path("launch-intent.json"));
     } catch (error) {
       // Intent is a durable fence before every pane request, not a record made afterward.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !pane) return;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const result = launchStep(state, { type: "recoverIntent", missing: true });
+      if (!result.ok) throw error;
+      state = result.state;
+      if (state.recovery!.phase === "absent") return;
       throw error;
     }
+    apply({ type: "recoverIntent", missing: false });
     await writeFile(store.path("launch-abort"), "abort\n", { mode: 0o600 });
-    const found = await this.findLaunchPane(intent);
-    if (found) await stopLaunchProcess(found.pid, found.token);
+    apply({ type: "recoverAborted" });
+    const found = await this.findLaunchPane(intent, apply);
+    if (state.recovery!.phase === "done") return;
+    recovery = apply({ type: "recoverFound", ...found });
+    if (recovery.phase === "stopFound") {
+      await stopLaunchProcess(recovery.pid!, recovery.token!);
+      apply({ type: "recoverStopped" });
+    }
   }
   private async findLaunchPane(
     value: unknown,
+    apply: (event: LaunchEvent) => Recovery,
   ): Promise<{ pid: number; token: string } | undefined> {
     const intent = value as { launchToken?: string; socketPath?: string; serverEpoch?: string };
-    if (
-      !intent ||
-      typeof intent.launchToken !== "string" ||
-      !/^[a-f0-9]{64}$/.test(intent.launchToken) ||
-      typeof intent.socketPath !== "string" ||
-      !isAbsolute(intent.socketPath) ||
-      typeof intent.serverEpoch !== "string"
-    )
-      throw new Error("Launch server identity is unknown");
-    if ((await this.epoch(intent.socketPath)) !== intent.serverEpoch)
-      throw new Error("Launch server identity changed");
-    const panes = await this.run(intent.socketPath, [
+    apply({
+      type: "recoverIdentity",
+      launchToken: intent?.launchToken,
+      socketPath: intent?.socketPath,
+      serverEpoch: intent?.serverEpoch,
+      socketAbsolute: typeof intent?.socketPath === "string" && isAbsolute(intent.socketPath),
+    });
+    apply({
+      type: "recoverServer",
+      expected: intent.serverEpoch!,
+      observed: await this.epoch(intent.socketPath!),
+    });
+    const panes = await this.run(intent.socketPath!, [
       "list-panes",
       "-a",
       "-F",
       "#{@pi-launch} #{pane_pid} #{pane_dead}",
     ]);
-    if ((await this.epoch(intent.socketPath)) !== intent.serverEpoch)
-      throw new Error("Launch server identity changed");
-    const matches = panes
-      .split("\n")
-      .map((line) => line.split(" "))
-      .filter(([token]) => token === intent.launchToken);
-    if (matches.length === 0) return;
-    if (matches.length !== 1) throw new Error("Launch pane identity is not unique");
-    const [, pidText, dead] = matches[0];
-    if (dead === "1") return;
-    const pid = Number(pidText);
-    if (dead !== "0" || !Number.isSafeInteger(pid) || pid < 1)
-      throw new Error("Launch pane process identity is unknown");
+    apply({ type: "recoverPanesRead" });
+    apply({
+      type: "recoverServer",
+      expected: intent.serverEpoch!,
+      observed: await this.epoch(intent.socketPath!),
+    });
+    const matches = panes.split("\n").map((line) => line.split(" "));
+    const recovery = apply({ type: "recoverMatches", matches });
+    if (recovery.phase === "done") return;
+    const pid = recovery.pid!;
     return { pid, token: await processIdentity(pid) };
   }
   /** Removes an owned pane only after its process ended. Best effort. */
