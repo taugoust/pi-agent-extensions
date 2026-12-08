@@ -669,7 +669,8 @@ test(
             "failed delivery is not reported as an accepted wake",
           );
           // Advance only the runtime's bounded retry due time, not global clocks.
-          f.engine.goalWaitDeadlineRetry.retryAt = Date.now() - 1;
+          assert.equal(f.engine.goalWaitState.retry.exhausted, false);
+          f.engine.goalWaitState.retry.retryAt = Date.now() - 1;
           assert.equal(f.engine.dispatchDueGoalWait(f.ctx), false);
           assert.equal(sends, 2);
           sawGoal(f.engine, f.engine.activeGoal);

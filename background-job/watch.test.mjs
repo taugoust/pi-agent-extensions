@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { WatchManager } from "./watch.js";
 import { JobStore } from "./store.js";
 import { scanWatch } from "./watch-runner.mjs";
@@ -27,6 +28,52 @@ try {
       return r;
     },
   };
+  const repository = path.join(root, "repository");
+  const harness = path.join(root, "harness");
+  const worker = path.join(root, "worker");
+  const git = (...args) => execFileSync("git", args, { stdio: "pipe" });
+  git("init", repository);
+  git(
+    "-C",
+    repository,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  git("-C", repository, "worktree", "add", "-b", "harness", harness);
+  git("-C", repository, "worktree", "add", "-b", "worker", worker);
+  const originalCwd = process.cwd();
+  process.chdir(harness);
+  try {
+    const linkedLog = path.join(worker, "build.log");
+    await fs.writeFile(linkedLog, "stage in linked worker\n");
+    const linked = new WatchManager(service, "linked-owner");
+    const watch = await linked.create(worker, {
+      log_path: linkedLog,
+      from: "start",
+      patterns: [{ name: "stage", match: "stage" }],
+    });
+    scanWatch(path.join(linked.root, watch.watch_id + ".json"));
+    assert.equal((await linked.events(watch.watch_id, 0)).events[0].text, "stage in linked worker");
+    await linked.stop(watch.watch_id);
+    await assert.rejects(
+      linked.create(harness, {
+        log_path: linkedLog,
+        patterns: [{ name: "stage", match: "stage" }],
+      }),
+    );
+  } finally {
+    process.chdir(originalCwd);
+  }
+  starts = 0;
+  records.clear();
   const watches = new WatchManager(service, "owner");
   const w = await watches.create(
     root,

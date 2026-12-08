@@ -1,5 +1,9 @@
-import { createHash } from "node:crypto";
 import type { ActiveGoal } from "./persistence.js";
+import {
+  fingerprintVisibleAssistantOutput as fingerprint,
+  normalizeVisibleAssistantOutput as normalize,
+  step,
+} from "./goal-policy-machine.ts";
 
 export interface ToolFreeRepeatState {
   toolFreeRepeatCount: number;
@@ -7,18 +11,13 @@ export interface ToolFreeRepeatState {
 }
 
 export function queueGoalSafetyReset(goal: ActiveGoal): ActiveGoal {
-  return { ...goal, safetyResetPending: true };
+  const result = step(goal, { type: "queue_safety_reset" });
+  return result.accepted ? result.state! : goal;
 }
 
 export function resetGoalSafetyEpoch(goal: ActiveGoal): ActiveGoal {
-  return {
-    ...goal,
-    automaticModelTurns: 0,
-    toolFreeRepeatCount: 0,
-    lastToolFreeOutputFingerprint: undefined,
-    safetyPauseCause: undefined,
-    safetyResetPending: undefined,
-  };
+  const result = step(goal, { type: "reset_safety_epoch" });
+  return result.accepted ? result.state! : goal;
 }
 
 export function nextToolFreeRepeatState(
@@ -26,15 +25,13 @@ export function nextToolFreeRepeatState(
   messages: readonly unknown[],
   toolAttempted: boolean,
 ): ToolFreeRepeatState {
-  if (toolAttempted) return { toolFreeRepeatCount: 0 };
-  const fingerprint = fingerprintVisibleAssistantOutput(messages);
-  return {
-    toolFreeRepeatCount:
-      fingerprint === current.lastToolFreeOutputFingerprint
-        ? Math.min(Number.MAX_SAFE_INTEGER, current.toolFreeRepeatCount + 1)
-        : 1,
-    lastToolFreeOutputFingerprint: fingerprint,
-  };
+  const result = step(undefined, {
+    type: "tool_free_repeat",
+    current,
+    messages,
+    toolAttempted,
+  });
+  return result.accepted ? result.repeatState! : current;
 }
 
 export function hasAssistantToolCall(messages: readonly unknown[]) {
@@ -48,29 +45,11 @@ export function hasAssistantToolCall(messages: readonly unknown[]) {
 }
 
 export function fingerprintVisibleAssistantOutput(messages: readonly unknown[]) {
-  const normalized = normalizeVisibleAssistantOutput(messages);
-  return createHash("sha256").update(normalized, "utf8").digest("hex");
+  return fingerprint(messages);
 }
 
 export function normalizeVisibleAssistantOutput(messages: readonly unknown[]) {
-  const text: string[] = [];
-  for (const message of messages) {
-    if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) {
-      continue;
-    }
-    for (const block of message.content) {
-      if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue;
-      text.push(block.text);
-    }
-  }
-  const normalized = text
-    .join("\n")
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/\s+/gu, " ")
-    .replace(/[\p{Cc}\p{Cf}]/gu, "")
-    .trim();
-  return normalized === "" || /^[\p{P}\s]+$/u.test(normalized) ? "" : normalized;
+  return normalize(messages);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

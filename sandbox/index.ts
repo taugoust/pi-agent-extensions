@@ -9,6 +9,12 @@
 
 import { sandboxSetting } from "./settings.js";
 import {
+  initialState as initialWatchGrantState,
+  step as stepWatchGrant,
+  type Event as WatchGrantEvent,
+  type State as WatchGrantState,
+} from "./watch-grant-machine.js";
+import {
   initialState as initialApprovalState,
   step as stepApproval,
   type Event as ApprovalEvent,
@@ -122,6 +128,11 @@ import {
   type UnattendedDenialState,
 } from "./unattended-denials.js";
 import { selectSupervisorCwd } from "./execution-cwd.js";
+import {
+  initialState as denialState,
+  step as denialStep,
+  type Event as DenialEvent,
+} from "./denial-budget-machine.js";
 import {
   absoluteToVirtual,
   normalizeWorkspaceRoots,
@@ -380,56 +391,38 @@ type OwnedSessionBinding = {
   socketPath: string;
 };
 
-type SupervisorState = ApprovalState<ApprovalClient, AbortController> & {
-  active: boolean;
-  startup: AgentSHStartupClassification;
-  mode: ProtocolMode;
-  activeMode: ProtocolMode;
-  source: SupervisorSource;
-  socketPath: string;
-  sessionId: string;
-  ownedSessionBinding?: OwnedSessionBinding;
-  metadata?: SupervisorMetadata;
-  promptChain: Promise<void>;
-  client?: SupervisorClient;
-  connectingClient?: SupervisorClient;
-  approvalClient?: ApprovalClient;
-  watcher?: ApprovalWatcher;
-  egressWatcher?: RestApprovalWatcher;
-  ctx?: ExtensionContext;
-  lifecycleTail: Promise<void>;
-  lifecycleBusy: boolean;
-  executionTarget?: AgentSHExecutionTarget;
-  autoApprover?: AutoApprover;
-  /** Session-only /agentsh-auto override of the autoApprovals setting. */
-  autoOverride?: boolean;
-  /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
-  subagentCwds: Map<string, string>;
-  /** Agent-authored task received with each trusted subagent_child_start event. */
-  subagentTasks: Map<string, string>;
-  /** Bounded structured child histories used for child-request classifier context. */
-  subagentHistories: Map<string, SubagentStreamState>;
-  autoRecent: AutoDecisionRecord[];
-  /** File reads the user allowed, by tool call, so a watch that call starts can keep reading. */
-  userReadApprovals: Array<{ toolCallId: string; paths: string[]; at: number }>;
-  /** Pi-side grants: polls of one watch may read one exact file without asking again. */
-  watchReadGrants: Map<string, WatchReadGrant>;
-};
-
-type WatchReadGrant = {
-  paths: string[];
-  expiresAt: number;
-  active: () => boolean;
-  /** The identity ("device:inode") the watch expects now, from its own record. */
-  current: () => string | undefined;
-  /** The identity the user's approval covers, if any. */
-  covered?: string;
-  /** The user allowed a poll of a new file: cover the identity the watch adopts next. */
-  rearm: boolean;
-};
-
-/** No watch grant outlives a day, whatever the watch's own timeout. */
-const WATCH_GRANT_MAX_MS = 24 * 60 * 60 * 1000;
+type SupervisorState = ApprovalState<ApprovalClient, AbortController> &
+  WatchGrantState & {
+    active: boolean;
+    startup: AgentSHStartupClassification;
+    mode: ProtocolMode;
+    activeMode: ProtocolMode;
+    source: SupervisorSource;
+    socketPath: string;
+    sessionId: string;
+    ownedSessionBinding?: OwnedSessionBinding;
+    metadata?: SupervisorMetadata;
+    promptChain: Promise<void>;
+    client?: SupervisorClient;
+    connectingClient?: SupervisorClient;
+    approvalClient?: ApprovalClient;
+    watcher?: ApprovalWatcher;
+    egressWatcher?: RestApprovalWatcher;
+    ctx?: ExtensionContext;
+    lifecycleTail: Promise<void>;
+    lifecycleBusy: boolean;
+    executionTarget?: AgentSHExecutionTarget;
+    autoApprover?: AutoApprover;
+    /** Session-only /agentsh-auto override of the autoApprovals setting. */
+    autoOverride?: boolean;
+    /** Real cwd of AgentSH subagents by subagent_id, from subagent_child_start. */
+    subagentCwds: Map<string, string>;
+    /** Agent-authored task received with each trusted subagent_child_start event. */
+    subagentTasks: Map<string, string>;
+    /** Bounded structured child histories used for child-request classifier context. */
+    subagentHistories: Map<string, SubagentStreamState>;
+    autoRecent: AutoDecisionRecord[];
+  };
 
 const PROTOCOL_VERSION = 1;
 const RELOAD_RETAINED_CLIENTS_KEY = "__paeAgentSHReloadRetainedClientsV1";
@@ -3939,30 +3932,10 @@ function refusal(error: RestHTTPError) {
   return `HTTP ${error.statusCode}`;
 }
 
-const READ_OPERATIONS = new Set(["read", "open", "stat", "access"]);
-const USER_READ_APPROVAL_MS = 10 * 60_000;
-
-/** The paths and requesting tool call of an AgentSH file read approval. */
-function fileReadApproval(approval: ApprovalRequest) {
-  if ((approval.kind || "").trim().toLowerCase() !== "file") return undefined;
-  const fields = approval.fields || {};
-  const operation = String(fields.operation || fields.scope_operation || "")
-    .trim()
-    .toLowerCase();
-  if (!READ_OPERATIONS.has(operation)) return undefined;
-  const paths = [fields.path, approval.target].filter(
-    (value): value is string => typeof value === "string" && value.startsWith("/"),
-  );
-  const actor = approvalActor(approval) as Record<string, unknown> | undefined;
-  const toolCallId =
-    (typeof actor?.tool_call_id === "string" && actor.tool_call_id) ||
-    (typeof approval.origin?.tool_call_id === "string" && approval.origin.tool_call_id) ||
-    "";
-  // A watch poll names the file identity it expects; AgentSH enforces it after approval.
-  const readIdentity = typeof actor?.read_identity === "string" ? actor.read_identity : undefined;
-  return paths.length && toolCallId
-    ? { paths: [...new Set(paths)], toolCallId, readIdentity }
-    : undefined;
+function watchGrantStep(state: SupervisorState, event: WatchGrantEvent) {
+  const result = stepWatchGrant(state, event);
+  Object.assign(state, result.state);
+  return result;
 }
 
 function recordUserReadApproval(
@@ -3970,21 +3943,7 @@ function recordUserReadApproval(
   approval: ApprovalRequest,
   resolution: ApprovalResolution,
 ) {
-  if (resolution.decision !== "approve") return;
-  const read = fileReadApproval(approval);
-  if (!read) return;
-  const now = Date.now();
-  state.userReadApprovals = [
-    ...state.userReadApprovals.filter((entry) => now - entry.at < USER_READ_APPROVAL_MS),
-    { paths: read.paths, toolCallId: read.toolCallId, at: now },
-  ].slice(-32);
-  // Allowing a poll of a registered watch (after a rotation, say) renews its coverage for the
-  // file that read finds.
-  const grant = state.watchReadGrants.get(read.toolCallId);
-  if (grant && read.paths.every((path) => grant.paths.includes(path))) {
-    grant.covered = read.readIdentity;
-    grant.rearm = !read.readIdentity;
-  }
+  watchGrantStep(state, { type: "user-read", approval, resolution, now: Date.now() });
 }
 
 /**
@@ -3995,36 +3954,7 @@ function recordUserReadApproval(
  * timeout, and after a day at the latest. Returns whether the first read is covered.
  */
 function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): boolean {
-  if (
-    !/^watch-[0-9a-f]{24}$/.test(grant?.watchId || "") ||
-    typeof grant.toolCallId !== "string" ||
-    !grant.toolCallId ||
-    typeof grant.path !== "string" ||
-    typeof grant.identity !== "string" ||
-    typeof grant.active !== "function" ||
-    typeof grant.current !== "function"
-  )
-    return false;
-  const paths = [grant.path, grant.realPath].filter(
-    (value): value is string => typeof value === "string" && value.startsWith("/"),
-  );
-  const now = Date.now();
-  const allowed = state.userReadApprovals.some(
-    (entry) =>
-      entry.toolCallId === grant.toolCallId &&
-      now - entry.at < USER_READ_APPROVAL_MS &&
-      entry.paths.some((path) => paths.includes(path)),
-  );
-  const latest = now + WATCH_GRANT_MAX_MS;
-  state.watchReadGrants.set(grant.watchId, {
-    paths,
-    expiresAt: Number.isSafeInteger(grant.expiresAt) ? Math.min(grant.expiresAt, latest) : latest,
-    active: grant.active,
-    current: grant.current,
-    covered: allowed ? grant.identity : undefined,
-    rearm: false,
-  });
-  return allowed;
+  return watchGrantStep(state, { type: "register", grant, now: Date.now() }).allowed === true;
 }
 
 /**
@@ -4033,32 +3963,20 @@ function grantWatchReads(state: SupervisorState, grant: AgentSHWatchReadGrant): 
  * expired or whose watch ended.
  */
 function watchGrantResolution(state: SupervisorState, approval: ApprovalRequest) {
-  const read = fileReadApproval(approval);
-  const grant = read && state.watchReadGrants.get(read.toolCallId);
-  if (!read || !grant || !read.paths.every((path) => grant.paths.includes(path))) return false;
-  let current: string | undefined;
-  try {
-    if (Date.now() >= grant.expiresAt || grant.active() !== true) {
-      state.watchReadGrants.delete(read.toolCallId);
-      return false;
+  let result = watchGrantStep(state, { type: "match", approval, now: Date.now() });
+  while (result.observe) {
+    const observation = result.observe;
+    try {
+      const value = observation.callback.call(observation.event.grant);
+      result = watchGrantStep(state, { ...observation.event, value });
+    } catch {
+      result = watchGrantStep(state, {
+        type: "observation-failed",
+        watchId: observation.event.read.toolCallId,
+      });
     }
-    current = grant.current();
-  } catch {
-    state.watchReadGrants.delete(read.toolCallId);
-    return false;
   }
-  // A poll without an identity reads whatever file the path names now: that needs the user.
-  if (!read.readIdentity || read.readIdentity !== current) {
-    if (grant.covered && grant.covered !== current) grant.covered = undefined;
-    return false;
-  }
-  if (grant.covered === read.readIdentity) return true;
-  if (grant.rearm) {
-    grant.covered = read.readIdentity;
-    grant.rearm = false;
-    return true;
-  }
-  return false;
+  return result.allowed === true;
 }
 
 async function resolveWatchGrant(
@@ -4066,15 +3984,12 @@ async function resolveWatchGrant(
   approval: ApprovalRequest,
   token: AbortController,
 ) {
-  const read = fileReadApproval(approval)!;
-  const reason = `approved in Pi: watch ${read.toolCallId} reads the file the user allowed`;
+  const resolution = watchGrantStep(state, { type: "resolve", approval }).resolution!;
+  const reason = resolution.reason!;
   try {
-    await approvalClientFor(state, approval.id).resolveApproval(approval.id, {
-      decision: "approve",
-      scope: "once",
-      reason,
-    });
-    approvalStep(state, { type: "watch-result", token, outcome: "ok" });
+    await approvalClientFor(state, approval.id).resolveApproval(approval.id, resolution);
+    const result = watchGrantStep(state, { type: "resolve-result" });
+    approvalStep(state, { type: "watch-result", token, outcome: result.outcome! });
     recordAutoDecision(state, approval, {
       ...autoDecisionRecord(
         approval,
@@ -4085,11 +4000,11 @@ async function resolveWatchGrant(
       decision: "approve",
     });
   } catch (error) {
-    approvalStep(state, {
-      type: "watch-result",
-      token,
-      outcome: /approval not found|HTTP 404/i.test(asError(error).message) ? "missing" : "error",
+    const result = watchGrantStep(state, {
+      type: "resolve-result",
+      error: asError(error).message,
     });
+    approvalStep(state, { type: "watch-result", token, outcome: result.outcome! });
   } finally {
     const finished = approvalStep(state, { type: "watch-finish", id: approval.id, token });
     if (finished.route === "queue") queuePrompt(state, approval);
@@ -5076,7 +4991,7 @@ function createGlobalAPI(state: SupervisorState): AgentSHPiAPI {
       return grantWatchReads(state, grant);
     },
     endWatchReads(watchId) {
-      state.watchReadGrants.delete(watchId);
+      watchGrantStep(state, { type: "revoke", watchId });
     },
     toSupervisorPath(path, cwd = effectiveSupervisorCwd(state.ctx, state.executionTarget)) {
       return supervisorAbsolutePath(state.metadata, path, cwd);
@@ -5149,8 +5064,7 @@ export default function sandbox(pi: ExtensionAPI) {
     subagentTasks: new Map(),
     subagentHistories: new Map(),
     autoRecent: [],
-    userReadApprovals: [],
-    watchReadGrants: new Map(),
+    ...initialWatchGrantState(),
   };
   const classifierTimeoutMs = Number(env("PI_AGENTSH_CLASSIFIER_TIMEOUT_MS") || "20000");
   const classifierFallbacks = env("PI_AGENTSH_CLASSIFIER_FALLBACK_MODELS")
@@ -5195,30 +5109,27 @@ export default function sandbox(pi: ExtensionAPI) {
     state.subagentTasks.clear();
     state.subagentHistories.clear();
     state.autoRecent = [];
-    state.userReadApprovals = [];
-    state.watchReadGrants.clear();
+    watchGrantStep(state, { type: "reset" });
   };
 
   const api = createGlobalAPI(state);
   globalThis.__AGENTSH_PI__ = api;
   const unattended = unattendedWorkerEnabled();
   let unattendedDenialState: UnattendedDenialState | undefined;
-  let unattendedStopNotified = false;
+  let denialMachine = denialState();
   let unattendedAuditTimer: ReturnType<typeof setInterval> | undefined;
-  const pendingAuditDenials: NetworkDecisionEvent[] = [];
   const stopUnattendedWorker = (
     ctx: ExtensionContext,
     reason: string,
     denialReasons: string[] = [],
   ) => {
-    if (!unattended || unattendedDenialState?.stopped !== true || unattendedStopNotified) return;
-    unattendedStopNotified = true;
-    const reasons = Array.from(
-      new Set([
-        ...denialReasons,
-        ...pendingAuditDenials.map((denial) => denial.reason).filter(Boolean),
-      ]),
-    );
+    const report = transitionDenials({
+      type: "report",
+      enabled: unattended,
+      reasons: denialReasons,
+    }).effects.find((effect) => effect.type === "report");
+    if (!report) return;
+    const reasons = report.reasons;
     const escalation = reasons.length
       ? `${reason}\nAgentSH denial reasons: ${reasons.join(" | ")}`
       : reason;
@@ -5257,38 +5168,68 @@ export default function sandbox(pi: ExtensionAPI) {
       // The next tool result still sees the in-memory counters; shutdown reports their reason.
     }
   };
+  const transitionDenials = (event: DenialEvent) => {
+    const result = denialStep({ ...denialMachine, budget: unattendedDenialState }, event);
+    denialMachine = result.state;
+    unattendedDenialState = result.state.budget;
+    if (result.rejection) throw new Error(result.rejection);
+    return result;
+  };
+  const applyDenialEffects = (
+    ctx: ExtensionContext,
+    result: ReturnType<typeof denialStep>,
+    reason?: string,
+    denialReasons: string[] = [],
+  ) => {
+    for (const effect of result.effects) {
+      if (effect.type === "persist") persistUnattendedDenialState();
+      if (effect.type === "stop")
+        stopUnattendedWorker(
+          ctx,
+          reason ?? escalationMessage(unattendedDenialState!),
+          denialReasons,
+        );
+    }
+  };
+  const readUnattendedAudit = (ctx: ExtensionContext, initial: boolean) => {
+    const before = structuredClone(unattendedDenialState!);
+    const polled = pollHostEgressAudit(unattendedDenialState!);
+    applyDenialEffects(
+      ctx,
+      transitionDenials({
+        type: "audit-result",
+        before,
+        events: polled.events,
+        budget: polled.state,
+        initial,
+      }),
+    );
+  };
   const pollUnattendedAudit = (ctx: ExtensionContext) => {
-    if (!unattendedDenialState || unattendedDenialState.stopped) return;
+    const request = transitionDenials({ type: "poll" });
+    if (!request.effects.some((effect) => effect.type === "poll")) return;
     try {
-      const before = JSON.stringify(unattendedDenialState);
-      const polled = pollHostEgressAudit(unattendedDenialState);
-      pendingAuditDenials.push(
-        ...polled.events.filter((candidate) => candidate.decision === "deny"),
-      );
-      if (JSON.stringify(unattendedDenialState) !== before) persistUnattendedDenialState();
-      if (unattendedDenialState.stopped)
-        stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+      readUnattendedAudit(ctx, false);
     } catch (error) {
-      unattendedDenialState.stopped = true;
-      persistUnattendedDenialState();
-      stopUnattendedWorker(ctx, `Unattended AgentSH audit unavailable: ${asError(error).message}`);
+      applyDenialEffects(
+        ctx,
+        transitionDenials({ type: "unavailable" }),
+        `Unattended AgentSH audit unavailable: ${asError(error).message}`,
+      );
     }
   };
   const initializeUnattendedDenials = (ctx: ExtensionContext) => {
-    if (!unattended) return;
     const auditFile = env(EGRESS_EVENTS_FILE_ENV);
     const sessionId = env(EGRESS_SESSION_ID_ENV);
-    if (
-      !auditFile.startsWith("/") ||
-      !/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sessionId)
-    ) {
-      unattendedDenialState = {
-        ...initialUnattendedDenialState(sessionId || "unbound", auditFile || "unbound"),
-        stopped: true,
-      };
+    const binding = transitionDenials({
+      type: "binding",
+      enabled: unattended,
+      sessionId,
+      auditFile,
+    });
+    if (binding.effects.some((effect) => effect.type === "missing-binding"))
       stopUnattendedWorker(ctx, "Unattended AgentSH worker is missing its Draft audit binding");
-      return;
-    }
+    if (!binding.effects.some((effect) => effect.type === "restore")) return;
     const previous = ctx.sessionManager
       .getBranch()
       .filter(
@@ -5296,43 +5237,29 @@ export default function sandbox(pi: ExtensionAPI) {
       )
       .map((entry: any) => entry.data)
       .at(-1);
-    unattendedDenialState = initialUnattendedDenialState(
+    transitionDenials({
+      type: "restore",
       sessionId,
       auditFile,
-      previous as Partial<UnattendedDenialState> | undefined,
-    );
-    const oldOffset = unattendedDenialState.offset;
-    const initialPoll = pollHostEgressAudit(unattendedDenialState);
-    pendingAuditDenials.push(
-      ...initialPoll.events.filter((candidate) => candidate.decision === "deny"),
-    );
-    if (unattendedDenialState.offset !== oldOffset) persistUnattendedDenialState();
-    if (unattendedDenialState.stopped)
-      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+      restored: previous as Partial<UnattendedDenialState> | undefined,
+    });
+    readUnattendedAudit(ctx, true);
   };
   const connectStandaloneEgressApprovals = async (ctx: ExtensionContext) => {
     const parentSession = env("AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID");
     const parentSocket = env("AGENTSH_HOST_EGRESS_APPROVAL_SUPERVISOR");
-    const parentToken =
-      env("AGENTSH_HOST_EGRESS_APPROVAL_TOKEN") ||
-      env("AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE");
-    const hasParentBinding = Boolean(parentSession || parentSocket || parentToken);
-    if (hasParentBinding) {
-      if (!parentSession || !parentSocket || !parentToken)
-        throw new Error("AgentSH delegated host egress approval binding is incomplete");
-      return;
-    }
-
-    const controlFile = env(EGRESS_CONTROL_FILE_ENV);
-    if (!controlFile) {
-      if (unattended)
-        throw new Error("Unattended standalone Draft has no host egress control binding");
-      return;
-    }
-    const sessionId = env(EGRESS_SESSION_ID_ENV);
-    if (!sessionId)
-      throw new Error("AgentSH standalone host egress approval has no Draft session identity");
-    const client = new EgressControlApprovalClient(controlFile, sessionId);
+    const parentToken = env("AGENTSH_HOST_EGRESS_APPROVAL_TOKEN");
+    const parentCredentialFile = env("AGENTSH_HOST_EGRESS_APPROVAL_CREDENTIAL_FILE");
+    const client = EgressControlApprovalClient.standalone({
+      parentSession,
+      parentSocket,
+      parentToken,
+      parentCredentialFile,
+      controlFile: env(EGRESS_CONTROL_FILE_ENV),
+      sessionId: env(EGRESS_SESSION_ID_ENV),
+      unattended,
+    });
+    if (!client) return;
     const approvals = await client.listApprovals();
     syncPendingApprovals(state, approvals, client);
     state.egressWatcher = new RestApprovalWatcher(
@@ -6146,28 +6073,24 @@ export default function sandbox(pi: ExtensionAPI) {
   };
   if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
 
-  const endedToolCalls = new Set<string>();
   pi.on("tool_result", (event, ctx) => {
     let content = event.content;
     let isError = event.isError;
     let changed = false;
     if (unattendedDenialState) {
       pollUnattendedAudit(ctx);
-      const hostDenials = pendingAuditDenials.splice(0);
       const localReason = event.isError
         ? localDenialReason(event.toolName, event.details)
         : undefined;
-      if (
-        localReason &&
-        !unattendedDenialState.stopped &&
-        hostDenials.length === 0 &&
-        !endedToolCalls.has(event.toolCallId)
-      ) {
-        recordLocalDenial(unattendedDenialState, `local:${event.toolCallId}`);
-        endedToolCalls.add(event.toolCallId);
-        persistUnattendedDenialState();
-      }
-      if (hostDenials.length) {
+      const result = transitionDenials({
+        type: "tool-result",
+        toolCallId: event.toolCallId,
+        localReason,
+      });
+      applyDenialEffects(ctx, result);
+      const hostReport = result.effects.find((effect) => effect.type === "host-denials");
+      const hostDenials = hostReport?.denials ?? [];
+      if (hostReport) {
         const messages = hostDenials.map((denial) => {
           const context = [denial.target, denial.rule].filter(Boolean).join(" / ");
           return (
@@ -6179,8 +6102,8 @@ export default function sandbox(pi: ExtensionAPI) {
         isError = true;
         changed = true;
       }
-      if (unattendedDenialState.stopped) {
-        const escalation = escalationMessage(unattendedDenialState);
+      if (result.effects.some((effect) => effect.type === "escalation")) {
+        const escalation = escalationMessage(unattendedDenialState!);
         content = [...content, { type: "text", text: escalation }];
         isError = true;
         changed = true;
@@ -6202,20 +6125,14 @@ export default function sandbox(pi: ExtensionAPI) {
   });
 
   pi.on("tool_execution_end", (event, ctx) => {
-    if (
-      !unattendedDenialState ||
-      unattendedDenialState.stopped ||
-      event.durationMs !== undefined ||
-      !event.isError ||
-      endedToolCalls.has(event.toolCallId)
-    )
-      return;
     const reason = localDenialReason(event.toolName, (event.result as any)?.details);
-    if (!reason) return;
-    recordLocalDenial(unattendedDenialState, `local:${event.toolCallId}`);
-    endedToolCalls.add(event.toolCallId);
-    persistUnattendedDenialState();
-    if (unattendedDenialState.stopped)
-      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState), [reason]);
+    const result = transitionDenials({
+      type: "tool-end",
+      toolCallId: event.toolCallId,
+      durationMs: event.durationMs,
+      isError: event.isError,
+      localReason: reason,
+    });
+    applyDenialEffects(ctx, result, undefined, reason ? [reason] : []);
   });
 }
