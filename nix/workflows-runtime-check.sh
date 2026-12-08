@@ -21,6 +21,7 @@ tests=(
   shared/goal-lifecycle-machine.test.ts
   shared/worktree-completion.test.ts
   shared/worktree-completion-machine.test.ts
+  shared/worktree-reap-machine.test.ts
   shared/worktree-physical-identity.test.ts
   shared/process-quit.test.ts
   shared/worktree-completion.integration.test.mjs
