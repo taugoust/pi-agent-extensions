@@ -1,10 +1,7 @@
 import { sandboxSetting } from "./settings.js";
+import { step } from "./child-stream-machine.js";
 import { stripSubagentTerminalControls } from "./subagent-text.js";
-import {
-  cloneSubagentTerminal,
-  normalizeSubagentTerminal,
-  type SubagentTerminal,
-} from "./subagent-terminal.js";
+import { cloneSubagentTerminal, type SubagentTerminal } from "./subagent-terminal.js";
 
 export type SubagentUsage = {
   input: number;
@@ -97,6 +94,8 @@ export type SubagentStreamState = {
   lastToolCall?: RetainedSubagentToolCall;
   lastToolResult?: string;
   toolStatus?: string;
+  /** Ephemeral display evidence. Not included in retained result projections. */
+  liveToolStatus?: string;
   completedTools: SubagentCompletedTool[];
   readFiles: string[];
   modifiedFiles: string[];
@@ -136,19 +135,18 @@ export const MAX_SUBAGENT_RESULT_BYTES = configuredPositiveInteger(
 );
 export const MAX_SUBAGENT_LINE_BYTES = 64 * 1024;
 export const MAX_SUBAGENT_RELEVANT_LINE_BYTES = 4 * 1024 * 1024;
-const MAX_RETAINED_MESSAGES = 16;
+export const MAX_RETAINED_MESSAGES = 16;
 const MAX_RETAINED_CONTENT_PARTS = 16;
-const MAX_RETAINED_TEXT_BYTES = 4 * 1024;
-const MAX_RETAINED_TOOL_RESULT_BYTES = 4 * 1024;
-const MAX_RETAINED_COMPACTION_EVENTS = 16;
-const MAX_RETAINED_TOOLS = 16;
-const MAX_RETAINED_PATHS = 32;
-const MAX_PROTOCOL_DIAGNOSTICS = 8;
-const MAX_TOOL_PREVIEW_BYTES = 512;
+export const MAX_RETAINED_TEXT_BYTES = 4 * 1024;
+export const MAX_RETAINED_TOOL_RESULT_BYTES = 4 * 1024;
+export const MAX_RETAINED_COMPACTION_EVENTS = 16;
+export const MAX_RETAINED_TOOLS = 16;
+export const MAX_RETAINED_PATHS = 32;
+export const MAX_PROTOCOL_DIAGNOSTICS = 8;
+export const MAX_TOOL_PREVIEW_BYTES = 512;
 const MAX_DIAGNOSTIC_BYTES = 2 * 1024;
-const MAX_METADATA_BYTES = 1024;
-const MAX_LIVE_TOOL_STATUS_BYTES = 500;
-const liveToolStatuses = new WeakMap<SubagentStreamState, string>();
+export const MAX_METADATA_BYTES = 1024;
+export const MAX_LIVE_TOOL_STATUS_BYTES = 500;
 
 export function usageZero(): SubagentUsage {
   return {
@@ -167,11 +165,11 @@ export function usageNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function byteLength(text: string): number {
+export function byteLength(text: string): number {
   return Buffer.byteLength(text, "utf-8");
 }
 
-function formatByteCount(bytes: number): string {
+export function formatByteCount(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
@@ -215,13 +213,13 @@ export function truncateByBytes(text: string, maxBytes = MAX_SUBAGENT_RESULT_BYT
   );
 }
 
-function boundedString(value: unknown, maxBytes = MAX_METADATA_BYTES): string | undefined {
+export function boundedString(value: unknown, maxBytes = MAX_METADATA_BYTES): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed ? truncateByBytes(trimmed, maxBytes) : undefined;
 }
 
-function sanitizedDiagnostic(value: unknown): string | undefined {
+export function sanitizedDiagnostic(value: unknown): string | undefined {
   const text = boundedString(
     typeof value === "string" ? stripSubagentTerminalControls(value) : value,
     MAX_DIAGNOSTIC_BYTES,
@@ -317,12 +315,15 @@ export function sanitizeSubagentToolArgs(
   return {};
 }
 
-function sanitizeToolCall(toolNameValue: unknown, argsValue: unknown): RetainedSubagentToolCall {
+export function sanitizeToolCall(
+  toolNameValue: unknown,
+  argsValue: unknown,
+): RetainedSubagentToolCall {
   const name = boundedString(toolNameValue, 128) ?? "unknown";
   return { name, args: sanitizeSubagentToolArgs(name, argsValue) };
 }
 
-function sanitizeCompletedTool(value: unknown): SubagentCompletedTool | undefined {
+export function sanitizeCompletedTool(value: unknown): SubagentCompletedTool | undefined {
   if (!value || typeof value !== "object") return undefined;
   const source = value as Record<string, unknown>;
   const name = boundedString(source.name, 128);
@@ -339,31 +340,6 @@ function sanitizeCompletedTool(value: unknown): SubagentCompletedTool | undefine
       ? truncateByBytes(resultPreview, MAX_TOOL_PREVIEW_BYTES)
       : undefined,
   };
-}
-
-function rememberPath(paths: string[], value: unknown) {
-  const path = boundedString(value, MAX_METADATA_BYTES);
-  if (!path) return;
-  const existing = paths.indexOf(path);
-  if (existing >= 0) paths.splice(existing, 1);
-  paths.push(path);
-  if (paths.length > MAX_RETAINED_PATHS) paths.splice(0, paths.length - MAX_RETAINED_PATHS);
-}
-
-function recordProtocolDiagnostic(
-  state: SubagentStreamState,
-  kind: SubagentProtocolDiagnostic["kind"],
-  detail?: string,
-) {
-  state.protocolDiagnostics.push({
-    kind,
-    detail: detail ? truncateByBytes(detail, 256) : undefined,
-  });
-  if (state.protocolDiagnostics.length > MAX_PROTOCOL_DIAGNOSTICS)
-    state.protocolDiagnostics.splice(
-      0,
-      state.protocolDiagnostics.length - MAX_PROTOCOL_DIAGNOSTICS,
-    );
 }
 
 function sanitizeAssistantPart(part: unknown): Record<string, unknown> | undefined {
@@ -403,7 +379,7 @@ function sanitizeToolResultPart(part: unknown): Record<string, unknown> | undefi
   return undefined;
 }
 
-function sanitizeMessage(value: unknown): RetainedSubagentMessage | undefined {
+export function sanitizeMessage(value: unknown): RetainedSubagentMessage | undefined {
   if (!value || typeof value !== "object") return undefined;
   const source = value as Record<string, unknown>;
   if (source.role !== "assistant" && source.role !== "toolResult") return undefined;
@@ -454,23 +430,7 @@ function cloneMessage(message: RetainedSubagentMessage): RetainedSubagentMessage
   };
 }
 
-function updateUsageFromAssistantMessage(usage: SubagentUsage, msg: unknown) {
-  if (!msg || typeof msg !== "object" || (msg as Record<string, unknown>).role !== "assistant")
-    return;
-  const source = msg as Record<string, unknown>;
-  usage.turns++;
-  const msgUsage = source.usage as Record<string, unknown> | undefined;
-  if (msgUsage) {
-    usage.input += usageNumber(msgUsage.input);
-    usage.output += usageNumber(msgUsage.output);
-    usage.cacheRead += usageNumber(msgUsage.cacheRead);
-    usage.cacheWrite += usageNumber(msgUsage.cacheWrite);
-    usage.cost += usageNumber((msgUsage.cost as Record<string, unknown> | undefined)?.total);
-    usage.contextTokens = usageNumber(msgUsage.totalTokens) || usage.contextTokens;
-  }
-}
-
-function toolResultText(value: unknown): string {
+export function toolResultText(value: unknown): string {
   const source =
     value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
   const content = Array.isArray(source?.content)
@@ -505,7 +465,7 @@ function sanitizeCompactionResult(value: unknown): SubagentCompactionResult | un
   return Object.keys(result).length ? result : undefined;
 }
 
-function sanitizeCompactionEvent(
+export function sanitizeCompactionEvent(
   event: unknown,
   eventType?: string,
 ): SubagentCompactionEvent | undefined {
@@ -528,7 +488,7 @@ function cloneCompactionEvent(event: SubagentCompactionEvent): SubagentCompactio
   return { ...event, result: event.result ? { ...event.result } : undefined };
 }
 
-function cloneCompactionState(
+export function cloneCompactionState(
   value: SubagentCompactionState | undefined,
 ): SubagentCompactionState | undefined {
   if (!value) return undefined;
@@ -546,7 +506,7 @@ function cloneCompactionState(
   };
 }
 
-function safeEventSummary(event: unknown, eventType: string): Record<string, unknown> {
+export function safeEventSummary(event: unknown, eventType: string): Record<string, unknown> {
   if (eventType === "compaction_start" || eventType === "compaction_end") {
     return sanitizeCompactionEvent(event, eventType) ?? { type: eventType };
   }
@@ -582,94 +542,7 @@ function safeEventSummary(event: unknown, eventType: string): Record<string, unk
 export function createSubagentStreamState(
   initial: SubagentStreamInitialState,
 ): SubagentStreamState {
-  const messages = (initial.messages ?? [])
-    .map(sanitizeMessage)
-    .filter((message): message is RetainedSubagentMessage => message !== undefined)
-    .slice(-MAX_RETAINED_MESSAGES);
-  const usage = usageZero();
-  for (const key of Object.keys(usage) as Array<keyof SubagentUsage>)
-    usage[key] = usageNumber(initial.usage?.[key]);
-  return {
-    label: boundedString(initial.label, 256) ?? "subagent",
-    child:
-      Number.isSafeInteger(initial.child) &&
-      Number(initial.child) >= 1 &&
-      Number(initial.child) <= 8
-        ? Number(initial.child)
-        : undefined,
-    task: boundedString(initial.task, MAX_RETAINED_TEXT_BYTES),
-    cwd: boundedString(initial.cwd, MAX_METADATA_BYTES),
-    tools: Array.isArray(initial.tools)
-      ? initial.tools
-          .slice(0, 32)
-          .map((tool) => boundedString(tool, 128))
-          .filter((tool): tool is string => tool !== undefined)
-      : undefined,
-    prefix: truncateByBytes(initial.prefix ?? "", MAX_SUBAGENT_RESULT_BYTES),
-    liveText: truncateByBytes(initial.liveText ?? "", MAX_RETAINED_TEXT_BYTES),
-    rawText: truncateByBytes(initial.rawText ?? "", MAX_SUBAGENT_RESULT_BYTES),
-    stdoutBuffer: truncateByBytes(initial.stdoutBuffer ?? "", MAX_SUBAGENT_LINE_BYTES),
-    stdoutTruncated: initial.stdoutTruncated === true,
-    stdoutTotalBytes: usageNumber(initial.stdoutTotalBytes),
-    stdoutDiscardingOversizeLine: initial.stdoutDiscardingOversizeLine === true,
-    sawPiJsonStdout: initial.sawPiJsonStdout ?? false,
-    usage,
-    model: boundedString(initial.model, 256),
-    modelStopReason: boundedString(initial.modelStopReason, 128),
-    messages,
-    activeMessageIndex:
-      initial.activeMessageIndex !== undefined &&
-      initial.activeMessageIndex >= 0 &&
-      initial.activeMessageIndex < messages.length
-        ? initial.activeMessageIndex
-        : undefined,
-    lastEvent:
-      initial.lastEvent && typeof initial.lastEvent === "object"
-        ? safeEventSummary(
-            initial.lastEvent,
-            String((initial.lastEvent as Record<string, unknown>).type ?? "unknown"),
-          )
-        : undefined,
-    lastToolCall: initial.lastToolCall
-      ? sanitizeToolCall(initial.lastToolCall.name, initial.lastToolCall.args)
-      : undefined,
-    lastToolResult: initial.lastToolResult
-      ? truncateByBytes(initial.lastToolResult, MAX_RETAINED_TOOL_RESULT_BYTES)
-      : undefined,
-    toolStatus: initial.toolStatus
-      ? truncateByBytes(initial.toolStatus, MAX_METADATA_BYTES)
-      : undefined,
-    completedTools: (initial.completedTools ?? [])
-      .map(sanitizeCompletedTool)
-      .filter((tool): tool is SubagentCompletedTool => tool !== undefined)
-      .slice(-MAX_RETAINED_TOOLS),
-    readFiles: (initial.readFiles ?? [])
-      .map((path) => boundedString(path, MAX_METADATA_BYTES))
-      .filter((path): path is string => path !== undefined)
-      .slice(-MAX_RETAINED_PATHS),
-    modifiedFiles: (initial.modifiedFiles ?? [])
-      .map((path) => boundedString(path, MAX_METADATA_BYTES))
-      .filter((path): path is string => path !== undefined)
-      .slice(-MAX_RETAINED_PATHS),
-    protocolDiagnostics: (initial.protocolDiagnostics ?? [])
-      .slice(-MAX_PROTOCOL_DIAGNOSTICS)
-      .map((diagnostic) => ({
-        kind: diagnostic.kind,
-        detail: boundedString(diagnostic.detail, 256),
-      })),
-    compaction: cloneCompactionState(initial.compaction),
-    protocolSettled: initial.protocolSettled === true,
-    terminal: normalizeSubagentTerminal(initial.terminal, {
-      exitCode: initial.exitCode,
-      stopReason: initial.stopReason,
-      error: initial.errorMessage,
-    }),
-    exitCode: usageNumber(initial.exitCode ?? -1),
-    stopReason: boundedString(initial.stopReason, 128),
-    final: initial.final ? truncateByBytes(initial.final, MAX_SUBAGENT_RESULT_BYTES) : undefined,
-    errorMessage: sanitizedDiagnostic(initial.errorMessage),
-    stderr: initial.stderr ? truncateByBytes(initial.stderr, MAX_SUBAGENT_RESULT_BYTES) : undefined,
-  };
+  return step({} as SubagentStreamState, { type: "initialize", initial });
 }
 
 export function appendUtf8LineChunk(
@@ -725,24 +598,6 @@ export function appendSubagentRawText(state: SubagentStreamState, text: string) 
   state.rawText = truncateByBytes(state.rawText + visible, MAX_SUBAGENT_RESULT_BYTES);
 }
 
-const PI_JSON_EVENT_TYPES = new Set([
-  "session",
-  "agent_start",
-  "agent_end",
-  "agent_settled",
-  "turn_start",
-  "turn_end",
-  "message_start",
-  "message_update",
-  "message_end",
-  "tool_execution_start",
-  "tool_execution_update",
-  "tool_execution_end",
-  "tool_result_end",
-  "compaction_start",
-  "compaction_end",
-]);
-
 function textFromPiMessageContent(content: unknown): string {
   if (typeof content === "string") return truncateByBytes(content, MAX_RETAINED_TEXT_BYTES);
   if (!Array.isArray(content)) return "";
@@ -755,7 +610,7 @@ function textFromPiMessageContent(content: unknown): string {
   );
 }
 
-function assistantTextFromPiJsonEvent(event: unknown): string | undefined {
+export function assistantTextFromPiJsonEvent(event: unknown): string | undefined {
   if (!event || typeof event !== "object") return undefined;
   const source = event as Record<string, unknown>;
   const assistantEvent =
@@ -781,7 +636,7 @@ export function appendSubagentPrefix(state: SubagentStreamState, text: string) {
   state.prefix = truncateByBytes(prefix, MAX_SUBAGENT_RESULT_BYTES);
 }
 
-function summarizeLiveSubagentToolCall(toolName: string, value: unknown): string {
+export function summarizeLiveSubagentToolCall(toolName: string, value: unknown): string {
   const args =
     value && typeof value === "object" && !Array.isArray(value)
       ? (value as Record<string, unknown>)
@@ -815,75 +670,7 @@ function summarizeLiveSubagentToolCall(toolName: string, value: unknown): string
 }
 
 export function subagentLiveToolStatus(state: SubagentStreamState): string | undefined {
-  return liveToolStatuses.get(state) ?? state.toolStatus;
-}
-
-function rememberSubagentToolCallFromMessage(state: SubagentStreamState, msg: unknown) {
-  if (!msg || typeof msg !== "object") return;
-  const source = msg as Record<string, unknown>;
-  if (source.role !== "assistant" || !Array.isArray(source.content)) return;
-  for (const part of source.content) {
-    if (part && typeof part === "object" && (part as Record<string, unknown>).type === "toolCall") {
-      const toolPart = part as Record<string, unknown>;
-      state.lastToolCall = sanitizeToolCall(toolPart.name, toolPart.arguments);
-    }
-  }
-}
-
-function upsertSubagentStreamMessage(state: SubagentStreamState, msg: unknown, final: boolean) {
-  rememberSubagentToolCallFromMessage(state, msg);
-  const source = msg && typeof msg === "object" ? (msg as Record<string, unknown>) : undefined;
-  if (source?.role === "toolResult") state.lastToolResult = toolResultText(source.content);
-  const retained = sanitizeMessage(msg);
-  if (retained) {
-    if (state.activeMessageIndex !== undefined && state.messages[state.activeMessageIndex]) {
-      state.messages[state.activeMessageIndex] = retained;
-    } else {
-      state.messages.push(retained);
-      if (state.messages.length > MAX_RETAINED_MESSAGES)
-        state.messages.splice(0, state.messages.length - MAX_RETAINED_MESSAGES);
-      state.activeMessageIndex = state.messages.length - 1;
-    }
-  }
-  if (final) {
-    if (source?.role === "assistant") {
-      updateUsageFromAssistantMessage(state.usage, source);
-      state.model = boundedString(source.model, 256) ?? state.model;
-      state.modelStopReason = boundedString(source.stopReason, 128) ?? state.modelStopReason;
-      state.stopReason = state.modelStopReason ?? state.stopReason;
-      state.errorMessage = sanitizedDiagnostic(source.errorMessage) ?? state.errorMessage;
-    }
-    state.activeMessageIndex = undefined;
-  }
-}
-
-function recordCompactionEvent(
-  state: SubagentStreamState,
-  event: unknown,
-  eventType: "compaction_start" | "compaction_end",
-) {
-  const safeEvent = sanitizeCompactionEvent(event, eventType);
-  if (!safeEvent) return;
-  const compaction = state.compaction ?? { active: false, count: 0, events: [] };
-  compaction.events.push(safeEvent);
-  if (compaction.events.length > MAX_RETAINED_COMPACTION_EVENTS)
-    compaction.events.splice(0, compaction.events.length - MAX_RETAINED_COMPACTION_EVENTS);
-  if (eventType === "compaction_start") {
-    compaction.active = true;
-    compaction.count++;
-    compaction.reason = safeEvent.reason;
-    compaction.aborted = undefined;
-    compaction.willRetry = undefined;
-    compaction.errorMessage = undefined;
-  } else {
-    compaction.active = false;
-    compaction.reason = safeEvent.reason ?? compaction.reason;
-    compaction.lastResult = safeEvent.result ? { ...safeEvent.result } : undefined;
-    compaction.aborted = safeEvent.aborted;
-    compaction.willRetry = safeEvent.willRetry;
-    compaction.errorMessage = safeEvent.errorMessage;
-  }
-  state.compaction = compaction;
+  return state.liveToolStatus ?? state.toolStatus;
 }
 
 export function subagentStreamResult(state: SubagentStreamState) {
@@ -919,177 +706,22 @@ export function subagentStreamResult(state: SubagentStreamState) {
   };
 }
 
-const PI_JSON_AGGREGATE_EVENT_TYPES = new Set(["agent_end", "turn_end"]);
-const PI_JSON_RELEVANT_LARGE_EVENT_TYPES = new Set([
-  "message_end",
-  "compaction_end",
-  "agent_settled",
-]);
-
-function piJsonEventTypePrefix(line: string): string {
-  return /"type"\s*:\s*"([^"\\]+)"/.exec(line.slice(0, 4096))?.[1] ?? "";
-}
-
-function piJsonLineLimit(eventType: string): number {
-  return PI_JSON_RELEVANT_LARGE_EVENT_TYPES.has(eventType)
-    ? MAX_SUBAGENT_RELEVANT_LINE_BYTES
-    : MAX_SUBAGENT_LINE_BYTES;
-}
-
 export function processSubagentStdoutLine(state: SubagentStreamState, line: string) {
-  const trimmed = line.trim();
-  if (!trimmed) {
-    if (!state.sawPiJsonStdout) appendSubagentRawText(state, "\n");
-    return;
-  }
-  const prefixedEventType = piJsonEventTypePrefix(trimmed);
-  const lineBytes = byteLength(trimmed);
-  if (lineBytes > piJsonLineLimit(prefixedEventType)) {
-    if (PI_JSON_AGGREGATE_EVENT_TYPES.has(prefixedEventType)) return;
-    appendSubagentRawText(
-      state,
-      `[oversized child output line omitted: ${formatByteCount(lineBytes)}]\n`,
-    );
-    recordProtocolDiagnostic(
-      state,
-      "oversized_line",
-      `${prefixedEventType ? `${prefixedEventType}: ` : ""}${formatByteCount(lineBytes)}`,
-    );
-    return;
-  }
-
-  let event: unknown;
-  try {
-    event = JSON.parse(trimmed);
-  } catch {
-    appendSubagentRawText(state, `${line}\n`);
-    recordProtocolDiagnostic(state, "malformed_line", formatByteCount(byteLength(line)));
-    return;
-  }
-
-  const source = event && typeof event === "object" ? (event as Record<string, unknown>) : {};
-  const eventType = typeof source.type === "string" ? source.type : "";
-  if (!PI_JSON_EVENT_TYPES.has(eventType)) {
-    appendSubagentRawText(
-      state,
-      `[unrecognized child event${eventType ? `: ${truncateByBytes(eventType, 128)}` : ""}]\n`,
-    );
-    recordProtocolDiagnostic(state, "unknown_event", eventType || undefined);
-    state.lastEvent = safeEventSummary(event, eventType);
-    return;
-  }
-
-  state.sawPiJsonStdout = true;
-  state.lastEvent = safeEventSummary(event, eventType);
-  if (
-    (eventType === "message_start" ||
-      eventType === "message_update" ||
-      eventType === "message_end") &&
-    source.message
-  ) {
-    upsertSubagentStreamMessage(state, source.message, eventType === "message_end");
-  } else if (eventType === "tool_execution_start") {
-    const call = sanitizeToolCall(source.toolName, source.args);
-    state.lastToolCall = call;
-    state.toolStatus = `[running ${call.name}]`;
-    liveToolStatuses.set(
-      state,
-      `${state.toolStatus} ${truncateByBytes(
-        summarizeLiveSubagentToolCall(call.name, call.args),
-        MAX_LIVE_TOOL_STATUS_BYTES,
-      )}`,
-    );
-  } else if (eventType === "tool_execution_update" && source.partialResult) {
-    const text = toolResultText(source.partialResult);
-    if (text) state.lastToolResult = text;
-  } else if (eventType === "tool_execution_end") {
-    const toolName = boundedString(source.toolName, 128) ?? state.lastToolCall?.name ?? "unknown";
-    const args =
-      source.args ?? (state.lastToolCall?.name === toolName ? state.lastToolCall.args : {});
-    state.lastToolCall = sanitizeToolCall(toolName, args);
-    const text = toolResultText(source.result);
-    if (text) state.lastToolResult = text;
-    const path =
-      typeof state.lastToolCall.args.path === "string" ? state.lastToolCall.args.path : undefined;
-    state.completedTools.push({
-      name: toolName,
-      args: { ...state.lastToolCall.args },
-      isError: source.isError === true,
-      path,
-      resultPreview: text
-        ? truncateByBytes(sanitizedDiagnostic(text) ?? "", MAX_TOOL_PREVIEW_BYTES) || undefined
-        : undefined,
-    });
-    if (state.completedTools.length > MAX_RETAINED_TOOLS)
-      state.completedTools.splice(0, state.completedTools.length - MAX_RETAINED_TOOLS);
-    if (toolName === "read") rememberPath(state.readFiles, path);
-    if (toolName === "write" || toolName === "edit") rememberPath(state.modifiedFiles, path);
-    state.toolStatus = undefined;
-    const runningStatus = liveToolStatuses.get(state);
-    if (source.isError === true) {
-      liveToolStatuses.delete(state);
-      const summary = sanitizedDiagnostic(text) || "tool returned an error";
-      appendSubagentPrefix(state, `[tool failed: ${toolName}] ${truncateByBytes(summary, 1200)}`);
-    } else if (runningStatus) {
-      const summary = runningStatus.replace(/^\[running [^\]]+\]\s*/, "");
-      liveToolStatuses.set(state, `[completed ${toolName}]${summary ? ` ${summary}` : ""}`);
-    }
-  } else if (eventType === "tool_result_end" && source.message) {
-    upsertSubagentStreamMessage(state, source.message, true);
-  } else if (eventType === "compaction_start" || eventType === "compaction_end") {
-    recordCompactionEvent(state, event, eventType);
-  } else if (eventType === "agent_settled") {
-    state.protocolSettled = true;
-  }
-  const assistantText = assistantTextFromPiJsonEvent(event);
-  if (assistantText !== undefined) {
-    state.liveText = assistantText;
-    if (assistantText) liveToolStatuses.delete(state);
-  }
+  Object.assign(state, step(state, { type: "line", line }));
 }
 
 export function appendSubagentStdoutChunk(state: SubagentStreamState, chunk: string | Uint8Array) {
   if (!chunk || (typeof chunk !== "string" && chunk.byteLength === 0)) return;
   const decoded = appendUtf8LineChunk(state.stdoutBuffer, state.stdoutDecoder, chunk);
+  Object.assign(
+    state,
+    step(state, { type: "decoded", lines: decoded.lines, buffer: decoded.buffer }),
+  );
   state.stdoutDecoder = decoded.decoder;
-  let lines = decoded.lines;
-  if (state.stdoutDiscardingOversizeLine) {
-    if (!lines.length) {
-      state.stdoutBuffer = "";
-      return;
-    }
-    lines = lines.slice(1);
-    state.stdoutDiscardingOversizeLine = false;
-  }
-  for (const line of lines) processSubagentStdoutLine(state, line);
-  state.stdoutBuffer = decoded.buffer;
-  const bufferedEventType = piJsonEventTypePrefix(state.stdoutBuffer);
-  const bufferedLimit = piJsonLineLimit(bufferedEventType);
-  if (byteLength(state.stdoutBuffer) > bufferedLimit) {
-    if (!PI_JSON_AGGREGATE_EVENT_TYPES.has(bufferedEventType)) {
-      appendSubagentRawText(
-        state,
-        `[oversized child output line omitted: more than ${formatByteCount(bufferedLimit)}]\n`,
-      );
-      recordProtocolDiagnostic(
-        state,
-        "oversized_line",
-        `${bufferedEventType ? `${bufferedEventType}: ` : ""}` +
-          `more than ${formatByteCount(bufferedLimit)}`,
-      );
-    }
-    state.stdoutBuffer = "";
-    state.stdoutDiscardingOversizeLine = true;
-  }
 }
 
 export function flushSubagentStdout(state: SubagentStreamState) {
   const decoded = flushUtf8LineChunk(state.stdoutBuffer, state.stdoutDecoder);
+  Object.assign(state, step(state, { type: "eof", lines: decoded.lines }));
   state.stdoutDecoder = undefined;
-  state.stdoutBuffer = "";
-  if (state.stdoutDiscardingOversizeLine) {
-    state.stdoutDiscardingOversizeLine = false;
-    return;
-  }
-  for (const line of decoded.lines) processSubagentStdoutLine(state, line);
 }
