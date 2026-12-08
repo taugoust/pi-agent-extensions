@@ -321,17 +321,20 @@ export class WatchManager {
       const id = (await readFile(join(this.root, "service"), "utf8")).trim();
       previous = await this.jobs.get(id);
     } catch {}
-    if (previous?.metadata.sessionId === this.owner) {
-      if (["starting", "running"].includes(previous.status)) return;
-      if (
-        previous.result &&
-        Date.parse(previous.result.finishedAt) - Date.parse(previous.metadata.createdAt) < 1000 &&
-        Date.now() - Date.parse(previous.result.finishedAt) < 30000
-      )
-        throw new Error(
-          "Watch runner exited during startup. Automatic restart is delayed 30 seconds",
-        );
-    }
+    const recovery = step(
+      {},
+      {
+        type: "runner-recovery",
+        previous,
+        owner: this.owner,
+        now: Date.now(),
+      },
+    );
+    if (recovery.action === "keep") return;
+    if (recovery.action === "delay")
+      throw new Error(
+        "Watch runner exited during startup. Automatic restart is delayed 30 seconds",
+      );
     const node = await resolveExecutable("node");
     const runner = runnerPath();
     await assertOwned?.();
