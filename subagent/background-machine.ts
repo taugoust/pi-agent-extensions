@@ -4,10 +4,25 @@ import type {
   BackgroundSubagentChildStatus,
   BackgroundSubagentChildDescriptor,
   BackgroundSubagentNotificationState,
+  RuntimeRegistry,
+  BackgroundSubagentChildProgress,
+  LegacyWorktreeReapInventory,
+  LegacyWorktreeReapAudit,
 } from "./background.js";
 
 export type ChildGroup = { sessionId: string; children: Map<number, Child>; updatedAt: string };
 export type State = {
+  optedIn?: BackgroundSubagentChildDescriptor[];
+  audit?: LegacyWorktreeReapAudit;
+  registry?: Partial<RuntimeRegistry>;
+  handles?: Map<string, unknown>;
+  removedHandle?: unknown;
+  controllers?: Set<string>;
+  flushTimers?: Set<string>;
+  writes?: Set<string>;
+  idle?: boolean;
+  storageReaders?: Map<string, number>;
+  projected?: Record[];
   pendingLaunches?: Map<string, string>;
   selectedLaunches?: string[];
   selectedJobs?: string[];
@@ -20,10 +35,53 @@ export type State = {
   child?: Child;
   notifications?: BackgroundSubagentNotificationState;
 };
+export type StorageIdentity = { dev: number; ino: number; size?: number; mtimeMs?: number };
 export type Event =
+  | {
+      type: "storage-entry";
+      observation: {
+        symlink: boolean;
+        directory: boolean;
+        file: boolean;
+        uid: number;
+        mode: number;
+      };
+      directory: boolean;
+      uid?: number;
+    }
+  | { type: "storage-size"; bytes: number }
+  | {
+      type: "storage-identity";
+      actual: StorageIdentity;
+      expected: StorageIdentity;
+      phase: "open" | "reopen" | "entry" | "file" | "state";
+    }
+  | { type: "storage-inventory"; files: string[]; previous?: string[] }
+  | { type: "storage-text"; actual: string; expected: string }
+  | {
+      type: "reap-inventory";
+      sessionId: string;
+      now: string;
+      reason: string;
+      inventory: LegacyWorktreeReapInventory;
+      observer: "absent" | "returned" | "failed";
+      error?: string;
+    }
+  | { type: "registry-initialize" }
+  | { type: "handle"; action: "replace" | "remove" | "coalesce"; id: string; token?: unknown }
+  | { type: "session-idle"; records: Record[]; sessionId: string }
+  | { type: "session-initialize" }
+  | { type: "reader"; directory: string; action: "acquire" | "release" }
+  | { type: "get"; directory: string }
+  | {
+      type: "list";
+      entries: { record: Record; directory: string }[];
+      sessionId?: string;
+      limit: number;
+    }
   | { type: "session-select"; sessionId: string; records: Record[]; includePending: boolean }
   | { type: "storage-write"; directory: string }
-  | { type: "reap-revalidate"; directory: string; unchanged: boolean; busy: boolean }
+  | { type: "reap-revalidate"; id: string; directory: string; unchanged: boolean }
   | { type: "pending-admit"; id: string; sessionId: string }
   | { type: "pending-release"; id: string }
   | { type: "reap-reserve"; directory: string }
@@ -37,11 +95,12 @@ export type Event =
       force?: unknown;
       reason?: string;
       reasonBytes: number;
-      busy: boolean;
+      id: string;
+      directory: string;
     }
   | { type: "reap-snapshot"; persisted: Record; id: string; sessionId: string }
   | { type: "reap-executor"; observation: "alive" | "unknown" | "dead" }
-  | { type: "reap-worktrees"; optedIn: boolean; force: boolean }
+  | { type: "reap-worktrees"; force: boolean }
   | { type: "progress"; text: string; now: string }
   | { type: "finish"; status: "completed" | "failed" | "cancelled"; now: string }
   | { type: "settle"; aborted: boolean; failed: boolean; now: string }
@@ -57,7 +116,13 @@ export type Event =
   | {
       type: "child-register";
       record: Record;
-      descriptors: BackgroundSubagentChildDescriptor[];
+      descriptors?: BackgroundSubagentChildDescriptor[];
+      now: string;
+    }
+  | {
+      type: "child-update";
+      jobId: string;
+      progress: BackgroundSubagentChildProgress[];
       now: string;
     }
   | { type: "child-reconcile"; record: Record; now: string }
@@ -85,6 +150,41 @@ export const active = (record: Pick<Record, "status">): boolean =>
 export const childActive = (child: Pick<Child, "status">): boolean =>
   child.status === "pending" || child.status === "running";
 
+export function boundedText(value: unknown, maximum = 50 * 1024): string {
+  const text = typeof value === "string" ? value : value === undefined ? "" : String(value);
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maximum) return text;
+  const suffix = Buffer.from(`\n\n… truncated at ${maximum} bytes`, "utf8");
+  let prefix = bytes.subarray(0, Math.max(0, maximum - suffix.length));
+  while (prefix.length > 0) {
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(prefix);
+      break;
+    } catch {
+      prefix = prefix.subarray(0, -1);
+    }
+  }
+  return Buffer.concat([prefix, suffix]).subarray(0, maximum).toString("utf8");
+}
+
+function inferredChildDescriptors(record: Record): BackgroundSubagentChildDescriptor[] {
+  if (record.children?.length) return record.children.map((child) => ({ ...child }));
+  const countMatch = record.summary.match(/^(?:parallel|chain) ([1-8]):/);
+  const count =
+    record.mode === "single"
+      ? 1
+      : Math.max(1, record.artifacts?.length ?? 0, Number(countMatch?.[1] ?? 1));
+  return Array.from({ length: Math.min(8, count) }, (_, index) => ({
+    label:
+      record.artifacts?.[index]?.label ||
+      (record.mode === "chain"
+        ? `step ${index + 1}`
+        : record.mode === "parallel"
+          ? `task ${index + 1}`
+          : "subagent"),
+  }));
+}
+
 /** All time, executor identity and durable marker observations are supplied by the shell. */
 export function step(state: State, event: Event): Result {
   const reject = (reason: string, aborted = false): Result => ({
@@ -100,7 +200,271 @@ export function step(state: State, event: Event): Result {
   });
   const record = state.record;
   const session = state.session;
+  const busy = (id: string, directory: string) =>
+    Number(state.controllers?.has(id) ?? false) +
+    Number(state.pendingLaunches?.has(id) ?? false) +
+    Number(state.flushTimers?.has(id) ?? false) +
+    Number(state.writes?.has(id) ?? false) +
+    (state.storageReaders?.get(directory) ?? 0);
   switch (event.type) {
+    case "storage-entry": {
+      const info = event.observation;
+      if (
+        info.symlink ||
+        (event.directory ? !info.directory : !info.file) ||
+        (event.uid !== undefined && info.uid !== event.uid) ||
+        (info.mode & 0o077) !== 0
+      )
+        return reject("Legacy native storage identity is invalid or not private");
+      return accept(state, false);
+    }
+    case "storage-size":
+      return event.bytes > 128 * 1024
+        ? reject("Legacy native state is too large")
+        : accept(state, false);
+    case "storage-identity": {
+      const { actual, expected, phase } = event;
+      const identityChanged = actual.dev !== expected.dev || actual.ino !== expected.ino;
+      if (
+        identityChanged ||
+        (phase === "file" &&
+          (actual.size !== expected.size || actual.mtimeMs !== expected.mtimeMs)) ||
+        (phase === "state" && actual.size! > 128 * 1024)
+      ) {
+        if (phase === "open") return reject("Legacy native state identity changed");
+        if (phase === "state" || phase === "reopen")
+          return reject(
+            "Legacy native state identity changed during reap. Retained storage was not removed",
+          );
+        const detail = phase === "file" ? "file" : "identity";
+        return reject(
+          `Legacy native storage ${detail} changed during reap. Retained storage was not removed`,
+        );
+      }
+      return accept(state, false);
+    }
+    case "storage-inventory":
+      if (event.previous) {
+        const previous = new Set(event.previous);
+        if (
+          event.files.length !== event.previous.length ||
+          event.files.some((file) => !previous.has(file))
+        )
+          return reject(
+            "Legacy native storage contents changed during reap. Retained storage was not removed",
+          );
+      } else if (
+        event.files.some((file) => !/^(?:state\.json|notified|result-[1-8]\.md)$/.test(file))
+      )
+        return reject("Unexpected legacy storage entry. No state was removed");
+      return accept(state, false);
+    case "storage-text":
+      if (event.actual !== event.expected)
+        return reject(
+          "Legacy native owner/backend/status/contents changed during reap. " +
+            "Retained storage was not removed",
+        );
+      return accept(state, false);
+    case "reap-inventory": {
+      if (!record) return reject("unknown record");
+      const optedIn = (record.children ?? []).filter(
+        (child) => child.cleanupWorktreesOnReap === true,
+      );
+      const uncertainty = [
+        "Legacy subprocess records do not retain authenticated recursive " +
+          "child-session ancestry. No complete worktree inventory " +
+          "or cleanup proof is available.",
+      ];
+      const inventory = event.inventory;
+      if (event.observer === "failed")
+        uncertainty.push(
+          `Known worktree inventory query failed: ${(event.error ?? "").slice(0, 1000)}`,
+        );
+      else if (event.observer === "absent")
+        uncertainty.push("No trusted worktree registry observer was available.");
+      for (const item of inventory.uncertainty ?? []) {
+        if (typeof item === "string" && item.trim()) uncertainty.push(item.trim().slice(0, 1000));
+        else
+          uncertainty.push("Worktree registry observer returned malformed uncertainty metadata.");
+      }
+      const optedKeys = new Set(
+        optedIn.filter((c) => c.childId && c.taskId).map((c) => `${c.taskId}\\0${c.childId}`),
+      );
+      const provenChildSessions: LegacyWorktreeReapAudit["provenChildSessions"] = [];
+      for (const value of inventory.provenChildSessions ?? []) {
+        const row = value as any;
+        if (
+          !row ||
+          typeof row.taskId !== "string" ||
+          typeof row.childId !== "string" ||
+          typeof row.sessionId !== "string" ||
+          !optedKeys.has(`${row.taskId}\\0${row.childId}`) ||
+          !/^[a-f0-9-]{36}$/.test(row.sessionId) ||
+          row.provenance !== "native-task-store" ||
+          provenChildSessions.some(
+            (proven) => proven.taskId === row.taskId && proven.childId === row.childId,
+          )
+        ) {
+          uncertainty.push(
+            "Task store returned a child session that could not be tied " +
+              "to one opted-in child identity.",
+          );
+          continue;
+        }
+        provenChildSessions.push({
+          taskId: row.taskId,
+          childId: row.childId,
+          sessionId: row.sessionId,
+          provenance: row.provenance,
+        });
+      }
+      const provenSessionIds = new Set(provenChildSessions.map((proven) => proven.sessionId));
+      const knownWorktrees: LegacyWorktreeReapAudit["knownWorktrees"] = [];
+      const seenWorktrees = new Set<string>();
+      for (const value of inventory.knownWorktrees ?? []) {
+        const row = value as any;
+        const physical = row?.physicalIdentity;
+        const parentProvisioned =
+          row?.ownerSessionId === event.sessionId &&
+          typeof row?.taskId === "string" &&
+          typeof row?.childId === "string" &&
+          optedKeys.has(`${row.taskId}\\0${row.childId}`);
+        const directlyProvenChild =
+          typeof row?.ownerSessionId === "string" && provenSessionIds.has(row.ownerSessionId);
+        if (
+          !row ||
+          (!parentProvisioned && !directlyProvenChild) ||
+          typeof row.taskId !== "string" ||
+          typeof row.childId !== "string" ||
+          ![row.path, row.repo, row.commonDir].every(
+            (v: unknown) =>
+              typeof v === "string" && v.startsWith("/") && Buffer.byteLength(v) <= 4096,
+          ) ||
+          typeof row.branch !== "string" ||
+          !row.branch ||
+          Buffer.byteLength(row.branch) > 256 ||
+          (physical !== undefined &&
+            (!physical ||
+              ![physical.dev, physical.ino, physical.birthtimeMs].every(
+                (v: unknown) => typeof v === "string" && v.length <= 128,
+              )))
+        ) {
+          uncertainty.push(
+            "Registry observer returned a worktree that could not be tied " +
+              "to an opted-in child identity. Omitted from known leftovers.",
+          );
+          continue;
+        }
+        const key = `${row.taskId}\\0${row.childId}`;
+        if (seenWorktrees.has(key)) continue;
+        seenWorktrees.add(key);
+        knownWorktrees.push({
+          ownerSessionId: row.ownerSessionId,
+          taskId: row.taskId,
+          childId: row.childId,
+          path: row.path,
+          repo: row.repo,
+          commonDir: row.commonDir,
+          branch: row.branch,
+          ...(physical
+            ? {
+                physicalIdentity: {
+                  dev: physical.dev,
+                  ino: physical.ino,
+                  birthtimeMs: physical.birthtimeMs,
+                },
+              }
+            : {}),
+        });
+      }
+      const audit: LegacyWorktreeReapAudit = {
+        schemaVersion: 1,
+        jobId: record.id,
+        sessionId: event.sessionId,
+        attemptedAt: event.now,
+        reason: event.reason.trim(),
+        optedInChildren: optedIn.map((child) => ({
+          ...(child.childId ? { childId: child.childId } : {}),
+          ...(child.taskId ? { taskId: child.taskId } : {}),
+          label: child.label.slice(0, 256),
+        })),
+        provenChildSessions,
+        knownWorktrees,
+        uncertainty: [...new Set(uncertainty)].slice(0, 16),
+        cleanupAttempted: false,
+      };
+      if (Buffer.byteLength(`${JSON.stringify(audit)}\n`) > 128 * 1024)
+        return reject(
+          "Legacy worktree reap audit exceeds its durable size bound. " +
+            "No retained storage was removed",
+        );
+      return accept({ ...state, audit });
+    }
+    case "registry-initialize": {
+      const existing = state.registry ?? {};
+      return accept({
+        ...state,
+        registry: {
+          controllers: existing.controllers ?? new Map(),
+          flushTimers: existing.flushTimers ?? new Map(),
+          pendingLaunches: existing.pendingLaunches ?? new Map(),
+          sessions: existing.sessions ?? new Map(),
+          storageReaders: existing.storageReaders ?? new Map(),
+          reaped: existing.reaped ?? new Set(),
+          reaping: existing.reaping ?? new Set(),
+        },
+      });
+    }
+    case "handle": {
+      const handles = new Map(state.handles);
+      if (event.action === "coalesce" && handles.has(event.id)) return accept(state, false);
+      if (event.action === "remove") {
+        if (event.token !== undefined && handles.get(event.id) !== event.token)
+          return reject("handle replaced");
+        const removedHandle = handles.get(event.id);
+        handles.delete(event.id);
+        return accept({ ...state, handles, removedHandle });
+      }
+      handles.set(event.id, event.token);
+      return accept({ ...state, handles });
+    }
+    case "session-idle":
+      return accept({
+        ...state,
+        idle: !event.records.some(
+          (candidate) => candidate.sessionId === event.sessionId && active(candidate),
+        ),
+      });
+    case "session-initialize":
+      return session
+        ? accept(state, false)
+        : accept({ ...state, session: { phase: "active", generation: 1 } });
+    case "reader": {
+      const storageReaders = new Map(state.storageReaders);
+      const count = storageReaders.get(event.directory) ?? 0;
+      if (event.action === "acquire") storageReaders.set(event.directory, count + 1);
+      else if (count > 1) storageReaders.set(event.directory, count - 1);
+      else storageReaders.delete(event.directory);
+      return accept({ ...state, storageReaders });
+    }
+    case "get":
+      if (!record || state.reaped?.has(event.directory))
+        return reject("Unknown background subagent");
+      return accept(state, false);
+    case "list":
+      return accept({
+        ...state,
+        projected: event.entries
+          .filter(
+            ({ record, directory }) =>
+              !state.pendingLaunches?.has(record.id) &&
+              !state.reaped?.has(directory) &&
+              (!event.sessionId || record.sessionId === event.sessionId),
+          )
+          .map(({ record }) => record)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, Math.max(1, Math.min(event.limit, 1000))),
+      });
     case "session-select":
       return accept({
         ...state,
@@ -121,7 +485,12 @@ export function step(state: State, event: Event): Result {
         return reject("Reaped or reaping background subagent");
       return accept(state, false);
     case "reap-revalidate":
-      if (!event.unchanged || event.busy || !state.reaping?.has(event.directory))
+      if (
+        !event.unchanged ||
+        (record && active(record)) ||
+        busy(event.id, event.directory) > 0 ||
+        !state.reaping?.has(event.directory)
+      )
         return reject(
           "Legacy native state or activity changed during reap. Retained storage was not removed",
         );
@@ -178,7 +547,11 @@ export function step(state: State, event: Event): Result {
         );
       if (event.force !== undefined && event.force !== true)
         return reject("Invalid forced legacy reap option");
-      if (active(record) || event.busy)
+      if (
+        active(record) ||
+        busy(event.id, event.directory) > 0 ||
+        state.reaping?.has(event.directory)
+      )
         return reject(
           "Legacy native group is active or its retained storage is busy. " +
             "Wait for terminal completion and retry reap. Reap never cancels work.",
@@ -217,20 +590,24 @@ export function step(state: State, event: Event): Result {
             "No process was signalled or state removed.",
         );
       return accept(state, false);
-    case "reap-worktrees":
-      if (event.optedIn && !event.force)
+    case "reap-worktrees": {
+      const optedIn = (record?.children ?? []).filter(
+        (child) => child.cleanupWorktreesOnReap === true,
+      );
+      if (optedIn.length > 0 && !event.force)
         return reject(
           "Legacy coordinator worktree cleanup cannot be proven by this subprocess manager. " +
             "Retain the coordinator or retry with force:true " +
             "and a reason to durably audit known leftovers and inventory uncertainty. " +
             "No worktrees or retained records were removed.",
         );
-      if (event.force && !event.optedIn)
+      if (event.force && optedIn.length === 0)
         return reject(
           "Forced legacy reap is unsupported unless a retained child opted into " +
             "cleanupWorktreesOnReap. No state was removed.",
         );
-      return accept(state, false);
+      return accept({ ...state, optedIn });
+    }
     case "start":
       if (!session || session.phase !== "active" || session.generation !== event.generation)
         return reject("session changed");
@@ -328,7 +705,18 @@ export function step(state: State, event: Event): Result {
               children: new Map<number, Child>(),
               updatedAt: event.record.updatedAt,
             };
-      for (const [index, descriptor] of event.descriptors.slice(0, 8).entries()) {
+      const selected = (event.descriptors ?? inferredChildDescriptors(event.record)).slice(0, 8);
+      if (selected.length === 0)
+        selected.push({ label: event.record.mode === "single" ? "subagent" : "child 1" });
+      for (const [index, raw] of selected.entries()) {
+        const descriptor = {
+          ...raw,
+          childId: /^subagent-child-[0-9a-f]{24}$/.test(raw.childId ?? "")
+            ? raw.childId
+            : undefined,
+          label: boundedText(raw.label, 256),
+          task: raw.task?.trim() ? boundedText(raw.task, 2048) : undefined,
+        };
         const child = index + 1;
         const existing = group.children.get(child);
         const childId = descriptor.childId ?? existing?.childId;
@@ -357,8 +745,58 @@ export function step(state: State, event: Event): Result {
       groups.set(event.record.id, group);
       return accept({ ...state, groups });
     }
+    case "child-update": {
+      const old = state.groups?.get(event.jobId);
+      if (!old) return reject("unknown child group");
+      const group = { ...old, children: new Map(old.children) };
+      for (const candidate of event.progress.slice(0, 8)) {
+        const existing = group.children.get(candidate.child);
+        const updated = step(
+          { child: existing },
+          {
+            type: "child-progress",
+            child: {
+              child: candidate.child,
+              childId: /^subagent-child-[0-9a-f]{24}$/.test(candidate.childId ?? "")
+                ? candidate.childId
+                : undefined,
+              label:
+                boundedText(candidate.label, 256) || existing?.label || `child ${candidate.child}`,
+              ...(candidate.task?.trim()
+                ? { task: boundedText(candidate.task, 2048) }
+                : existing?.task
+                  ? { task: existing.task }
+                  : {}),
+              status: candidate.status,
+              updatedAt: event.now,
+            },
+          },
+        );
+        if (!updated.accepted) continue;
+        group.children.set(candidate.child, updated.state.child!);
+        group.updatedAt = event.now;
+      }
+      const groups = new Map(state.groups);
+      groups.set(event.jobId, group);
+      return accept({ ...state, groups });
+    }
     case "child-reconcile": {
-      if (!state.groups?.has(event.record.id)) return reject("unknown child group");
+      if (!state.groups) return reject("unknown child groups");
+      if (!state.groups.has(event.record.id)) {
+        const registered = step(state, {
+          type: "child-register",
+          record: event.record,
+          now: event.now,
+        });
+        if (!registered.accepted) return registered;
+        const reconciled = step(registered.state, event);
+        if (!reconciled.accepted) return reconciled;
+        return step(reconciled.state, {
+          type: "child-prune",
+          protectedId: event.record.id,
+          maximum: 256,
+        });
+      }
       const groups = new Map(state.groups);
       const old = groups.get(event.record.id)!;
       const children = new Map([...old.children].map(([id, c]) => [id, { ...c }]));

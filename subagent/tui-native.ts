@@ -10,6 +10,10 @@ import {
   type State as NativeLaunchState,
 } from "./native-launch-machine.ts";
 import { step as rootLaunchStep, type State as RootLaunchState } from "./launch-commit-machine.ts";
+import {
+  step as lifecycleStep,
+  type Status as LifecycleStatus,
+} from "./native-lifecycle-machine.ts";
 
 function leaseDecision(state: LeaseState, event: LeaseEvent) {
   const result = leaseStep(state, event);
@@ -352,16 +356,7 @@ type Child = {
   resumeMessage?: string;
   resolvedTask?: string;
   compactBeforePrompt?: boolean;
-  state:
-    | "pending"
-    | "launching"
-    | "running"
-    | "waiting"
-    | "completed"
-    | "failed"
-    | "cancelled"
-    | "lost"
-    | "skipped";
+  state: LifecycleStatus;
   operatorCapability: string;
   launch?: LaunchRecord;
   started: boolean;
@@ -2947,17 +2942,24 @@ export class TuiNativeManager {
         c.error =
           `Runtime verification ${(c.verification as any)?.status}. ` + `Accepted delivery blocked`;
     }
-    c.state =
-      c.error || report.assistant?.stopReason === "error"
-        ? "failed"
-        : report.assistant?.stopReason === "aborted" || g.cancelled
-          ? "cancelled"
-          : state.waitingReport ||
-              state.waitingJobIds?.length ||
-              unfinishedAssignment(c) ||
-              (c.spec.verification?.length && (c.verification as any)?.status === "checking")
-            ? "waiting"
-            : "completed";
+    const settled = lifecycleStep(
+      { kind: "child", status: c.state },
+      {
+        type: "settleRetained",
+        error: !!c.error,
+        stopReason: report.assistant?.stopReason,
+        cancelled: g.cancelled,
+        waiting: !!(
+          state.waitingReport ||
+          state.waitingJobIds?.length ||
+          unfinishedAssignment(c) ||
+          (c.spec.verification?.length && (c.verification as any)?.status === "checking")
+        ),
+      },
+    );
+    if (!settled.accepted || settled.state.kind !== "child")
+      throw new Error("Invalid retained settlement transition");
+    c.state = settled.state.status;
     return true;
   }
   private async observe(g: Group, c: Child, observationOnly = false): Promise<void> {
@@ -6016,7 +6018,14 @@ export class TuiNativeManager {
     try {
       let allowFinishedWaiters = false;
       await this.serial(async () => {
-        if (g.reaping) throw new Error("Group reap is already in progress");
+        const admissionState = { kind: "group" as const, reaping: g.reaping === true };
+        const initialAdmission = lifecycleStep(admissionState, {
+          type: "admitReap",
+          children: [],
+          allowFinishedWaiters: false,
+          descendantBlockers: [],
+        });
+        if (!initialAdmission.accepted) throw new Error("Group reap is already in progress");
         const coordinator =
           g.children.length === 1 &&
           this.goalDone(g, g.children[0]) &&
@@ -6026,17 +6035,26 @@ export class TuiNativeManager {
         allowFinishedWaiters =
           coordinator?.workerSessionId !== undefined &&
           (await this.finishedGoalOwner(coordinator.workerSessionId));
-        if (
-          g.children.some(
-            (c) =>
-              c.state === "running" ||
-              (c.state === "waiting" &&
-                !(allowFinishedWaiters && this.goalDone(g, c) && this.finishedRun(c))),
-          )
-        )
-          throw new Error("Group is busy. reap never cancels active or waiting work");
-        if (g.children.some((c) => c.state === "pending" || c.state === "launching"))
+
+        const childFacts = g.children.map((c) => ({
+          status: c.state,
+          finishedGoal:
+            c.state === "waiting" &&
+            allowFinishedWaiters &&
+            this.goalDone(g, c) &&
+            this.finishedRun(c),
+        }));
+        const childAdmission = lifecycleStep(admissionState, {
+          type: "admitReap",
+          children: childFacts,
+          allowFinishedWaiters,
+          descendantBlockers: [],
+        });
+        if (!childAdmission.accepted) {
+          if (childAdmission.reason === "busy")
+            throw new Error("Group is busy. reap never cancels active or waiting work");
           throw new Error("Pending group work must finish or be explicitly cancelled before reap");
+        }
         const nestedIds = new Set(this.descendantGroups(owner, [g]).map((group) => group.id));
         const blockers = descendants
           .filter((group) => nestedIds.has(group.id))
@@ -6047,11 +6065,27 @@ export class TuiNativeManager {
               )
               .map((child) => `${group.id}/${child.childId} ${child.state}`),
           );
-        if (blockers.length)
-          throw new Error(
-            `Active descendants block ancestor reap: ${blockers.slice(0, 32).join(", ")}`,
-          );
-        g.reaping = true;
+        const admission = lifecycleStep(admissionState, {
+          type: "admitReap",
+          children: childFacts,
+          allowFinishedWaiters,
+          descendantBlockers: blockers,
+        });
+        if (!admission.accepted) {
+          if (admission.reason === "busy")
+            throw new Error("Group is busy. reap never cancels active or waiting work");
+          if (admission.reason === "pending")
+            throw new Error(
+              "Pending group work must finish or be explicitly cancelled before reap",
+            );
+          if (admission.reason === "descendants")
+            throw new Error(
+              `Active descendants block ancestor reap: ${blockers.slice(0, 32).join(", ")}`,
+            );
+          throw new Error("Invalid group reap transition");
+        }
+        if (admission.state.kind !== "group") throw new Error("Invalid group reap state");
+        g.reaping = admission.state.reaping;
         ownsReapFlight = true;
         for (const c of g.children)
           if (

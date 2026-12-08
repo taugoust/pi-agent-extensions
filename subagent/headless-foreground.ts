@@ -1,4 +1,5 @@
 import { resultPage } from "./result-page.ts";
+import { step as groupStep, initial as initialGroupSchedule } from "./headless-group-machine.ts";
 import { step as ownerStep, type OwnerState, type OwnerEvent } from "./headless-owner-machine.ts";
 import {
   LaunchFailedBeforeProcess,
@@ -1765,13 +1766,25 @@ export class HeadlessForegroundManager {
       })),
     };
     await this.serial(async () => {
-      if (signal?.aborted || this.closed || this.reapReserved)
+      const admission = groupStep(initialGroupSchedule(group.mode), {
+        type: "admit",
+        context: {
+          // Owner identity was checked before validation. Recheck after provisioning below.
+          ownerMatches: true,
+          closed: this.closed,
+          reapReserved: this.reapReserved,
+          aborted: !!signal?.aborted,
+        },
+        activeGroups: [...this.groups.values()].filter(
+          (g) => g.owner === owner && g.children.some(active),
+        ).length,
+        groupLimit: this.groupLimit,
+      });
+      if (!admission.ok) {
+        if (admission.reason === "limit")
+          throw new Error(`Foreground task concurrency limit reached (${this.groupLimit})`);
         throw new Error("Launch cancelled before commit");
-      if (
-        [...this.groups.values()].filter((g) => g.owner === owner && g.children.some(active))
-          .length >= this.groupLimit
-      )
-        throw new Error(`Foreground task concurrency limit reached (${this.groupLimit})`);
+      }
       try {
         await provisionWorktrees(
           group.children,
@@ -1791,8 +1804,16 @@ export class HeadlessForegroundManager {
             ).worktreeReuseActivity(path, supervisors);
           },
         );
-        if (signal?.aborted || this.closed || this.reapReserved || this.owner !== owner)
-          throw new Error("Worktree launch context changed");
+        const worktrees = groupStep(initialGroupSchedule(group.mode), {
+          type: "worktrees-observed",
+          context: {
+            ownerMatches: this.owner === owner,
+            closed: this.closed,
+            reapReserved: this.reapReserved,
+            aborted: !!signal?.aborted,
+          },
+        });
+        if (!worktrees.ok) throw new Error("Worktree launch context changed");
         this.groups.set(group.id, group);
         this.persist(group);
       } catch (error) {
@@ -1803,53 +1824,49 @@ export class HeadlessForegroundManager {
       }
     });
     try {
-      if (group.mode === "parallel") {
-        for (let start = 0; start < group.children.length; start += 4) {
-          if (signal?.aborted) throw new Error("Foreground task cancelled");
-          if (group.cancelled) return this.result(group);
-          const batch = group.children
-            .slice(start, start + 4)
-            .filter((child) => !child.stopRequested);
-          await Promise.all(
-            batch.map((child) => this.launchWorker(group, child, resume?.sessionFile, signal)),
-          );
-          while (batch.some(active)) {
-            if (
-              pendingGuidance(
-                owner,
-                batch.map((child) => child.childId),
-              )
-            )
-              yieldGuidance?.(this.result(group));
-            if (this.closed) throw new Error("Headless foreground owner is shutting down");
-            if (signal?.aborted) throw new Error("Foreground task cancelled");
-            await Promise.all(batch.map((child) => this.observe(group, child)));
-            try {
-              update?.(this.result(group));
-            } catch {
-              /* Rendering cannot abandon a live task. */
-            }
-            await pause(200);
-          }
+      let schedule = initialGroupSchedule(group.mode);
+      while (schedule.phase !== "done") {
+        const observing = schedule.phase === "observing";
+        // Guidance must still yield before shutdown or abort rejects an active observation.
+        if (
+          observing &&
+          schedule.batch.some((id) => active(group.children.find((c) => c.childId === id)!))
+        )
+          if (pendingGuidance(owner, schedule.batch)) yieldGuidance?.(this.result(group));
+        const transition = groupStep(
+          schedule,
+          observing
+            ? {
+                type: "observed",
+                children: group.children,
+                closed: this.closed,
+                aborted: !!signal?.aborted,
+              }
+            : {
+                type: "next",
+                children: group.children,
+                cancelled: group.cancelled,
+                aborted: !!signal?.aborted,
+              },
+        );
+        if (!transition.ok) {
+          if (transition.reason === "closed")
+            throw new Error("Headless foreground owner is shutting down");
+          if (transition.reason === "aborted") throw new Error("Foreground task cancelled");
+          throw new Error(`Headless scheduler rejected ${transition.reason}`);
         }
-      } else {
-        for (let index = 0; index < group.children.length; index++) {
-          if (signal?.aborted) throw new Error("Foreground task cancelled");
-          if (group.cancelled) return this.result(group);
-          const child = group.children[index]!;
-          if (child.stopRequested) continue;
-          if (group.mode === "chain" && index > 0) {
-            const prior = group.children[index - 1]!;
-            while (active(prior)) {
-              if (this.closed) throw new Error("Headless foreground owner is shutting down");
-              await this.observe(group, prior);
-              await pause(200);
-              if (signal?.aborted) throw new Error("Foreground task cancelled");
-            }
-            if (prior.status !== "completed") {
-              child.status = "cancelled";
-              continue;
-            }
+        schedule = transition.state;
+        const effect = transition.effect;
+        if (effect.type === "done") break;
+        if (effect.type === "cancel-successor") {
+          group.children.find((child) => child.childId === effect.child)!.status = "cancelled";
+        } else if (effect.type === "launch") {
+          const batch = effect.children.map(
+            (id) => group.children.find((child) => child.childId === id)!,
+          );
+          if (effect.previous) {
+            const prior = group.children.find((child) => child.childId === effect.previous)!;
+            const child = batch[0]!;
             const priorText =
               this.readMessages(prior, false)
                 .filter((message) => message.role === "assistant")
@@ -1859,19 +1876,27 @@ export class HeadlessForegroundManager {
               throw new Error("Resolved task exceeds the worker prompt limit");
             child.resolvedTask = task;
           }
-          await this.launchWorker(group, child, resume?.sessionFile, signal);
-          while (active(child)) {
-            if (pendingGuidance(owner, [child.childId])) yieldGuidance?.(this.result(group));
-            if (this.closed) throw new Error("Headless foreground owner is shutting down");
-            if (signal?.aborted) throw new Error("Foreground task cancelled");
-            await this.observe(group, child);
+          await Promise.all(
+            batch.map((child) => this.launchWorker(group, child, resume?.sessionFile, signal)),
+          );
+        } else if (effect.type === "observe" && effect.children.length) {
+          // Chain predecessor waits do not render or yield guidance.
+          if (!observing && this.closed)
+            throw new Error("Headless foreground owner is shutting down");
+          await Promise.all(
+            effect.children.map((id) =>
+              this.observe(group, group.children.find((c) => c.childId === id)!),
+            ),
+          );
+          if (observing) {
             try {
               update?.(this.result(group));
             } catch {
               /* Rendering cannot abandon a live task. */
             }
-            await pause(200);
           }
+          await pause(200);
+          if (!observing && signal?.aborted) throw new Error("Foreground task cancelled");
         }
       }
       return this.result(group);
