@@ -10,7 +10,15 @@
 // the conversation whose request is judged. An explicit provider is kept.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { ClassifierRequest, ClassifierVerdict, ClassifyFn } from "./auto-approval.js";
+import type { ClassifierRequest, ClassifyFn } from "./auto-approval.js";
+import {
+  DECISION_TOOL_NAME,
+  step,
+  type AssistantResponse,
+  type Event,
+  type State,
+} from "./classifier-machine.js";
+export { DECISION_TOOL_NAME, parseDecision } from "./classifier-machine.js";
 import {
   parseModelSelector,
   readModelTiers,
@@ -19,13 +27,6 @@ import {
 } from "../shared/model-tiers.ts";
 
 export type ClassifierModel = { provider: string; id: string; api?: string };
-
-type AssistantBlock = { type: string; name?: string; arguments?: unknown };
-type AssistantResponse = {
-  stopReason?: string;
-  errorMessage?: string;
-  content?: AssistantBlock[];
-};
 
 export type ClassifierRegistry = {
   find(provider: string, id: string): ClassifierModel | undefined;
@@ -52,8 +53,6 @@ export type ModelClassifierOptions = {
   prepareModel?: (model: ClassifierModel) => Promise<ClassifierModel> | ClassifierModel;
   now?: () => number;
 };
-
-export const DECISION_TOOL_NAME = "approval_decision";
 
 const DECISION_TOOL = {
   name: DECISION_TOOL_NAME,
@@ -257,21 +256,6 @@ export function classifierContext(request: ClassifierRequest, systemPrompt = def
   };
 }
 
-/** Parse exactly one valid decision tool call, or undefined. */
-export function parseDecision(response: AssistantResponse) {
-  const calls = (response.content || []).filter((block) => block?.type === "toolCall");
-  if (calls.length !== 1 || calls[0].name !== DECISION_TOOL_NAME) return undefined;
-  const args = calls[0].arguments as Record<string, unknown> | undefined;
-  if (!args || typeof args !== "object") return undefined;
-  if (args.decision !== "approve" && args.decision !== "ask") return undefined;
-  if (typeof args.reason !== "string" || !args.reason.trim()) return undefined;
-  return { decision: args.decision, reason: args.reason.trim().slice(0, 500) } as const;
-}
-
-function label(model: ClassifierModel) {
-  return `${model.provider}/${model.id}`;
-}
-
 class InfrastructureError extends Error {}
 
 function resolveSelector(selector: string, options: ModelClassifierOptions) {
@@ -299,28 +283,40 @@ async function withTimeout<T>(
   outer: AbortSignal,
 ): Promise<T> {
   const controller = new AbortController();
-  const abort = () => controller.abort();
+  let state: State = { kind: "timer-idle" };
+  let rejectAttempt: (error: Error) => void = () => {};
+  const dispatch = (event: Event) => {
+    const transition = step(state, event);
+    state = transition.state;
+    for (const effect of transition.effects) {
+      if (effect.type === "abort") controller.abort();
+      else rejectAttempt(new InfrastructureError(effect.error));
+    }
+  };
+  const abort = () => dispatch({ type: "timer-abort" });
   outer.addEventListener("abort", abort, { once: true });
-  if (outer.aborted) abort();
+  dispatch({ type: "timer-open", aborted: outer.aborted });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       work(controller.signal),
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          controller.abort();
-          reject(new InfrastructureError("timed out"));
-        }, timeoutMs);
+        rejectAttempt = reject;
+        timer = setTimeout(() => dispatch({ type: "timer-expired" }), timeoutMs);
+        dispatch({ type: "timer-arm" });
         controller.signal.addEventListener(
           "abort",
-          () => reject(new InfrastructureError("cancelled")),
-          { once: true },
+          () => dispatch({ type: "timer-signal-abort" }),
+          {
+            once: true,
+          },
         );
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
     outer.removeEventListener("abort", abort);
+    dispatch({ type: "timer-close" });
   }
 }
 
@@ -328,65 +324,61 @@ export function createModelClassifier(options: ModelClassifierOptions): Classify
   const now = options.now || Date.now;
   const systemPrompt = options.systemPrompt || defaultPrompt;
   return async (request, { signal, deadline }) => {
-    const selectors: Array<string | undefined> = [
-      options.primary?.trim() || undefined,
-      ...(options.fallbacks || []).map((value) => value.trim()).filter(Boolean),
-    ];
-    const failures: string[] = [];
-    for (const selector of selectors) {
-      if (signal.aborted) break;
-      const remaining = deadline - now();
-      if (remaining <= 0) break;
-      let name = selector || "session model";
+    let state: State = step(
+      { kind: "models-idle" },
+      {
+        type: "models-start",
+        primary: options.primary,
+        fallbacks: options.fallbacks || [],
+        deadline,
+        attemptTimeoutMs: options.attemptTimeoutMs,
+      },
+    ).state;
+    const dispatch = (event: Event) => (state = step(state, event).state);
+    while (state.kind !== "done") {
+      dispatch({ type: "next", now: now(), aborted: signal.aborted });
+      if (state.kind !== "resolving") continue;
+      const selector = state.selectors[state.index];
+      const timeoutMs = state.timeoutMs;
+      let name = state.name;
       try {
         const registry = options.registry();
-        if (!registry) throw new InfrastructureError("no model registry");
+        const observed = dispatch({ type: "registry-observed", available: Boolean(registry) });
+        if (observed.kind !== "registry-ready") continue;
         let model: ClassifierModel | undefined;
         let reasoning: string | undefined;
         if (selector) {
           const { provider, id, thinking } = resolveSelector(selector, options);
           name = `${provider}/${id}`;
-          model = registry.find(provider, id);
-          if (!model) throw new InfrastructureError("unknown model");
+          model = registry!.find(provider, id);
           if (thinking && thinking !== "off") reasoning = thinking;
         } else {
           model = options.sessionModel();
-          if (!model) throw new InfrastructureError("no session model");
         }
-        name = label(model);
-        if (model.api === "pi-virtual") throw new InfrastructureError("virtual model");
-        const prepared = options.prepareModel ? await options.prepareModel(model) : model;
+        const resolved = dispatch({ type: "model-resolved", name, model, reasoning });
+        if (resolved.kind !== "preparing") continue;
+        name = resolved.name;
+        const prepared = options.prepareModel
+          ? await options.prepareModel(resolved.model)
+          : resolved.model;
+        dispatch({ type: "model-prepared" });
         const response = await withTimeout(
           (attemptSignal) =>
-            registry
+            registry!
               .streamSimple(prepared, classifierContext(request, systemPrompt()), {
                 signal: attemptSignal,
                 maxTokens: 1024,
                 ...(reasoning ? { reasoning } : {}),
               })
               .result(),
-          Math.min(options.attemptTimeoutMs, remaining),
+          timeoutMs,
           signal,
         );
-        if (response?.stopReason === "error" || response?.stopReason === "aborted")
-          throw new InfrastructureError(response.errorMessage || `request ${response.stopReason}`);
-        const decision = parseDecision(response || {});
-        if (!decision)
-          return {
-            decision: "ask",
-            reason: `${name} returned no valid decision`,
-            model: name,
-            failure: "malformed",
-          } satisfies ClassifierVerdict;
-        return { ...decision, model: name } satisfies ClassifierVerdict;
+        dispatch({ type: "model-response", response });
       } catch (error) {
-        failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+        dispatch({ type: "model-failed", name, error: problem(error) });
       }
     }
-    return {
-      decision: "ask",
-      reason: `classifier unavailable (${failures.join(". ") || "no time left"})`,
-      failure: "infrastructure",
-    } satisfies ClassifierVerdict;
+    return state.verdict;
   };
 }
