@@ -9,6 +9,11 @@ import {
   type LeaseState,
   type LeaseEvent,
 } from "./native-owner-lease.ts";
+import {
+  type Event as NativeLaunchEvent,
+  type State as NativeLaunchState,
+} from "./native-launch-machine.ts";
+import { step as rootLaunchStep, type State as RootLaunchState } from "./launch-commit-machine.ts";
 
 function leaseDecision(state: LeaseState, event: LeaseEvent) {
   const result = leaseStep(state, event);
@@ -156,6 +161,19 @@ import { QUIET_STATE_RECEIPT_CUSTOM_TYPE, type QuietUpdate } from "../shared/qui
 import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
+function nativeLaunchPolicy(state: NativeLaunchState, event: NativeLaunchEvent) {
+  const result = rootLaunchStep({ transport: "tmux", stage: "reserved" } as RootLaunchState, {
+    type: "nativePolicy",
+    state,
+    event,
+  });
+  if (!result.ok || !result.nativePolicy)
+    return { accepted: false as const, reason: "Native launch policy is unavailable" };
+  return result.nativePolicy;
+}
+function nativeLaunchAuthorized(state: NativeLaunchState, event: NativeLaunchEvent): boolean {
+  return nativeLaunchPolicy(state, event).accepted;
+}
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** How long a prompt or read waits for the shared refresh before going ahead without it. */
 const BOUNDED_REFRESH_MS = 10_000;
@@ -2917,9 +2935,30 @@ export class TuiNativeManager {
     // Retry even if the worker settled, died, or was reaped since observation.
     if (!observationOnly && c.pendingActivitySequence !== undefined)
       this.notifyActivity(g, c, c.pendingActivitySequence);
-    if (c.reaped || c.state === "pending") return;
+    if (
+      !nativeLaunchAuthorized(
+        {},
+        {
+          type: "authorize",
+          action: "observe",
+          facts: { reaped: c.reaped, pending: c.state === "pending" },
+        },
+      )
+    )
+      return;
     if (this.failingLaunches.has(c)) {
-      if (!observationOnly || this.ownsObserverLease(g.owner)) {
+      const failurePolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "observeFailure",
+          facts: {
+            failing: true,
+            canRetry: !observationOnly || this.ownsObserverLease(g.owner),
+          },
+        },
+      );
+      if (failurePolicy.accepted && failurePolicy.decision === "retryFailure") {
         const reason = c.error?.split("\n")[0] || "Launch stop is pending";
         c.error = (await this.failLaunch(c, new Error(reason))).slice(0, 1000);
       }
@@ -2951,9 +2990,26 @@ export class TuiNativeManager {
     if (!m) {
       if (observationOnly && !this.ownsObserverLease(g.owner)) return;
       try {
-        const epoch = c.launch?.rec === "launching" ? c.launch.epoch : undefined;
-        if (epoch === parentEpoch()) return;
-        if (epoch && (await processIsAlive(Number(epoch.split(":")[0]), epoch))) return;
+        const launchEpoch = c.launch?.rec === "launching" ? c.launch.epoch : undefined;
+        const currentEpoch = parentEpoch();
+        const processAlive =
+          launchEpoch && launchEpoch !== currentEpoch
+            ? await processIsAlive(Number(launchEpoch.split(":")[0]), launchEpoch)
+            : undefined;
+        const missingManifestPolicy = nativeLaunchPolicy(
+          {},
+          {
+            type: "authorize",
+            action: "observeMissingManifest",
+            facts: {
+              launchRecord: c.launch?.rec,
+              launchEpoch,
+              currentEpoch,
+              processAlive,
+            },
+          },
+        );
+        if (missingManifestPolicy.decision === "keepUncommitted") return;
         await this.tmux.stopUncommittedStartup(c.directory);
         this.confirmLaunch(g, c, true, observationOnly);
       } catch (error) {
@@ -3205,14 +3261,21 @@ export class TuiNativeManager {
         }
       }
       // Only a missing receipt allows a resend. A queued prompt is already owned by the worker.
-      if (
-        state.parentCancelledIdle !== true &&
-        c.launch?.rec === "launching" &&
-        dispatch === "none" &&
-        state.readyForPrompts &&
-        !g.cancelled
-      )
-        await this.startPrompt(g, c, m);
+      const resendPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "resendInitialPrompt",
+          facts: {
+            parentCancelledIdle: state.parentCancelledIdle === true,
+            launchRecord: c.launch?.rec,
+            dispatchNone: dispatch === "none",
+            readyForPrompts: state.readyForPrompts,
+            canceled: g.cancelled,
+          },
+        },
+      );
+      if (resendPolicy.decision === "resendPrompt") await this.startPrompt(g, c, m);
     } catch (error) {
       this.invalidateVerification(
         c,
@@ -3266,11 +3329,32 @@ export class TuiNativeManager {
     signal: AbortSignal | undefined,
     resume: ResumeFrom,
   ) {
-    if (this.resuming.has(c.taskId) || !this.isCurrentTaskAttempt(owner, g, c))
+    if (
+      !nativeLaunchAuthorized(
+        {},
+        {
+          type: "authorize",
+          action: "successor",
+          facts: {
+            resuming: this.resuming.has(c.taskId),
+            currentAttempt: this.isCurrentTaskAttempt(owner, g, c),
+          },
+        },
+      )
+    )
       throw new Error("Task already has a successor attempt");
     this.resuming.add(c.taskId);
     try {
-      if (c.spec.worktree && !c.reaped) await releaseWorktree(owner, c.taskId, c.childId);
+      const leasePolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "successorLease",
+          facts: { hasWorktree: !!c.spec.worktree, reaped: c.reaped },
+        },
+      );
+      if (leasePolicy.decision === "releaseWorktree")
+        await releaseWorktree(owner, c.taskId, c.childId);
       this.resolvedTask(c);
       return await this.launch(
         {
@@ -3317,7 +3401,16 @@ export class TuiNativeManager {
     params: any,
     signal?: AbortSignal,
   ) {
-    if (!launchDidNothing(c.launch))
+    if (
+      !nativeLaunchAuthorized(
+        {},
+        {
+          type: "authorize",
+          action: "relaunchUnstarted",
+          facts: { noEffect: launchDidNothing(c.launch) },
+        },
+      )
+    )
       throw new Error(
         "Worker has no manifest, and it can't be proven that it never started.\n" +
           "Start a new task instead.",
@@ -3401,7 +3494,15 @@ export class TuiNativeManager {
     );
   }
   private async sendPromptsAfterStart(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
-    if (!c.started || !c.promptsAfterStart?.length) return;
+    const wrapperPolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "sendPromptsAfterStartWrapper",
+        facts: { started: c.started, hasPendingPrompts: !!c.promptsAfterStart?.length },
+      },
+    );
+    if (!wrapperPolicy.accepted || wrapperPolicy.decision !== "joinFlight") return;
     const pending = this.promptsAfterStartFlights.get(c);
     if (pending) return pending;
     const flight = this.sendPromptsAfterStartOnce(g, c, m);
@@ -3415,16 +3516,23 @@ export class TuiNativeManager {
   private async sendPromptsAfterStartOnce(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
     while (c.promptsAfterStart?.length) {
       if (
-        this.closed ||
-        this.reapReserved ||
-        g.cancelled ||
-        g.reaping ||
-        c.reaped ||
-        c.exited ||
-        c.state === "cancelled" ||
-        c.launch?.rec === "failed" ||
-        !this.ready() ||
-        this.disposition() !== (g.launchMode === "guard-only" ? "guard-only" : "native")
+        !nativeLaunchAuthorized(
+          {},
+          {
+            type: "authorize",
+            action: "sendPromptsAfterStart",
+            facts: {
+              closed: this.closed || this.reapReserved,
+              canceled:
+                g.cancelled || g.reaping || c.state === "cancelled" || c.launch?.rec === "failed",
+              reaped: c.reaped,
+              exited: c.exited,
+              ready: this.ready(),
+              disposition: this.disposition(),
+              launchMode: g.launchMode,
+            },
+          },
+        )
       )
         return;
       const prompt = c.promptsAfterStart[0];
@@ -3433,13 +3541,28 @@ export class TuiNativeManager {
         { operation: "prompt", mode: "steer", message: prompt.message },
         { requestId: `after-start:${c.childId}:${prompt.id}`, enqueueAck: true },
       );
-      if (!queued.ok)
+      const receiptPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "afterStartPromptResult",
+          facts: {
+            queuedOk: queued.ok,
+            closed: this.closed,
+            promptMatches: c.promptsAfterStart?.[0]?.id === prompt.id,
+            canceled: g.cancelled,
+            reaping: g.reaping,
+            reaped: c.reaped,
+            exited: c.exited,
+          },
+        },
+      );
+      if (receiptPolicy.decision === "failPrompt")
         throw new Error(`Startup prompt was not queued. ${queued.code ?? "unavailable"}`);
-      if (this.closed) return;
-      if (c.promptsAfterStart?.[0]?.id !== prompt.id) return;
+      if (receiptPolicy.decision === "return") return;
       c.promptsAfterStart.shift();
       if (!c.promptsAfterStart.length) delete c.promptsAfterStart;
-      if (!g.cancelled && !g.reaping && !c.reaped && !c.exited) c.state = "running";
+      if (receiptPolicy.decision === "consumePromptRunning") c.state = "running";
       this.save(g);
       this.notifyActivity(g, c, queued.sequence);
     }
@@ -3450,9 +3573,24 @@ export class TuiNativeManager {
     processGone = false,
     observationOnly = false,
   ): InitialDispatch | undefined {
-    if (!c.launch || this.failingLaunches.has(c)) return;
+    if (!c.launch) return;
     const legacy = c.launch.rec === "failed" && !c.launch.started && !c.launch.noEffect;
-    if (c.launch.rec !== "launching" && !legacy) return;
+    if (
+      !legacy &&
+      !nativeLaunchAuthorized(
+        {},
+        {
+          type: "authorize",
+          action: "confirm",
+          facts: {
+            launching: c.launch.rec === "launching",
+            failing: this.failingLaunches.has(c),
+          },
+        },
+      )
+    )
+      return;
+    if (legacy && this.failingLaunches.has(c)) return;
     let dispatch: InitialDispatch;
     try {
       dispatch = readInitialDispatch(c.directory, c.childId);
@@ -3462,10 +3600,24 @@ export class TuiNativeManager {
     }
     const evidence = { epoch: parentEpoch(), dispatch, processAlive: !processGone };
     let launch = c.launch;
-    if (legacy) launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
-    else if (dispatch === "dispatched")
+    const confirmPolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "confirmPath",
+        facts: {
+          legacy,
+          dispatchDispatched: dispatch === "dispatched",
+          processGone,
+          epochDifferent: launch.epoch !== evidence.epoch,
+        },
+      },
+    );
+    if (confirmPolicy.decision === "recoverLegacy")
+      launch = recoverLegacyLaunch(launch, dispatch, processGone, evidence.epoch);
+    else if (confirmPolicy.decision === "confirmDispatch")
       launch = doConfirm({ launch, failing: false }, evidence).launch;
-    else if (processGone && launch.rec === "launching" && launch.epoch !== evidence.epoch) {
+    else if (confirmPolicy.decision === "adopt") {
       const store = new TuiWorkerStore(c.directory);
       if (
         (!observationOnly || this.ownsObserverLease(g.owner)) &&
@@ -3474,10 +3626,18 @@ export class TuiNativeManager {
         writeFileSync(store.path("launch-abort"), "abort\n", { mode: 0o600 });
       launch = doAdopt({ launch, failing: false }, evidence).launch;
     }
-    if (launch === c.launch) return dispatch;
+    const confirmOutcome = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "confirmRecordOutcome",
+        facts: { sameRecord: launch === c.launch, nextLaunch: launch },
+      },
+    );
+    if (confirmOutcome.decision === "retain") return dispatch;
     setLaunchRecord(c, launch);
-    if (!c.started) {
-      c.state = "failed";
+    if (confirmOutcome.decision === "unstartedFailure") {
+      c.state = confirmOutcome.childState ?? "failed";
       c.error = "The previous launch ended without dispatching its prompt";
       if (!observationOnly) this.save(g);
       return dispatch;
@@ -3508,21 +3668,34 @@ export class TuiNativeManager {
     return task;
   }
   private async startPrompt(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
-    if (
-      this.closed ||
-      this.reapReserved ||
-      g.cancelled ||
-      !this.ready() ||
-      (g.launchMode === "guard-only"
-        ? this.disposition() !== "guard-only"
-        : this.disposition() !== "native")
-    )
-      return;
+    const promptPolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "startPrompt",
+        facts: {
+          closed: this.closed || this.reapReserved,
+          canceled: g.cancelled,
+          ready: this.ready(),
+          disposition: this.disposition(),
+          launchMode: g.launchMode,
+          assignedGoal: !!c.spec.assignedGoal,
+          compactBeforePrompt: c.compactBeforePrompt,
+        },
+      },
+    );
+    if (!promptPolicy.accepted) return;
     if (!c.launch) restoreLaunchRecord(c, parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS, true);
-    if (g.launchMode === "guard-only") {
-      await this.sendMode(g, c, m);
-    }
-    if (c.spec.assignedGoal) {
+    const modePolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "startPromptMode",
+        facts: { launchMode: g.launchMode },
+      },
+    );
+    if (modePolicy.decision === "sendMode") await this.sendMode(g, c, m);
+    if (promptPolicy.decision === "goal") {
       // The same managed worker owns the task. Its authenticated Goal engine,
       // not an additional generic task prompt, performs the initial dispatch.
       setLaunchRecord(c, { rec: "started", confirmedBy: "goal" });
@@ -3532,7 +3705,7 @@ export class TuiNativeManager {
     }
     this.resolvedTask(c);
     this.save(g);
-    if (c.compactBeforePrompt) {
+    if (promptPolicy.decision === "compact") {
       const compacted = await callTuiWorker(
         m,
         { operation: "compact" },
@@ -3559,8 +3732,17 @@ export class TuiNativeManager {
       { operation: "prompt", mode: "steer", message: prompt },
       { requestId: `initial:${c.childId}`, enqueueAck: true },
     );
-    if (!accepted.ok) throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
-    if (!["queued", "accepted"].includes(accepted.receipt ?? ""))
+    const receiptPolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "initialPromptReceipt",
+        facts: { receiptAccepted: accepted.ok, receipt: accepted.receipt },
+      },
+    );
+    if (receiptPolicy.decision === "receiptFailure")
+      throw new Error(`Initial prompt not confirmed: ${accepted.code}`);
+    if (receiptPolicy.decision === "receiptUndecided")
       throw new Error("Initial prompt dispatch is undecided");
     this.save(g);
   }
@@ -3588,23 +3770,49 @@ export class TuiNativeManager {
         }
         for (const c of g.children) await this.observe(g, c);
         for (const c of g.children) await this.exitFinishedWorker(g, c);
-        if (
-          !this.reapReserved &&
-          !g.cancelled &&
-          this.ready() &&
-          (g.launchMode === "guard-only"
-            ? this.disposition() === "guard-only"
-            : this.disposition() === "native")
-        ) {
+        let launchReady = false;
+        let launchDisposition: Disposition | undefined;
+        if (!this.reapReserved && !g.cancelled) {
+          launchReady = this.ready();
+          if (launchReady) launchDisposition = this.disposition();
+        }
+        const groupLaunchPolicy = nativeLaunchPolicy(
+          {},
+          {
+            type: "authorize",
+            action: "scheduleGroup",
+            facts: {
+              reapReserved: this.reapReserved,
+              canceled: g.cancelled,
+              ready: launchReady,
+              disposition: launchDisposition,
+              launchMode: g.launchMode,
+            },
+          },
+        );
+        if (groupLaunchPolicy.decision === "scheduleGroup") {
           let running = g.children.filter(
             (c) => c.state === "running" || c.state === "launching" || c.state === "waiting",
           ).length;
           for (const [index, c] of g.children.entries()) {
-            if (this.closed || this.reapReserved || c.state !== "pending" || running >= 4) continue;
+            const candidatePolicy = nativeLaunchPolicy(
+              {},
+              {
+                type: "scheduleCandidate",
+                facts: {
+                  closed: this.closed || this.reapReserved,
+                  candidatePending: c.state === "pending",
+                  runningCount: running,
+                },
+              },
+            );
+            if (!candidatePolicy.accepted || candidatePolicy.decision === "continue") continue;
+            let chainReady = true;
+            let priorActive = false;
             if (g.mode === "chain" && index > 0) {
               const prior = g.children[index - 1];
-              if (active(prior)) break;
-              if (prior.spec.verification?.length) {
+              priorActive = active(prior);
+              if (!priorActive && prior.spec.verification?.length) {
                 let priorManifest: TuiWorkerManifest | undefined;
                 try {
                   priorManifest = this.manifest(prior);
@@ -3617,14 +3825,26 @@ export class TuiNativeManager {
                 }
                 this.currentVerification(prior, priorManifest);
               }
-              if (
-                prior.state !== "completed" ||
-                (prior.spec.verification?.length &&
-                  (prior.verification as any)?.status !== "passed")
-              ) {
-                c.state = "skipped";
-                continue;
-              }
+              chainReady =
+                prior.state === "completed" &&
+                (!prior.spec.verification?.length ||
+                  (prior.verification as any)?.status === "passed");
+            }
+            const chainPolicy = nativeLaunchPolicy(
+              {},
+              {
+                type: "scheduleChain",
+                facts: {
+                  chain: g.mode === "chain" && index > 0,
+                  priorActive,
+                  priorSatisfied: chainReady,
+                },
+              },
+            );
+            if (!chainPolicy.accepted || chainPolicy.decision === "break") break;
+            if (chainPolicy.decision === "skipChild") {
+              c.state = "skipped";
+              continue;
             }
             c.state = "launching";
             setLaunchRecord(c, doBegin(parentEpoch(), Date.now() + LAUNCH_DEADLINE_MS).launch);
@@ -3633,7 +3853,15 @@ export class TuiNativeManager {
             try {
               const existing = g.children.map((child) => this.manifest(child)).find(Boolean);
               const contract = tuiWorkerLaunchContract(this.disposition());
-              if (contract.launchMode !== g.launchMode)
+              const contractPolicy = nativeLaunchPolicy(
+                {},
+                {
+                  type: "authorize",
+                  action: "launchContract",
+                  facts: { contractLaunchMode: contract.launchMode, launchMode: g.launchMode },
+                },
+              );
+              if (contractPolicy.decision === "rejectContract")
                 throw new Error("Current launcher does not match retained group authority");
               g.launcher = contract.launcher; // disk executable paths never authorize new launches
               const roleModel = this.resolveRoleModel(c.spec.model);
@@ -3720,25 +3948,79 @@ export class TuiNativeManager {
     for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
-    if (c.launch?.rec !== "launching" || Date.now() < c.launch.deadline) return false;
+    if (
+      !nativeLaunchAuthorized(
+        {},
+        {
+          type: "authorize",
+          action: "expire",
+          facts: {
+            launching: c.launch?.rec === "launching",
+            deadlinePassed: c.launch?.rec === "launching" && Date.now() >= c.launch.deadline,
+          },
+        },
+      )
+    )
+      return false;
     const epoch = c.launch.epoch;
     const current = parentEpoch();
-    if (epoch !== current) {
-      if (!/^[1-9][0-9]*:[0-9]+$/.test(epoch)) return false;
-      if (await processIsAlive(Number(epoch.split(":")[0]), epoch)) return false;
+    const timeoutPolicy = nativeLaunchPolicy(
+      {},
+      {
+        type: "authorize",
+        action: "timeoutPath",
+        facts: {
+          launching: true,
+          epochCurrent: epoch === current,
+          validPreviousEpoch: /^[1-9][0-9]*:[0-9]+$/.test(epoch),
+        },
+      },
+    );
+    if (!timeoutPolicy.accepted || timeoutPolicy.decision === "defer") return false;
+    if (timeoutPolicy.decision === "recover") {
+      const parentPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "timeoutParentResult",
+          facts: { parentProcessAlive: await processIsAlive(Number(epoch.split(":")[0]), epoch) },
+        },
+      );
+      if (parentPolicy.decision === "defer") return false;
       const manifest = this.manifest(c);
+      const hasManifestProcess = !!manifest?.panePid && !!manifest.paneProcessToken;
+      const manifestProcessAlive = hasManifestProcess
+        ? await processIsAlive(manifest.panePid!, manifest.paneProcessToken!)
+        : false;
+      const manifestPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "timeoutManifestResult",
+          facts: {
+            manifestPresent: !!manifest,
+            manifestProcessKnown: hasManifestProcess,
+            manifestProcessAlive,
+          },
+        },
+      );
       let stopped = false;
       try {
-        if (!manifest) {
+        if (manifestPolicy.decision === "stopUncommitted") {
           await this.tmux.stopUncommittedStartup(c.directory);
           stopped = true;
           this.confirmLaunch(g, c, true, observationOnly);
-        } else if (
-          !manifest.panePid ||
-          !manifest.paneProcessToken ||
-          !(await processIsAlive(manifest.panePid, manifest.paneProcessToken))
-        ) {
-          if (!(await this.tmux.inspect(manifest)).dead) return false;
+        } else if (manifestPolicy.decision === "inspectPane" && manifest) {
+          const inspection = await this.tmux.inspect(manifest);
+          const inspectionPolicy = nativeLaunchPolicy(
+            {},
+            {
+              type: "authorize",
+              action: "timeoutInspectResult",
+              facts: { paneDead: inspection.dead },
+            },
+          );
+          if (inspectionPolicy.decision === "defer") return false;
           stopped = true;
           await this.workerGone(g, c, observationOnly);
         }
@@ -3763,7 +4045,17 @@ export class TuiNativeManager {
   /** Keep an unconfirmed launch tracked until its process has ended. */
   private async failLaunch(c: Child, error: unknown): Promise<string> {
     const reason = error instanceof Error ? error.message : String(error);
-    if (c.launch?.rec !== "launching") return reason;
+    if (
+      !nativeLaunchAuthorized(
+        {},
+        {
+          type: "authorize",
+          action: "fail",
+          facts: { launching: c.launch?.rec === "launching" },
+        },
+      )
+    )
+      return reason;
     let stopped = false;
     try {
       const m = this.manifest(c);
@@ -3778,17 +4070,38 @@ export class TuiNativeManager {
         dispatch: "none" as InitialDispatch,
         processAlive: !!processAlive,
       };
-      const failing = this.failingLaunches.has(c)
-        ? { launch: c.launch, failing: true }
-        : doFail({ launch: c.launch, failing: false }, evidence);
+      const failureStatePolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "failState",
+          facts: { alreadyFailing: this.failingLaunches.has(c) },
+        },
+      );
+      const failing =
+        failureStatePolicy.decision === "alreadyFailing"
+          ? { launch: c.launch, failing: true }
+          : doFail({ launch: c.launch, failing: false }, evidence);
       this.failingLaunches.add(c);
-      if (m) {
+      const stopPolicy = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "failurePath",
+          facts: {
+            manifestPresent: !!m,
+            beforeProcessFailure: error instanceof LaunchFailedBeforeProcess,
+          },
+        },
+      );
+      if (stopPolicy.decision === "manifestStop" && m) {
         const store = new TuiWorkerStore(c.directory);
         if (!existsSync(store.path("launch-ready")))
           writeFileSync(store.path("launch-abort"), "abort\n", { mode: 0o600 });
         await this.tmux.stopFailedStartup(m);
-      } else if (!(error instanceof LaunchFailedBeforeProcess))
+      } else if (stopPolicy.decision === "uncommittedStop") {
         await this.tmux.stopUncommittedStartup(c.directory);
+      }
       stopped = true;
       // The worker can dispatch while it stops. Only this read decides what it did.
       const dispatch =

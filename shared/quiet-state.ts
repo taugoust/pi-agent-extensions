@@ -2,6 +2,16 @@ import { readExtensionDefaults } from "./extension-defaults.js";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { admitHarnessWake } from "./idle-admission.js";
+import type { BrokerCandidate, Diagnostic } from "./quiet-state-policy-machine.js";
+import {
+  step,
+  type Event as QuietEvent,
+  type Item,
+  type HistoryEntry,
+  type MachineState,
+  completionIdentity,
+  hasSequence,
+} from "./quiet-state-machine.js";
 
 // Quiet harness state.
 //
@@ -84,9 +94,6 @@ export type JobClaimSource = (
   id: string,
 ) => DeliveryDecision | Promise<DeliveryDecision>;
 
-/** A queued update plus its identity, content hash and size. */
-type Item = { key: string; revision: string; bytes: number; data: QuietUpdate; queuedAt: number };
-
 type Stats = {
   accepted: number;
   duplicate: number;
@@ -101,20 +108,6 @@ type Stats = {
 };
 
 /** Last delivery failure, persisted so status survives a restart. */
-type Diagnostic = {
-  cause: string;
-  keys: string[];
-  affected?: Array<{
-    key: string;
-    id: string;
-    child_id?: string;
-    guidance?: QuietUpdate["guidance"];
-  }>;
-  at: number;
-  nextRetryAt: number;
-  attempt: number;
-};
-
 /** Per-session state. It lives on globalThis so it survives an extension reload, so
  * field names must stay stable across versions. */
 type Hub = {
@@ -176,7 +169,6 @@ export const QUIET_STATE_RECEIPT_CUSTOM_TYPE = "harness-state-receipt";
 
 // Size limits.
 const MAX_PENDING = 512;
-const MAX_ITEM_BYTES = 4096;
 const MAX_UPDATE_BYTES = 3000;
 const MAX_BATCH_BYTES = 6000;
 const MAX_BATCH_ITEMS = 16;
@@ -185,21 +177,8 @@ const MAX_BATCH_ITEMS = 16;
 const MIN_GUIDANCE_INTERVAL_MS = 30_000;
 const MAX_RETRY_MS = 300_000;
 const ACK_TIMEOUT_MS = 10_000;
-/** A new wake waits this many poll intervals (3 s in production) for others arriving close
- * behind it, so they share one wake. */
-const WAKE_SETTLE_POLLS = 3;
-/** No wake waits more than this many poll intervals (15 s in production) for company. */
-const WAKE_MAX_HOLD_POLLS = 15;
-
-// Identity formats.
-const CHILD_ID_PATTERN = /^subagent-child-[0-9a-f]{24}$/;
-const JOB_ID_PATTERN = /^(?:job|subagent-job)-[0-9a-f]{24}$/;
-const WATCH_ID_PATTERN = /^watch-[0-9a-f]{24}$/;
-const IDLE_REQUEST_ID_PATTERN = /^idle:[0-9a-f]{32}$/;
-const WORKER_EPOCH_PATTERN = /^[0-9a-f]{32}$/;
 
 /** Receipt states that mean an update needs no further delivery. */
-const SETTLED_STATES = ["delivered", "consumed", "recorded"];
 
 // Wake message openings.
 const COMPLETION_PREFIX =
@@ -248,13 +227,23 @@ function quietStateEnvironment(): string | undefined {
   return process.env.PAE_QUIET_STATE_DISABLED ?? process.env.PI_QUIET_STATE_DISABLED;
 }
 function envDisabled(): boolean {
-  return /^(1|true|yes|on)$/i.test(quietStateEnvironment() ?? "");
+  return step(
+    { pending: new Map(), receipts: new Map() },
+    { type: "environment-policy", environment: quietStateEnvironment() },
+  ).disabled!;
 }
 function defaultDisabled(): boolean {
-  return quietStateEnvironment() === undefined && quietStateDefaults.enabled === false;
+  return step(
+    { pending: new Map(), receipts: new Map() },
+    {
+      type: "environment-policy",
+      environment: quietStateEnvironment(),
+      configuredEnabled: quietStateDefaults.enabled,
+    },
+  ).preferenceDisabled!;
 }
-function disabled(hub?: Hub): boolean {
-  return envDisabled() || hub?.localDisabled === true;
+function disabled(hub: Hub): boolean {
+  return transition(hub, { type: "hub-policy", environmentDisabled: envDisabled() }).disabled!;
 }
 
 // ---------------------------------------------------------------------------
@@ -288,11 +277,7 @@ function keyOf(data: QuietUpdate): string {
     : `${data.kind}:${data.id}`;
 }
 function validUpdate(data: any): data is QuietUpdate {
-  return (
-    data &&
-    ["job", "subagent", "watch", "notification"].includes(data.kind) &&
-    typeof data.id === "string"
-  );
+  return step({ pending: new Map(), receipts: new Map() }, { type: "update-valid", data }).valid!;
 }
 function toItem(data: QuietUpdate, queuedAt = Date.now()): Item {
   const updateText = JSON.stringify(data);
@@ -307,45 +292,15 @@ function toItem(data: QuietUpdate, queuedAt = Date.now()): Item {
 function isCustomEntry(entry: any, customType: string): boolean {
   return entry?.type === "custom" && entry.customType === customType;
 }
-/** Interleave items by group so one busy group cannot starve the others. Starts with the
- * group after `after`, which is the group that was served last. */
-function roundRobin<T>(items: T[], group: (item: T) => string, after?: string): T[] {
-  const groups = new Map<string, T[]>();
-  for (const item of items) {
-    const key = group(item);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(item);
-  }
-  const keys = [...groups.keys()],
-    index = after ? keys.indexOf(after) : -1;
-  if (index >= 0) keys.push(...keys.splice(0, index + 1));
-  const result: T[] = [];
-  while (result.length < items.length)
-    for (const key of keys) {
-      const queue = groups.get(key)!;
-      if (queue.length) result.push(queue.shift()!);
-    }
-  return result;
-}
 /** Wait at least one second before polling again. */
-function nextPollMs(delayMs: number): number {
-  return Math.max(delayMs, 1000);
+function nextPollMs(hub: Hub, delayMs: number): number {
+  return transition(hub, { type: "poll-delay", delayMs }).waitMs!;
 }
 
 // ---------------------------------------------------------------------------
 // Update classification: completion, watch alert, guidance, control
 // ---------------------------------------------------------------------------
 
-function isCompletion(data: QuietUpdate): boolean {
-  return (data.kind === "subagent" || data.kind === "job") && data.completion === true;
-}
-/** Which worker a completion belongs to. Newer completions replace older ones. */
-function completionIdentity(data: QuietUpdate): string {
-  return JSON.stringify([data.kind, data.job_id ?? data.id, data.child_id ?? data.id]);
-}
-function hasSequence(data: QuietUpdate): boolean {
-  return Number.isSafeInteger(data.through_sequence) && data.through_sequence! >= 0;
-}
 /** New events on one of this session's watches. Delivered like completions:
  * idle-only, coalesced per watch, and consumed by events/ack/unwatch. */
 function isWatchAlert(data: QuietUpdate): boolean {
@@ -357,67 +312,10 @@ function isProgressNotice(data: QuietUpdate): boolean {
     data.kind === "notification" && data.wake_parent === true && data.requires_guidance !== true
   );
 }
-/** Completions, watch alerts and progress wait until the parent is idle. */
-function isIdleWake(data: QuietUpdate): boolean {
-  return isCompletion(data) || isWatchAlert(data) || isProgressNotice(data);
-}
-/** A worker request that waits for a parent answer. */
-function needsGuidance(data: QuietUpdate): boolean {
-  return data.requires_guidance === true && !isCompletion(data);
-}
-/** A guidance request owned by the guidance broker (current or legacy form). */
-function isBrokerGuidance(data: QuietUpdate): boolean {
-  return !!data.guidance || (data.kind === "notification" && data.id.startsWith("guidance:"));
-}
 /** Guidance requests are paced and grouped per worker. */
 function guidanceGroup(data: QuietUpdate): string {
-  return data.guidance?.childId ?? data.child_id ?? data.id;
-}
-/** An idle-decision request from a subagent child, with an exact identity. */
-function isControlRequest(data: QuietUpdate): boolean {
-  return (
-    data.kind === "notification" &&
-    data.requires_guidance === true &&
-    !!data.child_id &&
-    CHILD_ID_PATTERN.test(data.child_id) &&
-    data.admission_control?.kind === "idle-decision" &&
-    IDLE_REQUEST_ID_PATTERN.test(data.admission_control.request_id) &&
-    WORKER_EPOCH_PATTERN.test(data.admission_control.worker_epoch)
-  );
-}
-/** The parent's answer to an idle-decision request. */
-function isControlResolution(data: QuietUpdate): boolean {
-  return (
-    data.kind === "notification" &&
-    !!data.child_id &&
-    data.admission_control?.kind === "idle-decision-resolved"
-  );
-}
-/** True when `resolution` answers the pending control request `request`. */
-function resolvesControl(request: QuietUpdate, resolution: QuietUpdate): boolean {
-  return (
-    resolution.kind === "notification" &&
-    resolution.child_id === request.child_id &&
-    resolution.admission_control?.kind === "idle-decision-resolved" &&
-    resolution.admission_control.request_id === request.admission_control?.request_id &&
-    resolution.admission_control.worker_epoch === request.admission_control?.worker_epoch
-  );
-}
-/** Gate the existing durable notification queue, not a duplicate wake message.
- * Producer-confirmed completions, progress and watch alerts, plus authenticated
- * guidance and idle-decision controls, may use automatic compaction admission. */
-function trustedAutonomousUpdate(data: QuietUpdate): boolean {
-  if (isCompletion(data) || isControlRequest(data)) return true;
-  if (isProgressNotice(data)) return !!data.child_id && CHILD_ID_PATTERN.test(data.child_id);
-  if (isWatchAlert(data)) return WATCH_ID_PATTERN.test(data.id);
-  if (data.requires_guidance !== true) return false;
-  const validChild = typeof data.child_id === "string" && CHILD_ID_PATTERN.test(data.child_id);
-  const validJob =
-    typeof (data.job_id ?? data.id) === "string" &&
-    JOB_ID_PATTERN.test(String(data.job_id ?? data.id));
-  if (data.kind === "subagent") return validChild && validJob;
-  if (data.kind === "job") return validJob;
-  return data.kind === "notification" && validChild;
+  return step({ pending: new Map(), receipts: new Map() }, { type: "update-classification", data })
+    .guidanceGroup!;
 }
 
 // ---------------------------------------------------------------------------
@@ -511,42 +409,50 @@ function clearTimers(hub: Hub) {
   hub.completionTimer = undefined;
   hub.activityTimer = undefined;
 }
-/** The queued item still has exactly this revision. */
-function isStillPending(hub: Hub, item: Item): boolean {
-  return hub.pending.get(item.key)?.revision === item.revision;
-}
-function guidancePending(hub: Hub) {
-  return [...hub.pending.values()].some((item) => needsGuidance(item.data));
+function guidancePending(hub: Hub): boolean {
+  return !!transition(hub, { type: "guidance-predicate", query: "pending" }).predicate;
 }
 function controlPending(hub: Hub): boolean {
-  return [...hub.pending.values()].some((item) => isControlRequest(item.data));
+  return !!transition(hub, { type: "guidance-predicate", query: "controls" }).predicate;
 }
 /** A control request that the parent has already answered. */
 function controlResolved(hub: Hub, data: QuietUpdate): boolean {
-  return (
-    isControlRequest(data) &&
-    [...hub.receipts.values()].some((receipt) => resolvesControl(data, receipt.update))
-  );
+  return transition(hub, { type: "control-resolved", data }).resolved!;
 }
 
 // ---------------------------------------------------------------------------
 // Receipts and persistence
 // ---------------------------------------------------------------------------
 
-function latestReceipt(hub: Hub, key: string) {
-  return hub.receipts.get(key);
+function machineState(hub: Hub): MachineState {
+  return {
+    pending: hub.pending,
+    receipts: hub.receipts,
+    activityRetries: hub.activityRetries,
+    unsent: hub.unsent,
+    inFlight: hub.inFlight,
+    brokerUpdates: hub.brokerUpdates,
+    brokerReady: hub.brokerReady,
+    brokerPending: hub.brokerPending,
+    diagnostic: hub.diagnostic,
+    retryAt: hub.retryAt,
+    deliveryFailures: hub.deliveryFailures,
+    lastGuidanceAt: hub.lastGuidanceAt,
+    lastGuidanceChild: hub.lastGuidanceChild,
+    localDisabled: hub.localDisabled,
+    guidanceDisabled: hub.guidanceDisabled,
+    dispatching: hub.dispatching,
+    claimingCompletions: hub.claimingCompletions,
+    ui: hub.ui,
+    compacting: hub.compacting,
+    started: hub.started,
+    stats: hub.stats,
+  };
 }
-function hasSettledReceipt(hub: Hub, key: string): boolean {
-  return SETTLED_STATES.includes(latestReceipt(hub, key)?.state ?? "");
-}
-/** This update needs no delivery. Guidance matches by key alone; others by revision. */
-function alreadyHandled(hub: Hub, key: string, rev: string) {
-  const receipt = latestReceipt(hub, key);
-  return (
-    !!receipt &&
-    (key.startsWith("guidance:") || receipt.revision === rev) &&
-    (receipt.state === "recorded" || receipt.state === "delivered" || receipt.state === "consumed")
-  );
+function transition<E extends QuietEvent>(hub: Hub, event: E) {
+  const result = step(machineState(hub), event);
+  Object.assign(hub, result.state);
+  return result;
 }
 /** Parse a persisted receipt entry, or undefined if the entry is not a valid receipt. */
 function receiptFrom(entry: any): QuietStateReceipt | undefined {
@@ -579,43 +485,56 @@ function appendReceipt(hub: Hub, item: Item, state: QuietStateReceiptState): boo
   // Activity has its own fail-closed retry path; transient storage failures
   // must not trip the unrelated delivery circuit permanently after recovery.
   const failed = () => {
-    hub.stats.receiptFailed++;
-    if (item.data.activity !== true)
+    if (transition(hub, { type: "receipt-write-failed", item }).report)
       reportFailure(hub, "Receipt persistence failed", [item.key], true, [item.data]);
     return false;
   };
-  if (bytes(JSON.stringify(receipt)) > MAX_ITEM_BYTES || typeof hub.pi?.appendEntry !== "function")
+  if (
+    !transition(hub, {
+      type: "receipt-write-check",
+      size: bytes(JSON.stringify(receipt)),
+      writerAvailable: typeof hub.pi?.appendEntry === "function",
+    }).allowed
+  )
     return failed();
   try {
     hub.pi.appendEntry(QUIET_STATE_RECEIPT_CUSTOM_TYPE, receipt);
   } catch {
     return failed();
   }
-  hub.receipts.set(item.key, receipt);
+  transition(hub, { type: "receipt-observed", receipt });
   return true;
 }
 /** Record delivery. If the receipt write fails, still remember it in memory: the
  * persisted message itself prevents a replay after restart. */
 function markDelivered(hub: Hub, item: Item, key = item.key): void {
   if (!appendReceipt(hub, item, "delivered"))
-    hub.receipts.set(key, deliveredReceipt(key, item, Date.now()));
+    transition(hub, { type: "receipt-observed", receipt: deliveredReceipt(key, item, Date.now()) });
   acknowledgeProducer(hub, key);
 }
 /** A failed producer write is retried when it offers the saved delivery again. */
 function acknowledgeProducer(hub: Hub, key: string): void {
-  const callback = hub.onDelivered?.get(key);
-  if (!callback) return;
-  hub.onDelivered!.delete(key);
-  try {
-    void Promise.resolve(callback()).catch(() => {});
-  } catch {
-    // The delivery receipt stays settled even if the producer write fails.
+  const decision = transition(hub, {
+    type: "ack-producer-acknowledged",
+    key,
+    callbackKeys: [...(hub.onDelivered?.keys() ?? [])],
+  });
+  for (const effect of decision.effects ?? []) {
+    if (effect.type !== "invoke-producer") continue;
+    const callback = hub.onDelivered?.get(effect.key);
+    if (!callback) continue;
+    hub.onDelivered!.delete(effect.key);
+    try {
+      void Promise.resolve(callback()).catch(() => {});
+    } catch {
+      // The delivery receipt stays settled even if the producer write fails.
+    }
   }
 }
 /** Return a not-yet-sent item to the queue, or remember it for a later retry. */
 function requeueUnsent(hub: Hub, item: Item): void {
-  if (appendReceipt(hub, item, "queued")) hub.unsent?.delete(item.key);
-  else (hub.unsent ??= new Map()).set(item.key, item);
+  const success = appendReceipt(hub, item, "queued");
+  transition(hub, { type: "ack-requeue-written", item, success });
 }
 
 // ---------------------------------------------------------------------------
@@ -623,64 +542,26 @@ function requeueUnsent(hub: Hub, item: Item): void {
 // ---------------------------------------------------------------------------
 
 /** An activity receipt at or past this item's sequence is already persisted. */
-function activityAlreadyRecorded(hub: Hub, key: string, item: Item): boolean {
-  const prior = latestReceipt(hub, key);
-  return (
-    prior?.update.activity === true &&
-    hasSequence(prior.update) &&
-    prior.update.through_sequence! >= item.data.through_sequence!
-  );
-}
-function hasActivityRetry(hub: Hub, identity: string): boolean {
-  return [...(hub.activityRetries?.values() ?? [])].some(
-    (retry) => completionIdentity(retry.data) === identity,
-  );
-}
-function hasNewerActivityRetry(hub: Hub, identity: string, sequence: number): boolean {
-  return [...(hub.activityRetries?.values() ?? [])].some(
-    (item) => completionIdentity(item.data) === identity && item.data.through_sequence! > sequence,
-  );
-}
-/** A receipt shows newer activity, or an equal-or-newer completion that was already handled. */
-function receiptSupersedes(receipt: QuietStateReceipt, identity: string, sequence: number) {
-  const update = receipt.update;
-  if (completionIdentity(update) !== identity || !hasSequence(update)) return false;
-  const newerActivity =
-    update.activity === true && receipt.state === "recorded" && update.through_sequence! > sequence;
-  const handledCompletion =
-    isCompletion(update) &&
-    (receipt.state === "consumed" || receipt.state === "delivered") &&
-    update.through_sequence! >= sequence;
-  return newerActivity || handledCompletion;
-}
-/** This completion is out of date and must not wake the model. */
-function completionSuperseded(hub: Hub, data: QuietUpdate): boolean {
-  if (!isCompletion(data) || !hasSequence(data)) return false;
-  const identity = completionIdentity(data);
-  // Failed persistence must not make an already-observed old generation live
-  // again. The retry high-water mark survives same-process extension reload.
-  if (hasNewerActivityRetry(hub, identity, data.through_sequence!)) return true;
-  return [...hub.receipts.values()].some((receipt) =>
-    receiptSupersedes(receipt, identity, data.through_sequence!),
-  );
-}
-function dropSupersededCompletions(hub: Hub): void {
-  for (const [key, pending] of hub.pending)
-    if (completionSuperseded(hub, pending.data)) hub.pending.delete(key);
-}
 function retryActivity(hub: Hub): void {
-  for (const [key, item] of hub.activityRetries ?? []) {
-    if (activityAlreadyRecorded(hub, key, item) || appendReceipt(hub, item, "recorded"))
-      hub.activityRetries!.delete(key);
+  const planned = transition(hub, { type: "ack-retry-activity" });
+  for (const item of planned.retryRecorded ?? []) {
+    const success = appendReceipt(hub, item, "recorded");
+    transition(hub, { type: "ack-activity-retry-written", item, success });
   }
 }
 function scheduleActivity(hub: Hub, delayMs: number): void {
-  if (hub.activityTimer || !hub.activityRetries?.size || !hub.pi || !hub.ctx) return;
+  const planned = transition(hub, {
+    type: "ack-schedule-activity",
+    timerExists: !!hub.activityTimer,
+    retryCount: hub.activityRetries?.size ?? 0,
+    available: !!hub.pi && !!hub.ctx,
+  });
+  if (!planned.schedule) return;
   hub.activityTimer = setTimeout(() => {
     hub.activityTimer = undefined;
     if (!hub.pi || !hub.ctx) return;
     retryActivity(hub);
-    schedule(hub, nextPollMs(delayMs));
+    schedule(hub, nextPollMs(hub, delayMs));
   }, delayMs);
   hub.activityTimer.unref?.();
 }
@@ -713,28 +594,43 @@ function entryTimestamp(entry: any): number | undefined {
 /** Rebuild the hub from the session log: receipts, controls, diagnostics and the queue. */
 function restore(hub: Hub, ctx: any, restarting = false) {
   const entries = sessionEntries(ctx);
-  resetForRestore(hub);
+  resetForRestore(hub, restarting ? "restart" : "reload");
+  const history: HistoryEntry[] = [];
   for (const entry of entries) {
     if (isCustomEntry(entry, DIAGNOSTIC_CUSTOM)) restoreDiagnostic(hub, entry.data);
     if (isCustomEntry(entry, CONTROL_CUSTOM) && entry.data?.v === 1)
       restoreControl(hub, entry.data);
     const receipt = receiptFrom(entry);
-    if (receipt) hub.receipts.set(receipt.key, receipt);
-    else restoreLegacyMessage(hub, entry);
+    if (receipt) history.push({ type: "receipt", receipt });
+    else
+      history.push({
+        type: "message",
+        at: entryTimestamp(entry),
+        items: (messageUpdates(entry) ?? []).filter(validUpdate).map((data) => toItem(data)),
+      });
   }
+  transition(hub, { type: "restore-history", entries: history });
   for (const receipt of hub.receipts.values()) {
-    if (restarting && receipt.state === "dispatching" && isIdleWake(receipt.update))
-      requeueUnsent(hub, toItem(receipt.update, receipt.at));
-    if (receipt.state === "delivered") acknowledgeProducer(hub, receipt.key);
-    if (receipt.state === "consumed") hub.onDelivered?.delete(receipt.key);
+    const restored = transition(hub, {
+      type: "restore-open",
+      receipt,
+      item: toItem(receipt.update, receipt.at),
+      restarting,
+    });
+    for (const effect of restored.effects) requeueUnsent(hub, effect.item);
+    const callback = transition(hub, { type: "receipt-callback", state: receipt.state });
+    if (callback.acknowledge) acknowledgeProducer(hub, receipt.key);
+    if (callback.retire) hub.onDelivered?.delete(receipt.key);
     restoreGuidancePacing(hub, receipt);
-    requeueOpenReceipt(hub, receipt);
   }
   // Report sequence, not receipt time, orders child turns. Consuming an older
   // result later must not suppress a newer unseen completion after reload.
-  for (const [key, item] of hub.pending)
-    if (completionSuperseded(hub, item.data) || controlResolved(hub, item.data))
-      hub.pending.delete(key);
+  transition(hub, {
+    type: "restore-prune",
+    resolvedKeys: [...hub.pending]
+      .filter(([, item]) => controlResolved(hub, item.data))
+      .map(([key]) => key),
+  });
   requeueRetainedGuidance(hub, entries);
   reportUncertainDispatch(
     hub,
@@ -742,91 +638,34 @@ function restore(hub: Hub, ctx: any, restarting = false) {
     uncertainDispatchKeys(hub, false),
   );
 }
-function resetForRestore(hub: Hub): void {
-  hub.diagnostic = undefined;
-  hub.retryAt = 0;
-  hub.receipts.clear();
-  hub.pending.clear();
-  hub.inFlight.clear();
-  hub.localDisabled = defaultDisabled();
-  hub.guidanceDisabled = false;
-  hub.lastGuidanceAt = 0;
-  hub.lastGuidanceChild = undefined;
-  hub.stats.guidanceDelivered = 0;
-  hub.stats.guidanceBytes = 0;
+function resetForRestore(hub: Hub, reason: "reload" | "restart" | "branch-move"): void {
+  transition(hub, { type: "restore-reset", disabled: defaultDisabled() });
+  transition(hub, { type: "restore-begin", reason });
 }
 function restoreDiagnostic(hub: Hub, data: any): void {
-  hub.diagnostic = data?.cause ? data : undefined;
-  hub.retryAt = hub.diagnostic?.nextRetryAt ?? 0;
+  transition(hub, { type: "policy-restore-diagnostic", data });
 }
 /** Apply a persisted enable/disable/pause control. */
 function restoreControl(hub: Hub, data: any): void {
-  if (typeof data.disabled !== "boolean") return;
-  // Quota-only pauses are obsolete, not operator opt-outs. Preserve all other controls.
-  if (data.reason === "guidance-quota") return;
-  if (data.reason === "compaction-pause") {
-    hub.guidanceDisabled = data.disabled;
-    return;
-  }
-  hub.localDisabled = data.disabled;
-  if (!data.disabled) hub.guidanceDisabled = false;
-}
-/**
- * Backward compatibility: pre-remediation hidden messages count as delivered and must never
- * replay.
- */
-function restoreLegacyMessage(hub: Hub, entry: any): void {
-  for (const data of messageUpdates(entry) ?? []) {
-    if (!validUpdate(data)) continue;
-    const item = toItem(data),
-      prior = hub.receipts.get(item.key);
-    // A historical message is delivery evidence, not a new delivery now.
-    // Preserve explicit receipts (including consumption), and never let an
-    // older message acknowledge a newer revision of a queued request.
-    const priorStillOpen =
-      !!prior &&
-      ["queued", "dispatching"].includes(prior.state) &&
-      prior.revision === item.revision;
-    if (prior && !priorStillOpen) continue;
-    const at = entryTimestamp(entry) ?? prior?.at ?? 0;
-    hub.receipts.set(item.key, deliveredReceipt(item.key, item, at));
-  }
+  transition(hub, { type: "restore-control", data });
 }
 /** Rebuild guidance stats and the pacing clock from guidance receipts. */
 function restoreGuidancePacing(hub: Hub, receipt: QuietStateReceipt): void {
-  if (!needsGuidance(receipt.update)) return;
-  if (receipt.state === "delivered") {
-    hub.stats.guidanceDelivered++;
-    hub.stats.guidanceBytes += bytes(JSON.stringify(receipt.update));
-  }
-  // An unacknowledged intent may have dispatched. Preserve pacing on
-  // restart without treating uncertainty as a delivered receipt.
-  const mayHaveSent = receipt.state === "delivered" || receipt.state === "dispatching";
-  if (mayHaveSent && receipt.at >= hub.lastGuidanceAt) {
-    hub.lastGuidanceAt = Math.min(Date.now(), receipt.at);
-    hub.lastGuidanceChild = guidanceGroup(receipt.update);
-  }
-}
-/** Put a queued or dispatching wake back into the pending queue. */
-function requeueOpenReceipt(hub: Hub, receipt: QuietStateReceipt): void {
-  const open = receipt.state === "queued" || receipt.state === "dispatching";
-  const wakesModel = receipt.update.requires_guidance === true || isIdleWake(receipt.update);
-  if (open && wakesModel) hub.pending.set(receipt.key, toItem(receipt.update, receipt.at));
+  transition(hub, {
+    type: "restore-pacing",
+    receipt,
+    now: Date.now(),
+    bytes: bytes(JSON.stringify(receipt.update)),
+  });
 }
 /** Retained child notifications are operator-visible records. Routine notifications stay
  * retained only; guidance and progress wakes are re-queued until delivered/consumed. */
 function requeueRetainedGuidance(hub: Hub, entries: any[]): void {
   for (const entry of entries) {
     const data = isCustomEntry(entry, NOTIFICATION_CUSTOM) ? entry.data?.update : undefined;
-    if (!validUpdate(data) || data.kind !== "notification") continue;
+    if (!validUpdate(data)) continue;
     const item = toItem(data, entry.data?.at ?? Date.now());
-    if (
-      alreadyHandled(hub, item.key, item.revision) ||
-      hub.pending.has(item.key) ||
-      hub.pending.size >= MAX_PENDING
-    )
-      continue;
-    if (data.requires_guidance === true || isIdleWake(data)) hub.pending.set(item.key, item);
+    transition(hub, { type: "retain-wake", item });
   }
 }
 
@@ -834,21 +673,6 @@ function requeueRetainedGuidance(hub: Hub, entries: any[]): void {
 // Failure reporting and status bar
 // ---------------------------------------------------------------------------
 
-/** Backoff doubles per attempt, capped at MAX_RETRY_MS. */
-function retryBackoffMs(attempt: number): number {
-  return Math.min(MAX_RETRY_MS, 1000 * 2 ** Math.min(attempt - 1, 9));
-}
-/** Short identity of each affected update, for the persisted diagnostic. */
-function affectedUpdates(hub: Hub, keys: string[], updates: QuietUpdate[]) {
-  return keys.slice(0, MAX_BATCH_ITEMS).flatMap((key) => {
-    const data =
-      updates.find((u) => keyOf(u) === key) ??
-      hub.pending.get(key)?.data ??
-      hub.receipts.get(key)?.update ??
-      hub.brokerUpdates?.get(key);
-    return data ? [{ key, id: data.id, child_id: data.child_id, guidance: data.guidance }] : [];
-  });
-}
 /** Record and show a delivery failure. With `retry`, delivery resumes after a backoff;
  * without it, the operator must recover the affected keys. */
 function reportFailure(
@@ -858,24 +682,22 @@ function reportFailure(
   retry = true,
   updates: QuietUpdate[] = [],
 ): void {
-  cause = cause.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 500);
-  const attempt = (hub.diagnostic?.cause === cause ? hub.diagnostic.attempt : 0) + 1;
-  hub.retryAt = retry ? Date.now() + retryBackoffMs(attempt) : 0;
-  const affected = affectedUpdates(hub, keys, updates);
-  hub.diagnostic = {
+  transition(hub, {
+    type: "policy-report-failure",
     cause,
-    keys: keys.slice(0, MAX_BATCH_ITEMS),
-    affected,
-    at: Date.now(),
-    nextRetryAt: hub.retryAt,
-    attempt,
-  };
+    keys,
+    retry,
+    updates: updates.map((data) => ({ key: keyOf(data), data })),
+    now: Date.now(),
+    maxRetryMs: MAX_RETRY_MS,
+    maxBatchItems: MAX_BATCH_ITEMS,
+  });
   try {
     hub.pi?.appendEntry(DIAGNOSTIC_CUSTOM, hub.diagnostic);
   } catch {
-    hub.diagnostic.cause = cause + ". Diagnostic persistence failed";
+    transition(hub, { type: "policy-diagnostic-persistence-failed" });
   }
-  notifyFailure(hub, hub.diagnostic, retry);
+  notifyFailure(hub, hub.diagnostic!, retry);
   refreshStatus(hub);
 }
 function notifyFailure(hub: Hub, diagnostic: Diagnostic, retry: boolean): void {
@@ -893,41 +715,33 @@ function notifyFailure(hub: Hub, diagnostic: Diagnostic, retry: boolean): void {
   } catch {}
 }
 function clearFailure(hub: Hub): void {
-  hub.diagnostic = undefined;
-  hub.retryAt = 0;
-  hub.deliveryFailures = 0;
+  transition(hub, { type: "policy-clear-failure" });
   try {
     hub.pi?.appendEntry(DIAGNOSTIC_CUSTOM, { at: Date.now(), resolved: true });
   } catch {
     reportFailure(hub, "Recovery diagnostic persistence failed", []);
   }
 }
-/** The current diagnostic has keys, and every key passes `settled`. */
-function diagnosticKeysSettled(hub: Hub, settled: (key: string) => boolean): boolean {
-  return !!hub.diagnostic?.keys.length && hub.diagnostic.keys.every(settled);
-}
 /** Pending items with a 'dispatching' receipt that are not waiting for a requeue. Those
  * may or may not have been sent. With `expiredOnly`, only those past the ack timeout. */
 function uncertainDispatchKeys(hub: Hub, expiredOnly: boolean): string[] {
-  return [...hub.pending.values()]
-    .filter(
-      (item) =>
-        latestReceipt(hub, item.key)?.state === "dispatching" &&
-        !hub.unsent?.has(item.key) &&
-        (!expiredOnly || Date.now() - latestReceipt(hub, item.key)!.at >= ACK_TIMEOUT_MS),
-    )
-    .map((item) => item.key)
-    .slice(0, MAX_BATCH_ITEMS);
+  return transition(hub, {
+    type: "policy-uncertain-dispatch-keys",
+    expiredOnly,
+    now: Date.now(),
+    ackTimeoutMs: ACK_TIMEOUT_MS,
+    maxBatchItems: MAX_BATCH_ITEMS,
+  }).decision as string[];
 }
 /** Report uncertain dispatches once; repeat only when the set of keys changes. */
 function reportUncertainDispatch(hub: Hub, cause: string, keys: string[]): void {
-  const alreadyReported =
-    !!hub.diagnostic?.cause.startsWith("Uncertain guidance dispatch") &&
-    JSON.stringify(hub.diagnostic.keys) === JSON.stringify(keys);
-  if (keys.length && !alreadyReported) reportFailure(hub, cause, keys, false);
+  const result = transition(hub, { type: "policy-report-uncertain-dispatch", cause, keys });
+  for (const effect of result.effects)
+    if (effect.type === "report-failure")
+      reportFailure(hub, effect.cause, effect.keys, effect.retry);
 }
 function statusBarText(hub: Hub): string | undefined {
-  const guidance = [...hub.pending.values()].filter((item) => item.data.requires_guidance).length;
+  const guidance = transition(hub, { type: "hub-state" }).pendingGuidance!;
   if (disabled(hub)) return "quiet off";
   if (hub.guidanceDisabled) return "quiet guidance paused";
   if (hub.diagnostic) return `quiet delivery error (${guidance} pending): ${hub.diagnostic.cause}`;
@@ -949,16 +763,23 @@ function refreshStatus(hub: Hub) {
 
 /** Abort the running admission once none of the items it covers is still pending. */
 function revokeConsumedWake(hub: Hub): void {
-  if (
-    hub.wakeAdmission &&
-    hub.wakeItems &&
-    ![...hub.wakeItems].some(([key, rev]) => hub.pending.get(key)?.revision === rev)
-  )
-    hub.wakeAdmission.abort();
+  const decision = transition(hub, {
+    type: "revoke-consumed-wake",
+    wakeAdmission: !!hub.wakeAdmission,
+    wakeItems: hub.wakeItems,
+  });
+  if (decision.abortAdmission) hub.wakeAdmission?.abort();
 }
 /** Ask the admission gate whether this batch may wake the model. */
 async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
-  if (hub.wakeAdmission || !hub.ctx) return false;
+  if (
+    transition(hub, {
+      type: "admission-start",
+      wakeAdmission: !!hub.wakeAdmission,
+      context: !!hub.ctx,
+    }).decision !== "allow"
+  )
+    return false;
   const controller = new AbortController(),
     writer = hub.writer,
     ctx = hub.ctx;
@@ -968,23 +789,28 @@ async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
     const decision = await admitHarnessWake(
       ctx,
       controller.signal,
-      items.length > 0 && items.every((item) => trustedAutonomousUpdate(item.data)),
+      !!transition(hub, { type: "trusted-updates", items }).predicate,
     );
     // The session may have changed owner or ended while we waited.
-    const stale =
-      controller.signal.aborted ||
-      hub.writer !== writer ||
-      !hub.ctx ||
-      session(hub.ctx) !== session(ctx);
-    if (stale) return false;
-    if (decision === "continue") return true;
+    const admission = transition(hub, {
+      type: "admission-finish",
+      items,
+      aborted: controller.signal.aborted,
+      writerCurrent: hub.writer === writer,
+      context: !!hub.ctx,
+      sameSession: !!hub.ctx && session(hub.ctx) === session(ctx),
+      decision,
+    });
+    if (admission.decision === "stale") return false;
+    if (admission.decision === "allow") return true;
     // Autonomous admission has no user Cancel action. Keep its pending revisions retryable.
-    if (!items.every((item) => trustedAutonomousUpdate(item.data)))
-      for (const item of items)
-        if (isStillPending(hub, item) && appendReceipt(hub, item, "consumed"))
-          hub.pending.delete(item.key);
+    for (const item of admission.consumeItems ?? []) {
+      const success = appendReceipt(hub, item, "consumed");
+      transition(hub, { type: "admission-consume-written", item, success });
+    }
     return false;
   } catch {
+    transition(hub, { type: "admission-failed" });
     return false;
   } finally {
     if (hub.wakeAdmission === controller) {
@@ -999,47 +825,52 @@ async function admitBatch(hub: Hub, items: Item[]): Promise<boolean> {
 // ---------------------------------------------------------------------------
 
 /** The session log holds a wake message that carried this item. */
-function hasDeliveryMessage(hub: Hub, item: Item): boolean {
-  const entries = hub.ctx ? sessionEntries(hub.ctx) : [];
-  return entries.some((entry: any) =>
-    messageUpdates(entry)?.some(
-      (u: QuietUpdate) =>
-        validUpdate(u) &&
-        keyOf(u) === item.key &&
-        (item.data.guidance || revision(u) === item.revision),
-    ),
+function loggedJournalItems(hub: Hub): Item[] {
+  return (hub.ctx ? sessionEntries(hub.ctx) : []).flatMap((entry: any) =>
+    (messageUpdates(entry) ?? []).filter(validUpdate).map((data) => toItem(data)),
   );
 }
 /** Settle wakes whose messages are persisted, and report stuck sends. */
 function acknowledge(hub: Hub): void {
   retryUnsent(hub);
   acknowledgeLoggedDispatches(hub);
-  if (diagnosticKeysSettled(hub, (key) => hasSettledReceipt(hub, key))) clearFailure(hub);
   // Modal admission may cancel the acknowledgement timer. On the next safe
   // boundary, still surface expired intents instead of silently stranding them.
-  const atSafeBoundary = !hub.ui && !hub.compacting && !hub.dispatching;
-  if (atSafeBoundary && Date.now() >= (hub.retryAt ?? 0))
+  const planned = transition(hub, {
+    type: "ack-check",
+    now: Date.now(),
+    retryAt: hub.retryAt ?? 0,
+    safeBoundary: !hub.ui && !hub.compacting && !hub.dispatching,
+    diagnosticKeys: hub.diagnostic?.keys ?? [],
+  });
+  if (planned.effects?.some((effect) => effect.type === "clear-failure")) clearFailure(hub);
+  if (planned.uncertainKeys?.length)
     reportUncertainDispatch(
       hub,
       "Uncertain guidance dispatch: no persisted message acknowledgement",
-      uncertainDispatchKeys(hub, true),
+      planned.uncertainKeys,
     );
 }
 /** After the backoff, retry writing 'queued' receipts that failed earlier. */
 function retryUnsent(hub: Hub): void {
-  for (const [key, item] of Date.now() >= (hub.retryAt ?? 0) ? (hub.unsent ?? []) : []) {
-    if (alreadyHandled(hub, key, item.revision)) hub.unsent!.delete(key);
-    else requeueUnsent(hub, item);
-  }
+  const planned = transition(hub, {
+    type: "ack-retry-unsent",
+    now: Date.now(),
+    retryAt: hub.retryAt ?? 0,
+  });
+  for (const item of planned.requeue ?? []) requeueUnsent(hub, item);
 }
 function acknowledgeLoggedDispatches(hub: Hub): void {
-  for (const [key, item] of hub.pending)
-    if (latestReceipt(hub, key)?.state === "dispatching" && hasDeliveryMessage(hub, item)) {
-      // The message journal is independent delivery evidence if the receipt write fails.
-      markDelivered(hub, item, key);
-      hub.pending.delete(key);
-      if (needsGuidance(item.data)) hub.stats.guidanceDelivered++;
-    }
+  const planned = transition(hub, {
+    type: "ack-logged-dispatches",
+    loggedItems: loggedJournalItems(hub),
+  });
+  for (const item of planned.loggedDispatches ?? []) {
+    // The message journal is independent delivery evidence if the receipt write fails.
+    markDelivered(hub, item, item.key);
+    transition(hub, { type: "delivery-observed", item });
+    transition(hub, { type: "ack-delivery-observed", item });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1048,19 +879,37 @@ function acknowledgeLoggedDispatches(hub: Hub): void {
 
 function reconcileGuidance(hub: Hub): void {
   acknowledge(hub);
-  hub.brokerReady = false;
   const snapshot = readBrokerSnapshot(hub);
-  if (!snapshot) return;
-  hub.brokerReady = true;
-  hub.brokerPending = snapshot.length;
-  hub.brokerUpdates = new Map(snapshot.map((u) => [keyOf(u), u]));
-  const updates = roundRobin(snapshot, guidanceGroup, hub.lastGuidanceChild);
-  const live = new Set(updates.map(keyOf));
-  retireStaleBrokerGuidance(hub, updates, live);
-  queueNewBrokerRequests(hub, updates);
-  const settledOrGone = (key: string) =>
-    hasSettledReceipt(hub, key) || (key.startsWith("guidance:") && !live.has(key));
-  if (diagnosticKeysSettled(hub, settledOrGone)) clearFailure(hub);
+  const unavailable = !snapshot;
+  const candidates = (snapshot ?? []).map((data) => ({
+    data,
+    item: toItem(data),
+    batchBytes: guidanceBatchBytes([data]),
+  }));
+  const broker = transition(hub, {
+    type: "policy-broker-snapshot",
+    available: !unavailable,
+    updates: candidates,
+    ownerSessionId: hub.ctx ? session(hub.ctx) : undefined,
+    maxInventory: 1024,
+  });
+  for (const effect of broker.effects)
+    if (effect.type === "broker-failure") reportFailure(hub, effect.cause, []);
+  if (unavailable || !hub.brokerReady) return;
+  const ordered = transition(hub, {
+    type: "policy-order-broker-updates",
+    updates: broker.brokerSnapshot ?? [],
+    groups: (broker.brokerSnapshot ?? []).map(({ data }) => guidanceGroup(data)),
+    after: hub.lastGuidanceChild,
+  }).ordered!;
+  const live = new Set(ordered.map(({ item }) => item.key));
+  retireStaleBrokerGuidance(hub, ordered, live);
+  queueNewBrokerRequests(hub, ordered);
+  const settled = transition(hub, {
+    type: "policy-broker-diagnostic-keys-settled",
+    live: [...live],
+  });
+  if (settled.decision) clearFailure(hub);
   revokeConsumedWake(hub);
 }
 /** This session's open broker requests, or undefined when the broker cannot answer. */
@@ -1075,184 +924,222 @@ function readBrokerSnapshot(hub: Hub): QuietUpdate[] | undefined {
   }
   if (!updates) return undefined; // Startup/reload: never treat an unavailable snapshot as an
   // empty broker.
-  updates = updates.filter(
-    (u) => validUpdate(u) && u.guidance?.ownerSessionId === session(hub.ctx),
-  );
-  if (updates.length > 1024) {
-    reportFailure(hub, "Broker snapshot exceeds bounded request inventory", []);
-    return undefined;
-  }
-  return updates;
+  return updates.filter(validUpdate);
 }
 /** Consume queued broker guidance that the broker no longer lists. */
-function retireStaleBrokerGuidance(hub: Hub, updates: QuietUpdate[], live: Set<string>): void {
-  for (const [key, item] of hub.pending) {
-    if (!isBrokerGuidance(item.data) || live.has(key)) continue;
-    if (!upgradeLegacyRequest(hub, key, item, updates)) continue;
-    if (appendReceipt(hub, item, "consumed")) hub.pending.delete(key);
+function retireStaleBrokerGuidance(hub: Hub, updates: BrokerCandidate[], live: Set<string>): void {
+  const plan = transition(hub, {
+    type: "policy-retire-stale-guidance",
+    live: [...live],
+    updates,
+  });
+  for (const effect of plan.effects) {
+    if (effect.type === "broker-replace") {
+      const success = appendReceipt(hub, effect.item, effect.state);
+      const outcome = transition(hub, {
+        type: "policy-broker-replacement-written",
+        item: effect.item,
+        state: effect.state,
+        success,
+        retiring: effect.retiring,
+      });
+      for (const next of outcome.effects)
+        if (next.type === "broker-consume") consumeBrokerItem(hub, next.item);
+    } else if (effect.type === "broker-consume") consumeBrokerItem(hub, effect.item);
   }
-}
-/** Move a legacy request-ID-only queue entry to its broker key. Returns false only when
- * the replacement could not be persisted, so the old entry must be kept. */
-function upgradeLegacyRequest(hub: Hub, key: string, item: Item, updates: QuietUpdate[]): boolean {
-  const upgrade =
-    !item.data.guidance &&
-    updates.find(
-      (u) => u.guidance?.requestId === item.data.id && u.child_id === item.data.child_id,
-    );
-  if (!upgrade) return true;
-  const replacement = toItem(upgrade, item.queuedAt);
-  // Move a stranded legacy queue entry, not a delivery tombstone. Write
-  // the replacement before consuming the old key so a crash cannot lose it.
-  if (
-    alreadyHandled(hub, replacement.key, replacement.revision) ||
-    hub.pending.has(replacement.key)
-  )
-    return true;
-  const state = latestReceipt(hub, key)?.state === "dispatching" ? "dispatching" : "queued";
-  if (!appendReceipt(hub, replacement, state)) return false;
-  hub.pending.set(replacement.key, replacement);
-  return true;
 }
 /** Queue broker requests that are not yet queued or handled. */
-function queueNewBrokerRequests(hub: Hub, updates: QuietUpdate[]): void {
-  for (const data of updates) {
-    const item = toItem(data);
-    if (alreadyHandled(hub, item.key, item.revision) || hub.pending.has(item.key)) continue;
-    if (adoptLegacyReceipt(hub, data, item)) continue;
-    if (item.bytes > MAX_UPDATE_BYTES || guidanceBatchBytes([data]) > MAX_BATCH_BYTES) {
-      reportFailure(hub, "Broker request exceeds notification payload bound", [item.key]);
+function consumeBrokerItem(hub: Hub, item: Item): void {
+  const success = appendReceipt(hub, item, "consumed");
+  transition(hub, { type: "consume-written", item, success, supersede: false });
+}
+/** Queue broker requests that are not yet queued or handled. */
+function queueNewBrokerRequests(hub: Hub, updates: BrokerCandidate[]): void {
+  const plan = transition(hub, {
+    type: "policy-queue-new-broker-requests",
+    updates,
+    maxPending: MAX_PENDING,
+    maxUpdateBytes: MAX_UPDATE_BYTES,
+    maxBatchBytes: MAX_BATCH_BYTES,
+  });
+  for (const effect of plan.effects) {
+    if (effect.type === "broker-failure") {
+      reportFailure(hub, effect.cause, [effect.key]);
       continue;
     }
-    if (hub.pending.size >= MAX_PENDING) {
-      reportFailure(hub, "Notification queue full. Broker waiter retained", [item.key]);
-      return;
+    if (effect.type === "broker-replace") {
+      const success = appendReceipt(hub, effect.item, effect.state);
+      transition(hub, {
+        type: "policy-broker-replacement-written",
+        item: effect.item,
+        state: effect.state,
+        success,
+      });
+      continue;
     }
-    if (!appendReceipt(hub, item, "queued")) return;
-    hub.pending.set(item.key, item);
+    if (effect.type === "broker-queue") {
+      const success = appendReceipt(hub, effect.item, "queued");
+      const outcome = transition(hub, {
+        type: "policy-broker-queue-written",
+        item: effect.item,
+        success,
+      });
+      if (outcome.rejected) break;
+    }
   }
-}
-/** Upgrade old request-ID-only receipts without replaying historical deliveries. */
-function adoptLegacyReceipt(hub: Hub, data: QuietUpdate, item: Item): boolean {
-  const legacy = hub.receipts.get(`notification:${data.guidance!.requestId}`);
-  const legacyHandled =
-    legacy?.update.child_id === data.child_id && ["delivered", "consumed"].includes(legacy!.state);
-  if (!legacyHandled) return false;
-  appendReceipt(hub, item, legacy!.state);
-  return true;
 }
 
 // ---------------------------------------------------------------------------
 // Guidance: batching and delivery
 // ---------------------------------------------------------------------------
 
-/** Can this item join the next guidance batch? While idle-decision controls are
- * pending, only controls go out. */
-function readyForGuidanceBatch(hub: Hub, item: Item, controls: boolean): boolean {
-  if (!item.data.requires_guidance || isCompletion(item.data)) return false;
-  if (latestReceipt(hub, item.key)?.state === "dispatching") return false;
-  return controls ? isControlRequest(item.data) : !hub.wakeAdmission;
-}
 /** Oldest-first, fair across workers, within the batch item and byte limits. */
 function selectBatch(hub: Hub) {
-  const out: Item[] = [];
-  const controls = controlPending(hub);
-  const candidates = [...hub.pending.values()]
-    .filter((item) => readyForGuidanceBatch(hub, item, controls))
-    .sort((a, b) => a.queuedAt - b.queuedAt);
-  for (const item of roundRobin(candidates, (i) => guidanceGroup(i.data), hub.lastGuidanceChild)) {
-    if (out.length >= MAX_BATCH_ITEMS) break;
-    const next = [...out, item];
-    if (guidanceBatchBytes(next.map((i) => i.data)) > MAX_BATCH_BYTES) {
-      if (!out.length)
-        reportFailure(
-          hub,
-          "Oversized guidance payload. Inspect exact request and dismiss or answer it",
-          [item.key],
-        );
-      continue;
-    }
-    out.push(item);
-  }
-  return out;
+  const selected = transition(hub, {
+    type: "guidance-batch",
+    admission: !!hub.wakeAdmission,
+    after: hub.lastGuidanceChild,
+    prefixBytes: { structured: bytes(GUIDANCE_PREFIX), legacy: bytes(NOTICE_GUIDANCE_PREFIX) },
+  });
+  for (const key of selected.oversizedKeys!)
+    reportFailure(
+      hub,
+      "Oversized guidance payload. Inspect exact request and dismiss or answer it",
+      [key],
+    );
+  return selected.items!;
 }
 /** Nothing should arm the guidance timer right now. */
 function guidanceTimerBlocked(hub: Hub): boolean {
-  if (hub.timer || hub.dispatching || hub.compacting || !hub.pi || !hub.ctx || disabled(hub))
-    return true;
-  // Pending idle-decision controls bypass the UI, pause and admission gates.
-  const controls = controlPending(hub);
-  if (!controls && (hub.ui || hub.guidanceDisabled || hub.wakeAdmission || wakesHeld(hub)))
-    return true;
-  return !guidancePending(hub) && !hub.retryAt;
+  return (
+    transition(hub, {
+      type: "guidance-timer-blocked",
+      gate: {
+        timer: !!hub.timer,
+        dispatching: !!hub.dispatching,
+        compacting: hub.compacting,
+        pi: !!hub.pi,
+        context: !!hub.ctx,
+        disabled: disabled(hub),
+        ui: hub.ui,
+        guidanceDisabled: !!hub.guidanceDisabled,
+        admission: !!hub.wakeAdmission,
+        held: wakesHeld(hub),
+      },
+      controls: controlPending(hub),
+      guidancePending: guidancePending(hub),
+      retryAt: hub.retryAt ?? 0,
+    }).decision === "blocked"
+  );
 }
 /** Controls go out promptly. Other guidance keeps a minimum gap after the last send.
  * Never fire before the failure backoff ends. */
 function guidanceWaitMs(hub: Hub, delayMs: number): number {
-  const paced = controlPending(hub)
-    ? delayMs
-    : Math.max(delayMs, MIN_GUIDANCE_INTERVAL_MS - (Date.now() - hub.lastGuidanceAt), 0);
-  return Math.max(paced, (hub.retryAt ?? 0) - Date.now());
+  return transition(hub, {
+    type: "guidance-wait",
+    controls: controlPending(hub),
+    delayMs,
+    lastGuidanceAt: hub.lastGuidanceAt,
+    now: Date.now(),
+    minIntervalMs: MIN_GUIDANCE_INTERVAL_MS,
+    retryAt: hub.retryAt ?? 0,
+  }).waitMs!;
 }
 /** The agent is busy or has queued messages; controls ignore busy but not queued messages. */
 function busyForGuidance(hub: Hub): boolean {
-  return (!hub.ctx!.isIdle() && !controlPending(hub)) || !!hub.ctx!.hasPendingMessages?.();
+  return (
+    transition(hub, {
+      type: "busy-for-guidance",
+      idle: hub.ctx!.isIdle(),
+      pendingMessages: !!hub.ctx!.hasPendingMessages?.(),
+      controls: controlPending(hub),
+    }).decision === "blocked"
+  );
 }
 /** After admission, something changed that blocks this batch for now. */
 function guidanceSendBlocked(hub: Hub, items: Item[]): boolean {
-  const onlyControls = items.every((item) => isControlRequest(item.data));
   return (
-    !hub.pi ||
-    !hub.ctx ||
-    hub.compacting ||
-    disabled(hub) ||
-    (!onlyControls &&
-      (wakesHeld(hub) || !hub.ctx.isIdle() || hub.ctx.hasPendingMessages?.() || hub.ui))
+    transition(hub, {
+      type: "guidance-send-blocked",
+      gate: {
+        ui: hub.ui,
+        compacting: hub.compacting,
+        pi: !!hub.pi,
+        context: !!hub.ctx,
+        disabled: disabled(hub),
+        held: wakesHeld(hub),
+        admission: !!hub.wakeAdmission,
+      },
+      items,
+      idle: !!hub.ctx?.isIdle(),
+      pendingMessages: !!hub.ctx?.hasPendingMessages?.(),
+    }).decision === "blocked"
   );
 }
 
 /** One run of the guidance timer: reconcile, select a batch, admit it and send it. */
 async function runGuidanceTimer(hub: Hub, delayMs: number) {
   hub.timer = undefined;
-  if (!hub.pi || !hub.ctx || (hub.ui && !controlPending(hub)) || hub.compacting || disabled(hub))
-    return;
-  // A timer armed before a hold began must not send now. Release reschedules.
-  if (wakesHeld(hub) && !controlPending(hub)) return;
-  if (hub.retryAt && Date.now() < hub.retryAt) {
-    schedule(hub, Math.max(delayMs, hub.retryAt - Date.now()));
+  const started = transition(hub, {
+    type: "guidance-run-start",
+    gate: {
+      ui: hub.ui,
+      compacting: hub.compacting,
+      pi: !!hub.pi,
+      context: !!hub.ctx,
+      disabled: disabled(hub),
+      held: wakesHeld(hub),
+      admission: !!hub.wakeAdmission,
+    },
+    controls: controlPending(hub),
+    retryAt: hub.retryAt ?? 0,
+    now: Date.now(),
+    delayMs,
+  });
+  if (started.decision === "stop") return;
+  if (started.decision === "retry") {
+    schedule(hub, started.waitMs!);
     return;
   }
-  if (hub.retryAt) hub.retryAt = 0;
   reconcileGuidance(hub);
-  if (busyForGuidance(hub)) {
-    schedule(hub, nextPollMs(delayMs));
+  const reconciled = transition(hub, {
+    type: "guidance-run-after-reconcile",
+    busy: busyForGuidance(hub),
+    pending: guidancePending(hub),
+    retryAt: hub.retryAt ?? 0,
+  });
+  if (reconciled.decision === "wait") {
+    schedule(hub, nextPollMs(hub, delayMs));
     return;
   }
-  if (!guidancePending(hub)) {
+  if (reconciled.decision === "idle") {
     refreshStatus(hub);
-    if (hub.retryAt) schedule(hub, 1000);
     return;
   }
-  hub.stats.schedulingAttempts++;
+  if (reconciled.decision === "retry") {
+    schedule(hub, 1000);
+    return;
+  }
+  transition(hub, { type: "guidance-scheduling-attempt" });
   const items = selectBatch(hub);
   if (!items.length) return;
-  if (!(await admitBatch(hub, items))) {
-    schedule(hub, nextPollMs(delayMs));
+  const admitted = await admitBatch(hub, items);
+  const blocked = admitted && guidanceSendBlocked(hub, items);
+  if (admitted && !blocked) reconcileGuidance(hub);
+  const afterAdmission = transition(hub, {
+    type: "guidance-run-after-admission",
+    admitted,
+    blocked,
+    items,
+    brokerReady: !!hub.brokerReady,
+    retryWaitMs: nextPollMs(hub, delayMs),
+    normalWaitMs: delayMs,
+  });
+  if (afterAdmission.decision === "retry") {
+    schedule(hub, afterAdmission.waitMs!);
     return;
   }
-  if (guidanceSendBlocked(hub, items)) {
-    schedule(hub, delayMs);
-    return;
-  }
-  reconcileGuidance(hub);
-  const current = items.filter(
-    (item) => isStillPending(hub, item) && (!isBrokerGuidance(item.data) || hub.brokerReady),
-  );
-  if (!current.length) {
-    schedule(hub, delayMs);
-    return;
-  }
-  dispatch(hub, "guidance", current, delayMs);
+  dispatch(hub, "guidance", afterAdmission.items!, delayMs);
 }
 /** Send one batch. Only its persisted message can acknowledge it. */
 function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], delayMs: number): void {
@@ -1263,70 +1150,87 @@ function dispatch(hub: Hub, kind: "guidance" | "completion", items: Item[], dela
     schedule(hub, 1000);
     return;
   }
-  if (kind === "guidance") {
-    hub.lastGuidanceAt = Date.now();
-    hub.lastGuidanceChild = guidanceGroup(items.at(-1)!.data);
-    hub.stats.guidanceBytes += guidanceBatchBytes(updates);
-  }
-  hub.dispatching = true;
+  transition(hub, {
+    type: "dispatch-start",
+    kind,
+    at: Date.now(),
+    child: kind === "guidance" ? guidanceGroup(items.at(-1)!.data) : undefined,
+    bytes: kind === "guidance" ? guidanceBatchBytes(updates) : 0,
+  });
+  transition(hub, { type: "dispatch-state", dispatching: true });
   try {
     // A successful send is not proof that Pi persisted the message.
     hub.pi!.sendMessage(
       { customType: MESSAGE_CUSTOM, display: false, content, details: { updates } },
-      { deliverAs: hub.ctx!.isIdle() ? "followUp" : "steer", triggerTurn: true },
+      {
+        deliverAs: transition(hub, {
+          type: "dispatch-mode",
+          idle: hub.ctx!.isIdle(),
+        }).deliverAs!,
+        triggerTurn: true,
+      },
     );
   } catch (error) {
     handleSendError(hub, items, error);
   } finally {
-    hub.dispatching = false;
+    transition(hub, { type: "dispatch-state", dispatching: false });
   }
   acknowledge(hub);
-  if (items.some((item) => latestReceipt(hub, item.key)?.state === "dispatching"))
-    startAckTimer(hub, items, delayMs);
-  if (kind === "completion") scheduleCompletions(hub, nextPollMs(delayMs));
-  else schedule(hub, delayMs);
+  const tail = transition(hub, { type: "dispatch-tail", kind, items, delayMs });
+  if (tail.startAckTimer) startAckTimer(hub, items, delayMs);
+  if (tail.scheduleKind === "completion") scheduleCompletions(hub, tail.scheduleDelayMs!);
+  else schedule(hub, tail.scheduleDelayMs!);
 }
 /** Write 'dispatching' receipts for every item. If one fails, requeue the ones already
  * written and return false; nothing has been sent yet. */
 function markDispatching(hub: Hub, items: Item[]): boolean {
-  const prepared: Item[] = [];
-  for (const item of items) {
+  let failedAt: number | undefined;
+  for (const [index, item] of items.entries()) {
     if (!appendReceipt(hub, item, "dispatching")) {
-      // No send has occurred. These intents can safely return to the queue.
-      for (const prior of prepared) requeueUnsent(hub, prior);
-      return false;
+      failedAt = index;
+      break;
     }
-    prepared.push(item);
   }
-  return true;
+  const planned = transition(hub, { type: "ack-mark-dispatching", items, failedAt });
+  if (!planned.prepared) {
+    // No send has occurred. These intents can safely return to the queue.
+    for (const prior of planned.requeue ?? []) requeueUnsent(hub, prior);
+  }
+  return planned.prepared === true;
 }
 function handleSendError(hub: Hub, items: Item[], error: unknown): void {
   acknowledge(hub);
-  if (!items.some((item) => hub.pending.has(item.key))) return;
   // Only an explicitly documented pre-acceptance rejection is retryable.
   const safe = (error as any)?.deliveryNotAccepted === true;
-  if (safe) for (const item of items) requeueUnsent(hub, item);
+  const planned = transition(hub, { type: "ack-send-error", items, safe });
+  for (const item of planned.requeue ?? []) requeueUnsent(hub, item);
+  const report = planned.effects?.find((effect) => effect.type === "report-send-error");
+  if (report?.type !== "report-send-error") return;
+  const affected = report.items;
   reportFailure(
     hub,
     `${
       safe ? "Transport rejected before acceptance" : "Uncertain guidance " + "dispatch"
     }: ${String(error)}`,
-    items.map((item) => item.key),
+    affected.map((item) => item.key),
     safe,
   );
 }
 /** If no logged message acknowledges the batch in time, report it as uncertain. */
 function startAckTimer(hub: Hub, items: Item[], delayMs: number): void {
+  const planned = transition(hub, { type: "ack-start-timer", items });
+  const timer = planned.effects?.find((effect) => effect.type === "arm-ack-timer");
+  if (timer?.type !== "arm-ack-timer") return;
   if (hub.ackTimer) clearTimeout(hub.ackTimer);
   hub.ackTimer = setTimeout(() => {
     hub.ackTimer = undefined;
     acknowledge(hub);
-    const uncertain = items.filter((item) => hub.pending.has(item.key));
-    if (uncertain.length)
+    const expired = transition(hub, { type: "ack-timer-expired", items: timer.items });
+    if (expired.uncertainKeys?.length)
       reportFailure(
         hub,
         "Uncertain guidance dispatch: no persisted message acknowledgement",
-        uncertain.map((item) => item.key),
+        expired.uncertainKeys,
         false,
       );
     schedule(hub, delayMs);
@@ -1368,95 +1272,143 @@ function wakesHeld(hub: Hub): boolean {
 }
 function completionTimerBlocked(hub: Hub): boolean {
   return (
-    !!hub.completionTimer ||
-    hub.claimingCompletions ||
-    wakesHeld(hub) ||
-    !!hub.wakeAdmission ||
-    hub.ui ||
-    hub.compacting ||
-    !hub.pi ||
-    !hub.ctx ||
-    disabled(hub)
+    transition(hub, {
+      type: "completion-timer-blocked",
+      gate: {
+        timer: !!hub.completionTimer,
+        claiming: !!hub.claimingCompletions,
+        held: wakesHeld(hub),
+        admission: !!hub.wakeAdmission,
+        ui: hub.ui,
+        compacting: hub.compacting,
+        pi: !!hub.pi,
+        context: !!hub.ctx,
+        disabled: disabled(hub),
+      },
+    }).decision === "blocked"
   );
 }
 function scheduleCompletions(hub: Hub, delayMs: number) {
-  if (completionTimerBlocked(hub)) return;
-  if (![...hub.pending.values()].some((item) => isIdleWake(item.data))) return;
+  const decision = transition(hub, {
+    type: "schedule-completions",
+    blocked: completionTimerBlocked(hub),
+    delayMs,
+  });
+  if (decision.decision !== "ready") return;
   hub.completionTimer = setTimeout(() => runCompletionTimer(hub, delayMs), delayMs);
   hub.completionTimer.unref?.();
 }
 /** The agent is not idle, or delivery is otherwise blocked. */
 function completionSendBlocked(hub: Hub): boolean {
   return (
-    wakesHeld(hub) ||
-    !hub.pi ||
-    !hub.ctx ||
-    hub.ui ||
-    hub.compacting ||
-    disabled(hub) ||
-    !!hub.ctx.hasPendingMessages?.() ||
-    Date.now() < (hub.retryAt ?? 0) ||
-    !hub.ctx.isIdle()
+    transition(hub, {
+      type: "completion-send-blocked",
+      gate: {
+        ui: hub.ui,
+        compacting: hub.compacting,
+        pi: !!hub.pi,
+        context: !!hub.ctx,
+        disabled: disabled(hub),
+        held: wakesHeld(hub),
+        admission: !!hub.wakeAdmission,
+      },
+      pendingMessages: !!hub.ctx?.hasPendingMessages?.(),
+      idle: !!hub.ctx?.isIdle(),
+      retryAt: hub.retryAt ?? 0,
+      now: Date.now(),
+    }).decision === "blocked"
   );
 }
 
 /** One run of the completion timer: pick the latest wake per worker, admit and send. */
 async function runCompletionTimer(hub: Hub, delayMs: number) {
   hub.completionTimer = undefined;
-  if (hub.claimingCompletions || hub.ui || hub.compacting || !hub.pi || !hub.ctx || disabled(hub))
-    return;
-  // Let existing queued messages drain; never abort or interrupt active tools.
-  if (hub.ctx.hasPendingMessages?.() || !hub.ctx.isIdle()) {
-    scheduleCompletions(hub, nextPollMs(delayMs));
+  const started = transition(hub, {
+    type: "completion-run-start",
+    gate: {
+      ui: hub.ui,
+      compacting: hub.compacting,
+      pi: !!hub.pi,
+      context: !!hub.ctx,
+      disabled: disabled(hub),
+      held: wakesHeld(hub),
+      admission: !!hub.wakeAdmission,
+    },
+    claiming: !!hub.claimingCompletions,
+    idle: !!hub.ctx?.isIdle(),
+    pendingMessages: !!hub.ctx?.hasPendingMessages?.(),
+  });
+  if (started.decision === "stop") return;
+  if (started.decision === "wait") {
+    scheduleCompletions(hub, nextPollMs(hub, delayMs));
     return;
   }
   const latest = collectLatestWakes(hub);
   const settleMs = wakeSettleDelay([...latest.values()], hub.basePollMs ?? delayMs);
-  if (settleMs > 0) {
+  const settled = transition(hub, {
+    type: "completion-run-after-settle",
+    waitMs: settleMs,
+    count: latest.size,
+  });
+  if (settled.decision === "wait") {
     scheduleCompletions(hub, settleMs);
     return;
   }
+  if (settled.decision === "idle") return;
   const items = fitCompletionBatch(latest);
-  if (!items.length) return;
+  if (transition(hub, { type: "completion-batch-work", items }).decision === "idle") return;
   consumeOlderWakeRevisions(hub, latest);
-  const deliver = items.filter((item) => isStillPending(hub, item));
-  if (!deliver.length) {
-    scheduleCompletions(hub, nextPollMs(delayMs));
+  const current = transition(hub, { type: "completion-filter", items });
+  if (current.decision === "retry") {
+    scheduleCompletions(hub, nextPollMs(hub, delayMs));
     return;
   }
-  if (!(await admitBatch(hub, deliver))) {
-    schedule(hub, nextPollMs(delayMs));
+  const admittedResult = await admitBatch(hub, current.items!);
+  const admissionGate = transition(hub, {
+    type: "completion-admission-gate",
+    admitted: admittedResult,
+    claiming: !!hub.claimingCompletions,
+  });
+  if (admissionGate.decision === "retry") {
+    schedule(hub, nextPollMs(hub, delayMs));
     return;
   }
-  if (hub.claimingCompletions || completionSendBlocked(hub)) {
-    schedule(hub, nextPollMs(delayMs));
-    return;
-  }
-  // Result reads, new worker generations and reload may race the decision.
-  const admitted = deliver.filter(
-    (item) => isStillPending(hub, item) && !completionSuperseded(hub, item.data),
-  );
-  if (!admitted.length) {
-    schedule(hub, nextPollMs(delayMs));
+  const afterAdmission = transition(hub, {
+    type: "completion-run-after-admission",
+    items: current.items!,
+    sendBlocked: completionSendBlocked(hub),
+  });
+  if (afterAdmission.decision === "retry") {
+    schedule(hub, nextPollMs(hub, delayMs));
     return;
   }
   const writer = hub.writer;
-  hub.claimingCompletions = true;
+  transition(hub, { type: "claiming-completions", claiming: true, writerCurrent: true });
   let claimed: Item[];
   try {
-    claimed = await claimCompletions(hub, admitted);
+    claimed = await claimCompletions(hub, afterAdmission.items!);
   } finally {
-    if (hub.writer === writer) hub.claimingCompletions = false;
+    transition(hub, {
+      type: "claiming-completions",
+      claiming: false,
+      writerCurrent: hub.writer === writer,
+    });
   }
-  if (hub.writer !== writer) return;
-  claimed = claimed.filter(
-    (item) => isStillPending(hub, item) && !completionSuperseded(hub, item.data),
-  );
-  if (!claimed.length || completionSendBlocked(hub)) {
-    schedule(hub, nextPollMs(delayMs));
+  if (
+    transition(hub, { type: "completion-writer-current", writerCurrent: hub.writer === writer })
+      .decision !== "allow"
+  )
+    return;
+  const afterClaim = transition(hub, {
+    type: "completion-run-after-claim",
+    items: claimed,
+    blocked: completionSendBlocked(hub),
+  });
+  if (afterClaim.decision === "retry") {
+    schedule(hub, nextPollMs(hub, delayMs));
     return;
   }
-  dispatch(hub, "completion", claimed, delayMs);
+  dispatch(hub, "completion", afterClaim.items!, delayMs);
 }
 
 /** A producer may own delivery in another process, or have already finished it. */
@@ -1464,24 +1416,37 @@ async function claimCompletions(hub: Hub, items: Item[]): Promise<Item[]> {
   const writer = hub.writer;
   const claimed: Item[] = [];
   for (const item of items) {
-    if (item.data.kind !== "job" || item.data.completion !== true) {
-      claimed.push(item);
+    const source = transition(hub, {
+      type: "claim-source",
+      item,
+      available: !!hub.jobClaimSource && !!hub.ctx,
+    });
+    if (source.decision === "claim") {
+      claimed.push(source.item!);
       continue;
     }
-    const claim = hub.jobClaimSource;
-    if (!claim || !hub.ctx) continue;
-    let decision: DeliveryDecision;
+    if (source.decision !== "call") continue;
+    let decision: DeliveryDecision | undefined;
     try {
-      decision = await claim(hub.ctx, item.data.id);
-    } catch {
-      continue;
-    }
-    if (hub.writer !== writer) return [];
-    if (!isStillPending(hub, item)) continue;
-    if (decision === "send") claimed.push(item);
-    if (decision === "already delivered" && appendReceipt(hub, item, "consumed")) {
-      hub.pending.delete(item.key);
-      hub.onDelivered?.delete(item.key);
+      decision = await hub.jobClaimSource!(hub.ctx!, item.data.id);
+    } catch {}
+    const result = transition(hub, {
+      type: "claim-completion",
+      item,
+      decision,
+      writerCurrent: hub.writer === writer,
+    });
+    if (result.decision === "stale") return [];
+    if (result.decision === "claim") claimed.push(result.item!);
+    if (result.decision === "consume" && result.item) {
+      const success = appendReceipt(hub, result.item, "consumed");
+      const consumed = transition(hub, {
+        type: "claim-consume-written",
+        item: result.item,
+        success,
+      });
+      for (const effect of consumed.effects)
+        if (effect.type === "retire-callback") hub.onDelivered?.delete(effect.key);
     }
   }
   return claimed;
@@ -1489,58 +1454,43 @@ async function claimCompletions(hub: Hub, items: Item[]): Promise<Item[]> {
 /** How much longer to wait so notices arriving close together share one wake. Zero once the
  * newest has settled for a moment, or the oldest has waited long enough. */
 function wakeSettleDelay(items: Item[], pollMs: number, now = Date.now()): number {
-  if (!items.length) return 0;
-  const newest = Math.max(...items.map((item) => item.queuedAt));
-  const oldest = Math.min(...items.map((item) => item.queuedAt));
-  const settle = newest + WAKE_SETTLE_POLLS * pollMs - now;
-  const cap = oldest + WAKE_MAX_HOLD_POLLS * pollMs - now;
-  return Math.max(0, Math.min(settle, cap));
-}
-/** Is `item` the same age or newer than `prior` for the same worker? */
-function isSameOrNewerWake(item: Item, prior: Item): boolean {
-  // Legacy reports have no sequence; retain their enqueue order. New
-  // native reports are monotonic even when reads race scheduler polling.
-  return hasSequence(prior.data) && hasSequence(item.data)
-    ? prior.data.through_sequence! <= item.data.through_sequence!
-    : prior.queuedAt <= item.queuedAt;
+  return step(
+    { pending: new Map(), receipts: new Map() },
+    {
+      type: "settle-delay",
+      items,
+      pollMs,
+      now,
+    },
+  ).waitMs!;
 }
 /** The newest pending wake per worker. Drops superseded completions from the queue. */
 function collectLatestWakes(hub: Hub): Map<string, Item> {
-  const latest = new Map<string, Item>();
-  for (const [key, item] of hub.pending) {
-    if (!isIdleWake(item.data) || latestReceipt(hub, key)?.state === "dispatching") continue;
-    if (completionSuperseded(hub, item.data)) {
-      hub.pending.delete(key);
-      continue;
-    }
-    const identity = completionIdentity(item.data);
-    // Hold even a later completion for this worker until its invalidation is
-    // durable. Other workers remain independently deliverable.
-    if (hasActivityRetry(hub, identity)) continue;
-    const prior = latest.get(identity);
-    if (!prior || isSameOrNewerWake(item, prior)) latest.set(identity, item);
-  }
-  return latest;
+  const result = transition(hub, { type: "collect-wakes" });
+  return new Map(result.items!.map((item) => [completionIdentity(item.data), item]));
 }
 /** As many wakes as fit in one message. */
 function fitCompletionBatch(latest: Map<string, Item>): Item[] {
-  const items: Item[] = [];
-  for (const item of latest.values()) {
-    const updates = [...items, item].map((i) => i.data);
-    if (items.length >= MAX_BATCH_ITEMS || completionBatchBytes(updates) > MAX_BATCH_BYTES) break;
-    items.push(item);
-  }
-  return items;
+  const items = [...latest.values()];
+  return step(
+    { pending: new Map(), receipts: new Map() },
+    {
+      type: "fit-batch",
+      items,
+      batchBytes: items
+        .slice(0, MAX_BATCH_ITEMS)
+        .map((_, index) => completionBatchBytes(items.slice(0, index + 1).map((i) => i.data))),
+    },
+  ).items!;
 }
 /** Supersede every older queued revision for a child before delivery.
  * Safe idle-only dispatch means no historical completion steers an active
  * long tool run; sent messages cannot be retracted. */
 function consumeOlderWakeRevisions(hub: Hub, latest: Map<string, Item>): void {
-  for (const [key, item] of hub.pending) {
-    if (!isIdleWake(item.data)) continue;
-    const current = latest.get(completionIdentity(item.data));
-    if (current && current.revision !== item.revision && appendReceipt(hub, item, "consumed"))
-      hub.pending.delete(key);
+  const older = transition(hub, { type: "ack-consume-older-wakes", latest });
+  for (const item of older.items ?? []) {
+    const success = appendReceipt(hub, item, "consumed");
+    transition(hub, { type: "consume-written", item, success, supersede: false });
   }
 }
 
@@ -1550,12 +1500,28 @@ function consumeOlderWakeRevisions(hub: Hub, latest: Map<string, Item>): void {
 
 /** Main entry point after any change: reconcile, then arm whichever timers have work. */
 function schedule(hub: Hub, delayMs: number) {
-  if (!hub.dispatching && Date.now() >= (hub.retryAt ?? 0)) reconcileGuidance(hub);
+  if (
+    transition(hub, {
+      type: "schedule-reconcile",
+      dispatching: !!hub.dispatching,
+      retryAt: hub.retryAt ?? 0,
+      now: Date.now(),
+    }).predicate
+  )
+    reconcileGuidance(hub);
   scheduleActivity(hub, delayMs);
   scheduleCompletions(hub, delayMs);
   refreshStatus(hub);
-  if (guidanceTimerBlocked(hub)) return;
-  hub.timer = setTimeout(() => runGuidanceTimer(hub, delayMs), guidanceWaitMs(hub, delayMs));
+  const blocked = guidanceTimerBlocked(hub);
+  const waitMs = guidanceWaitMs(hub, delayMs);
+  const scheduling = transition(hub, {
+    type: "schedule-guidance",
+    blocked,
+    delayMs,
+    waitMs,
+  });
+  if (scheduling.decision !== "ready") return;
+  hub.timer = setTimeout(() => runGuidanceTimer(hub, delayMs), scheduling.waitMs!);
   hub.timer.unref?.();
 }
 
@@ -1598,20 +1564,19 @@ function installCommands(pi: any) {
     handler: async (args: string, ctx: any) => {
       const hub = hubFor(ctx);
       restore(hub, ctx);
-      if (Date.now() >= (hub.retryAt ?? 0)) reconcileGuidance(hub);
-      const parts = (args || "status").trim().split(/\s+/);
-      switch (parts[0]) {
+      const command = transition(hub, { type: "command", args, now: Date.now() });
+      if (command.reconcile) reconcileGuidance(hub);
+      const parts = command.parts!;
+      switch (command.command) {
         case "show":
           return showNotifications(pi, ctx);
         case "dismiss-guidance":
           return dismissGuidance(hub, ctx, parts);
         case "disable":
-        case "off":
           return disableQuietState(pi, hub, ctx);
         case "retry-guidance":
           return retryGuidance(hub, ctx, parts);
         case "enable":
-        case "on":
           return enableQuietState(pi, hub, ctx);
         default:
           return showStatus(hub, ctx);
@@ -1643,20 +1608,16 @@ function showNotifications(pi: any, ctx: any): void {
 /** `dismiss-guidance all|<child_id>`: consume pending guidance without answering it. */
 function dismissGuidance(hub: Hub, ctx: any, parts: string[]): void {
   const scope = parts[1];
-  const validScope = scope === "all" || (!!scope && CHILD_ID_PATTERN.test(scope));
-  if (parts.length !== 2 || !validScope) {
+  const planned = transition(hub, { type: "guidance-targets", parts });
+  if (planned.rejected) {
     ctx.ui.notify("Usage: /harness-state dismiss-guidance all|<exact child_id>", "warning");
     return;
   }
-  const targets = [...hub.pending.values()].filter(
-    (item) => needsGuidance(item.data) && (scope === "all" || item.data.child_id === scope),
-  );
+  const targets = planned.items ?? [];
   let consumed = 0;
   for (const item of targets) {
-    if (appendReceipt(hub, item, "consumed")) {
-      hub.pending.delete(item.key);
-      consumed++;
-    }
+    const success = appendReceipt(hub, item, "consumed");
+    if (!transition(hub, { type: "guidance-dismissed", item, success }).rejected) consumed++;
   }
   ctx.ui.notify(
     `Dismissed ${consumed} pending guidance request(s)${scope === "all" ? "" : " for " + scope}. ` +
@@ -1667,8 +1628,7 @@ function dismissGuidance(hub: Hub, ctx: any, parts: string[]): void {
 }
 /** `disable` / `off`: stop all quiet wakeups for this session. */
 function disableQuietState(pi: any, hub: Hub, ctx: any): void {
-  hub.localDisabled = true;
-  hub.pending.clear();
+  transition(hub, { type: "set-enabled", enabled: false });
   clearTimers(hub);
   pi.appendEntry(CONTROL_CUSTOM, { v: 1, disabled: true, at: Date.now() });
   ctx.ui.notify(
@@ -1680,8 +1640,8 @@ function disableQuietState(pi: any, hub: Hub, ctx: any): void {
 }
 /** `retry-guidance <key>`: requeue one uncertain dispatch. May send it twice. */
 function retryGuidance(hub: Hub, ctx: any, parts: string[]): void {
-  const item = hub.pending.get(parts[1]);
-  if (parts.length !== 2 || !item || latestReceipt(hub, item.key)?.state !== "dispatching") {
+  const planned = transition(hub, { type: "retry-guidance-target", parts });
+  if (planned.rejected) {
     ctx.ui.notify(
       "Usage: /harness-state retry-guidance <exact uncertain receipt key>. Inspect status and " +
         "message history first (may duplicate a wake).",
@@ -1689,16 +1649,14 @@ function retryGuidance(hub: Hub, ctx: any, parts: string[]): void {
     );
     return;
   }
-  if (appendReceipt(hub, item, "queued")) {
+  if (appendReceipt(hub, planned.items![0], "queued")) {
     clearFailure(hub);
     schedule(hub, 0);
   }
 }
 /** `enable` / `on`: resume quiet wakeups for this session. */
 function enableQuietState(pi: any, hub: Hub, ctx: any): void {
-  hub.localDisabled = false;
-  hub.guidanceDisabled = false;
-  hub.lastGuidanceAt = 0;
+  transition(hub, { type: "set-enabled", enabled: true });
   pi.appendEntry(CONTROL_CUSTOM, { v: 1, disabled: false, at: Date.now() });
   ctx.ui.notify(
     "harness-state completion/guidance wakeups enabled for this session. Uncertain dispatches " +
@@ -1713,24 +1671,14 @@ function showStatus(hub: Hub, ctx: any): void {
   ctx.ui.notify(statusLine(hub), "info");
 }
 function statusName(hub: Hub): string {
-  if (disabled(hub)) return "disabled";
-  return hub.guidanceDisabled ? "guidance-paused" : "active";
+  return transition(hub, { type: "hub-policy", environmentDisabled: envDisabled() }).statusName!;
 }
 function statusReason(hub: Hub): string {
-  if (envDisabled()) return "environment kill switch";
-  if (hub.localDisabled) return "quiet-state preference/operator disable";
-  const pauseReason = hub.guidanceDisabled
-    ? "persisted guidance pause"
-    : hub.compacting
-      ? "compaction"
-      : "none";
-  return hub.diagnostic?.cause ?? pauseReason;
+  return transition(hub, { type: "hub-policy", environmentDisabled: envDisabled() }).statusReason!;
 }
 function statusLine(hub: Hub): string {
-  const pending = [...hub.pending.values()];
-  const uncertain = pending
-    .filter((item) => latestReceipt(hub, item.key)?.state === "dispatching")
-    .map((item) => ({ key: item.key, identity: item.data.guidance ?? item.data.id }));
+  const projection = transition(hub, { type: "hub-state" });
+  const uncertain = projection.uncertain;
   const { stats } = hub;
   const fields = [
     `status=${statusName(hub)}`,
@@ -1739,8 +1687,8 @@ function statusLine(hub: Hub): string {
     `uncertain=${JSON.stringify(uncertain)}`,
     "recovery=inspect-guidance-list/answer-or-dismiss;retry-guidance-exact-key-may-duplicate",
     `pendingBroker=${hub.brokerPending ?? "unavailable"}`,
-    `pendingCompletions=${pending.filter((item) => isCompletion(item.data)).length}`,
-    `pendingGuidance=${pending.filter((item) => item.data.requires_guidance).length}`,
+    `pendingCompletions=${projection.pendingCompletions}`,
+    `pendingGuidance=${projection.pendingGuidance}`,
     `receipts=${hub.receipts.size}`,
     `deliveredUpdates=${stats.guidanceDelivered}`,
     `guidanceBytes=${stats.guidanceBytes}`,
@@ -1763,100 +1711,79 @@ function statusLine(hub: Hub): string {
 /** Parent control resolution consumes only the exact authenticated child /
  * epoch / request. It is a retained record, never another model wake. */
 function recordControlResolution(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
-  for (const [key, item] of hub.pending)
-    if (
-      isControlRequest(item.data) &&
-      resolvesControl(item.data, data) &&
-      appendReceipt(hub, item, "consumed")
-    )
-      hub.pending.delete(key);
+  for (const item of transition(hub, { type: "control-resolution-targets", data }).items ?? []) {
+    const success = appendReceipt(hub, item, "consumed");
+    transition(hub, { type: "guidance-dismissed", item, success });
+  }
   revokeConsumedWake(hub);
   const persisted = appendReceipt(
     hub,
     toItem({ ...data, requires_guidance: false, completion: false }),
     "recorded",
   );
-  if (persisted) hub.stats.routineRecorded++;
+  transition(hub, { type: "routine-written", success: persisted });
   schedule(hub, delayMs);
   return persisted;
 }
 /** Activity invalidation must persist even while delivery is disabled, and
  * never move backwards when an older async observation arrives late. */
 function recordWorkerActivity(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
-  if (data.kind !== "subagent" || !data.job_id || !data.child_id || !hasSequence(data))
-    throw new Error("Invalid worker activity identity");
   let item = toItem({
     ...data,
     id: `${data.job_id}:${data.child_id}:activity`,
     completion: false,
     requires_guidance: false,
   });
-  const retries = (hub.activityRetries ??= new Map());
-  const retry = retries.get(item.key);
-  if (retry && retry.data.through_sequence! > item.data.through_sequence!) item = retry;
-  if (activityAlreadyRecorded(hub, item.key, item)) {
-    retries.delete(item.key);
-    return true;
-  }
-  // Reserve suppression before attempting the durable write, not after.
-  retries.set(item.key, item);
+  const planned = transition(hub, { type: "activity", item });
+  if (planned.decision === "recorded") return true;
+  item = planned.effects[0].item;
   const persisted = appendReceipt(hub, item, "recorded");
-  if (persisted) retries.delete(item.key);
-  dropSupersededCompletions(hub);
+  transition(hub, { type: "activity-written", item, success: persisted });
   revokeConsumedWake(hub);
   schedule(hub, delayMs);
   return persisted;
 }
-function exceedsUpdateBudget(item: Item, data: QuietUpdate): boolean {
-  return (
-    item.bytes > MAX_UPDATE_BYTES ||
-    (isIdleWake(data) && completionBatchBytes([data]) > MAX_BATCH_BYTES)
-  );
-}
-/** Already queued, handled or out of date: accept without queueing again. */
-function isDuplicateUpdate(hub: Hub, item: Item, data: QuietUpdate): boolean {
-  if (completionSuperseded(hub, data) || alreadyHandled(hub, item.key, item.revision)) return true;
-  // A completion with any settled receipt is never queued again, whatever its revision.
-  if (isCompletion(data) && hasSettledReceipt(hub, item.key)) return true;
-  // Broker guidance is deduplicated by key; everything else by exact revision.
-  return data.guidance ? hub.pending.has(item.key) : isStillPending(hub, item);
+function exceedsUpdateBudget(hub: Hub, item: Item, data: QuietUpdate): boolean {
+  return transition(hub, { type: "update-budget", item, batchBytes: completionBatchBytes([data]) })
+    .oversized!;
 }
 /** A regular update: queue it if it may wake the model, otherwise just record it. */
 function enqueueUpdate(hub: Hub, data: QuietUpdate, delayMs: number): boolean {
-  if (controlResolved(hub, data)) {
-    hub.stats.duplicate++;
-    return true;
-  }
-  if (disabled(hub)) {
-    hub.stats.disabled++;
-    return false;
-  }
   const item = toItem(data);
-  if (exceedsUpdateBudget(item, data))
-    throw new Error("Quiet state update exceeds its metadata budget");
-  if (isDuplicateUpdate(hub, item, data)) {
-    hub.stats.duplicate++;
-    return true;
-  }
-  if (hub.pending.size >= MAX_PENDING && !hub.pending.has(item.key)) {
-    hub.stats.dropped++;
-    reportFailure(hub, "Notification queue full. Producer must retain and retry", [item.key]);
-    schedule(hub, delayMs);
-    return false;
-  }
-  hub.stats.accepted++;
-  if (data.requires_guidance === true || isIdleWake(data)) {
-    if (!appendReceipt(hub, item, "queued")) {
+  const planned = transition(hub, {
+    type: "offer",
+    item,
+    disabled: disabled(hub),
+    oversized: exceedsUpdateBudget(hub, item, data),
+    resolved: controlResolved(hub, data),
+  });
+  transition(hub, { type: "offer-count", decision: planned.decision });
+  switch (planned.decision) {
+    case "duplicate":
+      return true;
+    case "disabled":
+      return false;
+    case "oversized":
+      throw new Error("Quiet state update exceeds its metadata budget");
+    case "full":
+      reportFailure(hub, "Notification queue full. Producer must retain and retry", [item.key]);
       schedule(hub, delayMs);
       return false;
-    }
-    hub.pending.set(item.key, item);
-    schedule(hub, delayMs);
-    return true;
   }
-  hub.pending.delete(item.key);
-  if (!appendReceipt(hub, item, "recorded")) return false;
-  hub.stats.routineRecorded++;
+  const effect = planned.effects[0];
+  const success = appendReceipt(hub, effect.item, effect.state);
+  const outcome = transition(hub, {
+    type: "offer-written",
+    item,
+    wake: effect.state === "queued",
+    success,
+  });
+  if (effect.state === "queued") {
+    schedule(hub, delayMs);
+    return !outcome.rejected;
+  }
+  if (!success) return false;
+  transition(hub, { type: "routine-written", success: true });
   refreshStatus(hub);
   return true;
 }
@@ -1888,7 +1815,7 @@ export function installQuietState(
   const endCompaction = async (_event: unknown, ctx: any) => {
     const hub = ownedHub(ctx);
     if (!hub) return;
-    hub.compacting = false;
+    transition(hub, { type: "compaction-observed", active: false });
     restoreAndSchedule(hub, ctx);
   };
 
@@ -1902,12 +1829,7 @@ export function installQuietState(
     hub.ctx = ctx;
     hub.delayMs = delayMs;
     hub.guidanceSource = source ?? hub.guidanceSource;
-    hub.dispatching = false;
-    hub.claimingCompletions = false;
-    hub.ui = false;
-    hub.compacting = false;
-    const restarting = !hub.started;
-    hub.started = true;
+    const restarting = transition(hub, { type: "runtime-start" }).restarting!;
     restoreAndSchedule(hub, ctx, restarting);
   });
   pi.on("agent_settled", async (_event, ctx) => {
@@ -1919,7 +1841,7 @@ export function installQuietState(
   pi.on("session_before_compact", async (_event, ctx) => {
     const hub = ownedHub(ctx);
     if (!hub) return;
-    hub.compacting = true;
+    transition(hub, { type: "compaction-observed", active: true });
     clearTimers(hub);
     refreshStatus(hub);
   });
@@ -1928,14 +1850,14 @@ export function installQuietState(
   pi.on("ui_prompt_start", async (_event, ctx) => {
     const hub = ownedHub(ctx);
     if (!hub) return;
-    hub.ui = true;
+    transition(hub, { type: "ui-observed", active: true });
     clearTimers(hub);
     refreshStatus(hub);
   });
   pi.on("ui_prompt_end", async (_event, ctx) => {
     const hub = ownedHub(ctx);
     if (!hub) return;
-    hub.ui = false;
+    transition(hub, { type: "ui-observed", active: false });
     schedule(hub, delayMs);
   });
   pi.on("session_shutdown", async (event, ctx) => {
@@ -1956,7 +1878,7 @@ export function installQuietState(
       event.message?.role === "custom" && event.message.customType === MESSAGE_CUSTOM;
     if (!hub || !isWakeMessage) return;
     acknowledge(hub);
-    if (!hub.dispatching) schedule(hub, delayMs);
+    if (transition(hub, { type: "message-observed" }).schedule) schedule(hub, delayMs);
   });
 
   return {
@@ -1973,20 +1895,24 @@ export function installQuietState(
       hub.pi = pi;
       hub.ctx = ctx;
       hub.jobClaimSource = jobClaimSource ?? hub.jobClaimSource;
-      if (data.guidance && data.guidance.ownerSessionId !== session(ctx))
+      const route = transition(hub, { type: "enqueue-route", data, session: session(ctx) });
+      if (route.identityError === "foreign-owner")
         throw new Error("Foreign guidance notification owner");
-      if (isControlResolution(data)) return recordControlResolution(hub, data, delayMs);
-      if (data.activity === true) return recordWorkerActivity(hub, data, delayMs);
+      if (route.identityError === "invalid-activity")
+        throw new Error("Invalid worker activity identity");
+      if (route.route === "control") return recordControlResolution(hub, data, delayMs);
+      if (route.route === "activity") return recordWorkerActivity(hub, data, delayMs);
       const accepted = enqueueUpdate(hub, data, delayMs);
       if (accepted) {
         const key = keyOf(data);
-        if (
-          onDelivered &&
-          (hub.pending.has(key) || latestReceipt(hub, key)?.state === "delivered")
-        ) {
-          (hub.onDelivered ??= new Map()).set(key, onDelivered);
-          if (latestReceipt(hub, key)?.state === "delivered") acknowledgeProducer(hub, key);
-        }
+        const registration = transition(hub, {
+          type: "callback-registration",
+          key,
+          accepted,
+          supplied: !!onDelivered,
+        });
+        if (registration.register) (hub.onDelivered ??= new Map()).set(key, onDelivered!);
+        if (registration.acknowledge) acknowledgeProducer(hub, key);
       }
       return accepted;
     },
@@ -1998,7 +1924,6 @@ export function installQuietState(
       throughSequence?: number,
     ) {
       const hub = hubFor(ctx);
-      if (!childId || !terminalId) return;
       const data: QuietUpdate = {
         kind: "subagent",
         id: `${jobId}:${childId}:terminal:${terminalId}`,
@@ -2007,19 +1932,26 @@ export function installQuietState(
         completion: true,
         through_sequence: throughSequence,
       };
-      const key = keyOf(data),
-        existing = hub.pending.get(key);
-      const target = toItem({
-        ...existing?.data,
-        ...data,
-        through_sequence: throughSequence ?? existing?.data.through_sequence,
+      const planned = transition(hub, {
+        type: "completion-consume-plan",
+        data,
+        key: keyOf(data),
+        terminalId,
       });
+      if (!planned.update) return;
+      const target = toItem(planned.update);
       // Persist even when the direct result read wins the race with polling.
       // Unknown/legacy sequence numbers authorize consuming only this exact ID.
-      if (!appendReceipt(hub, target, "consumed")) return;
-      for (const [pendingKey, item] of hub.pending)
-        if (pendingKey === key || completionSuperseded(hub, item.data))
-          hub.pending.delete(pendingKey);
+      const success = appendReceipt(hub, target, "consumed");
+      if (
+        transition(hub, {
+          type: "consume-written",
+          item: target,
+          success,
+          supersede: true,
+        }).rejected
+      )
+        return;
       revokeConsumedWake(hub);
       refreshStatus(hub);
     },
@@ -2029,16 +1961,17 @@ export function installQuietState(
       // Job callers consume only terminal reads/reap, never running status.
       // Persist a tombstone even before enqueue: an async notified check can lose
       // this race, and must not cause a delayed wake after the tool returned.
-      const item =
-        hub.pending.get(key) ??
-        (kind === "job" && !hub.receipts.has(key)
-          ? toItem({ kind, id, completion: true })
-          : undefined);
-      const coveredByThrough =
-        through === undefined || (item?.data.through_sequence ?? 0) <= through;
-      if (item && coveredByThrough && appendReceipt(hub, item, "consumed")) {
-        hub.pending.delete(key);
-        hub.onDelivered?.delete(key);
+      const item = transition(hub, {
+        type: "consume-target",
+        key,
+        kind,
+        fallback: toItem({ kind, id, completion: true }),
+        through,
+      }).items?.[0];
+      if (item && appendReceipt(hub, item, "consumed")) {
+        transition(hub, { type: "consume-written", item, success: true, supersede: false });
+        if (transition(hub, { type: "receipt-callback", state: "consumed" }).retire)
+          hub.onDelivered?.delete(key);
       }
       revokeConsumedWake(hub);
       refreshStatus(hub);
@@ -2055,19 +1988,14 @@ const RECEIPT_NOT_PERSISTED =
 
 /** Only `message` (short, printable) and an optional boolean `requires_guidance`. */
 function validNotificationParams(params: any): boolean {
-  if (!params) return false;
-  if (Object.keys(params).some((key) => !["message", "requires_guidance"].includes(key)))
-    return false;
-  const message = params.message;
-  if (
-    typeof message !== "string" ||
-    !message.trim() ||
-    message.length > 1000 ||
-    Buffer.byteLength(message) > 2000 ||
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(message)
-  )
-    return false;
-  return params.requires_guidance === undefined || typeof params.requires_guidance === "boolean";
+  return step(
+    { pending: new Map(), receipts: new Map() },
+    {
+      type: "notification-validation",
+      params,
+      messageBytes: typeof params?.message === "string" ? Buffer.byteLength(params.message) : 0,
+    },
+  ).valid!;
 }
 /** Stable ID per child tool call, so a retried call is deduplicated. */
 function notificationId(childId: string, toolCallId: string): string {
@@ -2076,23 +2004,14 @@ function notificationId(childId: string, toolCallId: string): string {
     .digest("hex")
     .slice(0, 24);
 }
-function recentNotificationCount(entries: any[], childId: string): number {
-  return entries.filter(
-    (e: any) => e.data?.update?.child_id === childId && e.data.at > Date.now() - 60000,
-  ).length;
-}
 /** Persist a new notification and its receipt; guidance requests are also queued. */
 function retainNotification(hub: Hub, data: QuietUpdate, childId: string, entries: any[]): void {
-  if (hub.pending.size >= MAX_PENDING)
-    throw new Error("Parent notification queue is full. Retain the finding and retry later");
-  if (recentNotificationCount(entries, childId) >= 5)
-    throw new Error("Notification rate limit: at most five per minute per child. Batch findings");
   hub.pi!.appendEntry(NOTIFICATION_CUSTOM, { at: Date.now(), update: data });
   const item = toItem(data);
-  if (data.requires_guidance === true) {
-    if (!appendReceipt(hub, item, "queued")) throw new Error(RECEIPT_NOT_PERSISTED);
-    hub.pending.set(item.key, item);
-  } else if (!appendReceipt(hub, item, "recorded")) throw new Error(RECEIPT_NOT_PERSISTED);
+  const state = transition(hub, { type: "notification-receipt", data }).receiptState!;
+  const success = appendReceipt(hub, item, state);
+  if (transition(hub, { type: "notification-written", item, success }).rejected)
+    throw new Error(RECEIPT_NOT_PERSISTED);
 }
 
 /** Identity is supplied by the owning RPC launch, never by child parameters. */
@@ -2107,10 +2026,22 @@ export function notifyParent(
       "Invalid parent notification: concise message (1000 characters/2000 bytes) and optional " +
         "requires_guidance boolean only",
     );
-  if (!CHILD_ID_PATTERN.test(childId) || !toolCallId || toolCallId.length > 256)
+  if (
+    !step(
+      { pending: new Map(), receipts: new Map() },
+      { type: "notification-identity", childId, toolCallId },
+    ).valid
+  )
     throw new Error("Invalid notification identity");
   const hub = hubs().get(ownerSessionId);
-  if (!hub?.pi || !hub.ctx || session(hub.ctx) !== ownerSessionId || disabled(hub))
+  const service = step(hub ? machineState(hub) : { pending: new Map(), receipts: new Map() }, {
+    type: "notification-service",
+    writerAvailable: !!hub?.pi,
+    contextAvailable: !!hub?.ctx,
+    sameSession: !!hub?.ctx && session(hub.ctx) === ownerSessionId,
+    environmentDisabled: envDisabled(),
+  });
+  if (!hub || !service.allowed)
     throw new Error(
       "Parent notification service is unavailable. Preserve the finding for your final report",
     );
@@ -2125,13 +2056,29 @@ export function notifyParent(
   const entries = (hub.ctx.sessionManager.getBranch?.() ?? []).filter(
     (e: any) => e.type === "custom" && e.customType === NOTIFICATION_CUSTOM,
   );
-  const previous = entries.find((e: any) => e.data?.update?.id === id);
-  if (
-    previous?.type === "custom" &&
-    revision((previous.data as { update: QuietUpdate }).update) !== revision(data)
-  )
+  const previous = transition(hub, {
+    type: "notification-previous",
+    id,
+    entries: entries.map((entry: any) => entry.data?.update),
+  }).update;
+  const planned = transition(hub, {
+    type: "notification-plan",
+    previousRevision: previous ? revision(previous) : undefined,
+    revision: revision(data),
+    childId,
+    recent: entries.map((entry: any) => ({
+      childId: entry.data?.update?.child_id,
+      at: entry.data?.at,
+    })),
+    now: Date.now(),
+  });
+  if (planned.rejected === "conflict")
     throw new Error("Notification ID was reused with different contents");
-  if (!previous) retainNotification(hub, data, childId, entries);
+  if (planned.rejected === "full")
+    throw new Error("Parent notification queue is full. Retain the finding and retry later");
+  if (planned.rejected === "rate-limit")
+    throw new Error("Notification rate limit. At most five per minute per child. Batch findings");
+  if (planned.retain) retainNotification(hub, data, childId, entries);
   schedule(hub, 1000);
   return {
     content: [{ type: "text", text: "Queued for the parent. No reply yet." }],

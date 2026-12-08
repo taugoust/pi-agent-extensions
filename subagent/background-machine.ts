@@ -8,6 +8,11 @@ import type {
 
 export type ChildGroup = { sessionId: string; children: Map<number, Child>; updatedAt: string };
 export type State = {
+  pendingLaunches?: Map<string, string>;
+  selectedLaunches?: string[];
+  selectedJobs?: string[];
+  reaping?: Set<string>;
+  reaped?: Set<string>;
   groups?: Map<string, ChildGroup>;
   removals?: string[];
   record?: Record;
@@ -16,6 +21,14 @@ export type State = {
   notifications?: BackgroundSubagentNotificationState;
 };
 export type Event =
+  | { type: "session-select"; sessionId: string; records: Record[]; includePending: boolean }
+  | { type: "storage-write"; directory: string }
+  | { type: "reap-revalidate"; directory: string; unchanged: boolean; busy: boolean }
+  | { type: "pending-admit"; id: string; sessionId: string }
+  | { type: "pending-release"; id: string }
+  | { type: "reap-reserve"; directory: string }
+  | { type: "reap-publish"; directory: string }
+  | { type: "reap-release"; directory: string }
   | { type: "start"; record: Record; active: number; limit: number; generation: number }
   | { type: "launch-check"; generation: number; active?: number; limit?: number; aborted?: boolean }
   | {
@@ -88,6 +101,61 @@ export function step(state: State, event: Event): Result {
   const record = state.record;
   const session = state.session;
   switch (event.type) {
+    case "session-select":
+      return accept({
+        ...state,
+        selectedLaunches: [...(state.pendingLaunches ?? [])]
+          .filter(([, sessionId]) => sessionId === event.sessionId)
+          .map(([id]) => id),
+        selectedJobs: event.records
+          .filter(
+            (record) =>
+              record.sessionId === event.sessionId &&
+              active(record) &&
+              (event.includePending || !state.pendingLaunches?.has(record.id)),
+          )
+          .map((record) => record.id),
+      });
+    case "storage-write":
+      if (state.reaping?.has(event.directory) || state.reaped?.has(event.directory))
+        return reject("Reaped or reaping background subagent");
+      return accept(state, false);
+    case "reap-revalidate":
+      if (!event.unchanged || event.busy || !state.reaping?.has(event.directory))
+        return reject(
+          "Legacy native state or activity changed during reap. Retained storage was not removed",
+        );
+      return accept(state, false);
+    case "pending-admit": {
+      const pending = new Map(state.pendingLaunches);
+      if (pending.has(event.id)) return reject("launch already pending");
+      pending.set(event.id, event.sessionId);
+      return accept({ ...state, pendingLaunches: pending });
+    }
+    case "pending-release": {
+      const pending = new Map(state.pendingLaunches);
+      if (!pending.delete(event.id)) return reject("launch not pending");
+      return accept({ ...state, pendingLaunches: pending });
+    }
+    case "reap-reserve": {
+      if (state.reaping?.has(event.directory)) return reject("reap already in flight");
+      if (state.reaped?.has(event.directory)) return reject("storage already reaped");
+      const reaping = new Set(state.reaping);
+      reaping.add(event.directory);
+      return accept({ ...state, reaping });
+    }
+    case "reap-publish": {
+      if (!state.reaping?.has(event.directory)) return reject("reap not reserved");
+      if (state.reaped?.has(event.directory)) return reject("storage already reaped");
+      const reaped = new Set(state.reaped);
+      reaped.add(event.directory);
+      return accept({ ...state, reaped });
+    }
+    case "reap-release": {
+      const reaping = new Set(state.reaping);
+      if (!reaping.delete(event.directory)) return reject("reap not reserved");
+      return accept({ ...state, reaping });
+    }
     case "launch-check":
       if (!session || session.phase !== "active" || session.generation !== event.generation)
         return reject("Owning Pi session changed before background subagent launch");

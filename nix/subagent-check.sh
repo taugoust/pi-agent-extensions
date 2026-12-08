@@ -44,6 +44,16 @@ sources=(
   shared/watch-menu.ts
   shared/task-interactions.ts
   shared/quiet-state.ts
+  shared/quiet-state-machine.ts
+  shared/quiet-state-machine.test.ts
+  shared/quiet-state-control-machine.ts
+  shared/quiet-state-control-machine.test.ts
+  shared/quiet-state-dispatch-machine.ts
+  shared/quiet-state-dispatch-machine.test.ts
+  shared/quiet-state-policy-machine.ts
+  shared/quiet-state-policy-machine.test.ts
+  shared/quiet-state-ack-machine.ts
+  shared/quiet-state-ack-machine.test.ts
   shared/idle-admission.ts
   shared/quiet-state.test.ts
   shared/root-prompt-relay.ts
@@ -99,6 +109,11 @@ compileSources=(
   subagent/dashboard.ts
   subagent/dashboard.test.ts
   shared/quiet-state.test.ts
+  shared/quiet-state-machine.test.ts
+  shared/quiet-state-control-machine.test.ts
+  shared/quiet-state-dispatch-machine.test.ts
+  shared/quiet-state-policy-machine.test.ts
+  shared/quiet-state-ack-machine.test.ts
   shared/root-prompt-relay.ts
   shared/root-prompt-relay.test.ts
   shared/guidance-notifications.test.ts
@@ -189,6 +204,11 @@ node "$workdir/out/subagent/resume.test.js"
 node "$workdir/out/subagent/dashboard.test.js"
 node "$workdir/out/subagent/pi-invocation.test.js"
 node "$workdir/out/shared/quiet-state.test.js"
+node "$workdir/out/shared/quiet-state-machine.test.js"
+node "$workdir/out/shared/quiet-state-control-machine.test.js"
+node "$workdir/out/shared/quiet-state-dispatch-machine.test.js"
+node "$workdir/out/shared/quiet-state-policy-machine.test.js"
+node "$workdir/out/shared/quiet-state-ack-machine.test.js"
 node --test "$workdir/out/shared/guidance-notifications.test.js"
 node --test "$workdir/out/subagent/native-rpc-machine.test.js"
 TEST_MKFIFO="$mkfifoBin" node "$workdir/out/subagent/native-rpc.test.js"
@@ -244,6 +264,7 @@ runtimeTests=(
   subagent/launch-record.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
+  subagent/native-launch-machine.test.ts
   subagent/task-name-machine.test.ts
   subagent/launch-record-manager.test.ts
   subagent/tui-launch-process.test.ts
@@ -289,6 +310,7 @@ runtimeTests=(
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
   subagent/headless-owner-machine.test.ts
+  subagent/headless-launch-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
