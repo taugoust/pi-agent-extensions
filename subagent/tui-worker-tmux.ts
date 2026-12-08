@@ -1501,10 +1501,7 @@ export class TuiWorkerTmux {
       expected: intent.serverEpoch!,
       observed: await this.epoch(intent.socketPath!),
     });
-    const matches = panes
-      .split("\n")
-      .map((line) => line.split(" "))
-      .filter(([token]) => token === intent.launchToken);
+    const matches = panes.split("\n").map((line) => line.split(" "));
     const recovery = apply({ type: "recoverMatches", matches });
     if (recovery.phase === "done") return;
     const pid = recovery.pid!;

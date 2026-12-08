@@ -352,6 +352,10 @@ test("pane search fences both server observations and selects only a unique live
   }
   let state = run(base, identity);
   assert.equal(state.recovery!.phase, "serverBefore");
+  assert.equal(
+    step(state, { type: "recoverServer", expected: "other", observed: "other" }).ok,
+    false,
+  );
   const server: Event = { type: "recoverServer", expected: "server", observed: "server" };
   assert.equal(step(state, { ...server, observed: "replacement" }).ok, false);
   state = run(state, server);
@@ -361,20 +365,21 @@ test("pane search fences both server observations and selects only a unique live
   assert.equal(step(state, { ...server, observed: "replacement" }).ok, false);
   state = run(state, server);
   assert.equal(state.recovery!.phase, "matched");
-  for (const matches of [[], [["token", "7", "1"]]]) {
+  const token = "a".repeat(64);
+  for (const matches of [[], [[token, "7", "1"]], [["foreign", "7", "0"]]]) {
     assert.equal(run(state, { type: "recoverMatches", matches }).recovery!.phase, "done");
   }
   for (const matches of [
     [
-      ["token", "7", "0"],
-      ["token", "8", "0"],
+      [token, "7", "0"],
+      [token, "8", "0"],
     ],
-    [["token", "0", "0"]],
-    [["token", "7", "unknown"]],
+    [[token, "0", "0"]],
+    [[token, "7", "unknown"]],
   ]) {
     assert.equal(step(state, { type: "recoverMatches", matches }).ok, false);
   }
-  state = run(state, { type: "recoverMatches", matches: [["token", "7", "0"]] });
+  state = run(state, { type: "recoverMatches", matches: [[token, "7", "0"]] });
   assert.equal(state.recovery!.phase, "identifyFound");
   assert.equal(state.recovery!.pid, 7);
   assert.equal(step(state, { type: "recoverFound", pid: 8, token: "identity" }).ok, false);
@@ -406,7 +411,10 @@ test("pane search fences both server observations and selects only a unique live
   for (const [event, allowed] of events) {
     assert.equal(step({ transport: "tmux", stage: "reserved" }, event).ok, false);
     for (const phase of allPhases) {
-      const current: State = { ...base, recovery: { phase, panePresent: false } };
+      const current: State = {
+        ...base,
+        recovery: { phase, panePresent: false, serverEpoch: "server" },
+      };
       assert.equal(step(current, event).ok, allowed.includes(phase));
       assert.equal(step({ ...current, failed: true }, event).ok, false);
     }

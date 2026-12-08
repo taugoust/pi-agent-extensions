@@ -41,6 +41,9 @@ export type Recovery = {
   panePresent: boolean;
   pid?: number;
   token?: string;
+  launchToken?: string;
+  socketPath?: string;
+  serverEpoch?: string;
 };
 type RecoveryEvent =
   | { type: "recoverPane"; panePresent: boolean; pid?: unknown; token?: unknown }
@@ -169,7 +172,13 @@ export function step(state: State, event: Event): Result {
         typeof e.serverEpoch !== "string"
       )
         return { ok: false, reason: "Launch server identity is unknown" };
-      return accept({ ...r, phase: "serverBefore" });
+      return accept({
+        ...r,
+        phase: "serverBefore",
+        launchToken: e.launchToken,
+        socketPath: e.socketPath,
+        serverEpoch: e.serverEpoch,
+      });
     }
     if (e.type === "recoverPanesRead") {
       if (r.phase !== "panes") return reject();
@@ -177,15 +186,16 @@ export function step(state: State, event: Event): Result {
     }
     if (e.type === "recoverServer") {
       if (r.phase !== "serverBefore" && r.phase !== "serverAfter") return reject();
-      if (e.expected !== e.observed) return { ok: false, reason: "Launch server identity changed" };
+      if (e.expected !== r.serverEpoch || e.expected !== e.observed)
+        return { ok: false, reason: "Launch server identity changed" };
       return accept({ ...r, phase: r.phase === "serverBefore" ? "panes" : "matched" });
     }
     if (e.type === "recoverMatches") {
       if (r.phase !== "matched") return reject();
-      if (!e.matches.length) return accept({ ...r, phase: "done" });
-      if (e.matches.length !== 1)
-        return { ok: false, reason: "Launch pane identity is not unique" };
-      const [, pidText, dead] = e.matches[0];
+      const matches = e.matches.filter(([token]) => token === r.launchToken);
+      if (!matches.length) return accept({ ...r, phase: "done" });
+      if (matches.length !== 1) return { ok: false, reason: "Launch pane identity is not unique" };
+      const [, pidText, dead] = matches[0];
       if (dead === "1") return accept({ ...r, phase: "done" });
       const pid = Number(pidText);
       if (dead !== "0" || !Number.isSafeInteger(pid) || pid < 1)
