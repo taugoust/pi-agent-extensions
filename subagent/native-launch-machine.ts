@@ -1,3 +1,5 @@
+import { launchStarted, type LaunchRecord } from "./launch-record-machine.ts";
+
 export type Action =
   | "observe"
   | "observeFailure"
@@ -49,6 +51,7 @@ export type Facts = {
   launching?: boolean;
   launchRecord?: string;
   sameRecord?: boolean;
+  nextLaunch?: LaunchRecord;
   alreadyFailing?: boolean;
   launchEpoch?: string;
   currentEpoch?: string;
@@ -209,7 +212,6 @@ export function step(_state: State, event: Event): Result {
       accepted = !!f.launching && !f.failing;
       break;
     case "confirmPath":
-    case "confirmRecordOutcome":
     case "startPromptMode":
     case "observeMissingManifest":
     case "failState":
@@ -221,6 +223,9 @@ export function step(_state: State, event: Event): Result {
     case "timeoutManifestResult":
     case "timeoutInspectResult":
       accepted = true;
+      break;
+    case "confirmRecordOutcome":
+      accepted = !!f.nextLaunch;
       break;
     case "expire":
       accepted = !!f.launching && !!f.deadlinePassed;
@@ -253,7 +258,7 @@ export function step(_state: State, event: Event): Result {
   if (action === "confirmRecordOutcome")
     return f.sameRecord
       ? { accepted: true, decision: "retain" }
-      : f.started
+      : launchStarted(f.nextLaunch!)
         ? { accepted: true, decision: "confirmed" }
         : { accepted: true, decision: "unstartedFailure", childState: "failed" };
   if (action === "startPromptMode")

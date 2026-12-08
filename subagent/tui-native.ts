@@ -3670,7 +3670,7 @@ export class TuiNativeManager {
       {
         type: "authorize",
         action: "confirmRecordOutcome",
-        facts: { sameRecord: launch === c.launch, started: c.started },
+        facts: { sameRecord: launch === c.launch, nextLaunch: launch },
       },
     );
     if (confirmOutcome.decision === "retain") return dispatch;

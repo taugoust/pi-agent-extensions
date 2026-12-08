@@ -373,14 +373,27 @@ test("fail launch selects existing failure or starts a new failure", () => {
   assert.equal(decide(false), "beginFailure");
 });
 
-test("confirm outcome selects retain, unstarted failure or started continuation", () => {
+test("confirm outcome uses the next launch record rather than stale child state", () => {
   const decide = (facts: Facts) =>
     step({}, { type: "authorize", action: "confirmRecordOutcome", facts });
-  assert.equal(decide({ sameRecord: true, started: false }).decision, "retain");
-  const unstarted = decide({ sameRecord: false, started: false });
+  assert.equal(
+    decide({ sameRecord: true, nextLaunch: { rec: "failed", started: false, noEffect: true } })
+      .decision,
+    "retain",
+  );
+  const dispatched = decide({
+    sameRecord: false,
+    started: false,
+    nextLaunch: { rec: "started", confirmedBy: "parent-epoch" },
+  });
+  assert.equal(dispatched.decision, "confirmed");
+  const unstarted = decide({
+    sameRecord: false,
+    nextLaunch: { rec: "failed", started: false, noEffect: true },
+  });
   assert.equal(unstarted.decision, "unstartedFailure");
   assert.equal(unstarted.childState, "failed");
-  assert.equal(decide({ sameRecord: false, started: true }).decision, "confirmed");
+  refused("confirmRecordOutcome", { sameRecord: false });
 });
 
 test("timeout evidence selects defer, uncommitted stop, pane inspect, worker stop or fail", () => {
