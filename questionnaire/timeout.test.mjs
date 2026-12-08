@@ -567,6 +567,27 @@ test("external polling rejects invalid evidence and accepts partial answers", as
   assert.equal(f.abortCalls, 0);
 });
 
+test("remote completion never waits for an unmounted terminal promise", async (t) => {
+  const f = fixture(t);
+  globalThis.__piPaseoRemoteUiV1 = {
+    isConnected: () => true,
+    select: async () => "1. Chosen",
+  };
+  f.ctx.ui.custom = () => new Promise(() => {});
+  const result = await f.execute();
+  assert.equal(result.details.answers[0].value, "chosen");
+  assert.equal(result.details.timedOut, undefined);
+});
+
+test("a host-resolved local UI promise still completes through step", async (t) => {
+  const f = fixture(t);
+  f.ctx.ui.custom = async () => ({ questions, answers: [], cancelled: true });
+  const result = await f.execute();
+  assert.equal(result.details.cancelled, true);
+  assert.equal(result.details.timedOut, undefined);
+  assert.equal(f.abortCalls, 0);
+});
+
 test("frontend presentation failures reject and release the invocation deadline", async (t) => {
   const f = fixture(t);
   f.ctx.ui.custom = async () => {

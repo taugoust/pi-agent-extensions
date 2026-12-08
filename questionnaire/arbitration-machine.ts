@@ -69,6 +69,7 @@ export type Event =
   | { type: "timeout" }
   | { type: "local-answer"; answer: Answer }
   | { type: "local-submit"; cancelled: boolean }
+  | { type: "local-result"; result: QuestionnaireResult }
   | { type: "external-answer"; answer: unknown }
   | { type: "remote-result"; outcome: PaseoQuestionnaireOutcome | null }
   | { type: "frontend-error"; error: unknown }
@@ -147,7 +148,7 @@ function externalResult(answer: unknown, questions: Question[]): QuestionnaireRe
 function resolveFrontend(
   state: FrontendState,
   result: QuestionnaireResult,
-  source: "local" | "external" | "remote" | "timeout" | "caller",
+  source: "local" | "ui" | "external" | "remote" | "timeout" | "caller",
 ): Transition {
   return accept({ ...state, phase: "resolved", result }, [
     ...(source !== "remote" ? [{ type: "abort-remote" } as const] : []),
@@ -249,6 +250,8 @@ export function step(state: State, event: Event): Transition {
           },
           "local",
         );
+      case "local-result":
+        return resolveFrontend(state, event.result, "ui");
       case "external-answer": {
         const result = externalResult(event.answer, state.questions);
         return result

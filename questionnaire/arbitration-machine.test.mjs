@@ -171,6 +171,13 @@ test("local pending answers replace in insertion order without mutating state", 
   assert.deepEqual(types(won), ["abort-remote", "complete-local", "resolve"]);
 });
 
+test("an independently resolved local UI promise wins without manufacturing cancellation", () => {
+  const result = { questions: [question], answers: [answer], cancelled: false };
+  const won = advance(frontend(), { type: "local-result", result });
+  assert.equal(won.state.result, result);
+  assert.deepEqual(types(won), ["abort-remote", "complete-local", "resolve"]);
+});
+
 test("local cancel preserves partial answers and aborts the agent only after latching", () => {
   const state = advance(frontend(), { type: "local-answer", answer }).state;
   const won = advance(state, { type: "local-submit", cancelled: true });
@@ -274,6 +281,7 @@ for (const type of ["timeout", "caller-abort"])
     assert.deepEqual(types(won), ["abort-remote", "complete-local", "resolve"]);
   });
 const completions = [
+  { type: "local-result", result: { questions: [question], answers: [answer], cancelled: false } },
   { type: "local-submit", cancelled: false },
   { type: "local-submit", cancelled: true },
   { type: "external-answer", answer: { answers: [answer] } },
@@ -417,6 +425,10 @@ test("every event rejected in an incompatible phase is explicit and effect-free"
     { type: "caller-abort" },
     { type: "local-answer", answer },
     { type: "local-submit", cancelled: false },
+    {
+      type: "local-result",
+      result: { questions: [question], answers: [answer], cancelled: false },
+    },
     { type: "external-answer", answer: {} },
     { type: "remote-result", outcome: null },
     { type: "publish" },
@@ -442,6 +454,7 @@ test("every event rejected in an incompatible phase is explicit and effect-free"
       [
         "local-answer",
         "local-submit",
+        "local-result",
         "external-answer",
         "remote-result",
         "timeout",

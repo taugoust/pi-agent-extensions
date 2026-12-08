@@ -761,10 +761,9 @@ export default function questionnaire(
           );
           const failed = (error: unknown) => dispatch({ type: "frontend-error", error });
           void paseoResult.then((outcome) => dispatch({ type: "remote-result", outcome }), failed);
-          void uiResult.catch(failed);
-          // UI teardown is an effect of the accepted completion, never a competing authority.
+          void uiResult.then((result) => dispatch({ type: "local-result", result }), failed);
+          // Never await the losing prompt. A host may ignore dismissal or never mount a UI.
           const result = await resolved;
-          await uiResult;
           signal.removeEventListener("abort", abortRemote);
           dispatch({ type: "publish" });
           await publication;
