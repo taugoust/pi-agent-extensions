@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import {
@@ -121,10 +121,10 @@ async function runLeaseChild(manager: any) {
   const staleNonce = process.env.PI_OWNER_LOCK_STALE_NONCE!;
   const snapshot = manager.ownerLockSnapshot(lockPath(manager, owner));
   if (snapshot.record.nonce !== staleNonce) throw new Error("Stale owner changed before barrier");
-  const observeOwner = manager.ownerProcessIsLive.bind(manager);
-  manager.ownerProcessIsLive = (record: any) => {
+  const observeOwner = manager.ownerProcessLiveness.bind(manager);
+  manager.ownerProcessLiveness = (record: any) => {
     const live = observeOwner(record);
-    if (live || record.nonce !== staleNonce) return live;
+    if (live !== "dead" || record.nonce !== staleNonce) return live;
     writeFileSync(`${resultPath}.ready`, "ready", { mode: 0o600 });
     while (!existsSync(join(barrier, "release-snapshot")))
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
@@ -174,6 +174,55 @@ if (childMode) {
     process.exitCode = 1;
   });
 } else {
+  test("linked harness and worker worktrees share the external owner lease", () => {
+    const { root, manager } = fixture();
+    const cwd = process.cwd();
+    const repository = join(root, "repository");
+    const harness = join(root, "harness");
+    const worker = join(root, "worker");
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", args, { encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    try {
+      git("init", repository);
+      git(
+        "-C",
+        repository,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+      );
+      git("-C", repository, "worktree", "add", "--detach", harness);
+      git("-C", repository, "worktree", "add", "--detach", worker);
+      process.chdir(harness);
+      const lease = manager.tryOwnerLease("linked-owner");
+      assert.ok(lease);
+      process.chdir(worker);
+      const other: any = new TuiNativeManager(
+        root,
+        () => "native",
+        () => false,
+        8,
+      );
+      assert.equal(other.tryOwnerLease("linked-owner"), undefined);
+      manager.releaseOwnerLease(lease);
+      const successor = other.tryOwnerLease("linked-owner");
+      assert.ok(successor);
+      other.releaseOwnerLease(successor);
+    } finally {
+      process.chdir(cwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("activation excludes a second live owner and release permits a successor", async () => {
     const { root, manager } = fixture();
     const second: any = new TuiNativeManager(
@@ -361,15 +410,18 @@ if (childMode) {
       const owner = "boot-identity-session";
       const record = manager.ownerRecord(owner);
       assert.equal(record.machineId, `boot:${record.bootId}`);
-      assert.equal(manager.ownerProcessIsLive(staleRecord(record)), false);
-      assert.equal(manager.ownerProcessIsLive({ ...staleRecord(record), machineId: "" }), true);
+      assert.equal(manager.ownerProcessLiveness(staleRecord(record)), "dead");
       assert.equal(
-        manager.ownerProcessIsLive({
+        manager.ownerProcessLiveness({ ...staleRecord(record), machineId: "" }),
+        "unknown",
+      );
+      assert.equal(
+        manager.ownerProcessLiveness({
           ...staleRecord(record),
           bootId: "other-boot",
           machineId: "boot:other-boot",
         }),
-        true,
+        "unknown",
       );
       const lease = manager.tryOwnerLease(owner);
       assert.ok(lease);
