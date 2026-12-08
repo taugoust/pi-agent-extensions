@@ -6,8 +6,7 @@ import {
   sameWorktreeIdentity,
   type OwnedWorktree,
 } from "./subagent-worktrees.ts";
-import { formatRemainingPaths } from "./worktree-completion.ts";
-import { sameWorktreeBranchIdentity } from "./worktree-physical-identity.ts";
+import { initial, step, type Event } from "./worktree-reap-machine.ts";
 import {
   ownedWorktreeReapHost,
   type CompletionContext,
@@ -350,109 +349,40 @@ export async function reapOwnedWorktrees(
           record.ownerSessionId === request.root.ownerSessionId;
         if (!root && (!target?.reaped || !latest.released))
           throw new Error("Descendant is not verified reaped and released");
-        let reap = latest.reap;
-        const state = await host.inspectForReap(record.taskId, root, record.ownerSessionId);
-        if (!reap) {
-          if (completionRemovalVerified(latest, state)) {
-            reap = {
-              version: 1,
-              phase: "cleaned",
+        let machine = initial(latest, root);
+        let event: Event = {
+          type: "inspected",
+          inspection: await host.inspectForReap(record.taskId, root, record.ownerSessionId),
+          requestedAt: new Date().toISOString(),
+        };
+        for (;;) {
+          const result = step(machine, event);
+          if (!result.ok) throw new Error(result.error);
+          machine = result.state;
+          if (result.effect === "done") break;
+          if (result.effect === "inspect") {
+            event = {
+              type: "inspected",
+              inspection: await host.inspectForReap(record.taskId, root, record.ownerSessionId),
               requestedAt: new Date().toISOString(),
-              branchOid: latest.completion!.branchOid,
-              branchIdentity: latest.completion!.branchIdentity,
-              branchName: latest.completion!.branchName,
-              branchFsType: latest.completion!.branchFsType,
             };
-            await saveOwnedWorktree({ ...latest, reap });
-            report.removed.push(record.path);
-            return;
-          }
-          if (reconcileMissingWorktree(latest, state, undefined, root)) {
-            if (!state.branchOid) {
-              reap = {
-                version: 1,
-                phase: "cleaned",
-                requestedAt: new Date().toISOString(),
-                branchOid: latest.baseCommit,
-              };
-              await saveOwnedWorktree({ ...latest, reap });
-              report.removed.push(record.path);
-              return;
-            }
+          } else if (result.effect === "save") {
+            const current = (await ownedWorktrees(record.ownerSessionId)).find(
+              (row) => row.taskId === record.taskId,
+            )!;
+            await saveOwnedWorktree({ ...current, reap: machine.marker });
+            event = { type: "saved" };
           } else {
-            const blocked = blockerReason(state, root);
-            if (blocked) throw new Error(blocked);
-            if (!state.worktreeExists)
-              throw new Error("Recorded worktree path is missing before reap intent");
-            if (!state.branchOid) throw new Error("Recorded branch identity is unavailable");
-          }
-          reap = {
-            version: 1,
-            phase: "intent",
-            requestedAt: new Date().toISOString(),
-            branchOid: state.branchOid!,
-            branchIdentity: state.branchIdentity,
-            branchName: state.branchName,
-            branchFsType: state.branchFsType,
-          };
-          await saveOwnedWorktree({ ...latest, reap });
-        }
-        if (reap.phase === "cleaned") {
-          if (state.worktreeExists || state.identityChanged || state.active)
-            throw new Error(
-              blockerReason(state, root) ?? "Cleaned worktree path or identity was reused",
-            );
-          report.removed.push(record.path);
-          return;
-        }
-        if (reconcileMissingWorktree(latest, state, reap, root) && !state.branchOid) {
-          await saveOwnedWorktree({ ...latest, reap: { ...reap, phase: "cleaned" } });
-          report.removed.push(record.path);
-          return;
-        }
-        if (reap.phase !== "worktree-removed") {
-          const current = await host.inspectForReap(record.taskId, root, record.ownerSessionId);
-          if (!sameWorktreeBranchIdentity(reap, current))
-            throw new Error("Branch identity or history changed since reap intent");
-          if (current.worktreeExists) {
-            const blocked = blockerReason(current, root);
-            if (blocked) throw new Error(blocked);
-            if (!sameWorktreeBranchIdentity(reap, current))
-              throw new Error("Branch identity or history changed since reap intent");
             await host.removeForReap(
               record.taskId,
-              reap.branchOid,
+              machine.marker!.branchOid,
               root,
               record.ownerSessionId,
-              reap.branchIdentity,
+              machine.marker!.branchIdentity,
             );
+            event = { type: "removed" };
           }
-          await saveOwnedWorktree({
-            ...(await ownedWorktrees(record.ownerSessionId)).find(
-              (row) => row.taskId === record.taskId,
-            )!,
-            reap: { ...reap, phase: "worktree-removed" },
-          });
         }
-        const after = await host.inspectForReap(record.taskId, root, record.ownerSessionId);
-        if (
-          after.worktreeExists ||
-          after.identityChanged ||
-          after.active ||
-          after.activityUnavailable
-        )
-          throw new Error(
-            blockerReason(after, root) ??
-              "Removed worktree path or identity could not be safely verified",
-          );
-        if (!sameWorktreeBranchIdentity(reap, after))
-          throw new Error("Branch identity or history changed while recording worktree removal");
-        await saveOwnedWorktree({
-          ...(await ownedWorktrees(record.ownerSessionId)).find(
-            (row) => row.taskId === record.taskId,
-          )!,
-          reap: { ...reap, phase: "cleaned" },
-        });
         report.removed.push(record.path);
       });
     } catch (error) {
@@ -523,72 +453,6 @@ async function exists(path: string) {
   } catch (error: any) {
     return error.code !== "ENOENT";
   }
-}
-function completionRemovalVerified(
-  record: OwnedWorktree,
-  state: Awaited<ReturnType<ReapHost["inspectForReap"]>>,
-) {
-  const completion = record.completion;
-  if (
-    !completion ||
-    !["marked", "worktree-removed", "cleaned"].includes(completion.phase) ||
-    !state.owned ||
-    !state.released ||
-    state.retained ||
-    state.active ||
-    state.activityUnavailable ||
-    state.identityChanged ||
-    state.remainingFiles ||
-    state.worktreeExists
-  )
-    return false;
-  if (completion.phase === "marked") return !state.worktreeExists && state.branchOid === undefined;
-  if (completion.phase === "worktree-removed") return sameWorktreeBranchIdentity(completion, state);
-  return state.branchOid === undefined;
-}
-function reconcileMissingWorktree(
-  record: OwnedWorktree,
-  state: Awaited<ReturnType<ReapHost["inspectForReap"]>>,
-  reap?: NonNullable<OwnedWorktree["reap"]>,
-  reservedRoot = false,
-) {
-  if (
-    state.worktreeExists ||
-    state.identityChanged ||
-    state.active ||
-    state.activityUnavailable ||
-    state.remainingFiles ||
-    !state.owned ||
-    (!state.released && !reservedRoot) ||
-    state.retained
-  )
-    return false;
-  if (!reap) {
-    if (!/^[a-f0-9]{40,64}$/.test(record.baseCommit)) return false;
-    if (state.branchOid === undefined) return true;
-    return /^[a-f0-9]{40,64}$/.test(state.branchOid) && /^[a-f0-9]{64}$/.test(state.branchIdentity);
-  }
-  if (!/^[a-f0-9]{40,64}$/.test(reap.branchOid)) return false;
-  if (state.branchOid === undefined) return true;
-  return sameWorktreeBranchIdentity(reap, state);
-}
-function blockerReason(
-  state: Awaited<ReturnType<ReapHost["inspectForReap"]>>,
-  allowReservedUnreleased = false,
-): string | undefined {
-  if (!state.owned) return "Harness ownership cannot be verified";
-  if (state.activityUnavailable) return state.activityUnavailable;
-  if (state.retained) return "Explicit retention or retained evidence prevents worktree reap";
-  if (state.active) return "An active agent, process, or user is still using the worktree";
-  if (!allowReservedUnreleased && !state.released) return "Worktree lifecycle is not released";
-  if (state.identityChanged)
-    return "Worktree path, physical identity, repository, or branch identity changed";
-  if (state.remainingFiles)
-    return (
-      "Worktree contains remaining files or protected repository state" +
-      formatRemainingPaths(state.remainingPaths)
-    );
-  return;
 }
 function formatBlockers(report: ReapReport) {
   const remaining = [...new Set(report.remaining)];
