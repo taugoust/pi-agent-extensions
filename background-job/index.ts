@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import {
+  initial as cleanupInitial,
+  step as cleanupStep,
+  requireCleanup,
+  type Owner as CleanupOwner,
+} from "../shared/worker-job-cleanup-machine.ts";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
 import { homedir } from "node:os";
@@ -59,9 +65,6 @@ import {
   JOB_BROKER_KEY,
   LOCAL_JOB_CONTROLLER_KEY,
   JobParameters,
-  countOwnedActiveJobs,
-  isWorkerOwnedActiveJob,
-  isConfirmedWorkerJobStopped,
   validateJobParams,
   type JobParams,
   type JobPlacement,
@@ -411,14 +414,16 @@ function sessionId(ctx: ExtensionContext): string {
   return value;
 }
 
-async function controllerIsGone(metadata: JobMetadata): Promise<boolean> {
+async function controllerOwner(metadata: JobMetadata): Promise<CleanupOwner> {
   const { ownerPid, ownerToken } = metadata;
-  if (!ownerToken) return false;
+  if (!ownerToken) return "absent";
   try {
-    return (await processStartToken(ownerPid)) !== ownerToken;
+    return (await processStartToken(ownerPid)) !== ownerToken ? "dead" : "live";
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH");
+    return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH")
+      ? "dead"
+      : "unknown";
   }
 }
 
@@ -482,16 +487,20 @@ export async function readOwnedWatchRunners(
         const id = ids[next++];
         await assertAvailable();
         const metadata = await readJobMetadataIfPresent(service.store, id);
-        if (!metadata) continue;
-        if (
-          metadata.sessionId !== owner ||
-          !metadata.infrastructure ||
-          metadata.name !== "Persistent log watch service"
-        )
-          continue;
-        const sameController =
-          metadata.ownerPid === process.pid && metadata.ownerToken === currentControllerToken;
-        if (sameController || (await controllerIsGone(metadata))) candidates.push(metadata);
+        const observation = {
+          type: "watch-candidate" as const,
+          metadata,
+          controllerPid: process.pid,
+          controllerToken: currentControllerToken,
+          owner: "unchecked" as const,
+        };
+        let decision = cleanupStep(cleanupInitial("environment", owner), observation);
+        if (decision.effect === "probe-owner")
+          decision = cleanupStep(cleanupInitial("environment", owner), {
+            ...observation,
+            owner: await controllerOwner(metadata!),
+          });
+        if (decision.effect === "inspect-runner") candidates.push(metadata!);
       }
     }),
   );
@@ -505,19 +514,30 @@ export async function readOwnedWatchRunners(
       if (!(await watchMetadataStillMatches(service.store, metadata))) continue;
       throw error;
     }
-    if (JSON.stringify(record.metadata) !== JSON.stringify(metadata))
-      throw new Error("Watch service metadata changed during shutdown cleanup");
-    if (record.launch) records.push(record);
+    const decision = requireCleanup(
+      cleanupStep(cleanupInitial("environment", owner), {
+        type: "watch-record",
+        metadata: record.metadata,
+        expected: metadata,
+        launch: !!record.launch,
+      }),
+    );
+    if (decision.effect === "cleanup-runner") records.push(record);
   }
   return records;
 }
 
 async function watchMetadataStillMatches(store: JobStore, expected: JobMetadata): Promise<boolean> {
   const current = await readJobMetadataIfPresent(store, expected.id);
-  if (!current) return false;
-  if (JSON.stringify(current) !== JSON.stringify(expected))
-    throw new Error("Watch service metadata changed during shutdown cleanup");
-  return true;
+  return (
+    requireCleanup(
+      cleanupStep(cleanupInitial("environment", expected.sessionId), {
+        type: "watch-record",
+        metadata: current,
+        expected,
+      }),
+    ).effect !== "skip"
+  );
 }
 
 async function cleanupWatchRunnerRecord(
@@ -573,12 +593,12 @@ async function stopIdleWatchRunners(
       await assertOwned();
     };
     const all = await watches.list(undefined, true);
-    const active = all.filter((watch) => watch.status === "running");
-    if (active.length)
-      throw new Error(
-        `Cannot prepare worker reap: active watches: ` +
-          `${active.map((watch) => watch.watch_id).join(", ")}`,
-      );
+    requireCleanup(
+      cleanupStep(cleanupInitial("environment", owner), {
+        type: "watches",
+        watches: all,
+      }),
+    );
     const owned = await readOwnedWatchRunners(
       service,
       owner,
@@ -1408,12 +1428,14 @@ export default function backgroundJob(pi: ExtensionAPI) {
       async prepareReap(preserve) {
         const deadline = performance.now() + JOB_REAP_TIMEOUT_MS;
         const assertSession = () => {
-          if (performance.now() >= deadline)
-            throw new Error(
-              "Background job cleanup exceeded its 20 second deadline. Retry cleanup",
-            );
-          if (sessionContext !== ctx || ctx.sessionManager.getSessionId() !== owner)
-            throw new Error("Local job controller session is unavailable");
+          requireCleanup(
+            cleanupStep(cleanupInitial("environment", owner), {
+              type: "service",
+              expired: performance.now() >= deadline,
+              sameContext: sessionContext === ctx,
+              currentSession: ctx.sessionManager.getSessionId(),
+            }),
+          );
         };
         assertSession();
         return reapReservation.prepare(async () => {
@@ -1438,7 +1460,13 @@ export default function backgroundJob(pi: ExtensionAPI) {
           throw new Error("Local job controller session is unavailable");
         const service = await manager();
         const records = await service.listReadOnlyOwners([{ sessionId: owner }]);
-        return countOwnedActiveJobs(records, owner);
+        return requireCleanup(
+          cleanupStep(cleanupInitial("session", owner), {
+            type: "inventory",
+            mode: "active",
+            records,
+          }),
+        ).ids.length;
       },
       async cancelOwnedActiveJobs() {
         const deadline = performance.now() + JOB_REAP_TIMEOUT_MS;
@@ -1454,34 +1482,35 @@ export default function backgroundJob(pi: ExtensionAPI) {
           const service = await manager();
           assertSession();
           const records = await service.sessionInventory(owner, assertSession);
-          for (const record of records) {
+          const inventory = requireCleanup(
+            cleanupStep(cleanupInitial("session", owner), {
+              type: "inventory",
+              mode: "active",
+              records,
+            }),
+          );
+          for (const id of inventory.ids) {
             assertSession();
-            if (!isWorkerOwnedActiveJob(record, owner)) continue;
-            const current = await service.get(record.metadata.id);
+            const record = records.find((record) => record.metadata.id === id)!;
+            const current = await service.get(id);
             assertSession();
-            if (
-              current.metadata.sessionId !== owner ||
-              current.metadata.infrastructure ||
-              current.metadata.verification ||
-              current.metadata.observed ||
-              current.metadata.pane ||
-              JSON.stringify(current.metadata) !== JSON.stringify(record.metadata)
-            )
-              throw new Error(
-                `Background job ${record.metadata.id} ownership changed during cancellation`,
-              );
-            if (isConfirmedWorkerJobStopped(current)) continue;
-            if (!["starting", "running"].includes(current.status))
-              throw new Error(
-                `Background job ${record.metadata.id} terminal state was not confirmed`,
-              );
-            const stopped = await service.cancel(record.metadata.id);
+            const decision = requireCleanup(
+              cleanupStep(inventory.state, {
+                type: "active-record",
+                record: current,
+                expected: record,
+              }),
+            );
+            if (decision.effect === "skip") continue;
+            const stopped = await service.cancel(id);
             assertSession();
-            if (!isConfirmedWorkerJobStopped(stopped))
-              throw new Error(
-                `Background job ${record.metadata.id} cancellation was not confirmed`,
-              );
-            if (stopped.status === "cancelled") cancelled++;
+            const result = requireCleanup(
+              cleanupStep(inventory.state, {
+                type: "cancelled-record",
+                record: stopped,
+              }),
+            );
+            if (result.effect === "count-cancelled") cancelled++;
           }
         });
         return cancelled;
