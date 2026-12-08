@@ -266,6 +266,7 @@ const guidanceError = guidance
   .render(120)
   .join("\n");
 assert.match(guidanceError, /Unknown, stale or foreign guidance handle/);
+const { extractToolPresentation } = await jiti.import(join(source, "shared/tool-presentation.ts"));
 const paseoGuidance = extractToolPresentation("guidance", {
   content: [{ type: "text", text: JSON.stringify({ ...routing, prompt: "Which branch?" }) }],
   details: {
