@@ -21,6 +21,7 @@ sources=(
   subagent/profiles.ts
   subagent/profiles.test.ts
   shared/session-routing.ts
+  shared/session-routing-machine.ts
   shared/subagent-routing.ts
   shared/account-controls.ts
   shared/session-routing.test.ts
