@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,9 +83,19 @@ const machineIdStub =
   `syncBuiltinESMExports();\n`;
 
 /** Runs one store lock operation in a fresh process (its own sweep schedule). */
-function lockProcess(root, body) {
+function lockProcess(root, body, publicationDelayMs = 0) {
+  const publicationDelayStub =
+    `const mkdir = nativeFs.mkdir;\n` +
+    `nativeFs.mkdir = async (path, ...args) => {\n` +
+    `  const result = await mkdir(path, ...args);\n` +
+    `  if (String(path).includes("-candidate-"))\n` +
+    `    await new Promise(resolve => setTimeout(resolve, ${publicationDelayMs}));\n` +
+    `  return result;\n` +
+    `};\n` +
+    `syncBuiltinESMExports();\n`;
   const script =
     machineIdStub +
+    (publicationDelayMs ? publicationDelayStub : "") +
     `const { JobStore } = await import(${JSON.stringify(storeModule)});\n` +
     `const store = new JobStore(${JSON.stringify(root)});\n` +
     `await store.initialize();\n${body}\n`;
@@ -100,6 +110,19 @@ function exited(child) {
 
 async function candidates(root) {
   return (await readdir(root)).filter((name) => name.includes("-candidate-"));
+}
+
+async function hasPublishedCandidate(root, pid) {
+  for (const name of await candidates(root)) {
+    const token = name.slice(name.lastIndexOf("-candidate-") + "-candidate-".length);
+    try {
+      const owner = JSON.parse(await readFile(join(root, name, `owner-${token}`), "utf8"));
+      if (owner.pid === pid && owner.token === token) return true;
+    } catch {
+      // The directory can be visible before the owner file is written completely.
+    }
+  }
+  return false;
 }
 
 async function liveCandidate(root, ageMs) {
@@ -151,16 +174,21 @@ try {
     assert.deepEqual(await store.listIds(), []);
     console.log("PASS reap and expiry do not wait behind another session's slow cleanup");
   }
-  {
+  for (const publicationDelayMs of [0, 500]) {
     // A waiter killed while waiting leaves a candidate; the next locker removes it.
-    const root = join(work, "candidates");
+    // Delay owner publication to exercise directory visibility before the owner exists.
+    const root = join(work, `candidates-${publicationDelayMs}`);
     const store = new JobStore(root);
     await store.initialize();
     let waiter;
     await store.withRetentionLock(async () => {
-      waiter = lockProcess(root, "await store.withRetentionLock(async () => {});");
+      waiter = lockProcess(
+        root,
+        "await store.withRetentionLock(async () => {});",
+        publicationDelayMs,
+      );
       const deadline = Date.now() + 10_000;
-      while ((await candidates(root)).length === 0) {
+      while (!(await hasPublishedCandidate(root, waiter.pid))) {
         assert.ok(Date.now() < deadline, "the waiter never published a candidate");
         await sleep(20);
       }

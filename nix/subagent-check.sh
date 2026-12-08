@@ -61,6 +61,10 @@ sources=(
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -108,6 +112,8 @@ compileSources=(
   subagent/parallel-result.ts
   subagent/permission-proxy.ts
   subagent/permission-relay.ts
+  subagent/permission-relay-machine.test.ts
+  shared/subagent-permission-machine.test.ts
   subagent/result-artifact.ts
   shared/agentsh-mode.ts
   shared/subagent-permission.ts
@@ -163,6 +169,8 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 # Deliberately narrow double; real-Pi integration below exercises the actual SDK/runtime.
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
+node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
@@ -251,6 +259,7 @@ runtimeTests=(
   subagent/native-owner-lock.test.ts
   shared/worktree-lock.test.mjs
   shared/worktree-lock-machine.test.mjs
+  shared/worktree-provision-machine.test.mjs
   shared/worktree-registry.test.mjs
   subagent/tui-descendants.test.ts
   subagent/operator-mode.test.ts
@@ -274,6 +283,7 @@ runtimeTests=(
   subagent/goal-parent-notification.test.ts
   subagent/model-inactivity.test.ts
   subagent/model-inactivity-machine.test.ts
+  subagent/headless-owner-machine.test.ts
   subagent/headless-foreground.test.ts
   subagent/result-report.test.ts
   subagent/late-session-start.test.ts
@@ -281,6 +291,7 @@ runtimeTests=(
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
   subagent/tui-root-wait.test.ts
+  subagent/tui-root-observe.test.ts
   subagent/tui-root.test.ts
   subagent/tui-root-reload.test.ts
 )
