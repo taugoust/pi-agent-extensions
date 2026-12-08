@@ -19,8 +19,13 @@ mkdir -p "$PI_CODING_AGENT_DIR"
 # Fixture hooks prohibit use of the live ownership registry.
 tests=(
   shared/goal-lifecycle-machine.test.ts
+  shared/goal-admission-policy.test.ts
+  shared/goal-restore-policy.test.ts
+  shared/goal-runtime-policy.test.ts
+  shared/goal-completion-policy.test.ts
   shared/worktree-completion.test.ts
   shared/worktree-completion-machine.test.ts
+  shared/worktree-reap-machine.test.ts
   shared/worktree-physical-identity.test.ts
   shared/process-quit.test.ts
   shared/worktree-completion.integration.test.mjs
@@ -54,6 +59,7 @@ tests=(
   workflows/goal-limits.test.mjs
   workflows/goal/workflow-mutex-machine.test.ts
   workflows/goal/managed-run-machine.test.ts
+  workflows/goal/continuation-machine.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts

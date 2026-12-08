@@ -207,6 +207,23 @@ function fixture(options = {}) {
     busy: (value) => (busy = value),
   };
 }
+test("editing without a current Goal reports a warning without mutating state", async () => {
+  const f = fixture();
+  const notices = [];
+  f.ctx.ui.notify = (_message, level) => notices.push(level);
+  const controller = new GoalCommandController(f.runtime);
+  try {
+    for (const budget of [undefined, 5000]) {
+      await controller.editGoal("updated objective", budget, f.ctx);
+      assert.equal(f.runtime.activeGoal, undefined);
+      assert.equal(f.entries.length, 0);
+    }
+    assert.deepEqual(notices, ["warning", "warning"]);
+  } finally {
+    f.dispose();
+  }
+});
+
 test("coordinators can create, update and restore multiple concurrent tasks", () => {
   const f = fixture();
   const created = f.create({
@@ -796,6 +813,24 @@ test(
     }
   },
 );
+test("aborted assistant run restores the Goal as paused", async () => {
+  const f = fixture();
+  registerGoalLifecycle(f.pi, f.runtime, {});
+  const created = f.create();
+  f.runtime.beginAgentRun(created.goalId, "manual");
+  for (const handler of f.handlers.get("agent_end")) {
+    await handler(
+      {
+        messages: [{ role: "assistant", stopReason: "aborted", errorMessage: "user stopped" }],
+      },
+      f.ctx,
+    );
+  }
+  assert.equal(f.runtime.activeGoal.status, "paused");
+  assert.equal(f.runtime.ownsWorkflow(), false);
+  assert.equal(f.runtime.activeGoal.id, created.goalId);
+  f.dispose();
+});
 test(
   "branch navigation pauses selected goal, preserves branch tasks/counters, and invalidates " +
     "old callbacks",
