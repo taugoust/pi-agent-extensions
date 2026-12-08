@@ -20,43 +20,17 @@ import { QUESTIONNAIRE_TIMEOUT_REASON, withQuestionnaireTimeout } from "./timeou
 import { workerInteractionsService } from "../shared/foreground-tasks.ts";
 import { GOAL_QUESTION_RECORDER_KEY } from "../shared/goal-question-recorder.ts";
 
-// Types
-interface QuestionOption {
-  value: string;
-  label: string;
-  description?: string;
-}
+import {
+  step,
+  type FrontendState,
+  type Event,
+  type QuestionOption,
+  type Question,
+  type Answer,
+  type QuestionnaireResult,
+} from "./arbitration-machine.ts";
 
 type RenderOption = QuestionOption & { isOther?: boolean };
-
-interface Question {
-  id: string;
-  label: string;
-  prompt: string;
-  background?: string;
-  recommendation?: string;
-  attachmentIds?: string[];
-  options: QuestionOption[];
-  allowOther: boolean;
-}
-
-interface Answer {
-  id: string;
-  value: string;
-  label: string;
-  wasCustom: boolean;
-  index?: number;
-}
-
-interface QuestionnaireResult {
-  questions: Question[];
-  answers: Answer[];
-  cancelled: boolean;
-  /** Bounded tool-result metadata, not part of TaskInteractionAnswer wire DTO. */
-  failure?: { code: "interaction_unavailable" };
-  cancelledByHuman?: true;
-  timedOut?: true;
-}
 
 type AgentEventPublisher = (
   type: string,
@@ -66,12 +40,6 @@ type AgentEventPublisher = (
 ) => Promise<boolean>;
 
 type QuestionAnswerGetter = (questionnaireId: string) => Promise<unknown | undefined>;
-
-type ExternalQuestionAnswer = {
-  questionnaire_id?: string;
-  cancelled?: boolean;
-  answers?: Answer[];
-};
 
 declare global {
   var __PI_AGENTSH_PUBLISH_EVENT__: AgentEventPublisher | undefined;
@@ -166,45 +134,17 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function normalizeExternalAnswer(
-  answer: unknown,
-  questions: Question[],
-): QuestionnaireResult | undefined {
-  if (!answer || typeof answer !== "object") return undefined;
-  const candidate = answer as ExternalQuestionAnswer;
-  if (!Array.isArray(candidate.answers)) return undefined;
-  const validIds = new Set(questions.map((q) => q.id));
-  const answers = candidate.answers
-    .filter((a) => a && validIds.has(a.id))
-    .map((a) => ({
-      id: String(a.id),
-      value: String(a.value ?? a.label ?? ""),
-      label: String(a.label ?? a.value ?? ""),
-      wasCustom: Boolean(a.wasCustom),
-      index: typeof a.index === "number" ? a.index : undefined,
-    }));
-  if (!candidate.cancelled && answers.length === 0) return undefined;
-  return {
-    questions,
-    answers,
-    cancelled: Boolean(candidate.cancelled),
-    ...(candidate.cancelled ? { cancelledByHuman: true as const } : {}),
-  };
-}
-
 async function pollExternalAnswer(
   questionnaireId: string,
-  questions: Question[],
   isDone: () => boolean,
+  receive: (answer: unknown) => void,
 ) {
   const getAnswer = globalThis.__PI_AGENTSH_GET_QUESTION_ANSWER__;
-  if (!getAnswer) return undefined;
+  if (!getAnswer) return;
   while (!isDone()) {
-    const answer = normalizeExternalAnswer(await getAnswer(questionnaireId), questions);
-    if (answer) return answer;
-    await sleep(1000);
+    receive(await getAnswer(questionnaireId));
+    if (!isDone()) await sleep(1000);
   }
-  return undefined;
 }
 
 async function publishQuestionnaireEvent(
@@ -432,21 +372,76 @@ export default function questionnaire(
           );
 
           if (signal.aborted) return errorResult("Error: Questionnaire aborted", questions);
-          let completed = false;
-          let completeFromExternal: ((answer: QuestionnaireResult) => void) | undefined;
-          const remoteController = new AbortController();
-          const abortRemote = () => {
-            remoteController.abort();
-            completeFromExternal?.(
-              signal.reason === QUESTIONNAIRE_TIMEOUT_REASON
-                ? timeoutResult(questions).details
-                : errorResult("Error: Questionnaire aborted", questions).details,
-            );
+          let state: FrontendState = {
+            kind: "frontend",
+            phase: "pending",
+            questions,
+            answers: [],
+            remote: "pending",
           };
-          if (signal) {
-            if (signal.aborted) remoteController.abort();
-            else signal.addEventListener("abort", abortRemote, { once: true });
+          let completeLocal: ((answer: QuestionnaireResult) => void) | undefined;
+          let resolve!: (result: QuestionnaireResult) => void;
+          let reject!: (error: unknown) => void;
+          const resolved = new Promise<QuestionnaireResult>((yes, no) => {
+            resolve = yes;
+            reject = no;
+          });
+          let publication: Promise<unknown> | undefined;
+          const remoteController = new AbortController();
+          function dispatch(event: Event) {
+            const transition = step(state, event);
+            state = transition.state as FrontendState;
+            for (const effect of transition.effects) {
+              switch (effect.type) {
+                case "abort-remote":
+                  remoteController.abort();
+                  break;
+                case "abort-agent":
+                  humanCancellation = effect.result;
+                  ctx.abort();
+                  break;
+                case "complete-local":
+                  completeLocal?.(effect.result);
+                  break;
+                case "resolve":
+                  resolve(effect.result);
+                  break;
+                case "reject":
+                  reject(effect.error);
+                  break;
+                case "publish": {
+                  const result = effect.result;
+                  publication = publishQuestionnaireEvent(
+                    "agent.question.answered",
+                    result.timedOut
+                      ? "Questionnaire timed out"
+                      : result.cancelled
+                        ? "Questionnaire cancelled"
+                        : "Questionnaire answered",
+                    result.timedOut
+                      ? "Questionnaire timed out."
+                      : result.cancelled
+                        ? "The questionnaire was cancelled."
+                        : "The questionnaire was answered in Pi.",
+                    {
+                      questionnaire_id: questionnaireId,
+                      cancelled: result.cancelled,
+                      ...(result.timedOut ? { timed_out: true } : {}),
+                      question_count: questions.length,
+                      answer_count: result.answers.length,
+                      cwd: ctx.cwd,
+                    },
+                  ).then(() => dispatch({ type: "published" }));
+                  break;
+                }
+              }
+            }
           }
+          const abortRemote = () =>
+            dispatch({
+              type: signal.reason === QUESTIONNAIRE_TIMEOUT_REASON ? "timeout" : "caller-abort",
+            });
+          signal.addEventListener("abort", abortRemote, { once: true });
           const paseoResult = answerQuestionnaireInPaseo(
             questions,
             remoteController.signal,
@@ -454,13 +449,18 @@ export default function questionnaire(
           );
 
           const uiResult = ctx.ui.custom<QuestionnaireResult>((tui, theme, _kb, done) => {
+            completeLocal = done;
             // State
             let currentTab = 0;
             let optionIndex = 0;
             let inputMode = false;
             let inputQuestionId: string | null = null;
             let cachedLines: string[] | undefined;
-            const answers = new Map<string, Answer>();
+            // Read-only projections for navigation and rendering. Pending answers live in step.
+            const answers = {
+              get: (id: string) => state.answers.find((answer) => answer.id === id),
+              has: (id: string) => state.answers.some((answer) => answer.id === id),
+            };
 
             // Editor for "Type something" option
             const editorTheme: EditorTheme = {
@@ -481,28 +481,8 @@ export default function questionnaire(
               tui.requestRender();
             }
 
-            function finish(result: QuestionnaireResult, abort = false) {
-              if (completed) return;
-              completed = true;
-              if (abort) {
-                humanCancellation = result;
-                ctx.abort();
-              }
-              done(result);
-            }
-
-            completeFromExternal = (answer) => finish(answer);
-
             function submit(cancelled: boolean) {
-              finish(
-                {
-                  questions,
-                  answers: Array.from(answers.values()),
-                  cancelled,
-                  ...(cancelled ? { cancelledByHuman: true as const } : {}),
-                },
-                cancelled,
-              );
+              dispatch({ type: "local-submit", cancelled });
             }
 
             function currentQuestion(): Question | undefined {
@@ -548,12 +528,15 @@ export default function questionnaire(
               wasCustom: boolean,
               index?: number,
             ) {
-              answers.set(questionId, {
-                id: questionId,
-                value,
-                label,
-                wasCustom,
-                index,
+              dispatch({
+                type: "local-answer",
+                answer: {
+                  id: questionId,
+                  value,
+                  label,
+                  wasCustom,
+                  index,
+                },
               });
             }
 
@@ -769,45 +752,20 @@ export default function questionnaire(
             };
           });
 
-          void pollExternalAnswer(questionnaireId, questions, () => completed).then((answer) => {
-            if (answer && completeFromExternal) {
-              completeFromExternal(answer);
-            }
-          });
-
-          const winner = await Promise.race([
-            uiResult.then((result) => ({ source: "terminal" as const, result })),
-            paseoResult.then((outcome) =>
-              outcome === null
-                ? new Promise<never>(() => {})
-                : { source: "paseo" as const, outcome },
-            ),
-          ]);
-          let result: QuestionnaireResult;
-          if (winner.source === "terminal") {
-            remoteController.abort();
-            result = winner.result;
-          } else if (winner.outcome.kind === "terminal") {
-            result = await uiResult;
-          } else {
-            result = {
-              questions,
-              answers: winner.outcome.kind === "answered" ? winner.outcome.answers : [],
-              cancelled: winner.outcome.kind === "cancelled",
-              ...(winner.outcome.kind === "cancelled"
-                ? winner.outcome.byUser
-                  ? { cancelledByHuman: true as const }
-                  : { failure: { code: "interaction_unavailable" as const } }
-                : {}),
-            };
-            if (result.cancelledByHuman) {
-              humanCancellation = result;
-              ctx.abort();
-            }
-            completeFromExternal?.(result);
-          }
-          signal?.removeEventListener("abort", abortRemote);
-          completed = true;
+          void pollExternalAnswer(
+            questionnaireId,
+            () => state.phase !== "pending",
+            (answer) => dispatch({ type: "external-answer", answer }),
+          );
+          const failed = (error: unknown) => dispatch({ type: "frontend-error", error });
+          void paseoResult.then((outcome) => dispatch({ type: "remote-result", outcome }), failed);
+          void uiResult.catch(failed);
+          // UI teardown is an effect of the accepted completion, never a competing authority.
+          const result = await resolved;
+          await uiResult;
+          signal.removeEventListener("abort", abortRemote);
+          dispatch({ type: "publish" });
+          await publication;
           if (result.failure)
             return {
               content: [
@@ -821,28 +779,6 @@ export default function questionnaire(
               details: result,
               isError: true,
             };
-
-          await publishQuestionnaireEvent(
-            "agent.question.answered",
-            result.timedOut
-              ? "Questionnaire timed out"
-              : result.cancelled
-                ? "Questionnaire cancelled"
-                : "Questionnaire answered",
-            result.timedOut
-              ? "Questionnaire timed out."
-              : result.cancelled
-                ? "The questionnaire was cancelled."
-                : "The questionnaire was answered in Pi.",
-            {
-              questionnaire_id: questionnaireId,
-              cancelled: result.cancelled,
-              ...(result.timedOut ? { timed_out: true } : {}),
-              question_count: questions.length,
-              answer_count: result.answers.length,
-              cwd: ctx.cwd,
-            },
-          );
 
           if (result.timedOut) return timeoutResult(questions);
           if (result.cancelled) {
