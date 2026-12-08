@@ -177,6 +177,7 @@
         system:
         let
           pkgs = import nixpkgs { inherit system; };
+          piPackage = self.packages.${system}.pi;
         in
         (import ./nix/checks.nix {
           inherit
@@ -184,6 +185,7 @@
             pkgs
             pi-mcp-adapter
             pi-openai-fast-mode
+            piPackage
             ;
         })
         // {
