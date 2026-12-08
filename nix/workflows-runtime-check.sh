@@ -50,6 +50,7 @@ tests=(
   workflows/delegated-goal-observation.test.ts
   workflows/saved-goal-tasks.test.ts
   workflows/goal-story.test.ts
+  workflows/goal-story-machine.test.ts
   workflows/goal-planning.test.ts
   workflows/goal-review.test.ts
   workflows/goal-review-worker.test.ts
@@ -59,9 +60,14 @@ tests=(
   workflows/delegated-child.test.mjs
   workflows/delegated-child-machine.test.ts
   workflows/goal-limits.test.mjs
+  workflows/goal/goal-policy-machine.test.ts
+  workflows/goal/goal-boundary-machine.test.ts
+  workflows/goal/goal-run-machine.test.ts
   workflows/goal/workflow-mutex-machine.test.ts
   workflows/goal/managed-run-machine.test.ts
   workflows/goal/continuation-machine.test.ts
+  workflows/goal/prompt-machine.test.ts
+  workflows/goal/goal-wait-machine.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts
