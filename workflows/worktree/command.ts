@@ -38,6 +38,7 @@ import {
   type WorktreeRemovalPreview,
 } from "./removal-preview.ts";
 import { switchToWorktree } from "./session.js";
+import { step as operationStep } from "./operation-machine.js";
 import type { WorktreeSettingsRuntime } from "./settings.js";
 import { loadWorktreeStatusCards, type WorktreeStatusCard } from "./status.js";
 
@@ -63,6 +64,17 @@ interface WorktreeMenuState {
 interface WorktreeMenuOwner {
   signal: AbortSignal;
   isCurrent(): boolean;
+}
+
+function menuOwnerRejected(owner: WorktreeMenuOwner, signal = owner.signal): boolean {
+  return !!operationStep(
+    { phase: "inspect" },
+    {
+      type: "owner",
+      aborted: signal.aborted,
+      current: signal.aborted ? false : owner.isCurrent(),
+    },
+  ).rejection;
 }
 
 interface AdministrativeHistoryRisk {
@@ -106,8 +118,7 @@ export function registerWorktreeCommand(
             request[2],
             request[3],
             () => {
-              if (owner.signal.aborted || !owner.isCurrent())
-                throw new Error("Worktree command session changed");
+              if (menuOwnerRejected(owner)) throw new Error("Worktree command session changed");
             },
           );
         } catch (error) {
@@ -128,7 +139,7 @@ export function registerWorktreeCommand(
         const warning = root.warning ? " — settings warning" : "";
         const owner = getMenuOwner();
         const { defineMenu, runMenu } = await import("./menu-adapter.js");
-        if (owner.signal.aborted || !owner.isCurrent()) return;
+        if (menuOwnerRejected(owner)) return;
         const runFlow = async (flow: () => Promise<void>) => {
           try {
             await flow();
@@ -178,10 +189,10 @@ export function registerWorktreeCommand(
                   currentPath,
                   signal,
                 );
-                if (signal.aborted || !owner.isCurrent()) return { kind: "close" };
+                if (menuOwnerRejected(owner, signal)) return { kind: "close" };
                 return { kind: "to", screen: "status" };
               } catch (error) {
-                if (signal.aborted || !owner.isCurrent()) return { kind: "close" };
+                if (menuOwnerRejected(owner, signal)) return { kind: "close" };
                 safeNotify(ctx, formatError(error), "error");
                 return { kind: "stay" };
               }
@@ -205,6 +216,16 @@ export function registerWorktreeCommand(
       }
     },
   });
+}
+
+async function confirmWorktree(
+  ctx: ExtensionCommandContext,
+  title: string,
+  message: string,
+): Promise<boolean> {
+  const preview = operationStep({ phase: "inspect" }, { type: "preview" });
+  const accepted = await ctx.ui.confirm(title, message);
+  return operationStep(preview.state, { type: "confirm", accepted }).state.phase === "confirmed";
 }
 
 async function configureRootFlow(
@@ -308,7 +329,7 @@ export async function addFlow(
   }
 
   const summary = formatAddPreview(branch, branchExists, provenance, targetPath);
-  if (!(await ctx.ui.confirm("Create Git worktree", summary))) return;
+  if (!(await confirmWorktree(ctx, "Create Git worktree", summary))) return;
 
   assertTargetFilesystemAvailable(targetPath);
   const latestRecords = await listWorktrees(pi, ctx.cwd, ctx.signal);
@@ -381,7 +402,8 @@ export async function addFlow(
 
   if (
     offerSessionSwitch &&
-    (await ctx.ui.confirm(
+    (await confirmWorktree(
+      ctx,
       "Switch Pi workspace?",
       stripTerminalControls(`Continue this conversation in ${targetPath}?`),
     ))
@@ -459,10 +481,18 @@ async function switchFlow(
   if (!selected) return;
   const latest = await revalidateWorktreeIdentity(pi, ctx, selected);
   if (
-    latest.bare ||
-    latest.prunableReason !== undefined ||
-    !existsSync(latest.path) ||
-    pathsEqual(latest.path, currentPath)
+    operationStep(
+      { phase: "inspect" },
+      {
+        type: "target",
+        registered: true,
+        sameIdentity: true,
+        bare: latest.bare,
+        stale: latest.prunableReason !== undefined,
+        exists: existsSync(latest.path),
+        current: pathsEqual(latest.path, currentPath),
+      },
+    ).rejection
   ) {
     throw new Error("The selected worktree changed state. Select it again.");
   }
@@ -526,7 +556,8 @@ export async function removeFlow(
         ? "Remove worktree and discard recovery history"
         : "Remove Git worktree";
   if (
-    !(await ctx.ui.confirm(
+    !(await confirmWorktree(
+      ctx,
       confirmationTitle,
       `Delete the worktree directory ${stripTerminalControls(selected.path)}? ` +
         `Branches are preserved. Detached commits may be lost.` +
@@ -543,7 +574,17 @@ export async function removeFlow(
     await removeFlow(pi, ctx, beforeRemoval, currentPath, signal, onTarget, selected.path, consent);
     return;
   }
-  if (latest.isMain || latest.lockedReason !== undefined || latest.prunableReason !== undefined) {
+  if (
+    operationStep(
+      { phase: "confirmed" },
+      {
+        type: "removal-state",
+        main: latest.isMain,
+        locked: latest.lockedReason !== undefined,
+        stale: latest.prunableReason !== undefined,
+      },
+    ).rejection
+  ) {
     throw new Error(
       `Worktree ${selected.path} changed state after confirmation. Removal was refused.`,
     );
@@ -557,14 +598,27 @@ export async function removeFlow(
     preview.untrackedFiles.length > 0 ||
     preview.unpushedCommits.length > 0 ||
     preview.activeWorkers.length > 0;
-  if (
-    latestPreview.lossFingerprint !== preview.lossFingerprint ||
-    (consent && hasLosses && consent.confirmedLoss() !== preview.lossFingerprint)
-  ) {
+  const removalDecision = operationStep(
+    { phase: "confirmed" },
+    {
+      type: "removal",
+      approvedLoss: preview.lossFingerprint,
+      latestLoss: latestPreview.lossFingerprint,
+      hasLosses,
+      consentRequired: !!consent,
+      confirmedLoss:
+        consent && hasLosses && latestPreview.lossFingerprint === preview.lossFingerprint
+          ? consent.confirmedLoss()
+          : undefined,
+      approvedIgnored: inventory.ignored,
+      latestIgnored: latestInventory.ignored,
+    },
+  );
+  if (removalDecision.rejection === "repreview") {
     await removeFlow(pi, ctx, beforeRemoval, currentPath, signal, onTarget, selected.path, consent);
     return;
   }
-  if (!sameInventory(inventory.ignored, latestInventory.ignored)) {
+  if (removalDecision.rejection === "ignored-changed") {
     throw new Error(
       `Removal refused because ignored data changed after confirmation:\n` +
         `${latestInventory.ignored.join("\n") || "(none)"}`,
@@ -605,7 +659,8 @@ export async function pruneFlow(
   const recoveryWarning = formatAdministrativeRecoveryWarning(approvedHistoryRisks);
   ctx.ui.notify(`git worktree prune --dry-run --verbose\n${safePreview}`, "warning");
   if (
-    !(await ctx.ui.confirm(
+    !(await confirmWorktree(
+      ctx,
       recoveryWarning
         ? "Prune metadata and discard recovery history"
         : "Prune stale worktree metadata",
@@ -627,8 +682,16 @@ export async function pruneFlow(
   const latestPreview = await prunePreview(pi, ctx.cwd, ctx.signal);
   const finalHistoryRisks = await inspectAdministrativePruneCandidates(pi, ctx);
   if (
-    latestPreview !== preview ||
-    !sameAdministrativeHistoryRisks(approvedHistoryRisks, finalHistoryRisks)
+    operationStep(
+      { phase: "confirmed" },
+      {
+        type: "prune-preview",
+        approved: preview,
+        latest: latestPreview,
+        approvedHistory: approvedHistoryRisks,
+        latestHistory: finalHistoryRisks,
+      },
+    ).rejection
   ) {
     throw new Error("Stale worktree metadata changed after confirmation. Run prune again.");
   }
@@ -657,8 +720,15 @@ async function assertAdministrativeHistoryUnchanged(
     await unreachableAdministrativeHistoryOids(pi, ctx, latestAdministrativePath),
   );
   if (
-    !pathsEqual(approvedAdministrativePath, latestAdministrativePath) ||
-    !sameAdministrativeHistoryRisks(approvedHistoryRisks, latestHistoryRisks)
+    operationStep(
+      { phase: "confirmed" },
+      {
+        type: "history",
+        sameAdministrativePath: pathsEqual(approvedAdministrativePath, latestAdministrativePath),
+        approved: approvedHistoryRisks,
+        latest: latestHistoryRisks,
+      },
+    ).rejection
   ) {
     throw new Error(
       `Worktree ${selectedPath} administrative recovery history changed after confirmation. ` +
@@ -673,24 +743,39 @@ async function inspectAdministrativePruneCandidates(
 ): Promise<AdministrativeHistoryRisk[]> {
   const risks: AdministrativeHistoryRisk[] = [];
   for (const candidate of await administrativePruneCandidates(pi, ctx.cwd, ctx.signal)) {
-    if (candidate.indexDirty) {
+    const headRefs =
+      candidate.head && !candidate.indexDirty
+        ? await durableRefsContaining(pi, ctx.cwd, candidate.head, ctx.signal)
+        : [];
+    const branchDurable =
+      !candidate.head && !candidate.indexDirty && candidate.branchRef
+        ? await durableRefExists(pi, ctx.cwd, candidate.branchRef, ctx.signal)
+        : false;
+    const decision = operationStep(
+      { phase: "inspect" },
+      {
+        type: "prune-candidate",
+        indexDirty: candidate.indexDirty,
+        head: candidate.head,
+        headRefs,
+        branchRef: candidate.branchRef,
+        branchDurable,
+      },
+    );
+    if (decision.rejection === "index-dirty") {
       throw new Error(
         `Prune refused because administrative worktree ${candidate.id} contains staged-only ` +
           `index changes.`,
       );
     }
     if (candidate.head) {
-      const refs = await durableRefsContaining(pi, ctx.cwd, candidate.head, ctx.signal);
-      if (refs.length === 0) {
+      if (decision.rejection === "head-not-durable") {
         throw new Error(
           `Prune refused because administrative worktree ${candidate.id} has detached HEAD ` +
             `${candidate.head}, which is not reachable from a durable ref.`,
         );
       }
-    } else if (
-      !candidate.branchRef ||
-      !(await durableRefExists(pi, ctx.cwd, candidate.branchRef, ctx.signal))
-    ) {
+    } else if (decision.rejection === "ref-not-durable") {
       throw new Error(
         `Prune refused because administrative worktree ${candidate.id} does not resolve to a ` +
           `durable ref.`,
@@ -736,10 +821,15 @@ function sameAdministrativeHistoryRisks(
   left: readonly AdministrativeHistoryRisk[],
   right: readonly AdministrativeHistoryRisk[],
 ): boolean {
-  return (
-    JSON.stringify(normalizeAdministrativeHistoryRisks(left)) ===
-    JSON.stringify(normalizeAdministrativeHistoryRisks(right))
-  );
+  return !operationStep(
+    { phase: "confirmed" },
+    {
+      type: "history",
+      sameAdministrativePath: true,
+      approved: left,
+      latest: right,
+    },
+  ).rejection;
 }
 
 function formatAdministrativeRecoveryWarning(risks: readonly AdministrativeHistoryRisk[]): string {
@@ -778,10 +868,6 @@ function normalizeInventory(lines: readonly string[]): string[] {
   return [...new Set(lines)].sort();
 }
 
-function sameInventory(left: readonly string[], right: readonly string[]): boolean {
-  return JSON.stringify(normalizeInventory(left)) === JSON.stringify(normalizeInventory(right));
-}
-
 function formatIgnoredDataWarning(ignored: readonly string[]): string {
   if (ignored.length === 0) return "";
   return (
@@ -815,11 +901,25 @@ async function revalidateWorktreeIdentity(
   const latest = (await listWorktrees(pi, ctx.cwd, ctx.signal)).find((record) =>
     pathsEqual(record.path, selected.path),
   );
-  if (!latest) throw new Error(`Worktree ${selected.path} is no longer registered.`);
-  if (!sameWorktreeIdentity(selected, latest)) {
+  const decision = operationStep(
+    { phase: "inspect" },
+    {
+      type: "target",
+      registered: !!latest,
+      sameIdentity: latest ? sameWorktreeIdentity(selected, latest) : false,
+      bare: false,
+      stale: false,
+      exists: true,
+      current: false,
+    },
+  );
+  if (decision.rejection === "unregistered") {
+    throw new Error(`Worktree ${selected.path} is no longer registered.`);
+  }
+  if (decision.rejection === "identity") {
     throw new Error(`Worktree ${selected.path} changed identity. Select it again.`);
   }
-  return latest;
+  return latest!;
 }
 
 async function selectWorktree(

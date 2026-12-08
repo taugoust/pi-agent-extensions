@@ -3,6 +3,7 @@ import { resolve as normalizeTargetPath } from "node:path";
 import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { stripTerminalControls } from "./git.js";
+import { step, type State, type Event } from "./session-machine.js";
 
 export type WorktreeSwitchResult = "switched" | "cancelled" | "failed";
 
@@ -10,9 +11,18 @@ export async function switchToWorktree(
   ctx: ExtensionCommandContext,
   targetPath: string,
 ): Promise<WorktreeSwitchResult> {
+  let state: State = { phase: "idle" };
+  const advance = (event: Event): State => {
+    const result = step(state, event);
+    if (!result.accepted) throw new Error("Invalid workspace switch transition.");
+    state = result.state;
+    return state;
+  };
+  advance({ type: "prepare" });
   let sessionPath: string | undefined;
   try {
     sessionPath = createTargetSession(ctx, targetPath);
+    advance({ type: "prepared", sessionPath });
     const result = await ctx.switchSession(sessionPath, {
       withSession: async (replacementCtx) => {
         replacementCtx.ui.notify(
@@ -21,7 +31,8 @@ export async function switchToWorktree(
         );
       },
     });
-    if (result.cancelled) {
+    const settled = advance({ type: "switch-result", cancelled: result.cancelled });
+    if (settled.phase === "cancelled") {
       ctx.ui.notify(
         stripTerminalControls(
           `Workspace switch was cancelled. The prepared target session was retained at ` +
@@ -33,7 +44,12 @@ export async function switchToWorktree(
     }
     return "switched";
   } catch (error) {
-    const retained = sessionPath ? " The prepared target session was retained." : "";
+    // Notification errors after switching have historically returned failed too.
+    advance({ type: "failed" });
+    const retained =
+      "sessionPath" in state && state.sessionPath
+        ? " The prepared target session was retained."
+        : "";
     const message = stripTerminalControls(
       `Could not switch Pi workspace to ${targetPath}.${retained} The worktree was retained. ` +
         `Retry from /worktree. ${formatError(error)}`,

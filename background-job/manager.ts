@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { step as executionStep } from "./execution-machine.mjs";
+import { step as completionStep } from "./completion-removal-machine.mjs";
 import { retainWatchedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, supervisorAuthenticationHeaders } from "./supervisor-auth.mjs";
@@ -1588,14 +1589,18 @@ export class BackgroundJobManager {
       await this.store.markNotified(id);
       // The snapshot must have started in terminal state. Completion during a
       // running read does not authorize disposal of output we may not have seen.
-      if (
-        record.launch &&
-        !record.metadata.pane &&
-        !record.metadata.infrastructure &&
-        !record.metadata.verification
-      ) {
-        await this.store.markRetrieved(id);
-      }
+      const retrieval = completionStep(
+        { kind: "retention", phase: "unread" },
+        {
+          type: "output-read",
+          terminal: snapshotWasTerminal,
+          launch: !!record.launch,
+          pane: !!record.metadata.pane,
+          infrastructure: !!record.metadata.infrastructure,
+          verification: !!record.metadata.verification,
+        },
+      );
+      if (retrieval.effects.includes("mark-retrieved")) await this.store.markRetrieved(id);
     }
     // Old deletion does not honor Job. Do not return a newly missing job as retained output.
     await this.store.readMetadata(id);
@@ -2108,21 +2113,31 @@ export class BackgroundJobManager {
     // Most records are unread. Avoid serial lock churn on every polling tick;
     // this is only a hint, and the authoritative timestamp is checked below.
     const candidate = await this.store.readRetrieved(id);
-    if (candidate === undefined || now - candidate < retentionMs) return;
+    const hint = completionStep(
+      { kind: "retention", phase: "retrieved" },
+      { type: "retention-due", retrieved: candidate, now, retentionMs },
+    );
+    if (!hint.accepted) return;
     await this.withDestructiveLock(id, async () => {
       const record = await this.get(id);
-      if (
-        !record.result ||
-        !record.launch ||
-        record.metadata.infrastructure ||
-        record.metadata.verification ||
-        record.metadata.observed ||
-        record.metadata.pane
-      )
-        return;
+      // This timestamp must be observed under the destructive lock, not reused from the hint.
       const retrieved = await this.store.readRetrieved(id);
-      if (retrieved === undefined || now - retrieved < retentionMs) return;
-      await this.reapLocked(id);
+      const decision = completionStep(
+        { kind: "retention", phase: "retrieved" },
+        {
+          type: "reap",
+          retrieved,
+          now,
+          retentionMs,
+          terminal: !!record.result,
+          launch: !!record.launch,
+          infrastructure: !!record.metadata.infrastructure,
+          verification: !!record.metadata.verification,
+          observed: !!record.metadata.observed,
+          pane: !!record.metadata.pane,
+        },
+      );
+      if (decision.effects.includes("reap")) await this.reapLocked(id);
     });
   }
 
