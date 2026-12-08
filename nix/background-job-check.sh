@@ -41,6 +41,10 @@ background_sources=(
   execution-start.mjs execution-start.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs
+  completion-manager-machine.mjs completion-manager-machine.test.mjs
+  completion-store-machine.mjs completion-store-machine.test.mjs
+  completion-delivery-machine.mjs completion-delivery-machine.d.mts
+  completion-delivery-machine.test.mjs
   types.ts
   test.mjs streams.test.mjs runner.mjs watch.ts watch-runner.mjs watch.test.mjs watch-job.test.mjs
   external-pane.ts external-pane-reap.test.mjs pane.test.mjs runtime-path.ts
@@ -89,7 +93,10 @@ tsc \
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
 node --test "$outdir/shared/verification-worker.test.js"
 background_tests=(
+  completion-manager-machine.mjs completion-manager-machine.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs
+  completion-delivery-machine.mjs completion-delivery-machine.test.mjs
+  completion-store-machine.mjs completion-store-machine.test.mjs
   execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
   execution-start.mjs execution-start.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
@@ -111,6 +118,9 @@ node --test "$outdir/background-job/execution-control.test.mjs"
 node --test "$outdir/background-job/execution-start.test.mjs"
 node --test "$outdir/background-job/execution-adoption.test.mjs"
 node "$outdir/background-job/completion-removal-machine.test.mjs"
+node "$outdir/background-job/completion-manager-machine.test.mjs"
+node "$outdir/background-job/completion-store-machine.test.mjs"
+node "$outdir/background-job/completion-delivery-machine.test.mjs"
 node --test "$outdir/background-job/pane-read-race.test.js"
 node --test "$outdir/background-job/read-races.test.js"
 node --test "$outdir/background-job/reaped-watch.test.js"
