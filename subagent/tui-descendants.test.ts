@@ -168,7 +168,7 @@ async function runAutoReapTest(f: any, delivered: boolean) {
   f.manager.notifyTerminal(f.groups[0], parent);
   assert.notEqual(f.manager.publication(parent).delivered, undefined);
   assert.equal(f.manager.reapsOnItsOwn("session-0", f.groups[0], parent), true);
-  await f.manager.reapSettledChild("session-0", f.groups[0], parent);
+  await f.manager.refresh("session-0");
   assert.deepEqual(f.reaped, [
     descendants[1].children[0].childId,
     descendants[0].children[0].childId,
