@@ -192,6 +192,7 @@ async function build(root) {
     tmux: await load("tmux.js"),
     watchRunner: await load("watch-runner.mjs"),
     completionRace: await load("completion-race.mjs"),
+    cleanup: await import(pathToFileURL(join(out, "shared/worker-job-cleanup-machine.js")).href),
     native: await import(pathToFileURL(join(out, "subagent/tui-native.js")).href),
     workerTmux: await import(pathToFileURL(join(out, "subagent/tui-worker-tmux.js")).href),
     workerStore: await import(pathToFileURL(join(out, "subagent/tui-worker-store.js")).href),
@@ -547,6 +548,25 @@ async function writer(job) {
   return fd;
 }
 
+async function prepareWorkerReap(t, inst) {
+  const { initial, step, requireCleanup } = t.modules.cleanup;
+  let state = initial("session", inst.sessionId);
+  const release = await inst.controller.prepareReap(async ({ jobs }) => {
+    state = requireCleanup(step(state, { type: "inventory", mode: "reap", records: jobs })).state;
+    state = requireCleanup(step(state, { type: "publish-evidence" })).state;
+    state = requireCleanup(step(state, { type: "evidence-saved" })).state;
+  });
+  const records = await t.manager.sessionInventory(inst.sessionId);
+  state = requireCleanup(
+    step(state, {
+      type: "final-inventory",
+      ids: records.map((record) => record.metadata.id),
+    }),
+  ).state;
+  requireCleanup(step(state, { type: "seal" }));
+  return release;
+}
+
 function closeWriter(job) {
   if (job.writer === undefined) return;
   try {
@@ -796,12 +816,13 @@ const moves = {
   },
 
   // The worker's prepare_reap: its local controller cleans up its jobs, then it exits.
+  // Replay the pure inventory/evidence protocol alongside the real controller below.
   async seal(t, step) {
     const key = attemptKey(step.picks.a);
     const inst = t.instances.get(key);
     if (!inst) return;
     try {
-      await inst.controller.prepareReap(async () => {});
+      await prepareWorkerReap(t, inst);
     } catch (error) {
       const message = String(error?.message ?? error);
       const left = watchesLeftAfterReap(t, inst, message);
@@ -812,7 +833,7 @@ const moves = {
       if (!t.known.has(LEFT_WATCH_RULE)) throw new Refused(LEFT_WATCH_RULE, detail);
       t.noted.push({ rule: LEFT_WATCH_RULE, detail });
       stopWatches(t, left);
-      await refuseSeal(key, () => inst.controller.prepareReap(async () => {}));
+      await refuseSeal(key, () => prepareWorkerReap(t, inst));
     }
     killInstance(t, key);
   },

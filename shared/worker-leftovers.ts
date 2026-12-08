@@ -1,12 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 
-/** The environment variable every worker process and its commands inherit. */
-const WORKER_IDENTITY = "PI_SUBAGENT_ID";
-
-function carriesWorkerIdentity(environ: string, childId: string): boolean {
-  const entry = `${WORKER_IDENTITY}=${childId}\0`;
-  return environ.startsWith(entry) || environ.includes(`\0${entry}`);
-}
+import { initial, step } from "./worker-job-cleanup-machine.ts";
 
 function ownedByThisUser(pid: string, procRoot: string): boolean {
   if (typeof process.getuid !== "function") return false;
@@ -33,16 +27,17 @@ export function workerLeftovers(childId: string, procRoot = "/proc"): number[] {
   } catch {
     return [];
   }
-  const found: number[] = [];
-  for (const pid of entries) {
-    if (!/^\d+$/.test(pid)) continue;
-    if (Number(pid) === process.pid) continue;
-    if (!ownedByThisUser(pid, procRoot)) continue;
-    const environ = readEnviron(pid, procRoot);
-    if (environ === undefined) continue;
-    if (carriesWorkerIdentity(environ, childId)) found.push(Number(pid));
-  }
-  return found;
+  const processes = entries.map((pid) => {
+    const owned = ownedByThisUser(pid, procRoot);
+    return { pid, owned, environ: owned ? readEnviron(pid, procRoot) : undefined };
+  });
+  return step(initial("environment"), {
+    type: "leftovers",
+    childId,
+    stop: false,
+    currentPid: process.pid,
+    processes,
+  }).pids;
 }
 
 /**
@@ -51,7 +46,14 @@ export function workerLeftovers(childId: string, procRoot = "/proc"): number[] {
  * Call this only after the worker's Pi is proven gone. Returns the signalled PIDs.
  */
 export function stopWorkerLeftovers(childId: string, procRoot = "/proc"): number[] {
-  if (!/^subagent-child-[0-9a-f]{24}$/.test(childId)) return [];
+  const validation = step(initial("environment"), {
+    type: "leftovers",
+    childId,
+    stop: true,
+    currentPid: process.pid,
+    processes: [],
+  });
+  if (validation.effect === "skip") return [];
   const stopped: number[] = [];
   for (const pid of workerLeftovers(childId, procRoot)) {
     try {
