@@ -220,6 +220,29 @@ function runtimeRegistry(): RuntimeRegistry {
   return created;
 }
 
+/** Snapshot only logical identities. Controllers remain shell-owned process handles. */
+function runtimeStep(runtime: RuntimeRegistry, event: Event) {
+  const next = step(
+    {
+      pendingLaunches: new Map(
+        [...runtime.pendingLaunches].map(([id, pending]) => [id, pending.sessionId]),
+      ),
+      reaping: new Set(runtime.reaping),
+      reaped: new Set(runtime.reaped),
+    },
+    event,
+  );
+  if (!next.accepted) throw new Error(next.reason);
+  for (const id of runtime.pendingLaunches.keys()) {
+    if (!next.state.pendingLaunches?.has(id)) runtime.pendingLaunches.delete(id);
+  }
+  for (const key of ["reaping", "reaped"] as const) {
+    runtime[key].clear();
+    for (const directory of next.state[key]!) runtime[key].add(directory);
+  }
+  return next.state;
+}
+
 function boundedText(value: unknown, maximum = MAX_BACKGROUND_SUBAGENT_TEXT_BYTES): string {
   const text = typeof value === "string" ? value : value === undefined ? "" : String(value);
   const bytes = Buffer.from(text, "utf8");
@@ -684,11 +707,7 @@ export class BackgroundSubagentManager {
     const current = previous
       .catch(() => undefined)
       .then(() => {
-        if (
-          this.runtime.reaped.has(this.jobDir(record.id)) ||
-          this.runtime.reaping.has(this.jobDir(record.id))
-        )
-          throw new Error(`Reaped or reaping background subagent: ${record.id}`);
+        runtimeStep(this.runtime, { type: "storage-write", directory: this.jobDir(record.id) });
         return writeAtomicBytes(this.statePath(record.id), serializeBoundedState(snapshot));
       });
     this.writeChains.set(record.id, current);
@@ -768,6 +787,7 @@ export class BackgroundSubagentManager {
           : new Error("Background subagent launch cancelled"),
       );
     if (launchSignal) launchSignal.addEventListener("abort", abortPendingLaunch, { once: true });
+    runtimeStep(this.runtime, { type: "pending-admit", id, sessionId });
     this.runtime.controllers.set(id, controller);
     this.runtime.pendingLaunches.set(id, { sessionId, controller });
     const started = step(
@@ -784,7 +804,7 @@ export class BackgroundSubagentManager {
     this.records.set(id, started.state.record!);
     const discardPendingLaunch = async () => {
       launchSignal?.removeEventListener("abort", abortPendingLaunch);
-      this.runtime.pendingLaunches.delete(id);
+      runtimeStep(this.runtime, { type: "pending-release", id });
       this.runtime.controllers.delete(id);
       this.records.delete(id);
       await rm(this.jobDir(id), { recursive: true, force: true }).catch(() => undefined);
@@ -809,7 +829,7 @@ export class BackgroundSubagentManager {
       throw error;
     }
     launchSignal?.removeEventListener("abort", abortPendingLaunch);
-    this.runtime.pendingLaunches.delete(id);
+    runtimeStep(this.runtime, { type: "pending-release", id });
     let execution: Promise<BackgroundSubagentOutcome>;
     try {
       // Enter the runner before returning the launch record. This closes the
@@ -1354,7 +1374,7 @@ export class BackgroundSubagentManager {
     );
     if (!worktrees.accepted) throw new Error(worktrees.reason);
 
-    this.runtime.reaping.add(directory);
+    runtimeStep(this.runtime, { type: "reap-reserve", directory });
     let auditResult: (LegacyWorktreeReapAudit & { auditPath: string }) | undefined;
     try {
       if (optedIn.length) {
@@ -1502,21 +1522,19 @@ export class BackgroundSubagentManager {
       // the retained record or storage. Recheck every destructive authority
       // immediately before deletion, synchronously and without an intervening
       // await; any discrepancy leaves the job storage intact.
-      if (
-        this.records.get(id) !== current ||
-        JSON.stringify(current) !== JSON.stringify(persisted) ||
-        isBackgroundSubagentActive(current) ||
-        this.runtime.controllers.has(id) ||
-        this.runtime.pendingLaunches.has(id) ||
-        this.runtime.flushTimers.has(id) ||
-        this.writeChains.has(id) ||
-        this.runtime.storageReaders.has(directory) ||
-        !this.runtime.reaping.has(directory)
-      ) {
-        throw new Error(
-          "Legacy native state or activity changed during reap. Retained storage was not removed",
-        );
-      }
+      runtimeStep(this.runtime, {
+        type: "reap-revalidate",
+        directory,
+        unchanged:
+          this.records.get(id) === current && JSON.stringify(current) === JSON.stringify(persisted),
+        busy:
+          isBackgroundSubagentActive(current) ||
+          this.runtime.controllers.has(id) ||
+          this.runtime.pendingLaunches.has(id) ||
+          this.runtime.flushTimers.has(id) ||
+          this.writeChains.has(id) ||
+          this.runtime.storageReaders.has(directory),
+      });
       const sameEntry = (
         path: string,
         expected: { dev: number; ino: number },
@@ -1586,7 +1604,7 @@ export class BackgroundSubagentManager {
         );
       // Also repeat the liveness proof after the asynchronous interval.
       verifyExecutorStopped();
-      this.runtime.reaped.add(directory);
+      runtimeStep(this.runtime, { type: "reap-publish", directory });
       for (const file of files) unlinkSync(join(directory, file));
       rmdirSync(directory);
       this.records.delete(id);
@@ -1595,7 +1613,7 @@ export class BackgroundSubagentManager {
       if (auditResult) result.worktreeReapAudit = auditResult;
       return result;
     } finally {
-      this.runtime.reaping.delete(directory);
+      runtimeStep(this.runtime, { type: "reap-release", directory });
     }
   }
 
@@ -1633,15 +1651,16 @@ export class BackgroundSubagentManager {
     const interruptedLaunch = new Error(
       "Background subagent launch was interrupted by extension reload",
     );
-    for (const pending of this.runtime.pendingLaunches.values()) {
-      if (pending.sessionId === sessionId) pending.controller.abort(interruptedLaunch);
+    const selected = runtimeStep(this.runtime, {
+      type: "session-select",
+      sessionId,
+      records: [...this.records.values()],
+      includePending: false,
+    });
+    for (const id of selected.selectedLaunches!) {
+      this.runtime.pendingLaunches.get(id)!.controller.abort(interruptedLaunch);
     }
-    const active = [...this.records.values()].some(
-      (record) =>
-        record.sessionId === sessionId &&
-        !this.runtime.pendingLaunches.has(record.id) &&
-        isBackgroundSubagentActive(record),
-    );
+    const active = selected.selectedJobs!.length > 0;
     this.clearReloadWatchdog(sessionId);
     if (!active) return false;
     const timer = setTimeout(() => {
@@ -1691,14 +1710,16 @@ export class BackgroundSubagentManager {
     const next = step({ session }, { type: "close" });
     if (next.accepted) Object.assign(session, next.state.session);
     this.clearReloadWatchdog(sessionId);
-    for (const pending of this.runtime.pendingLaunches.values()) {
-      if (pending.sessionId === sessionId) pending.controller.abort(reason);
+    const selected = runtimeStep(this.runtime, {
+      type: "session-select",
+      sessionId,
+      records: [...this.records.values()],
+      includePending: true,
+    });
+    for (const id of selected.selectedLaunches!) {
+      this.runtime.pendingLaunches.get(id)!.controller.abort(reason);
     }
-    for (const record of this.records.values()) {
-      if (record.sessionId === sessionId && isBackgroundSubagentActive(record)) {
-        this.runtime.controllers.get(record.id)?.abort(reason);
-      }
-    }
+    for (const id of selected.selectedJobs!) this.runtime.controllers.get(id)?.abort(reason);
   }
 
   async isNotified(id: string): Promise<boolean> {
