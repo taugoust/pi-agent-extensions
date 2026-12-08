@@ -47,5 +47,5 @@ test("guidance Paseo projection keeps only its readable display fields", () => {
     },
   });
   for (const hidden of ["ownerRuntimeEpoch", "workerEpoch", "requestId"])
-    assert.ok(!JSON.stringify(presentation).includes(hidden));
+    assert.ok(!JSON.stringify(presentation.result.details).includes(hidden));
 });

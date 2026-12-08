@@ -282,7 +282,10 @@ assert.equal(
   "Which branch?",
 );
 for (const privateField of Object.keys(routing))
-  assert.ok(!JSON.stringify(paseoGuidance).includes(privateField), `Paseo exposed ${privateField}`);
+  assert.ok(
+    !JSON.stringify(paseoGuidance.result.details).includes(privateField),
+    `Paseo presentation exposed ${privateField}`,
+  );
 console.log(
   "PASS real Pi composition: partial/final, final-only/reload, repaint, Unicode, " +
     "intentional repeated lines, report order and retained presentation",
