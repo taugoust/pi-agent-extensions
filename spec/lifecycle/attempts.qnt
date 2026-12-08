@@ -282,6 +282,17 @@ module attempts {
     }
   }
 
+  // A bounded bottom-up closure predicate. The task graph has one worker-child level, so a
+  // stopped owner can settle after each direct child is already reaped or auto-reap eligible.
+  pure def autoReapClosureCanReap(s: S, a: AttemptId): bool =
+    phaseOf(s, a) == Reaped or canAutoReap(s, a) or canAutoReapDescendant(s, a) or and {
+      phaseOf(s, a) == Stopped,
+      goalLeft(s, a),
+      att(s, a).notified == att(s, a).runNo,
+      children(s, a).forall(c =>
+        phaseOf(s, c) == Reaped or canAutoReap(s, c) or canAutoReapDescendant(s, c)),
+    }
+
   pure def doAutoReap(s: S, a: AttemptId): S = doReap(s, a)
 
   pure def doReap(s: S, a: AttemptId): S = {

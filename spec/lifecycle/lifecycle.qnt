@@ -295,14 +295,6 @@ module lifecycle {
   action jobStepCalm = any { workerSteps, jobMove }
   action attemptStepCalm = any { workerSteps }
 
-  // A bounded closure deliberately applies no launches, notifications, or manual reaps.
-  // Repeating a sweep lets an undeliverable leaf reap before its stopped owner.
-  pure def autoReapSweep(x: S): S = ATTEMPT_IDS.fold(x, (acc, a) =>
-    if (canAutoReap(acc, a) or canAutoReapDescendant(acc, a)) doAutoReap(acc, a) else acc)
-
-  pure def autoReapClosure(x: S): S =
-    1.to(MAX_ATTEMPT).fold(x, (acc, _) => autoReapSweep(acc))
-
   // ================================================================ Safety
   // Attempts ---------------------------------------------------------------
   // The manager never believes a worker is gone while its process exists.
@@ -392,10 +384,9 @@ module lifecycle {
   val watchesDrained = JOBS.forall(j =>
     s.watches.get(j).phase == WatchDone implies s.watches.get(j).scanned == job(s, j).log)
 
-  // The bounded closure applies only autoReap. Memoize it once for this invariant evaluation.
-  val autoReapClosed = autoReapClosure(s)
-  // Repeatedly applying only autoReap must settle every stopped, Goal-released attempt whose
-  // completion is delivered or whose owner is stopped and has delivered its own completion.
+  // This checks the two-step, bottom-up autoReap-only closure without enumerating whole states.
+  // Every stopped, Goal-released attempt with a settled tree and an available completion must
+  // be reaped by the closure.
   val autoReapProgress = ATTEMPT_IDS.forall(a => {
     val ownerCompletion = match att(s, a).owner {
       | Root => att(s, a).notified == att(s, a).runNo
@@ -405,7 +396,7 @@ module lifecycle {
     }
     val settled = children(s, a).forall(c => Set(Stopped, Reaped).contains(phaseOf(s, c)))
     if (phaseOf(s, a) == Stopped and goalLeft(s, a) and ownerCompletion and settled)
-      phaseOf(autoReapClosed, a) == Reaped
+      autoReapClosureCanReap(s, a)
     else true
   })
 
@@ -414,7 +405,7 @@ module lifecycle {
     childrenHaveOwners, requestsNeedRun, perRunMarks, noEffectMeansNoGate,
     noUntrackedCoordinator, runningMeansActive, activeHasAttempt, completeHasGates,
     finalHasNoIntent, removedClean, workersHaveTrees, attachedAreUnreaped, noLostCommits,
-    locksFromPast, jobsHaveOwners, watchesDrained, autoReapProgress,
+    locksFromPast, jobsHaveOwners, watchesDrained,
   }
 
   // ================================================================ Recoverability

@@ -148,12 +148,13 @@ Guard-only snapshots live in `worktreeGuards.qnt` and are not replayed against t
 
 Automatic reap is modeled separately from manual reap. Its `autoReap` move requires both gates from
 the native manager: the worker completion reached its owner, and descendants are reaped. The bounded
-`autoReapClosure` invariant repeatedly applies only automatic-reap moves. It checks stopped,
-Goal-released attempts whose completion is delivered, or whose stopped owner received its own
-completion, and whose descendant tree is settled. A stopped owner may reap a settled descendant
-whose completion was not delivered, then reap itself. The lifecycle differential driver checks the
-pure reducer decision with the model's owner, completion, settlement, active-descendant, and lease
-facts. The focused `TuiNativeManager` integration test covers the wiring through `reapsOnItsOwn` and
+`autoReapProgress` invariant checks a bounded, bottom-up autoReap-only closure. Since this model has
+one worker-child level, it checks that each stopped, Goal-released attempt either meets the autoReap
+gates itself or can after its direct children auto-reap. It never allows manual reap, notifications,
+or new work in this progress check. A stopped owner may reap a settled descendant whose completion
+was not delivered, then reap itself. The lifecycle differential driver checks the pure reducer
+decision with the model's owner, completion, settlement, active-descendant, and lease facts. The
+focused `TuiNativeManager` integration test covers the wiring through `reapsOnItsOwn` and
 `reapSettledChild`. This intentionally keeps the driver headless while testing the native shell path
 separately.
 
