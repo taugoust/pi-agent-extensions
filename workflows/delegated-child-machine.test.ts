@@ -502,13 +502,18 @@ test("snapshot and story observation retain distinct shutdown behavior", () => {
   const retained = observation({ activeGoal: undefined, branch: completion() });
   const snapshot = accept(bound(), { type: "snapshot", observation: retained });
   assert.equal(snapshot.goal?.status, "complete");
-  assert.deepEqual(snapshot.effects, [{ type: "record", at: 12 }]);
+  assert.deepEqual(snapshot.effects, [
+    { type: "record", at: 12 },
+    { type: "tasks", goal: snapshot.goal },
+  ]);
   assert.equal(accept(initial(), { type: "snapshot", observation: retained }).goal, undefined);
   const noTime = completion();
   noTime[3].data!.endedAt = undefined;
   assert.deepEqual(
-    accept(bound(), { type: "snapshot", observation: { ...retained, branch: noTime } }).effects,
-    [],
+    accept(bound(), { type: "snapshot", observation: { ...retained, branch: noTime } }).effects.map(
+      (effect) => effect.type,
+    ),
+    ["tasks"],
   );
   assert.equal(
     accept(bound(), { type: "snapshot", observation: observation() }).completed,
@@ -518,11 +523,66 @@ test("snapshot and story observation retain distinct shutdown behavior", () => {
   assert.equal(closed.phase, "closed");
   assert.equal(accept(closed, { type: "shutdown" }).state.phase, "closed");
   reject(closed, { type: "snapshot", observation: retained }, "stale");
-  assert.equal(accept(closed, { type: "story", observation: retained }).goal?.status, "complete");
+  const story = accept(closed, { type: "story", observation: retained, at: 12 });
+  assert.equal(story.goal?.status, "complete");
+  assert.deepEqual(story.effects, [{ type: "observe", goal: story.goal, at: 12 }]);
   assert.equal(
     accept(initial(), { type: "story", observation: observation({ activeGoal: undefined }) }).goal,
     undefined,
   );
+});
+
+test("snapshot views select only matching terminal evidence and normalize optional fields", () => {
+  assert.equal(accept(bound(), { type: "view", tasks: [] }).view, null);
+  const view = (overrides = {}) =>
+    accept(bound(), {
+      type: "view",
+      goal,
+      tasks: entry.tasks as any,
+      ...overrides,
+    }).view!;
+  assert.deepEqual(view(), {
+    status: "paused",
+    tasks: entry.tasks,
+    tokensUsed: 0,
+    automaticTurns: 0,
+    noProgressTurns: 0,
+    summary: null,
+    waiting: null,
+    prs: [],
+    checks: [],
+    diagnostics: { waitDeadline: null, lastTaskUpdateAt: null, lastWake: null, lastBlocker: null },
+  });
+  assert.equal(
+    view({ terminal: { goalId: id, summary: "Summary", reason: "Reason" } }).summary,
+    "Summary",
+  );
+  assert.equal(view({ terminal: { goalId: id, reason: "Reason" } }).summary, "Reason");
+  assert.equal(view({ terminal: { goalId: "foreign", summary: "Foreign" } }).summary, null);
+  assert.equal(view({ terminal: { goalId: id } }).summary, null);
+  assert.equal(
+    view({ completed: { summary: "Completed" }, terminal: { goalId: id, summary: "Terminal" } })
+      .summary,
+    "Completed",
+  );
+  const details = {
+    ...goal,
+    waiting: { reason: "waiting", resumeAt: 12 },
+    lastTaskUpdateAt: 5,
+    lastWake: { at: 1 },
+    lastBlocker: { at: 2 },
+    prs: [1],
+    checks: [2],
+  };
+  assert.deepEqual(view({ goal: details }).diagnostics, {
+    waitDeadline: 12,
+    lastTaskUpdateAt: 5,
+    lastWake: details.lastWake,
+    lastBlocker: details.lastBlocker,
+  });
+  assert.deepEqual(view({ goal: details }).prs, [1]);
+  assert.deepEqual(view({ goal: details }).checks, [2]);
+  assert.equal(view({ goal: details }).waiting, "waiting");
 });
 
 test("context updates and activation liveness checks do not transfer session ownership", () => {

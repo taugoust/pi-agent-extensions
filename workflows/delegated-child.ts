@@ -36,6 +36,7 @@ export function createDelegatedChildGoalService(
     const result = step(state, event);
     state = result.state;
     if ("rejection" in result) throw new Error(result.message);
+    let tasks: ReturnType<typeof readGoalTasks> = [];
     for (const effect of result.effects) {
       switch (effect.type) {
         case "recorder":
@@ -57,41 +58,34 @@ export function createDelegatedChildGoalService(
         case "record":
           recordState(effect.at);
           break;
+        case "observe":
+          recorder?.observe(
+            { status: effect.goal.status, tasks: readGoalTasks(ctx, effect.goal) },
+            effect.at,
+          );
+          break;
+        case "tasks":
+          tasks = readGoalTasks(ctx, effect.goal);
+          break;
       }
     }
-    return result;
+    return { ...result, tasks };
   }
   function recordState(at?: number) {
-    const { goal } = send({ type: "story", observation: observation() });
-    if (goal) recorder?.observe({ status: goal.status, tasks: readGoalTasks(ctx, goal) }, at);
+    send({ type: "story", observation: observation(), at });
   }
   // Upgrade an existing paused binding before any authenticated Resume can run.
   send({ type: "restore", observation: observation() });
 
   function snapshot() {
-    const { goal, completed } = send({ type: "snapshot", observation: observation() });
-    const terminal = runtime.snapshotSettingsApplicationState().terminalDetails;
-    const terminalSummary =
-      terminal?.goalId === goal?.id ? (terminal?.summary ?? terminal?.reason ?? null) : null;
-    const goalView = goal
-      ? {
-          status: goal.status,
-          tasks: readGoalTasks(ctx, goal),
-          tokensUsed: goal.tokensUsed,
-          automaticTurns: goal.automaticModelTurns,
-          noProgressTurns: goal.toolFreeRepeatCount,
-          summary: completed?.summary ?? terminalSummary,
-          waiting: goal.waiting?.reason ?? null,
-          prs: goal.prs ?? [],
-          checks: goal.checks ?? [],
-          diagnostics: {
-            waitDeadline: goal.waiting?.resumeAt ?? null,
-            lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
-            lastWake: goal.lastWake ?? null,
-            lastBlocker: goal.lastBlocker ?? null,
-          },
-        }
-      : null;
+    const { goal, completed, tasks } = send({ type: "snapshot", observation: observation() });
+    const { view } = send({
+      type: "view",
+      goal,
+      completed,
+      tasks,
+      terminal: runtime.snapshotSettingsApplicationState().terminalDetails,
+    });
     return {
       entryId: state.binding ?? null,
       childGoalId: goal?.id ?? null,
@@ -101,7 +95,7 @@ export function createDelegatedChildGoalService(
       limits: { ...runtime.continuationLimits },
       policyRevision: runtime.policyRevision,
       tokenBudget: goal?.tokenBudget ?? null,
-      goal: goalView,
+      goal: view!,
     };
   }
   function serial<T>(fn: () => Promise<T> | T): Promise<T> {

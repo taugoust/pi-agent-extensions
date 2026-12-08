@@ -30,10 +30,17 @@ export type Observation = {
   policyRevision: number;
 };
 type Expected = { entryId: string; childGoalId: string; activationId: string };
+type ViewInput = {
+  goal?: Goal;
+  completed?: { summary: string };
+  tasks: Goal["tasks"];
+  terminal?: { goalId: string; summary?: string; reason?: string };
+};
 export type Event =
   | { type: "restore"; observation: Observation }
   | { type: "current" | "snapshot" | "activity"; observation: Observation; expected?: Expected }
-  | { type: "story"; observation: Observation }
+  | { type: "story"; observation: Observation; at?: number }
+  | ({ type: "view" } & ViewInput)
   | {
       type: "bootstrap";
       observation: Observation;
@@ -72,7 +79,9 @@ export type Effect =
   | { type: "binding"; goalId?: string; progressId: string }
   | { type: "limits"; limits: Limits }
   | { type: "pause" }
-  | { type: "record"; at: number };
+  | { type: "record"; at: number }
+  | { type: "observe"; goal: Goal; at?: number }
+  | { type: "tasks"; goal: Goal };
 export type Rejection =
   | "stale"
   | "ownership"
@@ -101,6 +110,7 @@ export type Result =
       goal?: Goal;
       completed?: ReturnType<typeof retainedGoalCompletion>;
       allowed?: boolean;
+      view?: ReturnType<typeof goalView>;
     };
 export function initialState(sessionId: string, limits: Limits): State {
   return { sessionId, phase: "unbound", confirmedLimits: { ...limits } };
@@ -153,6 +163,29 @@ function bindProgress(state: State, goal: Goal): Result {
     effects: state.progressId ? [] : [{ type: "binding", goalId: state.binding, progressId }],
   };
 }
+function goalView({ goal, completed, terminal, tasks }: ViewInput) {
+  const terminalSummary =
+    terminal?.goalId === goal?.id ? (terminal?.summary ?? terminal?.reason ?? null) : null;
+  return goal
+    ? {
+        status: goal.status,
+        tasks,
+        tokensUsed: goal.tokensUsed,
+        automaticTurns: goal.automaticModelTurns,
+        noProgressTurns: goal.toolFreeRepeatCount,
+        summary: completed?.summary ?? terminalSummary,
+        waiting: goal.waiting?.reason ?? null,
+        prs: goal.prs ?? [],
+        checks: goal.checks ?? [],
+        diagnostics: {
+          waitDeadline: goal.waiting?.resumeAt ?? null,
+          lastTaskUpdateAt: goal.lastTaskUpdateAt ?? null,
+          lastWake: goal.lastWake ?? null,
+          lastBlocker: goal.lastBlocker ?? null,
+        },
+      }
+    : null;
+}
 /** Pure binding authority. Command serialization and all runtime effects stay in the shell. */
 export function step(state: State, event: Event): Result {
   const accept = (next = state, effects: Effect[] = []): Result => ({ state: next, effects });
@@ -195,8 +228,16 @@ export function step(state: State, event: Event): Result {
       return { ...accept(), allowed: state.phase !== "closed" };
     case "confirmed-limits":
       return accept(state, [{ type: "limits", limits: state.confirmedLimits }]);
-    case "story":
-      return { state, effects: [], ...projection(state, event.observation) };
+    case "view":
+      return { state, effects: [], view: goalView(event) };
+    case "story": {
+      const projected = projection(state, event.observation);
+      return {
+        state,
+        ...projected,
+        effects: projected.goal ? [{ type: "observe", goal: projected.goal, at: event.at }] : [],
+      };
+    }
     case "bound":
       return accept(
         { ...state, binding: event.entryId, phase: "activating", activatedGoalId: undefined },
@@ -249,10 +290,12 @@ export function step(state: State, event: Event): Result {
         state: observed,
         goal,
         completed,
-        effects:
-          completed && Number.isSafeInteger(completed.endedAt)
-            ? [{ type: "record", at: completed.endedAt }]
-            : [],
+        effects: [
+          ...(completed && Number.isSafeInteger(completed.endedAt)
+            ? [{ type: "record" as const, at: completed.endedAt }]
+            : []),
+          ...(goal ? [{ type: "tasks" as const, goal }] : []),
+        ],
       };
     case "bootstrap":
       if (state.binding && state.binding !== event.entryId)
