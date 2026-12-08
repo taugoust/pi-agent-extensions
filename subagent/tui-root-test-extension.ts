@@ -134,13 +134,18 @@ export default function rootTest(pi: ExtensionAPI) {
         const group = value.details.group;
         const status = group?.status ?? value.details.status;
         const terminal = ["completed", "failed", "cancelled"].includes(status);
-        const children = (group?.children ?? []).map((child: any) => {
-          let sequence: number | undefined;
-          if (child.runtime?.sessionFile) {
-            sequence = new TuiWorkerStore(dirname(child.runtime.sessionFile)).readState().sequence;
-          }
-          return [child.child_id, child.status, child.attempt, sequence];
-        });
+        const children = await Promise.all(
+          (group?.children ?? []).map(async (child: any) => {
+            let sequence: number | undefined;
+            let sessionBytes: number | undefined;
+            if (child.runtime?.sessionFile) {
+              sequence = new TuiWorkerStore(dirname(child.runtime.sessionFile)).readState()
+                .sequence;
+              sessionBytes = (await lstat(child.runtime.sessionFile).catch(() => undefined))?.size;
+            }
+            return [child.child_id, child.status, child.attempt, sequence, sessionBytes];
+          }),
+        );
         return { value, terminal, progress: JSON.stringify([status, children]) };
       },
     });

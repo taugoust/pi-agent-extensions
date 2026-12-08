@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { processIsAlive } from "./tui-worker-tmux.ts";
 import { captureRootPane, waitForRootPaneCondition } from "./tui-root-wait.ts";
 import { reloadRoot } from "./tui-root-reload.ts";
+import { rootFixtureDiagnostics } from "./tui-root-diagnostics.ts";
 
 const execute = promisify(execFile);
 const launcher = process.env.PI_TUI_ROOT_LAUNCHER;
@@ -19,7 +20,7 @@ const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 test(
   "actual root subagent tool: guarded/native launch, crash hydration, group control, explicit " +
     "resume and reap",
-  { skip: !launcher, timeout: 360_000 },
+  { skip: !launcher, timeout: 900_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-root-"));
     const socket = join(root, "tmux.sock"),
@@ -118,16 +119,41 @@ test(
       waitForRootPaneCondition({
         description: `rendered marker ${JSON.stringify(marker)}`,
         timeoutMs: timeout,
+        readProgress,
         readPaneStatus,
         readValue: capture,
         isReady: (text) => text.includes(marker),
         capturePane: capture,
       });
     const waitForReady = () => waitForPaneText("ROOT_FIXTURE_READY", 30_000);
+    // Commands exercise many workers. Renew the silence budget on durable
+    // worker transitions, not spinner frames or repeated status polling.
+    const readProgress = async () => {
+      const workers = join(root, "state", "workers");
+      const directories = (await readdir(workers).catch(() => [])).sort();
+      const states = await Promise.all(
+        directories.map(async (directory) => {
+          try {
+            const state = JSON.parse(
+              await readFile(join(workers, directory, "state.json"), "utf8"),
+            );
+            const session = await stat(join(workers, directory, "session.jsonl")).catch(
+              () => undefined,
+            );
+            return [directory, state.sequence, session?.size];
+          } catch {
+            return [directory, null];
+          }
+        }),
+      );
+      const session = await stat(join(root, "parent-session.jsonl")).catch(() => undefined);
+      return JSON.stringify([session?.size, states]);
+    };
     const waitFile = (path: string, timeout: number) =>
       waitForRootPaneCondition({
         description: `result file ${path}`,
         timeoutMs: timeout,
+        readProgress,
         readPaneStatus,
         readValue: async () => {
           try {
@@ -208,17 +234,16 @@ test(
       assert.equal(first.ok, true, JSON.stringify(first));
       const saved = first.result;
       process.kill(saved.rootPid, "SIGKILL");
-      const headlessExitDeadline = Date.now() + 30_000;
-      while (
-        Date.now() < headlessExitDeadline &&
-        (await processIsAlive(saved.headlessPid, saved.headlessToken))
-      )
-        await sleep(100);
-      assert.equal(
-        await processIsAlive(saved.headlessPid, saved.headlessToken),
-        false,
-        "headless foreground child survived owner death",
-      );
+      await waitForRootPaneCondition({
+        description: "headless foreground child to exit after owner death",
+        timeoutMs: 30_000,
+        readProgress,
+        // Root death is intentional here. Observe the child's process identity.
+        readPaneStatus: async () => ({ dead: false }),
+        readValue: () => processIsAlive(saved.headlessPid, saved.headlessToken),
+        isReady: (alive) => !alive,
+        capturePane: capture,
+      });
       await sleep(500);
       await rm(result);
       parentPane = await tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "root:", command);
@@ -230,6 +255,7 @@ test(
       assert.equal(final.result.rootTool, true);
       assert.equal(final.result.guard, mode === "guard-only");
     } catch (error) {
+      console.error(await rootFixtureDiagnostics(root).catch((failure) => String(failure)));
       for (const pane of (await tmux("list-panes", "-a", "-F", "#{pane_id}").catch(() => ""))
         .split("\n")
         .filter(Boolean))

@@ -61,6 +61,7 @@ test("observe excludes reaped and pending children and selects failure retry", (
   allowed("observe", {});
   refused("observe", { reaped: true });
   refused("observe", { pending: true });
+  refused("observe", { skippedUnstarted: true });
   assert.equal(
     step(
       {},
