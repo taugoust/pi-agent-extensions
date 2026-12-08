@@ -1,5 +1,11 @@
 import { constants } from "node:fs";
 import {
+  initialState as initialReaderGate,
+  step as readerGateStep,
+  type State as ReaderGateState,
+  type Event as ReaderGateEvent,
+} from "./reader-gate-machine.ts";
+import {
   step as lockStep,
   ownerIsDead,
   type State as LockState,
@@ -117,10 +123,7 @@ const REMOVAL_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const TOMBSTONE = /^(job-[0-9a-f]{24})\.removing-[0-9]+(?:-[a-f0-9]{16})?$/;
 
 type ReaderGate = {
-  count: number;
-  waiting: number;
-  removals: number;
-  closing: boolean;
+  state: ReaderGateState;
   idle?: () => void;
   waitingIdle?: () => void;
   open: (() => void)[];
@@ -812,10 +815,7 @@ export class JobStore {
     let gate = activeReaders.get(key);
     if (!gate) {
       gate = {
-        count: 0,
-        waiting: 0,
-        removals: 0,
-        closing: false,
+        state: initialReaderGate(),
         open: [],
         removeTail: Promise.resolve(),
       };
@@ -824,27 +824,41 @@ export class JobStore {
     return gate;
   }
 
+  private stepReaderGate(id: string, gate: ReaderGate, event: ReaderGateEvent) {
+    const result = readerGateStep(gate.state, event);
+    if (!result.accepted) throw new Error("Invalid reader gate transition");
+    gate.state = result.state;
+    for (const effect of result.effects) {
+      switch (effect) {
+        case "wake-idle":
+          gate.idle?.();
+          break;
+        case "wake-waiting-idle":
+          gate.waitingIdle?.();
+          break;
+        case "wake-open":
+          for (const open of gate.open.splice(0)) open();
+          break;
+        case "forget":
+          activeReaders.delete(this.path(id, "metadata.json"));
+      }
+    }
+    return result.effects;
+  }
+
   async withReader<T>(id: string, operation: () => Promise<T>): Promise<T> {
     const gate = this.readerGate(id);
-    while (gate.closing) {
-      gate.waiting++;
+    while (this.stepReaderGate(id, gate, { type: "reader-enter" }).includes("wait-open")) {
       try {
         await new Promise<void>((resolve) => gate.open.push(resolve));
       } finally {
-        gate.waiting--;
-        if (gate.waiting === 0) gate.waitingIdle?.();
+        this.stepReaderGate(id, gate, { type: "reader-woke" });
       }
     }
-    gate.count++;
     try {
       return await operation();
     } finally {
-      gate.count--;
-      if (gate.count === 0) {
-        gate.idle?.();
-        if (!gate.closing && gate.waiting === 0 && gate.removals === 0)
-          activeReaders.delete(this.path(id, "metadata.json"));
-      }
+      this.stepReaderGate(id, gate, { type: "reader-leave" });
     }
   }
 
@@ -852,37 +866,36 @@ export class JobStore {
     const gate = this.readerGate(id);
     let release!: () => void;
     const previous = gate.removeTail;
-    gate.removals++;
-    gate.removeTail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const queued = this.stepReaderGate(id, gate, { type: "removal-enqueue" });
+    if (queued.includes("append-tail")) {
+      gate.removeTail = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
     await previous;
-    gate.closing = true;
+    const entered = this.stepReaderGate(id, gate, { type: "removal-enter" });
     try {
-      if (gate.count > 0) {
+      if (entered.includes("wait-readers")) {
         await new Promise<void>((resolve) => {
           gate.idle = resolve;
         });
       }
       return await operation();
     } finally {
-      gate.closing = false;
-      gate.removals--;
-      const hadWaitingReaders = gate.waiting > 0;
-      for (const open of gate.open.splice(0)) open();
-      if (hadWaitingReaders) {
+      const left = this.stepReaderGate(id, gate, { type: "removal-leave" });
+      if (left.includes("wait-waiters")) {
         await new Promise<void>((resolve) => {
           gate.waitingIdle = resolve;
         });
-        if (gate.count > 0) {
+        const drained = this.stepReaderGate(id, gate, { type: "waiters-drained" });
+        if (drained.includes("wait-readers")) {
           await new Promise<void>((resolve) => {
             gate.idle = resolve;
           });
         }
       }
-      release();
-      if (gate.count === 0 && gate.waiting === 0 && gate.removals === 0)
-        activeReaders.delete(this.path(id, "metadata.json"));
+      const released = this.stepReaderGate(id, gate, { type: "removal-release" });
+      if (released.includes("release-tail")) release();
     }
   }
 
