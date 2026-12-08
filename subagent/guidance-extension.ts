@@ -139,7 +139,10 @@ export function installGuidance(
     renderResult(result: any, options: any, theme: any) {
       if (result.isError) {
         const error = result.content?.find((part: any) => part.type === "text")?.text;
-        return new Text(error || "Guidance request failed", 0, 0);
+        const summary = String(error || "Guidance request failed")
+          .split(/\r?\n/, 1)[0]
+          .slice(0, 200);
+        return new Text(summary, 0, 0);
       }
       const presentation = result.details?.guidance_presentation;
       if (!presentation) return new Text("Guidance result unavailable", 0, 0);
