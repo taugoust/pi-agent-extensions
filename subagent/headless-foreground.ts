@@ -1,4 +1,18 @@
 import { resultPage } from "./result-page.ts";
+import { step as deliveryStep, type State as DeliveryState } from "./headless-delivery-machine.ts";
+import {
+  step as admissionStep,
+  initial as initialAdmissionState,
+} from "./headless-admission-machine.ts";
+import {
+  step as identityStep,
+  type Identity as HeadlessIdentity,
+} from "./headless-identity-machine.ts";
+import {
+  initial as initialConcurrency,
+  step as concurrencyStep,
+  type Event as ConcurrencyEvent,
+} from "./headless-concurrency-machine.ts";
 import { step as groupStep, initial as initialGroupSchedule } from "./headless-group-machine.ts";
 import { step as ownerStep, type OwnerState, type OwnerEvent } from "./headless-owner-machine.ts";
 import {
@@ -114,7 +128,19 @@ import {
   type Event as HeadlessLaunchEvent,
   type State as HeadlessLaunchState,
 } from "./headless-launch-machine.ts";
+import {
+  active as headlessChildActive,
+  pendingState as pendingChildState,
+  step as childMachineStep,
+  type Decision as HeadlessChildDecision,
+  type Event as HeadlessChildEvent,
+  type State as HeadlessChildState,
+} from "./headless-child-machine.ts";
 import { step as launchCommitStep } from "./launch-commit-machine.ts";
+import {
+  initial as initialHeadlessControl,
+  step as headlessControlStep,
+} from "./headless-control-machine.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
 
@@ -212,9 +238,77 @@ type Group = {
   launcher: string;
   children: Child[];
 };
+function headlessChildTransition(
+  child: Child | undefined,
+  event: HeadlessChildEvent,
+  group?: Group,
+) {
+  const state: HeadlessChildState = {
+    status: child?.status ?? "pending",
+    started: child?.started ?? false,
+    launching: child?.launching === true || child?.launch?.rec === "launching",
+    reaped: child?.reaped === true,
+    workerAlive: child?.workerAlive,
+    stopRequested: child?.stopRequested,
+    initialPromptDispatching: child?.initialPromptDispatching,
+    report: child?.report,
+    outcome: child?.outcome,
+    error: child?.error,
+    requiresCompaction: child?.requiresCompaction,
+    guidanceCompletion: group?.guidanceCompletion,
+  };
+  return childMachineStep(state, event);
+}
+
+function reduceHeadlessChild(
+  child: Child | undefined,
+  event: HeadlessChildEvent,
+  group?: Group,
+): HeadlessChildDecision | undefined {
+  const result = headlessChildTransition(child, event, group);
+  if (!result.accepted) throw new Error(`Headless child transition rejected: ${result.reason}`);
+  if (child)
+    Object.assign(child, {
+      status: result.state.status,
+      launching: result.state.launching,
+      workerAlive: result.state.workerAlive,
+      stopRequested: result.state.stopRequested,
+      initialPromptDispatching: result.state.initialPromptDispatching,
+      report: result.state.report,
+      outcome: result.state.outcome,
+      error: result.state.error,
+      requiresCompaction: result.state.requiresCompaction,
+    });
+  if (group && result.state.guidanceCompletion !== undefined)
+    group.guidanceCompletion = result.state.guidanceCompletion;
+  return result.decision;
+}
+
+function observationIsCurrent(
+  child: Child,
+  generation: number,
+  currentGeneration: number,
+): boolean {
+  const result = childMachineStep(
+    {
+      status: child.status,
+      started: child.started,
+      launching: child.launching === true || child.launch?.rec === "launching",
+      reaped: child.reaped === true,
+    },
+    {
+      type: "observation-current",
+      child: child.childId,
+      generation,
+      currentChild: child.childId,
+      currentGeneration,
+    },
+  );
+  return result.accepted;
+}
+
 type Disposition = "native" | "guard-only" | "full" | "unavailable";
-const active = (c: Child) =>
-  ["pending", "running", "waiting-input", "waiting-permission"].includes(c.status);
+const active = (child: Pick<Child, "status">) => headlessChildActive(child);
 function unfinishedRun(state: WorkerState): boolean {
   if (state.active) return true;
   return Object.entries(state.receipts).some(([key, { response }]) => {
@@ -385,16 +479,34 @@ export class HeadlessForegroundManager {
   }
   private ownerToken?: string;
   private closed = false;
-  private reapReserved = false;
+  private concurrency = initialConcurrency();
+  private concurrencyTransition(event: ConcurrencyEvent) {
+    const result = concurrencyStep(this.concurrency, event);
+    this.concurrency = result.state;
+    return result;
+  }
+  private get reapReserved() {
+    return this.concurrency.reapReserved;
+  }
+  private get activeLaunches() {
+    return new Set(this.concurrency.launches as readonly Promise<unknown>[]);
+  }
+  private get inFlight() {
+    return new Set(this.concurrency.executions as readonly Promise<unknown>[]);
+  }
+  private get resuming() {
+    return new Set(this.concurrency.resumes);
+  }
   private ownerLock?: string;
   private shutdownPromise?: Promise<void>;
   private ownerHandoverTimeoutMs = 5000;
-  private queue: Promise<unknown> = Promise.resolve();
-  private inFlight = new Set<Promise<unknown>>();
-  private activeLaunches = new Set<Promise<unknown>>();
+  private get queue(): Promise<unknown> {
+    return (this.concurrency.serial as Promise<unknown> | undefined) ?? Promise.resolve();
+  }
   private observerTimer?: ReturnType<typeof setInterval>;
-  private observerFlight?: Promise<void>;
-  private observeFlights = new Map<string, Promise<void>>();
+  private get observerFlight(): Promise<void> | undefined {
+    return this.concurrency.refresh as Promise<void> | undefined;
+  }
   private failingLaunches = new WeakSet<Child>();
   private launchPolicies = new Map<string, HeadlessLaunchState>();
   private launchTransition(child: Child, event: HeadlessLaunchEvent) {
@@ -417,8 +529,7 @@ export class HeadlessForegroundManager {
     this.launchPolicies.set(child.childId, result.state);
     return result.decision;
   }
-  private generations = new Map<string, number>();
-  private resuming = new Set<string>();
+
   private readonly extension = fileURLToPath(new URL("./tui-worker-extension.ts", import.meta.url));
   private disposition: () => Disposition;
   private ready: () => boolean;
@@ -508,7 +619,7 @@ export class HeadlessForegroundManager {
   }
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.queue.catch(() => undefined).then(fn);
-    this.queue = next;
+    this.concurrencyTransition({ type: "serial-enqueued", handle: next });
     return next;
   }
   activate(owner: string): void | Promise<void> {
@@ -570,17 +681,22 @@ export class HeadlessForegroundManager {
     void this.refresh(owner).catch(() => undefined);
   }
   private async awaitOwnerShutdown(owner: string, closing: Promise<void>): Promise<void> {
+    const handover = admissionStep(initialAdmissionState(), {
+      type: "owner-handover",
+      previousOwnerClosing: true,
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        closing,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error("Previous headless owner is still closing")),
-            this.ownerHandoverTimeoutMs,
-          );
-        }),
-      ]);
+      if (handover.decision === "wait-predecessor")
+        await Promise.race([
+          closing,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("Previous headless owner is still closing")),
+              this.ownerHandoverTimeoutMs,
+            );
+          }),
+        ]);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -589,16 +705,17 @@ export class HeadlessForegroundManager {
     await this.activate(owner);
   }
   private generation(child: Child): number {
-    return this.generations.get(child.childId) ?? 0;
+    return this.concurrencyTransition({ type: "generation", child: child.childId, bump: false })
+      .value as number;
   }
   private bumpGeneration(child: Child): number {
-    const next = this.generation(child) + 1;
-    this.generations.set(child.childId, next);
-    return next;
+    return this.concurrencyTransition({ type: "generation", child: child.childId, bump: true })
+      .value as number;
   }
   private async refresh(owner: string): Promise<void> {
-    if (this.closed) return;
-    if (this.observerFlight) return this.observerFlight;
+    const admission = this.concurrencyTransition({ type: "refresh-admit", closed: this.closed });
+    if (admission.rejection) return;
+    if (admission.value) return admission.value as Promise<void>;
     const flight = Promise.all(
       [...this.groups.values()]
         .filter((group) => group.owner === owner)
@@ -607,11 +724,11 @@ export class HeadlessForegroundManager {
       for (const group of this.groups.values())
         if (group.owner === owner) this.notifyCompletion(group);
     });
-    this.observerFlight = flight;
+    this.concurrencyTransition({ type: "refresh-started", handle: flight });
     try {
       await flight;
     } finally {
-      if (this.observerFlight === flight) this.observerFlight = undefined;
+      this.concurrencyTransition({ type: "refresh-finished", handle: flight });
     }
   }
   private processToken(pid: number): string | undefined {
@@ -697,6 +814,20 @@ export class HeadlessForegroundManager {
       child.spec.displayName ?? canonicalSubagentName(child.spec.task, undefined, child.spec.name)
     );
   }
+  private childIdentity(group: Group, child: Child): HeadlessIdentity {
+    return {
+      execution: "rpc-headless",
+      taskId: child.taskId,
+      childId: child.childId,
+      ownerSessionId: group.owner,
+      groupId: group.id,
+      attempt: child.attempt,
+      ownerToken: group.ownerToken,
+      activityCwd: child.activityCwd,
+      cleanupWorktreesOnReap: child.spec.cleanupWorktreesOnReap,
+      automaticWorktrees: child.spec.automaticWorktrees,
+    };
+  }
   private manifest(child: Child): HeadlessWorkerManifest | undefined {
     try {
       const group = [...this.groups.values()].find((candidate) =>
@@ -704,25 +835,22 @@ export class HeadlessForegroundManager {
       );
       if (!group) throw new Error("Headless worker has no owned group record");
       const manifest = new TuiWorkerStore(child.directory).readManifest();
-      if (
-        manifest.execution !== "rpc-headless" ||
-        manifest.taskId !== child.taskId ||
-        manifest.childId !== child.childId ||
-        manifest.ownerSessionId !== group.owner ||
-        manifest.groupId !== group.id ||
-        manifest.attempt !== child.attempt ||
-        manifest.foregroundOwner?.token !== group.ownerToken
-      )
-        throw new Error("Headless worker identity mismatch");
-      if (child.activityCwd !== undefined && manifest.activityCwd !== child.activityCwd)
-        throw new Error("Headless worker launch-time checkout identity mismatch");
-      if (
-        (manifest.cleanupWorktreesOnReap === true) !==
-        (child.spec.cleanupWorktreesOnReap === true)
-      )
-        throw new Error("Headless worker trusted reap policy mismatch");
-      if ((manifest.automaticWorktrees === true) !== (child.spec.automaticWorktrees === true))
-        throw new Error("Headless worker trusted automatic worktree policy mismatch");
+      const validation = identityStep(
+        { expected: this.childIdentity(group, child) },
+        {
+          type: "manifest",
+          observed: { ...manifest, ownerToken: manifest.foregroundOwner?.token },
+        },
+      );
+      if (validation.rejection) {
+        const errors = {
+          identity: "Headless worker identity mismatch",
+          checkout: "Headless worker launch-time checkout identity mismatch",
+          "cleanup-policy": "Headless worker trusted reap policy mismatch",
+          "automatic-policy": "Headless worker trusted automatic worktree policy mismatch",
+        };
+        throw new Error(errors[validation.rejection as keyof typeof errors]);
+      }
       return manifest;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
@@ -743,18 +871,40 @@ export class HeadlessForegroundManager {
     );
     if (!group || !child) throw new Error("Foreground task does not belong to this Pi session");
     const manifest = this.manifest(child);
-    if (!manifest || manifest.workerEpoch !== target.workerEpoch)
+    if (
+      !manifest ||
+      identityStep(
+        {
+          expected: {
+            ...this.childIdentity(group, child),
+            workerEpoch: manifest.workerEpoch,
+          },
+        },
+        { type: "target", owner, ...target },
+      ).rejection
+    )
       throw new Error("Stale foreground worker epoch");
     return { group, child, manifest };
   }
   private liveOperatorMode(owner: string): boolean {
     const service = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
-    if (service?.version !== 1 || typeof service.status !== "function")
+    const authority = { operatorOwner: owner };
+    if (
+      identityStep(authority, {
+        type: "operator-service",
+        version: service?.version,
+        hasStatus: typeof service?.status === "function",
+      }).rejection
+    )
       throw new Error("Live parent operator authority unavailable");
     const status = service.status(owner);
-    if (status?.sessionId !== owner || typeof status.enabled !== "boolean")
-      throw new Error("Invalid live parent operator mode");
-    return status.enabled;
+    const observed = identityStep(authority, {
+      type: "operator-mode",
+      sessionId: status?.sessionId,
+      enabled: status?.enabled,
+    });
+    if (observed.rejection) throw new Error("Invalid live parent operator mode");
+    return observed.enabled!;
   }
   private async launchWorker(
     group: Group,
@@ -786,7 +936,7 @@ export class HeadlessForegroundManager {
       if (contractDecision !== "launch")
         throw new Error("Headless launch contract was not authorized");
       const store = new TuiWorkerStore(child.directory, true);
-      child.launching = true;
+      reduceHeadlessChild(child, { type: "launch-preparing" });
       child.updatedAt = new Date().toISOString();
       this.persist(group);
       const launcher = await import("node:fs/promises").then((fs) =>
@@ -993,7 +1143,7 @@ export class HeadlessForegroundManager {
           canonicalSubagentName(child.spec.task, undefined, child.spec.name),
       );
       protocol.completed("nameClaimed");
-      child.launching = false;
+      reduceHeadlessChild(child, { type: "launch-settled" });
       protocol.authorize("intentSaved");
       atomicPrivateJson(store.path("launch-intent.json"), {
         groupId: group.id,
@@ -1008,8 +1158,11 @@ export class HeadlessForegroundManager {
         fs.writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 }),
       );
       protocol.completed("gateReleased");
-      if (!child.stopRequested) child.status = "running";
-      child.workerAlive = true;
+      reduceHeadlessChild(child, {
+        type: "launch-result",
+        status: child.stopRequested ? "cancelled" : "running",
+        workerAlive: true,
+      });
       child.updatedAt = new Date().toISOString();
       this.persist(group);
       manifest = await this.waitReady(manifest, 45_000, signal, child);
@@ -1028,7 +1181,11 @@ export class HeadlessForegroundManager {
       });
       if (prePromptDecision === "cancelWorker") {
         await this.sealAndReap(group, child, manifest);
-        child.status = "cancelled";
+        reduceHeadlessChild(child, {
+          type: "launch-result",
+          status: "cancelled",
+          workerAlive: false,
+        });
         this.persist(group);
         return manifest;
       }
@@ -1051,7 +1208,11 @@ export class HeadlessForegroundManager {
       });
       if (promptDecision === "cancelWorker") {
         await this.sealAndReap(group, child, manifest);
-        child.status = "cancelled";
+        reduceHeadlessChild(child, {
+          type: "launch-result",
+          status: "cancelled",
+          workerAlive: false,
+        });
         this.persist(group);
         return manifest;
       }
@@ -1076,7 +1237,7 @@ export class HeadlessForegroundManager {
     signal?: AbortSignal,
   ): Promise<void> {
     this.launchTransition(child, { type: "authorizePrompt" });
-    child.initialPromptDispatching = true;
+    reduceHeadlessChild(child, { type: "prompt-start" });
     child.updatedAt = new Date().toISOString();
     this.bumpGeneration(child);
     this.persist(group);
@@ -1109,7 +1270,7 @@ export class HeadlessForegroundManager {
       type: "promptResult",
       dispatch: accepted.receipt === "queued" ? "queued" : "dispatched",
     });
-    child.workerAlive = true;
+    reduceHeadlessChild(child, { type: "prompt-confirmed" });
     child.updatedAt = new Date().toISOString();
     this.persist(group);
   }
@@ -1153,7 +1314,7 @@ export class HeadlessForegroundManager {
     else return;
     if (launch === child.launch) return;
     setLaunchRecord(child, launch);
-    child.initialPromptDispatching = false;
+    reduceHeadlessChild(child, { type: "prompt-cleared" });
     child.updatedAt = new Date().toISOString();
     this.persist(group);
   }
@@ -1341,35 +1502,73 @@ export class HeadlessForegroundManager {
     if (!result.ok) return;
     const data = result.data as any;
     let events = Array.isArray(data?.events) ? (data.events as TuiWorkerEvent[]) : [];
-    if (Number.isSafeInteger(data?.oldestSequence) && data.oldestSequence > afterSequence + 1) {
-      const durable = new TuiWorkerStore(child.directory)
-        .readTimeline()
-        .filter((event) => event.sequence > afterSequence);
-      if (durable.length) events = durable;
+    let delivery: DeliveryState = { cursor: afterSequence };
+    if (
+      deliveryStep(delivery, {
+        type: "page",
+        oldestSequence: data?.oldestSequence,
+      }).decision === "read-timeline"
+    ) {
+      const durable = new TuiWorkerStore(child.directory).readTimeline();
+      const selection = deliveryStep(delivery, {
+        type: "timeline",
+        sequences: durable.map((event) => event.sequence),
+      });
+      if (selection.decision === "timeline-page")
+        events = selection.indices!.map((index) => durable[index]!);
     }
     let changed = false;
     for (const event of events) {
-      if (generation !== this.generation(child)) return;
-      if (event.sequence <= (child.notifiedSequence ?? 0)) continue;
-      if (event.kind === "notification") {
+      if (
+        this.concurrencyTransition({
+          type: "observation-current",
+          child: child.childId,
+          generation,
+        }).rejection
+      )
+        return;
+      let selected = deliveryStep(delivery, {
+        type: "event",
+        sequence: event.sequence,
+        kind: event.kind,
+        hasNotifier: !!this.notify,
+      });
+      delivery = selected.state;
+      if (selected.rejection) throw new Error("Notification selection was rejected");
+      if (selected.decision === "skip") continue;
+      if (selected.decision === "read-artifact") {
         const path = this.artifactPath(child, (event.data as any)?.artifact, "notification");
-        if (path && this.notify) {
-          const value = readPrivateJson(path) as any;
-          if (typeof value.message === "string" && Buffer.byteLength(value.message) <= 1000) {
-            const update: QuietUpdate = {
-              kind: "notification",
-              id: `${group.id}:${child.childId}:${event.sequence}`,
-              child_id: child.childId,
-              displayName: this.canonicalTitle(child),
-              message: value.message,
-              requires_guidance: value.requires_guidance === true,
-              through_sequence: event.sequence,
-            };
-            if (!this.notify(update)) break;
-          }
-        }
+        const value = path ? (readPrivateJson(path) as any) : {};
+        selected = deliveryStep(delivery, {
+          type: "artifact",
+          sequence: event.sequence,
+          pathFound: !!path,
+          message: value.message,
+          messageBytes:
+            typeof value.message === "string" ? Buffer.byteLength(value.message) : undefined,
+          requiresGuidance: value.requires_guidance,
+        });
+        delivery = selected.state;
       }
-      child.notifiedSequence = event.sequence;
+      if (selected.decision === "notify") {
+        const update: QuietUpdate = {
+          kind: "notification",
+          id: `${group.id}:${child.childId}:${event.sequence}`,
+          child_id: child.childId,
+          displayName: this.canonicalTitle(child),
+          message: selected.message!,
+          requires_guidance: selected.requiresGuidance,
+          through_sequence: event.sequence,
+        };
+        selected = deliveryStep(delivery, {
+          type: "notified",
+          sequence: event.sequence,
+          delivered: this.notify!(update),
+        });
+        delivery = selected.state;
+      }
+      if (selected.decision === "stop") break;
+      child.notifiedSequence = delivery.cursor;
       changed = true;
     }
     if (changed) {
@@ -1378,16 +1577,20 @@ export class HeadlessForegroundManager {
     }
   }
   private async observe(group: Group, child: Child): Promise<void> {
-    const pending = this.observeFlights.get(child.childId);
+    const pending = this.concurrencyTransition({ type: "observe-admit", child: child.childId })
+      .value as Promise<void> | undefined;
     if (pending) return pending;
     const generation = this.generation(child);
     const flight = this.observeOnce(group, child, generation);
-    this.observeFlights.set(child.childId, flight);
+    this.concurrencyTransition({ type: "observe-started", child: child.childId, handle: flight });
     try {
       await flight;
     } finally {
-      if (this.observeFlights.get(child.childId) === flight)
-        this.observeFlights.delete(child.childId);
+      this.concurrencyTransition({
+        type: "observe-finished",
+        child: child.childId,
+        handle: flight,
+      });
     }
   }
   private async observeOnce(group: Group, child: Child, generation: number): Promise<void> {
@@ -1409,27 +1612,35 @@ export class HeadlessForegroundManager {
     }
     let manifest = this.manifest(child);
     if (!manifest) {
-      if (
-        child.launching ||
-        (child.status === "pending" && group.ownerToken === this.ownerToken && !group.cancelled)
-      )
-        return;
-      if (active(child)) {
-        const released = await this.stopUnreleasedLauncher(child);
-        child.status = "lost";
-        child.workerAlive = false;
-        child.error = released
+      const admission = reduceHeadlessChild(child, {
+        type: "missing-manifest",
+        launching: child.launching === true,
+        pending: child.status === "pending",
+        ownerCurrent: group.ownerToken === this.ownerToken,
+        cancelled: group.cancelled,
+        childStatus: child.status,
+      });
+      if (admission === "wait" || admission === "none") return;
+      const released = await this.stopUnreleasedLauncher(child);
+      reduceHeadlessChild(child, {
+        type: "process-death",
+        tombstoneMatches: false,
+        runActive: false,
+        reportRead: true,
+        settlementError: released
           ? "Uncommitted launcher stopped before Pi exec. No replay attempted"
-          : "No committed worker manifest. Automatic replay refused";
-        child.updatedAt = new Date().toISOString();
-        this.persist(group);
-      }
+          : "No committed worker manifest. Automatic replay refused",
+        verificationConfigured: false,
+        cancelled: false,
+      });
+      child.updatedAt = new Date().toISOString();
+      this.persist(group);
       return;
     }
     try {
       new TuiWorkerStore(child.directory).trimRpcLogs();
       const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 1200 });
-      if (!status.ok || generation !== this.generation(child)) return;
+      if (!status.ok || !observationIsCurrent(child, generation, this.generation(child))) return;
       if (isRetainedWorkerStatus(status)) throw new Error("Worker status is retained");
       const state = status.data as any;
       if (Number.isSafeInteger(state.pid))
@@ -1437,87 +1648,83 @@ export class HeadlessForegroundManager {
       const pendingInteraction = (state.interactions ?? []).find(
         (item: any) => !item.answer && !item.cancelledAt,
       );
-      let nextStatus: Child["status"] = child.stopRequested
-        ? "cancelled"
-        : pendingInteraction
-          ? pendingInteraction.request?.kind === "permission"
-            ? "waiting-permission"
-            : "waiting-input"
-          : state.active
-            ? "running"
-            : state.lastReport
-              ? "completed"
-              : "pending";
-      let nextError: string | undefined;
       const reportPath = this.artifactPath(child, state.lastReport, "report");
-      if (state.lastReport && !reportPath) {
-        nextError = "Worker returned an invalid report artifact";
-        nextStatus = "failed";
-      }
-      if (reportPath) {
-        const report = readPrivateJson(reportPath) as any;
-        if (typeof report.error === "string") {
-          nextError = report.error;
-          nextStatus = "failed";
-        } else if (report.assistant?.stopReason === "error") {
-          nextError = "Worker reported an error";
-          nextStatus = "failed";
-        } else if (report.assistant?.stopReason === "aborted" || group.cancelled)
-          nextStatus = "cancelled";
-      }
+      const report = reportPath ? (readPrivateJson(reportPath) as any) : undefined;
       const outcomePath = this.artifactPath(child, state.lastOutcome, "outcome");
       const outcome = outcomePath ? readPrivateJson(outcomePath) : undefined;
-      if (!state.active && nextStatus === "completed" && child.spec.verification?.length) {
-        if ((outcome as any)?.state !== "delivered") nextStatus = "waiting-input";
-        else if (state.verification?.status !== "passed") {
-          nextStatus = "failed";
-          nextError =
-            "Runtime verification is unavailable in headless execution. " +
-            "Use a native background task to run gates. Accepted delivery is blocked";
-        }
-      }
-      const report = reportPath ? (readPrivateJson(reportPath) as any) : undefined;
-      const requiresCompaction =
-        Number.isFinite(report?.contextTokens) &&
-        Number.isFinite(report?.contextWindow) &&
-        report.contextWindow > 0 &&
-        report.contextTokens >= report.contextWindow * 0.8;
       await this.deliverEvents(group, child, manifest, generation);
-      if (
-        child.status !== nextStatus ||
-        child.report !== reportPath ||
-        child.error !== nextError ||
-        child.workerAlive !== true ||
-        child.requiresCompaction !== requiresCompaction ||
-        JSON.stringify(child.outcome) !== JSON.stringify(outcome)
-      ) {
-        child.status = nextStatus;
-        child.report = reportPath;
-        child.outcome = outcome;
-        child.error = nextError;
-        child.requiresCompaction = requiresCompaction;
-        child.workerAlive = true;
+      const beforeObservation = JSON.stringify([
+        child.status,
+        child.report,
+        child.outcome,
+        child.error,
+        child.requiresCompaction,
+        child.workerAlive,
+      ]);
+      const pendingKind =
+        pendingInteraction?.request?.kind === "permission"
+          ? "permission"
+          : pendingInteraction
+            ? "input"
+            : undefined;
+      reduceHeadlessChild(child, {
+        type: "observation",
+        stopRequested: child.stopRequested === true,
+        pendingInteraction: pendingKind,
+        runActive: state.active === true,
+        hasReport: !!state.lastReport,
+        invalidReport: !!state.lastReport && !reportPath,
+        reportError: typeof report?.error === "string" ? report.error : undefined,
+        assistantStopReason:
+          report?.assistant?.stopReason === "error" || report?.assistant?.stopReason === "aborted"
+            ? report.assistant.stopReason
+            : undefined,
+        cancelled: !!reportPath && group.cancelled,
+        verificationConfigured: !!child.spec.verification?.length,
+        deliveredOutcome: (outcome as any)?.state === "delivered",
+        verificationPassed: state.verification?.status === "passed",
+        report: reportPath,
+        outcome,
+        contextTokens: report?.contextTokens,
+        contextWindow: report?.contextWindow,
+      });
+      const observationChanged =
+        beforeObservation !==
+        JSON.stringify([
+          child.status,
+          child.report,
+          child.outcome,
+          child.error,
+          child.requiresCompaction,
+          child.workerAlive,
+        ]);
+      if (observationChanged) {
         child.updatedAt = new Date().toISOString();
         this.persist(group);
       }
     } catch {
-      if (generation !== this.generation(child)) return;
+      if (!observationIsCurrent(child, generation, this.generation(child))) return;
       if (await this.stopUnreleasedLauncher(child)) {
-        child.status = "lost";
-        child.workerAlive = false;
-        child.error = "Uncommitted launcher stopped before Pi exec. No replay attempted";
+        reduceHeadlessChild(child, {
+          type: "process-death",
+          tombstoneMatches: false,
+          runActive: false,
+          reportRead: true,
+          settlementError: "Uncommitted launcher stopped before Pi exec. No replay attempted",
+          verificationConfigured: false,
+          cancelled: false,
+        });
         child.updatedAt = new Date().toISOString();
         this.persist(group);
         return;
       }
       const runtimeState = await this.runtimeState(manifest);
-      if (runtimeState === "unknown") {
-        child.error =
-          "Actual Pi runtime identity is not yet authenticated. " +
-          "Refusing to infer death from launcher PID";
-        return;
-      }
-      if (runtimeState === "dead") {
+      const runtimeDecision = reduceHeadlessChild(child, {
+        type: "runtime-observation",
+        runtime: runtimeState,
+      });
+      if (runtimeDecision !== "settle-dead") return;
+      if (runtimeDecision === "settle-dead") {
         try {
           this.confirmLaunch(group, child, true);
           const store = new TuiWorkerStore(child.directory),
@@ -1532,53 +1739,52 @@ export class HeadlessForegroundManager {
             tombstone.processToken === manifest.processToken &&
             tombstone.runtimePid === manifest.runtimePid &&
             tombstone.runtimeProcessToken === manifest.runtimeProcessToken;
-          const deathDecision = this.launchTransition(child, {
+          const runActive = tombstoneMatches ? false : unfinishedRun(state);
+          this.launchTransition(child, {
             type: "workerDeath",
             tombstoneMatches,
-            runActive: tombstoneMatches ? false : unfinishedRun(state),
+            runActive,
           });
-          if (deathDecision === "settleReaped") {
-            child.status = "reaped";
-          } else if (deathDecision === "settleLost") {
-            child.status = "lost";
-            child.report = undefined;
-            child.outcome = undefined;
-            child.requiresCompaction = false;
-            child.error = "Pi exited while a run was still active";
-          } else {
+          const settlement = {
+            type: "process-death" as const,
+            tombstoneMatches,
+            runActive,
+            reportRead: false,
+            verificationConfigured: !!child.spec.verification?.length,
+            cancelled: group.cancelled,
+          };
+          const artifactDecision = reduceHeadlessChild(child, settlement);
+          if (artifactDecision === "read-artifacts") {
             const reportPath = this.artifactPath(child, state.lastReport, "report");
-            child.report = reportPath;
             const report = reportPath ? (readPrivateJson(reportPath) as any) : undefined;
-            child.error =
-              typeof report?.error === "string"
-                ? report.error
-                : report?.assistant?.stopReason === "error"
-                  ? "Worker reported an error"
-                  : undefined;
-            if (child.spec.verification?.length)
-              child.error =
-                "Runtime verification unavailable in headless execution. Accepted delivery blocked";
-            child.status =
-              report?.assistant?.stopReason === "aborted" || group.cancelled
-                ? "cancelled"
-                : child.error
-                  ? "failed"
-                  : reportPath
-                    ? "completed"
-                    : "lost";
-            child.requiresCompaction =
-              Number.isFinite(report?.contextTokens) &&
-              Number.isFinite(report?.contextWindow) &&
-              report.contextWindow > 0 &&
-              report.contextTokens >= report.contextWindow * 0.8;
             const outcomePath = this.artifactPath(child, state.lastOutcome, "outcome");
-            child.outcome = outcomePath ? readPrivateJson(outcomePath) : undefined;
+            const outcome = outcomePath ? readPrivateJson(outcomePath) : undefined;
+            reduceHeadlessChild(child, {
+              ...settlement,
+              reportRead: true,
+              report: reportPath,
+              reportError: typeof report?.error === "string" ? report.error : undefined,
+              assistantStopReason:
+                report?.assistant?.stopReason === "error" ||
+                report?.assistant?.stopReason === "aborted"
+                  ? report.assistant.stopReason
+                  : undefined,
+              outcome,
+              contextTokens: report?.contextTokens,
+              contextWindow: report?.contextWindow,
+            });
           }
         } catch {
-          child.status = "lost";
-          child.error = "Pi exited without a confirmed settlement";
+          reduceHeadlessChild(child, {
+            type: "process-death",
+            tombstoneMatches: false,
+            runActive: false,
+            reportRead: true,
+            settlementError: "Pi exited without a confirmed settlement",
+            verificationConfigured: false,
+            cancelled: false,
+          });
         }
-        child.workerAlive = false;
         child.updatedAt = new Date().toISOString();
         this.persist(group);
       }
@@ -1641,9 +1847,9 @@ export class HeadlessForegroundManager {
         });
       },
     );
-    this.activeLaunches.add(flight);
+    this.concurrencyTransition({ type: "launch-started", handle: flight });
     const settled = flight.finally(() => {
-      this.activeLaunches.delete(flight);
+      this.concurrencyTransition({ type: "launch-finished", handle: flight });
       signal?.removeEventListener("abort", abort);
       if (yielded)
         for (const group of this.groups.values())
@@ -1669,7 +1875,14 @@ export class HeadlessForegroundManager {
     },
     yieldGuidance?: (value: any) => void,
   ) {
-    if (this.owner !== owner || this.closed || this.reapReserved)
+    const launchAuthorization = admissionStep(initialAdmissionState(), {
+      type: "authorize-launch",
+      ownerMatches: this.owner === owner,
+      closed: this.closed,
+      reapReserved: this.reapReserved,
+      ready: true,
+    });
+    if (!launchAuthorization.accepted)
       throw new Error(
         "Headless foreground manager is not active for this session or cleanup reserved",
       );
@@ -1732,8 +1945,20 @@ export class HeadlessForegroundManager {
       };
     });
     if (specs.length > 8) throw new Error("At most eight subagent children are allowed");
-    if (!this.ready())
-      throw new Error("Parent AgentSH authority is not active. Refusing headless worker launch");
+    const launchReadiness = admissionStep(initialAdmissionState(), {
+      type: "authorize-launch",
+      ownerMatches: this.owner === owner,
+      closed: this.closed,
+      reapReserved: this.reapReserved,
+      ready: this.ready(),
+    });
+    if (!launchReadiness.accepted) {
+      if (launchReadiness.decision === "reject-not-ready")
+        throw new Error("Parent AgentSH authority is not active. Refusing headless worker launch");
+      throw new Error(
+        "Headless foreground manager is not active for this session or cleanup reserved",
+      );
+    }
     const contract = tuiWorkerLaunchContract(this.disposition());
     const group: Group = {
       version: 1,
@@ -1746,16 +1971,15 @@ export class HeadlessForegroundManager {
       launchMode: contract.launchMode,
       launcher: contract.launcher,
       children: specs.map((spec, index) => ({
+        ...pendingChildState(),
         taskId: resume?.taskId ?? id("subagent-task"),
         childId: id("subagent-child"),
         attempt: resume?.attempt ?? 1,
         directory: join(this.root, "workers", randomBytes(12).toString("hex")),
         spec: resume && specs.length === 1 ? resume.spec : spec,
-        status: "pending",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         launch: { rec: "failed", started: false, noEffect: false },
-        started: false,
         ownerToken: this.ownerToken!,
         operatorCapability: randomBytes(32).toString("hex"),
         resumeMessage: resume?.message,
@@ -1790,7 +2014,14 @@ export class HeadlessForegroundManager {
           group.children,
           owner,
           signal,
-          () => this.owner === owner && !this.closed && !this.reapReserved && this.ready(),
+          () =>
+            admissionStep(initialAdmissionState(), {
+              type: "authorize-provisioning",
+              ownerMatches: this.owner === owner,
+              closed: this.closed,
+              reapReserved: this.reapReserved,
+              ready: this.ready(),
+            }).accepted,
           !!resume,
           workerWorktreeContext(owner),
           resume?.previousChildId,
@@ -1828,11 +2059,15 @@ export class HeadlessForegroundManager {
       while (schedule.phase !== "done") {
         const observing = schedule.phase === "observing";
         // Guidance must still yield before shutdown or abort rejects an active observation.
-        if (
-          observing &&
-          schedule.batch.some((id) => active(group.children.find((c) => c.childId === id)!))
-        )
-          if (pendingGuidance(owner, schedule.batch)) yieldGuidance?.(this.result(group));
+        const guidanceAdmission = admissionStep(initialAdmissionState(), {
+          type: "guidance-yield",
+          observing,
+          activeChild: schedule.batch.some((id) =>
+            active(group.children.find((child) => child.childId === id)!),
+          ),
+          pendingGuidance: pendingGuidance(owner, schedule.batch),
+        });
+        if (guidanceAdmission.decision === "yield-guidance") yieldGuidance?.(this.result(group));
         const transition = groupStep(
           schedule,
           observing
@@ -1859,7 +2094,9 @@ export class HeadlessForegroundManager {
         const effect = transition.effect;
         if (effect.type === "done") break;
         if (effect.type === "cancel-successor") {
-          group.children.find((child) => child.childId === effect.child)!.status = "cancelled";
+          reduceHeadlessChild(group.children.find((child) => child.childId === effect.child)!, {
+            type: "successor-cancelled",
+          });
         } else if (effect.type === "launch") {
           const batch = effect.children.map(
             (id) => group.children.find((child) => child.childId === id)!,
@@ -1881,7 +2118,12 @@ export class HeadlessForegroundManager {
           );
         } else if (effect.type === "observe" && effect.children.length) {
           // Chain predecessor waits do not render or yield guidance.
-          if (!observing && this.closed)
+          const waitAdmission = admissionStep(initialAdmissionState(), {
+            type: "predecessor-wait",
+            observing,
+            closed: this.closed,
+          });
+          if (waitAdmission.decision === "reject-owner-shutdown")
             throw new Error("Headless foreground owner is shutting down");
           await Promise.all(
             effect.children.map((id) =>
@@ -1896,7 +2138,13 @@ export class HeadlessForegroundManager {
             }
           }
           await pause(200);
-          if (!observing && signal?.aborted) throw new Error("Foreground task cancelled");
+          const waitSettlement = admissionStep(initialAdmissionState(), {
+            type: "predecessor-wait-settled",
+            observing,
+            aborted: !!signal?.aborted,
+          });
+          if (waitSettlement.decision === "reject-cancelled")
+            throw new Error("Foreground task cancelled");
         }
       }
       return this.result(group);
@@ -1904,28 +2152,42 @@ export class HeadlessForegroundManager {
       for (const child of group.children) {
         if (child.launch?.rec === "launching")
           await this.failLaunch(group, child, new Error("Another worker launch failed"));
-        else child.launching = false;
+        else reduceHeadlessChild(child, { type: "launch-settled" });
       }
       await this.stopGroup(group, true).catch(() => undefined);
-      if (!signal?.aborted && !this.closed) {
+      const recovery = admissionStep(initialAdmissionState(), {
+        type: "launch-recovery",
+        signalAborted: !!signal?.aborted,
+        ownerClosed: this.closed,
+        childHasTerminalReport: false,
+      });
+      if (recovery.decision === "startup-error") {
         const message = error instanceof Error ? error.message : String(error);
         for (const child of group.children) {
           if (child.launch?.rec === "launching") continue;
           // A parallel sibling may have completed and committed its authenticated
           // report before another launch/readiness promise rejects. Group cleanup
           // must not replace that settled result with the unrelated startup error.
-          if (
-            child.report &&
-            ["completed", "cancelled", "failed", "lost", "reaped"].includes(child.status)
-          )
-            continue;
+          const hasCommittedTerminalReport =
+            !!child.report &&
+            ["completed", "cancelled", "failed", "lost", "reaped"].includes(child.status);
+          const childRecovery = admissionStep(initialAdmissionState(), {
+            type: "launch-recovery",
+            signalAborted: false,
+            ownerClosed: false,
+            childHasTerminalReport: hasCommittedTerminalReport,
+          });
+          if (childRecovery.decision === "continue") continue;
           const diagnostic = this.startupDiagnostics(child);
-          child.error = boundedUtf8(
-            `${message}${diagnostic ? `\nWorker stderr: ${diagnostic}` : ""}`,
-            3000,
-          );
-          child.status = "failed";
-          child.updatedAt = new Date().toISOString();
+          const failure = reduceHeadlessChild(child, {
+            type: "startup-failure",
+            error: boundedUtf8(
+              `${message}${diagnostic ? `\nWorker stderr: ${diagnostic}` : ""}`,
+              3000,
+            ),
+            hasCommittedTerminalReport,
+          });
+          if (failure === "fail-startup") child.updatedAt = new Date().toISOString();
         }
         this.persist(group);
         throw new Error(this.result(group).content[0].text);
@@ -1935,15 +2197,19 @@ export class HeadlessForegroundManager {
   }
   private notifyCompletion(group: Group): void {
     const prompted = group.children.filter((child) => child.promptCompletion);
-    if (this.closed || (!group.guidanceYielded && !prompted.length)) return;
-    if (group.children.some(active)) return;
-    if (
-      prompted.some(
-        (child) =>
-          child.workerAlive !== false && child.report === child.promptCompletion!.previousReport,
-      )
-    )
-      return;
+    const completionFacts = {
+      closed: this.closed,
+      guidanceYielded: group.guidanceYielded === true,
+      prompted: prompted.length > 0,
+      children: group.children.map((child) => ({
+        status: child.status,
+        workerAlive: child.workerAlive,
+        report: child.report,
+        prompted: child.promptCompletion !== undefined,
+        promptPreviousReport: child.promptCompletion?.previousReport,
+      })),
+      groupCancelled: group.cancelled,
+    };
     const token = createHash("sha256")
       .update(
         JSON.stringify(
@@ -1957,11 +2223,21 @@ export class HeadlessForegroundManager {
       )
       .digest("hex")
       .slice(0, 24);
-    if (group.guidanceCompletion === token) return;
+    const decision = reduceHeadlessChild(
+      group.children[0]!,
+      { type: "completion", token, ...completionFacts, notified: false },
+      group,
+    );
+    if (
+      decision !== "notify-cancelled" &&
+      decision !== "notify-failed" &&
+      decision !== "notify-completed"
+    )
+      return;
     const state =
-      group.cancelled || group.children.some((child) => child.status === "cancelled")
+      decision === "notify-cancelled"
         ? "cancelled"
-        : group.children.some((child) => ["failed", "lost"].includes(child.status))
+        : decision === "notify-failed"
           ? "failed"
           : "completed";
     try {
@@ -1974,7 +2250,11 @@ export class HeadlessForegroundManager {
           completion: true,
         })
       ) {
-        group.guidanceCompletion = token;
+        reduceHeadlessChild(
+          group.children[0]!,
+          { type: "completion", token, ...completionFacts, notified: true },
+          group,
+        );
         for (const child of prompted) child.promptCompletion = undefined;
         this.persist(group);
       }
@@ -2263,8 +2543,7 @@ export class HeadlessForegroundManager {
         setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
         child.error = "The launch was stopped. Its first prompt could not be read.";
       }
-      child.status = "failed";
-      child.launching = false;
+      reduceHeadlessChild(child, { type: "launch-expired" });
       this.persist(group);
       return true;
     }
@@ -2278,14 +2557,26 @@ export class HeadlessForegroundManager {
     params: any,
     signal?: AbortSignal,
   ): Promise<any> {
-    const noEffect = launchDidNothing(child.launch);
-    if (!noEffect && (!child.launch || !launchStarted(child.launch) || !manifest))
+    const sourceDecision = headlessControlStep(initialHeadlessControl(), {
+      type: "resume-source",
+      launch: launchDidNothing(child.launch)
+        ? "no-effect"
+        : child.launch && launchStarted(child.launch)
+          ? "started"
+          : "undecided",
+      hasManifest: manifest !== undefined,
+    });
+    if (sourceDecision.decision === "resume-undecided")
       throw new Error("Launch effect is undecided. Resume is refused");
+    const noEffect = sourceDecision.decision === "resume-from-retained-session";
     const sessionFile = noEffect ? child.resumeSessionFile : manifest!.sessionFile;
     return await this.launch({ task: child.spec.task }, owner, child.spec.cwd, signal, undefined, {
       taskId: child.taskId,
       sessionFile,
-      attempt: child.attempt + 1,
+      attempt: headlessControlStep(initialHeadlessControl(), {
+        type: "resume-attempt",
+        attempt: child.attempt,
+      }).attempt!,
       spec: child.spec,
       resolvedTask: child.resolvedTask,
       previousChildId: child.childId,
@@ -2297,13 +2588,21 @@ export class HeadlessForegroundManager {
     });
   }
   private async failLaunch(group: Group, child: Child, error: unknown): Promise<void> {
-    if (child.launch?.rec !== "launching") return;
+    const launch = child.launch;
+    const alreadyFailing = this.failingLaunches.has(child);
+    const epoch = parentEpoch();
+    const observationDecision = this.launchTransition(child, {
+      type: "failureObservation",
+      recordLaunching: launch?.rec === "launching",
+      epochChanged: launch?.rec === "launching" && launch.epoch !== epoch,
+      alreadyFailing,
+    });
+    if (observationDecision === "none") return;
     const reason = error instanceof Error ? error.message : String(error);
     let stopped = false;
     try {
       const manifest = this.manifest(child);
-      const epoch = parentEpoch();
-      const needsLiveProcess = !this.failingLaunches.has(child) && child.launch.epoch !== epoch;
+      const needsLiveProcess = observationDecision === "observe";
       const evidence = {
         epoch,
         dispatch: "none" as InitialDispatch,
@@ -2321,16 +2620,17 @@ export class HeadlessForegroundManager {
       };
       const failureDecision = this.launchTransition(child, {
         type: "authorizeFailure",
-        recordLaunching: child.launch.rec === "launching",
-        epochChanged: child.launch.epoch !== epoch,
+        recordLaunching: launch?.rec === "launching",
+        epochChanged: launch?.rec === "launching" && launch.epoch !== epoch,
         processAlive: evidence.processAlive,
         beforeProcess: error instanceof LaunchFailedBeforeProcess,
-        alreadyFailing: this.failingLaunches.has(child),
+        alreadyFailing,
       });
       if (failureDecision !== "stop" && failureDecision !== "beforeProcess") return;
-      const failing = this.failingLaunches.has(child)
-        ? { launch: child.launch, failing: true }
-        : doFail({ launch: child.launch, failing: false }, evidence);
+      if (!launch || launch.rec !== "launching") return;
+      const failing = alreadyFailing
+        ? { launch, failing: true }
+        : doFail({ launch, failing: false }, evidence);
       this.failingLaunches.add(child);
       if (failureDecision === "stop") {
         const gateStopped = await this.stopUnreleasedLauncher(child);
@@ -2353,11 +2653,7 @@ export class HeadlessForegroundManager {
         doStopFailed(failing, { ...evidence, dispatch, processAlive: false }).launch,
       );
       this.failingLaunches.delete(child);
-      child.launching = false;
-      child.initialPromptDispatching = false;
-      child.workerAlive = false;
-      child.status = "failed";
-      child.error = reason;
+      reduceHeadlessChild(child, { type: "launch-failed", error: reason });
     } catch (stopError) {
       const stopErrorDecision = this.launchTransition(child, {
         type: "failureStopError",
@@ -2366,12 +2662,17 @@ export class HeadlessForegroundManager {
       if (stopErrorDecision === "terminalStopError") {
         setLaunchRecord(child, { rec: "failed", started: false, noEffect: false });
         this.failingLaunches.delete(child);
-        child.launching = false;
-        child.status = "failed";
-        child.error = "The launch was stopped. Its first prompt could not be read.";
+        reduceHeadlessChild(child, {
+          type: "launch-failed",
+          error: "The launch was stopped. Its first prompt could not be read.",
+        });
       } else if (stopErrorDecision === "retryStop") {
-        child.launching = true;
-        child.error = `${reason}\nThe worker could not be stopped. ${String(stopError)}`;
+        reduceHeadlessChild(child, {
+          type: "launch-failed",
+          error: reason,
+          retryingStop: true,
+          stopError: String(stopError),
+        });
       } else throw new Error("Launch stop failure was not authorized");
     }
     child.updatedAt = new Date().toISOString();
@@ -2383,7 +2684,11 @@ export class HeadlessForegroundManager {
     onlyChild?: Child,
     userRequestId?: string,
   ): Promise<void> {
-    if (!onlyChild) group.cancelled = true;
+    if (
+      reduceHeadlessChild(undefined, { type: "stop-group-start", onlyChild: !!onlyChild }) ===
+      "cancel-group"
+    )
+      group.cancelled = true;
     this.persist(group);
     for (const child of group.children) {
       if (onlyChild && child !== onlyChild) continue;
@@ -2404,17 +2709,20 @@ export class HeadlessForegroundManager {
         else if (cancellation === "fail")
           await this.failLaunch(group, child, new Error("Launch cancelled"));
         if ((child.launch as LaunchRecord)?.rec !== "failed") throw new Error(child.error);
-        child.status = "cancelled";
-        child.launching = false;
-        child.initialPromptDispatching = false;
-        child.workerAlive = false;
+        reduceHeadlessChild(child, { type: "stop-pending" });
+        reduceHeadlessChild(child, { type: "stop-confirmed" });
         this.persist(group);
         continue;
       }
       const manifest = this.manifest(child);
-      if (!child.started && !child.initialPromptDispatching) {
-        child.stopRequested = true;
-        child.status = "cancelled";
+      const admission = reduceHeadlessChild(child, {
+        type: "stop-admission",
+        status: child.status,
+        started: child.started,
+        initialPromptDispatching: child.initialPromptDispatching === true,
+        shutdownAll,
+      });
+      if (admission === "stop-before-start") {
         child.updatedAt = new Date().toISOString();
         this.persist(group);
         if (shutdownAll && manifest) {
@@ -2432,25 +2740,37 @@ export class HeadlessForegroundManager {
         }
         continue;
       }
-      if (!active(child) && !shutdownAll) continue;
+      if (admission === "skip") continue;
       if (!manifest) {
-        const released = await this.stopUnreleasedLauncher(child);
-        if (active(child)) {
-          child.status = "lost";
-          child.workerAlive = false;
-          child.error = released
-            ? "Uncommitted launcher stopped before Pi exec"
-            : "No committed worker manifest. Process is not safely controllable";
+        const uncommitted = reduceHeadlessChild(child, {
+          type: "stop-uncommitted",
+          status: child.status,
+          shutdownAll,
+        });
+        if (uncommitted === "stop-launcher") {
+          const released = await this.stopUnreleasedLauncher(child);
+          reduceHeadlessChild(child, {
+            type: "stop-uncommitted-result",
+            status: child.status,
+            released,
+            forceLost: false,
+          });
+          if (shutdownAll && !released)
+            child.error = "No committed worker manifest. Launcher ownership is not verified";
+          if (shutdownAll) this.persist(group);
         }
         continue;
       }
       if (await this.stopUnreleasedLauncher(child)) {
-        child.status = "lost";
-        child.workerAlive = false;
-        child.error = "Uncommitted launcher stopped before Pi exec";
+        reduceHeadlessChild(child, {
+          type: "stop-uncommitted-result",
+          status: child.status,
+          released: true,
+          forceLost: true,
+        });
         continue;
       }
-      if (active(child)) {
+      if (admission === "cancel-active") {
         const cancelId = userRequestId
           ? `user-stop:${createHash("sha256").update(userRequestId).digest("hex").slice(0, 48)}`
           : `cancel:${child.childId}:${randomBytes(8).toString("hex")}`;
@@ -2460,8 +2780,14 @@ export class HeadlessForegroundManager {
             { operation: "cancel" },
             { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS, requestId: cancelId },
           );
-          if (!cancelled.ok)
+          const cancelDecision = headlessChildTransition(child, {
+            type: "stop-cancel-result",
+            confirmed: cancelled.ok,
+          });
+          if (!cancelDecision.accepted)
             throw new Error(cancelled.message || "Worker cancellation was not confirmed");
+          if (cancelDecision.decision !== "cancel-confirmed")
+            throw new Error("Worker cancellation decision was not authorized");
         } catch (error) {
           child.error = error instanceof Error ? error.message : String(error);
           child.updatedAt = new Date().toISOString();
@@ -2469,20 +2795,24 @@ export class HeadlessForegroundManager {
           throw error;
         }
         const deadline = Date.now() + 30_000;
-        while (Date.now() < deadline) {
+        while (true) {
           await this.observe(group, child);
-          if (!active(child)) break;
+          const poll = reduceHeadlessChild(child, {
+            type: "stop-poll",
+            status: child.status,
+            timedOut: Date.now() >= deadline,
+          });
+          if (poll === "settled-stop") break;
+          if (poll === "stop-unconfirmed") {
+            child.updatedAt = new Date().toISOString();
+            this.persist(group);
+            throw new Error(child.error);
+          }
           await pause(100);
         }
-        if (active(child)) {
-          child.error = "Stop was not confirmed. The worker is still active and was not reaped";
-          child.workerAlive = true;
-          child.updatedAt = new Date().toISOString();
-          this.persist(group);
-          throw new Error(child.error);
-        }
       }
-      if (shutdownAll) {
+      const settlement = reduceHeadlessChild(child, { type: "stop-settlement", shutdownAll });
+      if (settlement === "seal") {
         try {
           await this.sealAndReap(group, child, manifest);
         } catch (error) {
@@ -2907,8 +3237,10 @@ export class HeadlessForegroundManager {
   }
   execute(request: ForegroundTaskRequest): Promise<ForegroundTaskResponse> {
     const flight = this.executeImpl(request);
-    this.inFlight.add(flight);
-    return flight.finally(() => this.inFlight.delete(flight));
+    this.concurrencyTransition({ type: "execution-started", handle: flight });
+    return flight.finally(() => {
+      this.concurrencyTransition({ type: "execution-finished", handle: flight });
+    });
   }
   private async executeImpl(request: ForegroundTaskRequest): Promise<ForegroundTaskResponse> {
     const base = {
@@ -2917,10 +3249,13 @@ export class HeadlessForegroundManager {
       epoch: this.epoch,
     } as const;
     if (
-      this.closed ||
-      this.reapReserved ||
-      request.sessionId !== this.owner ||
-      request.epoch !== this.epoch
+      headlessControlStep(initialHeadlessControl(), {
+        type: "execute",
+        closed: this.closed,
+        reapReserved: this.reapReserved,
+        ownerMatches: request.sessionId === this.owner,
+        epochMatches: request.epoch === this.epoch,
+      }).decision !== "allow"
     )
       return {
         ...base,
@@ -2951,12 +3286,18 @@ export class HeadlessForegroundManager {
         };
       }
       if (request.operation === "prompt") {
-        if (manifest.foregroundOwner?.token !== this.ownerToken)
+        const promptDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "input-control",
+          operation: "prompt",
+          ownerMatches: manifest.foregroundOwner?.token === this.ownerToken,
+          started: child.started,
+        });
+        if (promptDecision.decision === "previous-owner")
           throw new Error(
             "Foreground worker belongs to the previous parent owner. " +
               "Stop/reap it before resuming under this process",
           );
-        if (!child.started)
+        if (promptDecision.decision === "worker-starting")
           throw new Error(
             "Foreground worker is still starting. " +
               "User input is not accepted until the initial prompt is confirmed",
@@ -2971,20 +3312,35 @@ export class HeadlessForegroundManager {
               `${createHash("sha256").update(request.requestId).digest("hex").slice(0, 48)}`,
           },
         );
-        if (!answer.ok) throw new Error(`Prompt rejected: ${answer.code}`);
-        group.cancelled = false;
-        child.status = "running";
+        const commandDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "worker-command",
+          operation: "prompt",
+          ok: answer.ok,
+        });
+        if (commandDecision.decision === "worker-command-rejected")
+          throw new Error(`Prompt rejected: ${answer.code}`);
+        const accepted = headlessControlStep(initialHeadlessControl(group.cancelled), {
+          type: "prompt-accepted",
+        });
+        group.cancelled = accepted.state.cancelled;
+        child.status = accepted.childStatus!;
         child.updatedAt = new Date().toISOString();
         this.persist(group);
         return { ...base, state: "available", accepted: true };
       }
       if (request.operation === "respond") {
-        if (manifest.foregroundOwner?.token !== this.ownerToken)
+        const respondDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "input-control",
+          operation: "respond",
+          ownerMatches: manifest.foregroundOwner?.token === this.ownerToken,
+          started: child.started,
+        });
+        if (respondDecision.decision === "previous-owner")
           throw new Error(
             "Foreground worker belongs to the previous parent owner. " +
               "Its pending request cannot be answered by this process",
           );
-        if (!child.started)
+        if (respondDecision.decision === "worker-starting")
           throw new Error(
             "Foreground worker is still starting. No user interaction can be resolved yet",
           );
@@ -3002,22 +3358,31 @@ export class HeadlessForegroundManager {
               `${createHash("sha256").update(request.requestId).digest("hex").slice(0, 48)}`,
           },
         );
-        if (!answer.ok) throw new Error(`Interaction response rejected: ${answer.code}`);
+        const commandDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "worker-command",
+          operation: "respond",
+          ok: answer.ok,
+        });
+        if (commandDecision.decision === "worker-command-rejected")
+          throw new Error(`Interaction response rejected: ${answer.code}`);
         return { ...base, state: "available", accepted: true };
       }
       if (request.operation === "stop") {
-        if (child.workerAlive !== true)
+        const stopDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "stop",
+          workerAlive: child.workerAlive,
+          started: child.started,
+          initialPromptDispatching: child.initialPromptDispatching === true,
+        });
+        if (stopDecision.decision === "stop-not-ready")
           throw new Error("Foreground worker is not ready for Stop yet");
-        if (!child.workerAlive)
-          throw new Error("Foreground worker startup is not ready for Stop yet");
-        if (!child.started) {
-          if (child.initialPromptDispatching)
-            throw new Error(
-              "Initial prompt dispatch is being confirmed. Retry Stop after launch settles",
-            );
+        if (stopDecision.decision === "stop-dispatching")
+          throw new Error(
+            "Initial prompt dispatch is being confirmed. Retry Stop after launch settles",
+          );
+        if (stopDecision.decision === "stop-pending") {
           this.bumpGeneration(child);
-          child.stopRequested = true;
-          child.status = "cancelled";
+          reduceHeadlessChild(child, { type: "stop-pending" });
           child.updatedAt = new Date().toISOString();
           this.persist(group);
           return { ...base, state: "available", accepted: true };
@@ -3051,8 +3416,13 @@ export class HeadlessForegroundManager {
   ): Promise<void> {
     const manifest = await this.ensureRuntimeIdentity(initial);
     const runtime = await this.runtimeState(manifest);
-    if (runtime === "unknown") throw new Error("Runtime death is unverified. Reap is refused");
-    if (runtime === "alive") {
+    const sealDecision = headlessControlStep(initialHeadlessControl(), {
+      type: "seal-runtime",
+      runtime,
+    });
+    if (sealDecision.decision === "unknown-runtime")
+      throw new Error("Runtime death is unverified. Reap is refused");
+    if (sealDecision.decision === "seal-live-runtime") {
       const response = await callTuiWorker(
         manifest,
         {
@@ -3068,19 +3438,39 @@ export class HeadlessForegroundManager {
           timeoutMs: prepareReapBudget(manifest),
         },
       );
-      if (!response.ok)
+      const commandDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "worker-command",
+        operation: "prepare-reap",
+        ok: response.ok,
+      });
+      if (commandDecision.decision === "worker-command-rejected")
         throw new Error(`Headless worker reap refused: ${response.code}: ${response.message}`);
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline && (await this.runtimeState(manifest)) === "alive")
         await pause(100);
-      if ((await this.runtimeState(manifest)) !== "dead")
+      const exitDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "runtime-exited",
+        runtime: await this.runtimeState(manifest),
+      });
+      if (exitDecision.decision === "runtime-not-dead")
         throw new Error("Headless Pi runtime exit could not be verified");
     }
     stopWorkerLeftovers(child.childId);
-    if (runtime === "dead") await this.verifyDeadCleanup(child, manifest, options);
+    if (sealDecision.decision === "verify-dead-cleanup")
+      await this.verifyDeadCleanup(child, manifest, options);
     else this.verifyCleanupProof(child, manifest);
-    if (child.spec.cleanupWorktreesOnReap === true || child.cleanupWorktreeRequested === true)
-      await this.reconcileWorktrees(group, child, options);
+    const worktreeDecision = headlessControlStep(initialHeadlessControl(), {
+      type: "reconcile-worktrees",
+      configured: child.spec.cleanupWorktreesOnReap === true,
+      requested: child.cleanupWorktreeRequested === true,
+    });
+    if (worktreeDecision.decision !== "skip-worktree-cleanup")
+      await this.reconcileWorktrees(
+        group,
+        child,
+        options,
+        worktreeDecision.decision === "reconcile-borrowed-worktree",
+      );
     atomicPrivateJson(new TuiWorkerStore(child.directory).path("reaped.json"), {
       workerEpoch: manifest.workerEpoch,
       processPid: manifest.processPid,
@@ -3089,7 +3479,11 @@ export class HeadlessForegroundManager {
       runtimeProcessToken: manifest.runtimeProcessToken,
       reapedAt: new Date().toISOString(),
     });
-    child.status = child.stopRequested ? "cancelled" : "reaped";
+    const reapResult = headlessControlStep(initialHeadlessControl(), {
+      type: "reap-result",
+      stopRequested: child.stopRequested === true,
+    });
+    child.status = reapResult.decision === "reaped-cancelled" ? "cancelled" : "reaped";
     child.reaped = true;
     child.workerAlive = false;
     child.updatedAt = new Date().toISOString();
@@ -3101,18 +3495,23 @@ export class HeadlessForegroundManager {
     group: Group,
     child: Child,
     options: { force?: true; reason?: string },
+    cleanupBorrowedRoot = child.cleanupWorktreeRequested === true,
   ) {
     // Headless delegation is runtime-forbidden, so there are no descendant owners.
     try {
       const report = await reapOwnedWorktrees({
         actorSessionId: group.owner,
-        cleanupBorrowedRoot: child.cleanupWorktreeRequested === true,
+        cleanupBorrowedRoot,
         root: { ownerSessionId: group.owner, taskId: child.taskId, childId: child.childId },
         descendants: [],
         ownedSessionIds: [],
         context: {
           cwd: process.cwd(),
-          isIdle: () => !active(child),
+          isIdle: () =>
+            headlessControlStep(initialHeadlessControl(), {
+              type: "worktree-idle",
+              status: child.status,
+            }).decision === "worktree-idle",
           hasPendingMessages: () => false,
           managedWorktreeActivity: (path) =>
             this.worktreeReapActivity(group.owner, path, {
@@ -3147,9 +3546,14 @@ export class HeadlessForegroundManager {
       this.verifyCleanupProof(child, manifest);
     } catch (error) {
       const state = new TuiWorkerStore(child.directory).readState(false);
-      const noCleanupRecord =
-        !state.sealed && state.reapReservation === undefined && state.jobCleanup === undefined;
-      if (!options.force && !noCleanupRecord) throw error;
+      const cleanupDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "dead-cleanup",
+        force: options.force === true,
+        sealed: state.sealed,
+        hasReservation: state.reapReservation !== undefined,
+        hasJobCleanup: state.jobCleanup !== undefined,
+      });
+      if (cleanupDecision.decision === "seal-required") throw error;
       // The caller has proved this worker dead. Stop only its owned jobs and retain output.
       await new TuiWorkerTmux().cancelDeadJobs(manifest);
     }
@@ -3158,21 +3562,27 @@ export class HeadlessForegroundManager {
     const store = new TuiWorkerStore(child.directory);
     const state = store.readState(false);
     const artifact = state.jobCleanup?.artifact;
-    if (
-      !state.sealed ||
-      !state.reapReservation ||
-      state.jobCleanup?.workerEpoch !== manifest.workerEpoch ||
-      !this.artifactPath(child, artifact, "job-cleanup")
-    )
+    const proofDecision = headlessControlStep(initialHeadlessControl(), {
+      type: "cleanup-proof-metadata",
+      sealed: state.sealed,
+      reservation: state.reapReservation !== undefined,
+      cleanupWorkerEpoch: state.jobCleanup?.workerEpoch,
+      workerEpoch: manifest.workerEpoch,
+      artifactValid: this.artifactPath(child, artifact, "job-cleanup") !== undefined,
+    });
+    if (proofDecision.decision === "cleanup-proof-invalid")
       throw new Error(
         "Headless worker lacks a verified child-local job cleanup seal. Refusing reap",
       );
     const report = readPrivateJson(artifact!) as any;
-    if (
-      report?.workerEpoch !== manifest.workerEpoch ||
-      typeof report.retainedAt !== "string" ||
-      report.report === undefined
-    )
+    const receiptDecision = headlessControlStep(initialHeadlessControl(), {
+      type: "cleanup-proof-receipt",
+      reportWorkerEpoch: report?.workerEpoch,
+      workerEpoch: manifest.workerEpoch,
+      retainedAt: report?.retainedAt,
+      reportDefined: report?.report !== undefined,
+    });
+    if (receiptDecision.decision === "cleanup-receipt-invalid")
       throw new Error("Headless cleanup receipt identity is invalid. Refusing reap");
   }
   /**
@@ -3400,7 +3810,14 @@ export class HeadlessForegroundManager {
     }));
   }
   worktreeReapTargets(owner: string, verifiedOwners: string[] = [owner]) {
-    if (this.owner !== owner || !this.reapReserved)
+    const authorization = admissionStep(initialAdmissionState(), {
+      type: "worktree-reap-authorization",
+      absolutePath: true,
+      ownerMatches: this.owner === owner,
+      reapReserved: this.reapReserved,
+      justReaped: false,
+    });
+    if (!authorization.accepted)
       throw new Error("Worktree cleanup requires the owning foreground reservation");
     return this.retainedWorktreeReapTargets([owner, ...verifiedOwners]);
   }
@@ -3410,11 +3827,14 @@ export class HeadlessForegroundManager {
     path: string,
     justReaped?: { ownerSessionId: string; taskId: string; childId: string; attempt: number },
   ): Promise<boolean> {
-    if (
-      !isAbsolute(path) ||
-      (!justReaped && this.owner !== owner) ||
-      (!this.reapReserved && !justReaped)
-    )
+    const authorization = admissionStep(initialAdmissionState(), {
+      type: "worktree-reap-authorization",
+      absolutePath: isAbsolute(path),
+      ownerMatches: this.owner === owner,
+      reapReserved: this.reapReserved,
+      justReaped: justReaped !== undefined,
+    });
+    if (!authorization.accepted)
       throw new Error("Worktree cleanup requires the owning foreground reservation");
     return this.worktreeReuseActivity(path, justReaped ? [justReaped] : []);
   }
@@ -3439,17 +3859,50 @@ export class HeadlessForegroundManager {
     }
     for (const group of inventory.groups.values())
       for (const child of group.children) {
-        if (
-          supervisors.some(
-            (self) =>
-              group.owner === self.ownerSessionId &&
-              child.taskId === self.taskId &&
-              child.childId === self.childId &&
-              (self.attempt === undefined || child.attempt === self.attempt),
-          )
-        )
-          continue;
-        if (child.status === "reaped" && child.workerAlive === false && !active(child)) continue;
+        const candidate = {
+          ownerSessionId: group.owner,
+          taskId: child.taskId,
+          childId: child.childId,
+          attempt: child.attempt,
+        };
+        const supervisorCheck = admissionStep(initialAdmissionState(), {
+          type: "worktree-candidate",
+          candidate,
+          supervisors,
+          status: child.status,
+          workerAlive: child.workerAlive,
+          reaped: child.reaped,
+          active: active(child),
+          legacyFlatDead: false,
+          runtime: "not-checked",
+          pending: false,
+          targetWithinPending: false,
+          hasActivityIdentity: false,
+          activityIdentityChanged: false,
+          targetWithinActivity: false,
+          physicalIdentityValid: false,
+          observationUnavailable: false,
+        });
+        if (supervisorCheck.decision === "skip-supervisor") continue;
+        const reapedCheck = admissionStep(initialAdmissionState(), {
+          type: "worktree-candidate",
+          candidate,
+          supervisors: [],
+          status: child.status,
+          workerAlive: child.workerAlive,
+          reaped: child.reaped,
+          active: active(child),
+          legacyFlatDead: false,
+          runtime: "not-checked",
+          pending: false,
+          targetWithinPending: false,
+          hasActivityIdentity: false,
+          activityIdentityChanged: false,
+          targetWithinActivity: false,
+          physicalIdentityValid: false,
+          observationUnavailable: false,
+        });
+        if (reapedCheck.decision === "skip-reaped") continue;
         let manifest: HeadlessWorkerManifest | undefined;
         try {
           manifest = inventory.manifest(child);
@@ -3462,38 +3915,120 @@ export class HeadlessForegroundManager {
         // Legacy flat helpers could settle without being reaped. They cannot
         // create supervised jobs/agents, and a freshly authenticated dead runtime
         // is not activity. Do not infer death from cached workerAlive alone.
-        if (
+        const legacyFlatDead =
           !child.activityCwd &&
-          manifest &&
+          !!manifest &&
           !manifest.activityCwd &&
           !active(child) &&
           child.workerAlive === false &&
           Array.isArray(manifest.tools) &&
-          manifest.tools.every((tool) => ["read", "bash", "edit", "write"].includes(tool)) &&
-          (await inventory.runtimeState(manifest)) === "dead"
-        )
-          continue;
-        if (
+          manifest.tools.every((tool) => ["read", "bash", "edit", "write"].includes(tool));
+        if (legacyFlatDead) {
+          const runtime = await inventory.runtimeState(manifest!);
+          const legacyCheck = admissionStep(initialAdmissionState(), {
+            type: "worktree-candidate",
+            candidate,
+            supervisors: [],
+            status: child.status,
+            workerAlive: child.workerAlive,
+            reaped: child.reaped,
+            active: active(child),
+            legacyFlatDead: true,
+            runtime,
+            pending: false,
+            targetWithinPending: false,
+            hasActivityIdentity: false,
+            activityIdentityChanged: false,
+            targetWithinActivity: false,
+            physicalIdentityValid: false,
+            observationUnavailable: false,
+          });
+          if (legacyCheck.decision === "skip-legacy-dead") continue;
+          if (legacyCheck.decision === "reject-observation")
+            throw new Error(
+              `Managed foreground worker activity is unavailable ` +
+                `for ${group.owner}/${group.id}/${child.childId}`,
+            );
+        }
+        const activityIdentityChanged =
           child.activityCwd !== undefined &&
-          manifest &&
-          manifest.activityCwd !== child.activityCwd
-        )
-          throw new Error(
-            `Managed foreground launch-time checkout identity changed ` +
-              `for ${group.owner}/${group.id}/${child.childId}`,
-          );
+          !!manifest &&
+          manifest.activityCwd !== child.activityCwd;
+        if (activityIdentityChanged) {
+          const identityDecision = admissionStep(initialAdmissionState(), {
+            type: "worktree-candidate",
+            candidate,
+            supervisors: [],
+            status: child.status,
+            workerAlive: child.workerAlive,
+            reaped: child.reaped,
+            active: active(child),
+            legacyFlatDead: false,
+            runtime: "not-checked",
+            pending: false,
+            targetWithinPending: false,
+            hasActivityIdentity: true,
+            activityIdentityChanged,
+            targetWithinActivity: false,
+            physicalIdentityValid: false,
+            observationUnavailable: false,
+          });
+          if (identityDecision.decision === "reject-activity-identity")
+            throw new Error(
+              `Managed foreground launch-time checkout identity changed ` +
+                `for ${group.owner}/${group.id}/${child.childId}`,
+            );
+        }
         // A pending worker hasn't launched, so it has no recorded checkout yet. It only
         // blocks a reap of the checkout it will launch in.
         if (!manifest && child.status === "pending") {
-          if (pathWithin(targetPath, pendingCheckout(child))) return true;
+          const pendingCheck = admissionStep(initialAdmissionState(), {
+            type: "worktree-candidate",
+            candidate,
+            supervisors: [],
+            status: child.status,
+            workerAlive: child.workerAlive,
+            reaped: child.reaped,
+            active: active(child),
+            legacyFlatDead: false,
+            runtime: "not-checked",
+            pending: true,
+            targetWithinPending: pathWithin(targetPath, pendingCheckout(child)),
+            hasActivityIdentity: false,
+            activityIdentityChanged: false,
+            targetWithinActivity: false,
+            physicalIdentityValid: false,
+            observationUnavailable: false,
+          });
+          if (pendingCheck.decision === "block-activity") return true;
           continue;
         }
         const activityCwd = child.activityCwd ?? manifest?.activityCwd;
-        if (!activityCwd || !isAbsolute(activityCwd))
-          throw new Error(
-            `Managed foreground launch-time checkout identity unavailable ` +
-              `for ${group.owner}/${group.id}/${child.childId}`,
-          );
+        if (!activityCwd || !isAbsolute(activityCwd)) {
+          const identityDecision = admissionStep(initialAdmissionState(), {
+            type: "worktree-candidate",
+            candidate,
+            supervisors: [],
+            status: child.status,
+            workerAlive: child.workerAlive,
+            reaped: child.reaped,
+            active: active(child),
+            legacyFlatDead: false,
+            runtime: "not-checked",
+            pending: false,
+            targetWithinPending: false,
+            hasActivityIdentity: false,
+            activityIdentityChanged: false,
+            targetWithinActivity: false,
+            physicalIdentityValid: false,
+            observationUnavailable: false,
+          });
+          if (identityDecision.decision === "reject-activity-identity")
+            throw new Error(
+              `Managed foreground launch-time checkout identity unavailable ` +
+                `for ${group.owner}/${group.id}/${child.childId}`,
+            );
+        }
         if (child.activityCwd === undefined && manifest?.activityCwd) {
           child.activityCwd = activityCwd;
           inventory.persist(group);
@@ -3515,21 +4050,37 @@ export class HeadlessForegroundManager {
               `for ${group.owner}/${group.id}/${child.childId}`,
           );
         await inventory.observe(group, child);
-        if (
-          child.error?.includes("unavailable") ||
-          (child.workerAlive === undefined && child.status !== "reaped")
-        )
+        const activityDecision = admissionStep(initialAdmissionState(), {
+          type: "worktree-candidate",
+          candidate,
+          supervisors: [],
+          status: child.status,
+          workerAlive: child.workerAlive,
+          reaped: child.reaped,
+          active: active(child),
+          legacyFlatDead: false,
+          runtime: "not-checked",
+          pending: false,
+          targetWithinPending: false,
+          hasActivityIdentity: true,
+          activityIdentityChanged: false,
+          targetWithinActivity: true,
+          physicalIdentityValid: physicalCwd.exists && physicalCwd.path === activityCwd,
+          observationUnavailable:
+            child.error?.includes("unavailable") ||
+            (child.workerAlive === undefined && child.status !== "reaped"),
+        });
+        if (activityDecision.decision === "reject-observation")
           throw new Error(
             `Managed foreground worker activity is unavailable ` +
               `for ${group.owner}/${group.id}/${child.childId}`,
           );
-        if (
-          child.reaped !== true ||
-          child.status !== "reaped" ||
-          child.workerAlive !== false ||
-          active(child)
-        )
-          return true;
+        if (activityDecision.decision === "reject-activity-identity")
+          throw new Error(
+            `Managed foreground physical checkout identity is unavailable ` +
+              `for ${group.owner}/${group.id}/${child.childId}`,
+          );
+        if (activityDecision.decision === "block-activity") return true;
       }
     return false;
   }
@@ -3549,19 +4100,31 @@ export class HeadlessForegroundManager {
       { ownerSessionId: string; taskId: string; childId: string; reaped: boolean; attempt: number }
     >();
     for (const g of inventory.groups.values())
-      if (owners.has(g.owner))
-        for (const c of g.children) {
-          const key = `${g.owner}\0${c.taskId}`,
-            prior = latest.get(key);
-          if (!prior || prior.attempt < c.attempt)
-            latest.set(key, {
-              ownerSessionId: g.owner,
-              taskId: c.taskId,
-              childId: c.childId,
-              reaped: (c.reaped === true || c.status === "reaped") && !active(c),
-              attempt: c.attempt,
-            });
-        }
+      for (const c of g.children) {
+        const key = `${g.owner}\0${c.taskId}`;
+        const prior = latest.get(key);
+        const selection = admissionStep(initialAdmissionState(), {
+          type: "retained-target",
+          ownerVerified: owners.has(g.owner),
+          candidate: {
+            ownerSessionId: g.owner,
+            taskId: c.taskId,
+            childId: c.childId,
+            attempt: c.attempt,
+          },
+          candidateReaped: c.reaped === true || c.status === "reaped",
+          candidateActive: active(c),
+          priorAttempt: prior?.attempt,
+        });
+        if (selection.decision === "retain-reaped" || selection.decision === "retain-active")
+          latest.set(key, {
+            ownerSessionId: g.owner,
+            taskId: c.taskId,
+            childId: c.childId,
+            reaped: selection.decision === "retain-reaped",
+            attempt: c.attempt,
+          });
+      }
     return [...latest.values()];
   }
   async prepareReap(
@@ -3569,19 +4132,27 @@ export class HeadlessForegroundManager {
     preserve: (report: unknown) => Promise<void>,
     options: { force?: true; reason?: string } = {},
   ): Promise<() => void> {
-    if (this.owner !== owner || this.closed || this.reapReserved)
-      throw new Error("Foreground cleanup authority unavailable");
-    this.reapReserved = true;
+    const admission = this.concurrencyTransition({
+      type: "reap-admit",
+      ownerMatches: this.owner === owner,
+      closed: this.closed,
+    });
+    if (admission.rejection) throw new Error(admission.rejection);
     try {
-      if (this.activeLaunches.size || this.inFlight.size || this.resuming.size)
-        throw new Error("In-flight foreground subagent operations block reap");
+      const idle = this.concurrencyTransition({ type: "reap-idle" });
+      if (idle.rejection) throw new Error(idle.rejection);
+      let reapControlState = initialHeadlessControl();
       const inventory = new HeadlessForegroundManager(
         this.root,
         this.disposition,
         () => false,
         this.groupLimit,
       );
-      if (inventory.inventoryErrors.length)
+      const inventoryDecision = headlessControlStep(reapControlState, {
+        type: "reap-inventory",
+        hasErrors: inventory.inventoryErrors.length > 0,
+      });
+      if (inventoryDecision.decision === "inventory-unverifiable")
         throw new Error(
           `Foreground subagent inventory is unverifiable: ` +
             `${inventory.inventoryErrors.slice(0, 16).join(", ")}`,
@@ -3594,7 +4165,11 @@ export class HeadlessForegroundManager {
           .filter(active)
           .map((child) => `${group.id}/${child.childId} ${child.status}`),
       );
-      if (blockers.length)
+      const blockersDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "reap-group",
+        statuses: groups.flatMap((group) => group.children.map((child) => child.status)),
+      });
+      if (blockersDecision.decision === "active-work")
         throw new Error(
           `Active foreground descendants block reap: ${blockers.slice(0, 32).join(", ")}`,
         );
@@ -3610,34 +4185,68 @@ export class HeadlessForegroundManager {
           })),
         })),
       });
+      reapControlState = headlessControlStep(reapControlState, {
+        type: "preserve-complete",
+      }).state;
       for (const group of groups) {
         for (const child of group.children) {
-          if (child.reaped) continue;
+          const cleanupOrder = headlessControlStep(reapControlState, {
+            type: "cleanup-after-preserve",
+          });
+          if (cleanupOrder.decision === "preserve-required")
+            throw new Error("Foreground cleanup requires preserved task results");
+          const alreadyReaped = headlessControlStep(reapControlState, {
+            type: "reap-already-complete",
+            reaped: child.reaped === true,
+          });
+          if (alreadyReaped.decision === "skip-completed-reap") continue;
           const manifest = this.manifest(child);
           if (!manifest) {
             // A cancelled chain successor may never have entered launchWorker.
             // Require both untouched launch metadata and an absent worker
             // directory: a missing manifest after any launch attempt is unsafe.
-            let untouched = false;
-            if (
-              child.status === "cancelled" &&
-              !child.started &&
-              !child.launching &&
-              !child.initialPromptDispatching &&
-              !child.workerAlive &&
-              child.launcherPid === undefined &&
-              child.launcherToken === undefined
-            ) {
+            const missingManifestFacts = {
+              type: "missing-manifest-reap" as const,
+              requireCancelled: true,
+              directoryAbsent: undefined,
+              status: child.status,
+              started: child.started,
+              workerAlive: child.workerAlive,
+              launching: child.launching === true,
+              initialPromptDispatching: child.initialPromptDispatching === true,
+              launcherPidPresent: child.launcherPid !== undefined,
+              launcherTokenPresent: child.launcherToken !== undefined,
+            };
+            const probeDecision = headlessControlStep(
+              initialHeadlessControl(),
+              missingManifestFacts,
+            );
+            let directoryAbsent = false;
+            if (probeDecision.decision === "probe-directory") {
               try {
                 lstatSync(child.directory);
               } catch (error) {
-                if ((error as NodeJS.ErrnoException).code === "ENOENT") untouched = true;
+                if ((error as NodeJS.ErrnoException).code === "ENOENT") directoryAbsent = true;
                 else throw error;
               }
             }
-            if (untouched) {
-              if (child.spec.cleanupWorktreesOnReap === true)
-                await this.reconcileWorktrees(group, child, options);
+            const missingManifestDecision = headlessControlStep(initialHeadlessControl(), {
+              ...missingManifestFacts,
+              directoryAbsent,
+            });
+            if (missingManifestDecision.decision === "reap-unlaunched") {
+              const cleanupDecision = headlessControlStep(initialHeadlessControl(), {
+                type: "reconcile-worktrees",
+                configured: child.spec.cleanupWorktreesOnReap === true,
+                requested: false,
+              });
+              if (cleanupDecision.decision !== "skip-worktree-cleanup")
+                await this.reconcileWorktrees(
+                  group,
+                  child,
+                  options,
+                  cleanupDecision.decision === "reconcile-borrowed-worktree",
+                );
               child.reaped = true;
               if (child.spec.worktree)
                 await releaseWorktree(group.owner, child.taskId, child.childId);
@@ -3652,17 +4261,22 @@ export class HeadlessForegroundManager {
         this.persist(group);
       }
       return () => {
-        this.reapReserved = false;
+        this.concurrencyTransition({ type: "reap-released" });
       };
     } catch (error) {
-      this.reapReserved = false;
+      this.concurrencyTransition({ type: "reap-released" });
       throw error;
     }
   }
   async operation(params: any, owner: string, signal?: AbortSignal): Promise<any | undefined> {
     if (!params.operation) return undefined;
-    if (this.reapReserved) throw new Error("Foreground subagent cleanup reserved");
-    if (this.owner !== owner) return undefined;
+    const admission = headlessControlStep(initialHeadlessControl(), {
+      type: "operation",
+      ownerMatches: this.owner === owner,
+      reapReserved: this.reapReserved,
+    });
+    if (admission.decision === "reserved") throw new Error("Foreground subagent cleanup reserved");
+    if (admission.decision === "not-owner") return undefined;
     const op = params.operation;
     if (op === "list" || op === "tasks") {
       for (const group of this.groups.values())
@@ -3696,13 +4310,13 @@ export class HeadlessForegroundManager {
       typeof params.job_id === "string"
         ? groups.find((item) => item.id === params.job_id)
         : undefined;
-    if (
-      !group &&
-      typeof params.job_id === "string" &&
-      groups.some((item) => item.id === params.job_id)
-    )
-      throw new Error("Subagent belongs to a different Pi session");
-    if (group && group.owner !== owner)
+    const groupDecision = headlessControlStep(initialHeadlessControl(), {
+      type: "group-lookup",
+      requested: typeof params.job_id === "string",
+      found: group !== undefined,
+      ownerMatches: group === undefined || group.owner === owner,
+    });
+    if (groupDecision.decision === "foreign-group")
       throw new Error("Subagent belongs to a different Pi session");
     let child: Child | undefined;
     const explicitChildId = typeof params.child_id === "string" ? params.child_id : undefined;
@@ -3710,52 +4324,84 @@ export class HeadlessForegroundManager {
       const found = groups
         .flatMap((item) => item.children.map((target) => ({ group: item, child: target })))
         .find((item) => item.child.childId === explicitChildId);
-      if (!found) {
-        if (group) throw new Error("child_id does not belong to the requested headless job_id");
-        return undefined;
-      }
-      if (found.group.owner !== owner)
+      const childDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "child-lookup",
+        requested: true,
+        found: found !== undefined,
+        groupExists: group !== undefined,
+        ownerMatches: found?.group.owner === owner,
+        belongsToGroup: !group || group === found?.group,
+        jobMatches: typeof params.job_id !== "string" || found?.group.id === params.job_id,
+      });
+      if (childDecision.decision === "missing-child-target")
+        throw new Error("child_id does not belong to the requested headless job_id");
+      if (childDecision.decision === "allow" && !found) return undefined;
+      if (childDecision.decision === "foreign-child")
         throw new Error("Subagent belongs to a different Pi session");
-      if (group && group !== found.group)
+      if (
+        childDecision.decision === "child-not-in-group" ||
+        childDecision.decision === "child-job-mismatch"
+      )
         throw new Error("Child does not belong to the requested group");
-      group = found.group;
-      child = found.child;
-      if (typeof params.job_id === "string" && group.id !== params.job_id)
-        throw new Error("Child does not belong to the requested group");
+      if (found) {
+        group = found.group;
+        child = found.child;
+      }
     }
     if (typeof params.task_id === "string") {
       const found = groups
         .flatMap((item) => item.children.map((target) => ({ group: item, child: target })))
         .reverse()
         .find((item) => item.child.taskId === params.task_id);
-      if (!found) {
-        if (group) throw new Error("task_id does not belong to the requested headless job_id");
-        return undefined;
-      }
-      if (found.group.owner !== owner)
+      const taskDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "task-lookup",
+        requested: true,
+        found: found !== undefined,
+        groupExists: group !== undefined,
+        ownerMatches: found?.group.owner === owner,
+        belongsToGroup: !group || group === found?.group,
+        jobMatches: typeof params.job_id !== "string" || found?.group.id === params.job_id,
+        childMatches: !child || child === found?.child,
+      });
+      if (taskDecision.decision === "missing-task-target")
+        throw new Error("task_id does not belong to the requested headless job_id");
+      if (taskDecision.decision === "allow" && !found) return undefined;
+      if (taskDecision.decision === "foreign-task")
         throw new Error("Subagent belongs to a different Pi session");
-      if (group && group !== found.group)
+      if (
+        taskDecision.decision === "task-not-in-group" ||
+        taskDecision.decision === "task-job-mismatch"
+      )
         throw new Error("Task does not belong to the requested group");
-      group = found.group;
-      if (typeof params.job_id === "string" && group.id !== params.job_id)
-        throw new Error("Task does not belong to the requested group");
-      if (child && child !== found.child)
+      if (taskDecision.decision === "task-child-mismatch")
         throw new Error("task_id and child_id identify different attempts");
-      child = found.child;
+      if (found) {
+        group = found.group;
+        child = found.child;
+      }
     }
     if (params.child !== undefined) {
-      if (!Number.isSafeInteger(params.child) || params.child < 1)
-        throw new Error("Invalid child index");
-      if (!group) return undefined;
-      const indexed = group.children[params.child - 1];
-      if (!indexed) throw new Error("Unknown child index");
-      if (child && child !== indexed)
+      const validIndex = Number.isSafeInteger(params.child) && params.child >= 1;
+      const indexed = validIndex && group ? group.children[params.child - 1] : undefined;
+      const indexDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "index-lookup",
+        requested: true,
+        valid: validIndex,
+        groupExists: group !== undefined,
+        slotExists: indexed !== undefined,
+        childMatches: !child || child === indexed,
+      });
+      if (indexDecision.decision === "invalid-child-index") throw new Error("Invalid child index");
+      if (indexDecision.decision === "missing-group-index") return undefined;
+      if (indexDecision.decision === "unknown-child-index") throw new Error("Unknown child index");
+      if (indexDecision.decision === "index-child-mismatch")
         throw new Error("child index and child_id identify different children");
       child = indexed;
     }
     if (group && !child) {
-      if (
-        ![
+      const groupOperationDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "group-operation",
+        accepted: [
           "cancel",
           "reap",
           "wait",
@@ -3767,40 +4413,58 @@ export class HeadlessForegroundManager {
           "jobs",
           "promote",
           "verify",
-        ].includes(op)
-      )
-        return undefined;
+        ].includes(op),
+      });
+      if (groupOperationDecision.decision === "group-operation-unsupported") return undefined;
       child = group.children[(params.child ?? 1) - 1];
     }
     if (!group || !child) return undefined;
-    if (op === "promote")
+    const capabilityDecision = headlessControlStep(initialHeadlessControl(), {
+      type: "operation-capability",
+      operation: op,
+    });
+    if (capabilityDecision.decision === "promotion-unsupported")
       throw new Error(
         "Headless foreground workers cannot be promoted without restarting or replaying. " +
           "Promotion is unsupported",
       );
     if (op === "verify") {
-      const targets = params.child_id
-        ? [child]
-        : group.children.filter((target) => target.spec.verification?.length);
+      const targets = params.child_id ? [child] : group.children;
       const results = [];
       for (const target of targets) {
+        const selectionDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "verification-selection",
+          configured: Boolean(target.spec.verification?.length),
+          explicitlyRequested: Boolean(params.child_id),
+        });
+        if (selectionDecision.decision === "skip-verification") continue;
         const targetManifest = this.manifest(target);
-        if (!targetManifest || target.reaped)
+        const verificationDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "verification-target",
+          hasManifest: targetManifest !== undefined,
+          reaped: target.reaped === true,
+        });
+        if (verificationDecision.decision === "closed-worker")
           throw new Error(`Verification unavailable for closed headless worker ${target.childId}`);
         const requestId =
-          `parent-verify:${targetManifest.workerEpoch}:` + `${randomBytes(12).toString("hex")}`;
+          `parent-verify:${targetManifest!.workerEpoch}:` + `${randomBytes(12).toString("hex")}`;
         const checked = await awaitTuiWorkerVerification(
-          targetManifest,
+          targetManifest!,
           requestId,
-          verificationBudget(targetManifest),
+          verificationBudget(targetManifest!),
           signal,
         );
-        if (!checked.response.ok)
+        const verification = (checked.response.data as any)?.verification;
+        const responseDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "verification-response",
+          ok: checked.response.ok,
+          hasStructuredStatus: Boolean(verification?.status),
+        });
+        if (responseDecision.decision === "worker-command-rejected")
           throw new Error(
             `Headless verification failed: ${checked.response.code}: ${checked.response.message}`,
           );
-        const verification = (checked.response.data as any)?.verification;
-        if (!verification?.status)
+        if (responseDecision.decision === "verification-invalid")
           throw new Error("Headless verification returned no structured status");
         results.push({
           child_id: target.childId,
@@ -3811,11 +4475,14 @@ export class HeadlessForegroundManager {
       }
       if (!results.length)
         throw new Error("No verification gates are configured for this worker group");
-      const pending = results.some((result) => result.verification?.status === "checking");
-      const timedOut = results.some((result) => result.timed_out === true);
-      const failed = results.some(
-        (result) => !["passed", "checking"].includes(result.verification?.status),
-      );
+      const verificationSummary = headlessControlStep(initialHeadlessControl(), {
+        type: "verification-summary",
+        statuses: results.map((result) => result.verification?.status ?? "unavailable"),
+        timedOut: results.some((result) => result.timed_out === true),
+      });
+      const pending = verificationSummary.pending === true;
+      const timedOut = verificationSummary.timedOut === true;
+      const failed = verificationSummary.failed === true;
       return {
         content: [
           {
@@ -3841,17 +4508,24 @@ export class HeadlessForegroundManager {
         isError: failed || timedOut,
       };
     }
-    if (op === "jobs")
+    if (capabilityDecision.decision === "jobs-unavailable")
       throw new Error(
         "Child-local tmux job control is unavailable for headless workers. No pane was created",
       );
     let manifest = this.manifest(child);
     if (op === "cancel") {
-      await this.stopGroup(group);
+      const cancelDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "cancel-group",
+      });
+      if (cancelDecision.decision === "cancel-group") await this.stopGroup(group);
       return this.result(group);
     }
     if (op === "reap") {
-      if (group.children.some(active))
+      const reapDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "reap-group",
+        statuses: group.children.map((child) => child.status),
+      });
+      if (reapDecision.decision === "active-work")
         throw new Error("Headless worker group is busy. reap never cancels active work");
       for (const targetChild of group.children) {
         if (params.cleanup_worktree === true && !targetChild.cleanupWorktreeRequested) {
@@ -3868,22 +4542,30 @@ export class HeadlessForegroundManager {
             if (error.code === "ENOENT") absent = true;
             else throw error;
           }
-          if (
-            absent &&
-            !targetChild.started &&
-            !targetChild.workerAlive &&
-            !targetChild.launcherPid &&
-            !targetChild.launching &&
-            !targetChild.initialPromptDispatching
-          ) {
-            if (
-              targetChild.spec.cleanupWorktreesOnReap === true ||
-              targetChild.cleanupWorktreeRequested === true
-            )
+          const missingManifestDecision = headlessControlStep(initialHeadlessControl(), {
+            type: "missing-manifest-reap",
+            requireCancelled: false,
+            directoryAbsent: absent,
+            status: targetChild.status,
+            started: targetChild.started,
+            workerAlive: targetChild.workerAlive,
+            launching: targetChild.launching === true,
+            initialPromptDispatching: targetChild.initialPromptDispatching === true,
+            launcherPidPresent: Boolean(targetChild.launcherPid),
+            launcherTokenPresent: false,
+          });
+          if (missingManifestDecision.decision === "reap-unlaunched") {
+            const cleanupDecision = headlessControlStep(initialHeadlessControl(), {
+              type: "reconcile-worktrees",
+              configured: targetChild.spec.cleanupWorktreesOnReap === true,
+              requested: targetChild.cleanupWorktreeRequested === true,
+            });
+            if (cleanupDecision.decision !== "skip-worktree-cleanup")
               await this.reconcileWorktrees(
                 group,
                 targetChild,
                 params.force === true ? { force: true, reason: params.reason } : {},
+                cleanupDecision.decision === "reconcile-borrowed-worktree",
               );
             targetChild.reaped = true;
             if (targetChild.spec.worktree)
@@ -3900,7 +4582,12 @@ export class HeadlessForegroundManager {
           targetManifest,
           params.force === true ? { force: true, reason: params.reason } : {},
         );
-        if (params.force === true && targetChild.spec.verification?.length) {
+        const bypassDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "verification-bypass",
+          force: params.force === true,
+          gatesConfigured: Boolean(targetChild.spec.verification?.length),
+        });
+        if (bypassDecision.decision === "record-verification-bypass") {
           targetChild.verificationBypasses ??= [];
           targetChild.verificationBypasses.push({
             attempt: targetChild.attempt,
@@ -3926,19 +4613,32 @@ export class HeadlessForegroundManager {
       return result;
     }
     if (op === "result" || op === "output") {
-      let retained = false,
-        unavailable = false;
-      if (child.status !== "reaped") {
+      let retained = false;
+      let unavailable = false;
+      const admission = headlessControlStep(initialHeadlessControl(), {
+        type: "result-admission",
+        childReaped: child.status === "reaped",
+      });
+      if (admission.decision === "retained-result") retained = true;
+      else {
         try {
           const status = await callTuiWorker(
             manifest!,
             { operation: "status" },
             { timeoutMs: 1000, signal },
           );
-          if (!status.ok || isRetainedWorkerStatus(status)) {
-            retained = Boolean(child.report);
-            unavailable = !child.report;
-          } else if ((status.data as any).active || !(status.data as any).lastReport)
+          const retainedStatus = isRetainedWorkerStatus(status);
+          const statusDecision = headlessControlStep(initialHeadlessControl(), {
+            type: "result-status",
+            unavailable: !status.ok,
+            retained: retainedStatus,
+            active: status.ok && !retainedStatus && Boolean((status.data as any).active),
+            hasReport: status.ok && !retainedStatus && Boolean((status.data as any).lastReport),
+            hasRetainedReport: Boolean(child.report),
+          });
+          if (statusDecision.decision === "retained-result") retained = Boolean(child.report);
+          else if (statusDecision.decision === "result-unavailable") unavailable = true;
+          else if (statusDecision.decision === "result-pending")
             return this.result(group, child, { operation: op });
           else {
             const snapshot = status.data as any;
@@ -3951,13 +4651,23 @@ export class HeadlessForegroundManager {
                 : undefined;
           }
         } catch (error) {
-          if (signal?.aborted) throw error;
-          retained = Boolean(child.report);
-          unavailable = !child.report;
+          const fallback = headlessControlStep(initialHeadlessControl(), {
+            type: "result-fallback",
+            aborted: signal?.aborted === true,
+            hasRetainedReport: Boolean(child.report),
+          });
+          if (fallback.decision === "result-interrupted") throw error;
+          retained = fallback.decision === "retained-result";
+          unavailable = fallback.decision === "result-unavailable";
         }
-      } else retained = true;
+      }
       await this.observe(group, child);
-      if (unavailable && !child.report)
+      const availability = headlessControlStep(initialHeadlessControl(), {
+        type: "result-availability",
+        unavailable,
+        hasReport: Boolean(child.report),
+      });
+      if (availability.decision === "result-unavailable")
         return {
           content: [{ type: "text", text: "Worker status unavailable. No retained result." }],
           details: {
@@ -3979,86 +4689,150 @@ export class HeadlessForegroundManager {
     }
     if (op === "wait" || op === "wait_group" || op === "wait_any" || op === "wait_all") {
       const waitMs = params.wait_ms ?? 1000;
-      if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 86_400_000)
+      const durationDecision = headlessControlStep(initialHeadlessControl(), {
+        type: "wait-duration",
+        valid: Number.isSafeInteger(waitMs) && waitMs >= 0 && waitMs <= 86_400_000,
+      });
+      if (durationDecision.decision === "invalid-wait-duration")
         throw new Error("Invalid wait_ms: expected 0–86400000 milliseconds");
       const deadline = Date.now() + waitMs;
-      while (group.children.some(active) && Date.now() < deadline) {
-        if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
+      while (true) {
+        const control = headlessControlStep(initialHeadlessControl(), {
+          type: "wait-control",
+          aborted: signal?.aborted === true,
+          hasActive: group.children.some(active),
+          timedOut: Date.now() >= deadline,
+        });
+        if (control.decision === "wait-cancelled")
+          throw new Error("Wait cancelled. Worker continues");
+        if (control.decision === "wait-complete") break;
         await Promise.all(group.children.map((item) => this.observe(group!, item)));
-        if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
-        if (!group.children.some(active)) break;
+        const afterObservation = headlessControlStep(initialHeadlessControl(), {
+          type: "wait-control",
+          aborted: signal?.aborted === true,
+          hasActive: group.children.some(active),
+          timedOut: Date.now() >= deadline,
+        });
+        if (afterObservation.decision === "wait-cancelled")
+          throw new Error("Wait cancelled. Worker continues");
+        if (afterObservation.decision === "wait-complete") break;
         await pause(Math.min(100, Math.max(0, deadline - Date.now())));
       }
-      if (signal?.aborted) throw new Error("Wait cancelled. Worker continues");
       return this.result(group);
     }
     if (op === "prompt" || op === "resume") {
       this.confirmLaunch(group, child);
-      if (op === "prompt" && !child.started)
-        throw new Error(
-          "Foreground worker is still starting. " +
-            "Controls are unavailable until initial prompt acceptance",
-        );
+      if (op === "prompt") {
+        const promptDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "input-control",
+          operation: "prompt",
+          started: child.started,
+          ownerMatches: manifest?.foregroundOwner?.token === this.ownerToken,
+        });
+        if (promptDecision.decision === "previous-owner")
+          throw new Error(
+            "Foreground worker belongs to the previous parent owner. " +
+              "Stop/reap it before resuming under this process",
+          );
+        if (promptDecision.decision === "worker-starting")
+          throw new Error(
+            "Foreground worker is still starting. " +
+              "Controls are unavailable until initial prompt acceptance",
+          );
+      }
       const acquireResume = op === "resume";
       if (acquireResume) {
         const latest = [...this.groups.values()]
           .flatMap((item) => item.children)
           .filter((item) => item.taskId === child!.taskId)
           .sort((left, right) => right.attempt - left.attempt)[0];
-        if (latest !== child)
+        const resumeDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "resume",
+          taskId: child.taskId,
+          childId: child.childId,
+          latestChildId: latest?.childId ?? "",
+          siblings: [...this.groups.values()].flatMap((item) =>
+            item.children.map((other) => ({
+              taskId: other.taskId,
+              childId: other.childId,
+              status: other.status,
+            })),
+          ),
+        });
+        if (resumeDecision.decision === "not-latest")
           throw new Error("A newer task attempt already exists. resume the latest child only");
-        if (this.resuming.has(child.taskId))
-          throw new Error("A resume is already in progress for this task");
-        if (
-          [...this.groups.values()].some((item) =>
-            item.children.some(
-              (other) => other.taskId === child!.taskId && other !== child && active(other),
-            ),
-          )
-        ) {
+        if (resumeDecision.decision === "attempt-active")
           throw new Error(
             "Another attempt for this task is still active. Duplicate resume refused",
           );
-        }
-        this.resuming.add(child.taskId);
+        const concurrency = this.concurrencyTransition({
+          type: "resume-admit",
+          task: child.taskId,
+        });
+        if (concurrency.rejection) throw new Error("A resume is already in progress for this task");
+        this.concurrencyTransition({ type: "resume-started", task: child.taskId });
       }
       try {
-        if (!child.started && !launchDidNothing(child.launch))
+        const resumeEntry = headlessControlStep(initialHeadlessControl(), {
+          type: "resume-entry",
+          started: child.started,
+          launchNoEffect: launchDidNothing(child.launch),
+          hasManifest: manifest !== undefined,
+        });
+        if (resumeEntry.decision === "resume-undecided")
           throw new Error("Launch effect is undecided. Resume is refused");
-        if (launchDidNothing(child.launch))
+        if (resumeEntry.decision === "resume-from-retained-session")
           return await this.resumeAttempt(child, manifest, owner, params, signal);
-        if (!manifest)
+        if (resumeEntry.decision === "resume-no-manifest")
           throw new Error(
             "Worker has no committed endpoint. Use explicit resume to start a new attempt",
           );
         if (manifest.runtimePid === undefined)
           manifest = await this.ensureRuntimeIdentity(manifest);
         const runtimeState = await this.runtimeState(manifest);
-        if (manifest.foregroundOwner?.token !== this.ownerToken && runtimeState !== "dead") {
+        const runtimeDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "resume-runtime",
+          runtime: runtimeState,
+          operation: op,
+          ownerMatches: manifest.foregroundOwner?.token === this.ownerToken,
+        });
+        if (runtimeDecision.decision === "previous-owner")
           throw new Error(
             "Foreground worker is still owned by the previous parent. " +
               "Wait for verified worker exit before a new attempt",
           );
-        }
         const requiresCompaction = child.requiresCompaction === true;
-        if (op === "resume" && requiresCompaction && params.compact === false)
+        const compactionDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "resume-compaction",
+          operation: op,
+          required: requiresCompaction,
+          compact: params.compact,
+        });
+        if (compactionDecision.decision === "compaction-required")
           throw new Error("High-context continuation requires compaction");
         const live = runtimeState === "alive";
-        if (runtimeState === "unknown")
+        if (runtimeDecision.decision === "unknown-runtime")
           throw new Error("Actual Pi process death is unverified. Refusing duplicate resume");
         if (!live) {
           await this.observe(group, child);
-          if (op !== "resume")
+          if (runtimeDecision.decision === "closed-worker")
             throw new Error(
               "Headless worker is closed. " +
                 "Use explicit operation=resume after reviewing the retained session",
             );
-          if (
-            await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 500 }).then(
-              (status) => !isRetainedWorkerStatus(status),
-              () => false,
-            )
-          )
+          const endpointStillLive = await callTuiWorker(
+            manifest,
+            { operation: "status" },
+            { timeoutMs: 500 },
+          ).then(
+            (status) => !isRetainedWorkerStatus(status),
+            () => false,
+          );
+          const endpointDecision = headlessControlStep(initialHeadlessControl(), {
+            type: "dead-resume-endpoint",
+            endpointStillLive,
+          });
+          if (endpointDecision.decision === "live-endpoint")
             throw new Error("Prior worker endpoint is still live. New attempt refused");
           atomicPrivateJson(new TuiWorkerStore(child.directory).path("dead-verified.json"), {
             workerEpoch: manifest.workerEpoch,
@@ -4095,10 +4869,18 @@ export class HeadlessForegroundManager {
         );
         if (params.wait_for_response || params.control_mode === "interrupt")
           sent = await awaitTuiWorkerPromptDispatch(manifest, sent, signal);
-        if (!sent.ok)
+        const commandDecision = headlessControlStep(initialHeadlessControl(), {
+          type: "worker-command",
+          operation: "prompt",
+          ok: sent.ok,
+        });
+        if (commandDecision.decision === "worker-command-rejected")
           throw new Error(`Headless worker prompt rejected: ${sent.code}: ${sent.message}`);
-        group.cancelled = false;
-        child.status = "running";
+        const accepted = headlessControlStep(initialHeadlessControl(group.cancelled), {
+          type: "prompt-accepted",
+        });
+        group.cancelled = accepted.state.cancelled;
+        child.status = accepted.childStatus!;
         child.workerAlive = true;
         child.updatedAt = new Date().toISOString();
         if (op === "prompt" && !params.wait_for_response)
@@ -4120,7 +4902,8 @@ export class HeadlessForegroundManager {
           );
         return this.result(group, child);
       } finally {
-        if (acquireResume) this.resuming.delete(child.taskId);
+        if (acquireResume)
+          this.concurrencyTransition({ type: "resume-finished", task: child.taskId });
       }
     }
     return undefined;

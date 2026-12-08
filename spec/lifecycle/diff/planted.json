@@ -130,32 +130,32 @@
   },
   {
     "id": "resume-reuses-attempt-number",
-    "file": "subagent/headless-foreground.ts",
-    "find": "attempt: child.attempt + 1,",
-    "replace": "attempt: child.attempt,",
+    "file": "subagent/headless-control-machine.ts",
+    "find": "attempt: event.attempt + 1,",
+    "replace": "attempt: event.attempt,",
     "adapters": ["attempts"],
     "why": "A resumed task reuses the attempt number, so the results of two runs mix."
   },
   {
     "id": "prompt-keeps-cancelled-flag",
-    "file": "subagent/headless-foreground.ts",
-    "find": "cancelled = false;\n        child.status = \"running\";\n        child.workerAlive",
-    "replace": "cancelled;\n        child.status = \"running\";\n        child.workerAlive",
+    "file": "subagent/headless-control-machine.ts",
+    "find": "cancelled: false",
+    "replace": "cancelled: state.cancelled",
     "adapters": ["attempts"],
     "why": "After one cancel, every later run of the worker is reported as cancelled."
   },
   {
     "id": "death-leaves-worker-alive",
-    "file": "subagent/headless-foreground.ts",
-    "find": "settlement\";\n        }\n        child.workerAlive = false;",
-    "replace": "settlement\";\n        }",
+    "file": "subagent/headless-child-machine.ts",
+    "find": "return { ...state, ...changes, workerAlive: false };",
+    "replace": "return { ...state, ...changes };",
     "adapters": ["attempts"],
     "why": "A crashed worker keeps showing as alive, so the task can't be resumed."
   },
   {
     "id": "death-discards-report",
-    "file": "subagent/headless-foreground.ts",
-    "find": ": reportPath\n                    ? \"completed\"\n                    : \"lost\";",
+    "file": "subagent/headless-child-machine.ts",
+    "find": ": event.report\n              ? \"completed\"\n              : \"lost\";",
     "replace": ": \"lost\";",
     "adapters": ["attempts"],
     "why": "A worker that delivered and then exited is reported as lost."

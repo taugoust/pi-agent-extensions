@@ -64,6 +64,38 @@ async function scaleLongTimeouts(run: () => Promise<void>) {
   return delays;
 }
 
+test("launch flights reserve reap until their reducer-owned lifetime settles", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-launch-flight-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  manager.owner = identity.ownerSessionId;
+  let finish!: (value: unknown) => void;
+  const held = new Promise((resolve) => {
+    finish = resolve;
+  });
+  manager.launchImpl = () => held;
+  const launched = manager.launch({}, identity.ownerSessionId, root);
+  try {
+    assert.equal(manager.activeLaunches.size, 1);
+    await assert.rejects(manager.prepareReap(identity.ownerSessionId, async () => {}));
+    assert.equal(manager.reapReserved, false);
+    finish({});
+    await launched;
+    assert.equal(manager.activeLaunches.size, 0);
+    const release = await manager.prepareReap(identity.ownerSessionId, async () => {});
+    assert.equal(manager.reapReserved, true);
+    release();
+    assert.equal(manager.reapReserved, false);
+  } finally {
+    finish({});
+    await launched;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("headless gated interim turns wait for guidance without failed delivery", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-interim-gates-"));
   const owner = identity.ownerSessionId;
@@ -471,8 +503,11 @@ test("headless owner waits for reload and rejects concurrent owners", async () =
   try {
     await previous.activate("owner");
     await assert.rejects(async () => replacement.activate("owner"));
-    previous.queue = new Promise<void>((resolve) => {
-      release = resolve;
+    previous.concurrencyTransition({
+      type: "serial-enqueued",
+      handle: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
     });
     const closing = previous.shutdown(false);
     let activated = false;
@@ -511,8 +546,11 @@ test("headless owner handover times out without stealing the closing owner's loc
   let release!: () => void;
   try {
     await previous.activate("owner");
-    previous.queue = new Promise<void>((resolve) => {
-      release = resolve;
+    previous.concurrencyTransition({
+      type: "serial-enqueued",
+      handle: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
     });
     const closing = previous.shutdown(false);
     replacement.ownerHandoverTimeoutMs = 10;
@@ -1694,7 +1732,7 @@ test(
       children: [child],
     };
     manager.owner = "activity-caller";
-    manager.reapReserved = true;
+    manager.concurrencyTransition({ type: "reap-admit", ownerMatches: true, closed: false });
     const prototype = HeadlessForegroundManager.prototype as any;
     const originalObserve = prototype.observe,
       originalManifest = prototype.manifest,
@@ -1830,7 +1868,7 @@ test(
       prototype.observe = originalObserve;
       prototype.manifest = originalManifest;
       prototype.runtimeState = originalRuntimeState;
-      manager.reapReserved = false;
+      manager.concurrencyTransition({ type: "reap-released" });
       await manager.shutdown(false);
       await rm(root, { recursive: true, force: true });
     }
@@ -2026,6 +2064,66 @@ test("headless nonwaiting prompt reports acceptance instead of a missing result"
     );
   } finally {
     await worker.close();
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("concurrent resumes hold the task lock until the admitted resume settles", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-resume-lock-"));
+  const owner = identity.ownerSessionId;
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  manager.activate(owner);
+  const manifest: any = {
+    ...identity,
+    sessionFile: join(root, "session.jsonl"),
+    runtimePid: 123,
+    runtimeProcessToken: "123:fixture",
+    foregroundOwner: { pid: process.pid, token: manager.ownerToken },
+  };
+  const child: any = {
+    directory: root,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    attempt: 1,
+    spec: { task: "fixture", cwd: root },
+    status: "completed",
+    started: true,
+    workerAlive: false,
+  };
+  const group: any = { id: identity.groupId, owner, children: [child] };
+  manager.groups.set(group.id, group);
+  manager.manifest = () => manifest;
+  manager.confirmLaunch = () => {};
+  manager.ensureRuntimeIdentity = async (value: any) => value;
+  let entered!: () => void;
+  const runtimeEntered = new Promise<void>((resolve) => (entered = resolve));
+  let release!: () => void;
+  const runtimeRelease = new Promise<void>((resolve) => (release = resolve));
+  let runtimeCalls = 0;
+  manager.runtimeState = async () => {
+    runtimeCalls += 1;
+    if (runtimeCalls === 1) {
+      entered();
+      await runtimeRelease;
+    }
+    return "unknown";
+  };
+  const request = () => manager.operation({ operation: "resume", task_id: child.taskId }, owner);
+  try {
+    const first = request();
+    await runtimeEntered;
+    await assert.rejects(request());
+    release();
+    await assert.rejects(first, /Actual Pi process death is unverified/);
+    await assert.rejects(request(), /Actual Pi process death is unverified/);
+    assert.equal(runtimeCalls, 2, "the refused duplicate must not inspect runtime state");
+  } finally {
+    release();
     await manager.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }

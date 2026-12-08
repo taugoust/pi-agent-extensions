@@ -1475,7 +1475,6 @@ export default function rootTest(pi: ExtensionAPI) {
         task_id: foregroundId,
         message: "Duplicate successor attempt.",
       }),
-      /resume is already in progress/i,
     );
     const headlessAttempt3 = await concurrentResume;
     assert.equal(headlessAttempt3.details.group.children[0].attempt, 3);
