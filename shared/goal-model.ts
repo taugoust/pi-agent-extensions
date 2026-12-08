@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { step } from "./goal-lifecycle-machine.ts";
 import { validateProgressArguments, type ProgressStep } from "./goal-checklist.ts";
 
 /** Canonical execution record shared by the session engine and saved-goal registry adapters.
@@ -102,13 +103,9 @@ export function resolveGoalTransitionStatus(
   goal: Pick<GoalRecord, "status" | "tokensUsed" | "tokenBudget">,
   requestedStatus: GoalStatus,
 ): GoalStatus {
-  if (isFinalGoalStatus(goal.status) && requestedStatus !== goal.status)
-    throw new Error("Goal is terminal");
-  return requestedStatus === "active" &&
-    goal.tokenBudget !== undefined &&
-    goal.tokensUsed >= goal.tokenBudget
-    ? "budget_limited"
-    : requestedStatus;
+  const result = step(goal, { type: "transition", status: requestedStatus });
+  if (!result.accepted) throw new Error("Goal is terminal");
+  return result.status;
 }
 
 /** Execution adapters additionally checkpoint their own session clock. */
