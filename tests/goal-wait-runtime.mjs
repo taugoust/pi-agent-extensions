@@ -381,6 +381,7 @@ test(
         );
         await f.invoke("goal_manage", { action: "resume" });
         assert.equal(f.engine.activeGoal.waiting, undefined);
+        assert.equal(Object.hasOwn(f.engine.activeGoal, "waiting"), false);
         assert.equal(f.engine.activeGoal.lastWake.reason, "explicit_resume");
         assert.equal(f.engine.dispatchDueGoalWait(f.ctx), false);
       } finally {
