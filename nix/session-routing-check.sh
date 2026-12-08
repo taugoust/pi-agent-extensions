@@ -16,6 +16,7 @@ copy() {
 copy shared session-routing.ts session-routing.test.ts \
   subagent-routing.ts subagent-routing.test.ts account-controls.ts \
   model-tiers.ts extension-defaults.ts extension-config-manifest.json
+copy shared session-routing-machine.ts session-routing-machine.test.ts
 copy subagent config.ts config.test.ts coordinator-role.ts
 copy openai-accounts session-follower.ts session-follower.test.ts
 
@@ -26,6 +27,7 @@ substituteInPlace src/shared/extension-defaults.ts \
 
 tests=(
   shared/session-routing.test
+  shared/session-routing-machine.test
   shared/subagent-routing.test
   subagent/config.test
   openai-accounts/session-follower.test
