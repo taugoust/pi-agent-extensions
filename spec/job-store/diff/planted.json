@@ -71,16 +71,16 @@
   },
   {
     "id": "grace-ignores-live-owner",
-    "file": "background-job/manager.ts",
-    "find": " &&\n        !(await this.ownerIsAlive(metadata))",
-    "replace": "",
+    "file": "background-job/execution-machine.mjs",
+    "find": "state.reconcile && event.expired && !event.alive",
+    "replace": "state.reconcile && event.expired",
     "why": "A slow but live start is marked lost after 30 seconds and never runs."
   },
   {
     "id": "dead-pane-running",
-    "file": "background-job/manager.ts",
-    "find": "pane.exists && !pane.dead",
-    "replace": "pane.exists",
+    "file": "background-job/execution-machine.mjs",
+    "find": "event.exists && !event.dead",
+    "replace": "event.exists",
     "why": "A job whose runner died stays running forever, so it is never lost or reaped."
   },
   {
@@ -120,9 +120,9 @@
   },
   {
     "id": "runner-or-for-and",
-    "file": "background-job/runner.mjs",
-    "find": "      : effectiveCode === 0 && signal === null",
-    "replace": "      : effectiveCode === 0 || signal === null",
+    "file": "background-job/execution-machine.mjs",
+    "find": "        : effectiveCode === 0 && signal === null",
+    "replace": "        : effectiveCode === 0 || signal === null",
     "why": "A command that exits with an error is reported completed."
   },
   {

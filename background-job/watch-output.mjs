@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { step } from "./watch-machine.mjs";
 
 const jobId = /^job-[0-9a-f]{24}$/;
 function names(directory) {
@@ -29,10 +30,11 @@ function watches(root, id) {
       const file = path.join(directory, name);
       const w = read(file);
       if (
-        w?.status === "running" &&
-        w.jobOutput &&
-        w.resultPath === resultPath &&
-        !fs.existsSync(file + ".stop")
+        step(w ?? {}, {
+          type: "retention-interest",
+          resultPath,
+          stop: fs.existsSync(file + ".stop"),
+        }).needed
       )
         found.push({ directory, file });
     }
@@ -130,12 +132,13 @@ export async function sweepWatchedOutput(root, serviceAlive, withJobLock) {
   for (const id of names(path.join(root, "watch-output"))) {
     if (!jobId.test(id)) continue;
     await withJobLock(id, async () => {
-      if (!fs.existsSync(path.join(retainedOutput(root, id), "removal.json"))) {
+      const handoff = fs.existsSync(path.join(retainedOutput(root, id), "removal.json"));
+      if (step({}, { type: "retention-sweep", handoff, services: [] }).remove && !handoff) {
         fs.rmSync(retainedOutput(root, id), { recursive: true, force: true });
         return;
       }
       const active = watches(root, id);
-      let needed = false;
+      const services = [];
       for (const { directory } of active) {
         let service;
         try {
@@ -143,9 +146,11 @@ export async function sweepWatchedOutput(root, serviceAlive, withJobLock) {
         } catch (error) {
           if (error.code !== "ENOENT") throw error;
         }
-        if (jobId.test(service ?? "") && (await serviceAlive(service))) needed = true;
+        const valid = jobId.test(service ?? "");
+        services.push({ valid, alive: valid ? await serviceAlive(service) : false });
       }
-      if (!needed) fs.rmSync(retainedOutput(root, id), { recursive: true, force: true });
+      if (step({}, { type: "retention-sweep", handoff, services }).remove)
+        fs.rmSync(retainedOutput(root, id), { recursive: true, force: true });
     });
   }
 }
