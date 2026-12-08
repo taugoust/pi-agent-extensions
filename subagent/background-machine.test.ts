@@ -7,6 +7,78 @@ import type {
   BackgroundSubagentNotificationState,
 } from "./background.js";
 
+test("pending launch admission, completion and failure preserve exact identities", () => {
+  const initial: State = { pendingLaunches: new Map([["other", "other-session"]]) };
+  const pending = yes(initial, { type: "pending-admit", id: "job", sessionId: "owner" });
+  assert.equal(pending.pendingLaunches?.get("job"), "owner");
+  no(pending, { type: "pending-admit", id: "job", sessionId: "different-owner" });
+  for (const outcome of ["completion", "failure"]) {
+    const released = yes(pending, { type: "pending-release", id: "job" });
+    assert.deepEqual([...released.pendingLaunches!], [["other", "other-session"]], outcome);
+    no(released, { type: "pending-release", id: "job" });
+  }
+});
+
+test("session selection preserves owners and excludes pending work only during reload", () => {
+  const state: State = {
+    pendingLaunches: new Map([
+      [record.id, record.sessionId],
+      ["other", "x"],
+    ]),
+  };
+  const records = [
+    record,
+    { ...record, id: "terminal", status: "completed" as const },
+    { ...record, id: "foreign", sessionId: "x" },
+    { ...record, id: "running" },
+  ];
+  for (const includePending of [false, true]) {
+    const next = yes(state, {
+      type: "session-select",
+      sessionId: record.sessionId,
+      records,
+      includePending,
+    });
+    assert.deepEqual(next.selectedLaunches, [record.id]);
+    assert.deepEqual(next.selectedJobs, includePending ? [record.id, "running"] : ["running"]);
+  }
+  const absent = yes(
+    {},
+    {
+      type: "session-select",
+      sessionId: "absent",
+      records,
+      includePending: true,
+    },
+  );
+  assert.deepEqual(absent.selectedLaunches, []);
+  assert.deepEqual(absent.selectedJobs, []);
+});
+
+test("reap reservation, publication and failure are immutable and exclusive", () => {
+  const directory = "/worker-worktree/jobs/job";
+  const empty: State = { reaping: new Set(), reaped: new Set() };
+  yes(empty, { type: "storage-write", directory });
+  no(empty, { type: "reap-publish", directory });
+  no(empty, { type: "reap-release", directory });
+  no(empty, { type: "reap-revalidate", directory, unchanged: true, busy: false });
+  const reserved = yes(empty, { type: "reap-reserve", directory });
+  no(reserved, { type: "reap-reserve", directory });
+  no(reserved, { type: "storage-write", directory });
+  yes(reserved, { type: "reap-revalidate", directory, unchanged: true, busy: false });
+  no(reserved, { type: "reap-revalidate", directory, unchanged: false, busy: false });
+  no(reserved, { type: "reap-revalidate", directory, unchanged: true, busy: true });
+  const failed = yes(reserved, { type: "reap-release", directory });
+  yes(failed, { type: "storage-write", directory });
+  yes(failed, { type: "reap-reserve", directory });
+  const published = yes(reserved, { type: "reap-publish", directory });
+  no(published, { type: "reap-publish", directory });
+  const finished = yes(published, { type: "reap-release", directory });
+  no(finished, { type: "reap-reserve", directory });
+  no(finished, { type: "storage-write", directory });
+  yes(finished, { type: "storage-write", directory: "/harness-worktree/jobs/job" });
+});
+
 const now = "2026-01-02T00:00:00.000Z";
 const record: BackgroundSubagentRecord = {
   schemaVersion: 3,
