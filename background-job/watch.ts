@@ -10,7 +10,7 @@ import { pinRuntimePath } from "./runtime-path.ts";
 import { JobStore } from "./store.ts";
 import { BackgroundJobManager, resolveExecutable, type SupervisedLogReader } from "./manager.ts";
 import { jobOutputEnd, readWatch, saveWatch } from "./watch-runner.mjs";
-import { initialReadLease, READ_LEASE_MAX_MS, readLeaseTtl } from "./supervised-read.mjs";
+import { READ_LEASE_MAX_MS } from "./supervised-read.mjs";
 
 export type WatchRequest = {
   log_path?: string;
@@ -78,12 +78,8 @@ export class WatchManager {
   }
   private load(id: string, childId?: string): any {
     const w = readWatch(this.file(id));
-    if (
-      w.version !== 1 ||
-      w.owner !== this.owner ||
-      (childId !== undefined && w.childId !== childId)
-    )
-      throw new Error("Watch belongs to another session or task");
+    const result = step(w, { type: "owner", owner: this.owner, childId });
+    if (result.rejected) throw new Error(result.rejected);
     return w;
   }
   async create(
@@ -92,36 +88,9 @@ export class WatchManager {
     childId?: string,
     supervisor?: () => SupervisedWatchAccess,
   ): Promise<any> {
-    if (
-      !Array.isArray(p.patterns) ||
-      p.patterns.length < 1 ||
-      p.patterns.length > 16 ||
-      p.patterns.some(
-        (r) =>
-          !r ||
-          Object.keys(r).some((k) => !["name", "match"].includes(k)) ||
-          typeof r.name !== "string" ||
-          !r.name.trim() ||
-          Buffer.byteLength(r.name) > 64 ||
-          typeof r.match !== "string" ||
-          !r.match.trim() ||
-          Buffer.byteLength(r.match) > 256,
-      )
-    )
-      throw new Error("watch requires 1–16 bounded literal patterns");
-    if (new Set(p.patterns.map((r) => r.name)).size !== p.patterns.length)
-      throw new Error("Pattern names must be unique");
-    const pollMs = p.poll_ms ?? 2000;
-    if (!Number.isSafeInteger(pollMs) || pollMs < 250 || pollMs > 60000)
-      throw new Error("poll_ms must be 250–60000");
-    if (
-      p.watch_timeout_ms !== undefined &&
-      (!Number.isSafeInteger(p.watch_timeout_ms) ||
-        p.watch_timeout_ms < 1000 ||
-        p.watch_timeout_ms > 7 * 86400000)
-    )
-      throw new Error("watch_timeout_ms must be 1 second–7 days");
-    if (p.from !== undefined && !["start", "end"].includes(p.from)) throw new Error("Invalid from");
+    const validation = step({}, { type: "create-validation", request: p });
+    if (validation.rejected) throw new Error(validation.rejected);
+    const pollMs = validation.pollMs;
     const base = await realpath(cwd);
     let resultPath: string | undefined;
     let jobLog: string | undefined;
@@ -130,20 +99,21 @@ export class WatchManager {
     let jobOutput: { position: string } | undefined;
     if (p.job_id) {
       const job = await this.jobs.get(p.job_id);
-      if (
-        job.metadata.sessionId !== this.owner ||
-        (childId !== undefined && job.metadata.childId !== childId)
-      )
-        throw new Error("Associated job belongs to another owner");
-      childId ??= job.metadata.childId;
-      if (job.metadata.pane && !job.metadata.observed && !p.log_path)
-        throw new Error(
-          "For stage alerts on a tmux pane, provide its append-only log_path. Pane lifetime and " +
-            "output are already tracked without a watcher.",
-        );
+      const admission = step(
+        {},
+        {
+          type: "job-admission",
+          metadata: job.metadata,
+          owner: this.owner,
+          childId,
+          logPath: p.log_path,
+        },
+      );
+      if (admission.rejected) throw new Error(admission.rejected);
+      childId = admission.childId;
       resultPath = this.jobs.store.path(p.job_id, "result.json");
       jobLog = job.metadata.observed?.logPath ?? this.jobs.store.path(p.job_id, "output.log");
-      if (!job.metadata.observed && !p.log_path)
+      if (admission.jobOutput)
         jobOutput = { position: this.jobs.store.path(p.job_id, "output-position.json") };
     }
     // Supervised polls name the watch, so a grant for its first read can cover them.
@@ -162,36 +132,59 @@ export class WatchManager {
       | undefined;
     let leasing: Record<string, unknown> = {};
     let notice: string | undefined;
-    if (jobOutput) {
+    const acquisition = step(
+      {},
+      {
+        type: "initial-source",
+        jobOutput: Boolean(jobOutput),
+        supervisor: Boolean(supervisor),
+        from: p.from,
+      },
+    );
+    if (acquisition.source === "job-output") {
       file = jobLog!;
-      info = { size: p.from === "start" ? 0 : jobOutputEnd(file, jobOutput.position) };
-    } else if (supervisor) {
+      info = { size: acquisition.locateEnd ? jobOutputEnd(file, jobOutput!.position) : 0 };
+    } else if (acquisition.source === "supervised") {
       // Supervised sessions read logs only through AgentSH, under its file policy.
-      access = supervisor();
+      access = supervisor!();
       file = p.log_path ? access.logPath(p.log_path) : jobLog!;
       // The approval for this read says it also covers the watch's later polls of the file. With
       // read leases it also leases the file to the watch for the watch's own timeout, or four
       // hours without one, capped at the server's maximum.
       const leases = access.leases?.supported === true;
-      const leaseTtlMs = readLeaseTtl(p.watch_timeout_ms, access.leases?.maxTtlMs);
+      const initial = step(
+        {},
+        {
+          type: "lease-initial-request",
+          supported: leases,
+          timeout: p.watch_timeout_ms,
+          serverMax: access.leases?.maxTtlMs,
+          maxTtl: READ_LEASE_MAX_MS,
+          now: Date.now(),
+        },
+      );
+      const leaseTtlMs = initial.ttl;
       const first = await access.read(file, 0, 1, {
         actor: { label: WATCH_READ_LABEL },
-        ...(leases ? { lease: { ttl_ms: leaseTtlMs } } : {}),
+        ...(initial.lease ? { lease: initial.lease } : {}),
       });
       info = { dev: first.device, ino: first.inode, size: first.size };
       const outcome = first.lease;
-      const notGranted = outcome?.status === "not_granted" ? outcome.reason : undefined;
-      if (leases && notGranted === "target_changed") {
+      const admitted = step(
+        {},
+        { type: "lease-initial-result", supported: leases, outcome, ttl: leaseTtlMs },
+      );
+      if (admitted.resetIdentity) {
         // A symlink swapped while AgentSH granted the lease: a rotation. Read the new target from
         // its start and lease it through one more approval.
         info = { size: 0 };
       }
-      if (leases && notGranted === "lease_limit")
+      if (admitted.limited)
         notice =
           `AgentSH's read lease limit${outcome?.limit ? ` (${outcome.limit})` : ""} is ` +
           "reached, so Pi's own grant covers this watch instead.";
       // The token stays in this private (0600) state file and goes only to AgentSH.
-      if (leases) leasing = initialReadLease(outcome, leaseTtlMs);
+      leasing = admitted.state;
       supervised = {
         ...access.source,
         ...authenticationBinding(access.authentication),
@@ -200,14 +193,23 @@ export class WatchManager {
         path: file,
       };
       // The grant ends with the watch, at its timeout or after a day, or when the file changes.
-      const lifetime = Math.min(p.watch_timeout_ms ?? WATCH_GRANT_MS, WATCH_GRANT_MS);
+      const grantTiming = step(
+        {},
+        {
+          type: "lease-initial-request",
+          supported: leases,
+          timeout: p.watch_timeout_ms,
+          maxTtl: WATCH_GRANT_MS,
+          now: Date.now(),
+        },
+      );
       // Without read leases, or once AgentSH's lease limit is reached, Pi keeps an identity-bound
       // grant for the watch instead.
       grant = {
         watchId: id,
         path: file,
         realPath: first.realPath,
-        expiresAt: Date.now() + lifetime,
+        expiresAt: grantTiming.grantExpiresAt,
         identity: `${first.device}:${first.inode}`,
         active: () => this.running(id) && this.granting(id),
         current: () => this.identity(id),
@@ -215,46 +217,57 @@ export class WatchManager {
     } else {
       file = await realpath(p.log_path ?? jobLog ?? "");
       const rel = relative(base, file);
-      if (file !== jobLog && (rel === ".." || rel.startsWith("../") || isAbsolute(rel)))
-        throw new Error("Watched log must be within delegated cwd or belong to an owned job");
+      const containment = {
+        ownedLog: file === jobLog,
+        outside: rel === ".." || rel.startsWith("../") || isAbsolute(rel),
+      };
+      const pathAdmission = step(
+        {},
+        { type: "native-admission", ...containment, regular: true, sameUser: true },
+      );
+      if (pathAdmission.rejected) throw new Error(pathAdmission.rejected);
       const s = await stat(file);
-      if (!s.isFile() || s.uid !== process.getuid?.())
-        throw new Error("Watch requires a same-user regular log");
+      const admission = step(
+        {},
+        {
+          type: "native-admission",
+          ...containment,
+          regular: s.isFile(),
+          sameUser: s.uid === process.getuid?.(),
+        },
+      );
+      if (admission.rejected) throw new Error(admission.rejected);
       info = s;
     }
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const lock = new JobStore(join(this.root, "lock-state"));
     return await lock.withLock(async (assertOwned) => {
       const all = await this.list();
-      if (all.length >= 256)
-        throw new Error(
-          "Retained watch limit reached (256). Archive old watch records before creating more",
-        );
-      if (all.filter((w) => w.status === "running").length >= 64)
-        throw new Error("Watch limit reached");
-      const w = {
-        version: 1,
-        id,
-        owner: this.owner,
-        childId,
-        path: file,
-        cwd: base,
-        patterns: p.patterns,
-        pollMs,
-        resultPath,
-        jobOutput,
-        ...(supervised ? { supervised, ...leasing } : {}),
-        status: "running",
-        createdAt: new Date().toISOString(),
-        deadline: p.watch_timeout_ms ? Date.now() + p.watch_timeout_ms : undefined,
-        device: info.dev,
-        inode: info.ino,
-        offset: p.from === "start" ? 0 : info.size,
-        pending: "",
-        sequence: 0,
-        droppedThrough: 0,
-        events: [],
-      };
+      const admission = step({}, { type: "create-admission", records: all });
+      if (admission.rejected) throw new Error(admission.rejected);
+      const w = step(
+        {},
+        {
+          type: "create-record",
+          now: Date.now(),
+          timeout: p.watch_timeout_ms,
+          from: p.from,
+          info,
+          record: {
+            version: 1,
+            id,
+            owner: this.owner,
+            childId,
+            path: file,
+            cwd: base,
+            patterns: p.patterns,
+            pollMs,
+            resultPath,
+            jobOutput,
+            ...(supervised ? { supervised, ...leasing } : {}),
+          },
+        },
+      ).state;
       await assertOwned();
       try {
         if (supervised)
@@ -265,8 +278,7 @@ export class WatchManager {
       } catch (error) {
         rmSync(this.file(id) + ".auth", { force: true });
         await assertOwned();
-        w.status = "failed";
-        saveWatch(this.file(id), w);
+        saveWatch(this.file(id), step(w, { type: "startup-failed" }).state);
         throw error;
       }
       if (grant) access?.grant?.(grant);
@@ -277,7 +289,8 @@ export class WatchManager {
   running(id: string): boolean {
     try {
       const file = this.file(id);
-      return readWatch(file).status === "running" && !existsSync(file + ".stop");
+      return step(readWatch(file), { type: "grant-view", stop: existsSync(file + ".stop") })
+        .running;
     } catch {
       return false;
     }
@@ -286,7 +299,7 @@ export class WatchManager {
   granting(id: string): boolean {
     try {
       const w = readWatch(this.file(id));
-      return !w.leasing || w.leaseLimited === true;
+      return step(w, { type: "grant-view" }).granting;
     } catch {
       return false;
     }
@@ -295,9 +308,7 @@ export class WatchManager {
   identity(id: string): string | undefined {
     try {
       const w = readWatch(this.file(id));
-      return this.running(id) && Number.isSafeInteger(w.device) && Number.isSafeInteger(w.inode)
-        ? `${w.device}:${w.inode}`
-        : undefined;
+      return step(w, { type: "grant-view", stop: !this.running(id) }).identity;
     } catch {
       return undefined;
     }
@@ -399,7 +410,7 @@ export class WatchManager {
     return { watch_id: id, status: step(watch, { type: "stop-request" }).status };
   }
   async recover() {
-    if ((await this.list()).some((w) => w.status === "running")) {
+    if (step({}, { type: "recover-needed", records: await this.list() }).needed) {
       const lock = new JobStore(join(this.root, "lock-state"));
       await lock.withLock(async (assertOwned) => {
         await assertOwned();

@@ -123,6 +123,11 @@ import {
 } from "./unattended-denials.js";
 import { selectSupervisorCwd } from "./execution-cwd.js";
 import {
+  initialState as denialState,
+  step as denialStep,
+  type Event as DenialEvent,
+} from "./denial-budget-machine.js";
+import {
   absoluteToVirtual,
   normalizeWorkspaceRoots,
   restFileRequest as buildRestFileRequest,
@@ -5203,22 +5208,20 @@ export default function sandbox(pi: ExtensionAPI) {
   globalThis.__AGENTSH_PI__ = api;
   const unattended = unattendedWorkerEnabled();
   let unattendedDenialState: UnattendedDenialState | undefined;
-  let unattendedStopNotified = false;
+  let denialMachine = denialState();
   let unattendedAuditTimer: ReturnType<typeof setInterval> | undefined;
-  const pendingAuditDenials: NetworkDecisionEvent[] = [];
   const stopUnattendedWorker = (
     ctx: ExtensionContext,
     reason: string,
     denialReasons: string[] = [],
   ) => {
-    if (!unattended || unattendedDenialState?.stopped !== true || unattendedStopNotified) return;
-    unattendedStopNotified = true;
-    const reasons = Array.from(
-      new Set([
-        ...denialReasons,
-        ...pendingAuditDenials.map((denial) => denial.reason).filter(Boolean),
-      ]),
-    );
+    const report = transitionDenials({
+      type: "report",
+      enabled: unattended,
+      reasons: denialReasons,
+    }).effects.find((effect) => effect.type === "report");
+    if (!report) return;
+    const reasons = report.reasons;
     const escalation = reasons.length
       ? `${reason}\nAgentSH denial reasons: ${reasons.join(" | ")}`
       : reason;
@@ -5257,38 +5260,68 @@ export default function sandbox(pi: ExtensionAPI) {
       // The next tool result still sees the in-memory counters; shutdown reports their reason.
     }
   };
+  const transitionDenials = (event: DenialEvent) => {
+    const result = denialStep({ ...denialMachine, budget: unattendedDenialState }, event);
+    denialMachine = result.state;
+    unattendedDenialState = result.state.budget;
+    if (result.rejection) throw new Error(result.rejection);
+    return result;
+  };
+  const applyDenialEffects = (
+    ctx: ExtensionContext,
+    result: ReturnType<typeof denialStep>,
+    reason?: string,
+    denialReasons: string[] = [],
+  ) => {
+    for (const effect of result.effects) {
+      if (effect.type === "persist") persistUnattendedDenialState();
+      if (effect.type === "stop")
+        stopUnattendedWorker(
+          ctx,
+          reason ?? escalationMessage(unattendedDenialState!),
+          denialReasons,
+        );
+    }
+  };
+  const readUnattendedAudit = (ctx: ExtensionContext, initial: boolean) => {
+    const before = structuredClone(unattendedDenialState!);
+    const polled = pollHostEgressAudit(unattendedDenialState!);
+    applyDenialEffects(
+      ctx,
+      transitionDenials({
+        type: "audit-result",
+        before,
+        events: polled.events,
+        budget: polled.state,
+        initial,
+      }),
+    );
+  };
   const pollUnattendedAudit = (ctx: ExtensionContext) => {
-    if (!unattendedDenialState || unattendedDenialState.stopped) return;
+    const request = transitionDenials({ type: "poll" });
+    if (!request.effects.some((effect) => effect.type === "poll")) return;
     try {
-      const before = JSON.stringify(unattendedDenialState);
-      const polled = pollHostEgressAudit(unattendedDenialState);
-      pendingAuditDenials.push(
-        ...polled.events.filter((candidate) => candidate.decision === "deny"),
-      );
-      if (JSON.stringify(unattendedDenialState) !== before) persistUnattendedDenialState();
-      if (unattendedDenialState.stopped)
-        stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+      readUnattendedAudit(ctx, false);
     } catch (error) {
-      unattendedDenialState.stopped = true;
-      persistUnattendedDenialState();
-      stopUnattendedWorker(ctx, `Unattended AgentSH audit unavailable: ${asError(error).message}`);
+      applyDenialEffects(
+        ctx,
+        transitionDenials({ type: "unavailable" }),
+        `Unattended AgentSH audit unavailable: ${asError(error).message}`,
+      );
     }
   };
   const initializeUnattendedDenials = (ctx: ExtensionContext) => {
-    if (!unattended) return;
     const auditFile = env(EGRESS_EVENTS_FILE_ENV);
     const sessionId = env(EGRESS_SESSION_ID_ENV);
-    if (
-      !auditFile.startsWith("/") ||
-      !/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sessionId)
-    ) {
-      unattendedDenialState = {
-        ...initialUnattendedDenialState(sessionId || "unbound", auditFile || "unbound"),
-        stopped: true,
-      };
+    const binding = transitionDenials({
+      type: "binding",
+      enabled: unattended,
+      sessionId,
+      auditFile,
+    });
+    if (binding.effects.some((effect) => effect.type === "missing-binding"))
       stopUnattendedWorker(ctx, "Unattended AgentSH worker is missing its Draft audit binding");
-      return;
-    }
+    if (!binding.effects.some((effect) => effect.type === "restore")) return;
     const previous = ctx.sessionManager
       .getBranch()
       .filter(
@@ -5296,19 +5329,13 @@ export default function sandbox(pi: ExtensionAPI) {
       )
       .map((entry: any) => entry.data)
       .at(-1);
-    unattendedDenialState = initialUnattendedDenialState(
+    transitionDenials({
+      type: "restore",
       sessionId,
       auditFile,
-      previous as Partial<UnattendedDenialState> | undefined,
-    );
-    const oldOffset = unattendedDenialState.offset;
-    const initialPoll = pollHostEgressAudit(unattendedDenialState);
-    pendingAuditDenials.push(
-      ...initialPoll.events.filter((candidate) => candidate.decision === "deny"),
-    );
-    if (unattendedDenialState.offset !== oldOffset) persistUnattendedDenialState();
-    if (unattendedDenialState.stopped)
-      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState));
+      restored: previous as Partial<UnattendedDenialState> | undefined,
+    });
+    readUnattendedAudit(ctx, true);
   };
   const connectStandaloneEgressApprovals = async (ctx: ExtensionContext) => {
     const parentSession = env("AGENTSH_HOST_EGRESS_APPROVAL_SESSION_ID");
@@ -5914,28 +5941,24 @@ export default function sandbox(pi: ExtensionAPI) {
   };
   if (globalThis.__AGENTSH_PI__) globalThis.__AGENTSH_PI__.subagentAdapter = agentSHSubagentAdapter;
 
-  const endedToolCalls = new Set<string>();
   pi.on("tool_result", (event, ctx) => {
     let content = event.content;
     let isError = event.isError;
     let changed = false;
     if (unattendedDenialState) {
       pollUnattendedAudit(ctx);
-      const hostDenials = pendingAuditDenials.splice(0);
       const localReason = event.isError
         ? localDenialReason(event.toolName, event.details)
         : undefined;
-      if (
-        localReason &&
-        !unattendedDenialState.stopped &&
-        hostDenials.length === 0 &&
-        !endedToolCalls.has(event.toolCallId)
-      ) {
-        recordLocalDenial(unattendedDenialState, `local:${event.toolCallId}`);
-        endedToolCalls.add(event.toolCallId);
-        persistUnattendedDenialState();
-      }
-      if (hostDenials.length) {
+      const result = transitionDenials({
+        type: "tool-result",
+        toolCallId: event.toolCallId,
+        localReason,
+      });
+      applyDenialEffects(ctx, result);
+      const hostReport = result.effects.find((effect) => effect.type === "host-denials");
+      const hostDenials = hostReport?.denials ?? [];
+      if (hostReport) {
         const messages = hostDenials.map((denial) => {
           const context = [denial.target, denial.rule].filter(Boolean).join(" / ");
           return (
@@ -5947,8 +5970,8 @@ export default function sandbox(pi: ExtensionAPI) {
         isError = true;
         changed = true;
       }
-      if (unattendedDenialState.stopped) {
-        const escalation = escalationMessage(unattendedDenialState);
+      if (result.effects.some((effect) => effect.type === "escalation")) {
+        const escalation = escalationMessage(unattendedDenialState!);
         content = [...content, { type: "text", text: escalation }];
         isError = true;
         changed = true;
@@ -5970,20 +5993,14 @@ export default function sandbox(pi: ExtensionAPI) {
   });
 
   pi.on("tool_execution_end", (event, ctx) => {
-    if (
-      !unattendedDenialState ||
-      unattendedDenialState.stopped ||
-      event.durationMs !== undefined ||
-      !event.isError ||
-      endedToolCalls.has(event.toolCallId)
-    )
-      return;
     const reason = localDenialReason(event.toolName, (event.result as any)?.details);
-    if (!reason) return;
-    recordLocalDenial(unattendedDenialState, `local:${event.toolCallId}`);
-    endedToolCalls.add(event.toolCallId);
-    persistUnattendedDenialState();
-    if (unattendedDenialState.stopped)
-      stopUnattendedWorker(ctx, escalationMessage(unattendedDenialState), [reason]);
+    const result = transitionDenials({
+      type: "tool-end",
+      toolCallId: event.toolCallId,
+      durationMs: event.durationMs,
+      isError: event.isError,
+      localReason: reason,
+    });
+    applyDenialEffects(ctx, result, undefined, reason ? [reason] : []);
   });
 }

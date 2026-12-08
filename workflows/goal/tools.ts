@@ -26,6 +26,7 @@ import {
 } from "./runtime.js";
 import { runGoalCompletionWorkerGate } from "./worker-cleanup.js";
 import { step as lifecycleStep } from "../../shared/goal-lifecycle-machine.ts";
+import { step as stepGoalWait } from "./goal-wait-machine.ts";
 import type {
   CompletionQueryEvent,
   CompletionQueryResultFor,
@@ -406,16 +407,42 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         };
       };
 
-      if (!activeGoal) return reject("no active goal");
-      if (!runtime.canRecordGoalUsage()) {
-        return reject("current run does not own the active goal");
+      const toolAdmission = stepGoalWait(
+        {},
+        {
+          type: "tool_admission",
+          goal: activeGoal
+            ? { id: activeGoal.id, status: activeGoal.status, waiting: activeGoal.waiting }
+            : undefined,
+          runOwnsGoal: activeGoal ? runtime.canRecordGoalUsage() : false,
+        },
+      );
+      if (!toolAdmission.accepted || !activeGoal) {
+        return reject(
+          toolAdmission.rejection === "no_active_goal"
+            ? "no active goal"
+            : "current run does not own the active goal",
+        );
       }
       const staleGoalRejection = runtime.staleGoalReason(activeGoal);
-      if (staleGoalRejection) return reject(staleGoalRejection);
-      if (activeGoal.status !== "active") {
-        return reject(`goal is ${activeGoal.status}, not active`);
-      }
-      if (!runtime.ownsWorkflow(activeGoal)) {
+      const workflowOwned =
+        !staleGoalRejection && activeGoal.status === "active"
+          ? runtime.ownsWorkflow(activeGoal)
+          : false;
+      const stateAdmission = stepGoalWait(
+        {},
+        {
+          type: "tool_stale_check",
+          goal: { id: activeGoal.id, status: activeGoal.status, waiting: activeGoal.waiting },
+          staleReason: staleGoalRejection,
+          workflowOwned,
+        },
+      );
+      if (!stateAdmission.accepted) {
+        if (stateAdmission.rejection === "stale_goal") return reject(stateAdmission.detail!);
+        if (stateAdmission.rejection === "goal_not_active") {
+          return reject(`goal is ${activeGoal.status}, not active`);
+        }
         return reject("active Goal no longer owns its workflow");
       }
       if (!reason) return reject("reason is empty");
