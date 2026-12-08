@@ -74,7 +74,7 @@ assert.equal(
 assert.equal(formatFooterStatus(undefined, null, footerTheme), undefined);
 assert.equal(formatStatus(undefined), undefined);
 assert.equal(formatStatus({ ...pausedGoal, status: "active" }, null), "Goal ✓");
-assert.equal(formatStatus({ ...pausedGoal, status: "complete" }, null), "Goal ✓");
+assert.equal(formatStatus({ ...pausedGoal, status: "complete" }, null), undefined);
 const job = await load("background-job");
 const name = "Repeated output fixture";
 for (const action of ["output", "reap"])
