@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-const file = "goal-test-source/workflows/goal/lifecycle.ts";
+const file = "goal-test-source/workflows/goal/goal-boundary-machine.ts";
 const source = readFileSync(file, "utf8");
-const marker = "    // Unlike a busy steer, this hook admits a fresh user-prompt run.";
+const marker = [
+  "        clearStale: fresh,",
+  "        wakeUserInput: fresh && Boolean(goal?.waiting),",
+].join("\n");
 assert.equal(source.split(marker).length, 2, "Mutant target must be unique");
-const start = source.indexOf(marker);
-const end = source.indexOf("    if (!ownedPromptGoalId && !ownedPromptBoundary)", start);
-assert.ok(end > start);
-writeFileSync(file, source.slice(0, start) + source.slice(end));
+const replacement = "        clearStale: false,\n        wakeUserInput: false,";
+writeFileSync(file, source.replace(marker, replacement));
 const result = spawnSync(
   process.execPath,
   [process.argv[2], process.argv[3] + "/goal-test-source", process.argv[3]],
