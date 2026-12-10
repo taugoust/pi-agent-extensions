@@ -80,7 +80,7 @@ test("host PR verification uses the retained lifetime origin", async () => {
       ...pr,
       headSha: "d".repeat(40),
     }),
-    /PR head/,
+    /does not uniquely match/,
   );
   const original = launchEvidence();
   original.originBindings[0]!.baseline_commit = "c".repeat(40);
@@ -88,6 +88,45 @@ test("host PR verification uses the retained lifetime origin", async () => {
   await assert.rejects(
     manager.verifyGoalPublishedPr("owner", child, "goal", pr),
     /changed host-applied/,
+  );
+});
+
+test("same-forge clone PRs match branch and head without ambiguity", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.verifyGoalStopped = async () => {};
+  const evidence = launchEvidence();
+  const clone = {
+    ...repository,
+    name: "clone",
+    repository: "/workspace/clone",
+    assigned_branch: "other",
+    result_commit: "d".repeat(40),
+  };
+  evidence.expected.repositories.push(clone);
+  evidence.originBindings.push({ ...clone, baseline_commit: "a".repeat(40) });
+  evidence.manifest.repos.push(clone.repository);
+  evidence.status.repositories.push(clone);
+  evidence.status.finalization.repositories.push({ ...clone, intent: "applied" });
+  manager.readPiAutoGoalStatus = async () => evidence;
+  for (const [branch, headSha] of [
+    ["feature", "c".repeat(40)],
+    ["other", "d".repeat(40)],
+  ])
+    await manager.verifyGoalPublishedPr("owner", child, "goal", {
+      ref: "github.com/team/project#1",
+      branch,
+      headSha,
+    });
+  clone.assigned_branch = "feature";
+  clone.result_commit = "c".repeat(40);
+  evidence.originBindings[1]!.assigned_branch = "feature";
+  evidence.status.finalization.repositories[1] = { ...clone, intent: "applied" };
+  await assert.rejects(
+    manager.verifyGoalPublishedPr("owner", child, "goal", {
+      ref: "github.com/team/project#1",
+      branch: "feature",
+      headSha: "c".repeat(40),
+    }),
   );
 });
 
@@ -170,6 +209,124 @@ test("VM teardown never hides host root, borrower or descendant leftovers", asyn
     await verifyBoth();
     workerDead = false;
     await verifyBoth(/controlling host worker must exit/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("rotated child retains native, foreground and borrower cleanup obligations", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-auto-rotated-cleanup-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.root = join(root, "native");
+  manager.disposition = () => "native";
+  manager.groupLimit = 16;
+  manager.inventoryErrors = [];
+  manager.tmux = { inspect: async () => ({ dead: true }) };
+  const stableSession = "retained-coordinator-session";
+  const current: any = {
+    ...child,
+    childId: `subagent-child-${"c".repeat(24)}`,
+    attempt: 2,
+    directory: join(root, "current"),
+    started: true,
+  };
+  const older: any = {
+    taskId: `subagent-task-${"d".repeat(24)}`,
+    childId: `subagent-child-${"e".repeat(24)}`,
+    directory: join(root, "older-native"),
+    attempt: 1,
+    started: true,
+    reaped: false,
+    state: "completed",
+    spec: { cwd: root },
+  };
+  const group = { id: "current-job", owner: "owner", children: [current] };
+  const nested = { id: "older-job", owner: stableSession, children: [older] };
+  manager.goalManifest = () => ({ g: group, c: current, m: {} });
+  manager.refreshGroupIndex = () => {};
+  manager.groupIndex = new Map([[nested.id, stableSession]]);
+  manager.readGroupFromDisk = () => nested;
+  manager.manifest = (value: any) => ({
+    ownerSessionId: value === current ? "owner" : stableSession,
+    groupId: value === current ? group.id : nested.id,
+    attempt: value.attempt,
+    sessionFile: join(value.directory, "session.jsonl"),
+  });
+  const verify = () => manager.verifyPiAutoHostCleanup("owner", current, "goal");
+  try {
+    for (const [value, session] of [
+      [current, stableSession],
+      [older, "older-worker-session"],
+    ]) {
+      await mkdir(value.directory, { mode: 0o700 });
+      await writeFile(
+        join(value.directory, "session.jsonl"),
+        JSON.stringify({ type: "session", id: session }) + "\n",
+        { mode: 0o600 },
+      );
+    }
+    await assert.rejects(verify());
+    older.reaped = true;
+    await verify();
+    const foreground: any = {
+      version: 1,
+      id: `subagent-job-${"f".repeat(24)}`,
+      owner: stableSession,
+      children: [
+        {
+          taskId: older.taskId,
+          childId: older.childId,
+          attempt: 1,
+          started: true,
+          reaped: false,
+          status: "completed",
+          directory: join(manager.root, "workers", "1".repeat(24)),
+          operatorCapability: "2".repeat(64),
+          spec: { cwd: root },
+        },
+      ],
+    };
+    const foregroundFile = join(manager.root, "headless-groups", `${foreground.id}.json`);
+    await writeFile(foregroundFile, JSON.stringify(foreground), { mode: 0o600 });
+    await assert.rejects(verify());
+    foreground.children[0].reaped = true;
+    await writeFile(foregroundFile, JSON.stringify(foreground), { mode: 0o600 });
+    await verify();
+    const directory = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const record = {
+      version: 1,
+      ownerSessionId: "unrelated-owner",
+      taskId: older.taskId,
+      childId: older.childId,
+      released: true,
+      path: join(root, "borrowed"),
+      repo: root,
+      cwd: root,
+      commonDir: join(root, ".git"),
+      borrowers: [
+        {
+          ownerSessionId: stableSession,
+          taskId: older.taskId,
+          childId: older.childId,
+          released: false,
+        },
+      ],
+    };
+    const recordPath = join(
+      directory,
+      `${createHash("sha256")
+        .update(`${record.ownerSessionId}\0${record.taskId}`)
+        .digest("hex")}.json`,
+    );
+    await writeFile(recordPath, JSON.stringify(record), { mode: 0o600 });
+    await assert.rejects(verify());
+    await rm(recordPath);
+    await verify();
   } finally {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;

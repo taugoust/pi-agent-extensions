@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import workerExtension from "../subagent/tui-worker-extension.ts";
+import { callTuiWorker } from "../subagent/tui-worker-client.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -200,6 +202,101 @@ test("native operator bypass needs an authenticated private VM launch", async ()
     assert.equal(isPiAutoGoalManagedLaunch(f.manifest), false);
   } finally {
     await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("worker session_start admits authenticated VM tmux RPC, not native RPC", async () => {
+  for (const kind of ["vm", "vm-without-auth", "native"] as const) {
+    const f = await fixture();
+    const previousEnv = { ...process.env };
+    const globals = new Map(
+      Object.getOwnPropertyNames(globalThis)
+        .filter(
+          (key) => key.startsWith("__pae") || key.startsWith("__PAE") || key === "__AGENTSH_PI__",
+        )
+        .map((key) => [key, (globalThis as any)[key]]),
+    );
+    const handlers = new Map<string, Function>();
+    let shutdowns = 0;
+    let selected: string[] = [];
+    let ctx: any;
+    try {
+      Object.assign(process.env, f.env);
+      process.env.PI_CODING_AGENT_DIR = join(f.root, "agent");
+      delete process.env.PI_SUBAGENT_CANONICAL_NAMES;
+      const manifest: TuiWorkerManifest = {
+        ...f.manifest,
+        execution: "tmux",
+        tools: ["read", "subagent", "background_job", ...f.manifest.tools!],
+        ...(kind === "native" ? { assignedGoal: undefined, piAutoGoal: undefined } : {}),
+      };
+      new TuiWorkerStore(join(f.root, "worker")).writeManifest(manifest);
+      await writeFile(manifest.sessionFile, "", { mode: 0o600 });
+      if (kind === "vm") (globalThis as any).__AGENTSH_PI__ = f.bridge;
+      else delete (globalThis as any).__AGENTSH_PI__;
+      (globalThis as any).__paeLocalJobControllerV1 = {
+        protocol: 1,
+        sessionId: "child-session",
+        activeJobs: async () => 0,
+        cancelOwnedActiveJobs: async () => 0,
+      };
+      const pi: any = new Proxy(
+        {
+          on: (name: string, handler: Function) => handlers.set(name, handler),
+          events: { on() {}, emit() {} },
+          getActiveTools: () => manifest.tools,
+          getAllTools: () => [],
+          getSettings: () => ({}),
+          setActiveTools: (tools: string[]) => {
+            selected = tools;
+          },
+        },
+        { get: (target: any, key) => (key in target ? target[key] : () => {}) },
+      );
+      await workerExtension(pi);
+      ctx = {
+        mode: "rpc",
+        hasUI: false,
+        cwd: f.root,
+        isIdle: () => true,
+        hasPendingMessages: () => false,
+        abort() {},
+        shutdown: () => {
+          shutdowns++;
+        },
+        getContextUsage: () => undefined,
+        sessionManager: {
+          getSessionFile: () => manifest.sessionFile,
+          getSessionId: () => "child-session",
+          getLeafId: () => null,
+          getSessionName: () => undefined,
+          getBranch: () => [],
+          getEntries: () => [],
+        },
+      };
+      await handlers.get("session_start")!({}, ctx);
+      if (kind === "vm") {
+        const status = await callTuiWorker(manifest, { operation: "status" });
+        assert.equal(status.ok, true);
+        assert.equal((status.data as any).readyForPrompts, true);
+        assert.equal(shutdowns, 0);
+        assert.ok(selected.includes("subagent") && selected.includes("background_job"));
+        assert.equal(manifest.execution, "tmux");
+      } else assert.ok(shutdowns > 0);
+    } finally {
+      if (ctx) await handlers.get("session_shutdown")?.({}, ctx);
+      for (const key of Object.keys(process.env))
+        if (!(key in previousEnv)) delete process.env[key];
+      Object.assign(process.env, previousEnv);
+      for (const key of Object.getOwnPropertyNames(globalThis))
+        if (
+          (key.startsWith("__pae") || key.startsWith("__PAE") || key === "__AGENTSH_PI__") &&
+          !globals.has(key)
+        )
+          delete (globalThis as any)[key];
+      for (const [key, value] of globals) (globalThis as any)[key] = value;
+      await rm(f.root, { recursive: true, force: true });
+    }
   }
 });
 

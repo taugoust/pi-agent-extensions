@@ -5793,9 +5793,17 @@ export class TuiNativeManager {
       launch.expected,
     );
     const parsed = parsePrRef(pr.ref);
-    const repository = verified.repositories.find(
-      (candidate) => candidate.forgeRepository?.toLowerCase() === parsed.repo,
+    const matches = verified.repositories.filter(
+      (candidate) =>
+        candidate.forgeRepository?.toLowerCase() === parsed.repo &&
+        candidate.assigned_branch === pr.branch &&
+        candidate.result_commit === (pr.head ?? pr.headSha),
     );
+    if (matches.length !== 1)
+      throw new Error(
+        "Published PR does not uniquely match an applied repository, branch and head",
+      );
+    const repository = matches[0];
     const origin = repository
       ? launch.originBindings.find((candidate) => candidate.repository === repository.repository)
       : undefined;
@@ -5803,7 +5811,7 @@ export class TuiNativeManager {
       throw new Error("Published PR does not match a changed host-applied repository in this Goal");
     if (!pr.branch || pr.branch !== origin.assigned_branch)
       throw new Error("Published PR source branch does not match its pinned Goal branch");
-    if (!pr.headSha || pr.headSha !== repository.result_commit)
+    if (!(pr.head ?? pr.headSha) || (pr.head ?? pr.headSha) !== repository.result_commit)
       throw new Error(
         "Host forge verification did not bind the PR head to the applied result commit",
       );

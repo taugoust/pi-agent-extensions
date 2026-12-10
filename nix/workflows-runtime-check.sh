@@ -107,4 +107,6 @@ timeout 150s node "$probe" "$pi_package/bin/pi" \
 # A normal CLI exit is insufficient: missing registration must fail for the intended reason.
 node "$source_root/nix/workflows-runtime-check/missing-registration.mjs" \
   "$probe" "$pi_package/bin/pi" "$bundle/workflows"
+timeout 90s node "$source_root/tests/pi-auto-goal/guarded-host-runtime.mjs" \
+  "$pi_package/bin/pi" "$bundle/permission-gate/index.ts" "$(command -v bash)"
 printf 'Worktree and Goal commands registered in the actual immutable Pi runtime.\n' >"$out"
