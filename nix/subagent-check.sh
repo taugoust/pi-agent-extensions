@@ -327,6 +327,7 @@ runtimeTests=(
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
   subagent/worktree-reap-manager.test.ts
+  subagent/merged-reap-manager.test.ts
   subagent/dead-worker-resume.test.ts
   subagent/goal-attempt-reap.test.ts
   subagent/tui-worker-tmux-reap-policy.test.ts
