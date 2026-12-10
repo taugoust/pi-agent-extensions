@@ -17,7 +17,7 @@ function genericAbsentRootReconciles(record: OwnedWorktree, inspection: Completi
     inspection.branchOid === undefined
   )
     return false;
-  let machine = initialWorktreeReap(record, true);
+  let machine = initialWorktreeReap(record, true, { reconcileAbsentOnly: true });
   let event: WorktreeReapEvent = {
     type: "inspected",
     inspection,

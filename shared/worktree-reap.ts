@@ -277,6 +277,7 @@ export async function reapOwnedWorktrees(
       ],
     });
   }
+  let rootAbsenceOnly = false;
   if (request.mergedRootPolicy && rootRecord) {
     let preflight: MergedReapDecision | undefined;
     await serialized(rootRecord.ownerSessionId, rootRecord.taskId, async () => {
@@ -296,6 +297,10 @@ export async function reapOwnedWorktrees(
       );
       preflight = await decideMergedWorktreeReap(host, latest!, false, inspection);
     });
+    rootAbsenceOnly =
+      preflight?.decision === "reconcile-root" ||
+      preflight?.decision === "retry-branch" ||
+      preflight?.decision === "done";
     if (preflight?.decision === "refuse") {
       dispatch({
         type: "blocked",
@@ -315,12 +320,19 @@ export async function reapOwnedWorktrees(
           (row) => row.taskId === record.taskId,
         );
         const root = dispatch({ type: "validate-record", record, latest, auditOnly: false }).root!;
-        let machine = initial(latest!, root);
         const inspection = await inspectRecord(record, root);
         const mergedDecision =
           request.mergedRootPolicy && root
             ? await decideMergedWorktreeReap(host, latest!, false, inspection)
             : undefined;
+        let machine = initial(latest!, root, {
+          ...(rootAbsenceOnly ||
+          mergedDecision?.decision === "reconcile-root" ||
+          mergedDecision?.decision === "retry-branch" ||
+          mergedDecision?.decision === "done"
+            ? { reconcileAbsentOnly: true }
+            : {}),
+        });
         if (mergedDecision?.decision === "refuse")
           throw new Error(mergedDecision.reason ?? "Worktree cleanup was refused");
         if (mergedDecision?.decision === "retain") {

@@ -17,6 +17,8 @@ export type State = {
     | "save-cleaned"
     | "done";
   marker?: Marker;
+  /** Reconcile an already absent owned root without ever authorizing checkout removal. */
+  reconcileAbsentOnly?: true;
 };
 export type Event =
   | { type: "inspected"; inspection: CompletionInspection; requestedAt: string }
@@ -24,8 +26,18 @@ export type Event =
   | { type: "removed" };
 export type Effect = "inspect" | "save" | "remove" | "done";
 export type Result = { ok: true; state: State; effect: Effect } | { ok: false; error: string };
-export function initial(record: OwnedWorktree, root: boolean): State {
-  return { record, root, phase: "inspect", marker: record.reap };
+export function initial(
+  record: OwnedWorktree,
+  root: boolean,
+  options: { reconcileAbsentOnly?: true } = {},
+): State {
+  return {
+    record,
+    root,
+    phase: "inspect",
+    marker: record.reap,
+    ...(options.reconcileAbsentOnly ? { reconcileAbsentOnly: true as const } : {}),
+  };
 }
 const reject = (error: string): Result => ({ ok: false, error });
 function next(state: State, phase: State["phase"], effect: Effect, marker = state.marker): Result {
@@ -93,6 +105,17 @@ function missing(
 }
 /** Observations are supplied by the shell. No path or process identity is inferred here. */
 export function step(state: State, event: Event): Result {
+  if (state.reconcileAbsentOnly && state.root) {
+    if (event.type === "removed")
+      return reject("Absent-root reconciliation cannot remove a checkout");
+    if (
+      event.type === "inspected" &&
+      (event.inspection.worktreeExists || event.inspection.registeredWorktree !== false)
+    )
+      return reject(
+        "Absent-root reconciliation requires the path and Git registration to stay absent",
+      );
+  }
   if (event.type === "saved") {
     if (state.phase === "save-intent") return next(state, "revalidate", "inspect");
     if (state.phase === "save-removed") return next(state, "verify", "inspect");

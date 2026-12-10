@@ -113,6 +113,31 @@ test("missing checkout recovery requires both path and Git registration to be ab
   advance(s, observe({ worktreeExists: false, registeredWorktree: false }), "save-removed", "save");
 });
 
+test("root absence-only mode does not narrow ordinary descendant cleanup", () => {
+  const state = initial(record, false, { reconcileAbsentOnly: true });
+  const intent = advance(state, observe(), "save-intent", "save");
+  const revalidate = advance(intent, { type: "saved" }, "revalidate", "inspect");
+  advance(revalidate, observe(), "remove", "remove");
+});
+
+test("absence-only reconciliation refuses same-identity path or registration reappearance", () => {
+  const state = initial(record, true, { reconcileAbsentOnly: true });
+  const first = step(state, observe({ worktreeExists: false, registeredWorktree: false }));
+  assert.equal(first.ok, true);
+  if (!first.ok) throw new Error(first.error);
+  assert.equal(first.effect, "save");
+  assert.notEqual(first.effect, "remove");
+  const revalidate = advance(first.state, { type: "saved" }, "revalidate", "inspect");
+  assert.equal(
+    step(revalidate, observe({ worktreeExists: true, registeredWorktree: true })).ok,
+    false,
+  );
+  assert.equal(
+    step(revalidate, observe({ worktreeExists: false, registeredWorktree: true })).ok,
+    false,
+  );
+});
+
 test("missing checkout recovery with and without a surviving branch", () => {
   advance(start(), observe({ worktreeExists: false }), "save-intent", "save");
   advance(

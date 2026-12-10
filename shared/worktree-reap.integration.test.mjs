@@ -423,6 +423,41 @@ test("authenticated absent root reconciles without removing an unmerged branch",
   }
 });
 
+test("reconcile-only root refuses same-identity checkout reappearance", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await saveOwnedWorktree({ ...target, released: true });
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    await git(["worktree", "remove", target.path], target.repo);
+    const request = req(records, { mergedRootPolicy: true });
+    const host = ownedWorktreeReapHost(
+      { ...request.context, sessionManager: { getSessionId: () => actor } },
+      request.context.safety,
+      undefined,
+      undefined,
+      request.root,
+      request.descendants,
+      request.ownedSessionIds,
+    );
+    const inspect = host.inspectForReap;
+    let rootInspections = 0;
+    host.inspectForReap = async (task, reserved, subjectOwner) => {
+      if (task === target.taskId && rootInspections++ === 1)
+        await git(["worktree", "add", target.path, target.branch], target.repo);
+      return inspect(task, reserved, subjectOwner);
+    };
+    await assert.rejects(reapOwnedWorktrees(host, request));
+    assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+    assert.equal(
+      (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+      target.unmergedOid,
+    );
+  }));
+
 test("clean unmerged root reap retains and reports its checkout", async () =>
   fixture(async (_root, records) => {
     const target = records[0];
