@@ -275,8 +275,9 @@ export default function mockProvider(pi) {
     ],
     streamSimple(model, context, options) {
       const guest = process.env.PI_AUTO_GOAL_WORKER === "1";
-      const nestedWorker =
-        process.env.PI_DEDICATED_GOAL_CHILD === "1" || Boolean(process.env.PI_SUBAGENT_ID);
+      const nestedWorker = guest
+        ? process.env.PI_DEDICATED_GOAL_CHILD !== "1" && Boolean(process.env.PI_SUBAGENT_ID)
+        : process.env.PI_DEDICATED_GOAL_CHILD === "1" || Boolean(process.env.PI_SUBAGENT_ID);
       const workerProcess = guest || nestedWorker;
       if (
         guest &&
@@ -303,7 +304,7 @@ export default function mockProvider(pi) {
             ])
           : (script?.workerResponses ?? guestResponses())
         : script.responses;
-      const configured = configuredResponses?.[requestIndex];
+      let configured = configuredResponses?.[requestIndex];
       if (configuredResponses !== undefined && !Array.isArray(configuredResponses))
         throw new Error("offline worker responses must be an array");
       if (!configured) throw new Error(`offline fixture has no response ${requestIndex}`);
