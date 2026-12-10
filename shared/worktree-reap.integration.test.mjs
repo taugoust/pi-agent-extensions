@@ -209,6 +209,32 @@ function interruptedReapHost(request, target) {
   };
   return host;
 }
+test("dirty orphan candidate preserves refusal facts without removal or markers", async () =>
+  fixture(async (_root, records) => {
+    const target = { ...records[1], ownerSessionId: actor, released: true };
+    await saveOwnedWorktree(target);
+    const changed = join(target.path, "orphan-dirty.txt");
+    await fs.writeFile(changed, "preserve orphan work\n");
+    const request = {
+      actorSessionId: actor,
+      descendants: [],
+      ownedSessionIds: [],
+      context: { ...req(records).context, managedWorktreeActivity: async () => false },
+    };
+    await assert.rejects(reapOwnedWorktrees(request), (error) => {
+      assert.ok(error instanceof WorktreeReapError);
+      const blocked = error.report.blocked.find((row) => row.taskId === target.taskId);
+      assert.equal(blocked.remainingFiles, true);
+      assert.ok(blocked.remainingPaths.includes("orphan-dirty.txt"));
+      assert.ok(error.message.includes(target.path));
+      assert.ok(error.message.includes("orphan-dirty.txt"));
+      return true;
+    });
+    assert.equal(await fs.readFile(changed, "utf8"), "preserve orphan work\n");
+    const saved = (await ownedWorktrees(actor)).find((row) => row.taskId === target.taskId);
+    assert.equal(saved.reap, undefined);
+  }));
+
 test("dirty descendant reports changed paths and force audits without deleting it", async () =>
   fixture(async (_root, records) => {
     const descendant = records[1];

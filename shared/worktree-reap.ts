@@ -182,7 +182,12 @@ export async function reapOwnedWorktrees(
         await inspectRecord(record, false);
       });
     } catch (error) {
-      dispatch({ type: "blocked", record, reason: String(error) });
+      dispatch({
+        type: "blocked",
+        record,
+        reason: String(error),
+        inspection: inspections.get(record),
+      });
     }
   }
   if (report().blocked.length) {
