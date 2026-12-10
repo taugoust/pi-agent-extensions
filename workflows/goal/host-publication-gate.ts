@@ -1,6 +1,42 @@
-import { parsePrRef, type GoalPr } from "./prs.ts";
+import { parsePrRef, type GoalPr, type GoalCheck } from "./prs.ts";
 
 export type RequiredHostPr = { forgeRepository: string; branch: string; headSha: string };
+
+/** Predeclared obligations remain obligations even when unrelated to the Draft output.
+ * Only trusted create-time provenance grants that exception. Coverage always uses fresh
+ * forge facts, never the metadata observed before this verification flight.
+ */
+export async function verifyHostPrCompletion(
+  required: readonly RequiredHostPr[],
+  registered: readonly GoalPr[],
+  initialRefs: readonly string[],
+  fresh: (pr: GoalPr) => Promise<{ pr: GoalPr; check: GoalCheck }>,
+  verifyPublished: (pr: GoalPr) => Promise<void>,
+): Promise<{ prs: GoalPr[]; checks: GoalCheck[] }> {
+  const results: Array<{ pr: GoalPr; check: GoalCheck }> = [];
+  for (const previous of registered) {
+    const result = await fresh(previous);
+    if (
+      result.pr.ref !== previous.ref ||
+      result.check.verdict !== "ok" ||
+      result.pr.state !== "merged" ||
+      result.pr.ci !== "green"
+    )
+      throw new Error(`Host PR verification is not complete for ${previous.ref}`);
+    results.push(result);
+  }
+  const prs = results.map((result) => result.pr);
+  assertHostPrCoverage(required, prs);
+  for (const pr of prs) {
+    const output = required.some(
+      (repo) =>
+        parsePrRef(pr.ref).repo.toLowerCase() === repo.forgeRepository.toLowerCase() &&
+        pr.branch === repo.branch,
+    );
+    if (!initialRefs.includes(pr.ref) || output) await verifyPublished(pr);
+  }
+  return { prs, checks: results.map((result) => result.check) };
+}
 
 /** Every changed Draft repository needs a host-registered PR for its exact branch and result. */
 export function assertHostPrCoverage(
@@ -15,7 +51,7 @@ export function assertHostPrCoverage(
         return (
           parsePrRef(pr.ref).repo.toLowerCase() === repository.forgeRepository.toLowerCase() &&
           pr.branch === repository.branch &&
-          pr.headSha === repository.headSha
+          (pr.head ?? pr.headSha) === repository.headSha
         );
       } catch {
         return false;

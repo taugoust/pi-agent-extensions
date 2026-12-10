@@ -24,6 +24,7 @@ export type PiAutoWorkerManifest = {
   tools: string[];
   repos: string[];
   session_file: string;
+  system_prompt_file?: string;
   receipt_path: string;
   resume_draft_id?: string;
 };
@@ -135,6 +136,8 @@ export function validatePiAutoWorkerManifest(
   const expectedReceipt = `${expected.workerDirectory}/pi-auto-goal-receipt.json`;
   if (
     value.session_file !== expected.sessionFile ||
+    (value.system_prompt_file !== undefined &&
+      value.system_prompt_file !== `${expected.workerDirectory}/system-prompt.txt`) ||
     value.receipt_path !== expectedReceipt ||
     !Array.isArray(expected.repositories) ||
     expected.repositories.length < 1 ||

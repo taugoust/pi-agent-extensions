@@ -88,6 +88,43 @@ test("manifest uses actual launcher schema and seal receipt binds exact host lau
   );
 });
 
+test("optional coordinator prompt is pinned to its distinct private sibling path", () => {
+  const { manifest, status } = files();
+  assert.equal(
+    verifyPiAutoGoalSeal(
+      { ...manifest, system_prompt_file: "/state/worker/system-prompt.txt" },
+      status,
+      identity,
+      "goal-id",
+      expected,
+    ).length,
+    1,
+  );
+  for (const path of [
+    null,
+    "relative",
+    "/tmp/system-prompt.txt",
+    "/state/worker/../worker/system-prompt.txt",
+    "/state/worker/session.jsonl",
+    "/state/worker/goal.sock",
+    "/state/worker/pi-auto-goal-receipt.json",
+    "/state/worker/launch.lock",
+    "/state/worker/log.txt",
+  ]) {
+    assert.throws(
+      () =>
+        verifyPiAutoGoalSeal(
+          { ...manifest, system_prompt_file: path },
+          status,
+          identity,
+          "goal-id",
+          expected,
+        ),
+      /paths or trusted repository bindings changed/,
+    );
+  }
+});
+
 test("continued Draft receipt remains bound to its exact session ID", () => {
   const { manifest, status } = files();
   const resumedId = status.draft_id;

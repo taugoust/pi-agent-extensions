@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
-import { MAX_GOAL_PRS, MAX_PI_AUTO_GOAL_PRS, parsePrRef,
-  type GoalCheck, type GoalPr } from "./goal/prs.ts";
+import {
+  MAX_GOAL_PRS,
+  MAX_PI_AUTO_GOAL_PRS,
+  parsePrRef,
+  type GoalCheck,
+  type GoalPr,
+} from "./goal/prs.ts";
 import { assertHostPrCoverage } from "./goal/host-publication-gate.ts";
 import { validateGoalOriginBindings } from "./delegated-goal-transitions.ts";
 import type { GoalStatus } from "../shared/goal-model.ts";
@@ -50,6 +55,7 @@ export type DelegatedGoalCompletionVerification = {
   requiresPrs?: boolean;
   requiredPrs?: RequiredGoalPr[];
   hostChecks?: GoalCheck[];
+  hostPrs?: GoalPr[];
 };
 export type DelegatedGoalEntry = {
   id: string;
@@ -85,8 +91,15 @@ export type DelegatedGoalEntry = {
   /** Main-host metadata; worker observations never overwrite it. */
   hostPrs?: GoalPr[];
   hostChecks?: GoalCheck[];
+  /** Canonical refs captured only from trusted initialPrs at saved create. */
+  initialHostPrRefs?: string[];
   hostPrFailures?: Array<{
-    ref: string; event: string; eventId: string; at: number; attempts: number; reason: string;
+    ref: string;
+    event: string;
+    eventId: string;
+    at: number;
+    attempts: number;
+    reason: string;
   }>;
   /** Projection only: not a lifecycle transition or authority to execute. */
   observation?: { state: "current" | "unavailable"; at?: number; reason?: string };
@@ -180,9 +193,15 @@ export interface DelegatedGoalExecutor {
   executionAvailable?(entry?: ReadonlyEntry): boolean;
   executionUnavailableReason?(entry?: ReadonlyEntry): string | null;
   prepareStart?(entry: ReadonlyEntry): Promise<DelegatedGoalStartPreparation>;
-  start(entry: ReadonlyEntry, preparation?: DelegatedGoalStartPreparation): Promise<DelegatedGoalChild>;
+  start(
+    entry: ReadonlyEntry,
+    preparation?: DelegatedGoalStartPreparation,
+  ): Promise<DelegatedGoalChild>;
   prepareResume?(entry: ReadonlyEntry): Promise<DelegatedGoalResumePreparation | undefined>;
-  resume(entry: ReadonlyEntry, preparation?: DelegatedGoalResumePreparation): Promise<DelegatedGoalChild>;
+  resume(
+    entry: ReadonlyEntry,
+    preparation?: DelegatedGoalResumePreparation,
+  ): Promise<DelegatedGoalChild>;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: ReadonlyEntry): Promise<void>;
   observe?(entry: ReadonlyEntry): Promise<DelegatedGoalObservation | null>;
@@ -749,29 +768,40 @@ export class DelegatedGoalRegistry {
     this.commit(next);
   }
 
-  private async start(entry: DelegatedGoalEntry, effect: EffectFence, repos?: string[]): Promise<void> {
+  private async start(
+    entry: DelegatedGoalEntry,
+    effect: EffectFence,
+    repos?: string[],
+  ): Promise<void> {
     this.decide({ type: "launch", action: "goals.start", entry });
     if (repos !== undefined) entry.repos = copy(repos);
     const hadOrigins = entry.originBindings !== undefined;
-    const preparation = await this.executor.prepareStart?.(copy(entry)) ?? { backend: "native" };
+    const preparation = (await this.executor.prepareStart?.(copy(entry))) ?? { backend: "native" };
     if (preparation.backend === "pi-auto") {
       if ((entry.prs?.length ?? 0) > MAX_PI_AUTO_GOAL_PRS)
         throw new Error("Pi Auto Goal PR limit reached");
       validateGoalOriginBindings(preparation.originBindings ?? [], entry.repos);
       if (entry.originBindings) {
-        if (preparation.originBindings!.some((binding, index) => {
-          const origin = entry.originBindings![index];
-          return !origin || binding.name !== origin.name ||
-            binding.repository !== origin.repository ||
-            binding.assigned_branch !== origin.assigned_branch ||
-            binding.forgeRepository !== origin.forgeRepository;
-        })) throw new Error("Pi Auto Goal repository branch or identity moved from its origin pin");
+        if (
+          preparation.originBindings!.some((binding, index) => {
+            const origin = entry.originBindings![index];
+            return (
+              !origin ||
+              binding.name !== origin.name ||
+              binding.repository !== origin.repository ||
+              binding.assigned_branch !== origin.assigned_branch ||
+              binding.forgeRepository !== origin.forgeRepository
+            );
+          })
+        )
+          throw new Error("Pi Auto Goal repository branch or identity moved from its origin pin");
       } else {
         entry.originBindings = copy(preparation.originBindings!);
         this.persistPreparedOrigins(entry);
       }
     } else {
-      if (entry.originBindings) throw new Error("Pinned Pi Auto Goal cannot switch to native execution");
+      if (entry.originBindings)
+        throw new Error("Pinned Pi Auto Goal cannot switch to native execution");
       if ((entry.prs?.length ?? 0) > MAX_GOAL_PRS) throw new Error("Native Goal PR limit reached");
     }
     try {
@@ -786,7 +816,11 @@ export class DelegatedGoalRegistry {
     }
   }
 
-  private async resume(entry: DelegatedGoalEntry, effect: EffectFence, repos?: string[]): Promise<void> {
+  private async resume(
+    entry: DelegatedGoalEntry,
+    effect: EffectFence,
+    repos?: string[],
+  ): Promise<void> {
     this.decide({ type: "launch", action: "goals.resume", entry });
     if (repos !== undefined && JSON.stringify(repos) !== JSON.stringify(entry.repos ?? []))
       throw new Error("Repository scope is pinned to the retained child attempt");
@@ -856,7 +890,10 @@ export class DelegatedGoalRegistry {
           throw new Error("Pi Auto host completion verification is unavailable");
         const verification = await this.executor.verifyCompletion(copy(entry));
         if (verification?.hostChecks) entry.hostChecks = copy(verification.hostChecks);
+        if (verification?.hostPrs) entry.hostPrs = copy(verification.hostPrs);
       }
+    } else if (r.userOverride !== true) {
+      await this.executor.verifyCompletion?.(copy(entry));
     }
     Object.assign(
       entry,
@@ -907,7 +944,8 @@ export class DelegatedGoalRegistry {
     const ref = parsePrRef(r.pr).ref;
     const prs = entry.hostPrs ?? [];
     if (r.remove === true) {
-      if (!prs.some((pr) => pr.ref === ref)) throw new Error(`${ref} is not registered on this Goal`);
+      if (!prs.some((pr) => pr.ref === ref))
+        throw new Error(`${ref} is not registered on this Goal`);
       if (!this.executor.requiredPrs) throw new Error("Applied repository coverage is unavailable");
       const remaining = prs.filter((pr) => pr.ref !== ref);
       assertHostPrCoverage(await this.executor.requiredPrs(copy(entry)), remaining);
@@ -923,29 +961,44 @@ export class DelegatedGoalRegistry {
     if (prs.length >= MAX_PI_AUTO_GOAL_PRS && !prs.some((pr) => pr.ref === result.pr.ref))
       throw new Error(`A saved Goal can register at most ${MAX_PI_AUTO_GOAL_PRS} host PRs`);
     entry.hostPrs = prs.some((pr) => pr.ref === result.pr.ref)
-      ? prs.map((pr) => pr.ref === result.pr.ref ? copy(result.pr) : pr)
+      ? prs.map((pr) => (pr.ref === result.pr.ref ? copy(result.pr) : pr))
       : [...prs, copy(result.pr)];
-    entry.hostChecks = [...(entry.hostChecks ?? []).filter(
-      (check) => check.command !== result.check.command,
-    ), copy(result.check)];
+    entry.hostChecks = [
+      ...(entry.hostChecks ?? []).filter((check) => check.command !== result.check.command),
+      copy(result.check),
+    ];
   }
 
-  recordHostPrFailure(ref: string, event: string, reason: string, attempts: number,
-    eventId: string): Promise<DelegatedGoals> {
+  recordHostPrFailure(
+    ref: string,
+    event: string,
+    reason: string,
+    attempts: number,
+    eventId: string,
+  ): Promise<DelegatedGoals> {
     const result = this.lane.then(() => {
       const next = copy(this.state);
       let changed = false;
       for (const entry of next.entries) {
         if (entry.child?.backend !== "pi-auto" || !entry.hostPrs?.some((pr) => pr.ref === ref))
           continue;
-        entry.hostPrFailures = [...(entry.hostPrFailures ?? []).filter(
-          (failure) => failure.ref !== ref,
-        ), { ref, event: event.slice(0, 64), eventId: eventId.slice(0, 256), at: Date.now(),
-          attempts: Math.max(1, Math.min(20, attempts)), reason: reason.slice(0, 1000),
-        }].slice(-MAX_PI_AUTO_GOAL_PRS);
+        entry.hostPrFailures = [
+          ...(entry.hostPrFailures ?? []).filter((failure) => failure.ref !== ref),
+          {
+            ref,
+            event: event.slice(0, 64),
+            eventId: eventId.slice(0, 256),
+            at: Date.now(),
+            attempts: Math.max(1, Math.min(20, attempts)),
+            reason: reason.slice(0, 1000),
+          },
+        ].slice(-MAX_PI_AUTO_GOAL_PRS);
         changed = true;
       }
-      if (changed) { next.revision++; this.commit(next); }
+      if (changed) {
+        next.revision++;
+        this.commit(next);
+      }
       return this.snapshot();
     });
     this.lane = result.catch(() => {});
@@ -959,14 +1012,18 @@ export class DelegatedGoalRegistry {
       for (const entry of next.entries) {
         if (entry.child?.backend !== "pi-auto" || !entry.hostPrs?.some((pr) => pr.ref === ref))
           continue;
-        entry.hostPrs = entry.hostPrs.map((item) => item.ref === ref ? copy(pr) : item);
-        entry.hostChecks = [...(entry.hostChecks ?? []).filter(
-          (item) => item.command !== check.command,
-        ), copy(check)];
+        entry.hostPrs = entry.hostPrs.map((item) => (item.ref === ref ? copy(pr) : item));
+        entry.hostChecks = [
+          ...(entry.hostChecks ?? []).filter((item) => item.command !== check.command),
+          copy(check),
+        ];
         entry.hostPrFailures = (entry.hostPrFailures ?? []).filter((item) => item.ref !== ref);
         changed = true;
       }
-      if (changed) { next.revision++; this.commit(next); }
+      if (changed) {
+        next.revision++;
+        this.commit(next);
+      }
       return this.snapshot();
     });
     this.lane = result.catch(() => {});

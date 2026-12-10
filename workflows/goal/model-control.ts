@@ -30,6 +30,7 @@ import {
   sameGoalCompletionState,
 } from "./completion.js";
 import { unmergedPrs } from "./pr-tool.ts";
+import { MAX_GOAL_PRS } from "./prs.ts";
 import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
@@ -85,9 +86,8 @@ const Parameters = Type.Object(
     steps: Type.Optional(ProgressParameters.properties.steps),
     prs: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
-        maxItems: 32,
-        description:
-          "PR references to verify and record on this saved goal (native start caps at 20).",
+        maxItems: MAX_GOAL_PRS,
+        description: "PR references to verify and record (pi-auto execution caps at 32).",
       }),
     ),
     token_budget: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),

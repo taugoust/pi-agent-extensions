@@ -87,6 +87,7 @@ tests=(
   subagent/goal-completion.test.ts
   subagent/pi-auto-goal-receipt.test.ts
   subagent/pi-auto-goal-environment.test.ts
+  tests/pi-auto-goal/installed-pi-rpc.test.mjs
 )
 for i in "${!tests[@]}"; do
   tests[$i]="$source_root/${tests[$i]}"

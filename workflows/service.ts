@@ -47,7 +47,7 @@ import {
 } from "./worktree/git.js";
 import type { WorktreeSettingsRuntime } from "./worktree/settings.js";
 import { createGoal, transitionGoal, type GoalRuntime } from "./goal/runtime.js";
-import { assertHostPrCoverage } from "./goal/host-publication-gate.ts";
+import { verifyHostPrCompletion } from "./goal/host-publication-gate.ts";
 import {
   checkPr,
   gateResult,
@@ -347,27 +347,29 @@ export function createWorkflowService(
         const hostPrs = entry.hostPrs ?? [];
         if (verification.requiresPrs && !hostPrs.length)
           throw new Error("Main host has not registered any published PRs for this pi-auto Goal");
-        assertHostPrCoverage(verification.requiredPrs ?? [], hostPrs);
-        const hostChecks = [];
-        for (const pr of hostPrs) {
-          const parsed = parsePrRef(pr.ref);
-          const check = await checkPr(parsed.ref, true, lifetime.signal);
-          if (check.verdict !== "ok")
-            throw new Error(`Host PR verification is not complete for ${parsed.ref}`);
-          const headSha = check.head ?? check.headSha ?? check.head_sha;
-          if (!headSha)
-            throw new Error(
-              `Fresh host PR check did not report the source commit for ${parsed.ref}`,
-            );
-          const freshPr = { ...prFromCheck(parsed.ref, check, pr), headSha };
-          if (!executor.verifyPublishedPr) throw new Error("Host PR commit binding is unavailable");
-          await executor.verifyPublishedPr(entry, freshPr);
-          hostChecks.push(gateResult(parsed.ref, check));
-        }
+        const fresh = await verifyHostPrCompletion(
+          verification.requiredPrs ?? [],
+          hostPrs,
+          entry.initialHostPrRefs ?? [],
+          async (previous) => {
+            const parsed = parsePrRef(previous.ref);
+            const check = await checkPr(parsed.ref, true, lifetime.signal);
+            return {
+              pr: prFromCheck(parsed.ref, check, previous),
+              check: gateResult(parsed.ref, check),
+            };
+          },
+          async (pr) => {
+            if (!executor.verifyPublishedPr)
+              throw new Error("Host PR commit binding is unavailable");
+            await executor.verifyPublishedPr(entry, pr);
+          },
+        );
         return {
           requiresPrs: verification.requiresPrs,
           requiredPrs: verification.requiredPrs,
-          hostChecks,
+          hostChecks: fresh.checks,
+          hostPrs: fresh.prs,
         };
       },
       requiredPrs: (entry) => {
@@ -456,12 +458,15 @@ export function createWorkflowService(
       const updated = await delegated.recordHostPr(ref, pr, gate);
       current();
       syncSavedPrWatchers();
-      const worktreeResult =
-        event.event === "merged"
-          ? await (await import("./goal/pr-tool.ts")).completeMergedWorktree(ctx, pr)
-          : undefined;
       for (const entry of updated.entries.filter((candidate) => owners.includes(candidate.id))) {
         if (!entry.child || entry.child.backend !== "pi-auto") continue;
+        const worktreeResult =
+          event.event === "merged"
+            ? await (
+                await import("./goal/pr-tool.ts")
+              ).completeMergedWorktree(ctx, pr, entry.id, true, current, lifetime.signal)
+            : undefined;
+        current();
         const notificationId = savedGoalPrNotificationToolCallId(
           entry.id,
           ref,

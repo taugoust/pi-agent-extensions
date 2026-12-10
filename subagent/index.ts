@@ -3415,7 +3415,8 @@ export default function (pi: ExtensionAPI) {
               }
               await manager.stopGoal(sessionId, child, entry.id);
               // A completed coordinator still owes its final report, so it stays until reaped.
-              if (!completion) await exitStoppedCoordinator(manager, child, entry.id);
+              if (completion?.status !== "complete")
+                await exitStoppedCoordinator(manager, child, entry.id);
             },
           };
         };

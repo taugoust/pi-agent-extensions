@@ -24,11 +24,17 @@ export function forgeRepository(remote: string): string | undefined {
       const url = new URL(remote);
       if (
         !["https:", "ssh:"].includes(url.protocol) ||
-        url.port || url.search || url.hash || !url.hostname
-      ) return undefined;
+        url.port ||
+        url.search ||
+        url.hash ||
+        !url.hostname
+      )
+        return undefined;
       host = url.hostname.toLowerCase();
       path = rawUrl[1]!.replace(/^\//, "");
-    } catch { return undefined; }
+    } catch {
+      return undefined;
+    }
   } else {
     const scp = /^(?:[^@/:]+@)?([^/:]+):(.+)$/.exec(remote);
     if (!scp) return undefined;
@@ -38,9 +44,11 @@ export function forgeRepository(remote: string): string | undefined {
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host ?? "") || !path) return undefined;
   const parts = path.split("/");
   if (parts.at(-1)?.endsWith(".git")) parts[parts.length - 1] = parts.at(-1)!.slice(0, -4);
-  if (parts.length < 2 || parts.some(
-    (part) => !/^[A-Za-z0-9_.-]+$/.test(part) || part === "." || part === "..",
-  )) return undefined;
+  if (
+    parts.length < 2 ||
+    parts.some((part) => !/^[A-Za-z0-9_.-]+$/.test(part) || part === "." || part === "..")
+  )
+    return undefined;
   return `${host}/${parts.join("/")}`;
 }
 
@@ -49,7 +57,8 @@ export async function gitForgeRepository(cwd: string, branch: string): Promise<s
   let configured: string[] = [];
   try {
     configured = (await gitValue(cwd, ["config", "--get-all", `branch.${branch}.remote`]))
-      .split("\n").filter(Boolean);
+      .split("\n")
+      .filter(Boolean);
   } catch {}
   if (configured.length > 1) configured = [];
   if (configured.length === 1) {
@@ -57,21 +66,28 @@ export async function gitForgeRepository(cwd: string, branch: string): Promise<s
     if (remoteName === ".") return undefined;
     try {
       const urls = (await gitValue(cwd, ["remote", "get-url", "--all", remoteName]))
-        .split("\n").filter(Boolean);
+        .split("\n")
+        .filter(Boolean);
       if (urls.length === 1) return forgeRepository(urls[0]!);
       if (urls.length > 1) configured = [];
-    } catch { configured = []; }
+    } catch {
+      configured = [];
+    }
   }
   if (configured.length !== 0) return undefined;
   try {
     const urls = (await gitValue(cwd, ["remote", "get-url", "--all", "origin"]))
-      .split("\n").filter(Boolean);
+      .split("\n")
+      .filter(Boolean);
     return urls.length === 1 ? forgeRepository(urls[0]!) : undefined;
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }
 
 export async function buildPiAutoRepositoryBindings(
-  roots: string[], origins?: GoalOriginBinding[],
+  roots: string[],
+  origins?: GoalOriginBinding[],
 ): Promise<GoalOriginBinding[]> {
   if (!roots.length || roots.length > 32 || (origins && origins.length !== roots.length))
     throw new Error("Invalid pi-auto Goal repository set");
@@ -99,16 +115,27 @@ export async function buildPiAutoRepositoryBindings(
       throw new Error("Pi-auto Goal repository needs a named branch and commit baseline");
     const forge = await gitForgeRepository(repository, assigned_branch);
     const origin = origins?.[bindings.length];
-    if (origins && (!origin || origin.repository !== repository || origin.name !== name ||
-      origin.assigned_branch !== assigned_branch || origin.forgeRepository !== forge))
+    if (
+      origins &&
+      (!origin ||
+        origin.repository !== repository ||
+        origin.name !== name ||
+        origin.assigned_branch !== assigned_branch ||
+        origin.forgeRepository !== forge)
+    )
       throw new Error("Pi Auto Goal repository branch or identity moved from its origin pin");
     for (const existing of paths)
       if (within(existing, repository) || within(repository, existing))
         throw new Error("Pi-auto Goal repositories must not overlap");
     paths.add(repository);
     names.add(name);
-    bindings.push({ name, repository, assigned_branch, baseline_commit,
-      ...(forge ? { forgeRepository: forge } : {}) });
+    bindings.push({
+      name,
+      repository,
+      assigned_branch,
+      baseline_commit,
+      ...(forge ? { forgeRepository: forge } : {}),
+    });
   }
   return bindings;
 }

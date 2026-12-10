@@ -6,8 +6,13 @@ import type {
   DelegatedGoals,
   GoalOriginBinding,
 } from "./delegated-goals.ts";
-import { MAX_GOAL_PRS, MAX_PI_AUTO_GOAL_PRS,
-  normalizeGoalChecks, normalizeGoalPrs } from "./goal/prs.ts";
+import {
+  MAX_GOAL_PRS,
+  MAX_PI_AUTO_GOAL_PRS,
+  normalizeGoalChecks,
+  normalizeGoalPrs,
+  parsePrRef,
+} from "./goal/prs.ts";
 import { validatePersistedRepositoryRoots } from "./goal/repositories.ts";
 import {
   createGoalRecord,
@@ -161,8 +166,14 @@ function goalRecord(entry: DelegatedGoalEntry) {
 }
 export function controlFingerprint(entry: DelegatedGoalEntry) {
   const record = goalControlFingerprint(goalRecord(entry));
-  return JSON.stringify([record, entry.child, entry.story?.questions, entry.planning,
-    entry.repos, entry.originBindings]);
+  return JSON.stringify([
+    record,
+    entry.child,
+    entry.story?.questions,
+    entry.planning,
+    entry.repos,
+    entry.originBindings,
+  ]);
 }
 export function nextStatus(entry: DelegatedGoalEntry, status: GoalStatus) {
   return resolveGoalTransitionStatus(goalRecord(entry), status);
@@ -244,11 +255,11 @@ export function createEntry(
   const initialPrs = r.initialPrs ?? { prs: [], checks: [] };
   if (
     !Array.isArray(initialPrs.prs) ||
-    initialPrs.prs.length > MAX_PI_AUTO_GOAL_PRS ||
+    initialPrs.prs.length > MAX_GOAL_PRS ||
     !Array.isArray(initialPrs.checks) ||
-    initialPrs.checks.length > MAX_PI_AUTO_GOAL_PRS ||
-    normalizeGoalPrs(initialPrs.prs, MAX_PI_AUTO_GOAL_PRS)?.length !== initialPrs.prs.length ||
-    normalizeGoalChecks(initialPrs.checks, MAX_PI_AUTO_GOAL_PRS)?.length !== initialPrs.checks.length
+    initialPrs.checks.length > MAX_GOAL_PRS ||
+    normalizeGoalPrs(initialPrs.prs)?.length !== initialPrs.prs.length ||
+    normalizeGoalChecks(initialPrs.checks)?.length !== initialPrs.checks.length
   )
     throw new Error("Invalid initial Goal PR metadata");
   const record = createGoalRecord({
@@ -282,6 +293,7 @@ export function createEntry(
     ...(r.repos === undefined ? {} : { repos: copy(r.repos) }),
     hostPrs: copy(initialPrs.prs),
     hostChecks: copy(initialPrs.checks),
+    initialHostPrRefs: initialPrs.prs.map((pr) => parsePrRef(pr.ref).ref),
     tokenBudget: record.tokenBudget ?? null,
     tokensUsed: record.tokensUsed,
     automaticTurns: record.automaticModelTurns,
@@ -409,9 +421,10 @@ export function applyEntryEvent(
       text = `Task added: ${request.text?.trim()}`;
       break;
     case "goals.pr":
-      text = request.remove === true
-        ? `Host-registered PR removed: ${request.pr}`
-        : `Host-registered PR added or refreshed: ${request.pr}`;
+      text =
+        request.remove === true
+          ? `Host-registered PR removed: ${request.pr}`
+          : `Host-registered PR added or refreshed: ${request.pr}`;
       break;
     case "goals.tasks":
       text = "Saved-Goal checklist edited";
@@ -467,33 +480,57 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
   validateChild(e.child, childTasks);
   if (e.status === "active" && !e.child)
     throw new Error("Active delegated goal requires child linkage");
-  if (e.child?.backend === "pi-auto" &&
-    JSON.stringify(e.repos ?? []) !== JSON.stringify(e.child.repos ?? []))
+  if (
+    e.child?.backend === "pi-auto" &&
+    JSON.stringify(e.repos ?? []) !== JSON.stringify(e.child.repos ?? [])
+  )
     throw new Error("Saved Goal repository scope differs from its pinned pi-auto attempt");
   if (e.child?.backend === "native" && e.originBindings)
     throw new Error("Native Goal cannot contain Pi Auto repository origins");
   if (e.repos !== undefined && !validatePersistedRepositoryRoots(e.repos))
     throw new Error("Invalid saved Goal repository scope");
   if (e.originBindings !== undefined) validateGoalOriginBindings(e.originBindings, e.repos);
-  const prLimit = e.child?.backend === "pi-auto" || e.originBindings ||
-    (e.hostPrs?.length ?? 0) > MAX_GOAL_PRS ? MAX_PI_AUTO_GOAL_PRS : MAX_GOAL_PRS;
+  const prLimit =
+    e.child?.backend === "pi-auto" || e.originBindings ? MAX_PI_AUTO_GOAL_PRS : MAX_GOAL_PRS;
   if (e.prs !== undefined && normalizeGoalPrs(e.prs, prLimit)?.length !== e.prs.length)
     throw new Error("Invalid goal PRs");
   if (e.checks !== undefined && normalizeGoalChecks(e.checks, prLimit)?.length !== e.checks.length)
     throw new Error("Invalid goal checks");
   if (e.hostPrs !== undefined && normalizeGoalPrs(e.hostPrs, prLimit)?.length !== e.hostPrs.length)
     throw new Error("Invalid host-registered Goal PRs");
-  if (e.hostChecks !== undefined &&
-    normalizeGoalChecks(e.hostChecks, prLimit)?.length !== e.hostChecks.length)
+  if (
+    e.initialHostPrRefs !== undefined &&
+    (!Array.isArray(e.initialHostPrRefs) ||
+      e.initialHostPrRefs.length > MAX_GOAL_PRS ||
+      new Set(e.initialHostPrRefs).size !== e.initialHostPrRefs.length ||
+      e.initialHostPrRefs.some((ref) => typeof ref !== "string" || parsePrRef(ref).ref !== ref))
+  )
+    throw new Error("Invalid create-time Goal PR provenance");
+  if (
+    e.hostChecks !== undefined &&
+    normalizeGoalChecks(e.hostChecks, prLimit)?.length !== e.hostChecks.length
+  )
     throw new Error("Invalid host Goal checks");
-  if (e.hostPrFailures !== undefined && (!Array.isArray(e.hostPrFailures) ||
-    e.hostPrFailures.length > prLimit || e.hostPrFailures.some((failure) =>
-      !failure || typeof failure.ref !== "string" ||
-      !e.hostPrs?.some((pr) => pr.ref === failure.ref) ||
-      typeof failure.event !== "string" || failure.event.length > 64 ||
-      typeof failure.eventId !== "string" || failure.eventId.length > 256 ||
-      !Number.isFinite(failure.at) || !Number.isSafeInteger(failure.attempts) ||
-      failure.attempts < 1 || typeof failure.reason !== "string" || failure.reason.length > 1000)))
+  if (
+    e.hostPrFailures !== undefined &&
+    (!Array.isArray(e.hostPrFailures) ||
+      e.hostPrFailures.length > prLimit ||
+      e.hostPrFailures.some(
+        (failure) =>
+          !failure ||
+          typeof failure.ref !== "string" ||
+          !e.hostPrs?.some((pr) => pr.ref === failure.ref) ||
+          typeof failure.event !== "string" ||
+          failure.event.length > 64 ||
+          typeof failure.eventId !== "string" ||
+          failure.eventId.length > 256 ||
+          !Number.isFinite(failure.at) ||
+          !Number.isSafeInteger(failure.attempts) ||
+          failure.attempts < 1 ||
+          typeof failure.reason !== "string" ||
+          failure.reason.length > 1000,
+      ))
+  )
     throw new Error("Invalid saved Goal host PR watch failure");
   for (const [value, max] of [
     [e.summary, MAX_SUMMARY_LENGTH],
@@ -503,16 +540,26 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
       throw new Error("Invalid delegated status detail");
 }
 export function validateGoalOriginBindings(bindings: GoalOriginBinding[], roots?: string[]): void {
-  const valid = Array.isArray(bindings) && bindings.length > 0 && bindings.length <= 32 &&
-    bindings.every((binding) => !!binding && typeof binding.name === "string" &&
-      /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(binding.name) &&
-      typeof binding.repository === "string" && typeof binding.assigned_branch === "string" &&
-      binding.assigned_branch.length > 0 && binding.assigned_branch.length <= 512 &&
-      !/[\0\r\n]/.test(binding.assigned_branch) &&
-      /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(binding.baseline_commit) &&
-      (binding.forgeRepository === undefined ||
-        (typeof binding.forgeRepository === "string" && binding.forgeRepository.length <= 512 &&
-          binding.forgeRepository === binding.forgeRepository.toLowerCase())));
+  const valid =
+    Array.isArray(bindings) &&
+    bindings.length > 0 &&
+    bindings.length <= 32 &&
+    bindings.every(
+      (binding) =>
+        !!binding &&
+        typeof binding.name === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(binding.name) &&
+        typeof binding.repository === "string" &&
+        typeof binding.assigned_branch === "string" &&
+        binding.assigned_branch.length > 0 &&
+        binding.assigned_branch.length <= 512 &&
+        !/[\0\r\n]/.test(binding.assigned_branch) &&
+        /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(binding.baseline_commit) &&
+        (binding.forgeRepository === undefined ||
+          (typeof binding.forgeRepository === "string" &&
+            binding.forgeRepository.length <= 512 &&
+            binding.forgeRepository === binding.forgeRepository.toLowerCase())),
+    );
   if (!valid || !validatePersistedRepositoryRoots(bindings.map((item) => item.repository)))
     throw new Error("Invalid host-captured Goal repository origins");
   if (roots && JSON.stringify(bindings.map((item) => item.repository)) !== JSON.stringify(roots))
@@ -545,8 +592,10 @@ function validateChild(child: DelegatedGoalChild | null, childTasks: Set<string>
     !child ||
     (child.backend !== undefined && !["native", "pi-auto"].includes(child.backend)) ||
     (child.piAutoWorkerBin !== undefined &&
-      (child.backend !== "pi-auto" || typeof child.piAutoWorkerBin !== "string" ||
-        !child.piAutoWorkerBin.startsWith("/nix/store/") || child.piAutoWorkerBin.length > 4096)) ||
+      (child.backend !== "pi-auto" ||
+        typeof child.piAutoWorkerBin !== "string" ||
+        !child.piAutoWorkerBin.startsWith("/nix/store/") ||
+        child.piAutoWorkerBin.length > 4096)) ||
     (child.backend === "pi-auto" &&
       (!child.piAutoWorkerBin || !validatePersistedRepositoryRoots(child.repos))) ||
     (child.repos !== undefined && !validatePersistedRepositoryRoots(child.repos)) ||

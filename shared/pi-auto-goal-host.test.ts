@@ -9,6 +9,7 @@ import { managedGoalBinding } from "../subagent/managed-goal.ts";
 import { atomicPrivateJson, TuiWorkerStore } from "../subagent/tui-worker-store.ts";
 import {
   piAutoGoalHostBinding,
+  isPiAutoGoalManagedLaunch,
   usesAgentSHChildTransport,
   workerCommandAuthority,
 } from "./pi-auto-goal-host.ts";
@@ -73,8 +74,11 @@ async function fixture() {
   atomicPrivateJson(manifest.piAutoGoal!.manifestPath, {
     schema_version: 1,
     binding,
+    model: "provider/model",
+    tools: manifest.tools,
     repos: [root],
     receipt_path: receipt,
+    session_file: manifest.sessionFile,
   });
   const state = {
     schema_version: 3,
@@ -174,6 +178,26 @@ test("environment flags, another Goal, unsafe state and real child markers refus
     atomicPrivateJson(f.statePath, f.state);
     await chmod(f.statePath, 0o644);
     assert.equal(workerCommandAuthority(f.manifest, true, f.bridge, f.env), false);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("native operator bypass needs an authenticated private VM launch", async () => {
+  const f = await fixture();
+  try {
+    assert.equal(isPiAutoGoalManagedLaunch(f.manifest), true);
+    assert.equal(isPiAutoGoalManagedLaunch({ ...f.manifest, workerEpoch: "forged" }), false);
+    assert.equal(
+      isPiAutoGoalManagedLaunch({
+        ...f.manifest,
+        piAutoGoal: { ...f.manifest.piAutoGoal!, manifestPath: "/tmp/forged" },
+      }),
+      false,
+    );
+    assert.equal(isPiAutoGoalManagedLaunch({ ...f.manifest, piAutoGoal: {} as any }), false);
+    await chmod(f.manifest.piAutoGoal!.manifestPath, 0o644);
+    assert.equal(isPiAutoGoalManagedLaunch(f.manifest), false);
   } finally {
     await rm(f.root, { recursive: true, force: true });
   }

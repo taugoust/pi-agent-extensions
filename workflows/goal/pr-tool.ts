@@ -1,5 +1,8 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { lstat } from "node:fs/promises";
+import { delegatedGoalStore } from "../delegated-goal-store.ts";
+import { validateDelegatedGoals } from "../delegated-goals.ts";
 import {
   checkPr,
   gateResult,
@@ -253,7 +256,33 @@ async function mergedPrCleanupStillAuthorized(
     (entry) => entry?.type === "custom" && entry.customType === "goal-state",
   );
   const index = states.findLastIndex((entry) => entry.data?.goal?.id === goalId);
-  if (index < 0 || clearedAfterGoal(states, index, goalId)) return false;
+  if (index < 0) {
+    // Saved pi-auto Goals never activate a main-pi Goal or write goal-state.
+    // Their independently owned host checkouts still use this same guarded cleanup.
+    try {
+      const store = delegatedGoalStore(ctx.sessionManager.getSessionId());
+      const stat = await lstat(store.path);
+      if (
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o777) !== 0o600
+      )
+        return false;
+      const registry = store.load();
+      validateDelegatedGoals(registry);
+      const saved = registry.entries.find((entry) => entry.id === goalId);
+      return (
+        saved?.child?.backend === "pi-auto" &&
+        ["active", "paused", "complete"].includes(saved.status) &&
+        !store.loadIntent().some((intent) => intent.entryId === goalId) &&
+        (saved.hostPrs?.some((pr) => pr.ref === ref && pr.state === "merged") ?? false)
+      );
+    } catch {
+      return false;
+    }
+  }
+  if (clearedAfterGoal(states, index, goalId)) return false;
   const goal = states[index].data.goal;
   if (goal.status !== "active" && goal.status !== "complete") return false;
   return goal.prs?.some((pr: GoalPr) => pr.ref === ref && pr.state === "merged") ?? false;

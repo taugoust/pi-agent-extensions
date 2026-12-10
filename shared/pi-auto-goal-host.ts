@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentSHPiAPI } from "../sandbox/api.ts";
 import { managedGoalBinding } from "../subagent/managed-goal.ts";
+import { validatePiAutoWorkerManifest } from "../subagent/pi-auto-goal-receipt.ts";
 import { privateDirectory, readPrivateJson, TuiWorkerStore } from "../subagent/tui-worker-store.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "./tui-worker-protocol.ts";
 import { isAgentSHChildProcess } from "./agentsh-mode.ts";
@@ -16,6 +17,46 @@ type HostBinding = {
   incarnationId: string;
   tokenDigest: string;
 };
+
+/** Authenticate a retained VM launch before bypassing native-only operator propagation.
+ * This is not live VM command authority: that still needs the REST proof below.
+ */
+export function isPiAutoGoalManagedLaunch(expected: TuiWorkerManifest): boolean {
+  try {
+    if (expected.assignedGoal?.backend !== "pi-auto" || !expected.piAutoGoal) return false;
+    const directory = dirname(expected.controlSocket);
+    const worker = new TuiWorkerStore(directory).readManifest();
+    const manifestPath = join(directory, "pi-auto-goal-manifest.json");
+    if (
+      !isDeepStrictEqual(managedGoalBinding(worker), managedGoalBinding(expected)) ||
+      !isDeepStrictEqual(worker.piAutoGoal, expected.piAutoGoal) ||
+      expected.piAutoGoal.workerExecutable !== expected.assignedGoal.piAutoWorkerBin ||
+      expected.piAutoGoal.manifestPath !== manifestPath
+    )
+      return false;
+    const binding = managedGoalBinding(worker);
+    const raw = validatePiAutoWorkerManifest(
+      readPrivateJson(manifestPath),
+      binding.identity,
+      binding.entryId,
+      {
+        workerDirectory: directory,
+        sessionFile: worker.sessionFile,
+        repositories: worker.piAutoGoal!.repositoryBindings,
+        resumeDraftId: worker.piAutoGoal!.resumeDraftId,
+      },
+    );
+    return (
+      raw.schema_version === 1 &&
+      isDeepStrictEqual(raw.binding, JSON.parse(JSON.stringify(managedGoalBinding(worker)))) &&
+      isDeepStrictEqual(raw.repos, worker.assignedGoal!.repos) &&
+      raw.session_file === worker.sessionFile &&
+      raw.receipt_path === join(directory, "pi-auto-goal-receipt.json")
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** Host bootstrap identity, not command authority. Environment markers alone never suffice.
  * The retained worker, private launch contract and exact VM state must agree before the

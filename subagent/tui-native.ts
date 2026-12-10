@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { resultPage } from "./result-page.ts";
+import { isPiAutoGoalManagedLaunch } from "../shared/pi-auto-goal-host.ts";
 import {
   step as goalEvidenceStep,
   type Event as GoalEvidenceEvent,
@@ -1522,7 +1523,11 @@ export class TuiNativeManager {
   }
   private sendMode(g: Group, c: Child, m: TuiWorkerManifest, requestId?: string): Promise<void> {
     // Pi Auto sandbox authority is VM/receipt-bound, never the native guard toggle.
-    if (m.assignedGoal?.backend === "pi-auto" && m.piAutoGoal) return Promise.resolve();
+    if (m.assignedGoal?.backend === "pi-auto") {
+      if (!isPiAutoGoalManagedLaunch(m))
+        return Promise.reject(new Error("Pi Auto managed launch binding is unverifiable"));
+      return Promise.resolve();
+    }
     const next = this.modeQueue
       .catch(() => undefined)
       .then(async () => {
@@ -5396,6 +5401,13 @@ export class TuiNativeManager {
       jobId: group.id,
       attempt: child.attempt,
       model: child.spec.model,
+      ...(child.spec.assignedGoal?.backend === "pi-auto"
+        ? {
+            backend: "pi-auto" as const,
+            piAutoWorkerBin: child.spec.assignedGoal.piAutoWorkerBin,
+            repos: child.spec.assignedGoal.repos,
+          }
+        : {}),
     };
   }
   private loadRetainedGoal(owner: string, child: DelegatedGoalChild): void {
@@ -5691,8 +5703,57 @@ export class TuiNativeManager {
     }
     await this.waitPiAutoGoalExit(owner, child, entryId);
   }
+  /** Guest checkouts disappear with the verified VM volume. Host-managed descendants
+   * are independent resources: neither an empty VM nor a human override proves those gone.
+   * Inspect only; cleanup must still go through normal guarded worktree/reap controls.
+   */
+  private async verifyPiAutoHostCleanup(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { g, c, m } = this.goalManifest(owner, child, entryId, true);
+    if (!c.reaped && !(await this.tmux.inspect(m)).dead)
+      throw new Error(
+        "Pi Auto controlling host worker must exit before final cleanup verification",
+      );
+    const roots = [{ ...g, children: [c] }];
+    const owners = new Set<string>();
+    const descendants = this.descendantGroups(owner, roots, owners, true, true);
+    if (this.inventoryErrors.length)
+      throw new Error("Pi Auto host descendant inventory is unverifiable");
+    if (descendants.some((group) => group.children.some((item) => item.reaped !== true)))
+      throw new Error("Pi Auto host descendants must be reaped before completion");
+    const foreground = new HeadlessForegroundManager(
+      this.root,
+      this.disposition,
+      () => false,
+      this.groupLimit,
+    );
+    if (foreground.retainedWorktreeReapTargets([...owners]).some((target) => !target.reaped))
+      throw new Error("Pi Auto host foreground descendants must be reaped before completion");
+    const targets = [
+      { ownerSessionId: owner, taskId: c.taskId, childId: c.childId },
+      ...this.worktreeTargets(descendants),
+    ];
+    const records = await ownedWorktrees();
+    if (
+      records.some((record) =>
+        [record, ...(record.borrowers ?? [])].some(
+          (identity) =>
+            owners.has(identity.ownerSessionId) ||
+            targets.some(
+              (target) =>
+                target.ownerSessionId === identity.ownerSessionId &&
+                target.taskId === identity.taskId &&
+                target.childId === identity.childId,
+            ),
+        ),
+      )
+    )
+      throw new Error(
+        "Pi Auto owned host worktrees or borrower bindings remain; use guarded cleanup",
+      );
+  }
   async verifyGoalCleanup(owner: string, child: DelegatedGoalChild, entryId: string) {
     await this.verifyGoalStopped(owner, child, entryId);
+    await this.verifyPiAutoHostCleanup(owner, child, entryId);
     const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
     return verifyPiAutoGoalCleanup(
       launch.manifest,
@@ -5704,6 +5765,7 @@ export class TuiNativeManager {
   }
   async verifyGoalCompletion(owner: string, child: DelegatedGoalChild, entryId: string) {
     await this.verifyGoalStopped(owner, child, entryId);
+    await this.verifyPiAutoHostCleanup(owner, child, entryId);
     const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
     return verifyPiAutoGoalStatus(
       launch.manifest,
@@ -5719,7 +5781,17 @@ export class TuiNativeManager {
     entryId: string,
     pr: GoalPr,
   ) {
-    const verified = await this.verifyGoalCompletion(owner, child, entryId);
+    await this.verifyGoalStopped(owner, child, entryId);
+    const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
+    // Publication precedes merge-driven host worktree cleanup. Only final completion
+    // (including the human override) requires that independent host cleanup proof.
+    const verified = verifyPiAutoGoalStatus(
+      launch.manifest,
+      launch.status,
+      launch.binding.identity,
+      entryId,
+      launch.expected,
+    );
     const parsed = parsePrRef(pr.ref);
     const repository = verified.repositories.find(
       (candidate) => candidate.forgeRepository?.toLowerCase() === parsed.repo,
@@ -5855,6 +5927,10 @@ export class TuiNativeManager {
     resumePreparation?: import("../workflows/delegated-goals.ts").DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild> {
     validateManagedGoalAssignment(assignment);
+    if (assignment.backend === "pi-auto" && spec.worktree !== undefined && spec.worktree !== false)
+      throw new DelegatedGoalNoEffectError(
+        "Pi Auto Goal uses its explicit repository scope, not an additional host worktree",
+      );
     if (
       previous &&
       ((previous.backend ?? "native") !== (assignment.backend ?? "native") ||
@@ -5875,11 +5951,12 @@ export class TuiNativeManager {
           this.goalStopTimeoutMs,
         );
         const previousProcessDead = c.reaped || (await this.tmux.inspect(m)).dead;
-        const workerAlive = lifecycleControlDecision({
-          type: "goalPriorAttempt",
-          reaped: c.reaped,
-          processDead: previousProcessDead,
-        }) === "reuseGoalWorker";
+        const workerAlive =
+          lifecycleControlDecision({
+            type: "goalPriorAttempt",
+            reaped: c.reaped,
+            processDead: previousProcessDead,
+          }) === "reuseGoalWorker";
         const finalizedPiAuto =
           previous.backend === "pi-auto" && !resumePreparation?.piAutoContinuity;
         if (workerAlive && finalizedPiAuto) {
@@ -5933,7 +6010,11 @@ export class TuiNativeManager {
     let result: any;
     try {
       result = await this.launch(
-        { ...spec, background: true },
+        {
+          ...spec,
+          background: true,
+          ...(assignment.backend === "pi-auto" ? { automaticWorktrees: false } : {}),
+        },
         owner,
         cwd,
         undefined,
@@ -6225,7 +6306,11 @@ export class TuiNativeManager {
         for (const c of g.children) {
           const m = this.manifest(c);
           if (!m || c.reaped) continue;
-          if (m.assignedGoal?.backend === "pi-auto" && m.piAutoGoal) continue;
+          if (m.assignedGoal?.backend === "pi-auto") {
+            if (!isPiAutoGoalManagedLaunch(m))
+              throw new Error("Pi Auto managed launch binding is unverifiable");
+            continue;
+          }
           targets.push({
             childId: c.childId,
             send: () => this.sendMode(g, c, m),

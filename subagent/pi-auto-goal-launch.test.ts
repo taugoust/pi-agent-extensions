@@ -71,7 +71,7 @@ async function fakeBackend(directory: string) {
   });
   (backend as any).run = async (_socket: string, args: string[]) => {
     calls.push(args);
-    if (args[0] === "new-window" || args[0] === "new-session") return "%42";
+    if (args[0] === "new-window" || args[0] === "new-session") return `%42 ${process.pid}`;
     if (args.at(-1) === "#{pane_pid}") return String(process.pid);
     if (args.at(-1) === "#{pid}") return String(process.pid);
     return "";
@@ -267,6 +267,7 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     input.assignedGoal.piAutoWorkerBin = wrapper;
     input.assignedGoal.repos = [repository];
     input.piAutoOriginBindings = await buildPiAutoRepositoryBindings([repository]);
+    input.systemPrompt = "Resolved coordinator role instructions";
     const manifest = await backend.launch(input);
     const state = new TuiWorkerStore(directory).readManifest();
     assert.equal(state.assignedGoal?.backend, "pi-auto");
@@ -290,6 +291,7 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
       "repos",
       "schema_version",
       "session_file",
+      "system_prompt_file",
       "tools",
     ]);
     assert.equal(privateGoal.schema_version, 1);
@@ -299,6 +301,9 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     assert.deepEqual(privateGoal.repos, [repository]);
     assert.equal(privateGoal.model, "provider/model");
     assert.equal(privateGoal.session_file, join(directory, "session.jsonl"));
+    assert.equal(privateGoal.system_prompt_file, join(directory, "system-prompt.txt"));
+    assert.equal(await readFile(privateGoal.system_prompt_file, "utf8"), input.systemPrompt);
+    assert.equal((await stat(privateGoal.system_prompt_file)).mode & 0o777, 0o600);
     assert.equal(privateGoal.receipt_path, join(directory, "pi-auto-goal-receipt.json"));
     assert.deepEqual(privateGoal.tools, [
       ...assignment.goalTools,
@@ -308,7 +313,10 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
       "guidance",
     ]);
     assert.equal((await stat(state.piAutoGoal!.manifestPath)).mode & 0o777, 0o600);
-    const command = calls.find((args) => args[0] === "new-window")?.at(-1) ?? "";
+    const command =
+      calls
+        .find((args) => args[0] === "new-window")
+        ?.find((arg) => arg.includes("PASEO_MANAGED_LAUNCH=")) ?? "";
     assert.ok(command.includes(`'${wrapper}' '--goal' '${state.piAutoGoal!.manifestPath}'`));
     assert.doesNotMatch(command, /--session/);
     assert.ok(command.includes(`'PI_AUTO_STATE_DIR=${stateDirectory}'`));
@@ -333,6 +341,7 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
       await readFile(resumedManifest.piAutoGoal!.manifestPath, "utf8"),
     );
     assert.equal(resumedPrivate.resume_draft_id, priorDraftId);
+    assert.equal(resumedPrivate.system_prompt_file, undefined);
     const movedResume = await fakeBackend(repository);
     movedResume.input.directory = join(root, "moved-resume-worker");
     movedResume.input.assignedGoal.piAutoWorkerBin = wrapper;
@@ -487,7 +496,10 @@ test("native Goal keeps its existing argv and creates no pi-auto state", async (
     };
     input.workerExtension = "/trusted/tui-worker-extension.ts";
     await backend.launch(input);
-    const command = calls.find((args) => args[0] === "new-window")?.at(-1) ?? "";
+    const command =
+      calls
+        .find((args) => args[0] === "new-window")
+        ?.find((arg) => arg.includes("PASEO_MANAGED_LAUNCH=")) ?? "";
     assert.ok(command.includes(`'${pi}' '--session' '${join(root, "worker", "session.jsonl")}'`));
     assert.ok(command.includes("'--extension' '/trusted/tui-worker-extension.ts'"));
     assert.doesNotMatch(command, /--goal/);

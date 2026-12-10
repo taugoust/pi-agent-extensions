@@ -283,6 +283,7 @@ node --experimental-transform-types --test \
 runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
   shared/pi-auto-goal-host.test.ts
+  subagent/pi-auto-goal-manager.test.ts
   shared/tool-result-text.test.ts
   subagent/guidance.test.ts
   subagent/guidance-machine.test.ts

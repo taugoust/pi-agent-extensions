@@ -330,9 +330,9 @@ linked worker pins its exact roots; update cannot change that scope before Resum
 registration is accepted only for a stopped pi-auto Goal and runs fresh forge verification.
 
 List returns up to 50 summaries with `next_offset` (`null` at the end); pass that offset for another
-page. Create takes a concise objective, optional `steps` with any valid task status, and up to 32 PR
-references (native execution remains capped at 20). It allocates fresh Goal/checklist IDs atomically
-and always saves paused metadata; it never launches a model, activates the parent or requires an
+page. Create takes a concise objective, optional `steps` with any valid task status, and up to 50 PR
+references (pi-auto execution is capped at 32). It allocates fresh Goal/checklist IDs atomically and
+always saves paused metadata; it never launches a model, activates the parent or requires an
 available child executor. PR references are canonicalized and checked by the server before their
 metadata is recorded. Saved create has no `start` field; a legacy `start` input is rejected without
 creating a Goal. The successful response says the Goal is paused and directs a separate
@@ -616,7 +616,9 @@ wrapper executable and exact repository roots; Resume, reload and completion nev
 from mutable settings. Repository scope defaults only to the Git root containing the owner Pi cwd. A
 container cwd requires an explicit `repos` list on saved Goal create/update; sibling repositories
 are never discovered or added automatically. Scope roots are canonical, distinct, non-overlapping
-Git roots (maximum 32), and cannot change once a child attempt is linked.
+Git roots (maximum 32), and cannot change once a child attempt is linked. The resolved coordinator
+role prompt is retained. Pi-auto uses its VM workspaces rather than creating an unused automatic
+native host worktree; an explicit additional host-worktree request is rejected.
 
 Pi-auto command authority requires an authenticated live sandbox transport bound to the exact owned
 `pi-microvm` Draft, private Goal receipt and retained worker identity. Environment markers alone do
@@ -630,8 +632,14 @@ uses normal supervised Pi Auto Apply, then ordinary host Git/forge publication. 
 each published PR with saved `goal_manage action:"pr"`; only host-side forge verification is
 accepted. Main-host watchers update the ordinary saved Goal `prs`/`checks` snapshots and deliver PR
 events to the owner session without resuming the guest. The wrapper's fresh status and cleanup
-proof, stopped worker identity, registered PR heads matching applied result commits, green CI, and
-fresh parent completion authorization all remain required. Work → Goals exposes both limits on
+proof, exited worker identity, registered PR heads matching applied result commits, merged green CI,
+and fresh parent completion authorization all remain required. Create-time PR obligations are
+retained and freshly checked even when independent of the Draft's output. Every changed output
+repository must have exact coverage using fresh host forge heads (pi-auto maximum 32 PRs; native
+50). Host-owned root, native/foreground descendant worktrees and borrower bindings must actually be
+cleaned up through the ordinary guarded controls; VM volume deletion alone is not proof of their
+removal. The human-only completion override skips outcome/publication checks, never these exact
+worker, VM, artifact, helper or host-worktree cleanup gates. Work → Goals exposes both limits on
 creation/edit; blank inherits the effective configured default and clearing a saved override
 restores inheritance. No token budget is applied unless the user explicitly supplies one with
 `/goal --tokens` or `goal_manage.token_budget`; explicit budgets are positive integers capped at one

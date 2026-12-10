@@ -618,7 +618,7 @@ export class InstalledPiRpc {
 
   async goalStatus(childId) {
     const { manifestPath, manifest } = await this.findPiAutoGoalManifest(childId);
-    const result = spawnSync(this.workerBin, ["--goal-status", manifestPath], {
+    const result = spawnSync(this.workerBin, ["--goal-status", manifest.piAutoGoal.manifestPath], {
       encoding: "utf8",
       env: {
         PATH: process.env.PATH,

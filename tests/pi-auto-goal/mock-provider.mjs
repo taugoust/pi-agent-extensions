@@ -2,7 +2,7 @@
 // Load as an explicit extension with PI_AUTO_GOAL_MOCK_SCRIPT pointing at a private JSON file:
 // {"responses":[{"toolCalls":[{"name":"goal_manage","arguments":{...}}]}, {"text":"done"}]}
 import { appendFileSync, readFileSync } from "node:fs";
-import { AssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { AssistantMessageEventStream, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 
 const PROVIDER = "pi-auto-goal-fixture";
 const MODEL = "offline-coordinator";
@@ -245,6 +245,13 @@ export default function mockProvider(pi) {
     ],
     streamSimple(model, context, options) {
       const guest = process.env.PI_AUTO_GOAL_WORKER === "1";
+      if (
+        guest &&
+        ![context.systemPrompt ?? "", getCurrentSystemPrompt(context.messages)].join("\n").includes(
+          "You are the coordinator for your assigned goal.",
+        )
+      )
+        throw new Error("installed Goal host Pi lost its resolved coordinator role instructions");
       const scriptPath = process.env.PI_AUTO_GOAL_MOCK_SCRIPT;
       const requestLog = process.env.PI_AUTO_GOAL_MOCK_LOG;
       const script = guest

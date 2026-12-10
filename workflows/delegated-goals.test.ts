@@ -1519,7 +1519,7 @@ test(
   },
 );
 
-test("pi-auto Goal PR cap is 32 through persistence while native stays at 20", async () => {
+test("pi-auto Goal PR cap is 32 through persistence while native stays at 50", async () => {
   const repos = Array.from({ length: 32 }, (_, index) => `/workspace/repo-${index}`);
   const prs = repos.map((_, index) => ({
     ref: `github.com/team/repo-${index}#${index + 1}`,
@@ -1530,7 +1530,7 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 20", a
     ci: "pending" as const,
     checkedAt: index + 1,
   }));
-  assert.equal(normalizeGoalPrs(prs)?.length, 20);
+  assert.equal(normalizeGoalPrs(prs)?.length, 32);
   assert.equal(normalizeGoalPrs(prs, 32)?.length, 32);
   validateSavedGoalControl({
     action: "create",
@@ -1544,11 +1544,11 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 20", a
       validateSavedGoalControl({
         action: "create",
         scope: "saved",
-        request_id: "create-33-tool-cap",
+        request_id: "create-51-tool-cap",
         objective: "track PRs",
-        prs: [...prs, prs[0]!].map((item) => item.ref),
+        prs: Array.from({ length: 51 }, (_, index) => `github.com/team/repo#${index + 1}`),
       }),
-    /at most 32/,
+    /at most 50/,
   );
   const origins = repos.map((repository, index) => ({
     name: `repo-${index}`,
@@ -1601,8 +1601,16 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 20", a
     },
   });
   assert.equal(created.entries[0]!.hostPrs?.length, 32);
+  assert.deepEqual(
+    created.entries[0]!.initialHostPrRefs,
+    prs.map((pr) => pr.ref),
+  );
   const restored = new DelegatedGoalRegistry("parent", executor, () => {}, persisted);
   assert.equal(restored.snapshot().entries[0]!.hostPrs?.length, 32);
+  assert.deepEqual(
+    restored.snapshot().entries[0]!.initialHostPrRefs,
+    prs.map((pr) => pr.ref),
+  );
   const entry = restored.snapshot().entries[0]!;
   const started = await restored.mutate("parent", {
     action: "goals.start",
@@ -1620,17 +1628,30 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 20", a
       async prepareStart() {
         return { backend: "native" as const };
       },
+      async start(entry) {
+        return {
+          taskId: `task-${entry.id}`,
+          childId: `child-${entry.id}`,
+          jobId: `job-${entry.id}`,
+          attempt: 1,
+        };
+      },
     },
     () => {},
   );
+  const nativePrs = Array.from({ length: 50 }, (_, index) => ({
+    ...prs[index % prs.length]!,
+    ref: `github.com/team/native#${index + 1}`,
+    url: `https://github.com/team/native/pull/${index + 1}`,
+  }));
   const nativeCreated = await native.mutate("parent", {
     action: "goals.create",
-    requestId: "create-native-21",
+    requestId: "create-native-50",
     expectedGoalId: null,
-    objective: "native cap remains 20",
+    objective: "native cap remains 50",
     initialPrs: {
-      prs: prs.slice(0, 21),
-      checks: prs.slice(0, 21).map((_, index) => ({
+      prs: nativePrs,
+      checks: nativePrs.map((_, index) => ({
         command: `forge-pr check ${index + 1}`,
         verdict: "pending" as const,
         at: index + 1,
@@ -1638,14 +1659,30 @@ test("pi-auto Goal PR cap is 32 through persistence while native stays at 20", a
     },
   });
   const nativeEntry = nativeCreated.entries[0]!;
+  const nativeStarted = await native.mutate("parent", {
+    action: "goals.start",
+    requestId: "start-native-50",
+    expectedGoalId: nativeEntry.id,
+    expectedEntryRevision: nativeEntry.revision,
+  });
+  assert.equal(nativeStarted.entries[0]!.prs?.length, 50);
+  const tooMany = await registry.mutate("parent", {
+    action: "goals.create",
+    requestId: "create-auto-33",
+    expectedGoalId: null,
+    objective: "pi-auto cap stays 32",
+    repos,
+    initialPrs: { prs: nativePrs.slice(0, 33), checks: [] },
+  });
+  const auto33 = tooMany.entries.at(-1)!;
   await assert.rejects(
-    native.mutate("parent", {
+    registry.mutate("parent", {
       action: "goals.start",
-      requestId: "start-native-21",
-      expectedGoalId: nativeEntry.id,
-      expectedEntryRevision: nativeEntry.revision,
+      requestId: "start-auto-33",
+      expectedGoalId: auto33.id,
+      expectedEntryRevision: auto33.revision,
     }),
-    /Native Goal PR limit reached/,
+    /Pi Auto Goal PR limit reached/,
   );
 });
 

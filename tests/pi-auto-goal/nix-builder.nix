@@ -2,22 +2,23 @@
 # is injected only by the wrapped installed Pi executable; product extensions stay
 # in the normal immutable pi-auto bundle.
 {
-  nixpkgsSource,
+  nixpkgsSource ? null,
+  pkgs ? import (builtins.toPath nixpkgsSource) { system = "x86_64-linux"; },
   nixConfigSource,
+  nixConfig ? builtins.getFlake "path:${toString nixConfigSource}",
   piAutoExtensions,
   mockProviderSource,
+  extensionSource ? ../..,
 }:
 let
   system = "x86_64-linux";
-  pkgs = import (builtins.toPath nixpkgsSource) { inherit system; };
   lib = pkgs.lib;
-  nixConfig = builtins.getFlake "path:${toString (builtins.toPath nixConfigSource)}";
   piPackage = nixConfig.packages.${system}.pi;
   agentshPackage = nixConfig.packages.${system}.agentsh;
   profilePackage = nixConfig.packages.${system}.pi-agent-microvm-profile;
-  nixConfigPath = builtins.storePath (builtins.toPath nixConfigSource);
+  nixConfigPath = toString nixConfigSource;
   sudoShimPath = "${nixConfigPath}/nix/checks/portable/microvm/pi-auto-entry-sudo-shim.sh";
-  extensionBundle = builtins.storePath (builtins.toPath piAutoExtensions);
+  extensionBundle = piAutoExtensions;
   mockProvider = pkgs.writeText "mock-provider.mjs" (
     builtins.readFile (builtins.toPath mockProviderSource)
   );
@@ -55,7 +56,7 @@ let
         "@PI_AUTO_GOAL_BASH@"
       ]
       [
-        (lib.escapeShellArg (toString ./runtime.integration.mjs))
+        (lib.escapeShellArg "${extensionSource}/tests/pi-auto-goal/runtime.integration.mjs")
         (lib.escapeShellArg (lib.getExe piPackage))
         (lib.escapeShellArg "${extensionBundle}/workflows/index.ts")
         (lib.escapeShellArg "${extensionBundle}/subagent/index.ts")
@@ -65,7 +66,7 @@ let
         (lib.escapeShellArg (lib.getExe agentshPackage))
         (lib.escapeShellArg "${profilePackage}/share/agentsh/runtime-profiles/pi-microvm.json")
         (lib.escapeShellArg sudoShimPath)
-        (lib.escapeShellArg "192h")
+        (lib.escapeShellArg "1h")
         (lib.escapeShellArg (lib.getExe pkgs.bash))
       ]
       (builtins.readFile ./run-private-tmux.sh);

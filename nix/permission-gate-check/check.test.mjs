@@ -93,6 +93,10 @@ async function runInheritedChild(name) {
   if (name === "local-deny") contextOptions.choice = "Deny";
   if (name === "cancel") contextOptions.choice = undefined;
   if (name === "headless") contextOptions.hasUI = false;
+  if (name === "pi-auto-host-publication") {
+    let selections = 0;
+    contextOptions.onSelect = async () => (++selections % 2 ? "Deny" : "Allow");
+  }
   if (name === "prompt-timeout") {
     contextOptions.onSelect = async () => await new Promise(() => {});
   }
@@ -330,6 +334,18 @@ async function runInheritedChild(name) {
         ctx,
       ),
     );
+  } else if (name === "pi-auto-host-publication") {
+    // These are normal main-pi tools, not worker authority or an alternate approval API.
+    for (const command of [
+      "pi-auto apply session-12345678-1234-4234-9234-123456789abc",
+      "git push origin feature && forge pr create --title 'Verified Goal'",
+    ]) {
+      for (const choice of ["deny", "allow"]) {
+        results.push(
+          await tool({ toolName: "bash", toolCallId: `host-${choice}`, input: { command } }, ctx),
+        );
+      }
+    }
   } else if (name === "oversized-child") {
     const authority = globalThis.__paeSubagentPermissionAuthorityV1;
     for (const command of ["x".repeat(32 * 1024 + 1), "é".repeat(16 * 1024 + 1)]) {
@@ -685,6 +701,45 @@ async function spawnMalformedStartup(name, socketValue, timeoutValue) {
 }
 
 async function runInheritedChecks() {
+  const publication = await spawnInheritedChild("pi-auto-host-publication", async (socket) => {
+    const read = lineReader(socket);
+    await expectHello(read, socket);
+    for (const command of [
+      "pi-auto apply session-12345678-1234-4234-9234-123456789abc",
+      "git push origin feature && forge pr create --title 'Verified Goal'",
+    ]) {
+      for (const decision of ["deny", "allow"]) {
+        const request = await read();
+        assertAuthorize(request, command, `host-${decision}`);
+        send(socket, {
+          v: 1,
+          type: "decision",
+          id: request.id,
+          decision: "prompt",
+          prompt: { ...prompt, title: "Normal host approval", command_preview: command },
+        });
+        const resolution = await read();
+        assert(
+          resolution.type === "resolve" &&
+            resolution.id === request.id &&
+            resolution.decision === decision,
+          "host publication bypassed the user's decision",
+        );
+        send(socket, {
+          v: 1,
+          type: "complete",
+          id: request.id,
+          decision,
+          reason: `host user chose ${decision}`,
+        });
+      }
+    }
+  });
+  assert(
+    JSON.stringify(publication.allowed) === JSON.stringify([false, true, false, true]),
+    "Apply or publication escaped the ordinary main-pi permission gate",
+  );
+  assert(publication.selections.length === 4, "host approval was cached across denied commands");
   for (const name of [
     "mode-off",
     "mode-on",
