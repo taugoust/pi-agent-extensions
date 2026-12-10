@@ -11,7 +11,7 @@ function loadMockProvider(env) {
   const source = readFileSync(new URL("./mock-provider.mjs", import.meta.url), "utf8")
     .replace('import { appendFileSync, existsSync, readFileSync } from "node:fs";', "")
     .replace(
-      "import { AssistantMessageEventStream, getCurrentSystemPrompt } from "
+      "import { AssistantMessageEventStream, getCurrentSystemPrompt } from " +
         '"@earendil-works/pi-ai";',
       "",
     )
