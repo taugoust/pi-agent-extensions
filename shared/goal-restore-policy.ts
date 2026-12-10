@@ -1,4 +1,5 @@
 import type { GoalRecord, GoalStatus } from "./goal-model.ts";
+import { MAX_SAVED_GOAL_BRIEF_LENGTH } from "./goal-text-limits.ts";
 import {
   validateGoalLimitOverrides,
   type GoalContinuationLimits,
@@ -373,6 +374,8 @@ function isStoredGoal(value: unknown): value is LegacyStoredGoal {
   return (
     typeof value.id === "string" &&
     Boolean(value.id) &&
+    (value.brief === undefined ||
+      (typeof value.brief === "string" && value.brief.length <= MAX_SAVED_GOAL_BRIEF_LENGTH)) &&
     value.id === value.id.trim() &&
     validObjective(value.text) &&
     [

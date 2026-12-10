@@ -86,15 +86,16 @@ test("goal_manage creates paused saved goals and dispatches controls", async () 
   assert.match(JSON.stringify(f.tool.parameters), /"list"/);
   assert.match(JSON.stringify(f.tool.parameters), /"start"/);
   assert.equal(f.tool.parameters.properties.start, undefined);
+  assert.equal(f.tool.parameters.properties.brief.maxLength, 4000);
   globalThis.__paeWorkflowsV1 = {
     protocol: 1,
     sessionId: "offline",
     async manageSavedGoal(params, ctx) {
       calls.push({ params, ctx });
-      if (params.action === "create")
+      if (params.action === "create" || params.action === "update")
         return {
           scope: "saved",
-          goal: { id: "created-id", status: "paused", child: null },
+          goal: { id: "created-id", status: "paused", child: null, brief: params.brief },
         };
       return { scope: "saved", goals: [{ id: "saved-id", status: "paused", revision: 9 }] };
     },
@@ -108,22 +109,34 @@ test("goal_manage creates paused saved goals and dispatches controls", async () 
       scope: "saved",
       action: "create",
       objective: "Paused saved goal",
+      brief: "Coordinator instructions",
     });
     const createdResult = JSON.parse(plain(created));
     assert.equal(createdResult.goal.id, "created-id");
     assert.equal(createdResult.goal.status, "paused");
     assert.equal(createdResult.goal.child, null);
+    assert.equal(createdResult.goal.brief, "Coordinator instructions");
+    assert.equal(calls[1].params.brief, "Coordinator instructions");
     assert.ok(createdResult.message.trim().length > 0);
+    const updated = await f.execute({
+      scope: "saved",
+      action: "update",
+      goal_id: "created-id",
+      brief: "Replacement instructions",
+    });
+    assert.equal(JSON.parse(plain(updated)).goal.brief, "Replacement instructions");
+    assert.equal(calls[2].params.brief, "Replacement instructions");
     const params = { scope: "saved", action: "start", goal_id: "saved-id" };
     await f.execute(params);
     assert.deepEqual(
-      calls[2].params,
+      calls[3].params,
       { ...params, request_id: "test" },
       "the tool call ID is the request ID",
     );
     assert.equal(f.runtime.activeGoal, undefined);
     assert.equal(text(f.tool.renderCall(params, theme)), "Goal manage saved start");
     await assert.rejects(f.execute({ action: "start", goal_id: "saved-id" }), /scope:saved/);
+    await assert.rejects(f.execute({ action: "update", brief: "saved-only" }), /scope:saved/);
     globalThis.__paeWorkflowsV1.sessionId = "foreign";
     await assert.rejects(f.execute({ scope: "saved", action: "list" }), /unavailable/);
   } finally {
@@ -430,13 +443,14 @@ test("saved goal results show the user a summary and keep JSON for the model", a
     child: null,
     taskCount: 2,
     completedTasks: 1,
+    brief: "Detailed coordinator-only instructions.",
     tasks: [
       { id: "task-one-id", text: "One", status: "completed" },
       { id: "task-two-id", text: "Two", status: "pending" },
     ],
     observation: { error: "stale observation" },
   };
-  const { tasks: _tasks, observation: _observation, ...brief } = view;
+  const { tasks: _tasks, observation: _observation, brief: _brief, ...brief } = view;
   globalThis.__paeWorkflowsV1 = {
     protocol: 1,
     sessionId: "offline",
@@ -453,9 +467,22 @@ test("saved goal results show the user a summary and keep JSON for the model", a
       const result = await f.execute(args);
       const payload = JSON.parse(plain(result));
       assert.equal((payload.goal ?? payload.goals[0]).revision, 4, "the model keeps the JSON");
+      assert.equal(
+        payload.goal?.brief ?? payload.goals?.[0]?.brief,
+        args.action === "status" ? view.brief : undefined,
+      );
+      const collapsed = text(
+        f.tool.renderResult(result, { expanded: false }, theme, context(args)),
+      );
+      assert.ok(!collapsed.includes(view.brief), `${args.action} keeps brief collapsed`);
       const visible = text(f.tool.renderResult(result, { expanded: true }, theme, context(args)));
       assert.ok(visible.includes(view.objective), `${args.action} shows the objective`);
       assert.ok(visible.includes("1 of 2"), `${args.action} shows tasks done`);
+      assert.equal(
+        visible.includes(view.brief),
+        args.action === "status",
+        `${args.action} expanded display controls brief visibility`,
+      );
       for (const machine of ['"revision"', "task-one-id", "stale observation", "{"])
         assert.ok(!visible.includes(machine), `${args.action} hides ${machine}`);
     }

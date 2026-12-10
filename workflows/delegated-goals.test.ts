@@ -49,12 +49,13 @@ function fixture() {
   const saves: unknown[] = [];
   const registry = new DelegatedGoalRegistry("parent", executor, (s) => saves.push(s));
   let id = 0;
-  const create = (objective: string) =>
+  const create = (objective: string, brief?: string) =>
     registry.mutate("parent", {
       action: "goals.create",
       requestId: String(++id),
       expectedGoalId: null,
       objective,
+      ...(brief === undefined ? {} : { brief }),
     });
   const act = (entry: DelegatedGoalEntry, action: any, extra = {}) =>
     registry.mutate("parent", {
@@ -66,6 +67,74 @@ function fixture() {
     });
   return { registry, executor, calls, saves, create, act, launches: () => launches };
 }
+
+test("saved goal brief creation, atomic replacement and legacy absence", async () => {
+  const f = fixture();
+  const objective = "Short outcome";
+  const initialBrief = "Initial coordinator instructions";
+  await f.create(objective, initialBrief);
+  await assert.rejects(f.create(objective, "b".repeat(4_001)));
+  let entry = f.registry.snapshot().entries[0];
+  assert.equal(entry.brief, initialBrief);
+  const initialPolicyRevision = entry.policyRevision;
+
+  const briefOnly = await f.act(entry, "goals.tasks", { brief: "Brief-only replacement" });
+  entry = briefOnly.entries[0];
+  assert.equal(entry.brief, "Brief-only replacement");
+  assert.equal(entry.policyRevision, initialPolicyRevision + 1);
+
+  const taskOnly = await f.act(entry, "goals.tasks", {
+    taskEdits: [{ text: "Add a task" }],
+  });
+  entry = taskOnly.entries[0];
+  assert.equal(entry.brief, "Brief-only replacement", "task-only updates preserve the brief");
+  assert.equal(entry.policyRevision, initialPolicyRevision + 1);
+
+  const replaced = await f.act(entry, "goals.tasks", {
+    brief: "Replacement instructions",
+    taskEdits: [{ text: "Another task" }],
+  });
+  entry = replaced.entries[0];
+  assert.equal(entry.brief, "Replacement instructions");
+  assert.equal(entry.tasks.length, 2, "brief and checklist edits apply together");
+  assert.equal(entry.policyRevision, initialPolicyRevision + 2);
+
+  const cleared = await f.act(entry, "goals.tasks", { brief: "" });
+  entry = cleared.entries[0];
+  assert.equal(entry.brief, undefined, "an empty brief clears it");
+  assert.equal(entry.policyRevision, initialPolicyRevision + 3);
+
+  const beforeFailure = f.registry.snapshot();
+  await assert.rejects(f.act(entry, "goals.tasks", { brief: "b".repeat(4_001) }));
+  await assert.rejects(
+    f.act(entry, "goals.tasks", {
+      brief: "Must not partially persist",
+      taskEdits: [{ id: "foreign", text: "Invalid task" }],
+    }),
+  );
+  assert.deepEqual(f.registry.snapshot(), beforeFailure);
+
+  const legacy = structuredClone(f.registry.snapshot());
+  delete (legacy.entries[0] as { brief?: string }).brief;
+  const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, legacy);
+  assert.equal(restored.snapshot().entries[0].brief, undefined);
+});
+
+test("brief participates in saved-goal request idempotency", async () => {
+  const f = fixture();
+  await f.create("Saved outcome");
+  const entry = f.registry.snapshot().entries[0];
+  const request = {
+    action: "goals.tasks" as const,
+    requestId: "brief-idempotency",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+    brief: "First brief",
+  };
+  const first = await f.registry.mutate("parent", request);
+  assert.deepEqual(await f.registry.mutate("parent", request), first);
+  await assert.rejects(f.registry.mutate("parent", { ...request, brief: "Different brief" }));
+});
 
 test("saved goal create and edit enforce the new objective limit", async () => {
   const f = fixture();

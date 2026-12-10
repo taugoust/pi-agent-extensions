@@ -1,6 +1,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MAX_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
-import { MAX_GOAL_OBJECTIVE_LENGTH } from "../shared/goal-text-limits.ts";
+import {
+  MAX_GOAL_OBJECTIVE_LENGTH,
+  MAX_SAVED_GOAL_BRIEF_LENGTH,
+} from "../shared/goal-text-limits.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",
@@ -21,6 +24,7 @@ export type SavedGoalControl = {
   /** Supplied by the tool (its tool call ID), not the model. */
   request_id?: string;
   objective?: string;
+  brief?: string;
   steps?: { id?: string; text: string; status: string }[];
   prs?: string[];
   token_budget?: number;
@@ -50,7 +54,7 @@ export async function manageSavedGoal(
   return service.manageSavedGoal(params, ctx, signal);
 }
 
-const CREATE_FIELDS = ["objective", "steps", "prs", "token_budget"];
+const CREATE_FIELDS = ["objective", "brief", "steps", "prs", "token_budget"];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
@@ -58,6 +62,7 @@ const EXISTING_GOAL_FIELDS = [
   "offset",
   "task_edits",
   "remove_task_ids",
+  "brief",
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
@@ -115,6 +120,11 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
         : `${action} needs the goal_id.\n` +
             "Call it after create returns, with the id create gave you.",
     );
+  }
+  if (params.brief !== undefined) {
+    if (!create && action !== "update") throw new Error("Saved-Goal brief is create/update-only");
+    if (typeof params.brief !== "string" || params.brief.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
+      throw new Error(`Saved-Goal brief must be at most ${MAX_SAVED_GOAL_BRIEF_LENGTH} characters`);
   }
   const editsTasks = params.task_edits !== undefined || params.remove_task_ids !== undefined;
   if (action !== "update" && editsTasks) {

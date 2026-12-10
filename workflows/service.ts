@@ -1500,6 +1500,7 @@ export function createWorkflowService(
     return {
       ...brief,
       tasks: entry.tasks,
+      ...(entry.brief === undefined ? {} : { brief: entry.brief }),
       waiting: entry.waiting,
       summary: entry.summary,
       continuationLimits: entry.continuationLimits,
@@ -1688,6 +1689,7 @@ export function createWorkflowService(
         ? {
             expectedGoalId: null,
             objective: params.objective!,
+            ...(params.brief === undefined ? {} : { brief: params.brief }),
             initialTasks: (params.steps ?? []).map(({ text, status }) => ({ text, status })),
             initialPrs: checkedPrs ?? { prs: [], checks: [] },
             ...(params.token_budget === undefined ? {} : { tokenBudget: params.token_budget }),
@@ -1701,6 +1703,7 @@ export function createWorkflowService(
             ...(params.remove_task_ids === undefined
               ? {}
               : { removeTaskIds: params.remove_task_ids }),
+            ...(params.brief === undefined ? {} : { brief: params.brief }),
           }
         : {};
     const completion = params.action === "complete" ? savedGoalCompletion(params, checkedPrs) : {};

@@ -315,24 +315,28 @@ contract.
 {"scope":"saved","action":"list"}
 {"scope":"saved","action":"create",
   "objective":"Fix coordinator visibility and lifecycle integration",
+  "brief":"Preserve registration behavior and verify coordinator steering.",
   "steps":[{"text":"Verify normal task registration and steering","status":"pending"}]}
 {"scope":"saved","action":"status","goal_id":"<existing saved ID>"}
 {"scope":"saved","action":"start","goal_id":"<existing saved ID>"}
 ```
 
-List returns up to 50 summaries with `next_offset` (`null` at the end); pass that offset for another
-page. Create takes a concise objective, optional `steps` with any valid task status, and up to 20 PR
-references. It allocates fresh Goal/checklist IDs atomically and always saves paused metadata; it
-never launches a model, activates the parent or requires an available child executor. PR references
-are canonicalized and checked by the server before their metadata is recorded. Saved create has no
-`start` field; a legacy `start` input is rejected without creating a Goal. The successful response
-says the Goal is paused and directs a separate `action:"start"` call. Supplied task IDs reject.
-Status returns the saved revision, checklist, limits and child binding. `start` requires an
-unstarted paused entry; `resume` retains the linked native task and advances its attempt. `pause`,
-`clear` and `complete` of a stopped goal take only `goal_id`. Complete also requires `summary`;
-`task_evidence:[{task_id,evidence}]` reconciles verified existing tasks through the same
-parent-completion checks described above. Active/uncertain execution, unanswered questions and
-unresolved blockers cannot be bypassed.
+List returns up to 50 concise summaries with `next_offset` (`null` at the end); pass that offset for
+another page. Create takes a concise objective, an optional plain-text `brief` of up to 4000
+characters, optional `steps` with any valid task status, and up to 20 PR references. The brief is
+stored with the saved Goal and supplied to its coordinator as user-provided task data. Current Goals
+use `goal_reference` instead. Briefs appear in expanded tool results, not list summaries. It
+allocates fresh Goal/checklist IDs atomically and always saves paused metadata; it never launches a
+model, activates the parent or requires an available child executor. PR references are canonicalized
+and checked by the server before their metadata is recorded. Saved create has no `start` field; a
+legacy `start` input is rejected without creating a Goal. The successful response says the Goal is
+paused and directs a separate `action:"start"` call. Supplied task IDs reject. Status returns the
+saved revision, checklist, limits, child binding and optional brief. The brief appears in the
+user-facing result only when expanded. `start` requires an unstarted paused entry; `resume` retains
+the linked native task and advances its attempt. `pause`, `clear` and `complete` of a stopped goal
+take only `goal_id`. Complete also requires `summary`; `task_evidence:[{task_id,evidence}]`
+reconciles verified existing tasks through the same parent-completion checks described above.
+Active/uncertain execution, unanswered questions and unresolved blockers cannot be bypassed.
 
 The model never supplies revisions, request IDs or authorization flags. The service remembers the
 revision of each saved goal the model last saw (from list, status or its own calls) and rejects a
@@ -344,18 +348,20 @@ Mutations require a new user instruction, not automatic continuation. They reuse
 serialized/idempotent registry, durable intent and native child executor, including execution
 availability, inherited account/model restrictions, stop proofs and context/limit fences. A pending
 workflow/permission operation blocks mutations. Dedicated children cannot use saved-scope controls.
-`steps` is saved create-only. Saved `update` accepts only checklist edits/removals, not objective,
-budget, status or lifecycle changes. Native/Paseo UI Start/Resume keeps its existing confirmation
-flow; the network protocol and capability schemas are unchanged. Neither deployment nor inspection
-automatically starts a saved Goal.
+`steps` is saved create-only. Saved `update` accepts checklist edits/removals and an optional
+`brief` replacement, not objective, budget, status or lifecycle changes. Omit `brief` to preserve
+it. Pass an empty string to clear it. A brief change can be combined atomically with checklist edits
+and is allowed only while the saved Goal is inactive. Native/Paseo UI Start/Resume keeps its
+existing confirmation flow; the network protocol and capability schemas are unchanged. Neither
+deployment nor inspection automatically starts a saved Goal.
 
 ### Edit a saved checklist in place
 
 Use `goal_manage` with `scope:"saved", action:"update"` and the `goal_id`. This metadata-only
 operation works on inactive nonterminal entries, including paused unassigned drafts and paused
-linked children. It never starts/resumes/completes a Goal, assigns a child, changes existing task
-statuses or changes the policy revision. Active and terminal entries reject it. Dedicated children
-cannot edit their parent's saved registry.
+linked children. It never starts/resumes/completes a Goal, assigns a child or changes existing task
+statuses. Task-only changes preserve the policy revision. Brief replacements update it. Active and
+terminal entries reject the operation. Dedicated children cannot edit their parent's saved registry.
 
 ```json
 {
@@ -424,13 +430,13 @@ another is created. Creation cannot bypass pending permissions, another workflow
 dedicated-child ownership. Tool-driven activation binds the current run rather than recursively
 submitting a prompt.
 
-`goal_manage status` is read-only and returns the goal's `id`, `revision`, tasks and limits. Create
-the current goal with `update_progress action:create` (optional `steps` and `start`; optional
-`token_budget` is an explicit cap). `goal_manage create` only creates saved goals. Current-goal
-tools take no goal IDs: they act on the session's current goal. The runtime remembers the goal,
-activation and revision the model last saw, from the per-turn `Current goal data` context or its own
-successful calls, and rejects a call if any of them changed since; the error shows the new state,
-which counts as seen, so a deliberate retry goes through. Pause/resume/clear/complete and
+Current-goal `goal_manage status` is read-only and returns the goal's `id`, `revision`, tasks and
+limits. Create the current goal with `update_progress action:create` (optional `steps` and `start`;
+optional `token_budget` is an explicit cap). `goal_manage create` only creates saved goals.
+Current-goal tools take no goal IDs: they act on the session's current goal. The runtime remembers
+the goal, activation and revision the model last saw, from the per-turn `Current goal data` context
+or its own successful calls, and rejects a call if any of them changed since; the error shows the
+new state, which counts as seen, so a deliberate retry goes through. Pause/resume/clear/complete and
 objective/scope updates additionally need a new user instruction: automatic Goal turns cannot reset
 limits, replace a goal or resume themselves. Task-only updates never resume a stopped goal. Omitted
 token budgets on creation mean unlimited; omitted budgets on updates preserve the current policy.

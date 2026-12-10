@@ -4,7 +4,10 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { MAX_GOAL_OBJECTIVE_LENGTH } from "../../shared/goal-text-limits.ts";
+import {
+  MAX_GOAL_OBJECTIVE_LENGTH,
+  MAX_SAVED_GOAL_BRIEF_LENGTH,
+} from "../../shared/goal-text-limits.ts";
 import { Text } from "@earendil-works/pi-tui";
 import {
   goalManagePresentation,
@@ -39,10 +42,11 @@ import type { ActiveGoal } from "./persistence.js";
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
-    "remove_task_ids) and complete (paused goals only, with a summary).",
-  "Saved goal actions: list, status, create (steps with valid statuses and optional PR refs), " +
-    "start, resume, pause, clear, update (task_edits, remove_task_ids) and complete (summary and " +
-    "task_evidence).",
+    "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
+    "current-goal briefs.",
+  "Saved goal actions: list, status, create (optional brief, steps and PR refs), start, resume, " +
+    "pause, clear, update (optional brief, task_edits, remove_task_ids) and complete (summary " +
+    "and task_evidence). Briefs are saved-Goal instructions shown in expanded results only.",
   "Saved creation is always paused. Use a separate start action to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
@@ -63,6 +67,14 @@ const Parameters = Type.Object(
     ),
     offset: Type.Optional(
       Type.Integer({ minimum: 0, maximum: 1000, description: "Saved list paging." }),
+    ),
+    brief: Type.Optional(
+      Type.String({
+        maxLength: MAX_SAVED_GOAL_BRIEF_LENGTH,
+        description:
+          "Saved create/update only. Plain text instructions for the coordinator, up to 4000 " +
+          "characters. Empty clears it. Current goals use goal_reference instead.",
+      }),
     ),
     objective: Type.Optional(
       Type.String({
@@ -136,7 +148,12 @@ function savedGoalPresentation(action: GoalManageAction, result: any) {
     return goalManagePresentation(action, undefined, { goals });
   }
   const goal = goalSummary(result?.goal);
-  return goalManagePresentation(action, goal?.objective, goal ? { goal } : undefined);
+  const brief = typeof result?.goal?.brief === "string" ? result.goal.brief : undefined;
+  return goalManagePresentation(
+    action,
+    goal?.objective,
+    goal ? { goal, ...(brief ? { brief } : {}) } : undefined,
+  );
 }
 
 function savedGoalOutput(action: string, result: any): string {
@@ -162,10 +179,11 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.offset !== undefined ||
       params.task_evidence !== undefined ||
       params.task_edits !== undefined ||
-      params.prs !== undefined;
+      params.prs !== undefined ||
+      params.brief !== undefined;
     if (savedOnly)
       throw new Error(
-        "list/start, goal_id, offset, task_evidence, task_edits and prs require scope:saved",
+        "list/start, goal_id, offset, task_evidence, task_edits, prs and brief require scope:saved",
       );
     if (params.action === "create")
       throw new Error(
@@ -353,6 +371,7 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       promptGuidelines: [
         "Keep objectives to one plain sentence of at most 200 characters that describes the " +
           "outcome at a glance. Put instructions in a goal_reference brief or tasks.",
+        "Use brief only for saved-goal create/update. Current goals use goal_reference instead.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
           "updates never resume a goal.",
         "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
@@ -364,8 +383,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       renderCall(args, theme) {
         return new Text(theme.fg("toolTitle", theme.bold(goalManageTitle(args))), 0, 0);
       },
-      renderResult(result, _options, theme, context) {
-        const display = normalizeGoalManageDisplay(result, context.isError);
+      renderResult(result, { expanded }, theme, context) {
+        const display = normalizeGoalManageDisplay(result, context.isError, expanded);
         return new Text(theme.fg(display.isError ? "error" : "toolOutput", display.text), 0, 0);
       },
       async execute(toolCallId, params, signal, _update, ctx) {

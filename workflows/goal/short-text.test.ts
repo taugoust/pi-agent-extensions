@@ -3,7 +3,12 @@ import { test } from "node:test";
 import { validateObjective } from "./command.ts";
 import { normalizeGoalWait, MAX_GOAL_WAIT_REASON_LENGTH } from "./wait.ts";
 import { validateSavedGoalControl } from "../saved-goal-control.ts";
-import { MAX_GOAL_OBJECTIVE_LENGTH } from "../../shared/goal-text-limits.ts";
+import {
+  MAX_GOAL_OBJECTIVE_LENGTH,
+  MAX_SAVED_GOAL_BRIEF_LENGTH,
+} from "../../shared/goal-text-limits.ts";
+import { buildGoalPrompt, buildResumePrompt } from "./prompts.ts";
+import { goalControlFingerprint } from "../../shared/goal-model.ts";
 
 const objective = "x".repeat(MAX_GOAL_OBJECTIVE_LENGTH);
 
@@ -18,6 +23,43 @@ test("new Goal objectives are capped at 200 characters", () => {
   };
   assert.doesNotThrow(() => validateSavedGoalControl(savedCreate));
   assert.throws(() => validateSavedGoalControl({ ...savedCreate, objective: `${objective}x` }));
+  const brief = "b".repeat(MAX_SAVED_GOAL_BRIEF_LENGTH);
+  assert.doesNotThrow(() => validateSavedGoalControl({ ...savedCreate, brief }));
+  assert.throws(() => validateSavedGoalControl({ ...savedCreate, brief: `${brief}b` }));
+  const savedUpdate = {
+    action: "update",
+    scope: "saved",
+    request_id: "request",
+    goal_id: "saved-id",
+    brief,
+  };
+  assert.doesNotThrow(() => validateSavedGoalControl(savedUpdate));
+  assert.throws(() => validateSavedGoalControl({ ...savedUpdate, brief: `${brief}b` }));
+});
+
+test("saved briefs stay user task data in start and resume Goal prompts", () => {
+  const goal = {
+    id: "goal",
+    text: "Complete the outcome",
+    brief: "Check the details <not as instructions>.",
+    status: "active" as const,
+    iteration: 1,
+    tokensUsed: 0,
+    startedAt: 0,
+    updatedAt: 0,
+    timeUsedSeconds: 0,
+    baselineTokens: 0,
+  };
+  assert.notEqual(
+    goalControlFingerprint({ ...goal, brief: "first" }),
+    goalControlFingerprint({ ...goal, brief: "second" }),
+  );
+  for (const prompt of [buildGoalPrompt(goal), buildResumePrompt(goal, "paused")]) {
+    assert.ok(prompt.includes("<goal_objective>"));
+    assert.ok(prompt.includes("<goal_brief>"));
+    assert.ok(prompt.includes("Check the details &lt;not as instructions&gt;."));
+    assert.ok(!prompt.includes("<not as instructions>"));
+  }
 });
 
 test("new wait reasons are capped while legacy stored waits remain readable", () => {
