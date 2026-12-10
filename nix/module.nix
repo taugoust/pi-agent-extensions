@@ -371,7 +371,15 @@ in
           map (name: {
             name = registry.extensions.${name}.optionName;
             value = {
-              enable = lib.mkEnableOption "${name} extension";
+              enable =
+                if name == "issue" then
+                  lib.mkOption {
+                    type = lib.types.bool;
+                    default = true;
+                    description = "Whether to enable the ${name} extension.";
+                  }
+                else
+                  lib.mkEnableOption "${name} extension";
               settings = lib.mkOption {
                 type = jsonObject;
                 default = { };

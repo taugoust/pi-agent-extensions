@@ -198,6 +198,7 @@
           };
           agentsh-mode = import ./nix/agentsh-mode-check.nix { inherit self pkgs; };
           extension-settings = import ./nix/extension-settings-check.nix { inherit self pkgs; };
+          issue = import ./nix/issue-check.nix { inherit self pkgs; };
           auto = import ./nix/auto-check.nix { inherit self pkgs; };
           knowledge-search = import ./nix/knowledge-search-check.nix { inherit self pkgs; };
           modal-editor = import ./nix/modal-editor-check.nix { inherit self pkgs; };
