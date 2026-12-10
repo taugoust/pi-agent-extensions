@@ -146,18 +146,32 @@ function expand(value, messages) {
         ].join("\n");
         return { toolCalls: [{ name: "bash", arguments: { command } }] };
       }
-      if (!handled && userText.includes("PAUSE_PI_AUTO_GOAL")) {
-        return expand(
-          {
-            toolCalls: [
-              {
-                name: "goal_manage",
-                arguments: { scope: "saved", action: "pause", goal_id: "{{savedGoalId}}" },
-              },
-            ],
-          },
-          messages,
-        );
+      if (userText.includes("PAUSE_PI_AUTO_GOAL")) {
+        const actions = [];
+        for (const message of messages.slice(userIndex + 1)) {
+          if (message.role !== "assistant") continue;
+          for (const part of message.content ?? []) {
+            if (part.type === "toolCall" && part.name === "goal_manage")
+              actions.push(part.arguments?.action);
+          }
+        }
+        // Child progress changes the revision. Observe it through the real model
+        // status tool before asking the guarded saved-Goal controller to pause.
+        let action;
+        if (!actions.includes("status")) action = "status";
+        else if (!actions.includes("pause")) action = "pause";
+        if (action)
+          return expand(
+            {
+              toolCalls: [
+                {
+                  name: "goal_manage",
+                  arguments: { scope: "saved", action, goal_id: "{{savedGoalId}}" },
+                },
+              ],
+            },
+            messages,
+          );
       }
       if (!handled && userText.includes("REGISTER_PI_AUTO_GOAL_PRS")) {
         return expand(
