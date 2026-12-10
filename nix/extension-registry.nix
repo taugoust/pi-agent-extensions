@@ -14,6 +14,7 @@ let
     "fence"
     "fetch"
     "idle-context-warning"
+    "issue"
     "knowledge-search"
     "memory"
     "session-search"
@@ -61,6 +62,8 @@ let
         dependencies =
           if name == "openai-usage" then
             [ "openai-accounts" ]
+          else if name == "issue" then
+            [ "questionnaire" ]
           else if name == "progress" then
             [ "workflows" ]
           else if name == "sandbox" then

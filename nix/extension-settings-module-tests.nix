@@ -4,6 +4,7 @@ let
   inherit (pkgs) lib;
   inherit (import ./module-test-harness.nix { inherit self pkgs; }) evaluate valid;
   absent = evaluate { };
+  issueDefault = evaluate { };
   optedIn = evaluate {
     settings = { };
     models = { };
@@ -317,6 +318,9 @@ assert
   );
 assert lib.hasPrefix builtins.storeDir sandboxPromptFile;
 assert lib.hasSuffix "-classifier-prompt.md" sandboxPromptFile;
+assert issueDefault.programs.pi.extensions.issue.enable;
+assert issueDefault.home.file ? ".pi/agent/extensions/issue";
+assert issueDefault.home.file ? ".pi/agent/extensions/questionnaire";
 assert !(precedence.home.file ? ".pi/agent/defaults/model-tiers.json");
 assert
   builtins.fromJSON tiers.home.file.".pi/agent/defaults/model-tiers.json".text == {

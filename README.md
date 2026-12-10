@@ -27,7 +27,8 @@ Add `github:taugoust/pi-agent-extensions` as a flake input, then select extensio
 }
 ```
 
-Extensions are **opt-in**. [Build a selective bundle or install without Nix →](docs/installation.md)
+Extensions are **opt-in**, except `/issue`, which is enabled by default in the Nix module.
+[Build a selective bundle or install without Nix →](docs/installation.md)
 
 ## 📦 Choose your extensions
 
@@ -44,18 +45,19 @@ Extensions are **opt-in**. [Build a selective bundle or install without Nix →]
 
 ### Tools and terminal
 
-| Extension                                      | Use it for                                               |
-| ---------------------------------------------- | -------------------------------------------------------- |
-| [Fetch](fetch)                                 | Read web pages and call HTTP APIs.                       |
-| [Knowledge search](knowledge-search/README.md) | Search configured local notes, with optional embeddings. |
-| [Session search](session-search/README.md)     | Search past Pi sessions stored on local disk.            |
-| [PDF](pdf)                                     | Work with PDF documents.                                 |
-| [SSH](ssh)                                     | Retarget work to a remote machine.                       |
-| [Questionnaire](questionnaire)                 | Ask structured questions instead of guessing.            |
-| [Modal editor](modal-editor)                   | Edit longer input in a terminal dialog.                  |
-| [direnv](direnv)                               | Refresh the project's environment.                       |
-| [System theme](mac-system-theme)               | Follow macOS appearance.                                 |
-| [Reload on deploy](reload-on-deploy)           | Reload Pi when idle after a deploy changes its config.   |
+| Extension                                      | Use it for                                                      |
+| ---------------------------------------------- | --------------------------------------------------------------- |
+| [Fetch](fetch)                                 | Read web pages and call HTTP APIs.                              |
+| [Knowledge search](knowledge-search/README.md) | Search configured local notes, with optional embeddings.        |
+| [Session search](session-search/README.md)     | Search past Pi sessions stored on local disk.                   |
+| [PDF](pdf)                                     | Work with PDF documents.                                        |
+| [SSH](ssh)                                     | Retarget work to a remote machine.                              |
+| [Questionnaire](questionnaire)                 | Ask structured questions instead of guessing.                   |
+| Issue command (`/issue`)                       | Draft and file a bug report in your own tracker after approval. |
+| [Modal editor](modal-editor)                   | Edit longer input in a terminal dialog.                         |
+| [direnv](direnv)                               | Refresh the project's environment.                              |
+| [System theme](mac-system-theme)               | Follow macOS appearance.                                        |
+| [Reload on deploy](reload-on-deploy)           | Reload Pi when idle after a deploy changes its config.          |
 
 ### Accounts, visibility and control
 
