@@ -202,7 +202,14 @@ test("automatic manager reap refuses a dirty owned root and keeps the worker lis
 test("explicit default manager reap refuses a dirty owned root without force", async () => {
   const f = await dirtyRootFixture();
   try {
-    await assert.rejects(f.manager.reapChild(f.group, f.child));
+    await assert.rejects(
+      f.manager.operation({ operation: "reap", job_id: f.group.id }, owner),
+      (error: Error) => {
+        assert.ok(error.message.includes(f.checkout));
+        assert.ok(error.message.includes(changedName));
+        return true;
+      },
+    );
     await assertDirtyRootRetained(f);
   } finally {
     await f.cleanup();
