@@ -227,7 +227,11 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
         const launch = calls.find((r: any) => r.details?.operation === "start");
         const last = calls.at(-1);
         let args: any;
-        if (!launch)
+        if (last?.isError)
+          content = [
+            { type: "text", text: `AUTOMATIC_WORKTREE_NESTED_ERROR ${JSON.stringify(last)}` },
+          ];
+        else if (!launch)
           args = {
             task: "AUTOMATIC_WORKTREE_LEAF_FIXTURE",
             model: "harness-test/mock:off",
@@ -238,7 +242,7 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
           content = [{ type: "text", text: "AUTOMATIC_WORKTREE_NESTED_REAP_COMPLETE" }];
         else if (last?.details?.operation === "result")
           args = { operation: "reap", job_id: launch.details.job_id };
-        else if (["completed", "reaped"].includes(last?.details?.group?.status))
+        else if (last?.details?.group?.status === "completed")
           args = { operation: "result", job_id: launch.details.job_id };
         else args = { operation: "status", job_id: launch.details.job_id };
         if (args)

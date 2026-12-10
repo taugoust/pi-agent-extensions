@@ -546,7 +546,7 @@ export function ownedWorktreeCompletionHost(
     if (!result.ok) throw new Error(result.error);
     return r;
   }
-  const host: Omit<WorktreeReapHost, "removeForReap"> = {
+  const host: Omit<WorktreeReapHost, "removeForReap" | "deleteBranchForReap"> = {
     authorizeCleanup,
     inspectForReap: async (task: string, reservedRoot = false, subjectOwner = owner) =>
       inspect(task, reservedRoot, subjectOwner),
