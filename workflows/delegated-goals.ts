@@ -691,6 +691,8 @@ export class DelegatedGoalRegistry {
           facts: { ids: Array.from({ length: generated }, () => randomUUID()), now: Date.now() },
         });
         Object.assign(entry, result.entry!);
+        if (r.action === "goals.tasks" || r.action === "goals.edit")
+          entry.brief = result.entry!.brief;
         return;
       }
       case "goals.reference":

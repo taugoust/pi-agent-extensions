@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { validateObjective } from "./command.ts";
 import { normalizeGoalWait, MAX_GOAL_WAIT_REASON_LENGTH } from "./wait.ts";
@@ -7,8 +9,22 @@ import {
   MAX_GOAL_OBJECTIVE_LENGTH,
   MAX_SAVED_GOAL_BRIEF_LENGTH,
 } from "../../shared/goal-text-limits.ts";
-import { buildGoalPrompt, buildResumePrompt } from "./prompts.ts";
 import { goalControlFingerprint } from "../../shared/goal-model.ts";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (
+      specifier.startsWith(".") &&
+      specifier.endsWith(".js") &&
+      context.parentURL?.startsWith("file:")
+    ) {
+      const url = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
+      if (existsSync(url)) return { url: url.href, shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+});
+const { buildGoalPrompt, buildResumePrompt } = await import("./prompts.ts");
 
 const objective = "x".repeat(MAX_GOAL_OBJECTIVE_LENGTH);
 

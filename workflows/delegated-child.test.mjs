@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +16,14 @@ registerHooks({
         )}`,
         shortCircuit: true,
       };
+    if (
+      specifier.startsWith(".") &&
+      specifier.endsWith(".js") &&
+      context.parentURL?.startsWith("file:")
+    ) {
+      const url = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
+      if (existsSync(url)) return { url: url.href, shortCircuit: true };
+    }
     return next(specifier, context);
   },
 });
@@ -196,7 +205,8 @@ test(
         });
         runtime.activeGoal.status = "active";
         runtime.activeGoal.progressId ??= runtime.activeGoal.id;
-        runtime.activeGoal.activationId = "resumed";
+        runtime.activeGoal.activationId =
+          runtime.activeGoal.activationId === "first" ? "resumed" : "resumed-again";
         prompts.push(buildResumePrompt(runtime.activeGoal, "paused"));
         events.push("owned-child-resume");
       },
@@ -262,18 +272,14 @@ test(
       ],
       [],
     );
-    result = await service.resume(
-      entry.id,
-      entry.id,
-      {
-        ...entry,
-        text: "edited while paused",
-        brief: "Updated <details> & verify.",
-        tokenBudget: null,
-        tasks: editedTasks,
-      },
-      "first",
-    );
+    const resumedEntry = {
+      ...entry,
+      text: "edited while paused",
+      brief: "Updated <details> & verify.",
+      tokenBudget: null,
+      tasks: editedTasks,
+    };
+    result = await service.resume(entry.id, entry.id, resumedEntry, "first");
     assert.equal(result.goal.status, "active");
     assert.equal(runtime.activeGoal.text, "edited while paused");
     assert.equal(runtime.activeGoal.brief, "Updated <details> & verify.");
@@ -288,6 +294,14 @@ test(
     assert.ok(events.lastIndexOf("progress-fixture") < events.lastIndexOf("owned-child-resume"));
     assert.equal(result.childGoalId, entry.id);
     assert.equal(result.childActivationId, "resumed");
+
+    await service.pause(entry.id, entry.id, "resumed");
+    const clearedEntry = { ...resumedEntry };
+    delete clearedEntry.brief;
+    result = await service.resume(entry.id, entry.id, clearedEntry, "resumed");
+    assert.equal(runtime.activeGoal.brief, undefined);
+    assert.ok(!prompts.at(-1).includes("<goal_brief>"));
+    assert.equal(result.childActivationId, "resumed-again");
     await assert.rejects(service.pause(entry.id, entry.id, "first"), /activation/);
     service.dispose();
     assert.throws(() => service.snapshot(), /Stale/);
