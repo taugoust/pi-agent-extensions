@@ -6,6 +6,7 @@ import type {
   DelegatedGoals,
 } from "./delegated-goals.ts";
 import { MAX_GOAL_PRS, normalizeGoalChecks, normalizeGoalPrs } from "./goal/prs.ts";
+import { MAX_GOAL_OBJECTIVE_LENGTH } from "../shared/goal-text-limits.ts";
 import {
   createGoalRecord,
   goalControlFingerprint,
@@ -245,7 +246,7 @@ export function createEntry(
   const record = createGoalRecord({
     id: consumeId(facts),
     activationId: consumeId(facts),
-    text: objective(r.objective, MAX_OBJECTIVE_LENGTH),
+    text: objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH),
     tokenBudget: budget(r.tokenBudget),
     baselineTokens: 0,
     now: facts.now,
@@ -292,7 +293,7 @@ export function applyEntryAction(
   switch (r.action) {
     case "goals.edit":
       if (entry.status === "active") throw new Error("Pause goal before editing metadata");
-      entry.text = objective(r.objective, MAX_OBJECTIVE_LENGTH);
+      entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
       if (r.tokenBudget !== undefined)
         entry.tokenBudget = r.tokenBudget === null ? null : budget(r.tokenBudget)!;
       if (r.continuationLimits !== undefined) entry.continuationLimits = copy(r.continuationLimits);

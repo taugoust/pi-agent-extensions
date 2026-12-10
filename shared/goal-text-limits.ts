@@ -1,0 +1,2 @@
+export const MAX_GOAL_OBJECTIVE_LENGTH = 200;
+export const MAX_GOAL_WAIT_REASON_LENGTH = 160;

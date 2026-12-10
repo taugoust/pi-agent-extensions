@@ -5,6 +5,7 @@ import {
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { MAX_GOAL_OBJECTIVE_LENGTH } from "../shared/goal-text-limits.ts";
 import {
   MAX_PROGRESS_STEPS,
   MAX_PROGRESS_TEXT_LENGTH,
@@ -36,7 +37,6 @@ const PREVIOUS_TODO_DETAILS_VERSION = 2;
 const LEGACY_TODO_DETAILS_VERSION = 1;
 const NON_BLOCKED_STATUSES = ["pending", "in_progress", "completed"] as const;
 const RESUBMIT_GUIDANCE = "Fix the input and retry with the current goal identity and revision.";
-const MAX_OBJECTIVE_LENGTH = 4000;
 const MAX_TOKEN_BUDGET = 1_000_000;
 const MAX_ID_LENGTH = 128;
 
@@ -83,8 +83,10 @@ export const ProgressParameters = Type.Object(
     objective: Type.Optional(
       Type.String({
         minLength: 1,
-        maxLength: MAX_OBJECTIVE_LENGTH,
-        description: "Create only: concise verifiable outcome.",
+        maxLength: MAX_GOAL_OBJECTIVE_LENGTH,
+        description:
+          "Create only: one plain sentence describing the outcome at a glance. Put instructions " +
+          "in a goal_reference brief or tasks.",
       }),
     ),
     start: Type.Optional(
@@ -191,9 +193,11 @@ function validateCreate(
   }
   const objective = value.objective;
   const validObjective =
-    typeof objective === "string" && objective.trim() && objective.length <= MAX_OBJECTIVE_LENGTH;
+    typeof objective === "string" &&
+    objective.trim() &&
+    objective.length <= MAX_GOAL_OBJECTIVE_LENGTH;
   if (!validObjective) {
-    rejectProgress("create requires an objective of 1–4000 characters.");
+    rejectProgress(`create requires an objective of 1–${MAX_GOAL_OBJECTIVE_LENGTH} characters.`);
   }
   if (value.start !== undefined && typeof value.start !== "boolean") {
     rejectProgress("start must be boolean.");

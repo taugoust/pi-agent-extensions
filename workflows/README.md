@@ -416,12 +416,13 @@ active user Goals.
 ## Existing per-child/terminal Goal engine: model-managed goals and tasks
 
 `update_progress` and `goal_manage` use one authoritative goal record and mutation service.
-Objectives are concise outcome-only statements (at most 4000 characters); implementation and
-verification steps live in that record's tasks. **Creation authorizes autonomous continuation by
-default**, with configured limits; `start:false` creates a paused draft. Existing goals—including
-paused goals—must be explicitly cleared or successfully completed before another is created.
-Creation cannot bypass pending permissions, another workflow, or native dedicated-child ownership.
-Tool-driven activation binds the current run rather than recursively submitting a prompt.
+Objectives are one plain outcome sentence at a glance (at most 200 characters); detailed
+instructions belong in a goal_reference brief or in that record's tasks. **Creation authorizes
+autonomous continuation by default**, with configured limits; `start:false` creates a paused draft.
+Existing goals—including paused goals—must be explicitly cleared or successfully completed before
+another is created. Creation cannot bypass pending permissions, another workflow, or native
+dedicated-child ownership. Tool-driven activation binds the current run rather than recursively
+submitting a prompt.
 
 `goal_manage status` is read-only and returns the goal's `id`, `revision`, tasks and limits. Create
 the current goal with `update_progress action:create` (optional `steps` and `start`; optional

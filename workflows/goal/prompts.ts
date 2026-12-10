@@ -117,10 +117,14 @@ function goalCompletionGuardBlock() {
 function goalModeRules(goalLabel: string) {
   return [
     "Goal-mode rules:",
+    "- Keep user-facing status text and reports brief, plain and focused on what changed, " +
+      "what remains, and any blocker.",
     "- Preserve the full objective across turns. Do not redefine success around a narrower, " +
       "safer, smaller, merely compatible, or easier-to-test result.",
-    "- Derive concrete requirements from the objective and any referenced files, plans, " +
-      "specifications, issues, or user instructions.",
+    "- Keep the objective to one plain sentence that a person can understand at a glance. Put " +
+      "detailed instructions in goal_reference briefs or tasks. Derive concrete requirements " +
+      "from the objective and any referenced files, plans, specifications, issues, or user " +
+      "instructions.",
     "- Maintain required tasks with update_progress action:update. Keep task IDs when updating. " +
       "Omitted tasks remain and removal is explicit. Task updates never resume or complete a goal.",
     "- Do not use goal_manage to reset limits, replace the goal, or resume yourself. Goal " +

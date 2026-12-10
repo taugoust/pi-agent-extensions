@@ -4,6 +4,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import { MAX_GOAL_OBJECTIVE_LENGTH } from "../../shared/goal-text-limits.ts";
 import { Text } from "@earendil-works/pi-tui";
 import {
   goalManagePresentation,
@@ -63,7 +64,15 @@ const Parameters = Type.Object(
     offset: Type.Optional(
       Type.Integer({ minimum: 0, maximum: 1000, description: "Saved list paging." }),
     ),
-    objective: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
+    objective: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: MAX_GOAL_OBJECTIVE_LENGTH,
+        description:
+          "One plain sentence describing the outcome at a glance. Put instructions in a " +
+          "goal_reference brief or tasks.",
+      }),
+    ),
     steps: Type.Optional(ProgressParameters.properties.steps),
     prs: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
@@ -241,8 +250,13 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
 
   function updated(goal: ActiveGoal, params: Params, ctx: ExtensionContext): ActiveGoal {
     const next = nextGoalInstance(goal);
-    if (params.objective !== undefined && !params.objective.trim())
-      throw new Error("Provide a concrete goal outcome");
+    if (params.objective !== undefined) {
+      if (!params.objective.trim()) throw new Error("Provide a concrete goal outcome");
+      if (params.objective.trim().length > MAX_GOAL_OBJECTIVE_LENGTH)
+        throw new Error(
+          `Keep the goal objective to at most ${MAX_GOAL_OBJECTIVE_LENGTH} characters`,
+        );
+    }
     if (params.token_budget !== undefined && params.token_budget <= next.tokensUsed)
       throw new Error("The new budget must exceed tokens already used");
     return {
@@ -337,7 +351,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
         "Inspect or manage the current goal, or create paused and manage saved goals " +
         "with scope saved.",
       promptGuidelines: [
-        "Keep a goal objective to a short outcome. Put the steps in update_progress.",
+        "Keep objectives to one plain sentence of at most 200 characters that describes the " +
+          "outcome at a glance. Put instructions in a goal_reference brief or tasks.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
           "updates never resume a goal.",
         "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
@@ -427,6 +442,6 @@ function goalContext(goal: ActiveGoal, tasks: unknown) {
         "verified paused goal, use goal_manage complete with a summary. Don't resume it first.";
   return (
     `Current goal data: ${JSON.stringify(data)}\nUpdate tasks with update_progress, sending ` +
-    `only changed or new steps. ${guidance}`
+    `only changed or new steps. Keep user-facing status text brief and plain. ${guidance}`
   );
 }
