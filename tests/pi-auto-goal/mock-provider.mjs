@@ -247,9 +247,9 @@ export default function mockProvider(pi) {
       const guest = process.env.PI_AUTO_GOAL_WORKER === "1";
       if (
         guest &&
-        ![context.systemPrompt ?? "", getCurrentSystemPrompt(context.messages)].join("\n").includes(
-          "You are the coordinator for your assigned goal.",
-        )
+        ![context.systemPrompt ?? "", getCurrentSystemPrompt(context.messages)]
+          .join("\n")
+          .includes("You are the coordinator for your assigned goal.")
       )
         throw new Error("installed Goal host Pi lost its resolved coordinator role instructions");
       const scriptPath = process.env.PI_AUTO_GOAL_MOCK_SCRIPT;
