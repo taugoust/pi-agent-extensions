@@ -26,6 +26,7 @@ export type DelegatedGoalEntry = {
   revision: number;
   policyRevision?: number;
   text: string;
+  brief?: string;
   status: DelegatedGoalStatus;
   tasks: Array<{
     id: string;
@@ -75,6 +76,7 @@ export type DelegatedGoalRequest = {
   expectedPolicyRevision?: number;
   expectedRegistryRevision?: number;
   objective?: string;
+  brief?: string;
   text?: string;
   tokenBudget?: number | null;
   /** Atomic checklist creation; IDs are allocated by the canonical registry. */
@@ -560,6 +562,7 @@ export class DelegatedGoalRegistry {
       }
     }
     if (gate.directive === "noop") return null;
+    const previousBrief = entry.brief;
     try {
       await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
     } catch (error) {
@@ -576,7 +579,15 @@ export class DelegatedGoalRegistry {
       }
       throw error;
     }
-    Object.assign(entry, this.transition({ type: "entry-revised", entry, action: r.action }).entry);
+    Object.assign(
+      entry,
+      this.transition({
+        type: "entry-revised",
+        entry,
+        action: r.action,
+        briefChanged: entry.brief !== previousBrief,
+      }).entry,
+    );
     return entry;
   }
 
@@ -680,6 +691,8 @@ export class DelegatedGoalRegistry {
           facts: { ids: Array.from({ length: generated }, () => randomUUID()), now: Date.now() },
         });
         Object.assign(entry, result.entry!);
+        if (r.action === "goals.tasks" || r.action === "goals.edit")
+          entry.brief = result.entry!.brief;
         return;
       }
       case "goals.reference":

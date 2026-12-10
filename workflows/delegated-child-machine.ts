@@ -250,6 +250,7 @@ export function step(state: State, event: Event): Result {
       const goal = {
         ...event.goal,
         id: event.entry.id,
+        brief: event.entry.brief,
         tokensUsed: event.entry.tokensUsed,
         automaticModelTurns: event.entry.automaticTurns,
         toolFreeRepeatCount: event.entry.noProgressTurns,
@@ -374,6 +375,7 @@ export function step(state: State, event: Event): Result {
     goal: {
       ...active,
       text: entry.text,
+      brief: entry.brief,
       tokenBudget: entry.tokenBudget ?? undefined,
       tokenBudgetExplicit: entry.tokenBudget !== null,
       continuationLimits: entry.continuationLimits,

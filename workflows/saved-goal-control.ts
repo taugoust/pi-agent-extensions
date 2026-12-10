@@ -1,5 +1,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MAX_GOAL_PRS, parsePrRef } from "./goal/prs.ts";
+import {
+  MAX_GOAL_OBJECTIVE_LENGTH,
+  MAX_SAVED_GOAL_BRIEF_LENGTH,
+} from "../shared/goal-text-limits.ts";
 
 export const SAVED_GOAL_ACTIONS = [
   "list",
@@ -20,6 +24,7 @@ export type SavedGoalControl = {
   /** Supplied by the tool (its tool call ID), not the model. */
   request_id?: string;
   objective?: string;
+  brief?: string;
   steps?: { id?: string; text: string; status: string }[];
   prs?: string[];
   token_budget?: number;
@@ -49,7 +54,7 @@ export async function manageSavedGoal(
   return service.manageSavedGoal(params, ctx, signal);
 }
 
-const CREATE_FIELDS = ["objective", "steps", "prs", "token_budget"];
+const CREATE_FIELDS = ["objective", "brief", "steps", "prs", "token_budget"];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
@@ -57,10 +62,11 @@ const EXISTING_GOAL_FIELDS = [
   "offset",
   "task_edits",
   "remove_task_ids",
+  "brief",
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
-const MAX_OBJECTIVE_LENGTH = 4000;
+
 const MAX_LIST_OFFSET = 1000;
 const MAX_TOKEN_BUDGET = 1_000_000;
 
@@ -115,6 +121,11 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
             "Call it after create returns, with the id create gave you.",
     );
   }
+  if (params.brief !== undefined) {
+    if (!create && action !== "update") throw new Error("Saved-Goal brief is create/update-only");
+    if (typeof params.brief !== "string" || params.brief.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
+      throw new Error(`Saved-Goal brief must be at most ${MAX_SAVED_GOAL_BRIEF_LENGTH} characters`);
+  }
   const editsTasks = params.task_edits !== undefined || params.remove_task_ids !== undefined;
   if (action !== "update" && editsTasks) {
     throw new Error("task_edits and remove_task_ids are saved-Goal update-only");
@@ -141,9 +152,11 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
 function validateCreate(params: SavedGoalControl): void {
   const { objective } = params;
   const validObjective =
-    typeof objective === "string" && objective.trim() && objective.length <= MAX_OBJECTIVE_LENGTH;
+    typeof objective === "string" &&
+    objective.trim() &&
+    objective.length <= MAX_GOAL_OBJECTIVE_LENGTH;
   if (!validObjective) {
-    throw new Error("Saved-Goal creation requires an objective of at most 4000 characters");
+    throw new Error(`Saved-Goal objective must be at most ${MAX_GOAL_OBJECTIVE_LENGTH} characters`);
   }
   const validBudget = isIntegerIn(params.token_budget, 1, MAX_TOKEN_BUDGET);
   if (params.token_budget !== undefined && !validBudget) throw new Error("Invalid token_budget");

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MAX_GOAL_OBJECTIVE_LENGTH } from "../shared/goal-text-limits.ts";
 import { homedir } from "node:os";
 import {
   ancestryStateRoot,
@@ -1353,13 +1354,13 @@ export function createWorkflowService(
         if (
           typeof r.objective !== "string" ||
           !r.objective.trim() ||
-          r.objective.length > 4000 ||
+          r.objective.length > MAX_GOAL_OBJECTIVE_LENGTH ||
           (budget !== undefined &&
             (!Number.isSafeInteger(budget) || budget < 1 || budget > 1_000_000))
         )
           throw new Error(
-            "Provide an objective of 1–4000 characters and an optional budget between 1 and " +
-              "1000000",
+            `Provide an objective of 1–${MAX_GOAL_OBJECTIVE_LENGTH} characters ` +
+              "and an optional budget between 1 and 1000000",
           );
       }
       if (r.action === "goal.add_task") {
@@ -1379,13 +1380,16 @@ export function createWorkflowService(
         ["goal.start", "goal.edit"].includes(r.action) &&
         (typeof r.objective !== "string" ||
           !r.objective.trim() ||
-          r.objective.length > 4000 ||
+          r.objective.length > MAX_GOAL_OBJECTIVE_LENGTH ||
           (r.tokenBudget !== undefined &&
             (!Number.isSafeInteger(r.tokenBudget) ||
               r.tokenBudget < 1 ||
               r.tokenBudget > 1_000_000)))
       )
-        throw new Error("Provide an objective and an optional token budget between 1 and 1000000");
+        throw new Error(
+          `Provide an objective of at most ${MAX_GOAL_OBJECTIVE_LENGTH} characters and an ` +
+            "optional token budget between 1 and 1000000",
+        );
     }
     if (r.action.startsWith("goals.")) {
       if (r.action === "goals.create") {
@@ -1496,6 +1500,7 @@ export function createWorkflowService(
     return {
       ...brief,
       tasks: entry.tasks,
+      ...(entry.brief === undefined ? {} : { brief: entry.brief }),
       waiting: entry.waiting,
       summary: entry.summary,
       continuationLimits: entry.continuationLimits,
@@ -1684,6 +1689,7 @@ export function createWorkflowService(
         ? {
             expectedGoalId: null,
             objective: params.objective!,
+            ...(params.brief === undefined ? {} : { brief: params.brief }),
             initialTasks: (params.steps ?? []).map(({ text, status }) => ({ text, status })),
             initialPrs: checkedPrs ?? { prs: [], checks: [] },
             ...(params.token_budget === undefined ? {} : { tokenBudget: params.token_budget }),
@@ -1697,6 +1703,7 @@ export function createWorkflowService(
             ...(params.remove_task_ids === undefined
               ? {}
               : { removeTaskIds: params.remove_task_ids }),
+            ...(params.brief === undefined ? {} : { brief: params.brief }),
           }
         : {};
     const completion = params.action === "complete" ? savedGoalCompletion(params, checkedPrs) : {};

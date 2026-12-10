@@ -42,7 +42,7 @@ export function goalSummary(view: unknown): GoalSummary | undefined {
 export function goalManagePresentation(
   action: GoalManageAction,
   objective?: string,
-  summary?: { goal?: GoalSummary; goals?: GoalSummary[] },
+  summary?: { goal?: GoalSummary; goals?: GoalSummary[]; brief?: string },
 ) {
   return { version: 1 as const, tool: "goal_manage" as const, action, objective, ...summary };
 }
@@ -108,6 +108,7 @@ export function normalizeGoalManageDisplay(
     isError?: boolean;
   },
   isError = false,
+  expanded = false,
 ): { text: string; isError: boolean } {
   const details = record(result.details);
   const failed = isError || result.isError === true;
@@ -119,7 +120,9 @@ export function normalizeGoalManageDisplay(
   const objective = current ? metadata.objective : record(details?.goal)?.objective;
   if (!failed && typeof objective === "string" && objective.trim()) {
     const goal = current && isSummary(metadata.goal) ? metadata.goal : undefined;
+    const brief = current ? metadata.brief : record(details?.goal)?.brief;
     const lines = [`Objective: ${objective}`, ...(goal ? [progressLine(goal)] : [])];
+    if (expanded && typeof brief === "string" && brief.trim()) lines.push(`Brief:\n${brief}`);
     return { text: lines.join("\n"), isError: false };
   }
   return {

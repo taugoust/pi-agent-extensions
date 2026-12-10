@@ -680,15 +680,20 @@ export class GuidanceBroker {
   ): Promise<GuidanceRecord> {
     const record = this.locate(target),
       waiter = this.waiters.get(record.requestId);
-    if (
-      this.upstream ||
-      record.ownerRuntimeEpoch !== this.epoch ||
-      record.input.kind !== "human" ||
-      record.status !== "pending" ||
-      record.revision !== target.expectedRevision ||
-      !waiter
-    )
-      throw new Error("Human questionnaire must run at the exact top-level pending waiter");
+    if (this.upstream)
+      throw new Error(
+        "Human questionnaire forwarding is only available to the top-level coordinator",
+      );
+    if (record.ownerRuntimeEpoch !== this.epoch)
+      throw new Error("Human questionnaire request belongs to a stale coordinator runtime");
+    if (record.input.kind !== "human")
+      throw new Error(
+        "Human only forwards a worker questionnaire. Answer guidance with reply or escalate",
+      );
+    if (record.status !== "pending") throw new Error("Human questionnaire request is not pending");
+    if (record.revision !== target.expectedRevision)
+      throw new Error("Human questionnaire request has a stale revision");
+    if (!waiter) throw new Error("Human questionnaire request has no active waiter");
     if (this.inFlight.has(record.requestId))
       throw new Error("Human questionnaire already in flight");
     this.inFlight.add(record.requestId);

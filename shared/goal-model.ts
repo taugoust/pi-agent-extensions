@@ -36,6 +36,7 @@ export interface GoalRecord {
   >;
   progressId?: string;
   text: string;
+  brief?: string;
   status: GoalStatus;
   startedAt: number;
   updatedAt: number;
@@ -169,6 +170,7 @@ export function goalControlFingerprint(
     goal.activationId ?? goal.id,
     goal.progressId ?? goal.id,
     goal.text,
+    goal.brief,
     goal.status,
     goal.tasks?.map((task) => [task.id, task.text, task.status]),
     goal.tokenBudget,
