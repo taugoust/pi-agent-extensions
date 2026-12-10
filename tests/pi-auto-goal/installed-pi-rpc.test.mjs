@@ -11,7 +11,7 @@ function loadMockProvider(env) {
   const source = readFileSync(new URL("./mock-provider.mjs", import.meta.url), "utf8")
     .replace('import { appendFileSync, existsSync, readFileSync } from "node:fs";', "")
     .replace(
-      'import { AssistantMessageEventStream, getCurrentSystemPrompt } from ' +
+      "import { AssistantMessageEventStream, getCurrentSystemPrompt } from "
         '"@earendil-works/pi-ai";',
       "",
     )
@@ -44,7 +44,11 @@ async function mockResponse(root, env, script, messages = []) {
   await writeFile(scriptPath, JSON.stringify(script));
   const provider = loadMockProvider({ ...env, PI_AUTO_GOAL_MOCK_SCRIPT: scriptPath });
   let definition;
-  provider({ registerProvider(_name, config) { definition = config; } });
+  provider({
+    registerProvider(_name, config) {
+      definition = config;
+    },
+  });
   const stream = definition.streamSimple(
     { id: "fixture" },
     { systemPrompt: "You are the coordinator for your assigned goal.", messages },
