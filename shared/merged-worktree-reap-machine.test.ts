@@ -141,6 +141,28 @@ test("generic reducer reconciles an absent root and preserves an unmerged branch
   assert.equal(state.deleteBranchAfterReconcile, false);
 });
 
+test("generic reducer can reconcile an authenticated fully absent root without mutation", () => {
+  const state = decide(
+    observed({
+      worktreeExists: false,
+      worktreeRegistered: false,
+      branchOid: undefined,
+      genericAbsenceReconciled: true,
+    }),
+  );
+  assert.equal(state.decision, "done");
+  assert.equal(
+    decide(
+      observed({
+        worktreeExists: false,
+        worktreeRegistered: false,
+        branchOid: undefined,
+      }),
+    ).decision,
+    "refuse",
+  );
+});
+
 test("missing path without cleanup provenance or registration proof is refused", () => {
   assert.equal(
     decide(observed({ worktreeExists: false, worktreeRegistered: false, branchOid: undefined }))

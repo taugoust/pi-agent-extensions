@@ -230,7 +230,7 @@ export function step(state: State, event: Event): Result {
         marker?.phase === "cleaned" &&
         /^[a-f0-9]{40,64}$/.test(marker.branchOid) &&
         /^[a-f0-9]{64}$/.test(marker.branchIdentity ?? "");
-      return reapProof || event.completionRemovalVerified
+      return reapProof || event.completionRemovalVerified || event.genericAbsenceReconciled
         ? { ok: true, state: { decision: "done", policyTarget: state.policyTarget } }
         : {
             ok: true,

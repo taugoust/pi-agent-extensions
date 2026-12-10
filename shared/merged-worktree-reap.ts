@@ -13,8 +13,7 @@ export type MergedReapDecision = State & { inspection?: CompletionInspection };
 function genericAbsentRootReconciles(record: OwnedWorktree, inspection: CompletionInspection) {
   if (
     inspection.worktreeExists ||
-    inspection.registeredWorktree !== false ||
-    inspection.branchOid === undefined
+    inspection.registeredWorktree !== false
   )
     return false;
   let machine = initialWorktreeReap(record, true, { reconcileAbsentOnly: true });
