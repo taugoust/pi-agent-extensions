@@ -572,6 +572,44 @@ test("busy coordinator remains an activity blocker for its root checkout", async
       process.chdir(originalCwd);
     }
   }));
+test("reap allows nested empty ignored issue-plan directories", async () =>
+  fixture(async (root, records) => {
+    const target = records[1],
+      ignoreRules = join(root, "fixture-ignore-rules");
+    await fs.writeFile(ignoreRules, "issues/plans/\n");
+    await git(["config", "core.excludesFile", ignoreRules], target.path);
+    await fs.mkdir(join(target.path, "issues", "plans", "nested"), { recursive: true });
+    const report = await reapOwnedWorktrees(req(records));
+    assert.equal(report.removed.length, 3);
+    assert.ok(report.removed.includes(target.path));
+    await assert.rejects(fs.stat(target.path), { code: "ENOENT" });
+  }));
+test("reap blocks a file in an ignored issue-plan directory", async () =>
+  fixture(async (root, records) => {
+    const target = records[1],
+      ignoreRules = join(root, "fixture-ignore-rules"),
+      retained = join(target.path, "issues", "plans", "keep");
+    await fs.writeFile(ignoreRules, "issues/plans/\n");
+    await git(["config", "core.excludesFile", ignoreRules], target.path);
+    await fs.mkdir(join(target.path, "issues", "plans"), { recursive: true });
+    await fs.writeFile(retained, "preserve\n");
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    assert.equal(await fs.readFile(retained, "utf8"), "preserve\n");
+    assert.ok(await fs.stat(target.path));
+  }));
+test("reap blocks a symlink in an ignored issue-plan directory", async () =>
+  fixture(async (root, records) => {
+    const target = records[1],
+      ignoreRules = join(root, "fixture-ignore-rules"),
+      retained = join(target.path, "issues", "plans", "link");
+    await fs.writeFile(ignoreRules, "issues/plans/\n");
+    await git(["config", "core.excludesFile", ignoreRules], target.path);
+    await fs.mkdir(join(target.path, "issues", "plans"), { recursive: true });
+    await fs.symlink("missing-target", retained);
+    await assert.rejects(reapOwnedWorktrees(req(records)));
+    assert.equal(await fs.readlink(retained), "missing-target");
+    assert.ok(await fs.stat(target.path));
+  }));
 test("empty uninitialized submodule does not block reap", async () =>
   fixture(async (_root, records) => {
     const target = records[1];

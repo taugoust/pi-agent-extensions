@@ -221,9 +221,14 @@ test("directory artifacts return only observation and traversal effects", () => 
   for (const directory of [true, false])
     for (const path of [".git", "ignored", "ignored/sub"])
       assert.equal(accept({ ...base, directory, path }).effect, "skip");
-  assert.equal(accept({ ...base, directory: true, path: "issues" }).effect, "ignored-container");
+  const ignoredAncestor = { ...base, ignored: ["issues/plans"] };
   assert.equal(
-    accept({ ...base, directory: true, path: "issues", tracked: ["issues/file"] }).effect,
+    accept({ ...ignoredAncestor, directory: true, path: "issues" }).effect,
+    "ignored-container",
+  );
+  assert.equal(
+    accept({ ...ignoredAncestor, directory: true, path: "issues", tracked: ["issues/file"] })
+      .effect,
     "recurse",
   );
   assert.equal(accept({ ...base, path: "tracked" }).effect, "skip");
@@ -244,6 +249,7 @@ test("ignored subtree entries select recursion and retain files or symlinks", ()
   for (const [directory, file, symlink] of [
     [false, true, false],
     [false, false, true],
+    [true, false, true],
     [false, false, false],
   ] as const) {
     const result = accept({ type: "ignored-subtree-entry", directory, file, symlink });
@@ -255,10 +261,19 @@ test("ignored subtree directory decisions preserve files, unrelated empties and 
   const decide = (path: string, ignoredPaths: string[], entries: boolean[], error?: string) =>
     step(state, { type: "ignored-subtree-directory", path, ignoredPaths, entries, error });
   assert.equal(decide("issues/plans", ["issues/plans"], []).effect, "skip");
+  assert.equal(decide("issues/plans/nested", ["issues/plans"], []).effect, "skip");
+  assert.equal(decide("issues/plans", ["issues/plans"], [true]).effect, "skip");
   assert.equal(decide("issues", ["issues/plans"], [true]).effect, "skip");
   assert.equal(decide("issues", ["issues/plans"], []).effect, "retain");
   assert.equal(decide("issues/plans", ["issues/plans"], [false]).effect, "retain");
-  assert.equal(decide("issues", ["issues/plans"], [true, false]).effect, "retain");
+  const emptyIgnoredDirectory = decide("issues/plans", ["issues/plans"], []).flag!;
+  const unrelatedEmptySibling = decide("issues/other", ["issues/plans"], []).flag!;
+  assert.equal(emptyIgnoredDirectory, true);
+  assert.equal(unrelatedEmptySibling, false);
+  assert.equal(
+    decide("issues", ["issues/plans"], [emptyIgnoredDirectory, unrelatedEmptySibling]).effect,
+    "retain",
+  );
   assert.equal(decide("issues", ["issues/plans"], [], "permission denied").ok, false);
 });
 test("bytecode directories require nonempty cache-only descendants", () => {
