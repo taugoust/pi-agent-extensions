@@ -1,12 +1,12 @@
 // Deterministic, network-free Pi provider used by the installed-Pi coordinator fixture.
 // Load as an explicit extension with PI_AUTO_GOAL_MOCK_SCRIPT pointing at a private JSON file:
 // {"responses":[{"toolCalls":[{"name":"goal_manage","arguments":{...}}]}, {"text":"done"}]}
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { AssistantMessageEventStream, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 
 const PROVIDER = "pi-auto-goal-fixture";
 const MODEL = "offline-coordinator";
-let guestRequestIndex = 0;
+let workerRequestIndex = 0;
 
 function shellQuote(value) {
   return `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -275,6 +275,9 @@ export default function mockProvider(pi) {
     ],
     streamSimple(model, context, options) {
       const guest = process.env.PI_AUTO_GOAL_WORKER === "1";
+      const nestedWorker =
+        process.env.PI_DEDICATED_GOAL_CHILD === "1" || Boolean(process.env.PI_SUBAGENT_ID);
+      const workerProcess = guest || nestedWorker;
       if (
         guest &&
         ![context.systemPrompt ?? "", getCurrentSystemPrompt(context.messages)]
@@ -284,16 +287,25 @@ export default function mockProvider(pi) {
         throw new Error("installed Goal host Pi lost its resolved coordinator role instructions");
       const scriptPath = process.env.PI_AUTO_GOAL_MOCK_SCRIPT;
       const requestLog = process.env.PI_AUTO_GOAL_MOCK_LOG;
-      const script = guest
-        ? { responses: guestResponses(), maxRequests: 8 }
-        : scriptPath && requestLog
+      const script =
+        scriptPath && (workerProcess ? existsSync(scriptPath) : Boolean(requestLog))
           ? JSON.parse(readFileSync(scriptPath, "utf8"))
           : undefined;
-      if (!script) throw new Error("offline fixture paths are required for host Pi");
-      const requestIndex = guest
-        ? guestRequestIndex++
+      if (!workerProcess && !script)
+        throw new Error("offline fixture paths are required for host Pi");
+      const requestIndex = workerProcess
+        ? workerRequestIndex++
         : readFileSync(requestLog, "utf8").split("\n").filter(Boolean).length;
-      let configured = script.responses?.[requestIndex];
+      const configuredResponses = workerProcess
+        ? nestedWorker
+          ? (script?.nestedWorkerResponses ?? [
+              { text: "No nested-worker fixture response is configured." },
+            ])
+          : (script?.workerResponses ?? guestResponses())
+        : script.responses;
+      const configured = configuredResponses?.[requestIndex];
+      if (configuredResponses !== undefined && !Array.isArray(configuredResponses))
+        throw new Error("offline worker responses must be an array");
       if (!configured) throw new Error(`offline fixture has no response ${requestIndex}`);
       if (guest && configured.verifyDeniedScope) {
         const rejected = [...context.messages]
@@ -329,11 +341,11 @@ export default function mockProvider(pi) {
           ],
         };
       }
-      if (requestIndex >= (script.maxRequests ?? 64)) {
+      if (requestIndex >= (script?.maxRequests ?? (guest ? 8 : 64))) {
         throw new Error(`offline fixture request budget exceeded (${requestIndex})`);
       }
       const response = expand(configured, context.messages);
-      if (requestLog) {
+      if (requestLog && !workerProcess) {
         record(requestLog, {
           index: requestIndex,
           model: model.id,
