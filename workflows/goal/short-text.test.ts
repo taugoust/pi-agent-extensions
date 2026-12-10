@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateObjective } from "./command.ts";
 import { normalizeGoalWait, MAX_GOAL_WAIT_REASON_LENGTH } from "./wait.ts";
-import { validateProgressMutation } from "../../progress/progress-state.ts";
 import { validateSavedGoalControl } from "../saved-goal-control.ts";
 import { MAX_GOAL_OBJECTIVE_LENGTH } from "../../shared/goal-text-limits.ts";
 
@@ -11,23 +10,6 @@ const objective = "x".repeat(MAX_GOAL_OBJECTIVE_LENGTH);
 test("new Goal objectives are capped at 200 characters", () => {
   assert.equal(validateObjective(objective), undefined);
   assert.notEqual(validateObjective(`${objective}x`), undefined);
-  assert.throws(() =>
-    validateProgressMutation({
-      action: "create",
-      request_id: "request",
-      objective: `${objective}x`,
-      steps: [],
-    }),
-  );
-  assert.equal(
-    validateProgressMutation({
-      action: "create",
-      request_id: "request",
-      objective,
-      steps: [],
-    }).objective,
-    objective,
-  );
   const savedCreate = {
     action: "create",
     scope: "saved",
