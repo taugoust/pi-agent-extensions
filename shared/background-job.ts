@@ -164,10 +164,7 @@ export function backgroundJobStartAvailable(platform = process.platform): boolea
 
 export function backgroundJobActionPattern(platform = process.platform): string {
   return !backgroundJobStartAvailable(platform)
-    ? [
-        "^(adopt|list|status|output|yield|signal|cancel|reap|watch|watches|events|ack|",
-        "unwatch)$",
-      ].join("")
+    ? ["^(list|status|output|yield|signal|cancel|reap|watch|watches|events|ack|unwatch)$"].join("")
     : [
         "^(start|adopt|list|status|output|yield|signal|cancel|reap|watch|watches|events|ack|",
         "unwatch)$",
@@ -224,7 +221,9 @@ export function backgroundJobParameters(platform = process.platform) {
       : {}),
     log_path: Type.Optional(
       Type.String({
-        description: "Existing output log for read-only adoption or a persistent watch.",
+        description: backgroundJobStartAvailable(platform)
+          ? "Existing output log for read-only adoption or a persistent watch."
+          : "Existing output log for a persistent watch.",
       }),
     ),
     watch_id: Type.Optional(Type.String({ pattern: "^watch-[0-9a-f]{24}$" })),
@@ -264,12 +263,8 @@ export const JobParameters = backgroundJobParameters();
 export function validateJobParams(p: JobParams): void {
   if (!p || typeof p !== "object" || Array.isArray(p))
     throw new Error("Invalid background job parameters");
-  if (
-    !backgroundJobStartAvailable() &&
-    p.action === "adopt" &&
-    (p.pid !== undefined || p.pane_id !== undefined || p.tmux_socket !== undefined)
-  )
-    throw new Error("Process and tmux pane adoption are supported only on Linux");
+  if (!backgroundJobStartAvailable() && p.action === "adopt")
+    throw new Error("Adoption is supported only on Linux. Use watch to monitor existing logs");
   const allowed: Record<string, string[]> = {
     start: ["command", "name"],
     adopt: ["pid", "log_path", "name", "pane_id", "tmux_socket"],

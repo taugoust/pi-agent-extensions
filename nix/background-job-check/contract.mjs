@@ -95,10 +95,13 @@ try {
   const darwinProperties = darwinTool.parameters.properties ?? darwinTool.parameters.args[0];
   const actionSchema = darwinProperties.action;
   const actionPattern = actionSchema.pattern ?? actionSchema.args[0].pattern;
-  if (new RegExp(actionPattern).test("start"))
-    throw new Error("Darwin background_job schema offered unsupported start");
-  if (!darwinTool.description.includes("Native job start is unavailable on macOS"))
-    throw new Error("Darwin background_job description hid unsupported launch status");
+  const darwinActions = new RegExp(actionPattern);
+  if (darwinActions.test("start") || darwinActions.test("adopt"))
+    throw new Error("Darwin background_job schema offered unsupported start or adoption");
+  if (!darwinTool.description.includes("Native start and adoption are unavailable on macOS"))
+    throw new Error("Darwin background_job description hid unsupported operations");
+  if (!darwinTool.description.includes("Use watch to monitor existing logs"))
+    throw new Error("Darwin background_job description omitted log watch guidance");
   if (darwinProperties.pid || darwinProperties.pane_id)
     throw new Error("Darwin background_job schema offered unsupported process or pane adoption");
   await assert.rejects(
@@ -115,11 +118,11 @@ try {
     /supported only on Linux/,
   );
   await assert.rejects(
-    darwinTool.execute("darwin-adopt", { action: "adopt", pid: 123 }, undefined, undefined, {
+    darwinTool.execute("darwin-adopt", { action: "adopt" }, undefined, undefined, {
       cwd: process.cwd(),
       sessionManager: { getSessionId: () => "darwin-session" },
     }),
-    /Process and tmux pane adoption are supported only on Linux/,
+    /Adoption is supported only on Linux. Use watch to monitor existing logs/,
   );
 } finally {
   Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform });

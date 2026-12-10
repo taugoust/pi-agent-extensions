@@ -12,6 +12,8 @@ test("Darwin background-job schema omits native start and Linux retains it", () 
   const linux = new RegExp(backgroundJobActionPattern("linux"));
   assert.equal(backgroundJobStartAvailable("darwin"), false);
   assert.equal(darwin.test("start"), false);
+  assert.equal(darwin.test("adopt"), false);
+  assert.equal(darwin.test("watch"), true);
   const darwinSchema = backgroundJobParameters("darwin");
   const darwinProperties = darwinSchema.properties ?? darwinSchema.args[0];
   assert.equal("pid" in darwinProperties, false);

@@ -1658,8 +1658,8 @@ export default function backgroundJob(pi: ExtensionAPI) {
     label: "Background Job",
     description:
       (process.platform === "darwin"
-        ? "Inspect and manage extension-owned jobs. Native job start is unavailable on macOS. " +
-          "Adoption is limited to existing log files. "
+        ? "Inspect and manage extension-owned jobs. Native start and adoption are unavailable " +
+          "on macOS. Use watch to monitor existing logs. "
         : "Run durable shell jobs in tmux. ") +
       "Use job_id to inspect status/output, yield, signal, cancel, or reap. " +
       "yield returns an immediate status snapshot and never retrieves output. " +
@@ -1667,23 +1667,23 @@ export default function backgroundJob(pi: ExtensionAPI) {
       "jobs, output starts/resets a five-minute auto-reap timer. Unread, active, and adopted " +
       "jobs are excluded. " +
       (process.platform === "darwin"
-        ? "On macOS adoption is limited to existing log files. "
+        ? ""
         : "Adopt existing panes without restarting them (in supervised sessions only the " +
-          "pane's foreground job, until it ends). ") +
-      "pid + log_path " +
-      "provides observation only. Jobs survive Pi exit. Re-adopt panes after restarting Pi. " +
+          "pane's foreground job, until it ends). pid + log_path provides observation only. ") +
+      "Jobs survive Pi exit. " +
+      (process.platform === "darwin" ? "" : "Re-adopt panes after restarting Pi. ") +
       "cancel stops execution. reap removes the owned pane and retained output. Log monitoring " +
       "uses watch, events, ack, and unwatch. In supervised sessions a log watch leases its file " +
       "from AgentSH for its watch_timeout_ms, or 4 hours without one, then asks once more. " +
-      "An adopted log is leased for 4 hours the same way. " +
+      (process.platform === "darwin" ? "" : "An adopted log is leased for 4 hours the same way. ") +
       "stdout and stderr are captured in full: run " +
       "commands unfiltered (no | tail, | grep or | sort) and read them with action=output, " +
       "using lines, from (start|end) and match to narrow it. Output is bounded to 50 KiB/2000 " +
       "lines.",
     promptSnippet:
       process.platform === "darwin"
-        ? "Inspect and manage extension-owned background jobs. Native launch is unavailable " +
-          "on macOS."
+        ? "Inspect and manage extension-owned background jobs. Native start and adoption " +
+          "are unavailable on macOS."
         : "Run and manage background shell jobs.",
     promptGuidelines: [
       ...(process.platform === "darwin"
