@@ -152,6 +152,10 @@ async function build(root) {
   for (const file of fs.readdirSync(jobDir))
     if (/\.(mjs|py)$/.test(file) && !/\.test\./.test(file))
       fs.copyFileSync(join(jobDir, file), join(out, "background-job", file));
+  fs.copyFileSync(
+    join(repo, "shared", "process-identity.mjs"),
+    join(out, "shared", "process-identity.mjs"),
+  );
   const defaults = join(out, "shared", "extension-defaults.js");
   if (fs.existsSync(defaults)) {
     const text = fs.readFileSync(defaults, "utf8");
