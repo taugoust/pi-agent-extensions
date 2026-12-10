@@ -23,8 +23,14 @@ try {
   // Model a discovery path removed/retargeted by Home Manager after module
   // load but before lazy manager creation. Both runner paths must stay pinned.
   const target = path.join(root, "store-source");
+  const sharedRuntime = path.join(root, "shared");
   const discovery = path.join(root, "extensions");
   fs.mkdirSync(target);
+  fs.mkdirSync(sharedRuntime);
+  fs.copyFileSync(
+    new URL("../shared/process-identity.mjs", import.meta.url),
+    path.join(sharedRuntime, "process-identity.mjs"),
+  );
   for (const name of ["runner.mjs", "watch-runner.mjs"])
     fs.copyFileSync(
       name === "runner.mjs" ? runner : new URL("./watch-runner.mjs", import.meta.url),

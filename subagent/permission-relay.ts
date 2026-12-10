@@ -19,6 +19,7 @@ import {
   SUBAGENT_PERMISSION_TOKEN_ENV,
   type SubagentPermissionAuthority,
 } from "../shared/subagent-permission.js";
+import { processStartToken as readProcessStartToken } from "../shared/process-identity.mjs";
 
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 
@@ -83,12 +84,8 @@ function parseFrame(frame: Buffer): JsonObject {
 function processStartToken(pid: number): string {
   if (process.platform !== "linux")
     throw new Error("guarded native subagents currently require Linux process identity support");
-  const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-  const close = stat.lastIndexOf(")");
-  if (close < 0) throw new Error("could not parse child process identity");
-  const token = stat.slice(close + 2).split(" ")[19];
-  if (!token) throw new Error("child process start token is unavailable");
-  return token;
+  const token = readProcessStartToken(pid);
+  return token.startsWith("linux-proc:") ? token.slice("linux-proc:".length) : token;
 }
 
 function secureRuntimeRoot(): string {

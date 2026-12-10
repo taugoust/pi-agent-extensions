@@ -1368,7 +1368,13 @@ untracked child process.
 
 ### Existing tmux work and full Pi restarts
 
-An agent can attach any eligible existing pane as a managed background job:
+Native background launch and process/tmux-pane adoption are Linux-only. On macOS, `background_job`
+keeps supported inspection and log operations, but its schema omits `start`, PID adoption, and pane
+adoption. Background subagent launch is also unavailable there. Darwin launch and adoption
+portability is tracked separately in
+[issue #612](https://github.com/taugoust/pi-agent-extensions/issues/612).
+
+On Linux, an agent can attach any eligible existing pane as a managed background job:
 
 ```json
 {

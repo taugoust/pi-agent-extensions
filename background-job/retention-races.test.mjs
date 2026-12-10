@@ -10,7 +10,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fork } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -18,6 +18,7 @@ import { once } from "node:events";
 import { JobStore } from "./store.js";
 import { BackgroundJobManager } from "./manager.js";
 import { OUTPUT_RETENTION_MS } from "./retention.js";
+import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 
 const nativeFs = createRequire(import.meta.url)("node:fs/promises");
 const nativeReadFile = nativeFs.readFile;
@@ -39,16 +40,9 @@ const gate = () => {
 };
 let sequence = 0;
 async function retentionOwner(pid, startToken, token, overrides = {}) {
-  const [machineId, bootId, pidNamespace] = await Promise.all([
-    readFile("/etc/machine-id", "utf8"),
-    readFile("/proc/sys/kernel/random/boot_id", "utf8"),
-    import("node:fs/promises").then(({ readlink }) => readlink("/proc/self/ns/pid")),
-  ]);
+  const environment = processIdentityEnvironment();
   return {
-    hostname: hostname(),
-    machineId: machineId.trim(),
-    bootId: bootId.trim(),
-    pidNamespace,
+    ...environment,
     pid,
     startToken,
     token,

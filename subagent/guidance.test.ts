@@ -15,6 +15,7 @@ import {
 } from "./guidance.ts";
 import type { GuidanceRecord, GuidanceInput } from "./guidance.ts";
 import { readBinding, rebindGuidance } from "./guidance-binding.ts";
+import { processStartToken } from "../shared/process-identity.mjs";
 
 const input: GuidanceInput = {
   kind: "guidance",
@@ -700,6 +701,31 @@ test(
   },
 );
 
+test("guidance refuses to replace an owner whose process identity is unknown", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-unknown-owner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let calls = 0;
+  const first = new GuidanceBroker("unknown-owner", root, undefined, undefined, undefined, {
+    processToken: () => (calls++ === 0 ? "12345" : "identity unavailable"),
+  });
+  const lockFile = (first as any).lockFile as string;
+  await first.close();
+  const prior = { pid: process.pid, token: "older-token" };
+  await writeFile(lockFile, JSON.stringify(prior), { mode: 0o600 });
+  calls = 0;
+  assert.throws(
+    () =>
+      new GuidanceBroker("unknown-owner", root, undefined, undefined, undefined, {
+        processToken: () => {
+          if (calls++ === 0) return "new-token";
+          throw new Error("identity unavailable");
+        },
+      }),
+    /identity is unreadable but its process may be live/,
+  );
+  assert.deepEqual(JSON.parse(await readFile(lockFile, "utf8")), prior);
+});
+
 test(
   "launch binding registry explicitly fences absent owner " +
     "instead of inheriting ancestor capability",
@@ -714,6 +740,42 @@ test(
     assert.equal(binding.scope.goalId, "goal-1");
   },
 );
+
+test("guidance broker runs using stubbed Darwin identity and path limit", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-darwin-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const notices = inbox();
+  const broker = new GuidanceBroker("darwin-owner", root, notices.notify, undefined, undefined, {
+    platform: "darwin",
+    processToken: (pid) =>
+      processStartToken(pid, {
+        platform: "darwin",
+        execFileSync(command, args, options) {
+          assert.equal(command, "ps");
+          assert.deepEqual(args, ["-o", "lstart=", "-p", String(pid)]);
+          assert.equal(options.env.TZ, "UTC");
+          return "Mon Jun  8 12:34:56 2026\n";
+        },
+        readFileSync() {
+          throw new Error("must not read procfs on Darwin");
+        },
+      }),
+  });
+  try {
+    await broker.start();
+    const binding = broker.bind(identity("darwin-owner"));
+    assert.ok(Buffer.byteLength(binding.socket) <= 103);
+    const waiting = requestGuidance(binding, "darwin-worker", input);
+    const record = await notices.next();
+    broker.reply(guidanceTarget(record), "darwin-reply", {
+      kind: "guidance",
+      guidance: "Use the existing parser.",
+    });
+    assert.deepEqual(await waiting, { kind: "guidance", guidance: "Use the existing parser." });
+  } finally {
+    await broker.close();
+  }
+});
 
 test("closing the owner while it is still starting rejects start instead of hanging", async (t) => {
   const settledWithin = (promise: Promise<unknown>, ms: number) =>

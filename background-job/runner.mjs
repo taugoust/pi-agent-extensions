@@ -11,12 +11,13 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { isatty } from "node:tty";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { step } from "./execution-machine.mjs";
+import { processStartToken as readProcessStartToken } from "../shared/process-identity.mjs";
 
 const [, , jobDir, shell, maximumRaw = "1048576"] = process.argv;
 const maximum = Number(maximumRaw);
@@ -103,25 +104,11 @@ function markerPresent(path) {
 }
 
 function controllerIdentity(pid) {
-  if (process.platform === "linux") {
-    try {
-      const text = readFileSync(`/proc/${pid}/stat`, "utf8"),
-        close = text.lastIndexOf(")");
-      const fields = text
-        .slice(close + 2)
-        .trim()
-        .split(/\s+/);
-      return { actualToken: fields[19] ? `linux-proc:${fields[19]}` : undefined };
-    } catch {
-      return { unreadable: true };
-    }
+  try {
+    return { actualToken: readProcessStartToken(pid) };
+  } catch {
+    return { unreadable: true };
   }
-  const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
-  return {
-    actualToken: result.stdout?.trim()
-      ? `ps-lstart:${result.stdout.trim().replace(/\s+/g, " ")}`
-      : undefined,
-  };
 }
 
 function parseEnvironment(bytes) {
@@ -239,24 +226,7 @@ function capture(chunk, descriptor) {
 }
 
 function processStartToken(pid) {
-  if (process.platform === "linux") {
-    const text = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const close = text.lastIndexOf(")");
-    const fields =
-      close < 0
-        ? []
-        : text
-            .slice(close + 2)
-            .trim()
-            .split(/\s+/);
-    if (!fields[19] || !/^[0-9]+$/.test(fields[19]))
-      throw new Error("cannot read command process identity");
-    return `linux-proc:${fields[19]}`;
-  }
-  const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
-  const token = result.stdout?.trim().replace(/\s+/g, " ");
-  if (!token) throw new Error("cannot read command process identity");
-  return `ps-lstart:${token}`;
+  return readProcessStartToken(pid);
 }
 
 /** The controlling terminal of this process, 0 when it has none (/proc stat tty_nr). */
