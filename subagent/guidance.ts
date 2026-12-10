@@ -690,8 +690,7 @@ export class GuidanceBroker {
       throw new Error(
         "Human only forwards a worker questionnaire. Answer guidance with reply or escalate",
       );
-    if (record.status !== "pending")
-      throw new Error("Human questionnaire request is not pending");
+    if (record.status !== "pending") throw new Error("Human questionnaire request is not pending");
     if (record.revision !== target.expectedRevision)
       throw new Error("Human questionnaire request has a stale revision");
     if (!waiter) throw new Error("Human questionnaire request has no active waiter");
