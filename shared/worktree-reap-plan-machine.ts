@@ -283,7 +283,9 @@ export function step(state: State, event: Event): Result {
       ok: true,
       state,
       safety: {
+        // Root activity comes from its authenticated controller and the separate process gate.
         active:
+          !same(event.record, state.request.root) &&
           state.targets.get(key(event.record))?.reaped !== true &&
           !state.missingTargetCandidates.has(key(event.record)),
         retained: false,

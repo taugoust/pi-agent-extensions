@@ -92,6 +92,26 @@ const cleanInspection: CompletionInspection = {
   branchName: "branch-task",
 };
 
+test("default safety excludes only the exact root from descendant lifecycle lookup", () => {
+  const root = record(rootIdentity.ownerSessionId, rootIdentity.taskId, rootIdentity.childId);
+  const descendant = record("worker-owner", "leaf");
+  const state = planned(
+    makeRequest({ descendants: [{ ...descendant, reaped: false }] }),
+    [root, descendant],
+    true,
+  );
+  for (const [row, active] of [
+    [root, false],
+    [descendant, true],
+    [{ ...root, childId: "replacement-child" }, true],
+  ] as const) {
+    const result = step(state, { type: "default-safety", record: row });
+    assert.equal(result.ok, true);
+    if (!result.ok) throw new Error(result.error);
+    assert.deepEqual(result.safety, { active, retained: false });
+  }
+});
+
 test("blocked reports preserve raw dirty facts and changed paths for caller refusal policy", () => {
   const descendant = record("worker-owner", "leaf");
   const start = planned(
