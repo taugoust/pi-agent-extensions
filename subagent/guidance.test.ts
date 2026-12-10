@@ -405,10 +405,14 @@ test(
         }),
       /Human decision/,
     );
+    let middleAsked = false;
     await assert.rejects(
-      middle.broker.askHuman(guidanceTarget(middle.broker.list()[0]), async () => humanAnswer),
-      /top-level/,
+      middle.broker.askHuman(guidanceTarget(middle.broker.list()[0]), async () => {
+        middleAsked = true;
+        return humanAnswer;
+      }),
     );
+    assert.equal(middleAsked, false);
     let asked = 0;
     await top.broker.askHuman(guidanceTarget(escalated), async (value) => {
       asked++;
@@ -659,17 +663,27 @@ test(
           answer = resolve;
         }),
     );
+    let secondAsked = false;
     await assert.rejects(
-      broker.askHuman(guidanceTarget(record), async () => humanAnswer),
-      /already in flight/,
+      broker.askHuman(guidanceTarget(record), async () => {
+        secondAsked = true;
+        return humanAnswer;
+      }),
     );
+    assert.equal(secondAsked, false);
     answer(humanAnswer);
     await first;
     assert.equal((await waiting).kind, "human");
+    const settled = broker.list()[0];
+    let replayed = false;
     await assert.rejects(
-      broker.askHuman(guidanceTarget(record), async () => humanAnswer),
-      /pending waiter/,
+      broker.askHuman(guidanceTarget(record), async () => {
+        replayed = true;
+        return humanAnswer;
+      }),
     );
+    assert.equal(replayed, false);
+    assert.deepEqual(broker.list()[0].receipt, settled.receipt);
   },
 );
 
