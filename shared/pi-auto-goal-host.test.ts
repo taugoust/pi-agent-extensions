@@ -253,7 +253,10 @@ test("worker session_start admits authenticated VM tmux RPC, not native RPC", as
         },
         { get: (target: any, key) => (key in target ? target[key] : () => {}) },
       );
+      // Exercise admission and real control readiness, not unrelated SDK GoalRuntime setup.
+      process.env.PI_DEDICATED_GOAL_CHILD = "0";
       await workerExtension(pi);
+      process.env.PI_DEDICATED_GOAL_CHILD = "1";
       ctx = {
         mode: "rpc",
         hasUI: false,
