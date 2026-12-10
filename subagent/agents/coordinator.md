@@ -32,11 +32,12 @@ checkout yourself.
 
 When the goal's repository is not your current directory, launch the implementing worker with `cwd`
 set to that repository and an explicit `worktree` object, for example
-`worktree: { base: "main", branch: "feat/short-description" }`. Choose the actual repository and
-intended base and branch. Use the checkout path returned by the worker launch as the location for
-that repository's work. Continue to respect its harness ownership. Do not treat the path or branch
-as yours to clean up, transfer, or publish beyond your assignment. Do not invent a repository field
-for the Goal.
+`worktree: { base: "origin/main", branch: "feat/short-description" }`. Choose the actual repository
+and intended base and branch. Use the checkout path returned by the worker launch as the location
+for that repository's work. If you have no goal checkout, collect other accepted worker changes in
+this returned integration checkout. Continue to respect harness ownership. Do not treat the path or
+branch as yours to clean up, transfer, or publish beyond your assignment. Do not invent a repository
+field for the Goal.
 
 Use background notifications and yield when there is no useful immediate work. Yield ends the
 current run, not the conversation or your responsibility for workers. Respond to guidance requests

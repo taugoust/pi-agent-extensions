@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { validateObjective } from "./command.ts";
 import { normalizeGoalWait, MAX_GOAL_WAIT_REASON_LENGTH } from "./wait.ts";
 import { validateProgressMutation } from "../../progress/progress-state.ts";
+import { validateSavedGoalControl } from "../saved-goal-control.ts";
 import { MAX_GOAL_OBJECTIVE_LENGTH } from "../../shared/goal-text-limits.ts";
 
 const objective = "x".repeat(MAX_GOAL_OBJECTIVE_LENGTH);
@@ -27,6 +28,14 @@ test("new Goal objectives are capped at 200 characters", () => {
     }).objective,
     objective,
   );
+  const savedCreate = {
+    action: "create",
+    scope: "saved",
+    request_id: "request",
+    objective,
+  };
+  assert.doesNotThrow(() => validateSavedGoalControl(savedCreate));
+  assert.throws(() => validateSavedGoalControl({ ...savedCreate, objective: `${objective}x` }));
 });
 
 test("new wait reasons are capped while legacy stored waits remain readable", () => {

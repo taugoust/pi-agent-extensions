@@ -67,6 +67,18 @@ function fixture() {
   return { registry, executor, calls, saves, create, act, launches: () => launches };
 }
 
+test("saved goal create and edit enforce the new objective limit", async () => {
+  const f = fixture();
+  const objective = "x".repeat(200);
+  await f.create(objective);
+  const entry = f.registry.snapshot().entries[0];
+  assert.equal(entry.text, objective);
+  const updated = await f.act(entry, "goals.edit", { objective });
+  assert.equal(updated.entries[0].text, objective);
+  await assert.rejects(f.create(`${objective}x`));
+  await assert.rejects(f.act(updated.entries[0], "goals.edit", { objective: `${objective}x` }));
+});
+
 test("pending pause retains clear authority and accepts exact stopped proof", async () => {
   const f = fixture();
   await f.create("Preserve parent history");

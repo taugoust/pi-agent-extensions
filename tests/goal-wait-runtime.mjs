@@ -322,6 +322,36 @@ test("silent wait retries until the assistant supplies a visible reply", { timeo
 );
 
 test(
+  "registered Goal schemas cap objectives and wait reasons, and goal_wait enforces 160 chars",
+  { timeout: 15000 },
+  () =>
+    isolated(async (directory) => {
+      const f = await fixture(directory, startScript);
+      try {
+        const goalManage = f.tools.get("goal_manage").parameters;
+        const updateProgress = f.tools.get("update_progress").parameters;
+        const goalWait = f.tools.get("goal_wait").parameters;
+        assert.equal(goalManage.properties.objective.maxLength, 200);
+        assert.equal(updateProgress.properties.objective.maxLength, 200);
+        assert.equal(goalWait.properties.reason.maxLength, 160);
+
+        await f.session.prompt("Start the fixture goal and wait for its external result.");
+        await f.session.waitForIdle();
+        assert.equal(f.calls, 3);
+        const acceptedReason = "x".repeat(160);
+        const accepted = await f.invoke("goal_wait", { reason: acceptedReason });
+        assert.equal(accepted.details.waiting.reason, acceptedReason);
+        const rejectedReason = "x".repeat(161);
+        const rejected = await f.invoke("goal_wait", { reason: rejectedReason });
+        assert.notEqual(rejected.details.status, "waiting");
+        assert.equal(f.engine.activeGoal.waiting.reason, acceptedReason);
+      } finally {
+        await f.dispose();
+      }
+    }),
+);
+
+test(
   "real Pi create/tasks/external work/wait; idempotent repeats preserve deadlines and authority",
   { timeout: 15000 },
   () =>
