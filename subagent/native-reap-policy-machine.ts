@@ -22,7 +22,12 @@ export type ReapRefusalPolicyEvent = {
   deadGoalAttempt: boolean;
   mergedRootPolicy: boolean;
   root: { ownerSessionId: string; taskId: string; childId: string };
-  blocked: { ownerSessionId: string; taskId: string; childId: string }[];
+  blocked: {
+    ownerSessionId: string;
+    taskId: string;
+    childId: string;
+    remainingFiles?: boolean;
+  }[];
 };
 export type Event = WorktreePolicyEvent | ReapOutcomeEvent | ReapRefusalPolicyEvent;
 type OutcomeResult = { accepted: true; decision: ReapOutcome };
@@ -56,19 +61,11 @@ export function step(event: Event): TransitionResult {
     };
   }
   if (event.type === "reapRefusalPolicy") {
-    const rootRefused = event.blocked.some(
-      (identity) =>
-        identity.ownerSessionId === event.root.ownerSessionId &&
-        identity.taskId === event.root.taskId &&
-        identity.childId === event.root.childId,
-    );
+    const dirtyRefused = event.blocked.some((record) => record.remainingFiles === true);
     return {
       accepted: true,
       decision: {
-        keepRefused:
-          event.cleanupEnabled &&
-          event.deadGoalAttempt &&
-          (!event.mergedRootPolicy || !rootRefused),
+        keepRefused: event.cleanupEnabled && event.deadGoalAttempt && !dirtyRefused,
       },
     };
   }

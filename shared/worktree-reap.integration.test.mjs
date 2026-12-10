@@ -209,6 +209,35 @@ function interruptedReapHost(request, target) {
   };
   return host;
 }
+test("dirty descendant reports changed paths and force audits without deleting it", async () =>
+  fixture(async (_root, records) => {
+    const descendant = records[1];
+    const changed = join(descendant.path, "dirty-descendant.txt");
+    await fs.writeFile(changed, "keep descendant work\n");
+    await assert.rejects(reapOwnedWorktrees(req(records)), (error) => {
+      assert.ok(error instanceof WorktreeReapError);
+      const blocked = error.report.blocked.find((row) => row.taskId === descendant.taskId);
+      assert.equal(blocked.remainingFiles, true);
+      assert.ok(blocked.remainingPaths.includes("dirty-descendant.txt"));
+      assert.ok(error.message.includes(descendant.path));
+      assert.ok(error.message.includes("dirty-descendant.txt"));
+      return true;
+    });
+    assert.equal(await fs.readFile(changed, "utf8"), "keep descendant work\n");
+    const report = await reapOwnedWorktrees(
+      req(records, { force: true, reason: "Preserve the dirty descendant fixture" }),
+    );
+    assert.equal(report.audited, true);
+    assert.deepEqual(report.removed, []);
+    assert.ok(report.remaining.includes(descendant.path));
+    assert.ok(report.remainingWorktrees.some((row) => row.path === descendant.path));
+    assert.equal(await fs.readFile(changed, "utf8"), "keep descendant work\n");
+    const saved = (await ownedWorktrees(descendant.ownerSessionId)).find(
+      (row) => row.taskId === descendant.taskId,
+    );
+    assert.ok(saved.reapAudits.length > 0);
+  }));
+
 test("authenticated idle coordinator can reap its own current root checkout", async () =>
   fixture(async (_root, records) => {
     const originalCwd = process.cwd();

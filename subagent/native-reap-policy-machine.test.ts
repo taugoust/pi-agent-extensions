@@ -23,7 +23,7 @@ test("owned worktree gets merged cleanup without dropping descendant scope", () 
   assert.deepEqual(policy(), { cleanup: true, mergedRootPolicy: true });
 });
 
-test("dead Goal refusal is not swallowed for an owned root", () => {
+test("dirty dead Goal refusal is not swallowed for an owned root", () => {
   assert.deepEqual(
     refusalPolicy({
       type: "reapRefusalPolicy",
@@ -31,7 +31,9 @@ test("dead Goal refusal is not swallowed for an owned root", () => {
       deadGoalAttempt: true,
       mergedRootPolicy: true,
       root: { ownerSessionId: "owner", taskId: "root", childId: "root-child" },
-      blocked: [{ ownerSessionId: "owner", taskId: "root", childId: "root-child" }],
+      blocked: [
+        { ownerSessionId: "owner", taskId: "root", childId: "root-child", remainingFiles: true },
+      ],
     }).decision,
     { keepRefused: false },
   );
@@ -57,6 +59,29 @@ test("dead Goal refusal is not swallowed for an owned root", () => {
     }).decision,
     { keepRefused: true },
   );
+});
+
+test("dirty descendants refuse dead Goal reap with or without an owned coordinator root", () => {
+  for (const mergedRootPolicy of [true, false]) {
+    const event = {
+      type: "reapRefusalPolicy" as const,
+      cleanupEnabled: true,
+      deadGoalAttempt: true,
+      mergedRootPolicy,
+      root: { ownerSessionId: "owner", taskId: "root", childId: "root-child" },
+      blocked: [
+        { ownerSessionId: "nested", taskId: "leaf", childId: "leaf-child", remainingFiles: true },
+      ],
+    };
+    assert.deepEqual(step(event).decision, { keepRefused: false });
+    assert.deepEqual(
+      step({
+        ...event,
+        blocked: event.blocked.map((record) => ({ ...record, remainingFiles: false })),
+      }).decision,
+      { keepRefused: true },
+    );
+  }
 });
 
 test("automatic dirty reap refusal notifies the parent and keeps the worker listed", () => {

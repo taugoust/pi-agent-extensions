@@ -19,6 +19,7 @@ import {
   type WorktreeReapHost,
 } from "./worktree-completion-host.ts";
 import { decideMergedWorktreeReap, type MergedReapDecision } from "./merged-worktree-reap.ts";
+import type { CompletionInspection } from "./worktree-completion.ts";
 import {
   initial as initialMergedReap,
   step as mergedReapStep,
@@ -64,6 +65,9 @@ export type ReapReport = {
   blocked: (ReapIdentity & {
     requestedRoot?: Pick<ReapTarget, "ownerSessionId" | "taskId" | "childId">;
     reason: string;
+    /** Raw dirty-file observations retained for refusal policy, never inferred from prose. */
+    remainingFiles?: boolean;
+    remainingPaths?: string[];
   })[];
   remaining: string[];
   remainingWorktrees: ReapIdentity[];
@@ -158,8 +162,10 @@ export async function reapOwnedWorktrees(
   const isMissingTargetCandidate = (record: OwnedWorktree) =>
     plan.phase === "planned" &&
     plan.missingTargetCandidates.has(`${record.ownerSessionId}\u0000${record.taskId}`);
+  const inspections = new Map<OwnedWorktree, CompletionInspection>();
   async function inspectRecord(record: OwnedWorktree, root: boolean) {
     const inspection = await host.inspectForReap(record.taskId, root, record.ownerSessionId);
+    inspections.set(record, inspection);
     if (isMissingTargetCandidate(record)) {
       const latest = (await ownedWorktrees(record.ownerSessionId)).find(
         (row) => row.taskId === record.taskId,
@@ -295,6 +301,7 @@ export async function reapOwnedWorktrees(
         type: "blocked",
         record: rootRecord,
         reason: preflight.reason ?? "Worktree cleanup was refused",
+        inspection: preflight.inspection,
       });
       await collectRemaining(selected);
       throw reportError(report());
@@ -400,7 +407,28 @@ export async function reapOwnedWorktrees(
         }
       });
     } catch (error) {
-      dispatch({ type: "blocked", record, reason: String(error) });
+      try {
+        await serialized(record.ownerSessionId, record.taskId, async () => {
+          const latest = (await ownedWorktrees(record.ownerSessionId)).find(
+            (row) => row.taskId === record.taskId,
+          );
+          const root = dispatch({
+            type: "validate-record",
+            record,
+            latest,
+            auditOnly: false,
+          }).root!;
+          await inspectRecord(record, root);
+        });
+      } catch {
+        // Preserve the last authenticated observation when ownership or inspection is unavailable.
+      }
+      dispatch({
+        type: "blocked",
+        record,
+        reason: String(error),
+        inspection: inspections.get(record),
+      });
       await collectRemaining(selected.slice(index));
       break;
     }

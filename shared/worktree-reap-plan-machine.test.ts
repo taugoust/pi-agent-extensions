@@ -92,6 +92,25 @@ const cleanInspection: CompletionInspection = {
   branchName: "branch-task",
 };
 
+test("blocked reports preserve raw dirty facts and changed paths for caller refusal policy", () => {
+  const descendant = record("worker-owner", "leaf");
+  const start = planned(
+    makeRequest({ descendants: [{ ...descendant, reaped: true }] }),
+    [descendant],
+    true,
+  );
+  const result = advance(start, {
+    type: "blocked",
+    record: descendant,
+    reason: "opaque prior guard failure",
+    inspection: { remainingFiles: true, remainingPaths: ["deep/untracked.txt"] },
+  });
+  assert.equal(result.report.blocked[0].remainingFiles, true);
+  assert.deepEqual(result.report.blocked[0].remainingPaths, ["deep/untracked.txt"]);
+  assert.ok(result.report.blocked[0].reason.includes("deep/untracked.txt"));
+  assert.deepEqual(start.report.blocked, []);
+});
+
 // The reducer receives opaque path and checkout facts. It must not infer ownership by parsing them.
 test("inventory recognizes linked borrowed roots with opaque paths", () => {
   const worker = record(

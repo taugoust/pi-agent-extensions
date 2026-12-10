@@ -2646,11 +2646,14 @@ export class TuiNativeManager {
           deadGoalAttempt,
           mergedRootPolicy: options.mergedRootPolicy === true,
           root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
-          blocked: error.report.blocked.map(({ ownerSessionId, taskId, childId }) => ({
-            ownerSessionId,
-            taskId,
-            childId,
-          })),
+          blocked: error.report.blocked.map(
+            ({ ownerSessionId, taskId, childId, remainingFiles }) => ({
+              ownerSessionId,
+              taskId,
+              childId,
+              remainingFiles,
+            }),
+          ),
         }).decision.keepRefused;
       if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
       c.worktreeCleanup = keptAfterRefusal(error.report);

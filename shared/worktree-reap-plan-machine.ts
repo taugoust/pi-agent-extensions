@@ -36,7 +36,12 @@ export type Event =
   | { type: "reconcile-scope"; inventory: OwnedWorktree[] }
   | { type: "audit-inspection"; regularDirectory: boolean; recordedIdentity: boolean }
   | { type: "validate-record"; record: OwnedWorktree; latest?: OwnedWorktree; auditOnly: boolean }
-  | { type: "blocked"; record: OwnedWorktree; reason: string }
+  | {
+      type: "blocked";
+      record: OwnedWorktree;
+      reason: string;
+      inspection?: Pick<CompletionInspection, "remainingFiles" | "remainingPaths">;
+    }
   | { type: "removed"; record: OwnedWorktree }
   | { type: "retained-root"; record: OwnedWorktree; reason: string; exists: boolean }
   | { type: "default-safety"; record: OwnedWorktree }
@@ -364,7 +369,21 @@ export function step(state: State, event: Event): Result {
     return { ok: true, state, root };
   }
   if (event.type === "blocked")
-    report.blocked.push({ ...identity(event.record), reason: event.reason });
+    report.blocked.push({
+      ...identity(event.record),
+      reason: event.inspection?.remainingFiles
+        ? "Worktree contains uncommitted changes" +
+          formatRemainingPaths(event.inspection.remainingPaths)
+        : event.reason,
+      ...(event.inspection
+        ? {
+            remainingFiles: event.inspection.remainingFiles,
+            ...(event.inspection.remainingPaths
+              ? { remainingPaths: [...event.inspection.remainingPaths] }
+              : {}),
+          }
+        : {}),
+    });
   if (event.type === "removed") report.removed.push(event.record.path);
   if (event.type === "remaining") {
     const identities = new Map(report.remainingWorktrees.map((row) => [key(row), row]));
