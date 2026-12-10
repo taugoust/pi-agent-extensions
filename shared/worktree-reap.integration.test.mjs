@@ -227,6 +227,28 @@ test("authenticated idle coordinator can reap its own current root checkout", as
       process.chdir(originalCwd);
     }
   }));
+test("merged proof host denies owners outside authenticated reap scope", async () =>
+  fixture(async (_root, records) => {
+    const request = req(records);
+    const host = ownedWorktreeReapHost(
+      { ...request.context, sessionManager: { getSessionId: () => actor } },
+      request.context.safety,
+      undefined,
+      undefined,
+      request.root,
+      request.descendants,
+      request.ownedSessionIds,
+    );
+    const foreign = records[3];
+    await assert.rejects(
+      host.commitMergedForReap(
+        foreign.ownerSessionId,
+        foreign.taskId,
+        foreign.unmergedOid ?? foreign.baseCommit,
+      ),
+    );
+  }));
+
 test("clean merged root reap removes its checkout and guarded local branch", async () =>
   fixture(async (_root, records) => {
     const target = records[0];
@@ -320,6 +342,57 @@ test("marked Goal completion reconciles an already removed registered checkout a
     );
     assert.equal(saved.reap?.phase, "cleaned");
   }));
+
+test("authenticated absent root reconciles without removing an unmerged branch", async () => {
+  for (const merged of [true, false]) {
+    await fixture(async (_root, records) => {
+      const target = records[0];
+      await saveOwnedWorktree({ ...target, released: true });
+      await git(
+        ["update-ref", "refs/remotes/origin/main", merged ? target.unmergedOid : target.baseCommit],
+        target.repo,
+      );
+      await git(
+        ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+        target.repo,
+      );
+      await git(["worktree", "remove", target.path], target.repo);
+      const request = req(records, { mergedRootPolicy: true });
+      const host = ownedWorktreeReapHost(
+        { ...request.context, sessionManager: { getSessionId: () => actor } },
+        request.context.safety,
+        undefined,
+        undefined,
+        request.root,
+        request.descendants,
+        request.ownedSessionIds,
+      );
+      const removeForReap = host.removeForReap;
+      host.removeForReap = async (...args) => {
+        if (args[0] === target.taskId) throw new Error("must not remove an absent checkout");
+        return removeForReap(...args);
+      };
+      const report = await reapOwnedWorktrees(host, request);
+      assert.equal(report.blocked.length, 0);
+      assert.equal(await exists(target.path), false);
+      const saved = (await ownedWorktrees(target.ownerSessionId)).find(
+        (row) => row.taskId === target.taskId,
+      );
+      assert.equal(saved.reap?.phase, "cleaned");
+      if (merged)
+        await assert.rejects(
+          git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo),
+        );
+      else {
+        assert.equal(
+          (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+          target.unmergedOid,
+        );
+        assert.ok(report.retainedWorktrees?.some((row) => row.path === target.path));
+      }
+    });
+  }
+});
 
 test("clean unmerged root reap retains and reports its checkout", async () =>
   fixture(async (_root, records) => {

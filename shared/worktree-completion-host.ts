@@ -232,6 +232,12 @@ export type WorktreeReapHost = CompletionHost & {
     expectedBranchIdentity?: string,
     requireMergedPolicy?: boolean,
   ): Promise<void>;
+  commitMergedForReap(
+    subjectOwner: string,
+    task: string,
+    oid: string,
+    head?: string,
+  ): Promise<boolean>;
   deleteBranchForReap(
     task: string,
     oid: string,
@@ -578,6 +584,12 @@ export function ownedWorktreeCompletionHost(
       if (head) return isAncestor(oid, head, r.commonDir, signal);
       return inRemoteDefaultBranch(oid, r.commonDir, signal);
     },
+    commitMergedForReap: async (subjectOwner, task, oid, head) => {
+      current();
+      const r = await record(task, subjectOwner, true);
+      if (head) return isAncestor(oid, head, r.commonDir, signal);
+      return inRemoteDefaultBranch(oid, r.commonDir, signal);
+    },
   };
   async function requireMergedRemoval(r: OwnedWorktree, inspection: CompletionInspection) {
     const intent = r.completion?.mergedPr;
@@ -634,6 +646,7 @@ export function ownedWorktreeCompletionHost(
       worktreeRegistered: inspection.registeredWorktree,
       reapMarker: r.reap,
       completionRemovalVerified: false,
+      genericAbsenceReconciled: false,
       baseMerged:
         inspection.branchOid !== undefined &&
         (await inRemoteDefaultBranch(inspection.branchOid, r.commonDir, signal)),

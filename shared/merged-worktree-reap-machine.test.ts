@@ -27,6 +27,7 @@ const observed = (patch: Partial<Extract<Event, { type: "observed" }>> = {}) => 
   worktreeExists: true,
   worktreeRegistered: true,
   completionRemovalVerified: false,
+  genericAbsenceReconciled: false,
   baseMerged: true,
   ...patch,
 });
@@ -127,6 +128,19 @@ test("branch-only retry requires exact durable removal evidence and absent regis
   );
 });
 
+test("generic reducer reconciles an absent root and preserves an unmerged branch", () => {
+  const state = decide(
+    observed({
+      worktreeExists: false,
+      worktreeRegistered: false,
+      genericAbsenceReconciled: true,
+      baseMerged: false,
+    }),
+  );
+  assert.equal(state.decision, "reconcile-root");
+  assert.equal(state.deleteBranchAfterReconcile, false);
+});
+
 test("missing path without cleanup provenance or registration proof is refused", () => {
   assert.equal(
     decide(observed({ worktreeExists: false, worktreeRegistered: false, branchOid: undefined }))
@@ -198,27 +212,25 @@ test("exact recorded merged PR head can authorize a non-ancestor base tip", () =
       ).decision,
       "retain",
     );
-  assert.equal(
-    decide(
-      observed({
-        baseMerged: false,
-        branchOid: "d".repeat(40),
-        prAncestry: {
-          ancestorOid: "d".repeat(40),
-          headOid: "e".repeat(40),
-          ancestor: true,
-        },
-        recordedPr: {
-          ownerSessionId: "owner",
-          taskId: "task",
-          branch: "worker/topic",
-          head: "d".repeat(40),
-          phase: "removal-pending",
-        },
-      }),
-    ).decision,
-    "retain",
+  const mismatchedHead = decide(
+    observed({
+      baseMerged: false,
+      branchOid: "d".repeat(40),
+      prAncestry: {
+        ancestorOid: "d".repeat(40),
+        headOid: "e".repeat(40),
+        ancestor: true,
+      },
+      recordedPr: {
+        ownerSessionId: "owner",
+        taskId: "task",
+        branch: "worker/topic",
+        head: "d".repeat(40),
+        phase: "removal-pending",
+      },
+    }),
   );
+  assert.equal(mismatchedHead.decision, "retain");
 });
 
 test("clean unmerged worktree is retained and report transition is explicit", () => {

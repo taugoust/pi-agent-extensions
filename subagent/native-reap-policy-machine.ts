@@ -9,6 +9,7 @@ export type Event = {
 export type Decision = { cleanup: boolean; mergedRootPolicy: boolean };
 export type Result = { accepted: true; decision: Decision };
 export type ReapOutcome = { notifyRefusal: boolean; keepWorkerListed: boolean };
+export type ReapRefusalPolicy = { keepRefused: boolean };
 export type ReapRefusalNoticeEvent = {
   type: "reapRefusalNotice";
   id: string;
@@ -47,6 +48,29 @@ export function reapOutcome(event: {
     decision: {
       notifyRefusal: event.automatic && keepWorkerListed,
       keepWorkerListed,
+    },
+  };
+}
+
+export function refusalPolicy(event: {
+  type: "reapRefusalPolicy";
+  cleanupEnabled: boolean;
+  deadGoalAttempt: boolean;
+  mergedRootPolicy: boolean;
+  root: { ownerSessionId: string; taskId: string; childId: string };
+  blocked: { ownerSessionId: string; taskId: string; childId: string }[];
+}): { accepted: true; decision: ReapRefusalPolicy } {
+  const rootRefused = event.blocked.some(
+    (identity) =>
+      identity.ownerSessionId === event.root.ownerSessionId &&
+      identity.taskId === event.root.taskId &&
+      identity.childId === event.root.childId,
+  );
+  return {
+    accepted: true,
+    decision: {
+      keepRefused:
+        event.cleanupEnabled && event.deadGoalAttempt && (!event.mergedRootPolicy || !rootRefused),
     },
   };
 }

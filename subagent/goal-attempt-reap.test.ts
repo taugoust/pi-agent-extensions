@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -70,7 +71,7 @@ function saveGoal(owner: string, entryId: string, status: string, group: any) {
   });
 }
 
-test("a dead coordinator of a paused Goal is reaped and keeps its dirty worktree", async () => {
+test("a paused Goal coordinator's dirty owned root refuses reap until force audit", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-attempt-dirty-"));
   const restore = withEnvironment({
     HOME: join(root, "home"),
@@ -106,7 +107,11 @@ test("a dead coordinator of a paused Goal is reaped and keeps its dirty worktree
   );
   let dead = false;
   const reaped: string[] = [];
-  manager.activate(owner);
+  const notices: any[] = [];
+  manager.activate(owner, (notice: any) => {
+    notices.push(notice);
+    return true;
+  });
   manager.tmux.resolveCaller = async () => placement;
   manager.tmux.waitReady = async () => {};
   manager.tmux.inspect = async () => ({ dead, panePid: 1, placement });
@@ -176,22 +181,42 @@ test("a dead coordinator of a paused Goal is reaped and keeps its dirty worktree
     await assert.rejects(manager.operation({ operation: "reap", job_id: group.id }, owner));
     assert.notEqual(child.reaped, true);
 
-    // Once the Goal is paused, the dead attempt is reaped on its own and the worktree stays.
+    // Once the Goal is paused, automatic reap still refuses the dirty owned root.
     saveGoal(owner, entryId, "paused", group);
     await manager.refresh(owner);
-    assert.equal(child.reaped, true);
+    assert.notEqual(child.reaped, true);
     assert.equal(readFileSync(join(worktree, ".dev", "evidence.txt"), "utf8"), "keep me\n");
-    assert.deepEqual(
-      child.worktreeCleanup.retainedWorktrees.map((row: any) => row.path),
-      [worktree],
+    assert.ok(
+      notices.some(
+        (notice) =>
+          String(notice.message).includes(worktree) &&
+          String(notice.message).includes("evidence.txt"),
+      ),
     );
-    assert.ok(existsSync(join(child.directory, "session.jsonl")), "its session stays for resume");
+    const listed = await manager.operation({ operation: "list" }, owner);
+    assert.ok(
+      listed.details.groups.some((item: any) =>
+        item.children.some(
+          (listedChild: any) => listedChild.child_id === child.childId && !listedChild.reaped,
+        ),
+      ),
+    );
+    assert.ok(existsSync(join(child.directory, "session.jsonl")));
 
-    // A plain reap of it now succeeds too, without force, and still keeps the worktree.
-    const result = await manager.operation({ operation: "reap", job_id: group.id }, owner);
+    // Explicit ordinary reap also refuses. Force audits the leftover and keeps the file.
+    await assert.rejects(manager.operation({ operation: "reap", job_id: group.id }, owner));
+    assert.notEqual(child.reaped, true);
+    const result = await manager.operation(
+      { operation: "reap", job_id: group.id, force: true, reason: "Preserve the dirty root" },
+      owner,
+    );
     assert.equal(result.isError, undefined);
+    assert.equal(child.reaped, true);
+    assert.equal(child.worktreeCleanup.audited, true);
+    const audited = (await ownedWorktrees(owner)).find((row) => row.taskId === child.taskId);
+    assert.ok(audited?.reapAudits?.some((entry) => entry.path === worktree));
     assert.ok(existsSync(join(worktree, ".dev", "evidence.txt")));
-    assert.equal(child.verificationBypasses, undefined, "no forced reap was recorded");
+    assert.equal(child.verificationBypasses, undefined);
   } finally {
     await manager.shutdown(false);
     restore();

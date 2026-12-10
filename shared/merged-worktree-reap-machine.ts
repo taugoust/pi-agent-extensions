@@ -8,6 +8,7 @@ export type Decision =
   | "retain"
   | "remove"
   | "retry-branch"
+  | "reconcile-root"
   | "branch-check"
   | "delete-branch"
   | "done"
@@ -22,6 +23,7 @@ export type RecordedPrProof = {
 export type State = {
   decision: Decision;
   reason?: string;
+  deleteBranchAfterReconcile?: boolean;
   policyTarget?: "default-root" | "none";
 };
 export type Event =
@@ -52,6 +54,7 @@ export type Event =
       worktreeRegistered?: boolean;
       reapMarker?: { phase: string; branchOid: string; branchIdentity?: string };
       completionRemovalVerified: boolean;
+      genericAbsenceReconciled: boolean;
       baseMerged: boolean;
     }
   | { type: "begin-branch-check" }
@@ -121,7 +124,10 @@ export function step(state: State, event: Event): Result {
     };
   }
   if (event.type === "retained-reported") {
-    if (state.decision !== "retain")
+    if (
+      state.decision !== "retain" &&
+      !(state.decision === "reconcile-root" && state.deleteBranchAfterReconcile === false)
+    )
       return { ok: false, error: "Unexpected retained worktree report" };
     return { ok: true, state: { ...state, decision: "retained-reported" } };
   }
@@ -232,26 +238,40 @@ export function step(state: State, event: Event): Result {
           };
     }
     const marker = event.reapMarker;
-    if (
+    const markerMatches =
       !marker ||
-      !["worktree-removed", "cleaned"].includes(marker.phase) ||
-      marker.branchOid !== event.branchOid ||
-      !marker.branchIdentity ||
-      marker.branchIdentity !== event.branchIdentity
-    )
+      (["intent", "worktree-removed", "cleaned"].includes(marker.phase) &&
+        marker.branchOid === event.branchOid &&
+        !!marker.branchIdentity &&
+        marker.branchIdentity === event.branchIdentity);
+    if (!markerMatches)
       return {
         ok: true,
-        state: { decision: "refuse", reason: "Branch-only retry lacks exact reap proof" },
+        state: { decision: "refuse", reason: "Branch identity differs from reap evidence" },
       };
-    return isMerged(
+    const merged = isMerged(
       event.subject,
       event.recordedPr,
       event.branchOid,
       event.prAncestry,
       event.baseMerged,
-    )
-      ? { ok: true, state: { decision: "retry-branch", policyTarget: state.policyTarget } }
-      : { ok: true, state: { decision: "refuse", reason: "Branch is no longer merged" } };
+    );
+    if (marker && merged && ["worktree-removed", "cleaned"].includes(marker.phase))
+      return { ok: true, state: { decision: "retry-branch", policyTarget: state.policyTarget } };
+    if (!event.genericAbsenceReconciled)
+      return {
+        ok: true,
+        state: { decision: "refuse", reason: "Absent checkout cannot be reconciled" },
+      };
+    return {
+      ok: true,
+      state: {
+        decision: "reconcile-root",
+        policyTarget: state.policyTarget,
+        deleteBranchAfterReconcile: merged,
+        ...(!merged ? { reason: "Keeping the local branch because it is not merged" } : {}),
+      },
+    };
   }
   if (event.worktreeRegistered !== true)
     return { ok: true, state: { decision: "refuse", reason: "Worktree is not registered by Git" } };

@@ -45,7 +45,7 @@ function host(
       calls.push("inspect");
       return { ...inspection, ...facts };
     },
-    commitMerged: async (_owner: string, _task: string, _oid: string, head?: string) => {
+    commitMergedForReap: async (_owner: string, _task: string, _oid: string, head?: string) => {
       calls.push(head ? `pr:${head}` : "merged");
       return head ? prContainsBranch : baseMerged;
     },

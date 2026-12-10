@@ -331,6 +331,7 @@ export async function reapOwnedWorktrees(
           mergedDecision &&
           mergedDecision.decision !== "remove" &&
           mergedDecision.decision !== "retry-branch" &&
+          mergedDecision.decision !== "reconcile-root" &&
           mergedDecision.decision !== "done"
         )
           throw new Error("Merged worktree cleanup did not authorize removal");
@@ -368,7 +369,12 @@ export async function reapOwnedWorktrees(
             event = { type: "removed" };
           }
         }
-        if (mergedDecision?.decision === "remove" || mergedDecision?.decision === "retry-branch") {
+        const deleteRootBranch =
+          mergedDecision?.decision === "remove" ||
+          mergedDecision?.decision === "retry-branch" ||
+          (mergedDecision?.decision === "reconcile-root" &&
+            mergedDecision.deleteBranchAfterReconcile === true);
+        if (deleteRootBranch) {
           if (!machine.marker?.branchIdentity)
             throw new Error("Branch identity is unavailable after worktree cleanup");
           await host.deleteBranchForReap(
@@ -379,6 +385,19 @@ export async function reapOwnedWorktrees(
           );
         }
         dispatch({ type: "removed", record });
+        if (
+          mergedDecision?.decision === "reconcile-root" &&
+          mergedDecision.deleteBranchAfterReconcile === false
+        ) {
+          mergedPolicy = mergedReapStep(mergedDecision, { type: "retained-reported" });
+          if (!mergedPolicy.ok) throw new Error(mergedPolicy.error);
+          dispatch({
+            type: "retained-root",
+            record,
+            reason: mergedPolicy.state.reason ?? "Local branch retained",
+            exists: false,
+          });
+        }
       });
     } catch (error) {
       dispatch({ type: "blocked", record, reason: String(error) });

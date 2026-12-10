@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { refusalNotice, reapOutcome, step } from "./native-reap-policy-machine.ts";
+import { refusalNotice, refusalPolicy, reapOutcome, step } from "./native-reap-policy-machine.ts";
 
 const policy = (patch: Partial<Parameters<typeof step>[0]> = {}) =>
   step({
@@ -15,6 +15,42 @@ const policy = (patch: Partial<Parameters<typeof step>[0]> = {}) =>
 
 test("owned worktree gets merged cleanup without dropping descendant scope", () => {
   assert.deepEqual(policy(), { cleanup: true, mergedRootPolicy: true });
+});
+
+test("dead Goal refusal is not swallowed for an owned root", () => {
+  assert.deepEqual(
+    refusalPolicy({
+      type: "reapRefusalPolicy",
+      cleanupEnabled: true,
+      deadGoalAttempt: true,
+      mergedRootPolicy: true,
+      root: { ownerSessionId: "owner", taskId: "root", childId: "root-child" },
+      blocked: [{ ownerSessionId: "owner", taskId: "root", childId: "root-child" }],
+    }).decision,
+    { keepRefused: false },
+  );
+  assert.deepEqual(
+    refusalPolicy({
+      type: "reapRefusalPolicy",
+      cleanupEnabled: true,
+      deadGoalAttempt: true,
+      mergedRootPolicy: false,
+      root: { ownerSessionId: "owner", taskId: "root", childId: "root-child" },
+      blocked: [{ ownerSessionId: "other", taskId: "child", childId: "child-id" }],
+    }).decision,
+    { keepRefused: true },
+  );
+  assert.deepEqual(
+    refusalPolicy({
+      type: "reapRefusalPolicy",
+      cleanupEnabled: true,
+      deadGoalAttempt: true,
+      mergedRootPolicy: true,
+      root: { ownerSessionId: "owner", taskId: "root", childId: "root-child" },
+      blocked: [{ ownerSessionId: "other", taskId: "child", childId: "child-id" }],
+    }).decision,
+    { keepRefused: true },
+  );
 });
 
 test("automatic dirty reap refusal notifies the parent and keeps the worker listed", () => {
