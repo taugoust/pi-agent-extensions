@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { refusalNotice, refusalPolicy, reapOutcome, step } from "./native-reap-policy-machine.ts";
+import {
+  refusalNotice,
+  refusalPolicy,
+  reapOutcome,
+  step,
+  type WorktreePolicyEvent,
+} from "./native-reap-policy-machine.ts";
 
-const policy = (patch: Partial<Parameters<typeof step>[0]> = {}) =>
+const policy = (patch: Partial<WorktreePolicyEvent> = {}) =>
   step({
     type: "worktreePolicy",
     superseded: false,
