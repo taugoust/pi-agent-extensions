@@ -778,8 +778,21 @@ export default function rootTest(pi: ExtensionAPI) {
     };
   });
   register("tui-root-retained-worktree-prepare", async (ctx) => {
+    const repo = join(dirname(output), "retained-worktree-repository");
+    await mkdir(repo);
+    await writeFile(join(repo, "tracked"), "fixture base\n");
+    await worktreeGit(["init", "-b", "main"], repo);
+    await worktreeGit(["config", "user.email", "fixture@example.invalid"], repo);
+    await worktreeGit(["config", "user.name", "Fixture"], repo);
+    await writeFile(
+      join(getAgentDir(), "pi-worktree.json"),
+      JSON.stringify({ worktreeRoot: join(dirname(output), "retained-worktrees") }),
+    );
+    await worktreeGit(["add", "."], repo);
+    await worktreeGit(["commit", "-m", "fixture base"], repo);
     const launched = await execute(ctx, {
       task: "Retained native worktree cleanup after reload",
+      cwd: repo,
       model: "harness-test/mock:off",
       background: true,
       worktree: {},
@@ -789,19 +802,48 @@ export default function rootTest(pi: ExtensionAPI) {
     const child = completed.children[0];
     assert.equal(child.status, "completed");
     const path = child.worktree.path;
+    await writeFile(join(path, "unmerged"), "retain until merged proof\n");
+    await worktreeGit(["add", "unmerged"], path);
+    await worktreeGit(["commit", "-m", "unmerged fixture head"], path);
+    const branchHead = (await worktreeGit(["rev-parse", "HEAD"], path)).trim();
+    assert.equal(await worktreeGit(["status", "--porcelain"], path), "");
+    const row = (await ownedWorktrees()).find((record) => record.path === path);
+    assert.ok(row);
+    assert.equal(row.branch, child.worktree.branch);
+    assert.equal(await worktreeGit(["remote"], repo), "");
     await execute(ctx, { operation: "reap", job_id: launched.details.job_id });
-    assert.equal((await lstat(path)).isDirectory(), true);
+    assert.equal((await lstat(path)).isDirectory(), true, "unmerged tree must be retained");
+    const retainedGroup = readPrivateJson(
+      join(process.env.PI_TUI_WORKER_STATE_ROOT!, "groups", `${launched.details.job_id}.json`),
+    ) as any;
+    assert.equal(retainedGroup.children[0].reaped, true, "worker must be reaped before reload");
     const retained = JSON.parse(await readFile(`${output}.epoch`, "utf8"));
     await writeFile(
       `${output}.retained-worktree`,
-      JSON.stringify({ jobId: launched.details.job_id, path, epoch: retained.id }),
+      JSON.stringify({
+        jobId: launched.details.job_id,
+        path,
+        repo,
+        branch: row.branch,
+        branchHead,
+        epoch: retained.id,
+      }),
     );
-    return { retained: true, jobId: launched.details.job_id, path };
+    return { retained: true, reaped: true, jobId: launched.details.job_id, path };
   });
   register("tui-root-retained-worktree-clean", async (ctx) => {
     const retained = JSON.parse(await readFile(`${output}.retained-worktree`, "utf8"));
     const currentEpoch = JSON.parse(await readFile(`${output}.epoch`, "utf8"));
     assert.notEqual(currentEpoch.id, retained.epoch, "native manager must be reloaded");
+    await worktreeGit(["remote", "add", "origin", retained.repo], retained.repo);
+    await worktreeGit(
+      ["update-ref", "refs/remotes/origin/main", retained.branchHead],
+      retained.repo,
+    );
+    await worktreeGit(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      retained.repo,
+    );
     const result = await execute(ctx, {
       operation: "reap",
       job_id: retained.jobId,
@@ -809,9 +851,10 @@ export default function rootTest(pi: ExtensionAPI) {
     });
     assert.equal(result.details?.operation, "reap");
     await assert.rejects(lstat(retained.path), { code: "ENOENT" });
+    await assert.rejects(worktreeGit(["rev-parse", "--verify", retained.branch], retained.repo));
     const record = (await ownedWorktrees()).find((row) => row.path === retained.path);
     assert.ok(record?.reap?.phase === "cleaned");
-    return { retainedDirectCleanup: true, managerReloaded: true };
+    return { retainedDirectCleanup: true, managerReloaded: true, mergedBranchDeleted: true };
   });
   register("tui-root-verification", async (ctx) => {
     const permission = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
