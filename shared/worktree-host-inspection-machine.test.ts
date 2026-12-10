@@ -221,6 +221,11 @@ test("directory artifacts return only observation and traversal effects", () => 
   for (const directory of [true, false])
     for (const path of [".git", "ignored", "ignored/sub"])
       assert.equal(accept({ ...base, directory, path }).effect, "skip");
+  assert.equal(accept({ ...base, directory: true, path: "issues" }).effect, "ignored-container");
+  assert.equal(
+    accept({ ...base, directory: true, path: "issues", tracked: ["issues/file"] }).effect,
+    "recurse",
+  );
   assert.equal(accept({ ...base, path: "tracked" }).effect, "skip");
   assert.equal(accept(base).effect, "retain");
   assert.equal(accept({ ...base, directory: true, path: "dir" }).effect, "recurse");
@@ -230,6 +235,31 @@ test("directory artifacts return only observation and traversal effects", () => 
       accept({ ...base, directory: true, bytecodeOnly }).effect,
       bytecodeOnly ? "skip" : "retain",
     );
+});
+test("ignored subtree entries select recursion and retain files or symlinks", () => {
+  assert.equal(
+    accept({ type: "ignored-subtree-entry", directory: true, file: false, symlink: false }).effect,
+    "recurse",
+  );
+  for (const [directory, file, symlink] of [
+    [false, true, false],
+    [false, false, true],
+    [false, false, false],
+  ] as const) {
+    const result = accept({ type: "ignored-subtree-entry", directory, file, symlink });
+    assert.equal(result.effect, "retain");
+    assert.equal(result.flag, false);
+  }
+});
+test("ignored subtree directory decisions preserve files, unrelated empties and errors", () => {
+  const decide = (path: string, ignoredPaths: string[], entries: boolean[], error?: string) =>
+    step(state, { type: "ignored-subtree-directory", path, ignoredPaths, entries, error });
+  assert.equal(decide("issues/plans", ["issues/plans"], []).effect, "skip");
+  assert.equal(decide("issues", ["issues/plans"], [true]).effect, "skip");
+  assert.equal(decide("issues", ["issues/plans"], []).effect, "retain");
+  assert.equal(decide("issues/plans", ["issues/plans"], [false]).effect, "retain");
+  assert.equal(decide("issues", ["issues/plans"], [true, false]).effect, "retain");
+  assert.equal(decide("issues", ["issues/plans"], [], "permission denied").ok, false);
 });
 test("bytecode directories require nonempty cache-only descendants", () => {
   for (const cache of [true, false])

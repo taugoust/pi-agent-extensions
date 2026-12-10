@@ -70,6 +70,53 @@ async function onlyPythonBytecode(directory: string): Promise<boolean> {
     .flag!;
 }
 
+/** Inspects an ignored subtree through reducer-selected recursion and fail-closed observations. */
+async function inspectIgnoredSubtree(
+  directory: string,
+  prefix: string,
+  ignoredPaths: string[],
+): Promise<boolean> {
+  let entries: import("node:fs").Dirent[];
+  try {
+    const info = await fs.lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink())
+      throw new Error("path is not a real directory");
+    entries = await fs.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    return classify({
+      type: "ignored-subtree-directory",
+      path: prefix,
+      ignoredPaths,
+      entries: [],
+      error: String(error),
+    }).flag!;
+  }
+  const children: boolean[] = [];
+  for (const entry of entries) {
+    const observation = classify({
+      type: "ignored-subtree-entry",
+      directory: entry.isDirectory(),
+      file: entry.isFile(),
+      symlink: entry.isSymbolicLink(),
+    });
+    children.push(
+      observation.effect === "recurse"
+        ? await inspectIgnoredSubtree(
+            join(directory, entry.name),
+            `${prefix}/${entry.name}`,
+            ignoredPaths,
+          )
+        : observation.flag!,
+    );
+  }
+  return classify({
+    type: "ignored-subtree-directory",
+    path: prefix,
+    ignoredPaths,
+    entries: children,
+  }).flag!;
+}
+
 export async function worktreeHasActiveUsers(
   path: string,
   excludeCurrentProcess = false,
@@ -338,6 +385,14 @@ export function ownedWorktreeCompletionHost(
             ignored: ignoredPaths,
           };
           let result = decide(event);
+          if (result.effect === "ignored-container") {
+            const allowed = await inspectIgnoredSubtree(
+              join(directory, entry.name),
+              path,
+              ignoredPaths,
+            );
+            result = { ...result, effect: allowed ? "skip" : "retain" };
+          }
           if (result.effect === "bytecode") {
             event.bytecodeOnly = await onlyPythonBytecode(join(directory, entry.name));
             result = decide(event);

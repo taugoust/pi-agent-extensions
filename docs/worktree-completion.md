@@ -66,7 +66,9 @@ identity, branch association/history, release status, current session/idle state
 filesystem inventory. Cleanup refuses main/user worktrees, reused/replaced paths, moved/linked
 checkouts, branches checked out elsewhere, locked/stale registrations, dirty tracked files,
 untracked/ignored files, untracked empty directories, protected index flags and initialized
-submodules. It never uses force removal or accepts an arbitrary caller path.
+submodules. In coordinator cleanup, an ignored directory with no files beneath it does not block,
+even when nested below an unignored directory. Files, symlinks and unrelated untracked empty
+directories still block. Cleanup never uses force removal or accepts an arbitrary caller path.
 
 General `/worktree cleanup` synchronously inspects same-UID Linux processes' current directories and
 open descriptors. Unsupported platforms or inaccessible evidence fail closed, preserving an explicit
@@ -114,9 +116,9 @@ node --experimental-transform-types --test \
 
 The tests cover lifecycle ordering/idempotence, explicit completion, fixed snapshots, actual
 disposable Git checkout/branch deletion, command confirmations, service identity/schema, retained
-evidence, ignored/untracked/empty-directory artifacts, active fixture processes, inaccessible
-process evidence, changed/replaced branches/checkouts, linked paths, late artifacts and post-removal
-persistence failure recovery. Actual-Git tests create all repositories/worktrees under disposable
-temporary directories and restrict the test process inventory to fixture processes via a test-only
-filesystem seam. No production worktree, preserved evidence, live goal, provider or native
-application is modified.
+evidence, ignored/untracked/empty-directory artifacts (including nested empty ignored directories),
+active fixture processes, inaccessible process evidence, changed/replaced branches/checkouts, linked
+paths, late artifacts and post-removal persistence failure recovery. Actual-Git tests create all
+repositories/worktrees under disposable temporary directories and restrict the test process
+inventory to fixture processes via a test-only filesystem seam. No production worktree, preserved
+evidence, live goal, provider or native application is modified.

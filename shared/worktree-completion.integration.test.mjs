@@ -169,7 +169,7 @@ async function fixture(action, branch = "pi/fixture") {
     await git(["config", "user.email", "fixture@example.invalid"], repo);
     await git(["config", "user.name", "Fixture"], repo);
     await fs.writeFile(join(repo, "tracked"), "fixture\n");
-    await fs.writeFile(join(repo, ".gitignore"), "ignored\n");
+    await fs.writeFile(join(repo, ".gitignore"), "ignored\nissues/plans/\n");
     await git(["add", "."], repo);
     await git(["commit", "-m", "fixture"], repo);
     await git(["worktree", "add", "-b", branch, path], repo);
@@ -240,6 +240,39 @@ test(
       assert.ok(await fs.stat(f.repo));
     }),
 );
+test("guarded cleanup ignores a direct empty ignored directory", () =>
+  fixture(async (f) => {
+    await fs.mkdir(join(f.path, "ignored"));
+    await mark(f.host, task, "Reviewed fixture with an empty ignored directory");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+  }));
+test("guarded cleanup ignores nested empty ignored directories", () =>
+  fixture(async (f) => {
+    await fs.mkdir(join(f.path, "ignored", "nested"), { recursive: true });
+    await fs.mkdir(join(f.path, "issues", "plans", "nested"), { recursive: true });
+    await mark(f.host, task, "Reviewed fixture with empty ignored directories");
+    assert.equal((await cleanup(f.host, task)).phase, "cleaned");
+    await assert.rejects(fs.stat(f.path), { code: "ENOENT" });
+  }));
+test("guarded cleanup retains ignored files and symlinks", () =>
+  fixture(async (f) => {
+    await fs.mkdir(join(f.path, "issues", "plans"), { recursive: true });
+    await fs.writeFile(join(f.path, "issues", "plans", "keep"), "preserve\n");
+    await mark(f.host, task, "Reviewed fixture with ignored data");
+    const result = await cleanup(f.host, task);
+    assert.ok(result.blockedReason);
+    assert.equal(await fs.readFile(join(f.path, "issues", "plans", "keep"), "utf8"), "preserve\n");
+  }));
+test("guarded cleanup retains a symlink inside an ignored directory", () =>
+  fixture(async (f) => {
+    await fs.mkdir(join(f.path, "issues", "plans"), { recursive: true });
+    await fs.symlink("missing-target", join(f.path, "issues", "plans", "link"));
+    await mark(f.host, task, "Reviewed fixture with ignored symlink");
+    const result = await cleanup(f.host, task);
+    assert.ok(result.blockedReason);
+    assert.equal(await fs.readlink(join(f.path, "issues", "plans", "link")), "missing-target");
+  }));
 test("completion works with harness and worker in separate linked checkouts", () =>
   fixture(async (f) => {
     const harness = join(f.root, "harness");
