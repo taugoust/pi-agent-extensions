@@ -18,6 +18,7 @@ export type State =
       request: Request;
       borrowedRoot?: OwnedWorktree;
       records: OwnedWorktree[];
+      retainedRecords: OwnedWorktree[];
       selected: OwnedWorktree[];
       remainingCandidates: OwnedWorktree[];
       targets: Map<string, Request["descendants"][number]>;
@@ -37,6 +38,7 @@ export type Event =
   | { type: "validate-record"; record: OwnedWorktree; latest?: OwnedWorktree; auditOnly: boolean }
   | { type: "blocked"; record: OwnedWorktree; reason: string }
   | { type: "removed"; record: OwnedWorktree }
+  | { type: "retained-root"; record: OwnedWorktree; reason: string; exists: boolean }
   | { type: "default-safety"; record: OwnedWorktree }
   | {
       type: "missing-target-inspection";
@@ -107,7 +109,8 @@ function reconciliationScope(
     (row) =>
       (owners.has(row.ownerSessionId) ||
         (!!state.request.root && key(row) === key(state.request.root))) &&
-      !state.report.retainedParentWorktrees.some((retained) => same(retained, row)),
+      !state.report.retainedParentWorktrees.some((retained) => same(retained, row)) &&
+      !state.retainedRecords.some((retained) => sameIdentity(retained, row)),
   );
 }
 const reject = (error: string): Result => ({ ok: false, error });
@@ -258,6 +261,7 @@ export function step(state: State, event: Event): Result {
         missingTargetCandidates,
         missingTargetReconciled: new Set(),
         records,
+        retainedRecords: [],
         selected,
         report,
         remainingCandidates: mismatch && rootCandidate ? [...selected, rootCandidate] : selected,
@@ -324,6 +328,27 @@ export function step(state: State, event: Event): Result {
     remainingWorktrees: [...state.report.remainingWorktrees],
   };
   const next = { ...state, report };
+  if (event.type === "retained-root") {
+    if (
+      !state.request.root ||
+      !same(event.record, state.request.root) ||
+      !state.records.some((record) => sameIdentity(record, event.record))
+    )
+      return reject("Only the authenticated root record may be retained by merged reap policy");
+    if (state.retainedRecords.some((record) => sameIdentity(record, event.record)))
+      return { ok: true, state };
+    report.retainedWorktrees ??= [];
+    report.retainedWorktrees.push({ ...identity(event.record), reason: event.reason });
+    if (event.exists) {
+      if (!report.remaining.includes(event.record.path)) report.remaining.push(event.record.path);
+      if (!report.remainingWorktrees.some((row) => same(row, event.record)))
+        report.remainingWorktrees.push(identity(event.record));
+    }
+    return {
+      ok: true,
+      state: { ...next, retainedRecords: [...state.retainedRecords, event.record] },
+    };
+  }
   if (event.type === "validate-record") {
     if (!event.latest || !sameIdentity(event.record, event.latest))
       return reject("Owned registry identity changed");

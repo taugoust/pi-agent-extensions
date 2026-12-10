@@ -18,6 +18,11 @@ import {
   type CompletionSafety,
   type WorktreeReapHost,
 } from "./worktree-completion-host.ts";
+import { decideMergedWorktreeReap, type MergedReapDecision } from "./merged-worktree-reap.ts";
+import {
+  initial as initialMergedReap,
+  step as mergedReapStep,
+} from "./merged-worktree-reap-machine.ts";
 
 export type ReapTarget = {
   ownerSessionId: string;
@@ -38,6 +43,8 @@ export type WorktreeReapRequest = {
     safety?: CompletionSafety;
     managedWorktreeActivity?: (path: string) => Promise<boolean>;
   };
+  /** Apply dirty/merge cleanup policy to this authenticated root without narrowing descendants. */
+  mergedRootPolicy?: boolean;
   /** Explicit request to remove a borrowed physical root rather than release its attachment. */
   cleanupBorrowedRoot?: boolean;
   force?: boolean;
@@ -75,7 +82,8 @@ export class WorktreeReapError extends Error {
 }
 type ReapHost = WorktreeReapHost;
 
-/** Authenticated exact-record cleanup. Never marks completion or deletes branches. */
+/** Authenticated exact-record cleanup. Never marks completion. Branch removal is limited to the
+ * reducer-authorized clean merged worker root path. */
 export async function reapOwnedWorktrees(
   host: ReapHost,
   request: WorktreeReapRequest,
@@ -87,6 +95,12 @@ export async function reapOwnedWorktrees(
 ): Promise<ReapReport> {
   const supplied = maybeRequest ?? (first as WorktreeReapRequest);
   const { context: _context, ...input } = supplied;
+  let mergedPolicy = mergedReapStep(initialMergedReap(), {
+    type: "start",
+    force: supplied.force === true,
+    applyMergedRoot: supplied.mergedRootPolicy === true,
+  });
+  if (!mergedPolicy.ok) throw new Error(mergedPolicy.error);
   let plan: PlanState = initialPlan(input);
   function dispatch(event: PlanEvent) {
     const result = planStep(plan, event);
@@ -231,6 +245,61 @@ export async function reapOwnedWorktrees(
     await collectRemaining(remainingCandidates);
     throw reportError(report());
   }
+  const rootRecord = request.mergedRootPolicy
+    ? selected.find(
+        (record) =>
+          request.root &&
+          record.ownerSessionId === request.root.ownerSessionId &&
+          record.taskId === request.root.taskId &&
+          record.childId === request.root.childId,
+      )
+    : undefined;
+  if (request.mergedRootPolicy && !rootRecord) {
+    mergedPolicy = mergedReapStep(mergedPolicy.state, { type: "missing-root-record" });
+    if (!mergedPolicy.ok) throw new Error(mergedPolicy.error);
+    throw new WorktreeReapError(mergedPolicy.state.reason!, {
+      ...report(),
+      blocked: [
+        ...report().blocked,
+        {
+          ownerSessionId: request.root?.ownerSessionId ?? request.actorSessionId,
+          taskId: request.root?.taskId ?? "unknown",
+          childId: request.root?.childId ?? "unknown",
+          path: "unknown",
+          reason: mergedPolicy.state.reason!,
+        },
+      ],
+    });
+  }
+  if (request.mergedRootPolicy && rootRecord) {
+    let preflight: MergedReapDecision | undefined;
+    await serialized(rootRecord.ownerSessionId, rootRecord.taskId, async () => {
+      const latest = (await ownedWorktrees(rootRecord.ownerSessionId)).find(
+        (row) => row.taskId === rootRecord.taskId,
+      );
+      const root = dispatch({
+        type: "validate-record",
+        record: rootRecord,
+        latest,
+        auditOnly: false,
+      }).root!;
+      const inspection = await host.inspectForReap(
+        rootRecord.taskId,
+        root,
+        rootRecord.ownerSessionId,
+      );
+      preflight = await decideMergedWorktreeReap(host, latest!, false, inspection);
+    });
+    if (preflight?.decision === "refuse") {
+      dispatch({
+        type: "blocked",
+        record: rootRecord,
+        reason: preflight.reason ?? "Worktree cleanup was refused",
+      });
+      await collectRemaining(selected);
+      throw reportError(report());
+    }
+  }
   for (let index = 0; index < selected.length; index++) {
     const record = selected[index];
     try {
@@ -240,9 +309,34 @@ export async function reapOwnedWorktrees(
         );
         const root = dispatch({ type: "validate-record", record, latest, auditOnly: false }).root!;
         let machine = initial(latest!, root);
+        const inspection = await inspectRecord(record, root);
+        const mergedDecision =
+          request.mergedRootPolicy && root
+            ? await decideMergedWorktreeReap(host, latest!, false, inspection)
+            : undefined;
+        if (mergedDecision?.decision === "refuse")
+          throw new Error(mergedDecision.reason ?? "Worktree cleanup was refused");
+        if (mergedDecision?.decision === "retain") {
+          mergedPolicy = mergedReapStep(mergedDecision, { type: "retained-reported" });
+          if (!mergedPolicy.ok) throw new Error(mergedPolicy.error);
+          dispatch({
+            type: "retained-root",
+            record,
+            reason: mergedPolicy.state.reason ?? "Worktree retained",
+            exists: inspection.worktreeExists,
+          });
+          return;
+        }
+        if (
+          mergedDecision &&
+          mergedDecision.decision !== "remove" &&
+          mergedDecision.decision !== "retry-branch" &&
+          mergedDecision.decision !== "done"
+        )
+          throw new Error("Merged worktree cleanup did not authorize removal");
         let event: Event = {
           type: "inspected",
-          inspection: await inspectRecord(record, root),
+          inspection,
           requestedAt: new Date().toISOString(),
         };
         for (;;) {
@@ -269,9 +363,20 @@ export async function reapOwnedWorktrees(
               root,
               record.ownerSessionId,
               machine.marker!.branchIdentity,
+              mergedDecision?.decision === "remove",
             );
             event = { type: "removed" };
           }
+        }
+        if (mergedDecision?.decision === "remove" || mergedDecision?.decision === "retry-branch") {
+          if (!machine.marker?.branchIdentity)
+            throw new Error("Branch identity is unavailable after worktree cleanup");
+          await host.deleteBranchForReap(
+            record.taskId,
+            machine.marker.branchOid,
+            machine.marker.branchIdentity,
+            record.ownerSessionId,
+          );
         }
         dispatch({ type: "removed", record });
       });

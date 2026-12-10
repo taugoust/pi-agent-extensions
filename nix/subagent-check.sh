@@ -281,6 +281,7 @@ runtimeTests=(
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts
   subagent/native-lifecycle-machine.test.ts
+  subagent/native-reap-policy-machine.test.ts
   subagent/native-lifecycle-control-machine.test.ts
   subagent/native-lifecycle-publication-machine.test.ts
   subagent/native-lifecycle-goal-machine.test.ts

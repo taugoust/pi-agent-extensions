@@ -2680,11 +2680,11 @@ function subagentParams() {
     cleanup_worktree: Type.Optional(
       Type.Boolean({
         description:
-          "reap only: explicitly request guarded worktree cleanup in the same " +
-          "operation for the current owner's native managed worker, including an " +
-          "already-reaped retained worker. Omitted/false retains ordinary workers' " +
-          "trees. Cannot disable mandatory coordinator cleanup. Dirty, shared or " +
-          "active worktrees block closure. force audits leftovers rather than deleting them.",
+          "reap only: explicitly request guarded cleanup across owned descendant worktrees, " +
+          "including retained already-reaped native workers. Every owned root follows dirty " +
+          "and merge checks. Clean merged roots are removed by default, while clean unmerged " +
+          "roots are kept and reported. Cannot disable mandatory coordinator cleanup. " +
+          "force audits leftovers and never deletes worktrees or branches.",
       }),
     ),
     force: Type.Optional(

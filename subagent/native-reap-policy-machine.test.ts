@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { refusalNotice, reapOutcome, step } from "./native-reap-policy-machine.ts";
+
+const policy = (patch: Partial<Parameters<typeof step>[0]> = {}) =>
+  step({
+    type: "worktreePolicy",
+    superseded: false,
+    hasOwnWorktree: true,
+    borrowedWorktree: false,
+    cleanupRequested: false,
+    cleanupConfigured: false,
+    ...patch,
+  }).decision;
+
+test("owned worktree gets merged cleanup without dropping descendant scope", () => {
+  assert.deepEqual(policy(), { cleanup: true, mergedRootPolicy: true });
+});
+
+test("automatic dirty reap refusal notifies the parent and keeps the worker listed", () => {
+  const outcome = reapOutcome({
+    type: "reapOutcome",
+    automatic: true,
+    refused: true,
+    workerReaped: false,
+  }).decision;
+  assert.deepEqual(outcome, { notifyRefusal: true, keepWorkerListed: true });
+  const notice = refusalNotice({
+    type: "reapRefusalNotice",
+    id: "terminal",
+    jobId: "job",
+    childId: "child",
+    displayName: "worker",
+    state: "completed",
+    reason: "worktree/partial.ts",
+    workerReaped: false,
+  });
+  assert.equal(notice?.id, "terminal:reap-refusal");
+  assert.match(notice?.message ?? "", /worktree\/partial\.ts/);
+  assert.deepEqual(
+    reapOutcome({
+      type: "reapOutcome",
+      automatic: true,
+      refused: true,
+      workerReaped: true,
+    }).decision,
+    { notifyRefusal: false, keepWorkerListed: false },
+  );
+});
+
+test("borrowed roots stay distinct while configured and explicit cleanup keep merge guards", () => {
+  assert.deepEqual(policy({ borrowedWorktree: true }), {
+    cleanup: false,
+    mergedRootPolicy: false,
+  });
+  assert.deepEqual(policy({ superseded: true }), {
+    cleanup: false,
+    mergedRootPolicy: false,
+  });
+  assert.deepEqual(policy({ cleanupConfigured: true }), {
+    cleanup: true,
+    mergedRootPolicy: true,
+  });
+  assert.deepEqual(policy({ cleanupRequested: true }), {
+    cleanup: true,
+    mergedRootPolicy: true,
+  });
+});

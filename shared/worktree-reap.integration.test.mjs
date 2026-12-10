@@ -227,6 +227,323 @@ test("authenticated idle coordinator can reap its own current root checkout", as
       process.chdir(originalCwd);
     }
   }));
+test("clean merged root reap removes its checkout and guarded local branch", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    const request = req(records, { mergedRootPolicy: true });
+    const report = await reapOwnedWorktrees(request);
+    assert.equal(report.removed.length, 3);
+    assert.ok(report.removed.includes(target.path));
+    for (const descendant of records.slice(1, 3)) {
+      await assert.rejects(fs.lstat(descendant.path), { code: "ENOENT" });
+      assert.ok(
+        (await git(["rev-parse", `refs/heads/${descendant.branch}`], descendant.repo)).trim(),
+      );
+    }
+    await assert.rejects(fs.lstat(target.path), { code: "ENOENT" });
+    await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
+  }));
+
+test("recorded exact PR head ancestry permits a squash-style merged branch reap", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await git(["update-ref", "refs/remotes/origin/main", target.baseCommit], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    await saveOwnedWorktree({
+      ...target,
+      completion: {
+        version: 1,
+        taskId: target.taskId,
+        ownerSessionId: target.ownerSessionId,
+        decidedBySessionId: actor,
+        reason: "PR merged",
+        completedAt: new Date().toISOString(),
+        branchOid: target.unmergedOid,
+        branchName: target.branch,
+        phase: "marked",
+        mergedPr: {
+          goalId: "fixture-goal",
+          ref: "example.invalid/org/repo#1",
+          repository: "example.invalid/org/repo",
+          branch: target.branch,
+          head: target.unmergedOid,
+        },
+      },
+    });
+    const report = await reapOwnedWorktrees(req(records, { mergedRootPolicy: true }));
+    assert.ok(report.removed.includes(target.path));
+    await assert.rejects(fs.lstat(target.path), { code: "ENOENT" });
+    await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
+  }));
+
+test("marked Goal completion reconciles an already removed registered checkout and ref", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    const completed = {
+      ...target,
+      released: true,
+      completion: {
+        version: 1,
+        taskId: target.taskId,
+        ownerSessionId: target.ownerSessionId,
+        decidedBySessionId: actor,
+        reason: "PR merged",
+        completedAt: new Date().toISOString(),
+        branchOid: target.baseCommit,
+        branchName: target.branch,
+        phase: "marked",
+        mergedPr: {
+          goalId: "fixture-goal",
+          ref: "example.invalid/org/repo#2",
+          repository: "example.invalid/org/repo",
+          branch: target.branch,
+          head: target.baseCommit,
+        },
+      },
+    };
+    await git(["worktree", "remove", target.path], target.repo);
+    await git(["update-ref", "-d", `refs/heads/${target.branch}`, target.baseCommit], target.repo);
+    await saveOwnedWorktree(completed);
+    const report = await reapOwnedWorktrees(req(records, { mergedRootPolicy: true }));
+    assert.equal(report.blocked.length, 0);
+    assert.ok(report.removed.includes(target.path));
+    const saved = (await ownedWorktrees(target.ownerSessionId)).find(
+      (row) => row.taskId === target.taskId,
+    );
+    assert.equal(saved.reap?.phase, "cleaned");
+  }));
+
+test("clean unmerged root reap retains and reports its checkout", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await git(["update-ref", "refs/remotes/origin/main", target.baseCommit], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    const request = req(records, { mergedRootPolicy: true });
+    const report = await reapOwnedWorktrees(request);
+    assert.equal(report.retainedWorktrees?.[0]?.path, target.path);
+    assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+    assert.equal(
+      (await git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo)).trim()
+        .length > 0,
+      true,
+    );
+  }));
+
+test("active or retained descendant blocks owned-root cleanup", async () => {
+  for (const blocker of ["active", "retained"]) {
+    await fixture(async (_root, records) => {
+      const target = records[0];
+      const descendant = records[1];
+      await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+      await git(
+        ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+        target.repo,
+      );
+      const request = req(records, {
+        mergedRootPolicy: true,
+        context: {
+          ...req(records).context,
+          safety: async (record) => ({
+            active: blocker === "active" && record.taskId === descendant.taskId,
+            retained: blocker === "retained" && record.taskId === descendant.taskId,
+          }),
+        },
+      });
+      await assert.rejects(reapOwnedWorktrees(request), (error) => {
+        assert.ok(error.report.blocked.some((row) => row.taskId === descendant.taskId));
+        return true;
+      });
+      assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+      assert.equal(
+        (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+        target.unmergedOid,
+      );
+    });
+  }
+});
+
+test("dirty default reap refuses without removing changed files", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    const changed = join(target.path, "partial-change.txt");
+    await fs.writeFile(changed, "keep me\n");
+    const request = req(records, { mergedRootPolicy: true });
+    await assert.rejects(reapOwnedWorktrees(request), (error) => {
+      assert.match(error.message, /partial-change\.txt/);
+      return true;
+    });
+    assert.equal(await fs.readFile(changed, "utf8"), "keep me\n");
+    assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+  }));
+
+test("explicit reap refuses dirty worktree even without cleanup_worktree", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    const changed = join(target.path, "partial-change.txt");
+    await fs.writeFile(changed, "keep me\n");
+    const request = req(records);
+    await assert.rejects(reapOwnedWorktrees(request), (error) => {
+      assert.match(error.message, /partial-change\.txt/);
+      return true;
+    });
+    assert.equal(await fs.readFile(changed, "utf8"), "keep me\n");
+    assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+  }));
+
+test("force reap audits dirty worktree and preserves its changed files", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    const changed = join(target.path, "partial-change.txt");
+    await fs.writeFile(changed, "keep me\n");
+    const request = req(records, {
+      mergedRootPolicy: true,
+      force: true,
+      reason: "Preserve the worker's partial work",
+    });
+    const report = await reapOwnedWorktrees(request);
+    assert.equal(report.audited, true);
+    const audited = (await ownedWorktrees(target.ownerSessionId)).find(
+      (row) => row.taskId === target.taskId,
+    );
+    assert.equal(audited.reapAudits?.length, 1);
+    assert.equal(audited.reapAudits[0].path, target.path);
+    assert.equal(await fs.readFile(changed, "utf8"), "keep me\n");
+    assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+  }));
+
+test("base moving during checkout-removal authorization preserves the owned worktree", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    const request = req(records, { mergedRootPolicy: true });
+    let moveBase = true;
+    const permissionGuard = async () => {
+      if (!moveBase) return;
+      moveBase = false;
+      await git(["update-ref", "refs/remotes/origin/main", target.baseCommit], target.repo);
+    };
+    const host = ownedWorktreeCompletionHost(
+      { ...request.context, sessionManager: { getSessionId: () => actor } },
+      request.context.safety,
+      undefined,
+      undefined,
+      request.root,
+      request.descendants,
+      request.ownedSessionIds,
+      undefined,
+      permissionGuard,
+    );
+    await assert.rejects(reapOwnedWorktrees(host, request));
+    assert.equal((await fs.lstat(target.path)).isDirectory(), true);
+    assert.equal(
+      (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+      target.unmergedOid,
+    );
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    const report = await reapOwnedWorktrees(host, request);
+    assert.equal(report.blocked.length, 0);
+    await assert.rejects(fs.lstat(target.path), { code: "ENOENT" });
+  }));
+
+test("base moving during branch-delete authorization preserves branch for retry", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    const request = req(records, { mergedRootPolicy: true });
+    let moveBase = true;
+    const permissionGuard = async () => {
+      if (!moveBase) return;
+      moveBase = false;
+      await git(["update-ref", "refs/remotes/origin/main", target.baseCommit], target.repo);
+    };
+    const host = ownedWorktreeCompletionHost(
+      { ...request.context, sessionManager: { getSessionId: () => actor } },
+      request.context.safety,
+      undefined,
+      undefined,
+      request.root,
+      request.descendants,
+      request.ownedSessionIds,
+      undefined,
+      permissionGuard,
+    );
+    await assert.rejects(reapOwnedWorktrees(host, request));
+    assert.equal(await exists(target.path), false);
+    assert.equal(
+      (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+      target.unmergedOid,
+    );
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    const report = await reapOwnedWorktrees(host, request);
+    assert.equal(report.blocked.length, 0);
+    await assert.rejects(git(["show-ref", "--verify", `refs/heads/${target.branch}`], target.repo));
+  }));
+
+test("post-removal branch failure retries safely after branch identity changes", async () =>
+  fixture(async (_root, records) => {
+    const target = records[0];
+    await git(["update-ref", "refs/remotes/origin/main", target.unmergedOid], target.repo);
+    await git(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      target.repo,
+    );
+    const request = req(records, { mergedRootPolicy: true });
+    const host = ownedWorktreeReapHost(
+      { ...request.context, sessionManager: { getSessionId: () => actor } },
+      request.context.safety,
+      undefined,
+      undefined,
+      request.root,
+      request.descendants,
+      request.ownedSessionIds,
+    );
+    const deleteBranch = host.deleteBranchForReap;
+    host.deleteBranchForReap = async () => {
+      throw new Error("fixture branch deletion failure");
+    };
+    await assert.rejects(reapOwnedWorktrees(host, request));
+    assert.equal(await exists(target.path), false);
+    assert.equal(
+      (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+      target.unmergedOid,
+    );
+    await git(["update-ref", `refs/heads/${target.branch}`, target.baseCommit], target.repo);
+    host.deleteBranchForReap = deleteBranch;
+    await assert.rejects(reapOwnedWorktrees(host, request));
+    assert.equal(
+      (await git(["rev-parse", `refs/heads/${target.branch}`], target.repo)).trim(),
+      target.baseCommit,
+    );
+  }));
+
+async function exists(path) {
+  try {
+    await fs.lstat(path);
+    return true;
+  } catch (error) {
+    return error.code !== "ENOENT";
+  }
+}
+
 test("reap preserves a separate linked harness checkout", async () =>
   fixture(async (root, records) => {
     const harness = join(root, "harness");

@@ -620,6 +620,38 @@ test("remaining paths and worktree identities aggregate separately", () => {
   assert.deepEqual(pathsOnly.report.remainingWorktrees, state.report.remainingWorktrees);
 });
 
+test("retained root reconciliation excludes only its exact identity and keeps descendants", () => {
+  const root = record("root-owner", "root-task", "root-child");
+  const descendant = record("worker-owner", "worker-task", "worker-child");
+  const changedRoot = { ...root, branch: "replacement-branch" };
+  const request = makeRequest({
+    root: { ownerSessionId: root.ownerSessionId, taskId: root.taskId, childId: root.childId },
+    descendants: [
+      {
+        ownerSessionId: descendant.ownerSessionId,
+        taskId: descendant.taskId,
+        childId: descendant.childId,
+        reaped: true,
+      },
+    ],
+  });
+  const state = planned(request, [root, descendant]);
+  const retained = advance(state, {
+    type: "retained-root",
+    record: root,
+    reason: "kept",
+    exists: true,
+  });
+  assert.equal(retained.report.retainedWorktrees?.[0]?.path, root.path);
+  const scoped = step(retained, {
+    type: "reconcile-scope",
+    inventory: [root, descendant, changedRoot],
+  });
+  assert.equal(scoped.ok, true);
+  if (!scoped.ok) throw new Error(scoped.error);
+  assert.deepEqual(scoped.scope, [descendant, changedRoot]);
+});
+
 test("reconciliation blocks changed or remaining worktrees except in audit mode", () => {
   const known = record("worker-owner", "known");
   const changed = record("worker-owner", "new", "new-child", "/opaque/new");

@@ -371,6 +371,12 @@ export default function rootTest(pi: ExtensionAPI) {
     await worktreeGit(["config", "user.name", "Fixture"], repo);
     await worktreeGit(["add", "."], repo);
     await worktreeGit(["commit", "-m", "offline fixture"], repo);
+    const baseOid = (await worktreeGit(["rev-parse", "HEAD"], repo)).trim();
+    await worktreeGit(["update-ref", "refs/remotes/origin/main", baseOid], repo);
+    await worktreeGit(
+      ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      repo,
+    );
     await writeFile(
       join(getAgentDir(), "pi-worktree.json"),
       JSON.stringify({ worktreeRoot: join(dirname(output), "automatic-worktrees") }),
@@ -418,7 +424,9 @@ export default function rootTest(pi: ExtensionAPI) {
       assert.ok((await lstat(records[0].path)).isDirectory());
       await execute(ctx, { operation: "reap", job_id: launched.details.job_id });
       await assert.rejects(lstat(records[0].path), { code: "ENOENT" });
-      assert.ok((await worktreeGit(["rev-parse", records[0].branch], repo)).trim());
+      await assert.rejects(
+        worktreeGit(["rev-parse", "--verify", `refs/heads/${records[0].branch}`], repo),
+      );
     }
     const optional = await execute(ctx, {
       task: "Ordinary optional cleanup fixture",
@@ -429,13 +437,17 @@ export default function rootTest(pi: ExtensionAPI) {
       acceptance: ["Explicit parent cleanup removes the isolated ordinary worker checkout"],
     });
     const optionalGroup = await wait(ctx, optional.details.job_id),
-      optionalPath = optionalGroup.children[0].worktree.path;
+      optionalPath = optionalGroup.children[0].worktree.path,
+      optionalBranch = optionalGroup.children[0].worktree.branch;
     await execute(ctx, {
       operation: "reap",
       job_id: optional.details.job_id,
       cleanup_worktree: true,
     });
     await assert.rejects(lstat(optionalPath), { code: "ENOENT" });
+    await assert.rejects(
+      worktreeGit(["rev-parse", "--verify", `refs/heads/${optionalBranch}`], repo),
+    );
     assert.equal(await worktreeGit(["status", "--porcelain"], repo), "");
     assert.equal((await worktreeGit(["branch", "--show-current"], repo)).trim(), "main");
     return {

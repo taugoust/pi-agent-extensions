@@ -106,6 +106,7 @@ export type Event =
         | "remainingPaths"
         | "identityChanged"
         | "worktreeExists"
+        | "registeredWorktree"
         | "branchOid"
         | "branchIdentity"
         | "branchFsType"
@@ -128,6 +129,7 @@ export type Result =
       task?: ReadonlySubagentTask;
       cursor?: string;
       flag?: boolean;
+      registered?: boolean;
       repository?: string;
       remaining?: string[];
       ignored?: string[];
@@ -209,6 +211,7 @@ export function step(state: State, event: Event): Result {
       const { record: r, trees, exists } = event;
       const own = trees.find((t) => t.path === r.path);
       return accept({
+        registered: !!own,
         flag:
           (exists
             ? !own ||
