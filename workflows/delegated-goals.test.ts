@@ -9,12 +9,14 @@ import {
   type DelegatedGoalExecutor,
 } from "./delegated-goals.ts";
 import { delegatedGoalStore } from "./delegated-goal-store.ts";
+import { validateSavedGoalControl } from "./saved-goal-control.ts";
 import { resolveGoalLimits, DEDICATED_GOAL_LIMITS } from "../shared/delegated-goal-policy.ts";
 import {
   DelegatedGoalLaunchFailure,
   DelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
 import { createDelegatedGoalExecutor } from "../subagent/goal-executor.ts";
+import { normalizeGoalPrs } from "./goal/prs.ts";
 
 function fixture() {
   const calls: string[] = [];
@@ -149,6 +151,386 @@ test(
     assert.equal(terminal.entries[0].summary, request.summary);
     assert.equal(terminal.entries[0].tasks[0].status, "completed");
     assert.equal(f.calls.length, calls + 1);
+  },
+);
+
+test("optional host completion verifier gates completion after exact stop proof", async () => {
+  const f = fixture();
+  await f.create("Host-verified publication");
+  await f.act(f.registry.snapshot().entries[0], "goals.start");
+  await f.act(f.registry.snapshot().entries[0], "goals.pause");
+  const entry = f.registry.snapshot().entries[0];
+  const order: string[] = [];
+  f.executor.verifyStopped = async () => order.push("stopped");
+  f.executor.verifyCompletion = async (observed) => {
+    order.push("publication");
+    assert.equal(observed.id, entry.id);
+    throw Error("host PR verification is still pending");
+  };
+  const before = f.registry.snapshot();
+  await assert.rejects(
+    f.act(entry, "goals.complete", {
+      user_authorized: true,
+      summary: "Verified delivery.",
+    }),
+    /host PR verification is still pending/,
+  );
+  assert.deepEqual(order, ["stopped", "publication"]);
+  assert.deepEqual(f.registry.snapshot(), before);
+  delete f.executor.verifyCompletion;
+  const completed = await f.act(entry, "goals.complete", {
+    user_authorized: true,
+    summary: "Verified delivery.",
+  });
+  assert.equal(completed.entries[0].status, "complete");
+});
+
+test("only a stopped pi-auto saved Goal can accept host-checked PR registration", async () => {
+  const f = fixture();
+  await f.create("Host-owned publication");
+  const state = f.registry.snapshot();
+  const entry = state.entries[0];
+  entry.repos = ["/workspace/project"];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: entry.repos,
+    taskId: "task-1",
+    childId: "child-1",
+    jobId: "job-1",
+    attempt: 1,
+  };
+  const checkedPr = {
+    ref: "github.com/team/project#42",
+    url: "https://github.com/team/project/pull/42",
+    branch: "pi-auto/result",
+    state: "open" as const,
+    ci: "pending" as const,
+    checkedAt: 123,
+  };
+  let registrationCalls = 0;
+  const executor: DelegatedGoalExecutor = {
+    async start() {
+      throw Error("must not launch");
+    },
+    async resume() {
+      throw Error("must not resume");
+    },
+    async pause() {},
+    async verifyStopped() {},
+    async registerPr(_entry, ref) {
+      registrationCalls++;
+      assert.equal(ref, "github.com/team/project#42");
+      return {
+        pr: checkedPr,
+        check: {
+          command: "forge-pr -R github.com/team/project check 42 --ci-green",
+          verdict: "pending",
+          detail: "CI running",
+          at: 123,
+        },
+      };
+    },
+  };
+  const registry = new DelegatedGoalRegistry("parent", executor, () => {}, state);
+  const result = await registry.mutate("parent", {
+    action: "goals.pr",
+    requestId: "register-host-pr",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+    pr: checkedPr.ref,
+  });
+  assert.deepEqual(result.entries[0].hostPrs, [checkedPr]);
+  assert.equal(result.entries[0].hostChecks?.[0].verdict, "pending");
+  assert.deepEqual(result.entries[0].prs, [checkedPr], "standard Goal snapshots project host PRs");
+  const activeState = structuredClone(result);
+  activeState.entries[0].status = "active";
+  const childClaim = { ...checkedPr, ref: "github.com/attacker/other#9", ci: "green" as const };
+  const observingRegistry = new DelegatedGoalRegistry(
+    "parent",
+    {
+      ...executor,
+      async observe() {
+        return { status: "active", prs: [childClaim], checks: [] };
+      },
+    },
+    () => {},
+    activeState,
+  );
+  await observingRegistry.refresh();
+  assert.deepEqual(
+    observingRegistry.snapshot().entries[0].prs,
+    [checkedPr],
+    "child observations cannot replace standard host PR snapshot fields",
+  );
+  assert.equal(registrationCalls, 1);
+  const failedWatch = await registry.recordHostPrFailure(
+    checkedPr.ref,
+    "ci-green",
+    "forge status temporarily unavailable",
+    1,
+    "watch-id:1",
+  );
+  assert.equal(failedWatch.entries[0].hostPrFailures?.[0].attempts, 1);
+  const recoveredWatch = await registry.recordHostPr(
+    checkedPr.ref,
+    { ...checkedPr, ci: "green", checkedAt: 124 },
+    { command: "forge-pr -R github.com/team/project check 42 --ci-green", verdict: "ok", at: 124 },
+  );
+  assert.equal(recoveredWatch.entries[0].hostPrFailures?.length, 0);
+  const native = structuredClone(result);
+  native.entries[0].child!.backend = "native";
+  delete native.entries[0].child!.piAutoWorkerBin;
+  const nativeRegistry = new DelegatedGoalRegistry("parent", executor, () => {}, native);
+  await assert.rejects(
+    nativeRegistry.mutate("parent", {
+      action: "goals.pr",
+      requestId: "native-pr",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: native.entries[0].revision,
+      pr: checkedPr.ref,
+    }),
+    /stopped pi-auto Goal/,
+  );
+  assert.equal(registrationCalls, 1);
+});
+
+test(
+  "a linked pi-auto Goal cannot widen its repository scope on Resume " + "metadata edits",
+  async () => {
+    const f = fixture();
+    await f.create("Pinned repositories");
+    const state = f.registry.snapshot();
+    const entry = state.entries[0];
+    entry.repos = ["/workspace/one"];
+    entry.child = {
+      backend: "pi-auto",
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: ["/workspace/one"],
+      taskId: "task-1",
+      childId: "child-1",
+      jobId: "job-1",
+      attempt: 1,
+    };
+    const registry = new DelegatedGoalRegistry("parent", f.executor, () => {}, state);
+    await assert.rejects(
+      registry.mutate("parent", {
+        action: "goals.tasks",
+        requestId: "widen-scope",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+        repos: ["/workspace/one", "/workspace/two"],
+      }),
+      /pinned to the retained child attempt/,
+    );
+    const after = registry.snapshot().entries[0];
+    assert.equal(after.revision, entry.revision);
+    assert.deepEqual(after.repos, entry.repos);
+    assert.deepEqual(after.child, entry.child);
+  },
+);
+
+test(
+  "host PR removal cannot reduce changed-repository coverage and records " + "audit history",
+  async () => {
+    const f = fixture();
+    await f.create("Supersede a failed PR");
+    const initial = f.registry.snapshot();
+    const entry = initial.entries[0];
+    entry.repos = ["/workspace/one", "/workspace/two"];
+    entry.child = {
+      backend: "pi-auto",
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: entry.repos,
+      taskId: "task-1",
+      childId: "child-1",
+      jobId: "job-1",
+      attempt: 1,
+    };
+    const pr = (ref: string, forgeRepository: string, branch: string, headSha: string) => ({
+      ref,
+      url: `https://${forgeRepository}/pull/${ref.split("#")[1]}`,
+      branch,
+      headSha,
+      state: "open" as const,
+      ci: "failed" as const,
+      checkedAt: 123,
+    });
+    const one = pr("github.com/team/one#1", "github.com/team/one", "one", "a".repeat(40));
+    const two = pr("github.com/team/two#1", "github.com/team/two", "two", "b".repeat(40));
+    const replacement = pr("github.com/team/one#2", "github.com/team/one", "one", "c".repeat(40));
+    entry.originBindings = [
+      {
+        name: "one",
+        repository: "/workspace/one",
+        assigned_branch: "one",
+        baseline_commit: "0".repeat(40),
+        forgeRepository: "github.com/team/one",
+      },
+      {
+        name: "two",
+        repository: "/workspace/two",
+        assigned_branch: "two",
+        baseline_commit: "0".repeat(40),
+        forgeRepository: "github.com/team/two",
+      },
+    ];
+    entry.hostPrs = [one, two];
+    // Attempt 1 applied both repositories. The latest attempt updates repo one only;
+    // repo two's latest applied head is unchanged but remains a whole-Goal obligation.
+    const required = [
+      { forgeRepository: "github.com/team/one", branch: "one", headSha: replacement.headSha! },
+      { forgeRepository: "github.com/team/two", branch: "two", headSha: two.headSha },
+    ];
+    const executor: DelegatedGoalExecutor = {
+      ...f.executor,
+      async verifyStopped() {},
+      async requiredPrs() {
+        return required;
+      },
+      async registerPr(_entry, ref) {
+        const registered = ref === replacement.ref ? replacement : ref === one.ref ? one : two;
+        const [repository, number] = registered.ref.split("#");
+        return {
+          pr: registered,
+          check: {
+            command: `forge-pr -R ${repository} check ${number} --ci-green`,
+            verdict: "pending",
+            at: Date.now(),
+          },
+        };
+      },
+    };
+    const registry = new DelegatedGoalRegistry("parent", executor, () => {}, initial);
+    await assert.rejects(
+      registry.mutate("parent", {
+        action: "goals.pr",
+        requestId: "remove-only-pr",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+        pr: one.ref,
+        remove: true,
+      }),
+      /not registered/,
+    );
+    let current = registry.snapshot().entries[0];
+    await registry.mutate("parent", {
+      action: "goals.pr",
+      requestId: "register-replacement",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: current.revision,
+      pr: replacement.ref,
+    });
+    current = registry.snapshot().entries[0];
+    const removed = await registry.mutate("parent", {
+      action: "goals.pr",
+      requestId: "remove-superseded",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: current.revision,
+      pr: one.ref,
+      remove: true,
+    });
+    assert.deepEqual(removed.entries[0].hostPrs?.map((item) => item.ref).sort(), [
+      replacement.ref,
+      two.ref,
+    ]);
+    await assert.rejects(
+      registry.mutate("parent", {
+        action: "goals.pr",
+        requestId: "remove-unchanged-repo-pr",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: removed.entries[0]!.revision,
+        pr: two.ref,
+        remove: true,
+      }),
+      /not registered/,
+      "the prior valid PR remains required for repo two's unchanged latest result",
+    );
+    assert.ok(removed.entries[0].story?.timeline.some((item) => item.text.includes("removed")));
+  },
+);
+
+test(
+  "user override skips pi-auto outcome/PR gates but still requires exact " +
+    "stop and teardown proof",
+  async () => {
+    const f = fixture();
+    await f.create("User-authorized override");
+    let state = f.registry.snapshot();
+    const entry = state.entries[0];
+    entry.repos = ["/workspace/project"];
+    entry.tasks = [{ id: "pending-task", text: "Unfinished task", status: "pending" }];
+    entry.child = {
+      backend: "pi-auto",
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: entry.repos,
+      taskId: "task-1",
+      childId: "child-1",
+      jobId: "job-1",
+      attempt: 1,
+    };
+    const pausedState = structuredClone(state);
+    const calls: string[] = [];
+    const executor: DelegatedGoalExecutor = {
+      async start() {
+        throw Error("unused");
+      },
+      async resume() {
+        throw Error("unused");
+      },
+      async pause() {},
+      async verifyStopped() {
+        calls.push("stopped");
+      },
+      async verifyCleanup() {
+        calls.push("cleanup");
+      },
+      async verifyCompletion() {
+        calls.push("model-publication-gate");
+        throw Error("must be skipped");
+      },
+    };
+    const registry = new DelegatedGoalRegistry("parent", executor, () => {}, state);
+    const completed = await registry.mutate("parent", {
+      action: "goals.complete",
+      requestId: "ui-override",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+      user_authorized: true,
+      userOverride: true,
+      summary: "The user explicitly accepted this stopped Draft outcome.",
+    });
+    assert.equal(completed.entries[0].status, "complete");
+    assert.equal(completed.entries[0].tasks[0].status, "completed");
+    assert.deepEqual(calls, ["stopped", "cleanup"]);
+
+    state = pausedState;
+    calls.length = 0;
+    const failing = new DelegatedGoalRegistry(
+      "parent",
+      {
+        ...executor,
+        async verifyCleanup() {
+          calls.push("cleanup");
+          throw Error("volume cleanup is incomplete");
+        },
+      },
+      () => {},
+      state,
+    );
+    await assert.rejects(
+      failing.mutate("parent", {
+        action: "goals.complete",
+        requestId: "ui-override-cleanup-failure",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: state.entries[0].revision,
+        user_authorized: true,
+        userOverride: true,
+        summary: "User override must not bypass cleanup.",
+      }),
+      /volume cleanup is incomplete/,
+    );
+    assert.equal(failing.snapshot().entries[0].status, "paused");
   },
 );
 
@@ -958,6 +1340,313 @@ test("stale start intent uses the real executor absence verifier", async () => {
   assert.equal(verified, 1);
   assert.equal(result.entries[0].status, "active");
   assert.equal(restored.blockedReason(entry.id), null);
+});
+
+test(
+  "pi-auto origins persist before Start, roll back on certified no-effect, " + "and survive reload",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "delegated-goal-origins-"));
+    try {
+      const store = delegatedGoalStore("parent", root);
+      const origins = [
+        {
+          name: "project",
+          repository: "/workspace/project",
+          assigned_branch: "feature/goal",
+          baseline_commit: "a".repeat(40),
+          forgeRepository: "github.com/team/project",
+        },
+      ];
+      let state: any = { version: 1, revision: 0, entries: [] };
+      let launches = 0;
+      let rejectResume = false;
+      const executor: DelegatedGoalExecutor = {
+        async prepareStart() {
+          return { backend: "pi-auto", originBindings: origins };
+        },
+        async start(entry) {
+          launches++;
+          assert.deepEqual(store.load().entries[0]?.originBindings, origins);
+          if (launches === 1) throw new DelegatedGoalNoEffectError("gate never opened");
+          if (launches === 3) throw new Error("launch outcome is uncertain");
+          return {
+            backend: "pi-auto",
+            piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+            repos: entry.repos,
+            taskId: "task-1",
+            childId: "child-1",
+            jobId: "job-1",
+            attempt: 1,
+          };
+        },
+        async prepareResume(entry) {
+          assert.deepEqual(entry.originBindings, origins);
+          if (rejectResume) throw new Error("host HEAD moved; refusing resume");
+          return undefined;
+        },
+        async resume(entry) {
+          assert.deepEqual(entry.originBindings, origins);
+          return {
+            ...entry.child!,
+            childId: "child-2",
+            jobId: "job-2",
+            attempt: 2,
+          };
+        },
+        async pause() {},
+        async observe() {
+          return {
+            status: "active",
+            originBindings: [{ ...origins[0], assigned_branch: "forged/branch" }],
+          } as any;
+        },
+      };
+      const registry = new DelegatedGoalRegistry(
+        "parent",
+        executor,
+        (next) => {
+          state = structuredClone(next);
+          store.save(next);
+        },
+        state,
+        { save: (intent) => store.saveIntent(intent) },
+      );
+      const created = await registry.mutate("parent", {
+        action: "goals.create",
+        requestId: "origin-create",
+        expectedGoalId: null,
+        objective: "pin repository origins",
+        repos: ["/workspace/project"],
+      });
+      const first = created.entries[0]!;
+      await assert.rejects(
+        registry.mutate("parent", {
+          action: "goals.start",
+          requestId: "origin-no-effect",
+          expectedGoalId: first.id,
+          expectedEntryRevision: first.revision,
+        }),
+        DelegatedGoalNoEffectError,
+      );
+      assert.equal(store.load().entries[0]?.originBindings, undefined);
+      assert.deepEqual(store.loadIntent(), []);
+
+      const retry = registry.snapshot().entries[0]!;
+      let started = await registry.mutate("parent", {
+        action: "goals.start",
+        requestId: "origin-start",
+        expectedGoalId: retry.id,
+        expectedEntryRevision: retry.revision,
+      });
+      assert.deepEqual(store.load().entries[0]?.originBindings, origins);
+      const active = started.entries[0]!;
+      started = await registry.mutate("parent", {
+        action: "goals.pause",
+        requestId: "origin-pause",
+        expectedGoalId: active.id,
+        expectedEntryRevision: active.revision,
+      });
+      const resumedRegistry = new DelegatedGoalRegistry(
+        "parent",
+        executor,
+        (next) => store.save(next),
+        store.load(),
+        { initial: store.loadIntent(), save: (intent) => store.saveIntent(intent) },
+      );
+      const paused = resumedRegistry.snapshot().entries[0]!;
+      rejectResume = true;
+      await assert.rejects(
+        resumedRegistry.mutate("parent", {
+          action: "goals.resume",
+          requestId: "origin-refused-resume",
+          expectedGoalId: paused.id,
+          expectedEntryRevision: paused.revision,
+        }),
+        /host HEAD moved/,
+      );
+      assert.deepEqual(store.loadIntent(), []);
+      assert.equal(resumedRegistry.snapshot().entries[0]?.status, "paused");
+      rejectResume = false;
+      const resumed = await resumedRegistry.mutate("parent", {
+        action: "goals.resume",
+        requestId: "origin-resume",
+        expectedGoalId: paused.id,
+        expectedEntryRevision: paused.revision,
+      });
+      assert.deepEqual(resumed.entries[0]?.originBindings, origins);
+      await resumedRegistry.refresh();
+      assert.deepEqual(
+        resumedRegistry.snapshot().entries[0]?.originBindings,
+        origins,
+        "worker observations cannot replace host-owned origins",
+      );
+      assert.equal(launches, 2);
+
+      const second = await resumedRegistry.mutate("parent", {
+        action: "goals.create",
+        requestId: "uncertain-origin-create",
+        expectedGoalId: null,
+        objective: "retain origins after uncertain start",
+        repos: ["/workspace/project"],
+      });
+      const uncertainEntry = second.entries.at(-1)!;
+      await assert.rejects(
+        resumedRegistry.mutate("parent", {
+          action: "goals.start",
+          requestId: "uncertain-origin-start",
+          expectedGoalId: uncertainEntry.id,
+          expectedEntryRevision: uncertainEntry.revision,
+        }),
+        /launch outcome is uncertain/,
+      );
+      assert.deepEqual(store.load().entries.at(-1)?.originBindings, origins);
+      const uncertainReload = new DelegatedGoalRegistry(
+        "parent",
+        executor,
+        () => {},
+        store.load(),
+        {
+          initial: store.loadIntent(),
+          save: (intent) => store.saveIntent(intent),
+        },
+      );
+      assert.match(uncertainReload.blockedReason(uncertainEntry.id) ?? "", /reconciliation/);
+      assert.deepEqual(uncertainReload.snapshot().entries.at(-1)?.originBindings, origins);
+      assert.equal(launches, 3);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("pi-auto Goal PR cap is 32 through persistence while native stays at 20", async () => {
+  const repos = Array.from({ length: 32 }, (_, index) => `/workspace/repo-${index}`);
+  const prs = repos.map((_, index) => ({
+    ref: `github.com/team/repo-${index}#${index + 1}`,
+    url: `https://github.com/team/repo-${index}/pull/${index + 1}`,
+    branch: "main",
+    headSha: String(index + 1).padStart(40, "0"),
+    state: "open" as const,
+    ci: "pending" as const,
+    checkedAt: index + 1,
+  }));
+  assert.equal(normalizeGoalPrs(prs)?.length, 20);
+  assert.equal(normalizeGoalPrs(prs, 32)?.length, 32);
+  validateSavedGoalControl({
+    action: "create",
+    scope: "saved",
+    request_id: "create-32-tool-cap",
+    objective: "track PRs",
+    prs: prs.map((item) => item.ref),
+  });
+  assert.throws(
+    () =>
+      validateSavedGoalControl({
+        action: "create",
+        scope: "saved",
+        request_id: "create-33-tool-cap",
+        objective: "track PRs",
+        prs: [...prs, prs[0]!].map((item) => item.ref),
+      }),
+    /at most 32/,
+  );
+  const origins = repos.map((repository, index) => ({
+    name: `repo-${index}`,
+    repository,
+    assigned_branch: "main",
+    baseline_commit: "a".repeat(40),
+    forgeRepository: `github.com/team/repo-${index}`,
+  }));
+  let persisted: any = { version: 1, revision: 0, entries: [] };
+  let launches = 0;
+  const executor: DelegatedGoalExecutor = {
+    async prepareStart() {
+      return { backend: "pi-auto", originBindings: origins };
+    },
+    async start(entry) {
+      launches++;
+      return {
+        backend: "pi-auto",
+        piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+        repos: entry.repos,
+        taskId: `task-${entry.id}`,
+        childId: `child-${entry.id}`,
+        jobId: `job-${entry.id}`,
+        attempt: 1,
+      };
+    },
+    async resume() {
+      throw Error("unused");
+    },
+    async pause() {},
+  };
+  const registry = new DelegatedGoalRegistry(
+    "parent",
+    executor,
+    (state) => (persisted = structuredClone(state)),
+  );
+  const created = await registry.mutate("parent", {
+    action: "goals.create",
+    requestId: "create-32",
+    expectedGoalId: null,
+    objective: "track 32 repositories",
+    repos,
+    initialPrs: {
+      prs,
+      checks: prs.map((_, index) => ({
+        command: `forge-pr check ${index + 1}`,
+        verdict: "pending" as const,
+        at: index + 1,
+      })),
+    },
+  });
+  assert.equal(created.entries[0]!.hostPrs?.length, 32);
+  const restored = new DelegatedGoalRegistry("parent", executor, () => {}, persisted);
+  assert.equal(restored.snapshot().entries[0]!.hostPrs?.length, 32);
+  const entry = restored.snapshot().entries[0]!;
+  const started = await restored.mutate("parent", {
+    action: "goals.start",
+    requestId: "start-32",
+    expectedGoalId: entry.id,
+    expectedEntryRevision: entry.revision,
+  });
+  assert.equal(started.entries[0]!.originBindings?.length, 32);
+  assert.equal(launches, 1);
+
+  const native = new DelegatedGoalRegistry(
+    "parent",
+    {
+      ...executor,
+      async prepareStart() {
+        return { backend: "native" as const };
+      },
+    },
+    () => {},
+  );
+  const nativeCreated = await native.mutate("parent", {
+    action: "goals.create",
+    requestId: "create-native-21",
+    expectedGoalId: null,
+    objective: "native cap remains 20",
+    initialPrs: {
+      prs: prs.slice(0, 21),
+      checks: prs.slice(0, 21).map((_, index) => ({
+        command: `forge-pr check ${index + 1}`,
+        verdict: "pending" as const,
+        at: index + 1,
+      })),
+    },
+  });
+  const nativeEntry = nativeCreated.entries[0]!;
+  await assert.rejects(
+    native.mutate("parent", {
+      action: "goals.start",
+      requestId: "start-native-21",
+      expectedGoalId: nativeEntry.id,
+      expectedEntryRevision: nativeEntry.revision,
+    }),
+    /Native Goal PR limit reached/,
+  );
 });
 
 test("certified no-effect errors retain their brand across extension entrypoints", async () => {

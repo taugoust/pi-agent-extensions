@@ -86,7 +86,10 @@ let
       classifierAllowExceptionsFile = classifierFile "allow-exceptions" classifierAllowExceptions;
     };
     subagent = modelDefaults;
-    workflows.goal.continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+    workflows.goal = {
+      continuationLimits = cfg.extensions.workflows.goal.continuationLimits;
+      experimental.piAutoCoordinator = cfg.extensions.workflows.goal.experimental.piAutoCoordinator;
+    };
     session-search = {
       inherit (cfg.extensions.session-search) primer embedding;
       nodeBinary = "${pkgs.nodejs}/bin/node";
@@ -394,16 +397,22 @@ in
           }) extensionNames
         ))
         {
-          workflows.goal.continuationLimits = lib.genAttrs [ "automaticTurns" "noProgressTurns" ] (
-            name:
-            lib.mkOption {
-              type = lib.types.nullOr lib.types.ints.positive;
-              default = null;
-              description =
-                "Default ${name} limit for Goals; null is unlimited. "
-                + "Per-goal overrides and mutable user settings take precedence.";
-            }
-          );
+          workflows.goal = {
+            experimental.piAutoCoordinator = boolOption false (
+              "Select the experimental pi-auto executor for saved coordinator Goals. "
+              + "The native executor remains the default."
+            );
+            continuationLimits = lib.genAttrs [ "automaticTurns" "noProgressTurns" ] (
+              name:
+              lib.mkOption {
+                type = lib.types.nullOr lib.types.ints.positive;
+                default = null;
+                description =
+                  "Default ${name} limit for Goals; null is unlimited. "
+                  + "Per-goal overrides and mutable user settings take precedence.";
+              }
+            );
+          };
           session-search = {
             primer.enabled = boolOption false (
               "Inject recent-session context at startup; disabled by default."

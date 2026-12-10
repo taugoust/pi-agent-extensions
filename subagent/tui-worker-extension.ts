@@ -9,6 +9,7 @@ import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-w
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
 import { currentSubagentPermissionAuthority } from "../shared/subagent-permission.ts";
+import { workerCommandAuthority } from "../shared/pi-auto-goal-host.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import guidanceWorker from "./guidance-worker.ts";
 import { managedGoalBinding, MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
@@ -241,8 +242,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       !failed &&
       !worker.sealed &&
       !worker.preparingReap &&
-      (worker.manifest.launchMode !== "guard-only" ||
-        currentSubagentPermissionAuthority()?.active === true),
+      workerCommandAuthority(
+        worker.manifest,
+        currentSubagentPermissionAuthority()?.active === true,
+      ),
     );
   const sendRpcCommand = async (type: "clear_queue" | "abort"): Promise<void> => {
     if (worker?.manifest.execution !== "rpc-headless") return;

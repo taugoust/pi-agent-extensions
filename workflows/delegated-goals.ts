@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
-import type { GoalCheck, GoalPr } from "./goal/prs.ts";
+import { MAX_GOAL_PRS, MAX_PI_AUTO_GOAL_PRS, parsePrRef,
+  type GoalCheck, type GoalPr } from "./goal/prs.ts";
+import { assertHostPrCoverage } from "./goal/host-publication-gate.ts";
+import { validateGoalOriginBindings } from "./delegated-goal-transitions.ts";
 import type { GoalStatus } from "../shared/goal-model.ts";
 import type { GoalStory, GoalQuestionReply } from "./goal-story.ts";
 import type { GoalPlanning, GoalPlanningAction } from "./goal-planning.ts";
@@ -15,17 +18,47 @@ import {
 
 export type DelegatedGoalStatus = GoalStatus;
 export type DelegatedGoalChild = {
+  backend?: "native" | "pi-auto";
+  piAutoWorkerBin?: string;
+  repos?: string[];
   taskId: string;
   childId: string;
   jobId: string;
   attempt: number;
   model?: string;
 };
+export type GoalOriginBinding = {
+  name: string;
+  repository: string;
+  assigned_branch: string;
+  baseline_commit: string;
+  forgeRepository?: string;
+};
+export type DelegatedGoalStartPreparation = {
+  backend: "native" | "pi-auto";
+  originBindings?: GoalOriginBinding[];
+};
+export type DelegatedGoalResumePreparation = {
+  piAutoContinuity?: {
+    stateDirectory: string;
+    resumeDraftId: string;
+    repositoryBindings: GoalOriginBinding[];
+  };
+};
+export type RequiredGoalPr = { forgeRepository: string; branch: string; headSha: string };
+export type DelegatedGoalCompletionVerification = {
+  requiresPrs?: boolean;
+  requiredPrs?: RequiredGoalPr[];
+  hostChecks?: GoalCheck[];
+};
 export type DelegatedGoalEntry = {
   id: string;
   revision: number;
   policyRevision?: number;
   text: string;
+  repos?: string[];
+  /** Original lifetime pins, independent of each subsequent Draft's baseline. */
+  originBindings?: GoalOriginBinding[];
   status: DelegatedGoalStatus;
   tasks: Array<{
     id: string;
@@ -49,6 +82,12 @@ export type DelegatedGoalEntry = {
   prs?: GoalPr[];
   /** The goal's last merge-gate run for each PR, run by the coordinator's harness. */
   checks?: GoalCheck[];
+  /** Main-host metadata; worker observations never overwrite it. */
+  hostPrs?: GoalPr[];
+  hostChecks?: GoalCheck[];
+  hostPrFailures?: Array<{
+    ref: string; event: string; eventId: string; at: number; attempts: number; reason: string;
+  }>;
   /** Projection only: not a lifecycle transition or authority to execute. */
   observation?: { state: "current" | "unavailable"; at?: number; reason?: string };
 };
@@ -66,6 +105,7 @@ export type DelegatedGoalAction =
   | "goals.tasks"
   | "goals.answer"
   | "goals.reference"
+  | "goals.pr"
   | GoalPlanningAction;
 export type DelegatedGoalRequest = {
   action: DelegatedGoalAction;
@@ -75,6 +115,9 @@ export type DelegatedGoalRequest = {
   expectedPolicyRevision?: number;
   expectedRegistryRevision?: number;
   objective?: string;
+  repos?: string[];
+  pr?: string;
+  remove?: boolean;
   text?: string;
   tokenBudget?: number | null;
   /** Atomic checklist creation; IDs are allocated by the canonical registry. */
@@ -136,8 +179,10 @@ export interface DelegatedGoalExecutor {
   /** Live preflight; object presence alone does not authorize executable tools. */
   executionAvailable?(entry?: ReadonlyEntry): boolean;
   executionUnavailableReason?(entry?: ReadonlyEntry): string | null;
-  start(entry: ReadonlyEntry): Promise<DelegatedGoalChild>;
-  resume(entry: ReadonlyEntry): Promise<DelegatedGoalChild>;
+  prepareStart?(entry: ReadonlyEntry): Promise<DelegatedGoalStartPreparation>;
+  start(entry: ReadonlyEntry, preparation?: DelegatedGoalStartPreparation): Promise<DelegatedGoalChild>;
+  prepareResume?(entry: ReadonlyEntry): Promise<DelegatedGoalResumePreparation | undefined>;
+  resume(entry: ReadonlyEntry, preparation?: DelegatedGoalResumePreparation): Promise<DelegatedGoalChild>;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
   updateLimits?(entry: ReadonlyEntry): Promise<void>;
   observe?(entry: ReadonlyEntry): Promise<DelegatedGoalObservation | null>;
@@ -148,6 +193,10 @@ export interface DelegatedGoalExecutor {
   ): Promise<DelegatedGoalObservation>;
   verifyStopped?(entry: ReadonlyEntry): Promise<void>;
   verifyLaunchAbsent?(entry: ReadonlyEntry): Promise<void>;
+  verifyCleanup?(entry: ReadonlyEntry): Promise<void>;
+  verifyCompletion?(entry: ReadonlyEntry): Promise<void | DelegatedGoalCompletionVerification>;
+  registerPr?(entry: ReadonlyEntry, ref: string): Promise<{ pr: GoalPr; check: GoalCheck }>;
+  requiredPrs?(entry: ReadonlyEntry): Promise<RequiredGoalPr[]>;
   reviewRoot?(entry: ReadonlyEntry): Promise<string>;
   registerReview?(
     entry: ReadonlyEntry,
@@ -646,9 +695,9 @@ export class DelegatedGoalRegistry {
   ): Promise<void> | void {
     switch (r.action) {
       case "goals.start":
-        return this.start(entry, effect);
+        return this.start(entry, effect, r.repos);
       case "goals.resume":
-        return this.resume(entry, effect);
+        return this.resume(entry, effect, r.repos);
       case "goals.pause":
         return this.pause(entry, effect);
       case "goals.answer":
@@ -684,20 +733,67 @@ export class DelegatedGoalRegistry {
       }
       case "goals.reference":
         return this.registerReference(entry, r);
+      case "goals.pr":
+        return this.registerHostPr(entry, r);
       default:
         throw new Error("Unknown delegated goal action");
     }
   }
 
-  private async start(entry: DelegatedGoalEntry, effect: EffectFence): Promise<void> {
-    this.decide({ type: "launch", action: "goals.start", entry });
-    const child = await effect(() => this.executor.start(copy(entry)));
-    this.acceptLaunch(entry, child, "goals.start");
+  private persistPreparedOrigins(entry: DelegatedGoalEntry): void {
+    const next = copy(this.state);
+    const target = next.entries.find((item) => item.id === entry.id)!;
+    target.repos = copy(entry.repos);
+    if (entry.originBindings) target.originBindings = copy(entry.originBindings);
+    else delete target.originBindings;
+    this.commit(next);
   }
 
-  private async resume(entry: DelegatedGoalEntry, effect: EffectFence): Promise<void> {
+  private async start(entry: DelegatedGoalEntry, effect: EffectFence, repos?: string[]): Promise<void> {
+    this.decide({ type: "launch", action: "goals.start", entry });
+    if (repos !== undefined) entry.repos = copy(repos);
+    const hadOrigins = entry.originBindings !== undefined;
+    const preparation = await this.executor.prepareStart?.(copy(entry)) ?? { backend: "native" };
+    if (preparation.backend === "pi-auto") {
+      if ((entry.prs?.length ?? 0) > MAX_PI_AUTO_GOAL_PRS)
+        throw new Error("Pi Auto Goal PR limit reached");
+      validateGoalOriginBindings(preparation.originBindings ?? [], entry.repos);
+      if (entry.originBindings) {
+        if (preparation.originBindings!.some((binding, index) => {
+          const origin = entry.originBindings![index];
+          return !origin || binding.name !== origin.name ||
+            binding.repository !== origin.repository ||
+            binding.assigned_branch !== origin.assigned_branch ||
+            binding.forgeRepository !== origin.forgeRepository;
+        })) throw new Error("Pi Auto Goal repository branch or identity moved from its origin pin");
+      } else {
+        entry.originBindings = copy(preparation.originBindings!);
+        this.persistPreparedOrigins(entry);
+      }
+    } else {
+      if (entry.originBindings) throw new Error("Pinned Pi Auto Goal cannot switch to native execution");
+      if ((entry.prs?.length ?? 0) > MAX_GOAL_PRS) throw new Error("Native Goal PR limit reached");
+    }
+    try {
+      const child = await effect(() => this.executor.start(copy(entry), preparation));
+      this.acceptLaunch(entry, child, "goals.start");
+    } catch (error) {
+      if (preparation.backend === "pi-auto" && !hadOrigins && isDelegatedGoalNoEffectError(error)) {
+        delete entry.originBindings;
+        this.persistPreparedOrigins(entry);
+      }
+      throw error;
+    }
+  }
+
+  private async resume(entry: DelegatedGoalEntry, effect: EffectFence, repos?: string[]): Promise<void> {
     this.decide({ type: "launch", action: "goals.resume", entry });
-    const child = await effect(() => this.executor.resume(copy(entry)));
+    if (repos !== undefined && JSON.stringify(repos) !== JSON.stringify(entry.repos ?? []))
+      throw new Error("Repository scope is pinned to the retained child attempt");
+    if (entry.child?.backend === "pi-auto" && !this.executor.prepareResume)
+      throw new Error("Trusted Pi Auto continuation preparation is unavailable");
+    const preparation = await this.executor.prepareResume?.(copy(entry));
+    const child = await effect(() => this.executor.resume(copy(entry), preparation));
     this.acceptLaunch(entry, child, "goals.resume");
   }
 
@@ -751,6 +847,17 @@ export class DelegatedGoalRegistry {
     });
     Object.assign(entry, prepared.entry);
     if (prepared.verify) await this.executor.verifyStopped!(copy(entry));
+    if (entry.child?.backend === "pi-auto") {
+      if (!this.executor.verifyCleanup)
+        throw new Error("Pi Auto volume, artifact and helper teardown verification is unavailable");
+      await this.executor.verifyCleanup(copy(entry));
+      if (r.userOverride !== true) {
+        if (!this.executor.verifyCompletion)
+          throw new Error("Pi Auto host completion verification is unavailable");
+        const verification = await this.executor.verifyCompletion(copy(entry));
+        if (verification?.hostChecks) entry.hostChecks = copy(verification.hostChecks);
+      }
+    }
     Object.assign(
       entry,
       this.transition({
@@ -786,6 +893,84 @@ export class DelegatedGoalRegistry {
     });
     Object.assign(entry, prepared.entry);
     if (prepared.verify) await effect(() => this.executor.updateLimits!(copy(entry)));
+  }
+
+  private async registerHostPr(entry: DelegatedGoalEntry, r: DelegatedGoalRequest): Promise<void> {
+    if (entry.status !== "paused" || entry.child?.backend !== "pi-auto")
+      throw new Error("Host PR controls require a stopped pi-auto Goal");
+    if (!this.executor.verifyStopped) throw new Error("Exact Goal stop proof is unavailable");
+    if (typeof r.pr !== "string" || !r.pr.trim() || r.pr.length > 512)
+      throw new Error("Saved pi-auto PR action requires a valid reference");
+    if (r.remove !== undefined && typeof r.remove !== "boolean")
+      throw new Error("Saved pi-auto PR remove flag must be boolean");
+    await this.executor.verifyStopped(copy(entry));
+    const ref = parsePrRef(r.pr).ref;
+    const prs = entry.hostPrs ?? [];
+    if (r.remove === true) {
+      if (!prs.some((pr) => pr.ref === ref)) throw new Error(`${ref} is not registered on this Goal`);
+      if (!this.executor.requiredPrs) throw new Error("Applied repository coverage is unavailable");
+      const remaining = prs.filter((pr) => pr.ref !== ref);
+      assertHostPrCoverage(await this.executor.requiredPrs(copy(entry)), remaining);
+      entry.hostPrs = remaining;
+      const parsed = parsePrRef(ref);
+      const command = `forge-pr -R ${parsed.repo} check ${parsed.number} --ci-green`;
+      entry.hostChecks = (entry.hostChecks ?? []).filter((check) => check.command !== command);
+      entry.hostPrFailures = (entry.hostPrFailures ?? []).filter((failure) => failure.ref !== ref);
+      return;
+    }
+    if (!this.executor.registerPr) throw new Error("Host PR registration verifier is unavailable");
+    const result = await this.executor.registerPr(copy(entry), ref);
+    if (prs.length >= MAX_PI_AUTO_GOAL_PRS && !prs.some((pr) => pr.ref === result.pr.ref))
+      throw new Error(`A saved Goal can register at most ${MAX_PI_AUTO_GOAL_PRS} host PRs`);
+    entry.hostPrs = prs.some((pr) => pr.ref === result.pr.ref)
+      ? prs.map((pr) => pr.ref === result.pr.ref ? copy(result.pr) : pr)
+      : [...prs, copy(result.pr)];
+    entry.hostChecks = [...(entry.hostChecks ?? []).filter(
+      (check) => check.command !== result.check.command,
+    ), copy(result.check)];
+  }
+
+  recordHostPrFailure(ref: string, event: string, reason: string, attempts: number,
+    eventId: string): Promise<DelegatedGoals> {
+    const result = this.lane.then(() => {
+      const next = copy(this.state);
+      let changed = false;
+      for (const entry of next.entries) {
+        if (entry.child?.backend !== "pi-auto" || !entry.hostPrs?.some((pr) => pr.ref === ref))
+          continue;
+        entry.hostPrFailures = [...(entry.hostPrFailures ?? []).filter(
+          (failure) => failure.ref !== ref,
+        ), { ref, event: event.slice(0, 64), eventId: eventId.slice(0, 256), at: Date.now(),
+          attempts: Math.max(1, Math.min(20, attempts)), reason: reason.slice(0, 1000),
+        }].slice(-MAX_PI_AUTO_GOAL_PRS);
+        changed = true;
+      }
+      if (changed) { next.revision++; this.commit(next); }
+      return this.snapshot();
+    });
+    this.lane = result.catch(() => {});
+    return result;
+  }
+
+  recordHostPr(ref: string, pr: GoalPr, check: GoalCheck): Promise<DelegatedGoals> {
+    const result = this.lane.then(() => {
+      const next = copy(this.state);
+      let changed = false;
+      for (const entry of next.entries) {
+        if (entry.child?.backend !== "pi-auto" || !entry.hostPrs?.some((pr) => pr.ref === ref))
+          continue;
+        entry.hostPrs = entry.hostPrs.map((item) => item.ref === ref ? copy(pr) : item);
+        entry.hostChecks = [...(entry.hostChecks ?? []).filter(
+          (item) => item.command !== check.command,
+        ), copy(check)];
+        entry.hostPrFailures = (entry.hostPrFailures ?? []).filter((item) => item.ref !== ref);
+        changed = true;
+      }
+      if (changed) { next.revision++; this.commit(next); }
+      return this.snapshot();
+    });
+    this.lane = result.catch(() => {});
+    return result;
   }
 
   private async registerReference(

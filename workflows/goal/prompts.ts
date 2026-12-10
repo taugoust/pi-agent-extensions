@@ -115,7 +115,7 @@ function goalCompletionGuardBlock() {
 }
 
 function goalModeRules(goalLabel: string) {
-  return [
+  const rules = [
     "Goal-mode rules:",
     "- Preserve the full objective across turns. Do not redefine success around a narrower, " +
       "safer, smaller, merely compatible, or easier-to-test result.",
@@ -167,7 +167,17 @@ function goalModeRules(goalLabel: string) {
       "a recoverable external wait.",
     "- If the goal is incomplete at the end of a turn and goal_wait was not accepted, expect " +
       "automatic continuation and keep working from the current state.",
-  ].join("\n");
+  ];
+  if (process.env.PI_AUTO_GOAL_WORKER === "1") {
+    rules.push(
+      "- A Pi Auto Draft cannot be completed by this worker. When implementation is ready for " +
+        "host publication, call notify_parent once with requires_guidance:true and an explicit " +
+        "request for the owner to Apply/publish through Pi Auto. Then call goal_wait alone; the " +
+        "owner pauses this saved Goal to seal the Draft; do not call goal_complete or goal_pr, " +
+        "claim Apply/publication or resume yourself. Main-host PR/CI events are authoritative.",
+    );
+  }
+  return rules.join("\n");
 }
 
 function formatBudget(goal: GoalPromptContext) {

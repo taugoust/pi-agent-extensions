@@ -122,7 +122,11 @@ export function control(event: ControlEvent): ControlResult {
         return { entry, directive: "noop" };
       if (!event.afterObservation && mayHaveCompleted(entry, r))
         return { entry, directive: "observe" };
-      if (event.observed?.status === "complete") return { entry, directive: "complete" };
+      if (event.observed?.status === "complete") {
+        if (entry.child?.backend === "pi-auto")
+          throw new Error("Pi Auto saved Goal completion is host-owned");
+        return { entry, directive: "complete" };
+      }
       if (
         r.action === "goals.pause" &&
         entry.status !== "active" &&
@@ -200,7 +204,7 @@ export function control(event: ControlEvent): ControlResult {
       if (rejection) throw new Error(`Goal completion rejected: ${rejection}`);
       if (r.userOverride !== true) {
         verifiedTaskEvidence(entry, r);
-        applyMergeGate(entry, r.checkedPrs);
+        if (entry.child?.backend !== "pi-auto") applyMergeGate(entry, r.checkedPrs);
       }
       if (entry.child && !event.canVerify)
         throw new Error("Cannot complete until exact owned child stop is verified");

@@ -132,6 +132,19 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
         hasGoal: completedGoal !== undefined,
       });
 
+      if (process.env.PI_AUTO_GOAL_WORKER === "1") {
+        const rejection =
+          "Goal completion is host-owned for Pi Auto Drafts. Request host Apply/publication " +
+          "with notify_parent requires_guidance:true, then call goal_wait alone; the owner will " +
+          "pause this saved Goal to seal and Apply the Draft. Main-host PR/CI verification and " +
+          "fresh parent authorization are still required before saved-Goal completion.";
+        notifyTerminal(ctx.ui, rejection, "warning");
+        return {
+          content: toolContent(rejection),
+          details: completionDetails(goal, requestedGoalId, summary),
+        };
+      }
+
       if (goalAdmission.rejection) {
         const rejection = "Goal completion rejected: no active goal.";
         notifyTerminal(ctx.ui, rejection, "warning");

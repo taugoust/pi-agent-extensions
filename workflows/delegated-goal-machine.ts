@@ -278,6 +278,10 @@ export function step(state: State, event: Event): Result {
             entry.observation = structuredClone(
               state.observations[entry.id] ?? { state: "unavailable" },
             );
+            if (entry.child.backend === "pi-auto") {
+              entry.prs = structuredClone(entry.hostPrs ?? []);
+              entry.checks = structuredClone(entry.hostChecks ?? []);
+            }
           }
         }
         return { ok: true, state, goals };
@@ -523,6 +527,9 @@ export function step(state: State, event: Event): Result {
           previous &&
           !(
             previous.taskId === child.taskId &&
+            (previous.backend ?? "native") === (child.backend ?? "native") &&
+            previous.piAutoWorkerBin === child.piAutoWorkerBin &&
+            JSON.stringify(previous.repos ?? []) === JSON.stringify(child.repos ?? []) &&
             (child.attempt > previous.attempt ||
               (child.attempt === previous.attempt &&
                 child.childId === previous.childId &&

@@ -53,7 +53,6 @@ let
 
   skillEntries = map (skillName: skillRegistry.${skillName} // { name = skillName; }) skills;
 
-  worktreeSource = "${self}/workflows/worktree";
   copyExtensionCommands = lib.concatMapStringsSep "\n" (entry: ''
     mkdir -p "$out/$(dirname ${lib.escapeShellArg entry.manifestPath})"
     cp -R ${lib.escapeShellArg entry.source} "$out/${entry.manifestPath}"
@@ -99,26 +98,36 @@ else
       cp -R ${self}/shared "$out/shared"
       chmod -R u+rwX "$out/shared"
     ''}
-    # Subagent worktree helpers import these implementation modules without
-    # requiring the workflows extension to be enabled in a narrow bundle.
+    # The explicit managed-Goal helper imports workflows and progress at runtime. Include
+    # their implementation closure without adding either extension to the package manifest.
     ${lib.optionalString
       (lib.elem "subagent" selectedExtensions && !(lib.elem "workflows" selectedExtensions))
       ''
-        mkdir -p "$out/workflows/worktree"
-        cp ${worktreeSource}/git.ts ${worktreeSource}/settings.ts "$out/workflows/worktree/"
-        mkdir -p "$out/workflows/goal"
-        for file in delegated-goal-store delegated-goals delegated-goal-machine \
-          delegated-goal-control delegated-goal-transitions goal-story goal-story-machine \
-          goal-planning \
-          goal-diagnostics goal-review saved-goal-tasks; do
-          cp "${self}/workflows/$file.ts" "$out/workflows/"
-        done
-        cp ${self}/workflows/goal/prs.ts ${self}/workflows/goal/pr-record-machine.ts \
-          ${self}/workflows/goal/accounting.ts ${self}/workflows/goal/wait.ts \
-          ${self}/workflows/goal/continuation-machine.ts \
-          ${self}/workflows/goal/completion-summary.ts "$out/workflows/goal/"
+        mkdir -p "$out/workflows"
+        cp -R ${self}/workflows/. "$out/workflows/"
+        ${lib.optionalString (!(lib.elem "progress" selectedExtensions)) ''
+          mkdir -p "$out/progress"
+          cp -R ${self}/progress/. "$out/progress/"
+        ''}
       ''
     }
+    # The pi-auto Goal host entrypoint explicitly loads owning-account enforcement when
+    # inherited routing is present. Package its code closure without adding it to autoload.
+    ${lib.optionalString (builtins.elem "subagent" selectedExtensions) ''
+      mkdir -p "$out/openai-accounts" "$out/openai-accounts/node_modules"
+      for file in accounts account-activation account-controls account-store accounts-protocol \
+        model-auth-verification oauth oauth-credential-source private-auth-json runtime-auth \
+        session-follower session-selection storage; do
+        cp "${self}/openai-accounts/$file.ts" "$out/openai-accounts/"
+      done
+      cp "${self}/openai-accounts/proper-lockfile.d.ts" "$out/openai-accounts/"
+      cp -R "${self}/openai-accounts/node_modules/proper-lockfile" \
+        "$out/openai-accounts/node_modules/proper-lockfile"
+      cp -R "${self}/openai-accounts/node_modules/graceful-fs" \
+        "$out/openai-accounts/node_modules/graceful-fs"
+      cp -R "${self}/openai-accounts/node_modules/signal-exit" \
+        "$out/openai-accounts/node_modules/signal-exit"
+    ''}
     # Retention shares the job store's owner-qualified lock implementation.
     # Include its helper closure without registering the background-job extension.
     ${lib.optionalString (builtins.elem "subagent" selectedExtensions && !hasBackgroundJobs) ''
@@ -131,7 +140,7 @@ else
     # extension entrypoint or its autoload registration.
     ${lib.optionalString
       (
-        (lib.elem "workflows" selectedExtensions || lib.elem "subagent" selectedExtensions)
+        (lib.elem "workflows" selectedExtensions && !(lib.elem "subagent" selectedExtensions))
         && !(builtins.elem "progress" selectedExtensions)
       )
       ''

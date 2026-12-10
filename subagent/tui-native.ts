@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { resultPage } from "./result-page.ts";
 import {
   step as goalEvidenceStep,
@@ -146,6 +147,15 @@ import {
   type ManagedGoalAssignment,
 } from "./managed-goal.ts";
 import { requestGoalWorker } from "./goal-rpc.ts";
+import { isPiAutoDraftId, piAutoGoalStatusEnvironment } from "./pi-auto-goal-environment.ts";
+import {
+  verifyPiAutoGoalCleanup,
+  verifyPiAutoGoalSeal,
+  verifyPiAutoGoalStatus,
+  verifyPiAutoUnappliedDraft,
+  type PiAutoRepositoryBinding,
+} from "./pi-auto-goal-receipt.ts";
+import { parsePrRef, type GoalPr } from "../workflows/goal/prs.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
@@ -225,6 +235,8 @@ import {
 } from "./tui-names.ts";
 import {
   TuiWorkerTmux,
+  buildPiAutoRepositoryBindings,
+  workerReadyTimeoutMs,
   tuiWorkerLaunchContract,
   processIdentity,
   processIsAlive,
@@ -312,6 +324,7 @@ const GOAL_STOP_RETRY_MS = 100;
 const GOAL_SETTLE_TIMEOUT_MS = 10_000;
 const OBSERVER_LEASE_WAIT_MS = 120_000;
 const OBSERVER_LEASE_RETRY_MS = 50;
+const PI_AUTO_STATUS_TIMEOUT_MS = 30_000;
 
 export class ManagedGoalStopPendingError extends Error {
   constructor() {
@@ -378,6 +391,56 @@ export async function waitForGoalStop(
     }
   }
 }
+
+function runPiAutoGoalStatus(
+  workerExecutable: string,
+  manifestPath: string,
+  stateDirectory: string,
+): Promise<unknown> {
+  if (
+    !isAbsolute(workerExecutable) ||
+    !workerExecutable.startsWith("/nix/store/") ||
+    realpathSync.native(workerExecutable) !== workerExecutable ||
+    !isAbsolute(manifestPath)
+  )
+    return Promise.reject(
+      new Error("Pinned Pi Auto worker executable or manifest path is invalid"),
+    );
+  const executableStat = lstatSync(workerExecutable);
+  if (!executableStat.isFile() || executableStat.isSymbolicLink() || !(executableStat.mode & 0o111))
+    return Promise.reject(
+      new Error("Pinned Pi Auto worker executable is not an immutable executable"),
+    );
+  return new Promise((resolveOutput, reject) => {
+    execFile(
+      workerExecutable,
+      ["--goal-status", manifestPath],
+      {
+        encoding: "utf8",
+        timeout: PI_AUTO_STATUS_TIMEOUT_MS,
+        maxBuffer: 1 << 20,
+        env: piAutoGoalStatusEnvironment(stateDirectory),
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(
+            new Error(
+              `Pi Auto worker status failed: ${
+                String(stderr).trim().slice(0, 1000) || error.message
+              }`,
+            ),
+          );
+          return;
+        }
+        try {
+          resolveOutput(JSON.parse(stdout));
+        } catch {
+          reject(new Error("Pi Auto worker status returned invalid JSON"));
+        }
+      },
+    );
+  });
+}
 function workerSessionId(sessionFile: string): string | undefined {
   let fd: number;
   try {
@@ -426,6 +489,12 @@ type Spec = {
   automaticWorktrees?: boolean;
   worktree?: WorktreeOption;
   worktreeInfo?: WorktreeInfo;
+  /** Host-only original Pi Auto Goal bindings, excluded from assignedGoal RPC data. */
+  hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+  /** Exact pinned state and draft continuation for an unfinalized prior Pi Auto draft. */
+  piAutoStateDirectory?: string;
+  piAutoResumeDraftId?: string;
+  piAutoResumeRepositoryBindings?: PiAutoRepositoryBinding[];
 };
 type TerminalNotificationFailure = {
   token: string;
@@ -1452,6 +1521,8 @@ export class TuiNativeManager {
     return status.enabled;
   }
   private sendMode(g: Group, c: Child, m: TuiWorkerManifest, requestId?: string): Promise<void> {
+    // Pi Auto sandbox authority is VM/receipt-bound, never the native guard toggle.
+    if (m.assignedGoal?.backend === "pi-auto" && m.piAutoGoal) return Promise.resolve();
     const next = this.modeQueue
       .catch(() => undefined)
       .then(async () => {
@@ -4254,6 +4325,14 @@ export class TuiNativeManager {
                 verification: c.spec.verification,
                 cleanupWorktreesOnReap: c.spec.cleanupWorktreesOnReap === true,
                 automaticWorktrees: c.spec.automaticWorktrees === true,
+                piAutoRepositories:
+                  c.spec.assignedGoal?.backend === "pi-auto"
+                    ? c.spec.assignedGoal.repos
+                    : undefined,
+                piAutoOriginBindings: c.spec.hostGoalOrigins,
+                piAutoStateDirectory: c.spec.piAutoStateDirectory,
+                piAutoResumeDraftId: c.spec.piAutoResumeDraftId,
+                piAutoResumeRepositoryBindings: c.spec.piAutoResumeRepositoryBindings,
                 worktreeIdentity: c.spec.worktreeInfo?.identity,
                 resumeSessionFile: c.resumeSessionFile,
                 operatorCapabilityHash: createHash("sha256")
@@ -4265,7 +4344,7 @@ export class TuiNativeManager {
                 throw new Error("Worker launch-time checkout identity unavailable");
               c.activityCwd = manifest.activityCwd;
               this.save(g);
-              await this.tmux.waitReady(manifest);
+              await this.tmux.waitReady(manifest, workerReadyTimeoutMs(manifest));
               await this.startPrompt(g, c, manifest);
               running++;
             } catch (error) {
@@ -5032,6 +5111,12 @@ export class TuiNativeManager {
     update?: (value: any) => void,
     resume?: ResumeFrom,
     assignedGoal?: ManagedGoalAssignment,
+    piAutoContinuity?: {
+      stateDirectory: string;
+      resumeDraftId: string;
+      repositoryBindings: PiAutoRepositoryBinding[];
+    },
+    hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
   ) {
     if (assignedGoal) validateManagedGoalAssignment(assignedGoal);
     const forms = [
@@ -5064,6 +5149,14 @@ export class TuiNativeManager {
         throw new Error("Invalid tool selection");
       return {
         ...(assignedGoal ? { assignedGoal } : {}),
+        ...(hostGoalOrigins ? { hostGoalOrigins: structuredClone(hostGoalOrigins) } : {}),
+        ...(piAutoContinuity
+          ? {
+              piAutoStateDirectory: piAutoContinuity.stateDirectory,
+              piAutoResumeDraftId: piAutoContinuity.resumeDraftId,
+              piAutoResumeRepositoryBindings: piAutoContinuity.repositoryBindings,
+            }
+          : {}),
         name: validateSubagentName(s.name),
         displayName: canonicalSubagentName(s.task, s.displayName, s.name),
         task: s.task,
@@ -5351,8 +5444,14 @@ export class TuiNativeManager {
       if (!this.isCurrentTaskAttempt(owner, g, c, true, this.goalRecordsAttempt(g, c, entryId)))
         throw new Error("Managed Goal has a successor attempt");
       const m = this.manifest(c);
-      if (!m?.assignedGoal || m.assignedGoal.entryId !== entryId)
-        throw new Error("Managed Goal assignment changed");
+      if (
+        !m?.assignedGoal ||
+        m.assignedGoal.entryId !== entryId ||
+        (child.backend ?? "native") !== (m.assignedGoal.backend ?? "native") ||
+        child.piAutoWorkerBin !== m.assignedGoal.piAutoWorkerBin ||
+        JSON.stringify(child.repos ?? []) !== JSON.stringify(m.assignedGoal.repos ?? [])
+      )
+        throw new Error("Managed Goal assignment or repository scope changed");
       return { g, c, m };
     });
   }
@@ -5392,6 +5491,250 @@ export class TuiNativeManager {
   }
   goalIdentity(owner: string, child: DelegatedGoalChild, entryId: string) {
     return managedGoalBinding(this.goalManifest(owner, child, entryId).m).identity;
+  }
+  async preparePiAutoGoalOrigins(
+    roots: string[],
+    origins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+  ) {
+    return await buildPiAutoRepositoryBindings(roots, origins);
+  }
+  private piAutoGoalState(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const { m } = this.goalManifest(owner, child, entryId, true);
+    const binding = managedGoalBinding(m);
+    if (binding.backend !== "pi-auto")
+      throw new Error("Pi Auto Draft status requires the exact pi-auto Goal attempt");
+    const retained = (m as any).piAutoGoal;
+    const directory = dirname(m.controlSocket);
+    const manifestPath = join(directory, "pi-auto-goal-manifest.json");
+    if (
+      !retained ||
+      retained.workerExecutable !== child.piAutoWorkerBin ||
+      retained.manifestPath !== manifestPath ||
+      typeof retained.stateDirectory !== "string" ||
+      !isAbsolute(retained.stateDirectory) ||
+      !Array.isArray(retained.repositoryBindings) ||
+      !Array.isArray(retained.originBindings) ||
+      retained.originBindings.length !== retained.repositoryBindings.length ||
+      (retained.resumeDraftId !== undefined && !isPiAutoDraftId(retained.resumeDraftId))
+    )
+      throw new Error("Pinned Pi Auto executable or repository bindings changed");
+    const manifest = readPrivateJson(manifestPath);
+    const repositories = retained.repositoryBindings as PiAutoRepositoryBinding[];
+    const origins =
+      retained.originBindings as import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+    if (
+      origins.some((origin, index) => {
+        const attempt = repositories[index];
+        return (
+          !attempt ||
+          origin.name !== attempt.name ||
+          origin.repository !== attempt.repository ||
+          origin.assigned_branch !== attempt.assigned_branch ||
+          origin.forgeRepository !== attempt.forgeRepository
+        );
+      })
+    )
+      throw new Error("Pinned Pi Auto Goal branch or repository identity changed");
+    return {
+      binding,
+      manifest,
+      manifestPath,
+      workerExecutable: retained.workerExecutable as string,
+      stateDirectory: retained.stateDirectory as string,
+      originBindings: origins,
+      resumeDraftId: retained.resumeDraftId as string | undefined,
+      expected: {
+        workerDirectory: directory,
+        sessionFile: m.sessionFile,
+        repositories,
+        resumeDraftId: retained.resumeDraftId as string | undefined,
+      },
+    };
+  }
+  private async readPiAutoGoalStatus(owner: string, child: DelegatedGoalChild, entryId: string) {
+    const launch = this.piAutoGoalState(owner, child, entryId);
+    const status = await runPiAutoGoalStatus(
+      launch.workerExecutable,
+      launch.manifestPath,
+      launch.stateDirectory,
+    );
+    return { ...launch, status };
+  }
+  async preparePiAutoGoalResume(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+    expectedOrigins: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+  ): Promise<
+    | {
+        stateDirectory: string;
+        resumeDraftId: string;
+        repositoryBindings: PiAutoRepositoryBinding[];
+      }
+    | undefined
+  > {
+    return await this.piAutoGoalContinuity(owner, child, entryId, expectedOrigins);
+  }
+  private async piAutoGoalContinuity(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+    expectedOrigins: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+  ): Promise<
+    | {
+        stateDirectory: string;
+        resumeDraftId: string;
+        repositoryBindings: PiAutoRepositoryBinding[];
+      }
+    | undefined
+  > {
+    const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
+    if (JSON.stringify(launch.originBindings) !== JSON.stringify(expectedOrigins))
+      throw new Error("Saved Goal repository origins differ from the retained Pi Auto attempt");
+    const currentBindings = await this.preparePiAutoGoalOrigins(
+      launch.originBindings.map((origin) => origin.repository),
+      launch.originBindings,
+    );
+    const sealed = verifyPiAutoGoalSeal(
+      launch.manifest,
+      launch.status,
+      launch.binding.identity,
+      entryId,
+      launch.expected,
+      { allowFailedSealed: true },
+    );
+    const status = launch.status as any;
+    const finalization = status.finalization;
+    if (finalization?.complete === true) {
+      verifyPiAutoGoalCleanup(
+        launch.manifest,
+        launch.status,
+        launch.binding.identity,
+        entryId,
+        launch.expected,
+      );
+      return undefined;
+    }
+    const resumeDraftId = verifyPiAutoUnappliedDraft(status, sealed);
+    if (
+      currentBindings.some(
+        (binding, index) =>
+          binding.baseline_commit !== launch.expected.repositories[index]?.baseline_commit,
+      )
+    )
+      throw new Error(
+        "Host repository HEAD moved since the unfinalized Pi Auto Draft; refusing Resume",
+      );
+    return {
+      stateDirectory: launch.stateDirectory,
+      resumeDraftId,
+      repositoryBindings: launch.expected.repositories,
+    };
+  }
+  async waitPiAutoGoalExit(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+    timeoutMs = 30_000,
+  ) {
+    const deadline = Date.now() + timeoutMs;
+    let lastStatusError = "wrapper has not exited";
+    while (Date.now() < deadline) {
+      const { m } = this.goalManifest(owner, child, entryId, true);
+      if ((await this.tmux.inspect(m)).dead) {
+        try {
+          const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
+          verifyPiAutoGoalSeal(
+            launch.manifest,
+            launch.status,
+            launch.binding.identity,
+            entryId,
+            launch.expected,
+            { allowFailedSealed: true },
+          );
+          return;
+        } catch (error) {
+          lastStatusError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      await pause(50);
+    }
+    throw new Error(`Pi Auto worker did not exit with a valid seal receipt: ${lastStatusError}`);
+  }
+  async stopPiAutoGoalAttempt(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+  ): Promise<void> {
+    const { m } = this.goalManifest(owner, child, entryId, true);
+    const binding = managedGoalBinding(m);
+    if (binding.backend !== "pi-auto")
+      throw new Error("Graceful Goal teardown requires the pinned pi-auto backend");
+    if (!(await this.tmux.inspect(m)).dead) {
+      const cancelled = await callTuiWorker(m, { operation: "cancel" }, { timeoutMs: 5_000 });
+      if (!cancelled.ok && !(await this.tmux.inspect(m)).dead)
+        throw new Error("Pi Auto worker cancellation was not confirmed");
+      if (!(await this.tmux.inspect(m)).dead) {
+        await waitForGoalStop(async () => {
+          const status = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 1_000 });
+          if (!status.ok || (status.data as any)?.active !== false)
+            throw new ManagedGoalStopPendingError();
+        }, this.goalStopTimeoutMs);
+        const stopped = await requestGoalWorker(binding.path, {
+          token: binding.token,
+          identity: binding.identity,
+          request: { operation: "shutdown" },
+        });
+        if (!(stopped as any)?.stopped || (stopped as any)?.executionStopped !== true)
+          throw new Error("Pi Auto worker did not confirm exact settled shutdown");
+      }
+    }
+    await this.waitPiAutoGoalExit(owner, child, entryId);
+  }
+  async verifyGoalCleanup(owner: string, child: DelegatedGoalChild, entryId: string) {
+    await this.verifyGoalStopped(owner, child, entryId);
+    const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
+    return verifyPiAutoGoalCleanup(
+      launch.manifest,
+      launch.status,
+      launch.binding.identity,
+      entryId,
+      launch.expected,
+    );
+  }
+  async verifyGoalCompletion(owner: string, child: DelegatedGoalChild, entryId: string) {
+    await this.verifyGoalStopped(owner, child, entryId);
+    const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
+    return verifyPiAutoGoalStatus(
+      launch.manifest,
+      launch.status,
+      launch.binding.identity,
+      entryId,
+      launch.expected,
+    );
+  }
+  async verifyGoalPublishedPr(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+    pr: GoalPr,
+  ) {
+    const verified = await this.verifyGoalCompletion(owner, child, entryId);
+    const parsed = parsePrRef(pr.ref);
+    const repository = verified.repositories.find(
+      (candidate) => candidate.forgeRepository?.toLowerCase() === parsed.repo,
+    );
+    const origin = repository
+      ? launch.originBindings.find((candidate) => candidate.repository === repository.repository)
+      : undefined;
+    if (!repository || !origin || repository.result_commit === origin.baseline_commit)
+      throw new Error("Published PR does not match a changed host-applied repository in this Goal");
+    if (!pr.branch || pr.branch !== origin.assigned_branch)
+      throw new Error("Published PR source branch does not match its pinned Goal branch");
+    if (!pr.headSha || pr.headSha !== repository.result_commit)
+      throw new Error(
+        "Host forge verification did not bind the PR head to the applied result commit",
+      );
   }
   async verifyGoalStopped(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
@@ -5508,10 +5851,17 @@ export class TuiNativeManager {
     assignment: ManagedGoalAssignment,
     previous?: DelegatedGoalChild,
     legacySession?: string,
+    hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    resumePreparation?: import("../workflows/delegated-goals.ts").DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild> {
     validateManagedGoalAssignment(assignment);
-    // Preflight failures happen before any worker exists. Reporting no effect
-    // clears the start or resume intent, so the goal isn't blocked for good.
+    if (
+      previous &&
+      ((previous.backend ?? "native") !== (assignment.backend ?? "native") ||
+        previous.piAutoWorkerBin !== assignment.piAutoWorkerBin ||
+        JSON.stringify(previous.repos ?? []) !== JSON.stringify(assignment.repos ?? []))
+    )
+      throw new DelegatedGoalNoEffectError("Retained Goal backend identity changed");
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
       throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
     if (previous) {
@@ -5525,13 +5875,17 @@ export class TuiNativeManager {
           this.goalStopTimeoutMs,
         );
         const previousProcessDead = c.reaped || (await this.tmux.inspect(m)).dead;
-        if (
-          lifecycleControlDecision({
-            type: "goalPriorAttempt",
-            reaped: c.reaped,
-            processDead: previousProcessDead,
-          }) === "reuseGoalWorker"
-        ) {
+        const workerAlive = lifecycleControlDecision({
+          type: "goalPriorAttempt",
+          reaped: c.reaped,
+          processDead: previousProcessDead,
+        }) === "reuseGoalWorker";
+        const finalizedPiAuto =
+          previous.backend === "pi-auto" && !resumePreparation?.piAutoContinuity;
+        if (workerAlive && finalizedPiAuto) {
+          await this.stopPiAutoGoalAttempt(owner, previous, assignment.entryId);
+          legacySession = m.sessionFile;
+        } else if (workerAlive) {
           if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
           publishLifecycleControl(c, g, {
             type: "goalResume",
@@ -5541,8 +5895,9 @@ export class TuiNativeManager {
           });
           this.save(g);
           return previous;
+        } else {
+          legacySession = m.sessionFile;
         }
-        legacySession = m.sessionFile;
       }
       if (!legacySession || (!existing && this.byChild(owner, previous.taskId)))
         throw new Error("Legacy Goal resume requires exact stopped retained-session proof");
@@ -5558,6 +5913,9 @@ export class TuiNativeManager {
           compact: false,
         }
       : undefined;
+    if (assignment.backend === "pi-auto" && !hostGoalOrigins)
+      throw new DelegatedGoalNoEffectError("Pi Auto Goal lifetime origins are unavailable");
+    const piAutoContinuity = resumePreparation?.piAutoContinuity;
     let jobId: string | undefined;
     const failAttempt = (error: unknown): never => {
       if (isDelegatedGoalNoEffectError(error)) throw error;
@@ -5585,6 +5943,8 @@ export class TuiNativeManager {
         },
         resumed,
         assignment,
+        piAutoContinuity,
+        hostGoalOrigins,
       );
     } catch (error) {
       failAttempt(error);
@@ -5607,13 +5967,16 @@ export class TuiNativeManager {
         throw new Error(child?.error ?? "Managed Goal launch unavailable");
       const manifest = this.manifest(child);
       if (!manifest) throw new Error("Managed Goal worker did not become ready");
-      await this.tmux.waitReady(manifest);
+      await this.tmux.waitReady(manifest, workerReadyTimeoutMs(manifest));
       return {
         taskId: child.taskId,
         childId: child.childId,
         jobId: group.id,
         attempt: child.attempt,
         model: child.spec.model,
+        backend: assignment.backend ?? "native",
+        piAutoWorkerBin: assignment.piAutoWorkerBin,
+        repos: assignment.repos,
       };
     } catch (error) {
       failAttempt(error);
@@ -5862,6 +6225,7 @@ export class TuiNativeManager {
         for (const c of g.children) {
           const m = this.manifest(c);
           if (!m || c.reaped) continue;
+          if (m.assignedGoal?.backend === "pi-auto" && m.piAutoGoal) continue;
           targets.push({
             childId: c.childId,
             send: () => this.sendMode(g, c, m),

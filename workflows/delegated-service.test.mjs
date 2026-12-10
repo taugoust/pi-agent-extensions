@@ -107,6 +107,9 @@ function discoveryFixture(t, busy = true) {
     protocol: 1,
     sessionId,
     executionAvailable: () => true,
+    async prepareStart() {
+      return { backend: "native" };
+    },
     async start(e) {
       starts++;
       return { taskId: "task:" + e.id, childId: "child:" + e.id, jobId: "job:" + e.id, attempt: 1 };
@@ -1251,6 +1254,9 @@ test(
         protocol: 1,
         sessionId,
         executionAvailable: () => true,
+        async prepareStart() {
+          return { backend: "native" };
+        },
         async reviewRoot() {
           return root;
         },

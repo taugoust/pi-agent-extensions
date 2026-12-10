@@ -40,10 +40,13 @@ import {
   readSessionRoutingProfile,
   registerSessionRouting,
   sessionRoutingEnvironment,
+  SESSION_ROUTING_FILE_ENV,
+  SESSION_ROUTING_OWNER_ENV,
 } from "../shared/session-routing.ts";
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
 import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
 import { openRetainedSession } from "./retained-session.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 import { Container, Markdown, Spacer, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
@@ -134,6 +137,21 @@ import {
   type HarnessReadOnlySubagents,
 } from "../shared/harness-readonly.ts";
 import { installQuietState, notifyParent } from "../shared/quiet-state.ts";
+function configuredPiAutoGoalWorkerBin(): string {
+  const executable = process.env.PI_AUTO_GOAL_WORKER_BIN?.trim();
+  if (!executable || !path.isAbsolute(executable) || !executable.startsWith("/nix/store/"))
+    throw new Error("Immutable PI_AUTO_GOAL_WORKER_BIN is unavailable");
+  const stat = fs.lstatSync(executable);
+  if (
+    !stat.isFile() ||
+    stat.isSymbolicLink() ||
+    fs.realpathSync.native(executable) !== executable ||
+    !(stat.mode & 0o111)
+  )
+    throw new Error("PI_AUTO_GOAL_WORKER_BIN must be an immutable Nix-store executable");
+  return executable;
+}
+
 const INTERNAL_TASK_RESUME = Symbol("subagent-task-resume");
 const INTERNAL_RESUME_MESSAGE = Symbol("subagent-resume-message");
 const INTERNAL_RESUME_COMPACT = Symbol("subagent-resume-compact");
@@ -162,6 +180,19 @@ const MODEL_DESCRIPTION = [
 function childRoutingEnvironment(ctx: any, model: string | undefined): Record<string, string> {
   return subagentRoutingEnvironment(ctx, model, getAgentDir());
 }
+async function preflightPiAutoAccountRoute(env: Record<string, string | undefined>): Promise<void> {
+  if (!env[SESSION_ROUTING_FILE_ENV] && !env[SESSION_ROUTING_OWNER_ENV]) return;
+  const [{ preflightPiAutoAccountRoute }, { AccountStore }, { FileAccountStorageBackend }] =
+    await Promise.all([
+      import("./pi-auto-account-routing.ts"),
+      import("../openai-accounts/account-store.ts"),
+      import("../openai-accounts/storage.ts"),
+    ]);
+  const store = new AccountStore(
+    new FileAccountStorageBackend(path.join(getAgentDir(), "pi-accounts.json")),
+  );
+  await preflightPiAutoAccountRoute(env, store);
+}
 const CONFIG_FILES = [
   "settings.json",
   "subagent.json",
@@ -184,13 +215,14 @@ import {
   type GoalChildHandle,
   type ChildGoalSnapshot,
 } from "./goal-executor.ts";
-import { dedicatedGoalTools } from "./goal-tools.ts";
+import { dedicatedGoalTools, dedicatedGoalToolsForBackend } from "./goal-tools.ts";
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
 import { setDedicatedGoalEnvironment } from "./goal-environment.ts";
 import { dedicatedGoalPolicy, sameGoalLimits } from "./goal-policy.ts";
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import type { GoalPr } from "../workflows/goal/prs.ts";
 
 type Mode = "single" | "parallel" | "chain";
 
@@ -3336,6 +3368,9 @@ export default function (pi: ExtensionAPI) {
           };
           return {
             managed: true,
+            backend: child.backend ?? "native",
+            piAutoWorkerBin: child.piAutoWorkerBin,
+            repos: child.repos,
             identity: manager.goalIdentity(sessionId, child, entry.id),
             model: details.spec.model!,
             start: (value) => request("start", { entry: value }),
@@ -3360,6 +3395,8 @@ export default function (pi: ExtensionAPI) {
               return settle(expectedGoalId!, expectedActivationId);
             },
             settle,
+            prEvent: (ref, event, expectedGoalId, expectedActivationId) =>
+              request("pr-event", { ref, event, expectedGoalId, expectedActivationId }),
             observe: () => request("observe"),
             answer: (reply, requestId) => request("answer", { reply, requestId }),
             updateLimits: (entry, expectedGoalId, expectedPolicyRevision, expectedActivationId) =>
@@ -3370,6 +3407,12 @@ export default function (pi: ExtensionAPI) {
                 expectedActivationId,
               }),
             stop: async (completion) => {
+              if (child.backend === "pi-auto") {
+                if (completion?.executionStopped)
+                  await manager.waitPiAutoGoalExit(sessionId, child, entry.id);
+                else await manager.stopPiAutoGoalAttempt(sessionId, child, entry.id);
+                return;
+              }
               await manager.stopGoal(sessionId, child, entry.id);
               // A completed coordinator still owes its final report, so it stays until reaped.
               if (!completion) await exitStoppedCoordinator(manager, child, entry.id);
@@ -3427,6 +3470,83 @@ export default function (pi: ExtensionAPI) {
               return null;
             return managedHandle(entry, entry.child);
           },
+          async verifyCleanup(entry) {
+            if (!entry.child || entry.child.backend !== "pi-auto")
+              throw new Error(
+                "Pi Auto cleanup verification requires its exact retained child binding",
+              );
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Pi Auto Goal cleanup verifier unavailable");
+            await manager.verifyGoalCleanup(sessionId, entry.child, entry.id);
+          },
+          async requiredPrs(entry) {
+            if (!entry.child || entry.child.backend !== "pi-auto")
+              throw new Error("PR coverage requires its exact retained pi-auto Goal binding");
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Pi Auto Goal cleanup verifier unavailable");
+            const repositories = await manager.verifyGoalCleanup(sessionId, entry.child, entry.id);
+            if (!entry.originBindings?.length)
+              throw new Error("Original Pi Auto Goal repository origins are unavailable");
+            return repositories.flatMap((repo) => {
+              const origin = entry.originBindings!.find(
+                (binding) => binding.repository === repo.repository,
+              );
+              if (
+                !origin ||
+                origin.assigned_branch !== repo.assigned_branch ||
+                origin.forgeRepository !== repo.forgeRepository
+              )
+                throw new Error("Applied repository changed its pinned Goal origin");
+              return ["applied", "unchanged"].includes(repo.intent) &&
+                repo.result_commit !== origin.baseline_commit
+                ? [
+                    {
+                      forgeRepository: repo.forgeRepository ?? "",
+                      branch: origin.assigned_branch,
+                      headSha: repo.result_commit,
+                    },
+                  ]
+                : [];
+            });
+          },
+          async verifyCompletion(entry) {
+            if (!entry.child || entry.child.backend !== "pi-auto")
+              throw new Error("Pi Auto completion requires its exact retained child binding");
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Pi Auto Goal receipt verifier unavailable");
+            return manager.verifyGoalCompletion(sessionId, entry.child, entry.id);
+          },
+          async verifyPublishedPr(entry, pr: GoalPr) {
+            if (!entry.child || entry.child.backend !== "pi-auto")
+              throw new Error("Published PR does not match a pi-auto Goal attempt");
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Pi Auto Goal PR verifier unavailable");
+            await manager.verifyGoalPublishedPr(sessionId, entry.child, entry.id, pr);
+          },
           async verifyStopped(entry) {
             if (
               generation !== sessionGeneration ||
@@ -3455,6 +3575,8 @@ export default function (pi: ExtensionAPI) {
             manager.verifyGoalLaunchAbsent(sessionId, entry.id);
           },
           async reviewRoot(entry) {
+            if (entry.child?.backend === "pi-auto")
+              throw new Error("Pi Auto Draft paths are not host Goal review roots");
             if (!entry.child || !pi.getActiveTools().includes("read"))
               throw new Error("Goal review read access unavailable");
             const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
@@ -3522,8 +3644,63 @@ export default function (pi: ExtensionAPI) {
               review,
             };
           },
-          async launch(entry, previous) {
+          selectBackend() {
+            const workflows = (globalThis as any).__paeWorkflowsV1;
+            return workflows?.piAutoCoordinatorEnabled?.() === true ? "pi-auto" : "native";
+          },
+          async preparePiAutoStart(entry) {
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Pi Auto Goal repository preflight unavailable");
+            const role = await resolveCoordinatorRole(undefined, (input) =>
+              resolveSubagentProfiles(input, ctx),
+            );
+            const model = resolveSubagentModel(
+              role?.model,
+              subagentModelSettings,
+              ctx,
+              readInheritedSessionRoutingProfile(ctx),
+            );
+            await preflightPiAutoAccountRoute(childRoutingEnvironment(ctx, model));
+            return await manager.preparePiAutoGoalOrigins(entry.repos ?? [], entry.originBindings);
+          },
+          async preparePiAutoResume(entry) {
+            if (entry.child?.backend !== "pi-auto") return {};
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            if (!entry.originBindings?.length)
+              throw new Error("Original Pi Auto Goal repository origins are unavailable");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Pi Auto Goal continuation preflight unavailable");
+            await preflightPiAutoAccountRoute(childRoutingEnvironment(ctx, entry.child.model));
+            const piAutoContinuity = await manager.preparePiAutoGoalResume(
+              sessionId,
+              entry.child,
+              entry.id,
+              entry.originBindings,
+            );
+            return { piAutoContinuity };
+          },
+          async launch(entry, previous, backend = "native", resumePreparation) {
             const policy = dedicatedGoalPolicy({ continuationLimits: entry.continuationLimits });
+            const piAutoWorkerBin =
+              backend !== "pi-auto"
+                ? undefined
+                : previous
+                  ? (previous.piAutoWorkerBin ??
+                    (() => {
+                      throw new Error("Retained pi-auto worker executable binding is missing");
+                    })())
+                  : configuredPiAutoGoalWorkerBin();
             if (
               generation !== sessionGeneration ||
               lifecycleClosing ||
@@ -3540,7 +3717,7 @@ export default function (pi: ExtensionAPI) {
                 "Dedicated native goal execution is unavailable under current permission policy",
               );
             const allowed = pi.getActiveTools();
-            const goalTools = dedicatedGoalTools(allowed);
+            const goalTools = dedicatedGoalToolsForBackend(allowed, backend);
             // Use ordinary inherited task capabilities, not the old filesystem-only
             // Goal worker subset that prevented coordinators from delegating.
             let tools = allowed.filter(
@@ -3580,9 +3757,24 @@ export default function (pi: ExtensionAPI) {
                 previous.childId,
                 previous.attempt,
               );
-            const role = await resolveCoordinatorRole(retained?.spec, (input) =>
-              resolveSubagentProfiles(input, ctx),
-            );
+            let role: Awaited<ReturnType<typeof resolveCoordinatorRole>>;
+            let selectedModel: string;
+            try {
+              role = await resolveCoordinatorRole(retained?.spec, (input) =>
+                resolveSubagentProfiles(input, ctx),
+              );
+              selectedModel = resolveSubagentModel(
+                role?.model,
+                subagentModelSettings,
+                ctx,
+                readInheritedSessionRoutingProfile(ctx),
+              );
+            } catch (error) {
+              throw new DelegatedGoalNoEffectError(
+                `Coordinator model configuration failed before worker launch: ` +
+                  `${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
             if (retained) tools = tools.filter((tool) => retained.spec.tools?.includes(tool));
             else if (role?.tools) tools = tools.filter((tool) => role.tools.includes(tool));
             if (
@@ -3606,12 +3798,6 @@ export default function (pi: ExtensionAPI) {
               else tools.push("goal_reference");
             }
             // Fail model resolution before changing the retained attempt.
-            const selectedModel = resolveSubagentModel(
-              role?.model,
-              subagentModelSettings,
-              ctx,
-              readInheritedSessionRoutingProfile(ctx),
-            );
             const coordinatorPrompt = role?.systemPrompt;
             if (
               generation !== sessionGeneration ||
@@ -3643,13 +3829,18 @@ export default function (pi: ExtensionAPI) {
               },
               {
                 entryId: entry.id,
+                backend,
+                piAutoWorkerBin,
+                repos: backend === "pi-auto" ? entry.repos : undefined,
                 policy,
                 goalTools,
                 questionnaireEnabled: goalTools.includes("questionnaire"),
-                reviewEnabled: goalTools.includes("goal_reference"),
+                reviewEnabled: backend !== "pi-auto" && goalTools.includes("goal_reference"),
               },
               previous,
               previous && !managed ? taskStore.sessionPath(previous.taskId) : undefined,
+              entry.originBindings,
+              resumePreparation,
             );
             return managedHandle(entry, child);
           },

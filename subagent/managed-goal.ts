@@ -2,6 +2,7 @@ import { join, dirname } from "node:path";
 import { dedicatedGoalPolicy, type DedicatedGoalPolicy } from "./goal-policy.ts";
 import type { GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
+import { validatePersistedRepositoryRoots } from "../workflows/goal/repositories.ts";
 
 /** Optional assignment on an ordinary managed task, never a separate launcher.
  * Only the trusted manager accepts this internal parameter; model spawn input
@@ -10,6 +11,10 @@ export const MANAGED_GOAL_ACCEPTANCE =
   "Complete the assigned Goal with an accepted goal_complete receipt and completed checklist.";
 export type ManagedGoalAssignment = {
   entryId: string;
+  /** Pinned for the lifetime of this retained child; legacy manifests mean native. */
+  backend?: "native" | "pi-auto";
+  piAutoWorkerBin?: string;
+  repos?: string[];
   policy: DedicatedGoalPolicy;
   goalTools: string[];
   questionnaireEnabled?: boolean;
@@ -20,9 +25,27 @@ export function validateManagedGoalAssignment(value: ManagedGoalAssignment): Man
     !value ||
     Object.keys(value).some(
       (key) =>
-        !["entryId", "policy", "goalTools", "questionnaireEnabled", "reviewEnabled"].includes(key),
+        ![
+          "entryId",
+          "backend",
+          "piAutoWorkerBin",
+          "repos",
+          "policy",
+          "goalTools",
+          "questionnaireEnabled",
+          "reviewEnabled",
+        ].includes(key),
     ) ||
     !/^[a-f0-9-]{36}$/i.test(value.entryId) ||
+    (value.backend !== undefined && !["native", "pi-auto"].includes(value.backend)) ||
+    (value.piAutoWorkerBin !== undefined &&
+      (value.backend !== "pi-auto" ||
+        !value.piAutoWorkerBin.startsWith("/nix/store/") ||
+        value.piAutoWorkerBin.length > 4096)) ||
+    (value.backend === "pi-auto" &&
+      (!value.piAutoWorkerBin || !value.piAutoWorkerBin.startsWith("/nix/store/"))) ||
+    (value.repos !== undefined && !validatePersistedRepositoryRoots(value.repos)) ||
+    (value.backend === "pi-auto" && !validatePersistedRepositoryRoots(value.repos)) ||
     !Array.isArray(value.goalTools) ||
     new Set(value.goalTools).size !== value.goalTools.length ||
     value.goalTools.some(
@@ -43,6 +66,13 @@ export function validateManagedGoalAssignment(value: ManagedGoalAssignment): Man
     )
   )
     throw new Error("Invalid managed Goal assignment");
+  if (
+    value.backend === "pi-auto" &&
+    (value.goalTools.includes("goal_pr") ||
+      value.goalTools.includes("goal_reference") ||
+      value.reviewEnabled === true)
+  )
+    throw new Error("Pi Auto Goal workers cannot use host forge or arbitrary review-root tools");
   if (
     ["goal_complete", "goal_blocked", "goal_wait", "update_progress"].some(
       (tool) => !value.goalTools.includes(tool),
@@ -67,6 +97,10 @@ export function managedGoalBinding(manifest: TuiWorkerManifest) {
   };
   return {
     path: join(dirname(manifest.controlSocket), "goal.sock"),
+    backend: assignment.backend ?? "native",
+    piAutoWorkerBin: assignment.piAutoWorkerBin,
+    repos: assignment.repos,
+    goalTools: assignment.goalTools,
     token: manifest.controlToken,
     entryId: assignment.entryId,
     policy: assignment.policy,

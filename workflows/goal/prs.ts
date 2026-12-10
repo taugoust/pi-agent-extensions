@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { step, MAX_GOAL_PRS, commitOid } from "./pr-record-machine.ts";
 export { commitOid, withHead, MAX_GOAL_PRS } from "./pr-record-machine.ts";
@@ -13,6 +14,8 @@ export interface GoalPr {
   branch?: string;
   /** The source branch's head commit as the forge last reported it. */
   head?: string;
+  /** Retained pi-auto publication metadata; fresh checks always use head. */
+  headSha?: string;
   state: "open" | "merged" | "closed";
   ci: "green" | "pending" | "failed" | null;
   checkedAt: number;
@@ -33,7 +36,11 @@ export interface PrCheck {
   state: GoalPr["state"];
   title?: string;
   branch?: string;
+  /** `forge-pr check` currently emits this field name. */
   head?: string;
+  headSha?: string;
+  /** Compatibility with forge-pr JSON that uses the raw API field name. */
+  head_sha?: string;
   ci?: GoalPr["ci"];
   checks?: Record<string, string>;
 }
@@ -41,9 +48,12 @@ export interface PrCheck {
 export interface PrEvent {
   event: string;
   pr?: string;
+  /** Stable only for this exact watcher line; persisted notifier receipts deduplicate retries. */
+  watchEventId?: string;
   [key: string]: unknown;
 }
 
+export const MAX_PI_AUTO_GOAL_PRS = 32;
 const CHECK_TIMEOUT_MS = 120_000;
 const PR_URL = /^https:\/\/([^/]+)\/(.+?)\/(?:pull|-\/merge_requests)\/(\d+)\/?$/;
 const PR_REF = /^([a-z0-9.-]+\.[a-z]{2,})\/([^#\s]+\/[^#\s]+)#(\d+)$/i;
@@ -94,7 +104,10 @@ export function gateResult(ref: string, check: PrCheck): GoalCheck {
 }
 
 /** Validate stored gate results. Bad entries are dropped. */
-export function normalizeGoalChecks(value: unknown): GoalCheck[] | undefined {
+export function normalizeGoalChecks(
+  value: unknown,
+  maximum = MAX_GOAL_PRS,
+): GoalCheck[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value
     .filter(
@@ -107,7 +120,7 @@ export function normalizeGoalChecks(value: unknown): GoalCheck[] | undefined {
         (check.detail === undefined || typeof check.detail === "string") &&
         Number.isFinite(check.at),
     )
-    .slice(0, MAX_GOAL_PRS);
+    .slice(0, maximum);
 }
 
 /** Run `forge-pr check` once. Fails if forge-pr is missing or prints no verdict. */
@@ -153,12 +166,13 @@ export function prFromCheck(ref: string, check: PrCheck, previous?: GoalPr): Goa
     {
       type: "record",
       ref,
-      check,
+      check: { ...check, head: check.head ?? check.headSha ?? check.head_sha },
       at: Date.now(),
     },
   );
   if (!result.accepted) throw new Error(result.reason);
-  return result.state.prs[0];
+  const pr = result.state.prs[0];
+  return { ...pr, ...(pr.head ? { headSha: pr.head } : {}) };
 }
 
 /** Apply a forge observation using a shell-supplied timestamp. */
@@ -220,6 +234,8 @@ export class PrWatchers {
     const child = spawn(forgePrBin(), ["-R", repo, "watch", String(number)], {
       stdio: ["ignore", "pipe", "ignore"],
     });
+    const watcherId = randomUUID();
+    let eventSequence = 0;
     this.running.set(ref, child);
     const forget = () => {
       if (this.running.get(ref) === child) this.running.delete(ref);
@@ -233,8 +249,11 @@ export class PrWatchers {
       } catch {
         return;
       }
-      if (this.running.get(ref) === child && event && typeof event.event === "string")
+      if (this.running.get(ref) === child && event && typeof event.event === "string") {
+        eventSequence++;
+        event.watchEventId = `${watcherId}:${eventSequence}`;
         this.onEvent(ref, event);
+      }
     });
   }
 }
@@ -245,7 +264,7 @@ export function openPrRefs(prs: readonly GoalPr[] | undefined): string[] {
 }
 
 /** Validate PRs loaded from a goal record. Bad entries are dropped. */
-export function normalizeGoalPrs(value: unknown): GoalPr[] | undefined {
+export function normalizeGoalPrs(value: unknown, maximum = MAX_GOAL_PRS): GoalPr[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const prs = value.filter(
     (pr): pr is GoalPr =>
@@ -254,9 +273,10 @@ export function normalizeGoalPrs(value: unknown): GoalPr[] | undefined {
       typeof pr.ref === "string" &&
       typeof pr.url === "string" &&
       ["open", "merged", "closed"].includes(pr.state) &&
+      (pr.headSha === undefined || /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(pr.headSha)) &&
       (pr.ci === null || ["green", "pending", "failed"].includes(pr.ci)) &&
       (pr.head === undefined || commitOid(pr.head) !== undefined) &&
       Number.isFinite(pr.checkedAt),
   );
-  return prs.slice(0, MAX_GOAL_PRS);
+  return prs.slice(0, maximum);
 }

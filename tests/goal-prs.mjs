@@ -68,6 +68,7 @@ function forge(number, check, events = []) {
       pr: `https://github.com/o/r/pull/${number}`,
       title: `PR ${number}`,
       branch: `b${number}`,
+      head: "a".repeat(40),
       ...check,
     }),
   );
@@ -495,6 +496,7 @@ test("goal_pr records a PR on the goal and survives reload", async () => {
     f.runtime.activeGoal.prs.map((pr) => [pr.ref, pr.state, pr.branch]),
     [["github.com/o/r#1", "open", "b1"]],
   );
+  assert.equal(f.runtime.activeGoal.prs[0].headSha, "a".repeat(40));
   assert.deepEqual(
     f.runtime.activeGoal.checks.map((check) => [check.command, check.verdict]),
     [["forge-pr -R github.com/o/r check 1 --ci-green", "pending"]],

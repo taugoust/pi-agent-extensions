@@ -11,6 +11,7 @@ export const SAVED_GOAL_ACTIONS = [
   "pause",
   "clear",
   "complete",
+  "pr",
 ] as const;
 export type SavedGoalControl = {
   action: string;
@@ -20,10 +21,13 @@ export type SavedGoalControl = {
   /** Supplied by the tool (its tool call ID), not the model. */
   request_id?: string;
   objective?: string;
+  repos?: string[];
   steps?: { id?: string; text: string; status: string }[];
   prs?: string[];
   token_budget?: number;
   summary?: string;
+  pr?: string;
+  remove?: boolean;
   task_evidence?: { task_id: string; evidence: string }[];
   task_edits?: { id?: string; text?: string; before_task_id?: string | null }[];
   remove_task_ids?: string[];
@@ -49,14 +53,17 @@ export async function manageSavedGoal(
   return service.manageSavedGoal(params, ctx, signal);
 }
 
-const CREATE_FIELDS = ["objective", "steps", "prs", "token_budget"];
+const CREATE_FIELDS = ["objective", "steps", "prs", "token_budget", "repos"];
 const EXISTING_GOAL_FIELDS = [
   "goal_id",
   "summary",
   "task_evidence",
+  "pr",
+  "remove",
   "offset",
   "task_edits",
   "remove_task_ids",
+  "repos",
 ];
 const MAX_NEW_STEPS = 50;
 const MAX_STEP_LENGTH = 503;
@@ -119,7 +126,25 @@ export function validateSavedGoalControl(params: SavedGoalControl): void {
   if (action !== "update" && editsTasks) {
     throw new Error("task_edits and remove_task_ids are saved-Goal update-only");
   }
+  if (params.repos !== undefined) {
+    const validRepos =
+      (create || action === "update") &&
+      Array.isArray(params.repos) &&
+      params.repos.length > 0 &&
+      params.repos.length <= 32 &&
+      params.repos.every(
+        (root) => typeof root === "string" && root.length > 0 && root.length <= 4096,
+      );
+    if (!validRepos)
+      throw new Error("repos is saved-Goal create/update-only (1–32 absolute paths)");
+  }
 
+  if (action !== "pr" && (params.pr !== undefined || params.remove !== undefined))
+    throw new Error("pr/remove are saved-Goal pr-only");
+  if (params.remove !== undefined && typeof params.remove !== "boolean")
+    throw new Error("Saved-Goal PR remove must be boolean");
+  if (action === "pr" && (typeof params.pr !== "string" || !params.pr.trim()))
+    throw new Error("Saved-Goal PR registration requires a PR reference");
   const completes = params.summary !== undefined || params.task_evidence !== undefined;
   if (action === "list" || action === "status") {
     if (completes) throw new Error("Saved-Goal reads do not accept mutation fields");
@@ -155,10 +180,9 @@ function validateCreate(params: SavedGoalControl): void {
   if (params.prs !== undefined) {
     const validPrs =
       Array.isArray(params.prs) &&
-      params.prs.length <= MAX_GOAL_PRS &&
+      params.prs.length <= 32 &&
       params.prs.every((ref) => typeof ref === "string" && ref.trim() && ref.length <= 512);
-    if (!validPrs)
-      throw new Error(`Saved-Goal creation accepts at most ${MAX_GOAL_PRS} PR references`);
+    if (!validPrs) throw new Error("Saved-Goal creation accepts at most 32 PR references");
     const refs = params.prs.map((ref) => parsePrRef(ref).ref);
     if (new Set(refs).size !== refs.length) {
       throw new Error("Saved-Goal creation requires distinct PR references");

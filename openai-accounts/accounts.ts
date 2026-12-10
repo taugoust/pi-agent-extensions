@@ -285,6 +285,10 @@ function loginKey(providerId: AccountProviderId, accountName: string): string {
 export type AccountsDependencies = {
   store?: AccountStore;
   providers?: readonly AccountProviderAdapter[];
+  routingEnvironment?: {
+    PI_SESSION_ROUTING_FILE: string;
+    PI_SESSION_ROUTING_OWNER_SESSION: string;
+  };
 };
 
 type SessionEntryWriter = {
@@ -1117,7 +1121,7 @@ export default function accountsExtension(
           PI_SESSION_ROUTING_FILE: savedParent.data?.file,
           PI_SESSION_ROUTING_OWNER_SESSION: savedParent.data?.owner,
         }
-      : inheritedSessionRoutingEnvironment();
+      : (dependencies.routingEnvironment ?? inheritedSessionRoutingEnvironment());
     if (parentRouting?.PI_SESSION_ROUTING_OWNER_SESSION === ctx.sessionManager.getSessionId())
       parentRouting = undefined;
     if (

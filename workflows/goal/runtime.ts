@@ -771,6 +771,10 @@ export class GoalRuntime {
 
   /** Watch the open PRs of the goal while it waits, and nothing otherwise. */
   syncPrWatchers() {
+    if (process.env.PI_AUTO_GOAL_WORKER === "1") {
+      this.prWatchers.stopAll();
+      return;
+    }
     const goal = this.activeGoal;
     const decision = stepGoalWait(this.goalWaitState, {
       type: "watch_wait",
@@ -778,6 +782,15 @@ export class GoalRuntime {
       workflowOwned: this.ownsWorkflow(goal),
     });
     this.prWatchers.sync(decision.watching && goal ? openPrRefs(goal.prs) : []);
+  }
+
+  applyHostPrEvent(ctx: StatusContext, ref: string, event: PrEvent) {
+    const goal = this.activeGoal;
+    if (goal?.status !== "active" || !goal.waiting || !goal.prs?.some((pr) => pr.ref === ref))
+      return false;
+    this.prContext = ctx;
+    this.handlePrEvent(ref, event);
+    return true;
   }
 
   private handlePrEvent(ref: string, event: PrEvent) {
