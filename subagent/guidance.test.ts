@@ -420,6 +420,72 @@ test(
   },
 );
 
+test("askHuman reports each refusal condition independently", async (t) => {
+  const messages = new Set<string>();
+  const cases: Array<{
+    name: string;
+    input: GuidanceInput;
+    upstream?: (value: GuidanceInput) => Promise<any>;
+  }> = [
+    {
+      name: "upstream session",
+      input,
+      upstream: async () => ({ kind: "guidance", guidance: "unused" }),
+    },
+    { name: "stale epoch", input: human },
+    { name: "wrong kind", input },
+    { name: "not pending", input: human },
+    { name: "stale revision", input: human },
+    { name: "no waiter", input: human },
+  ];
+
+  for (const [index, refusal] of cases.entries()) {
+    const { broker, notices } = await fixture(t, `ask-human-${index}`, refusal.upstream);
+    const waiting = requestGuidance(
+      broker.bind(identity(`ask-human-${index}`)),
+      "runtime",
+      refusal.input,
+    );
+    void waiting.catch(() => {});
+    const record = await notices.next();
+    let target = guidanceTarget(record);
+    switch (refusal.name) {
+      case "stale epoch": {
+        const stored = (broker as any).records[0] as GuidanceRecord;
+        stored.ownerRuntimeEpoch = "stale-runtime";
+        target = guidanceTarget(stored);
+        break;
+      }
+      case "not pending":
+        broker.cancel(record.requestId, "fixture cancellation");
+        target = guidanceTarget(broker.list()[0]);
+        break;
+      case "stale revision":
+        target.expectedRevision++;
+        break;
+      case "no waiter":
+        (broker as any).waiters.delete(record.requestId);
+        break;
+    }
+
+    let error: unknown,
+      asked = false;
+    try {
+      await broker.askHuman(target, async () => {
+        asked = true;
+        return humanAnswer;
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    assert.ok(error instanceof Error, `${refusal.name} must be refused`);
+    assert.equal(asked, false, `${refusal.name} must not invoke the human questionnaire`);
+    assert.equal(messages.has(error.message), false, `${refusal.name} needs its own error`);
+    messages.add(error.message);
+  }
+  assert.equal(messages.size, cases.length);
+});
+
 test("exact session/task/child/attempt/epochs/goal/request/revision fencing", async (t) => {
   const { broker, notices } = await fixture(t);
   const binding = broker.bind({ ...identity("root"), goalId: "goal-1" });
