@@ -218,7 +218,7 @@ test("dirty orphan candidate preserves refusal facts without removal or markers"
     const request = {
       actorSessionId: actor,
       descendants: [],
-      ownedSessionIds: [],
+      ownedSessionIds: [actor],
       context: { ...req(records).context, managedWorktreeActivity: async () => false },
     };
     await assert.rejects(reapOwnedWorktrees(request), (error) => {
