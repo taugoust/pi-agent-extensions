@@ -131,6 +131,7 @@ async function dirtyRootFixture() {
     childId,
     taskId,
     attempt: 1,
+    operatorCapability: "e".repeat(64),
     directory: join(root, "workers", "d".repeat(24)),
     spec: {
       task: "manager dirty root fixture",
@@ -148,8 +149,11 @@ async function dirtyRootFixture() {
     reaped: false,
   };
   const group: any = {
+    version: 1,
     id: `subagent-job-${"c".repeat(24)}`,
     owner,
+    mode: "single",
+    createdAt: new Date().toISOString(),
     background: true,
     children: [child],
   };
@@ -205,8 +209,8 @@ test("explicit default manager reap refuses a dirty owned root without force", a
     await assert.rejects(
       f.manager.operation({ operation: "reap", job_id: f.group.id }, owner),
       (error: Error) => {
-        assert.ok(error.message.includes(f.checkout));
-        assert.ok(error.message.includes(changedName));
+        assert.ok(error.message.includes(f.checkout), error.message);
+        assert.ok(error.message.includes(changedName), error.message);
         return true;
       },
     );

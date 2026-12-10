@@ -11,11 +11,7 @@ import { initial, step, type Event, type State } from "./merged-worktree-reap-ma
 export type MergedReapDecision = State & { inspection?: CompletionInspection };
 
 function genericAbsentRootReconciles(record: OwnedWorktree, inspection: CompletionInspection) {
-  if (
-    inspection.worktreeExists ||
-    inspection.registeredWorktree !== false
-  )
-    return false;
+  if (inspection.worktreeExists || inspection.registeredWorktree !== false) return false;
   let machine = initialWorktreeReap(record, true, { reconcileAbsentOnly: true });
   let event: WorktreeReapEvent = {
     type: "inspected",
