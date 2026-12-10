@@ -297,7 +297,7 @@ test("marked Goal completion reconciles an already removed registered checkout a
         decidedBySessionId: actor,
         reason: "PR merged",
         completedAt: new Date().toISOString(),
-        branchOid: target.baseCommit,
+        branchOid: target.unmergedOid,
         branchName: target.branch,
         phase: "marked",
         mergedPr: {
@@ -305,12 +305,12 @@ test("marked Goal completion reconciles an already removed registered checkout a
           ref: "example.invalid/org/repo#2",
           repository: "example.invalid/org/repo",
           branch: target.branch,
-          head: target.baseCommit,
+          head: target.unmergedOid,
         },
       },
     };
     await git(["worktree", "remove", target.path], target.repo);
-    await git(["update-ref", "-d", `refs/heads/${target.branch}`, target.baseCommit], target.repo);
+    await git(["update-ref", "-d", `refs/heads/${target.branch}`, target.unmergedOid], target.repo);
     await saveOwnedWorktree(completed);
     const report = await reapOwnedWorktrees(req(records, { mergedRootPolicy: true }));
     assert.equal(report.blocked.length, 0);
