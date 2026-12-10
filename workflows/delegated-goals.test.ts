@@ -71,11 +71,12 @@ function fixture() {
 test("saved goal brief creation, atomic replacement and legacy absence", async () => {
   const f = fixture();
   const objective = "Short outcome";
-  const initialBrief = "Initial coordinator instructions";
+  const initialBrief = "b".repeat(4_000);
   await f.create(objective, initialBrief);
   await assert.rejects(f.create(objective, "b".repeat(4_001)));
   let entry = f.registry.snapshot().entries[0];
   assert.equal(entry.brief, initialBrief);
+  assert.equal(entry.brief?.length, 4_000, "the runtime accepts the full brief limit");
   const initialPolicyRevision = entry.policyRevision;
 
   const briefOnly = await f.act(entry, "goals.tasks", { brief: "Brief-only replacement" });
@@ -118,6 +119,17 @@ test("saved goal brief creation, atomic replacement and legacy absence", async (
   delete (legacy.entries[0] as { brief?: string }).brief;
   const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, legacy);
   assert.equal(restored.snapshot().entries[0].brief, undefined);
+});
+
+test("active saved goals reject brief replacement", async () => {
+  const f = fixture();
+  await f.create("Saved outcome", "Original brief");
+  let entry = f.registry.snapshot().entries[0];
+  await f.act(entry, "goals.start");
+  entry = f.registry.snapshot().entries[0];
+  assert.equal(entry.status, "active");
+  await assert.rejects(f.act(entry, "goals.tasks", { brief: "Rejected while active" }));
+  assert.equal(f.registry.snapshot().entries[0].brief, "Original brief");
 });
 
 test("brief participates in saved-goal request idempotency", async () => {

@@ -81,8 +81,8 @@ const Parameters = Type.Object(
         minLength: 1,
         maxLength: MAX_GOAL_OBJECTIVE_LENGTH,
         description:
-          "One plain sentence describing the outcome at a glance. Put instructions in a " +
-          "goal_reference brief or tasks.",
+          "One plain sentence at a glance. Put saved-Goal instructions in brief, current-Goal " +
+          "instructions in goal_reference, and task details in steps.",
       }),
     ),
     steps: Type.Optional(ProgressParameters.properties.steps),
@@ -369,9 +369,9 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
         "Inspect or manage the current goal, or create paused and manage saved goals " +
         "with scope saved.",
       promptGuidelines: [
-        "Keep objectives to one plain sentence of at most 200 characters that describes the " +
-          "outcome at a glance. Put instructions in a goal_reference brief or tasks.",
-        "Use brief only for saved-goal create/update. Current goals use goal_reference instead.",
+        "Keep objectives to one plain sentence of at most 200 characters. Put saved-Goal " +
+          "instructions in brief, current-Goal instructions in goal_reference, and task details " +
+          "in tasks.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
           "updates never resume a goal.",
         "To complete a verified paused goal when the user asks, use goal_manage complete with a " +

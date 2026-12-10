@@ -20,6 +20,7 @@ registerHooks({
 });
 const { createDelegatedChildGoalService } = await import("./delegated-child.ts");
 const { mutateSavedGoalTasks } = await import("./saved-goal-tasks.ts");
+const { buildGoalPrompt, buildResumePrompt } = await import("./goal/prompts.ts");
 
 function controlledChildFixture() {
   const entry = {
@@ -141,7 +142,8 @@ test(
     "checklist before dispatch",
   async () => {
     const events = [],
-      entries = [];
+      entries = [],
+      prompts = [];
     const runtime = {
       activeGoal: undefined,
       get continuationLimits() {
@@ -181,6 +183,7 @@ test(
         };
         onActivated(runtime.activeGoal);
         assert.equal(runtime.activeGoal.tasks[0].id, "task");
+        prompts.push(buildGoalPrompt(runtime.activeGoal));
         events.push("owned-child-prompt");
       },
       pauseGoal() {
@@ -194,6 +197,7 @@ test(
         runtime.activeGoal.status = "active";
         runtime.activeGoal.progressId ??= runtime.activeGoal.id;
         runtime.activeGoal.activationId = "resumed";
+        prompts.push(buildResumePrompt(runtime.activeGoal, "paused"));
         events.push("owned-child-resume");
       },
     };
@@ -204,6 +208,7 @@ test(
       status: "paused",
       child: null,
       text: "objective",
+      brief: "Inspect <details> & verify.",
       tokenBudget: 100,
       tokensUsed: 7,
       automaticTurns: 2,
@@ -220,6 +225,11 @@ test(
     assert.equal(result.goal.tokensUsed, 7);
     assert.equal(result.goal.automaticTurns, 2);
     assert.equal(result.goal.noProgressTurns, 1);
+    assert.equal(runtime.activeGoal.brief, entry.brief);
+    assert.ok(prompts[0].includes("<goal_objective>\nobjective\n</goal_objective>"));
+    assert.ok(
+      prompts[0].includes("<goal_brief>\nInspect &lt;details&gt; &amp; verify.\n</goal_brief>"),
+    );
     runtime.activeGoal.lastBlocker = {
       at: 100,
       reason: "External dependency",
@@ -255,11 +265,21 @@ test(
     result = await service.resume(
       entry.id,
       entry.id,
-      { ...entry, text: "edited while paused", tokenBudget: null, tasks: editedTasks },
+      {
+        ...entry,
+        text: "edited while paused",
+        brief: "Updated <details> & verify.",
+        tokenBudget: null,
+        tasks: editedTasks,
+      },
       "first",
     );
     assert.equal(result.goal.status, "active");
     assert.equal(runtime.activeGoal.text, "edited while paused");
+    assert.equal(runtime.activeGoal.brief, "Updated <details> & verify.");
+    assert.ok(
+      prompts.at(-1).includes("<goal_brief>\nUpdated &lt;details&gt; &amp; verify.\n</goal_brief>"),
+    );
     assert.equal(runtime.activeGoal.tokenBudget, undefined);
     const synchronized = entries.filter((e) => e.customType === "progress-fixture").at(-1);
     assert.deepEqual(synchronized.data.tasks, editedTasks);
