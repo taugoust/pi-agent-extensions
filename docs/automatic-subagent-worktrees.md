@@ -97,24 +97,27 @@ dynamically selected repositories; the top-level parent need not enumerate repos
 }
 ```
 
-Normal reap checks the worker's own worktree. A dirty worktree refuses reap and reports its path and
-changed files. Force reap records the leftover in the audited inventory and never removes the tree.
-A clean branch already contained in a remote default branch, or whose head is an ancestor of its
-exact recorded merged PR head, is removed with its worktree and local branch after activity,
-sharing, ownership and immutable identity guards pass. Merge evidence is rechecked immediately
-before both checkout removal and local branch deletion. A clean branch with commits not in the base
-is retained and reported. `cleanup_worktree: true` explicitly requests guarded cleanup across owned
-descendant trees. It does not override the worker root's dirty/merge decision. Once requested,
-cleanup intent is durable: a blocked retry cannot accidentally close the worker by omitting the
-flag. Dirty/untracked/ empty-directory artifacts, shared attachments, active/unknown managed users,
-retention, ownership changes and branch/path changes block cleanup with remaining paths. Cleanup
-never deletes commits or remote branches.
+Native TUI and headless workers share the owned-root reap policy. Dirty work anywhere in the
+authenticated reap scope refuses reap and reports its worktree and changed files. This includes dead
+Goal coordinators without their own worktree. Force reap records the leftovers in the audited
+inventory and never removes the trees. A clean branch contained in a locally recorded remote default
+branch, or whose head is an ancestor of its exact authenticated recorded merged PR head, is removed
+with its worktree and local branch after activity, sharing, ownership and immutable identity guards
+pass. Merge evidence is rechecked immediately before both checkout removal and local branch
+deletion. This does not fetch remote refs or add selected-base provisioning metadata. A clean
+unmerged branch is retained and reported. `cleanup_worktree: true` explicitly requests guarded
+cleanup across owned descendant trees. It does not override the worker root's dirty/merge decision.
+Once requested, cleanup intent stays durable. A blocked retry cannot accidentally close the worker
+by omitting the flag. Dirty/untracked/ empty-directory artifacts, shared attachments, active/unknown
+managed users, retention, ownership changes and branch/path changes block cleanup with remaining
+paths. Cleanup never deletes commits or remote branches.
 
 The coordinator's existing `cleanupWorktreesOnReap` policy remains mandatory on normal reap, even if
 `cleanup_worktree` is false. It cleans guarded owned descendant trees across authenticated nested
 sessions/repositories before closing. Any root the coordinator owns follows the same dirty, merged
-and unmerged policy as every other owned root. Blocked owned trees retain the coordinator for
-repair/retry. A coordinator borrowing an ancestor-owned root cleans its own attributable descendants
+and unmerged policy as every other owned root. Dirty work retains the coordinator for repair/retry.
+Existing clean ownership or retention blocks may keep the trees while reaping a dead Goal
+coordinator. A coordinator borrowing an ancestor-owned root cleans its own attributable descendants
 first, then releases its borrower attachment; the parent-owned root remains the original owner's
 responsibility. Explicit `cleanup_worktree: true` on that shared physical root still blocks while
 its creator/supervisor or another user remains attached—it is not silently converted to detach-only
@@ -130,7 +133,8 @@ leftovers using the guarded service.
 
 Native Linux managed workers support provisioning, reuse and parent cleanup. Unsupported backends
 reject worktree requests rather than falling back; legacy record-only reap cannot satisfy explicit
-physical cleanup. Existing legacy forced audit limitations remain documented in
+physical cleanup. AgentSH and legacy paths that cannot prove ownership keep their existing limits.
+Existing legacy forced audit limitations remain documented in
 [coordinator validation](coordinator-worktree-reap-validation.md).
 
 Ownership covers registered harness trees only, not arbitrary external/unregistered checkouts. As in

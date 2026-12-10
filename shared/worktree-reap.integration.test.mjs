@@ -656,7 +656,9 @@ test("base moving during branch-delete authorization preserves branch for retry"
       request.descendants,
       request.ownedSessionIds,
       undefined,
-      permissionGuard,
+      async () => {
+        if (!(await exists(target.path))) await permissionGuard();
+      },
     );
     await assert.rejects(reapOwnedWorktrees(host, request));
     assert.equal(await exists(target.path), false);

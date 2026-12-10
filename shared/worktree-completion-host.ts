@@ -767,7 +767,7 @@ async function isAncestor(
   }
 }
 
-/** True when the commit is in the default branch of a remote, as its remote HEAD names it. */
+/** Use locally recorded remote defaults, not a provisioning selected base or a remote fetch. */
 async function inRemoteDefaultBranch(
   oid: string,
   repository: string,
