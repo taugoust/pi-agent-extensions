@@ -238,7 +238,7 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
           content = [{ type: "text", text: "AUTOMATIC_WORKTREE_NESTED_REAP_COMPLETE" }];
         else if (last?.details?.operation === "result")
           args = { operation: "reap", job_id: launch.details.job_id };
-        else if (last?.details?.group?.status === "completed")
+        else if (["completed", "reaped"].includes(last?.details?.group?.status))
           args = { operation: "result", job_id: launch.details.job_id };
         else args = { operation: "status", job_id: launch.details.job_id };
         if (args)

@@ -418,10 +418,18 @@ export default function rootTest(pi: ExtensionAPI) {
         assert.equal(
           records[0].released,
           true,
-          "nested ordinary worker reap retains its created tree",
+          "nested ordinary worker reap releases its exact ownership record",
         );
       }
-      assert.ok((await lstat(records[0].path)).isDirectory());
+      if (reuse) {
+        assert.ok((await lstat(records[0].path)).isDirectory());
+      } else {
+        assert.equal(records[0].reap?.phase, "cleaned");
+        await assert.rejects(lstat(records[0].path), { code: "ENOENT" });
+        await assert.rejects(
+          worktreeGit(["rev-parse", "--verify", `refs/heads/${records[0].branch}`], repo),
+        );
+      }
       await execute(ctx, { operation: "reap", job_id: launched.details.job_id });
       await assert.rejects(lstat(records[0].path), { code: "ENOENT" });
       await assert.rejects(
