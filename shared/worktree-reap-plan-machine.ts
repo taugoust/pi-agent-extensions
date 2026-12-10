@@ -21,10 +21,16 @@ export type State =
       selected: OwnedWorktree[];
       remainingCandidates: OwnedWorktree[];
       targets: Map<string, Request["descendants"][number]>;
+      missingTargetCandidates: Set<string>;
+      missingTargetReconciled: Set<string>;
       report: ReapReport;
     };
 export type Event =
-  | { type: "inventory"; inventory: OwnedWorktree[] }
+  | {
+      type: "inventory";
+      inventory: OwnedWorktree[];
+      managedActivityAvailable?: boolean;
+    }
   | { type: "remaining"; observations: Observation[]; pathsOnly?: boolean }
   | { type: "reconcile-scope"; inventory: OwnedWorktree[] }
   | { type: "audit-inspection"; regularDirectory: boolean; recordedIdentity: boolean }
@@ -32,6 +38,12 @@ export type Event =
   | { type: "blocked"; record: OwnedWorktree; reason: string }
   | { type: "removed"; record: OwnedWorktree }
   | { type: "default-safety"; record: OwnedWorktree }
+  | {
+      type: "missing-target-inspection";
+      record: OwnedWorktree;
+      latest?: OwnedWorktree;
+      inspection: CompletionInspection;
+    }
   | { type: "reconcile"; observations: Observation[]; auditOnly: boolean }
   | {
       type: "audit";
@@ -200,17 +212,27 @@ export function step(state: State, event: Event): Result {
           "Manifest root identity does not match the current registry child. " +
           "Refusing to remove a newer or replaced attempt",
       });
+    const missingTargetCandidates = new Set<string>();
     for (const record of records) {
       if (request.root && key(record) === key(request.root)) continue;
       const target = targets.get(key(record));
       if (!request.force) {
-        if (!target || target.childId !== record.childId)
-          report.blocked.push({
-            ...identity(record),
-            reason:
-              "Owned registry record is missing exact authenticated ancestry/lifecycle evidence",
-          });
-        else if (!target.reaped || !record.released)
+        if (!target || target.childId !== record.childId) {
+          const candidate =
+            !target &&
+            event.managedActivityAvailable === true &&
+            request.actorSessionId === record.ownerSessionId &&
+            record.released &&
+            !!record.physicalIdentity &&
+            !!record.checkoutIdentity;
+          if (candidate) missingTargetCandidates.add(key(record));
+          else
+            report.blocked.push({
+              ...identity(record),
+              reason:
+                "Owned registry record is missing exact authenticated ancestry/lifecycle evidence",
+            });
+        } else if (!target.reaped || !record.released)
           report.blocked.push({
             ...identity(record),
             reason: "Descendant is not verified reaped and released",
@@ -233,6 +255,8 @@ export function step(state: State, event: Event): Result {
         request,
         borrowedRoot,
         targets,
+        missingTargetCandidates,
+        missingTargetReconciled: new Set(),
         records,
         selected,
         report,
@@ -249,8 +273,49 @@ export function step(state: State, event: Event): Result {
     return {
       ok: true,
       state,
-      safety: { active: state.targets.get(key(event.record))?.reaped !== true, retained: false },
+      safety: {
+        active:
+          state.targets.get(key(event.record))?.reaped !== true &&
+          !state.missingTargetCandidates.has(key(event.record)),
+        retained: false,
+      },
     };
+  if (event.type === "missing-target-inspection") {
+    const recordKey = key(event.record);
+    if (!state.missingTargetCandidates.has(recordKey))
+      return reject("Worktree is not an authenticated missing-target candidate");
+    if (state.request.actorSessionId !== event.record.ownerSessionId)
+      return reject("Missing-target reconciliation requires the exact worktree owner");
+    if (!event.latest || !sameIdentity(event.record, event.latest))
+      return reject("Owned registry identity changed");
+    const inspection = event.inspection;
+    if (!inspection.owned) return reject("Harness ownership cannot be verified");
+    if (!inspection.released || !event.latest.released)
+      return reject("Worktree lifecycle is not released");
+    if (inspection.retained) return reject("Explicit retention or retained evidence prevents reap");
+    if (inspection.activityUnavailable) return reject(inspection.activityUnavailable);
+    if (inspection.active) return reject("An agent, process, or user is still using the worktree");
+    if (inspection.identityChanged)
+      return reject("Worktree path, physical identity, repository, or branch identity changed");
+    if (inspection.remainingFiles)
+      return reject("Worktree contains remaining files or protected repository state");
+    if (inspection.worktreeExists)
+      return reject("Missing-target reconciliation requires an absent worktree path");
+    if (inspection.registeredWorktree !== false)
+      return reject("Missing-target reconciliation requires absent Git worktree registration");
+    if (
+      inspection.branchOid !== undefined &&
+      !/^[a-f0-9]{64}$/.test(inspection.branchIdentity ?? "")
+    )
+      return reject("Missing-target branch identity is unavailable");
+    return {
+      ok: true,
+      state: {
+        ...state,
+        missingTargetReconciled: new Set(state.missingTargetReconciled).add(recordKey),
+      },
+    };
+  }
   const report: ReapReport = {
     ...state.report,
     blocked: [...state.report.blocked],
@@ -264,7 +329,12 @@ export function step(state: State, event: Event): Result {
       return reject("Owned registry identity changed");
     const root = !!state.request.root && key(event.record) === key(state.request.root);
     const target = state.targets.get(key(event.record));
-    if (!event.auditOnly && !root && (!target?.reaped || !event.latest.released))
+    if (
+      !event.auditOnly &&
+      !root &&
+      ((!target?.reaped && !state.missingTargetReconciled.has(key(event.record))) ||
+        !event.latest.released)
+    )
       return reject("Descendant is not verified reaped and released");
     return { ok: true, state, root };
   }

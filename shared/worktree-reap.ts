@@ -94,7 +94,11 @@ export async function reapOwnedWorktrees(
     plan = result.state;
     return result;
   }
-  dispatch({ type: "inventory", inventory: await ownedWorktrees() });
+  dispatch({
+    type: "inventory",
+    inventory: await ownedWorktrees(),
+    managedActivityAvailable: !!supplied.context.managedWorktreeActivity,
+  });
   if (plan.phase !== "planned") throw new Error("Reap inventory is required");
   const { request, borrowedRoot, selected, remainingCandidates } = plan;
   const report = () => {
@@ -136,6 +140,35 @@ export async function reapOwnedWorktrees(
         request.ownedSessionIds,
         borrowedRoot ? supplied.root : undefined,
       );
+  if (plan.phase !== "planned") throw new Error("Reap inventory is required");
+  const isMissingTargetCandidate = (record: OwnedWorktree) =>
+    plan.phase === "planned" &&
+    plan.missingTargetCandidates.has(`${record.ownerSessionId}\u0000${record.taskId}`);
+  async function inspectRecord(record: OwnedWorktree, root: boolean) {
+    const inspection = await host.inspectForReap(record.taskId, root, record.ownerSessionId);
+    if (isMissingTargetCandidate(record)) {
+      const latest = (await ownedWorktrees(record.ownerSessionId)).find(
+        (row) => row.taskId === record.taskId,
+      );
+      dispatch({ type: "missing-target-inspection", record, latest, inspection });
+    }
+    return inspection;
+  }
+  for (const record of selected) {
+    if (!isMissingTargetCandidate(record)) continue;
+    try {
+      await serialized(record.ownerSessionId, record.taskId, async () => {
+        // Preflight every orphan before any ordinary removal begins.
+        await inspectRecord(record, false);
+      });
+    } catch (error) {
+      dispatch({ type: "blocked", record, reason: String(error) });
+    }
+  }
+  if (report().blocked.length) {
+    await collectRemaining(remainingCandidates);
+    throw reportError(report());
+  }
   if (request.force) {
     for (const record of selected) {
       try {
@@ -209,7 +242,7 @@ export async function reapOwnedWorktrees(
         let machine = initial(latest!, root);
         let event: Event = {
           type: "inspected",
-          inspection: await host.inspectForReap(record.taskId, root, record.ownerSessionId),
+          inspection: await inspectRecord(record, root),
           requestedAt: new Date().toISOString(),
         };
         for (;;) {
@@ -220,7 +253,7 @@ export async function reapOwnedWorktrees(
           if (result.effect === "inspect") {
             event = {
               type: "inspected",
-              inspection: await host.inspectForReap(record.taskId, root, record.ownerSessionId),
+              inspection: await inspectRecord(record, root),
               requestedAt: new Date().toISOString(),
             };
           } else if (result.effect === "save") {

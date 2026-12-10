@@ -7031,11 +7031,10 @@ export class TuiNativeManager {
           for (const c of descendant.children) {
             // Require readable retained results before deletion.
             if (c.report) readPrivateJson(c.report);
-            await this.reapChild(
-              descendant,
-              c,
-              params.force === true ? { force: true, reason: params.reason } : {},
-            );
+            await this.reapChild(descendant, c, {
+              ...(params.force === true ? { force: true, reason: params.reason } : {}),
+              ...(params.cleanup_worktree === true ? { cleanupWorktree: true } : {}),
+            });
           }
         } finally {
           release();

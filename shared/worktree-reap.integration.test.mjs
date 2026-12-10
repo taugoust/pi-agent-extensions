@@ -1306,6 +1306,117 @@ test("missing paths still listed by Git remain protected", async () =>
       undefined,
     );
   }));
+test("orphan registry row with an existing checkout blocks without marker or removal", async () =>
+  fixture(async (_root, records) => {
+    const row = records[1];
+    const dirty = join(row.path, "keep-me");
+    await fs.writeFile(dirty, "preserve\n");
+    const request = {
+      actorSessionId: row.ownerSessionId,
+      root: undefined,
+      descendants: [],
+      ownedSessionIds: [row.ownerSessionId],
+      context: {
+        cwd: process.cwd(),
+        isIdle: () => true,
+        hasPendingMessages: () => false,
+        safety: async () => ({ active: false, retained: false }),
+        managedWorktreeActivity: async () => false,
+      },
+    };
+    await assert.rejects(reapOwnedWorktrees(request));
+    assert.equal(await fs.readFile(dirty, "utf8"), "preserve\n");
+    assert.equal(
+      (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId).reap,
+      undefined,
+    );
+    assert.equal(
+      (await git(["worktree", "list", "--porcelain"], row.repo)).includes(row.path),
+      true,
+    );
+  }));
+test("orphan registry row with missing path but Git registration blocks", async () =>
+  fixture(async (_root, records) => {
+    const row = records[1];
+    await fs.rm(row.path, { recursive: true });
+    const request = {
+      actorSessionId: row.ownerSessionId,
+      root: undefined,
+      descendants: [],
+      ownedSessionIds: [row.ownerSessionId],
+      context: {
+        cwd: process.cwd(),
+        isIdle: () => true,
+        hasPendingMessages: () => false,
+        safety: async () => ({ active: false, retained: false }),
+        managedWorktreeActivity: async () => false,
+      },
+    };
+    await assert.rejects(reapOwnedWorktrees(request));
+    assert.equal(
+      (await git(["worktree", "list", "--porcelain"], row.repo)).includes(row.path),
+      true,
+    );
+    assert.equal(
+      (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId).reap,
+      undefined,
+    );
+  }));
+test("foreign actor cannot reconcile a missing owner registry row", async () =>
+  fixture(async (_root, records) => {
+    const row = records[1];
+    await git(["worktree", "remove", row.path], row.repo);
+    const request = {
+      actorSessionId: "foreign-actor",
+      root: undefined,
+      descendants: [],
+      ownedSessionIds: [row.ownerSessionId],
+      context: {
+        cwd: process.cwd(),
+        isIdle: () => true,
+        hasPendingMessages: () => false,
+        safety: async () => ({ active: false, retained: false }),
+        managedWorktreeActivity: async () => false,
+      },
+    };
+    await assert.rejects(reapOwnedWorktrees(request));
+    assert.equal(
+      (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId).reap,
+      undefined,
+    );
+    assert.equal((await git(["rev-parse", row.branch], row.repo)).trim(), row.unmergedOid);
+  }));
+test(
+  "owner reconciles an already-removed registry row " + "only after path and Git deregistration",
+  async () =>
+    fixture(async (_root, records) => {
+      const row = records[1];
+      await git(["worktree", "remove", row.path], row.repo);
+      const listed = await git(["worktree", "list", "--porcelain"], row.repo);
+      assert.equal(listed.includes(row.path), false);
+      const request = {
+        actorSessionId: row.ownerSessionId,
+        root: undefined,
+        descendants: [],
+        ownedSessionIds: [row.ownerSessionId],
+        context: {
+          cwd: process.cwd(),
+          isIdle: () => true,
+          hasPendingMessages: () => false,
+          safety: async () => ({ active: false, retained: false }),
+          managedWorktreeActivity: async () => false,
+        },
+      };
+      const report = await reapOwnedWorktrees(request);
+      assert.deepEqual(report.removed, [row.path]);
+      assert.equal(
+        (await ownedWorktrees(row.ownerSessionId)).find((item) => item.taskId === row.taskId).reap
+          .phase,
+        "cleaned",
+      );
+      await assert.rejects(fs.stat(row.path), { code: "ENOENT" });
+    }),
+);
 test("reap reconciles a missing path after Git deregisters it and preserves its branch", async () =>
   fixture(async (_root, records) => {
     const request = req(records);

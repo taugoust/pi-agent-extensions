@@ -317,6 +317,7 @@ export function ownedWorktreeCompletionHost(
     decide({ type: "repository", expected: r.commonDir, observed: common, common: true });
     await worktreeGit(["check-ref-format", `refs/heads/${r.branch}`], repository, signal);
     const trees = await listWorktrees({ exec }, repository, signal);
+    const registeredWorktree = trees.some((tree) => tree.path === r.path);
     let identityChanged = decide({
       type: "trees",
       record: r,
@@ -488,7 +489,7 @@ export function ownedWorktreeCompletionHost(
       processError = error.message;
       processFailed = true;
     }
-    return decide({
+    const inspection = decide({
       type: "inspection",
       record: r,
       reserved: reservedRoot,
@@ -510,6 +511,7 @@ export function ownedWorktreeCompletionHost(
         branchFsType,
       },
     }).inspection!;
+    return { ...inspection, registeredWorktree };
   }
   async function guarded(task: string, oid: string, removed: boolean) {
     current();

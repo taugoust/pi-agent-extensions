@@ -57,7 +57,8 @@ function completionRemovalVerified(record: OwnedWorktree, state: CompletionInspe
     state.activityUnavailable ||
     state.identityChanged ||
     state.remainingFiles ||
-    state.worktreeExists
+    state.worktreeExists ||
+    state.registeredWorktree !== false
   )
     return false;
   if (c.phase === "marked") return state.branchOid === undefined;
@@ -72,6 +73,7 @@ function missing(
 ) {
   if (
     state.worktreeExists ||
+    state.registeredWorktree !== false ||
     state.identityChanged ||
     state.active ||
     state.activityUnavailable ||
@@ -144,7 +146,7 @@ export function step(state: State, event: Event): Result {
       return next(state, "save-intent", "save", marker);
     }
     if (marker.phase === "cleaned") {
-      if (s.worktreeExists || s.identityChanged || s.active)
+      if (s.worktreeExists || s.registeredWorktree !== false || s.identityChanged || s.active)
         return reject(
           blockerReason(s, state.root) ?? "Cleaned worktree path or identity was reused",
         );
@@ -162,10 +164,18 @@ export function step(state: State, event: Event): Result {
       if (blocked) return reject(blocked);
       return next(state, "remove", "remove");
     }
+    if (s.registeredWorktree !== false)
+      return reject("Git worktree registration remains after checkout removal");
     return next(state, "save-removed", "save", { ...marker!, phase: "worktree-removed" });
   }
   if (state.phase === "verify") {
-    if (s.worktreeExists || s.identityChanged || s.active || s.activityUnavailable)
+    if (
+      s.worktreeExists ||
+      s.registeredWorktree !== false ||
+      s.identityChanged ||
+      s.active ||
+      s.activityUnavailable
+    )
       return reject(
         blockerReason(s, state.root) ??
           "Removed worktree path or identity could not be safely verified",

@@ -21,6 +21,7 @@ const inspection: CompletionInspection = {
   remainingFiles: false,
   identityChanged: false,
   worktreeExists: true,
+  registeredWorktree: true,
   branchOid: oid,
   branchIdentity: fingerprint,
 };
@@ -33,7 +34,12 @@ const marker: Marker = {
 };
 const observe = (changes: Partial<CompletionInspection> = {}): Event => ({
   type: "inspected",
-  inspection: { ...inspection, ...changes },
+  inspection: {
+    ...inspection,
+    registeredWorktree:
+      changes.registeredWorktree ?? (changes.worktreeExists === false ? false : true),
+    ...changes,
+  },
   requestedAt: "now",
 });
 function advance(state: State, event: Event, phase: State["phase"], effect: string): State {
@@ -94,6 +100,17 @@ test("missing provenance cannot authorize missing checkout recovery", () => {
     ).ok,
     false,
   );
+});
+
+test("missing checkout recovery requires both path and Git registration to be absent", () => {
+  const s: State = { ...start(), phase: "revalidate", marker };
+  for (const registeredWorktree of [true, undefined])
+    assert.equal(
+      step(s, observe({ worktreeExists: false, registeredWorktree })).ok,
+      false,
+      "a missing path with a surviving or unknown Git registration is not cleaned",
+    );
+  advance(s, observe({ worktreeExists: false, registeredWorktree: false }), "save-removed", "save");
 });
 
 test("missing checkout recovery with and without a surviving branch", () => {
