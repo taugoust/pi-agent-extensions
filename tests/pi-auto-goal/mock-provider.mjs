@@ -91,6 +91,7 @@ function guestResponses() {
       ],
     },
     {
+      text: "Guest changes are committed. Waiting for the owner to Apply and publish.",
       toolCalls: [
         {
           name: "goal_wait",
