@@ -123,6 +123,19 @@ function expand(value, messages) {
             ["goal_manage", "bash"].includes(message.toolName),
         );
       const draft = /session-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/.exec(userText)?.[0];
+      if (!handled && userText.includes("STATUS_PI_AUTO_GOAL")) {
+        return expand(
+          {
+            toolCalls: [
+              {
+                name: "goal_manage",
+                arguments: { scope: "saved", action: "status", goal_id: "{{savedGoalId}}" },
+              },
+            ],
+          },
+          messages,
+        );
+      }
       if (!handled && userText.includes("DISCARD_PI_AUTO_GOAL") && draft) {
         return {
           toolCalls: [{ name: "bash", arguments: { command: `pi-auto discard ${draft}` } }],
@@ -134,7 +147,9 @@ function expand(value, messages) {
         };
       }
       if (!handled && userText.includes("PUBLISH_PI_AUTO_GOAL")) {
-        const repositories = script.fixtureRepos;
+        const repositories = JSON.parse(
+          readFileSync(process.env.PI_AUTO_GOAL_MOCK_SCRIPT, "utf8"),
+        ).fixtureRepos;
         if (!Array.isArray(repositories) || repositories.length !== 2) {
           throw new Error("host publish fixture requires the two explicitly bound repositories");
         }
