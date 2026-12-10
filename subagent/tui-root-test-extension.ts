@@ -777,6 +777,42 @@ export default function rootTest(pi: ExtensionAPI) {
       reportFreshness,
     };
   });
+  register("tui-root-retained-worktree-prepare", async (ctx) => {
+    const launched = await execute(ctx, {
+      task: "Retained native worktree cleanup after reload",
+      model: "harness-test/mock:off",
+      background: true,
+      worktree: {},
+      acceptance: ["Complete the retained native cleanup fixture"],
+    });
+    const completed = await wait(ctx, launched.details.job_id);
+    const child = completed.children[0];
+    assert.equal(child.status, "completed");
+    const path = child.worktree.path;
+    await execute(ctx, { operation: "reap", job_id: launched.details.job_id });
+    assert.equal((await lstat(path)).isDirectory(), true);
+    const retained = JSON.parse(await readFile(`${output}.epoch`, "utf8"));
+    await writeFile(
+      `${output}.retained-worktree`,
+      JSON.stringify({ jobId: launched.details.job_id, path, epoch: retained.id }),
+    );
+    return { retained: true, jobId: launched.details.job_id, path };
+  });
+  register("tui-root-retained-worktree-clean", async (ctx) => {
+    const retained = JSON.parse(await readFile(`${output}.retained-worktree`, "utf8"));
+    const currentEpoch = JSON.parse(await readFile(`${output}.epoch`, "utf8"));
+    assert.notEqual(currentEpoch.id, retained.epoch, "native manager must be reloaded");
+    const result = await execute(ctx, {
+      operation: "reap",
+      job_id: retained.jobId,
+      cleanup_worktree: true,
+    });
+    assert.equal(result.details?.operation, "reap");
+    await assert.rejects(lstat(retained.path), { code: "ENOENT" });
+    const record = (await ownedWorktrees()).find((row) => row.path === retained.path);
+    assert.ok(record?.reap?.phase === "cleaned");
+    return { retainedDirectCleanup: true, managerReloaded: true };
+  });
   register("tui-root-verification", async (ctx) => {
     const permission = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
     permission?.applyMode(ctx.sessionManager.getSessionId(), false);
