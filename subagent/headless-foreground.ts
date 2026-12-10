@@ -3460,14 +3460,7 @@ export class HeadlessForegroundManager {
     if (sealDecision.decision === "verify-dead-cleanup")
       await this.verifyDeadCleanup(child, manifest, options);
     else this.verifyCleanupProof(child, manifest);
-    const worktreeFacts = {
-      type: "reconcile-worktrees" as const,
-      configured: child.spec.cleanupWorktreesOnReap === true,
-      requested: child.cleanupWorktreeRequested === true,
-      hasOwnWorktree: Boolean(child.spec.worktreeInfo),
-      borrowedWorktree: child.spec.worktreeInfo?.borrowed === true,
-      superseded: false,
-    };
+    const worktreeFacts = this.worktreeReapFacts(group, child);
     const worktreeDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
     const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
     if (worktreeDecision.decision !== "skip-worktree-cleanup")
@@ -3496,6 +3489,26 @@ export class HeadlessForegroundManager {
     this.persist(group);
     // Release only the worker's ownership lease; retain the Git worktree.
     if (child.spec.worktree) await releaseWorktree(group.owner, child.taskId, child.childId);
+  }
+  private worktreeReapFacts(
+    group: Group,
+    child: Child,
+    requested = child.cleanupWorktreeRequested === true,
+  ) {
+    return {
+      type: "reconcile-worktrees" as const,
+      configured: child.spec.cleanupWorktreesOnReap === true,
+      requested,
+      hasOwnWorktree: Boolean(child.spec.worktreeInfo),
+      borrowedWorktree: child.spec.worktreeInfo?.borrowed === true,
+      superseded: [...this.groups.values()].some(
+        (candidate) =>
+          candidate.owner === group.owner &&
+          candidate.children.some(
+            (attempt) => attempt.taskId === child.taskId && attempt.attempt > child.attempt,
+          ),
+      ),
+    };
   }
   private async reconcileWorktrees(
     group: Group,
@@ -4207,21 +4220,14 @@ export class HeadlessForegroundManager {
             reaped: child.reaped === true,
           });
           if (alreadyReaped.decision === "skip-completed-reap") {
-            const worktreeFacts = {
-              type: "reconcile-worktrees" as const,
-              configured: child.spec.cleanupWorktreesOnReap === true,
-              requested: child.cleanupWorktreeRequested === true,
-              hasOwnWorktree: Boolean(child.spec.worktreeInfo),
-              borrowedWorktree: child.spec.worktreeInfo?.borrowed === true,
-              superseded: false,
-            };
+            const worktreeFacts = this.worktreeReapFacts(group, child);
             const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
             const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
             if (cleanupDecision.decision !== "skip-worktree-cleanup")
               await this.reconcileWorktrees(
                 group,
                 child,
-                { mergedRootPolicy: worktreePolicy.mergedRootPolicy },
+                { ...options, mergedRootPolicy: worktreePolicy.mergedRootPolicy },
                 cleanupDecision.decision === "reconcile-borrowed-worktree",
               );
             continue;
@@ -4261,14 +4267,7 @@ export class HeadlessForegroundManager {
               directoryAbsent,
             });
             if (missingManifestDecision.decision === "reap-unlaunched") {
-              const worktreeFacts = {
-                type: "reconcile-worktrees" as const,
-                configured: child.spec.cleanupWorktreesOnReap === true,
-                requested: false,
-                hasOwnWorktree: Boolean(child.spec.worktreeInfo),
-                borrowedWorktree: child.spec.worktreeInfo?.borrowed === true,
-                superseded: false,
-              };
+              const worktreeFacts = this.worktreeReapFacts(group, child, false);
               const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
               const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
               if (cleanupDecision.decision !== "skip-worktree-cleanup")
@@ -4586,14 +4585,7 @@ export class HeadlessForegroundManager {
             launcherTokenPresent: false,
           });
           if (missingManifestDecision.decision === "reap-unlaunched") {
-            const worktreeFacts = {
-              type: "reconcile-worktrees" as const,
-              configured: targetChild.spec.cleanupWorktreesOnReap === true,
-              requested: targetChild.cleanupWorktreeRequested === true,
-              hasOwnWorktree: Boolean(targetChild.spec.worktreeInfo),
-              borrowedWorktree: targetChild.spec.worktreeInfo?.borrowed === true,
-              superseded: false,
-            };
+            const worktreeFacts = this.worktreeReapFacts(group, targetChild);
             const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
             const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
             if (cleanupDecision.decision !== "skip-worktree-cleanup")

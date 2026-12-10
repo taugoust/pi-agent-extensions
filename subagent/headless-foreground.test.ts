@@ -1278,6 +1278,45 @@ test("headless owned-root reap retains and reports a clean unmerged checkout", a
   });
 });
 
+test("headless retained-root force retry audits dirty work without deleting it", async () => {
+  await headlessWorktreeFixture("unmerged", async (fixture) => {
+    await fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest);
+    const changed = join(fixture.checkout, "late-dirty-change.txt");
+    await writeFile(changed, "preserve retained work\n");
+    const release = await fixture.manager.prepareReap(identity.ownerSessionId, async () => {}, {
+      force: true,
+      reason: "Preserve retained fixture work",
+    });
+    release();
+    assert.equal(fixture.child.worktreeCleanup.audited, true);
+    assert.deepEqual(fixture.child.worktreeCleanup.removed, []);
+    assert.ok(fixture.child.worktreeCleanup.remaining.includes(fixture.checkout));
+    assert.equal(await readFile(changed, "utf8"), "preserve retained work\n");
+  });
+});
+
+test("headless superseded attempt does not clean the task's shared checkout", async () => {
+  await headlessWorktreeFixture("merged", async (fixture) => {
+    const newer = {
+      ...fixture.group,
+      id: `${fixture.group.id}-newer`,
+      children: [{ ...fixture.child, attempt: fixture.child.attempt + 1 }],
+    };
+    fixture.manager.groups.set(newer.id, newer);
+    await fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest);
+    assert.equal(fixture.child.reaped, true);
+    assert.equal((await lstat(fixture.checkout)).isDirectory(), true);
+    assert.equal(
+      execFileSync("git", ["rev-parse", `refs/heads/${fixture.branch}`], {
+        cwd: fixture.repo,
+        encoding: "utf8",
+      }).trim(),
+      fixture.head,
+    );
+    assert.equal(fixture.child.worktreeCleanup, undefined);
+  });
+});
+
 test("headless routing callbacks preserve trusted environment and rebind legacy role model", () => {
   const root = "/tmp/headless-routing-fixture";
   const manager: any = new HeadlessForegroundManager(
