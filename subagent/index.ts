@@ -106,7 +106,12 @@ import {
   spawnNativeSubagentProcess,
   type NativeSubagentRpcDiagnostics,
 } from "./native-rpc.js";
-import { parentJobBroker, validateJobParams } from "../shared/background-job.js";
+import {
+  backgroundJobStartAvailable,
+  parentJobBroker,
+  validateJobParams,
+} from "../shared/background-job.js";
+import { subagentBackgroundParameter, subagentJobToolEnabled } from "./platform.ts";
 import {
   validateAcceptance,
   requireAcceptance,
@@ -877,14 +882,21 @@ async function runSingleSubagent(
 ): Promise<SingleResult> {
   const { childId: subagentId, label } = identity;
   const args: string[] = ["--mode", "rpc"];
-  const jobAvailable = Boolean(parentJobBroker(ownerSessionId));
-  const jobEnabled = jobAvailable && (!spec.tools || spec.tools.includes("background_job"));
+  const jobEnabled = subagentJobToolEnabled(
+    process.platform,
+    Boolean(parentJobBroker(ownerSessionId)),
+    spec.tools,
+  );
   const effectiveTools = spec.tools ?? [
     ...SUBAGENT_PERMISSION_NATIVE_TOOLS,
     ...(jobEnabled ? ["background_job"] : []),
   ];
-  if (spec.tools?.includes("background_job") && !jobAvailable)
-    throw new Error("Parent background-job extension is not active. background_job is unavailable");
+  if (spec.tools?.includes("background_job") && !jobEnabled)
+    throw new Error(
+      backgroundJobStartAvailable()
+        ? "Parent background-job extension is not active. background_job is unavailable"
+        : "background_job is unavailable on this platform",
+    );
   const jobProxy = jobEnabled
     ? nativeHelperEntrypoint("job-proxy", Boolean(permissionAuthority))
     : undefined;
@@ -2369,6 +2381,8 @@ export function validateBackgroundOperation(params: any): void {
 }
 
 function validateBackgroundLaunch(params: any): void {
+  if (params.background === true && !backgroundJobStartAvailable())
+    throw new Error("Background subagent launch is supported only on Linux");
   validateSubagentName(params.name);
   validateSubagentDisplayName(params.displayName);
   for (const items of [params.tasks, params.chain]) {
@@ -2642,14 +2656,7 @@ function subagentParams() {
         description: "Exact retained AgentSH Draft identity.",
       }),
     ),
-    background: Type.Optional(
-      Type.Boolean({
-        description:
-          "Launch only (omit operation): return immediately and continue a " +
-          "task/tasks/chain request in the background. Not accepted by resume. " +
-          "Execution placement follows the retained backend, not a new launch option.",
-      }),
-    ),
+    ...subagentBackgroundParameter(),
     operation: Type.Optional(
       Type.String({
         pattern:
@@ -4298,7 +4305,10 @@ export default function (pi: ExtensionAPI) {
       "Delegate a task, parallel tasks or a chain to subagent workers, then inspect and " +
         "control them.",
       "Launch: omit operation and give task (or tasks/chain), acceptance criteria for each " +
-        "task, and optionally agent, model, cwd, worktree and background=true.",
+        "task, and optionally agent, model, cwd, worktree" +
+        (backgroundJobStartAvailable()
+          ? " and background=true."
+          : ". Background launch is unavailable on this platform."),
       "Control: set operation (profiles, list, tasks, status, output, result, prompt, " +
         "resume, cancel, reap, verify, yield, promote, idle_decision) with the job_id, " +
         "child_id or task_id it targets.",
@@ -4307,13 +4317,17 @@ export default function (pi: ExtensionAPI) {
       "Invalid combinations are rejected before anything runs, with an error explaining " +
         "what to send instead.",
     ].join(" "),
-    promptSnippet: "Delegate work to foreground or background subagents.",
+    promptSnippet: backgroundJobStartAvailable()
+      ? "Delegate work to foreground or background subagents."
+      : "Delegate work to foreground subagents. Background launch is unavailable on this platform.",
     promptGuidelines: [
       "Select a named profile with agent, not the human displayName/name. " +
         "operation=profiles lists the catalogue. Omit model/tools/systemPrompt to use " +
         "its defaults, or use explicit narrowing/overrides as documented. Each " +
         "concrete task still requires acceptance criteria.",
-      "Use subagent background=true when you can do useful work concurrently.",
+      ...(backgroundJobStartAvailable()
+        ? ["Use subagent background=true when you can do useful work concurrently."]
+        : []),
       "Read subagent results before relying on delegated work. Use yield when there is no " +
         "useful immediate work: it reports current state promptly and, as the sole tool, " +
         "ends only the current run. It does not suspend the conversation, wait for " +
@@ -4358,6 +4372,8 @@ export default function (pi: ExtensionAPI) {
           ? (params[INTERNAL_OWNER_SESSION_ID] as string)
           : undefined;
       validateBackgroundOperation(params);
+      if (params.background === true && !backgroundJobStartAvailable())
+        throw new Error("Background subagent launch is supported only on Linux");
       if (params.operation === "yield") {
         if (isHeadlessWorkerRuntime(ctx))
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");

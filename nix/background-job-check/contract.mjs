@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 process.env.PI_SUPERVISED = "1";
 const module = await import("./out/background-job/index.js");
 const extension = module.default;
@@ -77,6 +79,55 @@ if (!receiptBlocked)
   throw new Error("background start was not bound to an exact Permission Gate receipt");
 delete globalThis.__paeCommandAuthorityV1;
 
+const originalPlatform = process.platform;
+Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+try {
+  const darwinExtension = (await import("./out/background-job/index.js?darwin-contract")).default;
+  const darwinTools = new Map();
+  darwinExtension({
+    registerTool(tool) {
+      darwinTools.set(tool.name, tool);
+    },
+    registerCommand() {},
+    on() {},
+  });
+  const darwinTool = darwinTools.get("background_job");
+  const darwinProperties = darwinTool.parameters.properties ?? darwinTool.parameters.args[0];
+  const actionSchema = darwinProperties.action;
+  const actionPattern = actionSchema.pattern ?? actionSchema.args[0].pattern;
+  const darwinActions = new RegExp(actionPattern);
+  if (darwinActions.test("start") || darwinActions.test("adopt"))
+    throw new Error("Darwin background_job schema offered unsupported start or adoption");
+  if (!darwinTool.description.includes("Native start and adoption are unavailable on macOS"))
+    throw new Error("Darwin background_job description hid unsupported operations");
+  if (!darwinTool.description.includes("Use watch to monitor existing logs"))
+    throw new Error("Darwin background_job description omitted log watch guidance");
+  if (darwinProperties.pid || darwinProperties.pane_id)
+    throw new Error("Darwin background_job schema offered unsupported process or pane adoption");
+  await assert.rejects(
+    darwinTool.execute(
+      "darwin-start",
+      { action: "start", command: "touch forbidden" },
+      undefined,
+      undefined,
+      {
+        cwd: process.cwd(),
+        sessionManager: { getSessionId: () => "darwin-session" },
+      },
+    ),
+    /supported only on Linux/,
+  );
+  await assert.rejects(
+    darwinTool.execute("darwin-adopt", { action: "adopt" }, undefined, undefined, {
+      cwd: process.cwd(),
+      sessionManager: { getSessionId: () => "darwin-session" },
+    }),
+    /Adoption is supported only on Linux. Use watch to monitor existing logs/,
+  );
+} finally {
+  Object.defineProperty(process, "platform", { configurable: true, value: originalPlatform });
+}
+
 const reloadContext = {
   cwd: process.cwd(),
   hasUI: false,
@@ -126,7 +177,6 @@ const terminalOutput = async (execute, job_id) => {
   }
 };
 const beforeReload = await loadHarness("before-reload");
-const assert = (await import("node:assert/strict")).default;
 const { initialVerification, runVerification, recoverVerification } =
   await import("./out/subagent/acceptance.js");
 const controller = globalThis.__paeLocalJobControllerV1;

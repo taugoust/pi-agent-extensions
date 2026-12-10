@@ -29,6 +29,13 @@ sources=(
   shared/model-tiers.ts
   shared/model-tiers.test.ts
   shared/extension-config-manifest.json
+  shared/process-identity.mjs
+  shared/process-identity.d.mts
+  shared/process-identity.test.mjs
+  subagent/process-identity.ts
+  subagent/process-identity.test.ts
+  subagent/platform.ts
+  subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
@@ -92,6 +99,8 @@ compileSources=(
   subagent/continuation-budget-machine.test.ts
   subagent/worker-interactions-machine.test.ts
   subagent/background-machine.test.ts
+  subagent/process-identity.test.ts
+  subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
@@ -149,6 +158,8 @@ tsc \
   --rootDir "$workdir/src" \
   --outDir "$workdir/out" \
   "${compilePaths[@]}"
+cp "$workdir/src/shared/process-identity.mjs" "$workdir/out/shared/"
+cp "$workdir/src/shared/process-identity.test.mjs" "$workdir/out/shared/"
 
 legacyPi="$workdir/out/node_modules/@mariozechner/pi-coding-agent"
 mkdir -p "$legacyPi"
@@ -186,8 +197,11 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/shared/process-identity.test.mjs"
 node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"
+node --test "$workdir/out/subagent/process-identity.test.js"
+node --test "$workdir/out/subagent/platform.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
 node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"

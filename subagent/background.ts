@@ -23,6 +23,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import {
+  processStartTokenAsync as readProcessStartToken,
+  processStartToken as readSyncProcessStartToken,
+  sameProcessStartTokenFamily,
+} from "../shared/process-identity.mjs";
 import { SUBAGENT_CHILD_ID_PATTERN } from "./control.js";
 import { validateOutcomeSummaries, type TaskOutcomeSummary } from "./outcome.ts";
 import {
@@ -438,18 +443,12 @@ function parseRecord(value: unknown): BackgroundSubagentRecord {
 }
 
 async function processStartToken(pid: number): Promise<string | undefined> {
-  if (process.platform === "linux") {
-    try {
-      const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-      const close = stat.lastIndexOf(")");
-      const fields = stat.slice(close + 2).split(" ");
-      return fields[19];
-    } catch {
-      return undefined;
-    }
+  try {
+    const token = await readProcessStartToken(pid);
+    return token.startsWith("linux-proc:") ? token.slice("linux-proc:".length) : token;
+  } catch {
+    return undefined;
   }
-  if (pid !== process.pid) return undefined;
-  return `${pid}:${Math.floor(Date.now() - process.uptime() * 1000)}`;
 }
 
 async function writeAtomicBytes(path: string, value: string | Buffer): Promise<void> {
@@ -1406,18 +1405,26 @@ export class BackgroundSubagentManager {
       if (proof.accepted && proof.changed) {
         let alive = true;
         try {
-          if (process.platform === "linux") {
-            const procStat = readFileSync(`/proc/${persisted.ownerPid}/stat`, "utf8");
-            const close = procStat.lastIndexOf(")");
-            const token = close >= 0 ? procStat.slice(close + 2).split(" ")[19] : undefined;
-            if (
-              token &&
-              /^[0-9]+$/.test(token) &&
-              /^[0-9]+$/.test(persisted.ownerStartToken) &&
-              token !== persisted.ownerStartToken
-            )
-              alive = false;
-          } else process.kill(persisted.ownerPid, 0);
+          let token: string | undefined;
+          try {
+            const rawToken = readSyncProcessStartToken(persisted.ownerPid);
+            token = rawToken.startsWith("linux-proc:")
+              ? rawToken.slice("linux-proc:".length)
+              : rawToken;
+          } catch {
+            try {
+              process.kill(persisted.ownerPid, 0);
+            } catch (probeError) {
+              if ((probeError as NodeJS.ErrnoException).code === "ESRCH") alive = false;
+              else throw probeError;
+            }
+          }
+          if (
+            token &&
+            sameProcessStartTokenFamily(token, persisted.ownerStartToken) &&
+            token !== persisted.ownerStartToken
+          )
+            alive = false;
         } catch (error) {
           if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? ""))
             alive = false;

@@ -24,14 +24,14 @@ import {
   open,
   readFile,
   readdir,
-  readlink,
   rename,
   rm,
   rmdir,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { constants as osConstants, hostname } from "node:os";
+import { constants as osConstants } from "node:os";
+import { processIdentityEnvironment } from "../shared/process-identity.mjs";
 import {
   JOB_ID_PATTERN,
   JOB_SCHEMA_VERSION,
@@ -108,14 +108,6 @@ function parseJson(contents: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-async function readMachineId(): Promise<string> {
-  for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-    const value = await readFile(path, "utf8").catch(() => "");
-    if (value.trim()) return value.trim();
-  }
-  return "";
 }
 
 const REMOVE_RETRIES = 5;
@@ -1386,17 +1378,10 @@ export class JobStore {
 
   private async createLockOwner(): Promise<LockOwner> {
     const token = randomBytes(16).toString("hex");
-    const [machineId, bootId, pidNamespace, startToken] = await Promise.all([
-      readMachineId(),
-      readFile("/proc/sys/kernel/random/boot_id", "utf8").catch(() => ""),
-      readlink("/proc/self/ns/pid").catch(() => ""),
-      processStartToken(process.pid),
-    ]);
+    const environment = processIdentityEnvironment();
+    const startToken = await processStartToken(process.pid);
     return {
-      hostname: hostname(),
-      machineId,
-      bootId: bootId.trim(),
-      pidNamespace,
+      ...environment,
       pid: process.pid,
       startToken,
       token,
@@ -1610,34 +1595,34 @@ export class JobStore {
       return false;
     }
     if (!validLockOwner(owner, token)) return false;
-    const machineId = await readMachineId();
-    if (!machineId || owner.machineId !== machineId) return false;
-    if (owner.hostname !== hostname()) return false;
-    const bootId = await readFile("/proc/sys/kernel/random/boot_id", "utf8").catch(() => "");
-    if (!bootId.trim()) return false;
+    const environment = processIdentityEnvironment();
+    if (
+      !environment.machineId ||
+      owner.machineId !== environment.machineId ||
+      owner.hostname !== environment.hostname ||
+      !environment.bootId ||
+      !environment.pidNamespace
+    )
+      return false;
     const proof: OwnerProof = {
       valid: true,
-      machineId,
+      machineId: environment.machineId,
       ownerMachineId: owner.machineId,
-      hostname: hostname(),
+      hostname: environment.hostname,
       ownerHostname: owner.hostname,
-      bootId: bootId.trim(),
+      bootId: environment.bootId,
       ownerBootId: owner.bootId,
-      pidNamespace: "",
+      pidNamespace: environment.pidNamespace,
       ownerPidNamespace: owner.pidNamespace,
       process: "unknown",
     };
     if (ownerIsDead(proof)) return true;
-    const pidNamespace = await readlink("/proc/self/ns/pid").catch(() => "");
-    if (!pidNamespace || owner.pidNamespace !== pidNamespace) return false;
-    proof.pidNamespace = pidNamespace;
+    if (owner.pidNamespace !== environment.pidNamespace) return false;
     try {
       const different = (await processStartToken(owner.pid)) !== owner.startToken;
       proof.process = different ? "different" : "same";
       return ownerIsDead(proof);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ESRCH") return false;
+    } catch {
       try {
         process.kill(owner.pid, 0);
         return false;

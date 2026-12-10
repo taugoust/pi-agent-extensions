@@ -254,23 +254,34 @@ export async function capturePane(tmux: string, identity: PaneIdentity): Promise
   return before.dead ? stripTmuxExitFooter(output) : output;
 }
 export async function requireAvailablePane(pane: PaneObservation): Promise<void> {
-  if (pane.piPid) {
+  const identityForOrAbsent = async (pid: number): Promise<string | undefined> => {
     try {
-      await processStartToken(pane.piPid);
-      throw new Error("Cannot adopt a pane hosting a live Pi controller");
+      return await processStartToken(pid);
     } catch (error) {
-      if (String(error).includes("live Pi controller")) throw error;
+      try {
+        process.kill(pid, 0);
+      } catch (probeError) {
+        if ((probeError as NodeJS.ErrnoException).code === "ESRCH") return undefined;
+        throw new Error("Cannot verify the process identity for this pane");
+      }
+      throw new Error(
+        `Cannot verify the process identity for this pane. ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
+  };
+  if (pane.piPid) {
+    if (await identityForOrAbsent(pane.piPid))
+      throw new Error("Cannot adopt a pane hosting a live Pi controller");
   }
   if (pane.owner) {
     const match = /^([0-9]+):([a-f0-9]{64})$/.exec(pane.owner);
     if (!match) throw new Error("Pane has an unrecognized management owner");
-    let current: string | undefined;
-    try {
-      current = await processStartToken(Number(match[1]));
-    } catch {}
+    const ownerPid = Number(match[1]);
+    const current = await identityForOrAbsent(ownerPid);
     if (
-      Number(match[1]) !== process.pid &&
+      ownerPid !== process.pid &&
       current &&
       createHash("sha256").update(current).digest("hex") === match[2]
     )
