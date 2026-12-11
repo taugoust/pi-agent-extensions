@@ -74,6 +74,16 @@ for (const [patch, expected] of [
   });
 }
 
+test("offline recovery binds a receipt to the expected worker epoch", () => {
+  fixture((store) => {
+    const state = store.readState(false);
+    state.receipts[key] = { digest: "digest", response: response({ receipt: "accepted" }) };
+    store.writeState(state);
+    assert.equal(readInitialDispatch(store.directory, childId, "worker-epoch"), "dispatched");
+    assert.throws(() => readInitialDispatch(store.directory, childId, "other-worker-epoch"));
+  });
+});
+
 test("missing state or unrelated receipts do not prove dispatch", () => {
   fixture((store) => {
     assert.equal(readInitialDispatch(store.directory, childId), "none");

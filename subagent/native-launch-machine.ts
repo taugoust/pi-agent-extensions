@@ -17,6 +17,7 @@ export type Action =
   | "observeMissingManifest"
   | "failState"
   | "resendInitialPrompt"
+  | "recoverInitial"
   | "initialPromptReceipt"
   | "scheduleGroup"
   | "launchContract"
@@ -80,6 +81,10 @@ export type Facts = {
   promptMatches?: boolean;
   parentCancelledIdle?: boolean;
   dispatchNone?: boolean;
+  dispatchNotDispatched?: boolean;
+  exactWorkerEpoch?: boolean;
+  undecidedLaunch?: boolean;
+  processDead?: boolean;
   readyForPrompts?: boolean;
 };
 export type Event =
@@ -137,6 +142,9 @@ export type Result =
         | "confirmed"
         | "resendPrompt"
         | "retainPrompt"
+        | "reconcileDispatched"
+        | "reconcileNoEffect"
+        | "retainRecovery"
         | "sendMode"
         | "skipMode"
         | "keepUncommitted"
@@ -217,6 +225,7 @@ export function step(_state: State, event: Event): Result {
     case "observeMissingManifest":
     case "failState":
     case "resendInitialPrompt":
+    case "recoverInitial":
     case "initialPromptReceipt":
     case "scheduleGroup":
     case "launchContract":
@@ -292,6 +301,20 @@ export function step(_state: State, event: Event): Result {
         !f.canceled
           ? "resendPrompt"
           : "retainPrompt",
+    };
+  if (action === "recoverInitial")
+    return {
+      accepted: true,
+      decision:
+        f.currentAttempt && f.exactWorkerEpoch && f.undecidedLaunch && f.dispatchDispatched
+          ? "reconcileDispatched"
+          : f.currentAttempt &&
+              f.exactWorkerEpoch &&
+              f.undecidedLaunch &&
+              f.dispatchNotDispatched &&
+              f.processDead
+            ? "reconcileNoEffect"
+            : "retainRecovery",
     };
   if (action === "initialPromptReceipt")
     return {

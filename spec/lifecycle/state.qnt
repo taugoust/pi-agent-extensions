@@ -82,7 +82,7 @@ module state {
   //   Removing   git worktree remove is in progress under the record lock
   //   Removed    the checkout is gone. The branch may still exist
   //   Forgotten  the registry record is deleted. Final
-  type TreePhase = NoTree | Preparing | Ready | Removing | Removed | Forgotten
+  type TreePhase = NoTree | Preparing | Ready | Removing | Removed | Forgotten | Retained
 
   // A record lock names the parent epoch that holds it, so a later epoch can prove it stale.
   type Lock = Free | HeldBy(int)

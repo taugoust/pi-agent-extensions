@@ -14,6 +14,27 @@ module launch {
     a.rec != RecLaunching and not(procAlive(a)) and (a.started or a.noEffect)
 
   // Only the latest attempt can still run (`liveIsLatest`), so checking it is enough.
+  // Reconcile only an exact current undecided attempt. A dispatched receipt is positive
+  // evidence even while live. Not-dispatched is safe only after process death. Queued,
+  // missing and ambiguous evidence are never sufficient.
+  pure def initialRecoveryDecision(facts: RecoveryFacts): str =
+    if (and {
+      facts.currentAttempt,
+      facts.exactWorkerEpoch,
+      facts.undecidedLaunch,
+      facts.dispatchEvidence == EvidenceDispatched,
+    })
+      "reconcileDispatched"
+    else if (and {
+      facts.currentAttempt,
+      facts.exactWorkerEpoch,
+      facts.undecidedLaunch,
+      facts.dispatchEvidence == EvidenceNotDispatched,
+      facts.processDead,
+    })
+      "reconcileNoEffect"
+    else "retainRecovery"
+
   pure def canBegin(s: S): bool = and {
     s.up,
     latest(s) < MAX_ATTEMPT,

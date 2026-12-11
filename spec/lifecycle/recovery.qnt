@@ -1,13 +1,9 @@
-// The recovery procedure, as a pure function.
+// A bounded reference strategy for Quint simulation, not a main capability or exhaustive proof.
 //
-// Recovery is what a restarted parent runs, so it starts a new epoch first:
-// take over stale locks, pause the Goal, stop every worker top-down, observe deaths, reap
-// bottom-up, end jobs and watches, finish or roll back interrupted tree operations, and
-// settle the launch intent. It uses only the guarded moves of the other modules, so it can't
-// break a rule they enforce.
-//
-// The model checks that this procedure, started from ANY reachable state, ends in a clean
-// state. That is the "no state the harness can't get out of without force" property.
+// An explicitly restarted parent takes over stale locks, pauses and clears the Goal, stops
+// workers, reaps bottom-up, drains jobs, and releases retained work to the user. A live parent
+// never rotates its epoch just to clear an intent. An unallocated same-epoch intent therefore
+// remains a visible diagnostic failure. tlc/ checks existential user recovery independently.
 module recovery {
   import state.* from "./state"
   import queries.* from "./queries"
@@ -15,12 +11,14 @@ module recovery {
   import goals.* from "./goals"
   import worktrees.* from "./worktrees"
   import jobs.* from "./jobs"
+  import userControls.* from "./userControls"
 
   pure val ATTEMPT_IDS: Set[AttemptId] = tuples(TASKS, 1.to(MAX_ATTEMPT))
 
   // One move for one attempt, the first that applies.
   pure def stepAttempt(x: S, a: AttemptId): S =
     if (not(known(x, a))) x
+    else if (canUserStop(x, a)) doUserStop(x, a)
     else if (canCancel(x, a)) doCancel(x, a)
     else if (canRequestExit(x, a)) doRequestExit(x, a)
     else if (canSeal(x, a)) doSeal(x, a)
@@ -42,13 +40,15 @@ module recovery {
     if (canTakeOver(x, w)) doTakeOver(x, w)
     else if (canRemoveDone(x, w)) doRemoveDone(x, w)
     else if (canRollback(x, w)) doRollback(x, w)
+    else if (canUserReleaseTree(x, w)) doUserReleaseTree(x, w)
     else x
 
   pure def restart(x: S): S = x.with("up", true).with("epoch", x.epoch + 1)
 
   pure def recoverStep(x0: S): S = {
     val x1 = if (not(x0.up)) restart(x0) else x0
-    val x2 = if (canPause(x1)) doPause(x1) else x1
+    val paused = if (canPause(x1)) doPause(x1) else x1
+    val x2 = if (canClear(paused)) doClear(paused) else paused
     val x3 = ATTEMPT_IDS.fold(x2, (x, a) => stepAttempt(x, a))
     val x4 = JOBS.fold(x3, (x, j) => stepJob(x, j))
     val x5 = TREES.fold(x4, (x, w) => stepTree(x, w))
@@ -57,20 +57,22 @@ module recovery {
 
   pure val RECOVERY_ROUNDS = 12
 
-  pure def recover(x: S): S = 1.to(RECOVERY_ROUNDS).fold(restart(x), (acc, _) => recoverStep(acc))
+  // Do not silently rotate a live parent's epoch to erase a pending launch.
+  // This bounded diagnostic is not the exhaustive recoverability check in tlc/.
+  pure def recover(x: S): S = 1.to(RECOVERY_ROUNDS).fold(x, (acc, _) => recoverStep(acc))
 
-  // Nothing runs, nothing is half done, and nothing is left that only force could clear.
-  // A stopped coordinator its Goal still records is kept, so the Goal can resume.
+  // Strict clean. Retained files belong to the user, not the harness.
+  // No stopped Goal-held coordinator, job record or owned Ready tree is exempt.
   pure def clean(x: S): bool = and {
     x.up,
     x.attempts.keys().forall(a => not(att(x, a).proc)),
-    x.attempts.keys().forall(a =>
-      phaseOf(x, a) == Reaped or (phaseOf(x, a) == Stopped and goalHolds(x, a))),
+    x.attempts.keys().forall(a => phaseOf(x, a) == Reaped),
     x.requests == Set(),
-    JOBS.forall(j => not(Set(JobRunning).contains(x.jobs.get(j).phase))),
+    JOBS.forall(j => Set(NoJob, JobReaped).contains(x.jobs.get(j).phase)),
     JOBS.forall(j => x.watches.get(j).phase != Watching),
     TREES.forall(w => x.trees.get(w).lock == Free),
-    TREES.forall(w => not(Set(Preparing, Removing).contains(x.trees.get(w).phase))),
+    TREES.forall(w => Set(NoTree, Forgotten, Retained).contains(x.trees.get(w).phase)),
+    TREES.forall(w => x.trees.get(w).attached == Set()),
     x.goal.intent == NoIntent,
     x.goal.status != GoalActive,
   }

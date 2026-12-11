@@ -444,6 +444,33 @@ test("timeout evidence selects defer, uncommitted stop, pane inspect, worker sto
   );
 });
 
+test("initial recovery requires exact identity and decisive receipt/process evidence", () => {
+  const decide = (facts: Facts) =>
+    step({}, { type: "authorize", action: "recoverInitial", facts }).decision;
+  const current = {
+    currentAttempt: true,
+    exactWorkerEpoch: true,
+    undecidedLaunch: true,
+    dispatchDispatched: false,
+    dispatchNotDispatched: false,
+    processDead: false,
+  };
+  assert.equal(decide({ ...current, dispatchDispatched: true }), "reconcileDispatched");
+  assert.equal(
+    decide({ ...current, dispatchNotDispatched: true, processDead: true }),
+    "reconcileNoEffect",
+  );
+  for (const patch of [
+    { currentAttempt: false, dispatchDispatched: true },
+    { exactWorkerEpoch: false, dispatchDispatched: true },
+    { undecidedLaunch: false, dispatchDispatched: true },
+    { dispatchDispatched: false },
+    { dispatchNotDispatched: true },
+    { processDead: false, dispatchNotDispatched: true },
+  ])
+    assert.equal(decide({ ...current, ...patch }), "retainRecovery");
+});
+
 test("initial prompt receipt distinguishes failed, accepted and undecided results", () => {
   const decide = (facts: Facts) =>
     step({}, { type: "authorize", action: "initialPromptReceipt", facts }).decision;

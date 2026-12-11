@@ -163,6 +163,7 @@ export function createBtwService(ctx: ExtensionContext, defaultModel = "cheap") 
         completeSimple: complete,
         signal: controller.signal,
         sessionId,
+        sessionSystemPrompt: ctx.getSystemPrompt(),
       });
       if (closed || threads.get(t.id) !== t) return;
       t.state =
