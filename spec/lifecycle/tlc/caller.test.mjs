@@ -22,5 +22,5 @@ test("root caller authority and hung Goal pause remain distinct from worker tool
     { cwd: root, encoding: "utf8", timeout: 30000 },
   );
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-  assert.ok(result.stdout.includes("3 passing"), result.stdout);
+  assert.ok(result.stdout.includes("4 passing"), result.stdout);
 });

@@ -6,10 +6,24 @@
     "trace": ["init", "create", "startIntent"]
   },
   {
-    "class": "hung-live-worker",
-    "issue": 305,
-    "cause": "Cancel times out on the live worker. Public force reap refuses while it is busy.",
-    "trace": ["init", "launch", "prepare", "commit", "releaseGate", "firstPrompt", "hang"]
+    "class": "owner-and-descendant-hung",
+    "issue": 640,
+    "cause": "Both coordinator and descendant hang. Neither owner can stop the other.",
+    "trace": [
+      "init",
+      "create",
+      "startIntent",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "commitGoal",
+      "borrow",
+      "commitBorrower",
+      "hang",
+      "hang"
+    ]
   },
   {
     "class": "receipt-resume",

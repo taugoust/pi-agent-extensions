@@ -100,6 +100,12 @@ export type Event =
         leaseAvailable: boolean;
       }>;
     }
+  | { type: "schedulerLeaseAdmission"; ownerProcessGone: boolean | "unknown" }
+  | {
+      type: "restoreReapingFence";
+      reaping: boolean;
+      ownerLiveness: "alive" | "dead" | "unknown" | "legacy" | "completed";
+    }
   | {
       type: "reapChildAdmission";
       status: Status;
@@ -305,6 +311,14 @@ export function step(state: State, event: Event): Result {
               (descendant) =>
                 descendant.ownerProcessGone && descendant.settled && descendant.leaseAvailable,
             ),
+      };
+    case "schedulerLeaseAdmission":
+      return { accepted: true, decision: event.ownerProcessGone === true };
+    case "restoreReapingFence":
+      return {
+        accepted: true,
+        decision:
+          event.reaping && (event.ownerLiveness === "alive" || event.ownerLiveness === "unknown"),
       };
     case "reapChildAdmission":
       return {

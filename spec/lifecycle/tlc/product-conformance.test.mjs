@@ -148,10 +148,10 @@ test("actual terminal eligibility suppresses an active Goal but permits its paus
   assert.equal(facts.terminalNoticeActiveGoalSuppressed, true);
 });
 
-test("public cancel loses RPC receipt and force reap refuses the still-running worker", () => {
-  assert.equal(facts.unresponsiveCancelLeavesRunning, true);
-  assert.equal(facts.unresponsiveForceReapRefusesBusy, true);
-  assert.equal(facts.unresponsiveForceReapDoesNotKill, true);
+test("timed-out direct-owner cancel proves the exact process stopped before reap", () => {
+  assert.equal(facts.unresponsiveTimedOutCancelPublishesVerifiedStop, true);
+  assert.equal(facts.unresponsiveForceReapAfterVerifiedStopSucceeds, true);
+  assert.equal(facts.unresponsiveStopUsesOneCancelRpc, true);
 });
 
 test("public cancel stops only the run and guarded reap separately exits the pane", () => {

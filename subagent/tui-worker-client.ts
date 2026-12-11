@@ -74,7 +74,7 @@ type WorkerCallOptions = {
   signal?: AbortSignal;
   enqueueAck?: boolean;
   /** Persist the canonical request ID before any cleanup request is sent. */
-  onRequestId?: (requestId: string) => void;
+  onRequestId?: (requestId: string) => void | Promise<void>;
 };
 const cleanupCallQueues = new Map<string, Promise<void>>();
 export async function callTuiWorker(
@@ -159,7 +159,7 @@ async function callTuiWorkerUnserialized(
     }
   }
   const request = workerRequest(manifest, selectedOperation, requestId, cleanupGenerationSupported);
-  if (isCleanupOperation) options.onRequestId?.(request.requestId);
+  if (isCleanupOperation) await options.onRequestId?.(request.requestId);
   try {
     return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, {
       ...options,

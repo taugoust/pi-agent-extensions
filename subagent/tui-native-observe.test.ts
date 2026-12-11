@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { TuiWorkerStore, atomicPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -14,8 +15,9 @@ import {
   DelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
+import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 
-async function stopFixture(stopAfter: number, timeoutMs = 1000) {
+async function stopFixture(stopAfter: number, timeoutMs = 1000, hangCancel = false) {
   const root = await mkdtemp(join(tmpdir(), "pi-goal-stop-retry-"));
   const directory = join(root, "workers", "a".repeat(24));
   const store = new TuiWorkerStore(directory, true);
@@ -37,6 +39,10 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000) {
     sessionFile: join(directory, "session.jsonl"),
     launchMode: "none",
     presentation: "background",
+    panePid: 21,
+    paneProcessToken: "21:12345",
+    processBootId: "fixture-boot",
+    processPidNamespace: "fixture-pid-ns",
     placement: {
       socketPath: "/tmp/private-tmux",
       serverEpoch: "1:2",
@@ -47,10 +53,16 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000) {
     },
   };
   store.writeManifest(manifest);
+  let releaseCancel: (() => void) | undefined;
   const worker = new TuiWorkerServer(store, {
     isIdle: () => true,
     send() {},
-    abort() {},
+    abort() {
+      if (hangCancel)
+        return new Promise<void>((resolve) => {
+          releaseCancel = resolve;
+        });
+    },
     shutdown() {},
   });
   const child: any = {
@@ -59,15 +71,26 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000) {
     attempt: 1,
     directory,
     operatorCapability: "1".repeat(64),
+    launch: { rec: "started", confirmedBy: "fixture" },
+    started: true,
     state: "running",
     reaped: false,
     spec: { task: "stop retry fixture" },
   };
   const group: any = {
+    version: 1,
     id: groupId,
     owner,
+    createdAt: new Date().toISOString(),
+    mode: "single",
+    background: true,
     cancelled: false,
     children: [child],
+    caller: manifest.placement,
+    parentOwnerToken: `${process.pid}:1`,
+    operatorEnabled: true,
+    launcher: "/nix/store/fixture/bin/pi",
+    launchMode: "none",
   };
   const manager: any = new TuiNativeManager(
     root,
@@ -78,7 +101,6 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000) {
   manager.goalStopTimeoutMs = timeoutMs;
   manager.goalManifest = () => ({ g: group, c: child, m: manifest });
   manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement: manifest.placement });
-  manager.save = () => {};
   let observations = 0;
   manager.goalRequest = async () => {
     observations++;
@@ -87,15 +109,663 @@ async function stopFixture(stopAfter: number, timeoutMs = 1000) {
       : { status: "active", executionStopped: false };
   };
   await worker.start();
+  manager.activate(owner);
+  group.caller = manifest.placement;
+  group.mode = "single";
+  group.background = true;
+  group.createdAt = new Date().toISOString();
+  group.parentOwnerToken = `${process.pid}:1`;
+  group.launcher = "/nix/store/fixture/bin/pi";
+  group.launchMode = "none";
+  group.operatorEnabled = true;
+  manager.groups.set(groupId, group);
+  manager.save(group);
   return {
     owner,
     child: { taskId, childId, jobId: groupId, attempt: 1 },
+    group,
     manager,
     worker,
     root,
     observations: () => observations,
+    releaseCancel: () => releaseCancel?.(),
   };
 }
+
+test("a pre-cancel running status cannot resurrect a verified force stop", async () => {
+  const fixture = await stopFixture(3, 100, true);
+  fixture.manager.cancelTimeoutMs = 100;
+  fixture.group.children[0].state = "completed";
+  fixture.manager.save(fixture.group);
+  const statusSocketPath = join(fixture.root, "stale-status.sock");
+  let statusSocket: any;
+  let statusRequest: any;
+  let signalStatusReceived: (() => void) | undefined;
+  const receivedStatus = new Promise<void>((resolve) => {
+    signalStatusReceived = resolve;
+  });
+  const statusServer = createServer((socket) => {
+    statusSocket = socket;
+    socket.on("error", () => {});
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline < 0 || statusRequest) return;
+      statusRequest = JSON.parse(buffer.slice(0, newline));
+      signalStatusReceived?.();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    statusServer.once("error", reject);
+    statusServer.listen(statusSocketPath, resolve);
+  });
+  const readManifest = fixture.manager.manifest.bind(fixture.manager);
+  let useStaleSocket = true;
+  fixture.manager.manifest = (child: any) => {
+    const manifest = readManifest(child);
+    if (!useStaleSocket) return manifest;
+    useStaleSocket = false;
+    return { ...manifest, controlSocket: statusSocketPath };
+  };
+  let stopped = false;
+  fixture.manager.tmux.inspect = async () => ({
+    dead: stopped,
+    panePid: 21,
+    placement: fixture.group.caller,
+  });
+  fixture.manager.tmux.forceStopUnresponsive = async (manifest: any) => {
+    stopped = true;
+    fixture.releaseCancel();
+    await fixture.worker.close();
+    return {
+      workerEpoch: manifest.workerEpoch,
+      paneId: manifest.placement.paneId,
+      panePid: 21,
+      processToken: "21:12345",
+      processBootId: "fixture-boot",
+      processPidNamespace: "fixture-pid-ns",
+      stoppedAt: new Date().toISOString(),
+    };
+  };
+  const staleObservation = fixture.manager.observe(fixture.group, fixture.group.children[0]);
+  try {
+    await receivedStatus;
+    const cancelled = await fixture.manager.operation(
+      { operation: "cancel", child_id: fixture.child.childId },
+      fixture.owner,
+    );
+    assert.equal(cancelled.details.child_id, fixture.child.childId);
+    assert.equal(fixture.group.children[0].state, "cancelled");
+    assert.equal(fixture.group.children[0].verifiedProcessStopped, true);
+    assert.ok(statusSocket, "stale status request must be in flight before cancellation");
+    statusSocket.end(
+      JSON.stringify({
+        protocol: 1,
+        requestId: statusRequest.requestId,
+        workerEpoch: fixture.group.children[0].launch.workerEpoch ?? "e".repeat(32),
+        ok: true,
+        receipt: "applied",
+        sequence: 1,
+        data: {
+          ownerSessionId: fixture.owner,
+          taskId: fixture.child.taskId,
+          runtimeId: "runtime",
+          groupId: fixture.child.jobId,
+          childId: fixture.child.childId,
+          attempt: fixture.child.attempt,
+          workerEpoch: "e".repeat(32),
+          sequence: 1,
+          active: true,
+          readyForPrompts: false,
+          accepted_delivery: false,
+          events: [],
+        },
+      }) + "\n",
+    );
+    await staleObservation;
+    assert.equal(fixture.group.children[0].state, "cancelled");
+    assert.equal(fixture.group.children[0].verifiedProcessStopped, true);
+  } finally {
+    statusSocket?.destroy();
+    await new Promise<void>((resolve) => statusServer.close(() => resolve()));
+    fixture.releaseCancel();
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("owner refresh consumes a force-stop receipt after manager reconstruction", async () => {
+  const fixture = await stopFixture(3);
+  let restored: any;
+  const child = fixture.group.children[0];
+  const manifest = fixture.manager.manifest(child);
+  assert.ok(manifest);
+  const store = new TuiWorkerStore(child.directory);
+  const proof = {
+    workerEpoch: manifest.workerEpoch,
+    paneId: manifest.placement.paneId,
+    panePid: manifest.panePid,
+    processToken: manifest.paneProcessToken,
+    processBootId: manifest.processBootId,
+    processPidNamespace: manifest.processPidNamespace,
+    stoppedAt: new Date().toISOString(),
+  };
+  try {
+    if (fixture.manager.timer) clearInterval(fixture.manager.timer);
+    await fixture.manager.refresh(fixture.owner);
+    await fixture.manager.shutdown(false);
+    await fixture.worker.close();
+    atomicPrivateJson(store.path("force-stop-proof.json"), proof);
+
+    restored = new TuiNativeManager(
+      fixture.root,
+      () => "native",
+      () => true,
+      16,
+    ) as any;
+    restored.activate(fixture.owner);
+    if (restored.timer) clearInterval(restored.timer);
+    await restored.refresh(fixture.owner);
+    const restoredGroup = restored.groups.get(fixture.group.id);
+    const restoredChild = restoredGroup.children[0];
+
+    assert.equal(restoredChild.state, "cancelled");
+    assert.equal(restoredChild.verifiedProcessStopped, true);
+    assert.equal(restoredChild.forceStopProof.processToken, proof.processToken);
+    assert.equal(restoredGroup.cancelled, false, "exact-child stop must not cancel the group");
+    const saved = JSON.parse(
+      await readFile(join(fixture.root, "groups", `${fixture.group.id}.json`), "utf8"),
+    );
+    assert.equal(saved.children[0].verifiedProcessStopped, true);
+    assert.equal(saved.children[0].forceStopProof.workerEpoch, proof.workerEpoch);
+    assert.equal(saved.cancelled, false);
+  } finally {
+    await restored?.shutdown(false);
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("receipt publication fences an already pending stale status response", async () => {
+  const fixture = await stopFixture(3);
+  const child = fixture.group.children[0];
+  const manifest = fixture.manager.manifest(child);
+  assert.ok(manifest);
+  const statusSocketPath = join(fixture.root, "receipt-race.sock");
+  let connection: any;
+  let request: any;
+  let signalRequest: (() => void) | undefined;
+  const requestReceived = new Promise<void>((resolve) => {
+    signalRequest = resolve;
+  });
+  const server = createServer((socket) => {
+    connection = socket;
+    socket.on("error", () => {});
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline < 0 || request) return;
+      request = JSON.parse(buffer.slice(0, newline));
+      signalRequest?.();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(statusSocketPath, resolve);
+  });
+  const realManifest = fixture.manager.manifest.bind(fixture.manager);
+  fixture.manager.manifest = (target: any) => ({
+    ...realManifest(target),
+    controlSocket: statusSocketPath,
+  });
+  fixture.manager.tmux.inspect = async () => ({
+    dead: false,
+    panePid: 21,
+    placement: manifest.placement,
+  });
+  const staleObservation = fixture.manager.observe(fixture.group, child);
+  try {
+    await requestReceived;
+    const proof = {
+      workerEpoch: manifest.workerEpoch,
+      paneId: manifest.placement.paneId,
+      panePid: manifest.panePid,
+      processToken: manifest.paneProcessToken,
+      processBootId: manifest.processBootId,
+      processPidNamespace: manifest.processPidNamespace,
+      stoppedAt: new Date().toISOString(),
+    };
+    atomicPrivateJson(new TuiWorkerStore(child.directory).path("force-stop-proof.json"), proof);
+    connection.end(
+      JSON.stringify({
+        protocol: 1,
+        requestId: request.requestId,
+        workerEpoch: manifest.workerEpoch,
+        ok: true,
+        receipt: "applied",
+        sequence: 999,
+        data: {
+          ownerSessionId: fixture.owner,
+          taskId: child.taskId,
+          runtimeId: manifest.runtimeId,
+          groupId: fixture.group.id,
+          childId: child.childId,
+          attempt: child.attempt,
+          workerEpoch: manifest.workerEpoch,
+          sequence: 999,
+          active: true,
+          readyForPrompts: false,
+          accepted_delivery: false,
+          events: [],
+        },
+      }) + "\n",
+    );
+    await staleObservation;
+    assert.equal(child.state, "cancelled");
+    assert.equal(child.verifiedProcessStopped, true);
+    assert.equal(child.forceStopProof.processToken, proof.processToken);
+    assert.equal(fixture.group.cancelled, false);
+  } finally {
+    connection?.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("foreign stop receipts never apply to a different attempt or process identity", async () => {
+  const fixture = await stopFixture(3);
+  const child = fixture.group.children[0];
+  const manifest = fixture.manager.manifest(child);
+  assert.ok(manifest);
+  const store = new TuiWorkerStore(child.directory);
+  const valid = {
+    workerEpoch: manifest.workerEpoch,
+    paneId: manifest.placement.paneId,
+    panePid: manifest.panePid,
+    processToken: manifest.paneProcessToken,
+    processBootId: manifest.processBootId,
+    processPidNamespace: manifest.processPidNamespace,
+    stoppedAt: new Date().toISOString(),
+  };
+  const mutations = [
+    { workerEpoch: "a".repeat(32) },
+    { paneId: "%wrong" },
+    { panePid: manifest.panePid + 1 },
+    { processToken: `${manifest.panePid}:wrong` },
+    { processBootId: "wrong-boot" },
+    { processPidNamespace: "wrong-namespace" },
+  ];
+  try {
+    if (fixture.manager.timer) clearInterval(fixture.manager.timer);
+    await fixture.manager.refresh(fixture.owner);
+    fixture.manager.tmux.inspect = async () => ({
+      dead: false,
+      panePid: 21,
+      placement: manifest.placement,
+    });
+    for (const mutation of mutations) {
+      atomicPrivateJson(store.path("force-stop-proof.json"), { ...valid, ...mutation });
+      await fixture.manager.observe(fixture.group, child);
+      assert.equal(child.verifiedProcessStopped, undefined);
+      assert.equal(child.forceStopProof, undefined);
+      assert.equal(child.state, "running");
+    }
+    atomicPrivateJson(store.path("force-stop-proof.json"), valid);
+    child.attempt = 2;
+    await fixture.manager.observe(fixture.group, child);
+    assert.equal(child.verifiedProcessStopped, undefined);
+    assert.equal(child.forceStopProof, undefined);
+    child.attempt = 1;
+    for (const [manifestField, proofField] of [
+      ["workerEpoch", "workerEpoch"],
+      ["placement", "paneId"],
+      ["panePid", "panePid"],
+      ["paneProcessToken", "processToken"],
+      ["processBootId", "processBootId"],
+      ["processPidNamespace", "processPidNamespace"],
+    ]) {
+      fixture.manager.manifest = () => ({ ...manifest, [manifestField]: undefined });
+      atomicPrivateJson(store.path("force-stop-proof.json"), { ...valid, [proofField]: undefined });
+      await fixture.manager.observe(fixture.group, child);
+      assert.equal(child.verifiedProcessStopped, undefined);
+      assert.equal(child.forceStopProof, undefined);
+      assert.equal(child.state, "running");
+    }
+  } finally {
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("exact direct-child cancellation is reachable and leaves siblings unchanged", async () => {
+  const fixture = await stopFixture(3);
+  const sibling: any = {
+    ...fixture.group.children[0],
+    childId: `subagent-child-${"e".repeat(24)}`,
+    taskId: `subagent-task-${"f".repeat(24)}`,
+    state: "completed",
+    directory: join(fixture.root, "sibling"),
+  };
+  fixture.group.children.push(sibling);
+  fixture.manager.save(fixture.group);
+  fixture.manager.tmux.inspect = async () => ({
+    dead: false,
+    panePid: 1,
+    placement: fixture.group.caller,
+  });
+  try {
+    const result = await fixture.manager.operation(
+      { operation: "cancel", child_id: fixture.child.childId },
+      fixture.owner,
+    );
+    assert.equal(result.details.child_id, fixture.child.childId);
+    assert.equal(fixture.group.children[0].state, "cancelled");
+    assert.equal(sibling.state, "completed");
+    assert.equal(fixture.group.cancelled, false);
+  } finally {
+    await fixture.worker.close();
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("responsive Goal refusals never authorize a process-group stop", async (t) => {
+  for (const refusedOperation of ["observe", "pause"]) {
+    await t.test(refusedOperation, async () => {
+      const fixture = await stopFixture(3);
+      const child = fixture.group.children[0];
+      child.spec.assignedGoal = {
+        entryId: "11111111-1111-1111-1111-111111111111",
+        policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+        goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+      };
+      fixture.manager.cancelTimeoutMs = 5000;
+      fixture.manager.save(fixture.group);
+      const requests: string[] = [];
+      let stopCalls = 0;
+      fixture.manager.goalRequest = async (...args: any[]) => {
+        const operation = args[3].operation;
+        requests.push(operation);
+        if (operation === refusedOperation) throw new Error("Goal refused by current policy");
+        assert.equal(operation, "observe");
+        return { status: "active", goalId: "goal", activationId: "activation" };
+      };
+      fixture.manager.tmux.forceStopUnresponsive = async () => {
+        stopCalls++;
+        throw new Error("Responsive refusal must not signal the process group");
+      };
+      try {
+        await assert.rejects(
+          fixture.manager.cancelGroup(fixture.group, child),
+          /Goal refused by current policy/,
+        );
+        assert.ok(requests.includes(refusedOperation));
+        assert.equal(stopCalls, 0);
+        assert.notEqual(child.verifiedProcessStopped, true);
+        assert.equal(child.forceStopProof, undefined);
+        assert.equal(fixture.group.cancelled, false);
+      } finally {
+        fixture.releaseCancel();
+        await fixture.worker.close();
+        await fixture.manager.shutdown(false);
+        await rm(fixture.root, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () => {
+  const fixture = await stopFixture(3, 100);
+  const entryId = "11111111-1111-1111-1111-111111111111";
+  fixture.group.children[0].spec.assignedGoal = {
+    entryId,
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const siblingDirectory = join(fixture.root, "workers", "e".repeat(24));
+  const siblingId = `subagent-child-${"f".repeat(24)}`;
+  const siblingTask = `subagent-task-${"a".repeat(24)}`;
+  const siblingStore = new TuiWorkerStore(siblingDirectory, true);
+  const sibling: any = {
+    childId: siblingId,
+    taskId: siblingTask,
+    attempt: 1,
+    directory: siblingDirectory,
+    operatorCapability: "2".repeat(64),
+    launch: { rec: "started", confirmedBy: "fixture" },
+    started: true,
+    state: "completed",
+    reaped: false,
+    spec: { task: "completed sibling" },
+    notifiedSequence: 0,
+  };
+  const siblingManifest: any = {
+    protocol: 1,
+    ownerSessionId: fixture.owner,
+    taskId: siblingTask,
+    runtimeId: "sibling-runtime",
+    groupId: fixture.child.jobId,
+    childId: siblingId,
+    attempt: 1,
+    workerEpoch: "f".repeat(32),
+    controlToken: "2".repeat(64),
+    controlSocket: join(siblingDirectory, "control.sock"),
+    sessionFile: join(siblingDirectory, "session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    placement: { ...fixture.group.caller, paneId: "%2", ownershipNonce: "3".repeat(64) },
+  };
+  siblingStore.writeManifest(siblingManifest);
+  fixture.group.children.push(sibling);
+  fixture.manager.save(fixture.group);
+  fixture.manager.cancelTimeoutMs = 100;
+  let processStopped = false;
+  let stopProof: any;
+  let goalPauseReconciliations = 0;
+  let goalSocketCalls = 0;
+  let goalCallsAfterStop = 0;
+  const registry = new DelegatedGoalRegistry(
+    fixture.owner,
+    {
+      async start() {
+        return fixture.child;
+      },
+      async resume() {
+        return fixture.child;
+      },
+      async pause() {},
+    },
+    () => {},
+    {
+      version: 1,
+      revision: 0,
+      entries: [
+        {
+          id: entryId,
+          revision: 1,
+          policyRevision: 1,
+          text: "Stop the unresponsive coordinator",
+          status: "active",
+          tasks: [],
+          child: fixture.child,
+          tokenBudget: null,
+          tokensUsed: 0,
+          automaticTurns: 0,
+          noProgressTurns: 0,
+          summary: null,
+          waiting: "active",
+        },
+      ],
+    },
+  );
+  const oldWorkflowService = (globalThis as any).__paeWorkflowsV1;
+  (globalThis as any).__paeWorkflowsV1 = {
+    async reconcileVerifiedStoppedGoal(identity: any, proof: any) {
+      goalPauseReconciliations++;
+      return await registry.reconcileVerifiedStoppedChild(fixture.owner, identity, proof);
+    },
+  };
+  fixture.manager.tmux.inspect = async () => ({
+    dead: processStopped,
+    panePid: 21,
+    placement: fixture.group.caller,
+  });
+  fixture.manager.tmux.forceStopUnresponsive = async (manifest: any) => {
+    assert.equal(manifest.childId, fixture.child.childId);
+    processStopped = true;
+    fixture.releaseCancel();
+    await fixture.worker.close();
+    stopProof = {
+      workerEpoch: manifest.workerEpoch,
+      paneId: manifest.placement.paneId,
+      panePid: 21,
+      processToken: "21:12345",
+      processBootId: "fixture-boot",
+      processPidNamespace: "fixture-pid-ns",
+      stoppedAt: new Date().toISOString(),
+    };
+    return stopProof;
+  };
+  fixture.manager.goalRequest = async (...args: any[]) => {
+    goalSocketCalls++;
+    if (processStopped) {
+      goalCallsAfterStop++;
+      throw new Error("dead Goal socket used after verified process stop");
+    }
+    const signal = args[5] as AbortSignal;
+    return await new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+  fixture.manager.tmux.reap = async (_manifest: any, _timeout: any, options: any) => {
+    await options.onVerifiedStop?.(fixture.group.children[0].forceStopProof);
+  };
+  try {
+    const pendingCancel = fixture.manager.operation(
+      { operation: "cancel", child_id: fixture.child.childId },
+      fixture.owner,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await assert.rejects(
+      fixture.manager.operation(
+        { operation: "cancel", child_id: fixture.child.childId },
+        fixture.owner,
+      ),
+    );
+    await fixture.manager.refresh(fixture.owner);
+    const cancelled = await pendingCancel;
+    assert.equal(cancelled.details.child_id, fixture.child.childId);
+    assert.equal(fixture.group.children[0].state, "cancelled");
+    assert.equal(sibling.state, "completed");
+    assert.equal(fixture.group.cancelled, false);
+    assert.equal(fixture.group.children[0].verifiedProcessStopped, true);
+    assert.deepEqual(fixture.group.children[0].forceStopProof, stopProof);
+    assert.equal(goalPauseReconciliations, 1);
+    assert.equal(goalSocketCalls, 1, "the assigned Goal socket was contacted and never answered");
+    assert.equal(goalCallsAfterStop, 0, "force-stop must not call the dead Goal socket again");
+    assert.equal(registry.snapshot().entries[0].status, "paused");
+    assert.equal(registry.snapshot().entries[0].stopProof?.processToken, stopProof.processToken);
+    assert.equal(processStopped, true);
+
+    await fixture.manager.refresh(fixture.owner);
+    assert.equal(fixture.group.children[0].state, "cancelled", "refresh must not resurrect stop");
+    assert.equal(sibling.state, "completed", "refresh must not cancel an untouched sibling");
+    const reaped = await fixture.manager.operation(
+      { operation: "reap", job_id: fixture.child.jobId },
+      fixture.owner,
+    );
+    assert.equal(reaped.details.operation, "reap");
+    assert.equal(fixture.group.children[0].reaped, true);
+    assert.equal(goalPauseReconciliations, 2, "reap retries durable Goal stop reconciliation");
+  } finally {
+    (globalThis as any).__paeWorkflowsV1 = oldWorkflowService;
+    fixture.releaseCancel();
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("force reap preserves an unresolved normal cleanup identity while proving the stop", async () => {
+  const fixture = await stopFixture(3, 100, true);
+  fixture.manager.cancelTimeoutMs = 100;
+  const child = fixture.group.children[0];
+  const priorRequestId = `cleanup-prepare_reap-1:${"b".repeat(24)}`;
+  child.cleanupRequests = {
+    prepare_reap: {
+      operationKey: `reap:${"e".repeat(32)}:verify`,
+      logicalRequestId: "normal-reap-logical-request",
+      requestId: priorRequestId,
+      workerEpoch: "e".repeat(32),
+      attempt: 1,
+      settled: false,
+    },
+  };
+  fixture.manager.save(fixture.group);
+  let stopped = false;
+  let stopProof: any;
+  fixture.manager.tmux.inspect = async () => ({
+    dead: stopped,
+    panePid: 21,
+    placement: fixture.group.caller,
+  });
+  fixture.manager.tmux.forceStopUnresponsive = async () => {
+    stopped = true;
+    fixture.releaseCancel();
+    await fixture.worker.close();
+    stopProof = {
+      workerEpoch: "e".repeat(32),
+      paneId: "%1",
+      panePid: 21,
+      processToken: "21:12345",
+      processBootId: "fixture-boot",
+      processPidNamespace: "fixture-pid-ns",
+      stoppedAt: new Date().toISOString(),
+    };
+    return stopProof;
+  };
+  fixture.manager.tmux.reap = async (_manifest: any, _timeout: any, options: any) => {
+    assert.equal(options.force, true);
+    assert.equal(options.reason, "Human confirmed forced recovery");
+    assert.equal(options.requestId, priorRequestId, "force status probe must retain the old binding");
+    await assert.rejects(
+      options.onRequestId(`cleanup-prepare_reap-2:${"c".repeat(24)}`),
+      /cannot be rebound/,
+    );
+    await options.onVerifiedStop(stopProof);
+    return stopProof;
+  };
+  try {
+    const result = await fixture.manager.operation(
+      {
+        operation: "reap",
+        job_id: fixture.child.jobId,
+        force: true,
+        reason: "Human confirmed forced recovery",
+      },
+      fixture.owner,
+    );
+    assert.equal(result.details.operation, "reap");
+    assert.equal(stopped, true);
+    assert.equal(fixture.group.children[0].verifiedProcessStopped, true);
+    assert.deepEqual(fixture.group.children[0].forceStopProof, stopProof);
+    assert.equal(fixture.group.children[0].cleanupRequests.prepare_reap.requestId, priorRequestId);
+    assert.equal(fixture.group.children[0].cleanupRequests.prepare_reap.settled, true);
+    assert.equal(fixture.group.children[0].reaped, true);
+  } finally {
+    fixture.releaseCancel();
+    await fixture.worker.close().catch(() => {});
+    await fixture.manager.shutdown(false);
+    await rm(fixture.root, { recursive: true, force: true });
+  }
+});
 
 test("stopGoal waits for authoritative stop observation", async () => {
   const fixture = await stopFixture(3);
@@ -253,6 +923,7 @@ test("missing old pane is a no-effect launch and the next explicit attempt succe
     return { details: { job_id: launches.length === 1 ? failedGroupId : nextGroupId } };
   };
   manager.refresh = async () => {};
+  manager.owner = owner;
   manager.owned = (_session: string, id: string) => groups.get(id);
   manager.manifest = (child: unknown) => (child === nextChild ? nextManifest : undefined);
   const assignment = {
@@ -385,6 +1056,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
   const failedGroup = group(failedGroupId, failedChild);
   manager.groups.set(oldGroupId, oldGroup);
   manager.groups.set(failedGroupId, failedGroup);
+  manager.owner = owner;
   manager.save(oldGroup);
   manager.save(failedGroup);
   await manager.shutdown(false);
@@ -548,6 +1220,7 @@ test("restored task ledger retries after a persisted certified no-effect attempt
   );
   initialManager.groups.set(oldGroupId, oldGroup);
   initialManager.groups.set(failedGroupId, failedGroup);
+  initialManager.owner = owner;
   initialManager.save(oldGroup);
   initialManager.save(failedGroup);
   await initialManager.shutdown(false);
@@ -915,6 +1588,7 @@ test(
       cancelled: false,
       children: [child, sibling],
     };
+    manager.owner = group.owner;
     manager.tmux.inspect = async () => ({ dead: true, gone: true });
     manager.goalRequest = async (...args: unknown[]) => goalCalls.push(args);
     manager.manifest = () => ({ placement: { paneId: "%1" } });
@@ -1245,6 +1919,7 @@ test(
       throw new Error("Must not advance");
     };
     manager.groups.set(group.id, group);
+    manager.owner = group.owner;
     try {
       const groupFile = join(root, "groups", `${group.id}.json`);
       let durableWrites = 0;
@@ -2007,6 +2682,7 @@ test("authority loss is a failed native result, including old tool-only reports"
     children: [child],
   };
   manager.groups.set(group.id, group);
+  manager.owner = group.owner;
   const assistant = {
     role: "assistant",
     stopReason: "toolUse",
@@ -2420,6 +3096,7 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
     16,
   );
   const owner = "parent";
+  manager.owner = owner;
   const entryId = "55555555-5555-4555-8555-555555555555";
   const assignment = {
     entryId,
@@ -2614,11 +3291,11 @@ test("a launch stays tracked when its worker cannot be stopped", async () => {
     16,
   );
   const notices: any[] = [];
-  manager.groups.set(group.id, group);
   manager.activate(owner, (update: any) => {
     notices.push(update);
     return true;
   });
+  manager.groups.set(group.id, group);
   manager.tmux.resolveCaller = async () => placement;
   manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement });
   // The worker comes up, but only after startup gave up on it, as on a loaded host.

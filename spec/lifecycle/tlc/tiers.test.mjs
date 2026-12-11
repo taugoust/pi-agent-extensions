@@ -35,7 +35,7 @@ test("every expected main issue class is accounted for per tier", () => {
     expected.map(({ issue, class: kind }) => [issue, kind]).sort(),
   );
   assert.deepEqual(tierPlan("regular").classes.sort(), expected.map((x) => x.class).sort());
-  assert.deepEqual(tierPlan("deep").classes, ["hung-live-worker"]);
+  assert.deepEqual(tierPlan("deep").classes, []);
 });
 
 test("regular limits stay fixed and deep budgets six independent paired-engine runs", () => {

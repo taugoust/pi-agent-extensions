@@ -113,6 +113,7 @@ async function fixture(headless = false) {
   };
   manager.groups.set(group.id, group);
   if (!headless) {
+    manager.owner = group.owner;
     manager.rebindStaleGuidance = async () => {};
     manager.notifyActivity = () => {};
     manager.tmux.inspect = async () => ({ dead: true });

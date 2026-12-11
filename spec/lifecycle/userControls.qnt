@@ -7,16 +7,18 @@ module userControls {
   import goals.* from "./goals"
   import worktrees.* from "./worktrees"
 
-  // REFERENCE CANDIDATE ONLY. Authenticated exact-identity force stop after RPC timeout.
-  // Main has no public forced process stop for a busy unresponsive worker (#305).
-  // finite.qnt gates this effect with REFERENCE and an exact timed-out attempt.
+  // Authenticated exact-identity direct-owner stop after RPC timeout. The finite envelope gates
+  // the effect with the timed-out request and exact owning-controller authority.
   pure def canUserStop(x: S, a: AttemptId): bool =
     x.up and known(x, a) and not(Set(Stopped, Reaped).contains(phaseOf(x, a)))
 
   pure def doUserStop(x: S, a: AttemptId): S = {
     val stopped = setAttempt(x, a, att(x, a).with("proc", false).with("phase", Stopped)
       .with("outcome", if (att(x, a).gate) Cancelled else NoEffect))
-    cancelJobsOf(dropRequestsOf(stopped, a), ByAttempt(a))
+    val cleaned = cancelJobsOf(dropRequestsOf(stopped, a), ByAttempt(a))
+    if (isCoordinator(a._1) and x.goal.recorded == a._2 and x.goal.status == GoalActive)
+      setGoal(cleaned, cleaned.goal.with("status", GoalPaused).with("waiting", false))
+    else cleaned
   }
 
   // The retained artifact remains on disk with its dirty bit, branch and commit provenance.

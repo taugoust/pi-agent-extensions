@@ -2,8 +2,53 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
 import { test } from "node:test";
 import { requestGoalWorker, serveGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
+
+test("abort signal closes an unanswered Goal RPC before the caller proceeds", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "goal-rpc-abort-"));
+  const path = join(dir, "goal.sock");
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.resume();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(path, () => resolve());
+  });
+  const identity: GoalWorkerIdentity = {
+    sessionId: "s",
+    runtimeId: "r",
+    taskId: "task",
+    childId: "child",
+    jobId: "job",
+    attempt: 1,
+    workerEpoch: "epoch",
+  };
+  const controller = new AbortController();
+  let received = false;
+  const accepted = new Promise<void>((resolve) => {
+    server.once("connection", (socket) =>
+      socket.once("data", () => {
+        received = true;
+        resolve();
+      }),
+    );
+  });
+  const request = requestGoalWorker(
+    path,
+    { token: "token", identity, request: { operation: "pause" } },
+    30_000,
+    controller.signal,
+  );
+  await accepted;
+  controller.abort(new Error("force stop requested"));
+  await assert.rejects(request, /force stop requested/);
+  assert.equal(received, true);
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await rm(dir, { recursive: true, force: true });
+});
 
 test(
   "independent dedicated child channels fence all execution identities " +

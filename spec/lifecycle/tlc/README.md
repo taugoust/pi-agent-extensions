@@ -43,13 +43,16 @@ The abstraction assumes stable responsiveness during the recovery suffix. Worker
 hangs remain possible everywhere in full reachability, including pending RPC states. Responsive
 cancel leaves the process alive and Idle. Prepare may deterministically refuse, allowing cleanup and
 retry. Only handling an issued exit makes the process gone. Observe-death cannot kill a live
-process. Startup cancellation and proposed force-stop explicitly abort pending requests rather than
+process. Startup cancellation and authenticated direct-owner stop abort pending requests rather than
 inventing replies from dead processes. A live hung coordinator cannot be atomically paused.
 
 Root caller authority differs from worker tool authority. Root must stop a Goal before controlling
 its started descendants. A manifestless Pending descendant cannot borrow its owner's cancelPending
-operation. Human dashboard jobs controls use the directly owned worker's authenticated jobs RPC.
-They do not run as root-service calls against foreign jobs or require an LLM turn.
+operation. A live responsive coordinator can issue authenticated Stop and reap for its own child.
+The timed-out Stop checks that child's recorded process identity. Root does not write the descendant
+group or force-stop a child on its behalf. Human dashboard jobs controls use the directly owned
+worker's authenticated jobs RPC. They do not run as root-service calls against foreign jobs or
+require an LLM turn.
 
 ## Strict clean
 
@@ -113,11 +116,13 @@ the search.
 `product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
 and values of 46 booleans are checked in `product-facts.json`, including the true semantic-content
 notification fact. Seven pending-descendant outcomes and seventeen watch outcomes are checked
-separately without matching error prose. The #628 exit probe checks the cancellation result, stopped
-watch event, preserved unread cursor and bytes, and daemon cleanup. Probes use real reducers, public
-manager paths, actual notification eligibility and Unix RPC. Scripted worker liveness, tmux effects
-and allocation seams are documented in that file. No Pi or worker process is launched. These are not
-end-to-end proofs of OS process management.
+separately without matching error prose. The #305 probe times out an authenticated local RPC and uses
+the production process-group verifier against one disposable detached helper. It checks the
+persisted PID, token, boot and namespace proof before reap. It does not launch a Pi worker. The #628
+watch shutdown probe checks the cancellation result, stopped event, preserved unread cursor and
+bytes, and daemon cleanup. Other probes use real reducers, public manager paths, actual notification
+eligibility and Unix RPC. Scripted worker liveness, tmux effects and allocation seams are documented
+in that file. These are not end-to-end proofs of every OS process path.
 
 ## Main and reference
 
@@ -126,13 +131,13 @@ classes, stale expectations and changed shortest traces fail. Main is not declar
 merely because its known failures matched.
 
 - #622 covers the same-epoch unallocated Start intent. No epoch is silently rotated to hide it.
-- #305 covers an already-started unresponsive worker. Main already has exact PID/token startup
-  cancellation for a directly owned unconfirmed launch. That real escape remains available. It
-  requires an authenticated process identity. Tokenless legacy launches are not covered by this
-  automatic-stop claim. An empty inventory does not prove no historical effects. Human-confirmed
-  record abandonment must still preserve work and use guarded cleanup, as recorded on #623.
-- #626 permits root cancellation only for an exact unallocated Pending descendant after owner
-  proof. Active owners, allocated children, manifests and ambiguous launch states remain fenced.
+- #305's directly owned timed-out cancellation is measured against a disposable process group.
+  It requires the exact recorded pane PID, process token, boot ID and PID namespace. Tokenless
+  legacy launches are excluded. An empty inventory does not prove no historical effects.
+  Human-confirmed record abandonment must preserve work and use guarded cleanup, as recorded on #623.
+  A composed case where both coordinator and descendant hang remains the #640 trap.
+- #626 permits root cancellation only for an exact unallocated Pending descendant after owner proof.
+  Active owners, allocated children, manifests and ambiguous launch states remain fenced.
 - #628 owner shutdown consumes daemon cancellation evidence, settles the watch, preserves unread
   cursor and bytes, and cleans the runner before Goal exit completes. Dead-owner cleanup also
   requires exact session/process evidence and no other live attempt of that task.
@@ -141,11 +146,11 @@ merely because its known failures matched.
 - #573 uses semantic waiting identity. Sequence-only wakes and artifact-path changes do not
   renotify, while changed semantic content does.
 
-Reference mode is explicitly a proposal for remaining candidates. It adds fenced unallocated-launch
-cancellation, receipt inspection and exact timed-out worker force-stop. Guarded orphan-watch
-settlement is measured current-main behavior, not reference-only authority. Dead-owner cleanup
-requires the owner proven dead and no other live attempt of that task. It preserves unread data and
-reports release. None of these candidates changes product code.
+Reference mode remains a proposal for unallocated-launch cancellation and receipt inspection.
+Exact direct-owner force-stop, stale-root reconciliation, semantic waiting identity,
+pending-descendant cancellation and guarded orphan-watch settlement are current-main behavior.
+Dead-owner cleanup requires exact proof and preserves unread data. None of these candidates changes
+product code.
 
 Exhaustive reference slice 7 also caught a model omission. Its trace was
 `init → create → startIntent → launch → prepare → commit → releaseGate → firstPrompt → commitGoal`
@@ -168,17 +173,17 @@ Required issue classes and plants are partitioned by `tiers.mjs`. Its tests requ
 configurations and all nine plants with no gap. Every plant is in regular. Deep adds state coverage,
 not plant coverage. Each tier rejects unexpected or stale issue classes independently.
 
-| Issue/class or plant                          | Regular | Deep |
-| --------------------------------------------- | ------- | ---- |
-| #622 unallocated-intent / start-intent        | yes     | no   |
-| #618 receipt-resume / receipt                 | yes     | no   |
-| #305 hung-live-worker                         | yes     | yes  |
-| batch stale-root guard                        | yes     | no   |
-| notifications same-content guard              | yes     | no   |
-| force-stop                                    | yes     | no   |
-| #628 owner-exit settlement / orphan-watch plant | yes   | no   |
-| pending-cancel allocation/owner guard         | yes     | no   |
-| retention-release, retention-report           | yes     | no   |
+| Issue/class or plant                            | Regular | Deep |
+| ----------------------------------------------- | ------- | ---- |
+| #622 unallocated-intent / start-intent          | yes     | no   |
+| #618 receipt-resume / receipt                   | yes     | no   |
+| #640 owner-and-descendant-hung                  | yes     | no   |
+| batch stale-root guard                          | yes     | no   |
+| notifications same-content guard                | yes     | no   |
+| force-stop                                      | yes     | no   |
+| #626 pending-cancel allocation/owner guard      | yes     | no   |
+| #628 owner-exit settlement / orphan-watch plant | yes     | no   |
+| retention-release, retention-report             | yes     | no   |
 
 ## Finite configurations and limits
 
