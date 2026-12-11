@@ -1185,15 +1185,26 @@ test(
       return "";
     };
     let stopCalls = 0;
+    let signalCalls = 0;
     const stop = backend.forceStopUnresponsive.bind(backend);
     let hangingServer: ReturnType<typeof createServer> | undefined;
+    let staleStatusServer: ReturnType<typeof createServer> | undefined;
+    let staleStatusConnection: any;
     const hangingRequests: any[] = [];
+    let staleStatusRequest: any;
+    let staleObservation: Promise<void> | undefined;
+    let signalStaleRequest: (() => void) | undefined;
+    const staleRequestReceived = new Promise<void>((resolve) => {
+      signalStaleRequest = resolve;
+    });
+    const realManifest = manager.manifest.bind(manager);
     (backend as any).forceStopUnresponsive = async (target: TuiWorkerManifest) => {
       stopCalls++;
+      if (await processIsAlive(panePid, paneProcessToken)) signalCalls++;
       const proof = await stop(target);
       stopped = true;
       await worker.close();
-      if (hangingServer)
+      if (hangingServer?.listening)
         await new Promise<void>((resolve) => hangingServer!.close(() => resolve()));
       return proof;
     };
@@ -1202,7 +1213,11 @@ test(
       taskId,
       attempt: 1,
       directory: workerDirectory,
-      spec: { task: "cached terminal worker", cwd: root },
+      spec: {
+        task: "cached terminal worker",
+        cwd: root,
+        cleanupWorktreesOnReap: true,
+      },
       state: "completed",
       operatorCapability: "2".repeat(64),
       launch: { rec: "started", confirmedBy: "fixture" },
@@ -1228,12 +1243,45 @@ test(
     manager.tmux = backend;
     manager.groups.set(groupId, group);
     manager.save(group);
+    if (manager.timer) clearInterval(manager.timer);
+    await manager.refresh(owner);
+    let cleanupCalls = 0;
+    manager.reconcileWorktrees = async () => {
+      cleanupCalls++;
+      if (cleanupCalls === 1) throw new Error("Dirty worktree cleanup was refused");
+      return { cleaned: true };
+    };
     try {
-      await assert.rejects(manager.operation({ operation: "reap", job_id: groupId }, owner));
+      await assert.rejects(backend.reap(manifest, 1000));
       assert.equal(prepareCalls, 1, "first idle refusal must reach prepare_reap");
       assert.equal(stopCalls, 0, "semantic refusal must leave the live worker alone");
+      assert.equal(cleanupCalls, 0, "semantic refusal must precede cleanup admission");
       assert.equal(childRecord.state, "completed", "cached lifecycle state remains non-active");
       await worker.close();
+      const staleStatusSocket = join(root, "stale-status.sock");
+      staleStatusServer = createServer((socket) => {
+        staleStatusConnection = socket;
+        socket.on("error", () => {});
+        let frame = "";
+        socket.on("data", (chunk) => {
+          frame += chunk.toString("utf8");
+          const newline = frame.indexOf("\n");
+          if (newline < 0 || staleStatusRequest) return;
+          staleStatusRequest = JSON.parse(frame.slice(0, newline));
+          signalStaleRequest?.();
+        });
+      });
+      await new Promise<void>((resolve, reject) => {
+        staleStatusServer!.once("error", reject);
+        staleStatusServer!.listen(staleStatusSocket, resolve);
+      });
+      manager.manifest = (target: any) => {
+        const saved = realManifest(target);
+        return { ...saved, controlSocket: staleStatusSocket };
+      };
+      staleObservation = manager.observe(group, childRecord);
+      await staleRequestReceived;
+      manager.manifest = realManifest;
 
       hangingServer = createServer((socket) => {
         socket.on("error", () => {});
@@ -1248,24 +1296,76 @@ test(
         hangingServer!.once("error", reject);
         hangingServer!.listen(manifest.controlSocket, resolve);
       });
-      const reaped = await manager.operation(
-        {
-          operation: "reap",
-          job_id: groupId,
-          force: true,
-          reason: "Retry after an earlier idle cleanup refusal",
-        },
-        owner,
+      const forceParams = {
+        operation: "reap",
+        job_id: groupId,
+        force: true,
+        reason: "Retry after an earlier idle cleanup refusal",
+      };
+      await assert.rejects(manager.operation(forceParams, owner));
+      assert.equal(stopCalls, 1);
+      assert.equal(signalCalls, 1);
+      assert.equal(prepareCalls, 1, "force retry must stop after the fresh status timeout");
+      assert.equal(cancelCalls, 0, "cached non-active state must not enter cancelGroup");
+      assert.equal(cleanupCalls, 1, "cleanup refusal must happen after stop publication");
+      assert.equal(childRecord.state, "completed");
+      assert.equal(childRecord.verifiedProcessStopped, true);
+      assert.equal(childRecord.reaped, false);
+      assert.equal(
+        childRecord.forceStopProof.processToken,
+        paneProcessToken,
+        "stop proof must persist before cleanup refusal",
       );
+      await assert.rejects(readFile(store.path("reaped.json")), { code: "ENOENT" });
+
+      staleStatusConnection.end(
+        JSON.stringify({
+          protocol: 1,
+          requestId: staleStatusRequest.requestId,
+          workerEpoch: manifest.workerEpoch,
+          ok: true,
+          receipt: "applied",
+          sequence: 999,
+          data: {
+            ownerSessionId: owner,
+            taskId,
+            runtimeId: manifest.runtimeId,
+            groupId,
+            childId,
+            attempt: 1,
+            workerEpoch: manifest.workerEpoch,
+            sequence: 999,
+            active: true,
+            readyForPrompts: false,
+            accepted_delivery: false,
+            events: [],
+          },
+        }) + "\n",
+      );
+      await staleObservation;
+      assert.equal(
+        childRecord.state,
+        "completed",
+        "stale status must not resurrect the stopped child",
+      );
+      assert.equal(childRecord.verifiedProcessStopped, true);
+
+      const reaped = await manager.operation(forceParams, owner);
       assert.equal(reaped.details.operation, "reap");
       assert.equal(childRecord.state, "completed", "force stop must preserve the saved outcome");
       assert.equal(childRecord.verifiedProcessStopped, true);
       assert.equal(childRecord.reaped, true);
-      assert.equal(prepareCalls, 1, "retry timeout must stop before another child RPC");
+      assert.equal(prepareCalls, 1, "retry must use the durable stop receipt, not child RPC");
       assert.equal(cancelCalls, 0, "cached non-active state must not enter cancelGroup");
-      assert.equal(stopCalls, 1);
-      assert.equal(hangingRequests.length, 1);
-      assert.equal(hangingRequests[0].operation, "status", "retry must obtain fresh status");
+      assert.equal(cleanupCalls, 2, "reap retries refused cleanup after retaining its stop proof");
+      assert.equal(stopCalls, 2, "retry revalidates the persisted process-stop proof");
+      assert.equal(signalCalls, 1, "retry must not signal a different or already-dead process");
+      assert.equal(
+        hangingRequests.length,
+        1,
+        "retry uses its saved stop proof without fresh status",
+      );
+      assert.equal(hangingRequests[0].operation, "status");
       assert.equal(await processIsAlive(panePid, paneProcessToken), false);
       assert.equal(paneRemovals.length, 1);
       assert.equal(paneRemovals[0][3], placement.paneId);
@@ -1273,6 +1373,9 @@ test(
       await worker.close().catch(() => {});
       if (hangingServer?.listening)
         await new Promise<void>((resolve) => hangingServer!.close(() => resolve()));
+      staleStatusConnection?.destroy();
+      if (staleStatusServer?.listening)
+        await new Promise<void>((resolve) => staleStatusServer!.close(() => resolve()));
       try {
         process.kill(-panePid, "SIGKILL");
       } catch {}
