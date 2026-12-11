@@ -471,6 +471,19 @@ const ownerGlobals = globalThis as typeof globalThis & {
 const ownerRegistry = (ownerGlobals[ownerRegistryKey] ??= new Map());
 
 /** Owner-bound native RPC workers. No tmux discovery, placement, or stdin writer. */
+export function canReuseStopControlRequest(
+  existing: { sourceDigest: string; workerEpoch: string; attempt: number } | undefined,
+  sourceDigest: string,
+  workerEpoch: string,
+  attempt: number,
+): boolean {
+  return (
+    existing?.sourceDigest === sourceDigest &&
+    existing.workerEpoch === workerEpoch &&
+    existing.attempt === attempt
+  );
+}
+
 export class HeadlessForegroundManager {
   readonly root: string;
   private groups = new Map<string, Group>();
@@ -2790,18 +2803,19 @@ export class HeadlessForegroundManager {
         const existingStop = child.stopControlRequest;
         const sourceDigest = userRequestId
           ? createHash("sha256").update(userRequestId).digest("hex")
-          : (existingStop?.sourceDigest ??
-            createHash("sha256")
+          : createHash("sha256")
               .update(`${child.childId}:${randomBytes(16).toString("hex")}`)
-              .digest("hex"));
-        const cancelRequestId =
-          existingStop?.sourceDigest === sourceDigest &&
-          existingStop.workerEpoch === manifest.workerEpoch &&
-          existingStop.attempt === child.attempt
-            ? existingStop.requestId
-            : userRequestId
-              ? `user-stop:${sourceDigest}`
-              : `cancel:${child.childId}:${sourceDigest}`;
+              .digest("hex");
+        const cancelRequestId = canReuseStopControlRequest(
+          existingStop,
+          sourceDigest,
+          manifest.workerEpoch,
+          child.attempt,
+        )
+          ? existingStop!.requestId
+          : userRequestId
+            ? `user-stop:${sourceDigest}`
+            : `cancel:${child.childId}:${sourceDigest}`;
         if (existingStop?.requestId !== cancelRequestId) {
           child.stopControlRequest = {
             sourceDigest,

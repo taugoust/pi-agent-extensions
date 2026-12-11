@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
 import { saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
 import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
-import { HeadlessForegroundManager } from "./headless-foreground.ts";
+import { HeadlessForegroundManager, canReuseStopControlRequest } from "./headless-foreground.ts";
 import { BackgroundJobManager } from "../background-job/manager.ts";
 import { JobStore } from "../background-job/store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -897,6 +897,37 @@ test("headless owner handover times out without stealing the closing owner's loc
     await replacement.shutdown(false);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("headless stop retries reuse only the exact logical operation identity", () => {
+  const existing = {
+    sourceDigest: "a".repeat(64),
+    requestId: "cleanup-cancel-1:" + "b".repeat(24),
+    workerEpoch: "c".repeat(32),
+    attempt: 2,
+  };
+  assert.equal(
+    canReuseStopControlRequest(
+      existing,
+      existing.sourceDigest,
+      existing.workerEpoch,
+      existing.attempt,
+    ),
+    true,
+  );
+  assert.equal(
+    canReuseStopControlRequest(existing, "d".repeat(64), existing.workerEpoch, existing.attempt),
+    false,
+    "a later stop with no stable user request must not replay a prior cancellation",
+  );
+  assert.equal(
+    canReuseStopControlRequest(existing, existing.sourceDigest, "e".repeat(32), existing.attempt),
+    false,
+  );
+  assert.equal(
+    canReuseStopControlRequest(existing, existing.sourceDigest, existing.workerEpoch, 3),
+    false,
+  );
 });
 
 test("headless owner root is shared across linked harness and worker worktrees", async () => {
