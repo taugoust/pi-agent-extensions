@@ -37,6 +37,16 @@ module scenarios {
   action restart =
     move("parentRestart", 0, not(s.up), s.with("up", true).with("epoch", s.epoch + 1))
 
+  run initialRecoveryFenceTest = init.expect(and {
+    canReconcileInitial(true, true, true, true, false, false),
+    canReconcileInitial(true, true, true, false, true, true),
+    not(canReconcileInitial(true, true, true, false, true, false)),
+    not(canReconcileInitial(true, true, true, false, false, true)),
+    not(canReconcileInitial(false, true, true, true, false, true)),
+    not(canReconcileInitial(true, false, true, true, false, true)),
+    not(canReconcileInitial(true, true, false, true, false, true)),
+  })
+
   // ---------------------------------------------------------------- Building blocks
   // Every file up to the manifest.
   run manifestTest =

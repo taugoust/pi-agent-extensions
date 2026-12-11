@@ -63,7 +63,7 @@ function option(name, fallback) {
 }
 
 const DEFAULT_SEED = "0x5eed";
-const ALL = ["files", "tui"];
+const ALL = ["files", "tui", "recovery-policy"];
 const adapters = option("--adapters", ALL.join(",")).split(",").filter(Boolean);
 const long = process.argv.includes("--long");
 const randomSeed = () => `0x${randomBytes(6).toString("hex")}`;

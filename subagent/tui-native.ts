@@ -248,6 +248,7 @@ import {
   isRetainedWorkerStatus,
   awaitTuiWorkerPromptDispatch,
   awaitTuiWorkerVerification,
+  lookupTuiWorkerReceipt,
   applyTuiWorkerOperatorMode,
 } from "./tui-worker-client.ts";
 import {
@@ -263,7 +264,11 @@ import {
 } from "./retained-conversation.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
 import { QUIET_STATE_RECEIPT_CUSTOM_TYPE, type QuietUpdate } from "../shared/quiet-state.ts";
-import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
+import type {
+  TuiWorkerManifest,
+  TuiWorkerPlacement,
+  TuiWorkerResponse,
+} from "../shared/tui-worker-protocol.ts";
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 function nativeLaunchPolicy(state: NativeLaunchState, event: NativeLaunchEvent) {
@@ -7195,6 +7200,10 @@ export class TuiNativeManager {
         );
       if ((knownOwner !== undefined && knownOwner !== owner) || foreignChild)
         throw new Error("Subagent belongs to a different Pi session");
+      if (op === "recover_initial")
+        throw new Error(
+          "Initial dispatch recovery target is unavailable or not owned by this session",
+        );
       return;
     }
     let retainedResult = false;
@@ -7419,6 +7428,171 @@ export class TuiNativeManager {
         { operation: op, job_id: g.id, results, pending, timed_out: timedOut, failed },
       );
       return { ...rendered, isError: failed || timedOut };
+    }
+    if (op === "recover_initial") {
+      const target = child;
+      if (
+        !target ||
+        !g.children.includes(target) ||
+        target.childId !== params.child_id ||
+        (target.attempt ?? 1) !== params.attempt
+      )
+        throw new Error("Initial dispatch recovery target is stale");
+      const manifest = this.manifest(target);
+      if (
+        !manifest ||
+        manifest.ownerSessionId !== owner ||
+        manifest.groupId !== g.id ||
+        manifest.childId !== target.childId ||
+        manifest.taskId !== target.taskId ||
+        manifest.attempt !== (target.attempt ?? 1) ||
+        manifest.workerEpoch !== params.worker_epoch
+      )
+        throw new Error("Initial dispatch recovery worker identity is stale");
+      const oldLaunch = JSON.stringify(target.launch);
+      const recheckIdentity = () => {
+        const current = this.byChild(owner, target.childId);
+        const currentManifest = this.manifest(target);
+        if (
+          current?.group !== g ||
+          current?.child !== target ||
+          !g.children.includes(target) ||
+          target.reaped ||
+          (target.attempt ?? 1) !== params.attempt ||
+          !this.isCurrentTaskAttempt(owner, g, target) ||
+          JSON.stringify(target.launch) !== oldLaunch ||
+          !currentManifest ||
+          JSON.stringify(currentManifest) !== JSON.stringify(manifest)
+        )
+          throw new Error("Initial dispatch recovery identity changed during inspection");
+      };
+      const process = await this.tmux.inspect(manifest);
+      recheckIdentity();
+      let dispatch: InitialDispatch | "undecided" = "undecided";
+      let liveStatus: any;
+      if (process.dead) {
+        const diskManifest = new TuiWorkerStore(target.directory).readManifest();
+        if (
+          diskManifest.ownerSessionId !== manifest.ownerSessionId ||
+          diskManifest.groupId !== manifest.groupId ||
+          diskManifest.taskId !== manifest.taskId ||
+          diskManifest.childId !== manifest.childId ||
+          diskManifest.attempt !== manifest.attempt ||
+          diskManifest.workerEpoch !== manifest.workerEpoch
+        )
+          throw new Error("Retained initial dispatch belongs to another worker epoch");
+        try {
+          dispatch = readInitialDispatch(target.directory, target.childId, manifest.workerEpoch);
+        } catch {
+          dispatch = "undecided";
+        }
+      } else {
+        const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 2000 });
+        recheckIdentity();
+        if (validateLiveStatus(status, manifest)) {
+          liveStatus = status.data;
+          const receipt = await lookupTuiWorkerReceipt(manifest, `initial:${target.childId}`, {
+            timeoutMs: 2000,
+            signal,
+          });
+          recheckIdentity();
+          const data = receipt.ok ? (receipt.data as any) : undefined;
+          const initial = data?.receipt as TuiWorkerResponse | undefined;
+          if (
+            receipt.ok &&
+            initial &&
+            initial.protocol === 1 &&
+            initial.requestId === `initial:${target.childId}` &&
+            initial.workerEpoch === manifest.workerEpoch
+          ) {
+            if (initial.ok && initial.receipt === "accepted") dispatch = "dispatched";
+            else if (
+              !initial.ok &&
+              initial.receipt === "failed" &&
+              (initial.data as any)?.status === "not_dispatched"
+            )
+              dispatch = "notDispatched";
+            else if (initial.ok && initial.receipt === "queued") dispatch = "queued";
+          } else if (receipt.ok && data?.found === false) dispatch = "none";
+        }
+      }
+      recheckIdentity();
+      const recovery = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "recoverInitial",
+          facts: {
+            currentAttempt: this.isCurrentTaskAttempt(owner, g, target),
+            exactWorkerEpoch: manifest.workerEpoch === params.worker_epoch,
+            undecidedLaunch:
+              target.launch?.rec === "failed" && !target.launch.started && !target.launch.noEffect,
+            dispatchDispatched: dispatch === "dispatched",
+            dispatchNotDispatched: dispatch === "notDispatched",
+            processDead: process.dead,
+          },
+        },
+      );
+      const reconciliation = recovery.decision;
+      const canReconcile =
+        reconciliation === "reconcileDispatched" || reconciliation === "reconcileNoEffect";
+      if (params.action === "reconcile") {
+        if (!canReconcile)
+          throw new Error(
+            "Initial prompt delivery remains uncertain. Inspect again after fresh worker " +
+              "evidence. Do not retry or replace this attempt.",
+          );
+        recheckIdentity();
+        const recovered = recoverLegacyLaunch(
+          target.launch!,
+          dispatch as InitialDispatch,
+          process.dead,
+          parentEpoch(),
+        );
+        if (
+          (reconciliation === "reconcileDispatched" && !launchStarted(recovered)) ||
+          (reconciliation === "reconcileNoEffect" &&
+            (recovered.rec !== "failed" || !recovered.noEffect))
+        )
+          throw new Error("Initial launch reducer did not reconcile the observed receipt");
+        setLaunchRecord(target, recovered);
+        if (reconciliation === "reconcileNoEffect") {
+          target.error = "The retained worker receipt proves its initial prompt was not dispatched";
+          target.state = "failed";
+        } else {
+          target.error = undefined;
+          target.state = process.dead ? "lost" : liveStatus?.active ? "running" : "waiting";
+        }
+        this.save(g);
+      }
+      return response(
+        dispatch === "undecided" || dispatch === "queued"
+          ? "Initial prompt delivery remains uncertain. The worker keeps its delivery fence. " +
+              "Inspect again after it settles. Do not retry or replace this attempt."
+          : dispatch === "notDispatched"
+            ? process.dead
+              ? "The exact worker receipt proves the initial prompt was not dispatched. " +
+                "Reconciliation allows a new attempt to resume safely."
+              : "The initial prompt was not dispatched, but the worker is still live. " +
+                "Stop it safely before reconciling or resuming."
+            : dispatch === "none"
+              ? "No initial receipt is present. Absence alone does not clear the delivery fence."
+              : "The exact worker receipt confirms the initial prompt was dispatched.",
+        {
+          operation: op,
+          action: params.action,
+          job_id: g.id,
+          child_id: target.childId,
+          attempt: target.attempt ?? 1,
+          worker_epoch: manifest.workerEpoch,
+          initial_dispatch: dispatch,
+          process_dead: process.dead,
+          reconciled: params.action === "reconcile" && canReconcile,
+          no_effect: launchDidNothing(target.launch),
+          safe_to_resume:
+            process.dead && (launchStarted(target.launch) || launchDidNothing(target.launch)),
+        },
+      );
     }
     if (op === "idle_decision") {
       const m = this.manifest(child!);
