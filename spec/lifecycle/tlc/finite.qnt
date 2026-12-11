@@ -216,10 +216,9 @@ module finite {
       all { SLICE == 7, any {
         setupMove(8, "borrow", canLaunch(s, "t2", ByAttempt(c)),
           doLaunch(s, "t2", ByAttempt(c))),
-        setupMove(9, "pauseOwner", canPause(s), doPause(s)),
-        setupMove(10, "commitBorrower", canCommit(s, b), doCommit(s, b)),
-        setupMove(11, "releaseBorrower", canReleaseGate(s, b), doReleaseGate(s, b)),
-        setupMove(12, "promptBorrower", canFirstPrompt(s, b), doFirstPrompt(s, b)),
+        setupMove(9, "commitBorrower", canCommit(s, b), doCommit(s, b)),
+        setupMove(10, "releaseBorrower", canReleaseGate(s, b), doReleaseGate(s, b)),
+        setupMove(11, "promptBorrower", canFirstPrompt(s, b), doFirstPrompt(s, b)),
       } },
     } }
   }
@@ -741,7 +740,7 @@ module finite {
       and s.watches.get("j1").phase == Watching and s.requests.size() == 1
     else if (SLICE == 6) pc == 5 and s.epoch == MAX_EPOCH
       and tree(s, "w2").phase == Preparing and tree(s, "w2").lock == HeldBy(1)
-    else if (SLICE == 7) pc == 13 and phaseOf(s, ("t2", 1)) == Running
+    else if (SLICE == 7) pc == 12 and phaseOf(s, ("t2", 1)) == Running
       and tree(s, "w1").attached.size() == 2
     else if (SLICE == 8) pc == 6 and phaseOf(s, ("t3", 1)) == Idle
     else if (SLICE == 9) pc == 18 and tree(s, "w1").completed and tree(s, "w1").dirty
