@@ -993,6 +993,7 @@ async function askThreadQuestion(
         signal: view.signal,
         completeSimple: createModelRegistryCompleteSimple(ctx.modelRegistry),
         sessionId: readBtwSessionId(ctx),
+        sessionSystemPrompt: ctx.getSystemPrompt(),
       }).then((result) => {
         if (settled) return;
         settled = true;

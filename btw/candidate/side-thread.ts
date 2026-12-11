@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { bindSessionModelRequest, type RoutingProfile } from "../../shared/session-routing.ts";
+import { buildSideThreadSystemPrompt } from "./prompt-wrapper.mjs";
 import type {
   Api,
   AssistantMessage,
@@ -101,6 +102,7 @@ export interface CompleteSideThreadTurnOptions {
   signal?: AbortSignal;
   completeSimple: CompleteSimpleFunction;
   sessionId?: string;
+  sessionSystemPrompt?: string;
 }
 
 export type CompleteSideThreadTurnResult =
@@ -117,12 +119,16 @@ export async function completeSideThreadTurn({
   signal,
   completeSimple,
   sessionId,
+  sessionSystemPrompt,
 }: CompleteSideThreadTurnOptions): Promise<CompleteSideThreadTurnResult> {
   if (signal?.aborted) return { kind: "aborted" };
   try {
     const response = await completeSimple(
       model,
-      { systemPrompt: SYSTEM_PROMPT, messages: buildSideThreadMessages(thread, question) },
+      {
+        systemPrompt: buildSideThreadSystemPrompt(model.provider, sessionSystemPrompt),
+        messages: buildSideThreadMessages(thread, question),
+      },
       buildStreamOptions(
         auth,
         { thinkingLevel, signal, model, sessionId, routingSessionId: thread.routingSessionId },
@@ -159,6 +165,7 @@ export interface CompleteSideQuestionOptions {
   completeSimple: CompleteSimpleFunction;
   sessionId?: string;
   routingProfile?: RoutingProfile;
+  sessionSystemPrompt?: string;
 }
 
 export async function completeSideQuestion({
@@ -171,11 +178,12 @@ export async function completeSideQuestion({
   completeSimple,
   sessionId,
   routingProfile,
+  sessionSystemPrompt,
 }: CompleteSideQuestionOptions): Promise<AssistantMessage> {
   return completeSimple(
     routingProfile ? bindSessionModelRequest(model, routingProfile) : model,
     {
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: buildSideThreadSystemPrompt(model.provider, sessionSystemPrompt),
       messages: [createUserMessage(buildUserPrompt(question, conversationContext))],
     },
     buildStreamOptions(
@@ -304,10 +312,3 @@ function buildStreamOptions(
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
-
-const SYSTEM_PROMPT =
-  "You answer quick side questions for a coding-agent user.\n\n" +
-  "Use the provided conversation context only as background. " +
-  "Answer the user's side question directly and concisely. " +
-  "Do not claim to have changed files, run tools, or affected the main task. " +
-  "If the context is insufficient, say what is unknown and give the best next step.";

@@ -66773,13 +66773,17 @@ async function completeSideThreadTurn({
   auth,
   signal,
   completeSimple,
-  sessionId
+  sessionId,
+  sessionSystemPrompt
 }) {
   if (signal?.aborted) return { kind: "aborted" };
   try {
     const response = await completeSimple(
       model,
-      { systemPrompt: SYSTEM_PROMPT, messages: buildSideThreadMessages(thread, question) },
+      {
+        systemPrompt: buildSideThreadSystemPrompt(model.provider, sessionSystemPrompt),
+        messages: buildSideThreadMessages(thread, question)
+      },
       buildStreamOptions(
         auth,
         { thinkingLevel, signal, model, sessionId, routingSessionId: thread.routingSessionId },
@@ -66867,7 +66871,17 @@ function formatError(error) {
 }
 var SYSTEM_PROMPT = `You answer quick side questions for a coding-agent user.
 
-Use the provided conversation context only as background. Answer the user's side question directly and concisely. Do not claim to have changed files, run tools, or affected the main task. If the context is insufficient, say what is unknown and give the best next step.`;
+You have no tools. Use the provided conversation context only as background. Answer the user's side question directly and concisely. Do not claim to have changed files, run tools, or affected the main task. If the context is insufficient, say what is unknown and give the best next step.`;
+function buildSideThreadSystemPrompt(provider, sessionSystemPrompt) {
+  if (provider === "claude-bridge" && !sessionSystemPrompt) {
+    throw new Error(
+      "Cannot start /btw with claude-bridge before a main turn has assembled its system prompt. " +
+        "Run a main turn first. This workaround addresses pi-agent-extensions#639."
+    );
+  }
+  if (!sessionSystemPrompt) return SYSTEM_PROMPT;
+  return `${SYSTEM_PROMPT}\n\n<main_session_system_prompt>\n${sessionSystemPrompt}\n</main_session_system_prompt>`;
+}
 
 // src/candidate/settings.ts
 var BTW_SETTINGS_FILE = "pi-btw.json";
@@ -70404,7 +70418,8 @@ async function askThreadQuestion(thread, question, selected, thinkingLevel, ctx,
       thinkingLevel,
       signal: view.signal,
       completeSimple: createModelRegistryCompleteSimple(ctx.modelRegistry),
-      sessionId: readBtwSessionId(ctx)
+      sessionId: readBtwSessionId(ctx),
+      sessionSystemPrompt: ctx.getSystemPrompt()
     }).then((result) => {
       if (settled) return;
       settled = true;
