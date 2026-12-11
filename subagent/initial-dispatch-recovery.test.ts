@@ -349,7 +349,7 @@ test("prepareReap reservation fences recovery while preserve is pending", async 
     if (recovery) await Promise.allSettled([recovery]);
     if (preparing) {
       const settled = await Promise.allSettled([preparing]);
-      if (settled[0].status === "fulfilled") settled[0].value()();
+      if (settled[0].status === "fulfilled") settled[0].value();
     }
     releaseReservation?.();
     await close(f);
