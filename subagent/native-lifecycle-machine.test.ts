@@ -378,6 +378,26 @@ test("scheduler owner leases require exact process-gone evidence", () => {
   }
 });
 
+test("restoring a reaping fence retains live or unknown owners and clears dead or legacy", () => {
+  for (const ownerLiveness of ["alive", "unknown", "dead", "legacy"] as const) {
+    const result = step(
+      { kind: "group", reaping: true },
+      { type: "restoreReapingFence", reaping: true, ownerLiveness },
+    );
+    assert.deepEqual(result, {
+      accepted: true,
+      decision: ownerLiveness === "alive" || ownerLiveness === "unknown",
+    });
+    assert.deepEqual(
+      step(
+        { kind: "group", reaping: false },
+        { type: "restoreReapingFence", reaping: false, ownerLiveness },
+      ),
+      { accepted: true, decision: false },
+    );
+  }
+});
+
 test("auto-reap descendant cascade requires exited owners, settled trees and all leases", () => {
   const decide = (descendants: Extract<Event, { type: "autoReapDescendants" }>["descendants"]) => {
     const result = step(

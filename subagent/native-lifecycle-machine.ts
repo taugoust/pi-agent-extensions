@@ -102,6 +102,11 @@ export type Event =
     }
   | { type: "schedulerLeaseAdmission"; ownerProcessGone: boolean | "unknown" }
   | {
+      type: "restoreReapingFence";
+      reaping: boolean;
+      ownerLiveness: "alive" | "dead" | "unknown" | "legacy";
+    }
+  | {
       type: "reapChildAdmission";
       status: Status;
       allowFinishedWaiter: boolean;
@@ -309,6 +314,12 @@ export function step(state: State, event: Event): Result {
       };
     case "schedulerLeaseAdmission":
       return { accepted: true, decision: event.ownerProcessGone === true };
+    case "restoreReapingFence":
+      return {
+        accepted: true,
+        decision:
+          event.reaping && (event.ownerLiveness === "alive" || event.ownerLiveness === "unknown"),
+      };
     case "reapChildAdmission":
       return {
         accepted: true,

@@ -1133,6 +1133,16 @@ test(
       await entered.promise;
       childManager.tmux.inspect = async () => ({ dead: false });
       childManager.activate("session-1");
+      assert.equal(existsSync(f.manager.ownerLockPath("session-1")), true);
+      const actualOwnerGone = f.manager.ownerProcessGone.bind(f.manager);
+      let staleProof = true;
+      f.manager.ownerProcessGone = async (owner: string, groups: any[]) => {
+        if (owner === "session-1" && staleProof) {
+          staleProof = false;
+          return true;
+        }
+        return actualOwnerGone(owner, groups);
+      };
       const current: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
       assert.equal(current.reaping, true, "the resumed owner must retain the cleanup fence");
       const listing = await childManager.operation({ operation: "list" }, "session-1");
@@ -1150,6 +1160,55 @@ test(
     }
   },
 );
+
+test("a live resumed attempt blocks takeover of its dead prior session", async () => {
+  const f = await fixture();
+  try {
+    const digit = "e";
+    const directory = join(f.root, "workers", digit.repeat(24));
+    const store = new TuiWorkerStore(directory, true);
+    const groupId = `subagent-job-${digit.repeat(24)}`;
+    const manifest = {
+      ...f.manifests[0],
+      groupId,
+      childId: `subagent-child-${digit.repeat(24)}`,
+      attempt: 2,
+      directory,
+      sessionFile: join(directory, "session.jsonl"),
+    };
+    store.writeManifest(manifest);
+    await writeFile(
+      manifest.sessionFile,
+      JSON.stringify({ type: "session", id: "session-1" }) + "\n",
+      { mode: 0o600 },
+    );
+    const resumed = {
+      ...f.groups[0],
+      id: groupId,
+      children: [
+        {
+          ...f.groups[0].children[0],
+          childId: manifest.childId,
+          taskId: manifest.taskId,
+          attempt: 2,
+          directory,
+          workerSessionId: "session-1",
+          reaped: false,
+          state: "running",
+        },
+      ],
+    };
+    atomicPrivateJson(join(f.root, "groups", `${groupId}.json`), resumed);
+    f.manager.groups.set(f.groups[0].id, f.groups[0]);
+    f.manager.groups.set(groupId, resumed);
+    f.manager.tmux.inspect = async (item: any) => ({
+      dead: item.childId === f.manifests[0].childId,
+    });
+    assert.equal(await f.manager.ownerProcessGone("session-1"), false);
+  } finally {
+    await f.close();
+  }
+});
 
 test(
   "root discovers multilevel orphan, blocks active ancestor reap, reconciles settlement and " +

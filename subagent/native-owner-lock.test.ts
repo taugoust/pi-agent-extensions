@@ -160,15 +160,36 @@ async function runLeaseChild(manager: any) {
 
 if (activationChildMode) {
   (async () => {
-    writeFileSync(`${process.env.PI_OWNER_LOCK_RESULT!}.attempting`, "attempting", {
-      mode: 0o600,
-    });
     const manager: any = new TuiNativeManager(
       process.env.PI_OWNER_LOCK_ROOT!,
       () => "native",
       () => false,
       8,
     );
+    const tryOwnerLease = manager.tryOwnerLease.bind(manager);
+    let failedOnce = false;
+    manager.tryOwnerLease = (owner: string, purpose: string) => {
+      const lease = tryOwnerLease(owner, purpose);
+      if (!lease && !failedOnce) {
+        failedOnce = true;
+        writeFileSync(`${process.env.PI_OWNER_LOCK_RESULT!}.attempting`, "attempting", {
+          mode: 0o600,
+        });
+      }
+      return lease;
+    };
+    const localReconciliationLease = manager.localReconciliationLease.bind(manager);
+    let retrying = false;
+    manager.localReconciliationLease = (owner: string) => {
+      const available = localReconciliationLease(owner);
+      if (available && !retrying) {
+        retrying = true;
+        writeFileSync(`${process.env.PI_OWNER_LOCK_RESULT!}.retrying`, "retrying", {
+          mode: 0o600,
+        });
+      }
+      return available;
+    };
     manager.activate(process.env.PI_OWNER_LOCK_OWNER!);
     writeFileSync(process.env.PI_OWNER_LOCK_RESULT!, "activated", { mode: 0o600 });
     await manager.shutdown(false);
@@ -291,6 +312,7 @@ if (activationChildMode) {
     };
     try {
       await waitForFile(`${resultPath}.attempting`);
+      await waitForFile(`${resultPath}.retrying`);
       const timer = setTimeout(releaseOnce, 100);
       await waitForFile(resultPath);
       clearTimeout(timer);

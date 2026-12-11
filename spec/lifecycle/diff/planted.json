@@ -201,6 +201,14 @@
     "why": "A cancelled run's guidance request stays open, so the user answers it for nothing."
   },
   {
+    "id": "live-owner-scheduler-lease",
+    "file": "subagent/native-lifecycle-machine.ts",
+    "find": "return { accepted: true, decision: event.ownerProcessGone === true };",
+    "replace": "return { accepted: true, decision: event.ownerProcessGone !== \"unknown\" };",
+    "adapters": ["auto-reap"],
+    "why": "A live resumed owner is mistaken for a dead owner, so root takes its scheduler lease."
+  },
+  {
     "id": "auto-reap-owner-deadlock",
     "file": "subagent/native-lifecycle-machine.ts",
     "find": "descendant.ownerProcessGone &&",

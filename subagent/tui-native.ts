@@ -934,9 +934,18 @@ export class TuiNativeManager {
   private disposition: () => Disposition;
   private ready: () => boolean;
   private restoreGroup(group: Group): void {
+    const ownerLiveness = group.reapingOwner
+      ? this.ownerProcessLiveness(group.reapingOwner)
+      : "legacy";
     if (
-      group.reaping === true &&
-      (!group.reapingOwner || this.ownerProcessLiveness(group.reapingOwner) === "dead")
+      !lifecycleDecision(
+        {
+          type: "restoreReapingFence",
+          reaping: group.reaping === true,
+          ownerLiveness,
+        },
+        { kind: "group", reaping: group.reaping === true },
+      )
     ) {
       delete group.reaping;
       delete group.reapingOwner;
@@ -1801,20 +1810,63 @@ export class TuiNativeManager {
         const group = this.readGroupFromDisk(id);
         if (group) candidates.set(id, group);
       }
-      const child = [...candidates.values()]
+      const children = [...candidates.values()]
         .flatMap((group) => group.children)
-        .find(
+        .filter(
           (candidate) =>
             (candidate.workerSessionId ??
               (candidate.started
                 ? workerSessionId(join(candidate.directory, "session.jsonl"))
                 : undefined)) === owner,
         );
-      if (!child) return "unknown";
-      return this.processEvidence(child);
+      if (!children.length) return "unknown";
+      const evidence = await Promise.all(children.map((child) => this.processEvidence(child)));
+      if (evidence.some((item) => item === false)) return false;
+      return evidence.every((item) => item === true) ? true : "unknown";
     } catch {
       return "unknown";
     }
+  }
+  private async withDeadOwnerLease(
+    owner: string,
+    groups: readonly Group[],
+    local: () => void,
+  ): Promise<boolean> {
+    if (this.owner === owner) {
+      local();
+      return true;
+    }
+    if ((await this.ownerProcessGone(owner, groups)) !== true) return false;
+    const release = this.observerLease(owner, true);
+    if (!release) return false;
+    try {
+      local();
+      return true;
+    } finally {
+      release();
+    }
+  }
+  private async persistDeadOwnerGroup(group: Group, related: readonly Group[] = [group]) {
+    if (this.owner === group.owner) {
+      this.save(group);
+      return true;
+    }
+    let saved = false;
+    const acquired = await this.withDeadOwnerLease(group.owner, related, () => {
+      const current = this.readGroupFromDisk(group.id);
+      const baseline = this.savedGroups.get(group.id);
+      if (
+        !current ||
+        current.owner !== group.owner ||
+        baseline === undefined ||
+        JSON.stringify(current) !== baseline
+      )
+        return;
+      this.savedGroups.set(group.id, baseline);
+      this.save(group);
+      saved = true;
+    });
+    return acquired && saved;
   }
   private observerLease(owner: string, ownerProcessGone: boolean): (() => void) | undefined {
     if (lifecycleDecision({ type: "schedulerLeaseAdmission", ownerProcessGone }) !== true) return;
@@ -2513,8 +2565,7 @@ export class TuiNativeManager {
       })
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
-    const mayPersist = async () =>
-      this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g])) === true;
+    const mayPersist = async () => this.persistDeadOwnerGroup(g);
     if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
       c.cleanupWorktreeRequested = true;
       if (await mayPersist()) this.save(g);
@@ -2553,7 +2604,7 @@ export class TuiNativeManager {
       }
       if (manifest) {
         const beforeRemove = async () => {
-          if (this.owner !== g.owner && (await this.ownerProcessGone(g.owner, [g])) !== true)
+          if (this.owner !== g.owner && !(await this.withDeadOwnerLease(g.owner, [g], () => {})))
             throw new Error("Descendant owner resumed during reap. Refusing stale cleanup");
           if (cleanup) await reconcile();
         };
@@ -2693,8 +2744,7 @@ export class TuiNativeManager {
         ...options,
       });
       c.worktreeCleanup = report;
-      if (this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g, ...nested])) === true)
-        this.save(g);
+      await this.persistDeadOwnerGroup(g, [g, ...nested]);
       return report;
     } catch (error) {
       try {
@@ -2723,8 +2773,7 @@ export class TuiNativeManager {
         }).decision.keepRefused;
       if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
       c.worktreeCleanup = keptAfterRefusal(error.report);
-      if (this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g, ...nested])) === true)
-        this.save(g);
+      await this.persistDeadOwnerGroup(g, [g, ...nested]);
       return c.worktreeCleanup;
     } finally {
       for (const release of leases.reverse()) release();
