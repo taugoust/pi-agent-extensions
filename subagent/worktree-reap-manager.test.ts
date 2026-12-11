@@ -114,6 +114,7 @@ test(
     );
     const c = child(root, "a", false),
       group: any = { id: `subagent-job-${"b".repeat(24)}`, owner: "parent", children: [c] };
+    manager.owner = "parent";
     const calls: any[] = [];
     let blocked = true;
     manager.manifest = () => ({

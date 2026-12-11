@@ -1911,6 +1911,13 @@ export class TuiNativeManager {
       release();
     }
   }
+  private async readRetainedResult<T>(owner: string, read: () => T): Promise<T> {
+    if (this.holdsOwnLease(owner)) return read();
+    return await new JobStore(this.root).withRetentionLock(async (assertOwned) => {
+      await assertOwned();
+      return read();
+    });
+  }
   private async persistDeadOwnerGroup(group: Group, related: readonly Group[] = [group]) {
     if (this.owner === group.owner) {
       this.save(group);
@@ -2673,7 +2680,10 @@ export class TuiNativeManager {
             throw new Error("Descendant owner resumed during reap. Refusing stale cleanup");
           if (cleanup) await reconcile();
         };
-        await this.tmux.reap(manifest, undefined, { ...options, beforeRemove });
+        await this.tmux.reap(manifest, undefined, {
+          ...options,
+          ...(cleanup || this.owner !== g.owner ? { beforeRemove } : {}),
+        });
         stopWorkerLeftovers(c.childId);
       } else if (c.started)
         throw new Error(`Descendant manifest unavailable: ${g.id}/${c.childId}`);
@@ -7633,10 +7643,7 @@ export class TuiNativeManager {
       if (op === "result") {
         if (!c || active(c) || !c.report)
           return response("Descendant result not ready.", { operation: op, job_id: descendant.id });
-        const raw = await new JobStore(this.root).withRetentionLock(async (assertOwned) => {
-          await assertOwned();
-          return readPrivateJson(c.report!);
-        });
+        const raw = await this.readRetainedResult(owner, () => readPrivateJson(c.report!));
         const bytes = Buffer.from(reportText(c, raw));
         const offset = params.offset ?? 0,
           limit = params.limit ?? 48 * 1024;
@@ -7779,18 +7786,15 @@ export class TuiNativeManager {
             acceptedDelivery: snapshot.accepted_delivery === true,
             runSequence: snapshot.sequence,
           };
-          const artifacts = await new JobStore(this.root).withRetentionLock(async (assertOwned) => {
-            await assertOwned();
-            return {
-              report: readPrivateJson(reportPath),
-              ...(artifactPath(snapshot.lastOutcome, "outcome")
-                ? { lastOutcome: readPrivateJson(snapshot.lastOutcome) }
-                : {}),
-              ...(artifactPath(snapshot.reportOutcome, "outcome")
-                ? { reportOutcome: readPrivateJson(snapshot.reportOutcome) }
-                : {}),
-            };
-          });
+          const artifacts = await this.readRetainedResult(owner, () => ({
+            report: readPrivateJson(reportPath),
+            ...(artifactPath(snapshot.lastOutcome, "outcome")
+              ? { lastOutcome: readPrivateJson(snapshot.lastOutcome) }
+              : {}),
+            ...(artifactPath(snapshot.reportOutcome, "outcome")
+              ? { reportOutcome: readPrivateJson(snapshot.reportOutcome) }
+              : {}),
+          }));
           if (artifacts.lastOutcome)
             child.lastOutcome = taskOutcome(artifacts.lastOutcome, child.spec.acceptance ?? []);
           if (artifacts.reportOutcome)
@@ -8378,10 +8382,7 @@ export class TuiNativeManager {
           operation: op,
           job_id: g.id,
         });
-      const raw = (await new JobStore(this.root).withRetentionLock(async (assertOwned) => {
-        await assertOwned();
-        return readPrivateJson(c.report!);
-      })) as any;
+      const raw = (await this.readRetainedResult(owner, () => readPrivateJson(c.report!))) as any;
       if (retainedResult || c.reaped)
         this.invalidateVerification(
           c,

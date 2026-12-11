@@ -18,6 +18,15 @@ import { TuiNativeManager } from "./tui-native.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { saveOwnedWorktree, ownedWorktrees } from "../shared/subagent-worktrees.ts";
 
+// This suite uses synthetic owner IDs that have no corresponding session process. Treat them as
+// stopped so the tests exercise retained-group cleanup rather than an unavailable owner probe.
+const nativeOwnerProcessGone = (TuiNativeManager.prototype as any).ownerProcessGone;
+(TuiNativeManager.prototype as any).ownerProcessGone = function (owner: string, groups: unknown[]) {
+  if (owner.startsWith("owner-") || owner === "same-parent" || owner === "replacement-owner")
+    return Promise.resolve(true);
+  return nativeOwnerProcessGone.call(this, owner, groups);
+};
+
 const old = new Date("2020-01-01T00:00:00.000Z").toISOString();
 const expiry = Date.parse(old) + 8 * 24 * 60 * 60 * 1000;
 const jobId = (n: number) => `subagent-job-${n.toString(16).padStart(24, "0")}`;
