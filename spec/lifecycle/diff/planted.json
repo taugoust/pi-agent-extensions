@@ -113,6 +113,14 @@
     "why": "Two Pis send the same job completion before either records its delivery."
   },
   {
+    "id": "orphan-watch-owner-reap",
+    "file": "background-job/watch-machine.mjs",
+    "find": "w.status = \"stopped\";\n    emit(\"stopped\", { reason: event.reason });",
+    "replace": "w.status = \"running\";\n    emit(\"stopped\", { reason: event.reason });",
+    "adapters": ["jobs"],
+    "why": "A dead owner's watch remains running after its runner is removed."
+  },
+  {
     "id": "watch-misses-last-byte",
     "file": "background-job/watch-machine.mjs",
     "find": "Math.max(0, event.end - w.offset)",
@@ -295,5 +303,21 @@
     "replace": "input.existing!.settled === true",
     "adapters": ["retained-control"],
     "why": "A timeout retry replaces the stop ID before the worker outcome is known."
+  },
+  {
+    "id": "verification-start-never-settles",
+    "file": "background-job/verification-launch-machine.mjs",
+    "find": "next.launching = false;",
+    "replace": "next.launching = true;",
+    "adapters": ["verification"],
+    "why": "A settled start remains uncertain and blocks safe verification retry."
+  },
+  {
+    "id": "force-reap-still-blocked-by-verification",
+    "file": "subagent/worker-turn-machine.ts",
+    "find": "if (event.openDispatch && !event.force)",
+    "replace": "if (event.openDispatch)",
+    "adapters": ["verification"],
+    "why": "Forced reap stays blocked despite its authenticated cleanup path."
   }
 ]

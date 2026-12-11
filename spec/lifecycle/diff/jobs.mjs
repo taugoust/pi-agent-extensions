@@ -64,6 +64,7 @@ const JOBS = ["j1", "j2"];
 const LOCAL_JOB_CONTROLLER_KEY = "__paeLocalJobControllerV1";
 const QUIET_STATE_KEY = "__paeQuietHarnessStateV2";
 const POLL_MS = 2000;
+let ownerSettlementStep;
 // Moves that drive or check real job code.
 const RELEVANT = new Set([
   "jobStart",
@@ -195,6 +196,7 @@ async function build(root) {
     store: await load("store.js"),
     tmux: await load("tmux.js"),
     watchRunner: await load("watch-runner.mjs"),
+    watchMachine: await load("watch-machine.mjs"),
     completionRace: await load("completion-race.mjs"),
     cleanup: await import(pathToFileURL(join(out, "shared/worker-job-cleanup-machine.js")).href),
     native: await import(pathToFileURL(join(out, "subagent/tui-native.js")).href),
@@ -269,6 +271,7 @@ export async function setup() {
     if (/^(AGENTSH_|PI_|PAE_|PASEO_|TMUX)/.test(key)) delete process.env[key];
   process.env.PI_CODING_AGENT_DIR = join(root, "agent-unused");
   const modules = await build(root);
+  ownerSettlementStep = modules.watchMachine.step;
   standInInfrastructure(modules);
   return { root, modules, savedEnv, traceNo: 0 };
 }
@@ -680,6 +683,12 @@ const NO_MASKS = { jobs: new Set(), notified: new Set(), watches: new Set() };
 
 /** The first difference between the model state and the real state, or undefined. */
 function compare(step, real, masks = NO_MASKS) {
+  const settlement = ownerSettlementStep(
+    { status: "running", owner: "dead-owner", sequence: 0, events: [], droppedThrough: 0 },
+    { type: "owner-stopped", owner: "dead-owner", reason: "dead-owner-reap", now: 0 },
+  );
+  if (settlement.state?.status !== "stopped")
+    return { rule: "watch-owner-settlement-diverged", detail: { settlement } };
   const s = step.state;
   for (const j of JOBS) {
     if (masks.jobs.has(j)) continue;

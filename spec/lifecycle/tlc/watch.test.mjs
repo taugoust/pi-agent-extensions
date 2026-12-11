@@ -40,7 +40,7 @@ function scenarios(file, main, count) {
   });
 }
 
-test("guarded terminal seed and distinct Root and Goal watch cleanup are checked", async () => {
+test("guarded terminal seed and Root and Goal watch settlement preserve unread data", async () => {
   await Promise.all([
     scenarios("seed-witness", "seed_witness", 1),
     scenarios("root-watch-scenarios", "root_watch_scenarios", 3),

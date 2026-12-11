@@ -17,11 +17,13 @@
  * responsiveWatchReapSucceeds          Reap succeeds after that separate environment response.
  * watchSupervisorRecoverStartsReplacement Real recovery allocates a different daemon job.
  * watchPostKillSupervisorContinuationPermitsReap Recovery plus responsive scan permits reap.
- * hungWatchDeadForceReapSucceedsWithRunningWatch Actual dead cleanup ignores running watches.
+ * hungWatchDeadForceReapSucceedsWithStoppedWatch Goal shutdown settles before dead-worker reap.
  * hungWatchClearedGoalCannotResume      Persisted terminal Goal rejects its Resume dispatch.
  * hungWatchNativeGoalResumeRejected    Native Resume cannot bypass assigned Goal control.
  * ordinaryResumeCanCarryOrphanWatchSession Ordinary Resume preserves the saved session contract.
- * hungWatchGoalExitStopsRunnerButLeavesWatchRunning Goal exit cleans runner, not watch state.
+ * hungWatchGoalExitSettlesWatch Goal shutdown consumes cancellation and preserves unread output.
+ * hungWatchOwnerSettlementPreservesUnread Owner shutdown preserves cursor and bytes.
+ * hungWatchOwnerSettlementHasCancellationEvidence Cancellation and daemon cleanup are proven.
  * hungWatchTrace                      Command/evidence trace. Responsive forks are labelled.
  * pendingDescendantPausedOwnerVerified Real paused Goal and stopped-owner policy agree.
  * pendingDescendantRootControlsBlocked Pending manifestless borrower blocks root controls.
@@ -1330,6 +1332,17 @@ async function hungWatchProbe(m, root) {
       ...m.watchRunner.readWatch(watchFile),
       status: "running",
     });
+    const unreadBytes = "unread-after-unwatch\n";
+    await fs.appendFile(log, unreadBytes);
+    const watchBeforeGoalExit = m.watchRunner.readWatch(watchFile);
+    const outputBeforeGoalExit = await fs.readFile(log, "utf8");
+    let ownerCancelResult;
+    const publishResult = m.JobStore.prototype.publishResult;
+    m.JobStore.prototype.publishResult = async function (id, result) {
+      const published = await publishResult.call(this, id, result);
+      if (id === runner) ownerCancelResult = await this.readResult(id);
+      return published;
+    };
     const goals = m.delegatedGoalStore(group.owner),
       ref = { taskId: child.taskId, childId: child.childId, jobId: group.id, attempt: 1 };
     let goalResumeDispatches = 0;
@@ -1419,22 +1432,50 @@ async function hungWatchProbe(m, root) {
       "fork only. Public paused Goal exit invokes actual shutdown cleanup",
       () => manager.exitGoalWorker(group.owner, ref, entry.id),
     );
-    await shutdownFlight;
+    try {
+      await shutdownFlight;
+    } finally {
+      m.JobStore.prototype.publishResult = publishResult;
+    }
+    const settledWatch = m.watchRunner.readWatch(watchFile);
+    const outputAfterGoalExit = await fs.readFile(log, "utf8");
+    const stopMarkerRemains = await fs.access(watchFile + ".stop").then(
+      () => true,
+      () => false,
+    );
     Object.assign(trace.at(-1), {
       shutdownCalls,
       workerAlive,
       runnerRecordExists: await jobStore.exists(jobStore.jobDir(runner)),
+      ownerCancelResult,
+      ownerCancelStatus: ownerCancelResult?.status,
+      watchBeforeGoalExit,
+      watchAfterGoalExit: settledWatch,
+      watchOffsetBefore: watchBeforeGoalExit.offset,
+      watchOffsetAfter: settledWatch.offset,
+      unreadBytesPreserved:
+        outputAfterGoalExit === outputBeforeGoalExit && outputBeforeGoalExit.endsWith(unreadBytes),
+      stopMarkerRemains,
       processEffects: effects
         .map((effect) => ({ ...effect, id: runnerLabel(effect.id) }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     });
-    const hungWatchGoalExitStopsRunnerButLeavesWatchRunning =
+    const hungWatchGoalExitSettlesWatch =
       exit.accepted &&
       shutdownCalls === 1 &&
       !workerAlive &&
       !runnerAlive &&
       !(await jobStore.exists(jobStore.jobDir(runner))) &&
-      m.watchRunner.readWatch(watchFile).status === "running";
+      ownerCancelResult?.status === "cancelled" &&
+      settledWatch.status === "stopped" &&
+      settledWatch.offset === watchBeforeGoalExit.offset &&
+      settledWatch.sequence > watchBeforeGoalExit.sequence &&
+      settledWatch.events.some(
+        (event) => event.kind === "stopped" && event.reason === "session-shutdown",
+      ) &&
+      outputAfterGoalExit === outputBeforeGoalExit &&
+      outputBeforeGoalExit.endsWith(unreadBytes) &&
+      !stopMarkerRemains;
     // Use the real dead-worker reap path. Only pane observation and the final tmux I/O are fake.
     const paneCommands = [];
     manager.tmux.reap = actualPaneReap;
@@ -1446,14 +1487,14 @@ async function hungWatchProbe(m, root) {
       reap(true),
     );
     const tombstone = await attempt(() => m.readPrivateJson(store.path("reaped.json")));
-    const hungWatchDeadForceReapSucceedsWithRunningWatch =
+    const hungWatchDeadForceReapSucceedsWithStoppedWatch =
       deadReap.accepted &&
       deadReap.value.details.group.children[0].reaped === true &&
       tombstone.accepted &&
       tombstone.value.workerEpoch === manifest.workerEpoch &&
       paneCommands.length === 1 &&
       paneCommands[0].args[0] === "if-shell" &&
-      m.watchRunner.readWatch(watchFile).status === "running";
+      m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       paneCommands,
       tombstonePublished: tombstone.accepted,
@@ -1484,7 +1525,7 @@ async function hungWatchProbe(m, root) {
       !goalResume.accepted &&
       goalResumeDispatches === 0 &&
       goals.load().entries.find((item) => item.id === entry.id)?.status === "cleared" &&
-      m.watchRunner.readWatch(watchFile).status === "running";
+      m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       goalStatus: entry.status,
       resumeDispatches: goalResumeDispatches,
@@ -1586,8 +1627,21 @@ async function hungWatchProbe(m, root) {
         responsiveWatchReapSucceeds,
         watchSupervisorRecoverStartsReplacement,
         watchPostKillSupervisorContinuationPermitsReap,
-        hungWatchGoalExitStopsRunnerButLeavesWatchRunning,
-        hungWatchDeadForceReapSucceedsWithRunningWatch,
+        hungWatchGoalExitSettlesWatch,
+        hungWatchOwnerSettlementPreservesUnread:
+          hungWatchGoalExitSettlesWatch &&
+          settledWatch.offset === watchBeforeGoalExit.offset &&
+          settledWatch.pending === watchBeforeGoalExit.pending &&
+          settledWatch.droppedThrough === watchBeforeGoalExit.droppedThrough &&
+          outputAfterGoalExit === outputBeforeGoalExit &&
+          outputBeforeGoalExit.endsWith(unreadBytes),
+        hungWatchOwnerSettlementHasCancellationEvidence:
+          hungWatchGoalExitSettlesWatch &&
+          ownerCancelResult?.status === "cancelled" &&
+          !runnerAlive &&
+          !(await jobStore.exists(jobStore.jobDir(runner))) &&
+          !stopMarkerRemains,
+        hungWatchDeadForceReapSucceedsWithStoppedWatch,
         hungWatchClearedGoalCannotResume,
         hungWatchNativeGoalResumeRejected,
         ordinaryResumeCanCarryOrphanWatchSession,

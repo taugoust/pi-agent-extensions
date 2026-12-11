@@ -111,12 +111,13 @@ into one V8 string. A JIT layout miss falls back to dynamic values rather than r
 the search.
 
 `product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
-and values of 44 booleans are checked in `product-facts.json`, including the true semantic-content
+and values of 46 booleans are checked in `product-facts.json`, including the true semantic-content
 notification fact. Seven pending-descendant outcomes and seventeen watch outcomes are checked
-separately without matching error prose. Probes use real reducers, public manager paths, actual
-notification eligibility and Unix RPC. Scripted worker liveness, tmux effects and allocation seams
-are documented in that file. No Pi or worker process is launched. These are not end-to-end proofs of
-OS process management.
+separately without matching error prose. The #628 exit probe checks the cancellation result, stopped
+watch event, preserved unread cursor and bytes, and daemon cleanup. Probes use real reducers, public
+manager paths, actual notification eligibility and Unix RPC. Scripted worker liveness, tmux effects
+and allocation seams are documented in that file. No Pi or worker process is launched. These are not
+end-to-end proofs of OS process management.
 
 ## Main and reference
 
@@ -130,18 +131,21 @@ merely because its known failures matched.
   requires an authenticated process identity. Tokenless legacy launches are not covered by this
   automatic-stop claim. An empty inventory does not prove no historical effects. Human-confirmed
   record abandonment must still preserve work and use guarded cleanup, as recorded on #623.
-- #626 covers manifestless pending-descendant root controls, including after owner exit.
-- #628 covers a terminal Goal's orphan Running watch after actual Goal exit and dead reap.
-- #618 and #619 are normal-control obligations, not falsely classified as global traps. Stop/reap
-  and audited batch force-reap remain alternatives.
-- #573 is an independent same-content notification lasso. Active Goal coordinators suppress these
-  notices, so the repeating-notice slice uses an ordinary waiting worker.
+- #626 permits root cancellation only for an exact unallocated Pending descendant after owner
+  proof. Active owners, allocated children, manifests and ambiguous launch states remain fenced.
+- #628 owner shutdown consumes daemon cancellation evidence, settles the watch, preserves unread
+  cursor and bytes, and cleans the runner before Goal exit completes. Dead-owner cleanup also
+  requires exact session/process evidence and no other live attempt of that task.
+- #618 remains an ambiguous-receipt control. #619 reconciles only an exact stale root proven absent
+  from both the checkout and Git registration. Stop/reap and audited force-reap remain alternatives.
+- #573 uses semantic waiting identity. Sequence-only wakes and artifact-path changes do not
+  renotify, while changed semantic content does.
 
-Reference mode is explicitly a proposal. It adds fenced unallocated-launch cancellation, receipt
-inspection, absent-root reconciliation, semantic notice dedupe, exact timed-out worker force-stop,
-pending-descendant cancellation and exact-owned orphan-watch release. Orphan cleanup requires the
-owner proven dead and no other live attempt of that task. It preserves unread data and reports
-release. None of these candidates changes product code.
+Reference mode is explicitly a proposal for remaining candidates. It adds fenced unallocated-launch
+cancellation, receipt inspection and exact timed-out worker force-stop. Guarded orphan-watch
+settlement is measured current-main behavior, not reference-only authority. Dead-owner cleanup
+requires the owner proven dead and no other live attempt of that task. It preserves unread data and
+reports release. None of these candidates changes product code.
 
 Exhaustive reference slice 7 also caught a model omission. Its trace was
 `init → create → startIntent → launch → prepare → commit → releaseGate → firstPrompt → commitGoal`
@@ -164,17 +168,17 @@ Required issue classes and plants are partitioned by `tiers.mjs`. Its tests requ
 configurations and all nine plants with no gap. Every plant is in regular. Deep adds state coverage,
 not plant coverage. Each tier rejects unexpected or stale issue classes independently.
 
-| Issue/class or plant                           | Regular | Deep |
-| ---------------------------------------------- | ------- | ---- |
-| #622 unallocated-intent / start-intent         | yes     | no   |
-| #618 receipt-resume / receipt                  | yes     | no   |
-| #305 hung-live-worker                          | yes     | yes  |
-| batch stale-root guard                         | yes     | no   |
-| notifications same-content guard               | yes     | no   |
-| force-stop                                     | yes     | no   |
-| pending-cancel allocation/owner guard          | yes     | no   |
-| #628 terminal-goal-orphan-watch / orphan-watch | yes     | no   |
-| retention-release, retention-report            | yes     | no   |
+| Issue/class or plant                          | Regular | Deep |
+| --------------------------------------------- | ------- | ---- |
+| #622 unallocated-intent / start-intent        | yes     | no   |
+| #618 receipt-resume / receipt                 | yes     | no   |
+| #305 hung-live-worker                         | yes     | yes  |
+| batch stale-root guard                        | yes     | no   |
+| notifications same-content guard              | yes     | no   |
+| force-stop                                    | yes     | no   |
+| #628 owner-exit settlement / orphan-watch plant | yes   | no   |
+| pending-cancel allocation/owner guard         | yes     | no   |
+| retention-release, retention-report           | yes     | no   |
 
 ## Finite configurations and limits
 

@@ -1,16 +1,16 @@
 import { randomBytes, createHash } from "node:crypto";
 import { step } from "./watch-machine.mjs";
-import { releaseWatchedOutput } from "./watch-output.mjs";
+import { releaseWatchedOutput, retainWatchedOutput, retainedOutput } from "./watch-output.mjs";
 import type { AgentSHTransportAuthentication } from "../sandbox/api.ts";
 import { authenticationBinding, saveSupervisorAuthentication } from "./supervisor-auth.mjs";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, renameSync, rmSync } from "node:fs";
 import { mkdir, realpath, stat, readdir, writeFile, readFile } from "node:fs/promises";
 import { join, relative, isAbsolute, basename, dirname } from "node:path";
 import { pinRuntimePath } from "./runtime-path.ts";
 import { JobStore } from "./store.ts";
 import { BackgroundJobManager, resolveExecutable, type SupervisedLogReader } from "./manager.ts";
 import { jobOutputEnd, readWatch, saveWatch } from "./watch-runner.mjs";
-import { READ_LEASE_MAX_MS } from "./supervised-read.mjs";
+import { READ_LEASE_MAX_MS, releaseReadLease } from "./supervised-read.mjs";
 
 export type WatchRequest = {
   log_path?: string;
@@ -242,6 +242,7 @@ export class WatchManager {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const lock = new JobStore(join(this.root, "lock-state"));
     return await lock.withLock(async (assertOwned) => {
+      await this.reconcileOwnerSettlementLocked(assertOwned);
       const all = await this.list();
       const admission = step({}, { type: "create-admission", records: all });
       if (admission.rejected) throw new Error(admission.rejected);
@@ -272,7 +273,8 @@ export class WatchManager {
       try {
         if (supervised)
           saveSupervisorAuthentication(supervised.authenticationPath, access!.authentication);
-        saveWatch(this.file(id), w);
+        if (!saveWatch(this.file(id), w))
+          throw new Error("Watch cleanup is in progress. Retry creating the watch");
         await assertOwned();
         await this.ensureRunner(assertOwned);
       } catch (error) {
@@ -409,13 +411,202 @@ export class WatchManager {
     releaseWatchedOutput(watch);
     return { watch_id: id, status: step(watch, { type: "stop-request" }).status };
   }
-  async recover() {
-    if (step({}, { type: "recover-needed", records: await this.list() }).needed) {
-      const lock = new JobStore(join(this.root, "lock-state"));
-      await lock.withLock(async (assertOwned) => {
-        await assertOwned();
-        await this.ensureRunner(assertOwned);
-      });
+  private settlementGate() {
+    return join(this.root, "owner-settling");
+  }
+  /** Prevent runner scans from starting or committing while owner cleanup is in progress. */
+  async beginOwnerSettlementLocked(
+    reason: "session-shutdown" | "dead-owner-reap",
+    assertOwned: () => Promise<void> = async () => {},
+    runnerEvidence: Array<{
+      id: string;
+      ownerPid: number;
+      ownerToken?: string;
+      sessionId?: string;
+      infrastructure?: boolean;
+      name?: string;
+    }> = [],
+  ) {
+    for (const evidence of runnerEvidence)
+      if (
+        !/^job-[0-9a-f]{24}$/.test(evidence.id) ||
+        evidence.sessionId !== this.owner ||
+        evidence.infrastructure !== true ||
+        evidence.name !== "Persistent log watch service" ||
+        !Number.isSafeInteger(evidence.ownerPid) ||
+        (evidence.ownerToken !== undefined && typeof evidence.ownerToken !== "string")
+      )
+        throw new Error("Watch runner cleanup evidence is invalid");
+    await this.reconcileOwnerSettlementLocked(assertOwned);
+    await assertOwned();
+    const gate = this.settlementGate();
+    const temporary = `${gate}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+    await writeFile(
+      temporary,
+      JSON.stringify({
+        version: 1,
+        owner: this.owner,
+        reason,
+        createdAt: Date.now(),
+        runners: runnerEvidence,
+      }),
+      { mode: 0o600 },
+    );
+    renameSync(temporary, gate);
+    await assertOwned();
+  }
+  async finishOwnerSettlementLocked(assertOwned: () => Promise<void> = async () => {}) {
+    await assertOwned();
+    rmSync(this.settlementGate(), { force: true });
+  }
+  /** Retry a cleanup interrupted after its durable gate was written. Caller holds lock-state. */
+  async reconcileOwnerSettlementLocked(assertOwned: () => Promise<void> = async () => {}) {
+    let gate: any;
+    try {
+      gate = JSON.parse(await readFile(this.settlementGate(), "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
     }
+    if (
+      gate?.version !== 1 ||
+      gate.owner !== this.owner ||
+      !["session-shutdown", "dead-owner-reap"].includes(gate.reason) ||
+      !Number.isSafeInteger(gate.createdAt) ||
+      !Array.isArray(gate.runners)
+    )
+      throw new Error("Watch owner cleanup evidence is invalid");
+    await assertOwned();
+    const runners: Array<{ id: string; result: unknown }> = [];
+    for (const evidence of gate.runners) {
+      if (
+        !/^job-[0-9a-f]{24}$/.test(evidence?.id ?? "") ||
+        evidence.sessionId !== this.owner ||
+        evidence.infrastructure !== true ||
+        evidence.name !== "Persistent log watch service" ||
+        !Number.isSafeInteger(evidence.ownerPid) ||
+        (evidence.ownerToken !== undefined && typeof evidence.ownerToken !== "string")
+      )
+        throw new Error("Watch runner cleanup evidence is invalid");
+      let runner;
+      try {
+        runner = await this.jobs.get(evidence.id);
+      } catch (error) {
+        if (
+          (error as any)?.code !== "BACKGROUND_JOB_NOT_FOUND" &&
+          (error as NodeJS.ErrnoException).code !== "ENOENT"
+        )
+          throw error;
+      }
+      if (!runner) continue;
+      if (
+        runner.metadata.sessionId !== evidence.sessionId ||
+        runner.metadata.infrastructure !== evidence.infrastructure ||
+        runner.metadata.name !== evidence.name ||
+        runner.metadata.ownerPid !== evidence.ownerPid ||
+        runner.metadata.ownerToken !== evidence.ownerToken
+      )
+        throw new Error("Watch runner ownership changed during cleanup recovery");
+      if (!runner.result) {
+        if (gate.reason === "dead-owner-reap")
+          throw new Error("Dead-owner runner cancellation was not confirmed");
+        await assertOwned();
+        await this.jobs.cancel(evidence.id);
+      }
+      runners.push({ id: evidence.id, result: runner.result });
+    }
+    await this.preserveOwnerOutputLocked();
+    await this.settleOwnerLocked(gate.reason, assertOwned);
+    for (const runner of runners) {
+      await assertOwned();
+      await this.jobs.reap(runner.id);
+    }
+    await this.finishOwnerSettlementLocked(assertOwned);
+    return true;
+  }
+  /** Capture the dead owner's exact watch-runner record after cancellation has completed. */
+  async ownerRunnerEvidenceLocked() {
+    let id: string;
+    try {
+      id = (await readFile(join(this.root, "service"), "utf8")).trim();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    if (!/^job-[0-9a-f]{24}$/.test(id))
+      throw new Error("Watch runner identity is invalid during cleanup");
+    let runner;
+    try {
+      runner = await this.jobs.get(id);
+    } catch (error) {
+      if (
+        (error as any)?.code === "BACKGROUND_JOB_NOT_FOUND" ||
+        (error as NodeJS.ErrnoException).code === "ENOENT"
+      )
+        return [];
+      throw error;
+    }
+    if (
+      runner.metadata.sessionId !== this.owner ||
+      runner.metadata.infrastructure !== true ||
+      runner.metadata.name !== "Persistent log watch service" ||
+      !runner.result
+    )
+      throw new Error("Dead-owner watch runner is not conclusively stopped");
+    return [runner.metadata];
+  }
+  /** Preserve watched job bytes before their job records are reaped. Caller holds lock-state. */
+  async preserveOwnerOutputLocked() {
+    const records = await this.list(undefined, true);
+    for (const record of records) {
+      if (!record.job_id) continue;
+      const watch = readWatch(this.file(record.watch_id));
+      if (record.status !== "running" && watch.retainOutput !== true) continue;
+      retainWatchedOutput(this.jobs.store.root, record.job_id);
+      if (!existsSync(join(retainedOutput(this.jobs.store.root, record.job_id), "output.log")))
+        throw new Error("Could not preserve unread watched job output");
+    }
+  }
+  /** Settle owned watches after owner death. Caller holds lock-state and the settlement gate. */
+  async settleOwnerLocked(
+    reason: "session-shutdown" | "dead-owner-reap",
+    assertOwned: () => Promise<void> = async () => {},
+  ) {
+    const records = await this.list(undefined, true);
+    let settled = 0;
+    for (const record of records) {
+      await assertOwned();
+      const file = this.file(record.watch_id);
+      const watch = readWatch(file);
+      const stopped = step(watch, {
+        type: "owner-stopped",
+        owner: this.owner,
+        reason,
+        now: Date.now(),
+      });
+      if (stopped.rejected) throw new Error(stopped.rejected);
+      const lease = step(stopped.state, { type: "lease-end" });
+      if ((stopped.settled || lease.token) && !saveWatch(file, lease.state, true))
+        throw new Error("Could not persist settled watch state");
+      rmSync(file + ".stop", { force: true });
+      if (lease.token) await releaseReadLease(lease.state.supervised, lease.token);
+      if (lease.state.supervised?.authenticationPath)
+        rmSync(lease.state.supervised.authenticationPath, { force: true });
+      await assertOwned();
+      if (stopped.settled) settled++;
+    }
+    return settled;
+  }
+  async recover() {
+    const hasGate = existsSync(this.settlementGate());
+    if (!hasGate && !step({}, { type: "recover-needed", records: await this.list() }).needed)
+      return;
+    const lock = new JobStore(join(this.root, "lock-state"));
+    await lock.withLock(async (assertOwned) => {
+      await this.reconcileOwnerSettlementLocked(assertOwned);
+      const records = await this.list();
+      if (step({}, { type: "recover-needed", records }).needed)
+        await this.ensureRunner(assertOwned);
+    });
   }
 }

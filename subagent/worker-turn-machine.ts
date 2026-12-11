@@ -1092,7 +1092,7 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
         action: Extract<WorkerTurnEffect, { type: "reap-verification" }>["action"],
       ): WorkerTurnEffect => ({ type: "reap-verification", action });
       if (event.stage === "begin") {
-        if (event.openDispatch)
+        if (event.openDispatch && !event.force)
           return reject(
             "verification_cleanup_incomplete",
             "Unresolved verification dispatch/evidence blocks recursive reap. " +

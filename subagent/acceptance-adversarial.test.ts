@@ -250,6 +250,95 @@ test(
   },
 );
 
+for (const unresolved of [
+  { name: "empty inventory", dispatchState: "intent" as const },
+  { name: "known job", dispatchState: "cleanup-pending" as const, jobId },
+])
+  test(`forced reap uses authenticated cleanup for ${unresolved.name}`, async () => {
+    const directory = temp(),
+      cwd = temp(),
+      store = new TuiWorkerStore(directory),
+      gates = [{ command: "check" }],
+      manifest = manifestAt(directory, cwd, gates),
+      record = initialVerification(identity(cwd), gates);
+    store.writeManifest(manifest);
+    record.status = "unavailable";
+    record.runs = [
+      {
+        gate: gates[0],
+        status: "unavailable",
+        startedAt: new Date().toISOString(),
+        dispatchId,
+        ...(unresolved.jobId ? { jobId: unresolved.jobId } : {}),
+        dispatchState: unresolved.dispatchState,
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+      },
+    ];
+    store.writeState({
+      version: 1,
+      sequence: 0,
+      active: false,
+      sealed: false,
+      phase: "settled",
+      receipts: {},
+      events: [],
+      verification: record,
+      verificationReport: store.report(0, { assistant: { content: "worker finished" } }),
+    });
+    let authenticatedCleanup = 0;
+    const server = new TuiWorkerServer(store, {
+      isIdle: () => true,
+      verificationCwd: () => cwd,
+      verificationJobs: () => ({
+        async start() {
+          throw new Error("force must not replay verification");
+        },
+        async resolve() {
+          throw new Error("force delegates evidence cleanup to authenticated job reap");
+        },
+        async execute() {
+          throw new Error("force must not query or delete through an unauthenticated path");
+        },
+      }),
+      recursiveCleanup: true,
+      async prepareJobReap(preserve, options) {
+        assert.equal(options?.force, true);
+        assert.equal(options?.reason, "retain failed evidence");
+        authenticatedCleanup++;
+        preserve({
+          jobs: unresolved.jobId
+            ? [{ jobId: unresolved.jobId, status: "cancelled", reaped: true }]
+            : [],
+        });
+        return () => {};
+      },
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    try {
+      await server.start();
+      const reply = await server.handle(
+        workerRequest(
+          manifest,
+          { operation: "prepare_reap", force: true, reason: "retain failed evidence" },
+          "forced-evidence-cleanup",
+        ),
+      );
+      assert.equal(reply.ok, true);
+      assert.equal(authenticatedCleanup, 1);
+      assert.equal(store.readState().verificationBypasses?.length, 1);
+      assert.equal(store.readState().verification?.runs[0].dispatchState, unresolved.dispatchState);
+    } finally {
+      await server.close();
+      rmSync(directory, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
 test(
   "unresolved verification output also blocks the ordinary " + "recursive worker reap path",
   async () => {

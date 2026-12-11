@@ -252,30 +252,35 @@ test("explicit notification Cancel consumes only the dismissed guidance revision
   await f.stop();
 });
 test(
-  "busy, queued input, modal UI and compaction defer rather than discard " + "requests",
+  "busy and queued guidance delivers while modal UI and " + "compaction defer requests",
   async (t) => {
     const f = fixture(t);
     f.setLive([f.request(1)]);
     f.setBusy(true);
     await f.emit("session_start");
-    await f.advance(5000);
-    assert.equal(f.messages.length, 0);
-    f.setBusy(false);
+    await f.advance(5);
+    assert.equal(f.messages.length, 1, "busy guidance waits for idle");
+    assert.equal(f.messages[0].options.deliverAs, "steer");
     f.setPending(true);
     await f.advance(5000);
-    assert.equal(f.messages.length, 0);
+    assert.equal(f.messages.length, 1, "queued input caused a duplicate notice");
     f.setPending(false);
-    await f.emit("ui_prompt_start");
-    await f.advance(5000);
-    assert.equal(f.messages.length, 0);
-    await f.emit("ui_prompt_end");
-    await f.emit("session_before_compact");
-    await f.advance(5000);
-    assert.equal(f.messages.length, 0);
-    await f.emit("session_compact_failed");
-    await f.advance(5);
-    assert.equal(f.messages.length, 1);
     await f.stop();
+
+    const compact = fixture(t);
+    compact.setLive([compact.request(2)]);
+    await compact.emit("session_start");
+    await compact.emit("ui_prompt_start");
+    await compact.advance(5000);
+    assert.equal(compact.messages.length, 0, "modal UI must block guidance");
+    await compact.emit("ui_prompt_end");
+    await compact.emit("session_before_compact");
+    await compact.advance(5000);
+    assert.equal(compact.messages.length, 0, "compaction must block guidance");
+    await compact.emit("session_compact_failed");
+    await compact.advance(5);
+    assert.equal(compact.messages.length, 1);
+    await compact.stop();
   },
 );
 test(
