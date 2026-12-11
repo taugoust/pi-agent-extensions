@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { initialState, step, type State, type Event } from "./delegated-goal-machine.ts";
 import {
   MAX_GOAL_PRS,
@@ -20,6 +20,11 @@ import {
   isDelegatedGoalLaunchFailure,
   isDelegatedGoalNoEffectError,
 } from "../shared/delegated-goal-errors.ts";
+import {
+  consumeHumanForgetAuthorization,
+  type HumanForgetBinding,
+  type HumanForgetReport,
+} from "./human-goal-forget.ts";
 
 export type DelegatedGoalStatus = GoalStatus;
 export type DelegatedGoalChild = {
@@ -48,6 +53,8 @@ export type DelegatedGoalResumePreparation = {
     stateDirectory: string;
     resumeDraftId: string;
     repositoryBindings: GoalOriginBinding[];
+    priorResourceRecordPath: string;
+    priorManifestPath: string;
   };
 };
 export type RequiredGoalPr = { forgeRepository: string; branch: string; headSha: string };
@@ -104,7 +111,34 @@ export type DelegatedGoalEntry = {
   /** Projection only: not a lifecycle transition or authority to execute. */
   observation?: { state: "current" | "unavailable"; at?: number; reason?: string };
 };
-export type DelegatedGoals = { version: 1; revision: number; entries: DelegatedGoalEntry[] };
+export type ClearRecoveryReceipt = {
+  clearRequestId: string;
+  clearRequestFingerprint: string;
+  clearRequest: DelegatedGoalRequest;
+  intent: DelegatedGoalIntent;
+  entryId: string;
+  entryRevision: number;
+  clearedRevision: number;
+  child: DelegatedGoalChild | null;
+};
+export type HumanForgetCommitReceipt = {
+  owner: string;
+  entryId: string;
+  expectedRevision: number;
+  child: DelegatedGoalChild | null;
+  pendingIntent: DelegatedGoalIntent | null;
+  entryDigest: string;
+  removedRegistryRevision: number;
+  receiptDigest: string;
+};
+export type DelegatedGoals = {
+  version: 1;
+  revision: number;
+  entries: DelegatedGoalEntry[];
+  /** Internal crash-recovery receipts. Omitted from public snapshots. */
+  clearRecoveryReceipts?: ClearRecoveryReceipt[];
+  humanForgetReceipts?: HumanForgetCommitReceipt[];
+};
 export type DelegatedGoalAction =
   | "goals.create"
   | "goals.start"
@@ -188,6 +222,12 @@ export type DelegatedGoalObservation = Partial<
   > & { executionStopped?: boolean }
 >;
 type ReadonlyEntry = Readonly<DelegatedGoalEntry>;
+export type DelegatedGoalClearVerification = Readonly<{
+  entry: ReadonlyEntry;
+  child: Readonly<DelegatedGoalChild>;
+  intent: Readonly<DelegatedGoalIntent>;
+  entryRevision: number;
+}>;
 export interface DelegatedGoalExecutor {
   /** Live preflight; object presence alone does not authorize executable tools. */
   executionAvailable?(entry?: ReadonlyEntry): boolean;
@@ -212,6 +252,15 @@ export interface DelegatedGoalExecutor {
   ): Promise<DelegatedGoalObservation>;
   verifyStopped?(entry: ReadonlyEntry): Promise<void>;
   verifyLaunchAbsent?(entry: ReadonlyEntry): Promise<void>;
+  /** Clear-only proof for an exact unresolved initial pi-auto Start. */
+  verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
+  /** Read-only eligibility after automatic recovery refuses. This is not cleanup proof. */
+  verifyLegacyForget?(
+    entry: ReadonlyEntry,
+    pendingIntent: Readonly<DelegatedGoalIntent> | null,
+  ): Promise<void>;
+  /** Read-only resource report for the human UI. Never authorizes cleanup or Forget. */
+  humanForgetReport?(entry: ReadonlyEntry): Promise<HumanForgetReport>;
   verifyCleanup?(entry: ReadonlyEntry): Promise<void>;
   verifyCompletion?(entry: ReadonlyEntry): Promise<void | DelegatedGoalCompletionVerification>;
   registerPr?(entry: ReadonlyEntry, ref: string): Promise<{ pr: GoalPr; check: GoalCheck }>;
@@ -237,10 +286,33 @@ export type DelegatedGoalIntent = {
 type EffectFence = <T>(call: () => Promise<T>) => Promise<T>;
 
 const copy = <T>(value: T): T => structuredClone(value);
+const freezeDeep = <T>(value: T): T => {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) freezeDeep(child);
+  }
+  return value;
+};
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 /** Joins two failure reasons, leaving out the second when the first already says it. */
 const joinReasons = (first: string, second: string) =>
   first.includes(second) ? first : `${first}\n${second}`;
+const humanForgetReceiptDigest = (
+  receipt: Omit<HumanForgetCommitReceipt, "receiptDigest">,
+): string =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        receipt.owner,
+        receipt.entryId,
+        receipt.expectedRevision,
+        receipt.child,
+        receipt.pendingIntent,
+        receipt.entryDigest,
+        receipt.removedRegistryRevision,
+      ]),
+    )
+    .digest("hex");
 const fingerprint = (r: DelegatedGoalRequest) => {
   const fields = Object.keys(r)
     .sort()
@@ -279,6 +351,7 @@ export class DelegatedGoalRegistry {
   private lane: Promise<unknown> = Promise.resolve();
   private requests = new Map<string, { fingerprint: string; promise: Promise<DelegatedGoals> }>();
   private readonly runtimeEpoch = randomUUID();
+  private readonly legacyForgetPreviews = new Map<string, string>();
   constructor(
     readonly sessionId: string,
     private executor: DelegatedGoalExecutor,
@@ -314,11 +387,10 @@ export class DelegatedGoalRegistry {
     const reason = this.machine.observations[affectedGoalId]?.reason;
     if (reason) lines.push(`Its coordinator's stop isn't proven: ${reason}`);
     const entry = this.state.entries.find((candidate) => candidate.id === affectedGoalId);
-    if ((action === "goals.start" || action === "goals.resume") && !entry?.child) {
+    if (action === "goals.start" && !entry?.child) {
       lines.push(
-        "No coordinator attempt was recorded, so automatic repair is not safe.",
-        "Keep this Goal's recovery records. Ask an operator to verify that no owned execution " +
-          "remains before creating a new saved Goal from the same objective.",
+        "No recoverable owned Draft is linked to this Goal.",
+        "Normal Clear removes it only after the exact cleanup check succeeds.",
         "Other Goals remain usable while this recovery entry stays blocked.",
       );
     }
@@ -349,9 +421,198 @@ export class DelegatedGoalRegistry {
   }
 
   refresh(): Promise<void> {
-    const result = this.lane.then(() => this.observeActiveChildren());
+    const result = this.lane.then(() => {
+      this.finishCommittedHumanForgetReceipts();
+      return this.observeActiveChildren();
+    });
     this.lane = result.catch(() => {});
     return result;
+  }
+
+  private enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
+    const result = this.lane.then(operation);
+    this.lane = result.catch(() => {});
+    return result;
+  }
+
+  private forgetIntentMatchesSnapshot(
+    entry: DelegatedGoalEntry,
+    intent: DelegatedGoalIntent | null,
+  ): boolean {
+    return !intent || intent.entryId === entry.id;
+  }
+
+  /** Read-only preview for the owning human UI. No model request or resource action uses it. */
+  previewLegacyForget(owner: string, entryId: string): Promise<HumanForgetBinding> {
+    if (owner !== this.sessionId) return Promise.reject(new Error("Stale legacy Forget owner"));
+    return this.enqueue(async () => {
+      const entry = this.state.entries.find((candidate) => candidate.id === entryId);
+      if (!entry) throw new Error("Legacy Goal is unavailable");
+      if (entry.status === "active") throw new Error("Cannot forget a current active Goal");
+      if (!this.executor.verifyLegacyForget)
+        throw new Error("Legacy Goal forget eligibility is unavailable");
+      const pendingIntent = this.transition({ type: "pending-intent", entryId }).intent ?? null;
+      if (!this.forgetIntentMatchesSnapshot(entry, pendingIntent))
+        throw new Error("Goal intent does not match the Forget snapshot");
+      const exactEntry = copy(entry);
+      await this.executor.verifyLegacyForget(
+        freezeDeep(exactEntry),
+        freezeDeep(copy(pendingIntent)),
+      );
+      const currentEntry = this.state.entries.find((candidate) => candidate.id === entryId);
+      const currentIntent = this.transition({ type: "pending-intent", entryId }).intent ?? null;
+      if (
+        !currentEntry ||
+        JSON.stringify(currentEntry) !== JSON.stringify(exactEntry) ||
+        JSON.stringify(currentIntent) !== JSON.stringify(pendingIntent)
+      )
+        throw new Error("Legacy Goal changed during forget preview");
+      const binding: HumanForgetBinding = {
+        owner,
+        entryId,
+        expectedRevision: entry.revision,
+        child: copy(entry.child),
+        pendingIntent: copy(pendingIntent),
+      };
+      this.legacyForgetPreviews.set(
+        this.legacyForgetKey(entryId),
+        JSON.stringify({ entry: exactEntry, pendingIntent }),
+      );
+      return freezeDeep(binding);
+    });
+  }
+
+  /** Consumes only a grant minted by the owning human UI. Never stops or cleans resources. */
+  forgetLegacyHuman(
+    owner: string,
+    entryId: string,
+    expectedRevision: number,
+    authorization: unknown,
+  ): Promise<DelegatedGoals> {
+    if (owner !== this.sessionId) return Promise.reject(new Error("Stale legacy Forget owner"));
+    return this.enqueue(async () => {
+      const prior = (this.state.humanForgetReceipts ?? []).find(
+        (receipt) =>
+          receipt.owner === owner &&
+          receipt.entryId === entryId &&
+          receipt.expectedRevision === expectedRevision,
+      );
+      if (prior && !this.state.entries.some((entry) => entry.id === entryId))
+        throw new Error("Legacy Goal forget authorization was already used");
+
+      const entry = this.state.entries.find((candidate) => candidate.id === entryId);
+      if (!entry || entry.revision !== expectedRevision)
+        throw new Error("Legacy Goal identity or revision changed");
+      if (entry.status === "active") throw new Error("Cannot forget a current active Goal");
+      if (!this.executor.verifyLegacyForget)
+        throw new Error("Legacy Goal forget eligibility is unavailable");
+      const pendingIntent = this.transition({ type: "pending-intent", entryId }).intent ?? null;
+      if (!this.forgetIntentMatchesSnapshot(entry, pendingIntent))
+        throw new Error("Goal intent does not match the Forget snapshot");
+      const exactEntry = copy(entry);
+      const previewKey = this.legacyForgetKey(entryId);
+      const preview = this.legacyForgetPreviews.get(previewKey);
+      if (preview !== JSON.stringify({ entry: exactEntry, pendingIntent }))
+        throw new Error("Legacy Goal forget preview is stale");
+      await this.executor.verifyLegacyForget(
+        freezeDeep(exactEntry),
+        freezeDeep(copy(pendingIntent)),
+      );
+      const currentEntry = this.state.entries.find((candidate) => candidate.id === entryId);
+      const currentIntent = this.transition({ type: "pending-intent", entryId }).intent ?? null;
+      if (
+        !currentEntry ||
+        JSON.stringify(currentEntry) !== JSON.stringify(exactEntry) ||
+        JSON.stringify(currentIntent) !== JSON.stringify(pendingIntent)
+      )
+        throw new Error("Legacy Goal changed before forget commit");
+      const binding: HumanForgetBinding = {
+        owner,
+        entryId,
+        expectedRevision,
+        child: copy(entry.child),
+        pendingIntent: copy(pendingIntent),
+      };
+      consumeHumanForgetAuthorization(authorization, binding);
+      this.legacyForgetPreviews.delete(previewKey);
+
+      const next = copy(this.state);
+      next.entries = next.entries.filter((candidate) => candidate.id !== entryId);
+      next.revision++;
+      const receiptBase = {
+        owner,
+        entryId,
+        expectedRevision,
+        child: copy(entry.child),
+        pendingIntent: copy(pendingIntent),
+        entryDigest: createHash("sha256").update(JSON.stringify(exactEntry)).digest("hex"),
+        removedRegistryRevision: next.revision,
+      };
+      const receipt: HumanForgetCommitReceipt = {
+        ...receiptBase,
+        receiptDigest: humanForgetReceiptDigest(receiptBase),
+      };
+      next.humanForgetReceipts = [...(next.humanForgetReceipts ?? []), receipt];
+      this.commit(next);
+      this.retireHumanForgetIntent(receipt);
+      return this.snapshot();
+    });
+  }
+
+  private legacyForgetKey(entryId: string): string {
+    return entryId;
+  }
+
+  private retireHumanForgetIntent(receipt: HumanForgetCommitReceipt): void {
+    const intent = receipt.pendingIntent;
+    if (!intent) return;
+    const pending = this.transition({ type: "pending-intent", entryId: receipt.entryId }).intent;
+    if (!pending || JSON.stringify(pending) !== JSON.stringify(intent)) return;
+    const result = step(this.machine, { type: "release-exact", intent });
+    if (!result.ok) throw new Error(result.reason);
+    this.journal.save(
+      result.state.intents.length ? copy(result.state.intents.map((item) => item.intent)) : null,
+    );
+    this.machine = result.state;
+  }
+
+  private validHumanForgetReceipt(receipt: HumanForgetCommitReceipt): boolean {
+    const intent = receipt.pendingIntent;
+    const intentValid =
+      intent === null || (intent !== undefined && intent.entryId === receipt.entryId);
+    const childValid =
+      receipt.child === null ||
+      (!!receipt.child &&
+        !!receipt.child.taskId &&
+        !!receipt.child.childId &&
+        !!receipt.child.jobId &&
+        Number.isSafeInteger(receipt.child.attempt) &&
+        receipt.child.attempt > 0);
+    const { receiptDigest: _digest, ...receiptBase } = receipt;
+    return (
+      receipt.owner === this.sessionId &&
+      /^[0-9a-f]{64}$/.test(receipt.entryDigest) &&
+      receipt.receiptDigest === humanForgetReceiptDigest(receiptBase) &&
+      !!receipt.entryId &&
+      Number.isSafeInteger(receipt.expectedRevision) &&
+      receipt.expectedRevision > 0 &&
+      Number.isSafeInteger(receipt.removedRegistryRevision) &&
+      receipt.removedRegistryRevision > 0 &&
+      receipt.removedRegistryRevision <= this.state.revision &&
+      childValid &&
+      intentValid
+    );
+  }
+
+  private finishCommittedHumanForgetReceipts(): void {
+    for (const receipt of this.state.humanForgetReceipts ?? []) {
+      if (
+        !this.validHumanForgetReceipt(receipt) ||
+        this.state.entries.some((entry) => entry.id === receipt.entryId)
+      )
+        continue;
+      this.retireHumanForgetIntent(receipt);
+    }
   }
 
   mutate(sessionId: string, request: DelegatedGoalRequest): Promise<DelegatedGoals> {
@@ -547,7 +808,11 @@ export class DelegatedGoalRegistry {
   }
 
   private async apply(r: DelegatedGoalRequest): Promise<DelegatedGoals> {
-    const plan = this.transition({ type: "request-reconcile-plan", request: r }).requestPlan!;
+    const plan = this.transition({
+      type: "request-reconcile-plan",
+      request: r,
+      entry: this.state.entries.find((candidate) => candidate.id === r.expectedGoalId),
+    }).requestPlan!;
     if (plan.type === "reconcile-launch") await this.reconcileLaunchIntent(plan.entryId!);
     if (plan.type === "observe-pause") {
       await this.observeActiveChildren();
@@ -558,13 +823,20 @@ export class DelegatedGoalRegistry {
       });
       if (reconciled.noop) return this.snapshot();
     }
+    if (this.state.clearRecoveryReceipts?.length) this.finishCommittedClearRecoveries();
+    if (this.state.humanForgetReceipts?.length) this.finishCommittedHumanForgetReceipts();
     const next = copy(this.state);
-    const admission = step(this.machine, { type: "admit", request: r });
+    const admission = step(this.machine, {
+      type: "admit",
+      request: r,
+      entry: next.entries.find((candidate) => candidate.id === r.expectedGoalId),
+    });
     if (!admission.ok)
       throw new Error(this.blockedReason(admission.intent?.entryId) ?? admission.reason);
     this.decide({ type: "validate-request", request: r });
 
     let performedEffect = false;
+    let clearRecovery: ClearRecoveryReceipt | undefined;
     let changed: DelegatedGoalEntry | null;
     if (r.action === "goals.create") {
       const taskCount = Array.isArray(r.initialTasks) ? r.initialTasks.length : 0;
@@ -581,6 +853,7 @@ export class DelegatedGoalRegistry {
       changed = await this.changeEntry(next, r, () => {
         performedEffect = true;
       });
+      if (r.action === "goals.clear") clearRecovery = this.pendingClearRecovery;
       if (!changed) return this.snapshot();
     }
 
@@ -604,7 +877,14 @@ export class DelegatedGoalRegistry {
         ),
       }).registry!,
     );
+    if (clearRecovery) {
+      next.clearRecoveryReceipts = [
+        ...(next.clearRecoveryReceipts ?? []),
+        { ...clearRecovery, clearedRevision: changed.revision },
+      ];
+    }
     this.commit(next);
+    if (clearRecovery) this.retireClearRecovery(clearRecovery);
     if (performedEffect) {
       const committed = step(this.machine, {
         type: "effect",
@@ -745,7 +1025,7 @@ export class DelegatedGoalRegistry {
       case "goals.complete":
         return this.complete(entry, r);
       case "goals.clear":
-        return this.clear(entry);
+        return this.clear(entry, r);
       case "goals.limits":
         return this.updateLimits(entry, r, effect);
       case "goals.edit":
@@ -928,14 +1208,93 @@ export class DelegatedGoalRegistry {
     );
   }
 
-  private async clear(entry: DelegatedGoalEntry): Promise<void> {
+  private pendingClearRecovery?: ClearRecoveryReceipt;
+
+  private async clear(entry: DelegatedGoalEntry, request: DelegatedGoalRequest): Promise<void> {
+    this.pendingClearRecovery = undefined;
+    const pending = this.transition({ type: "pending-intent", entryId: entry.id }).intent;
     const prepared = this.transition({
       type: "clear-prepare",
       entry,
       canVerify: !!this.executor.verifyStopped,
+      pendingIntent: pending,
+      canVerifyClearable: !!this.executor.verifyClearable,
     });
-    if (prepared.verify) await this.executor.verifyStopped!(copy(entry));
+    if (prepared.clearOnly) {
+      const intent = copy(pending!);
+      const child = entry.child;
+      if (!child || child.backend !== "pi-auto")
+        throw new Error("Clear-only verification requires the exact failed pi-auto Start attempt");
+      const proofContext = {
+        entry: copy(entry),
+        child: copy(child),
+        intent,
+        entryRevision: entry.revision,
+      };
+      await this.executor.verifyClearable!(freezeDeep(proofContext));
+      const currentEntry = this.state.entries.find((candidate) => candidate.id === entry.id);
+      const currentIntent = this.transition({ type: "pending-intent", entryId: entry.id }).intent;
+      if (
+        !currentEntry ||
+        currentEntry.revision !== proofContext.entryRevision ||
+        JSON.stringify(currentEntry) !== JSON.stringify(proofContext.entry) ||
+        JSON.stringify(currentEntry.child) !== JSON.stringify(proofContext.child) ||
+        JSON.stringify(currentIntent) !== JSON.stringify(intent)
+      )
+        throw new Error("Goal or pending Start changed during clear verification");
+      this.pendingClearRecovery = {
+        clearRequestId: request.requestId,
+        clearRequestFingerprint: fingerprint(request),
+        clearRequest: copy(request),
+        intent,
+        entryId: entry.id,
+        entryRevision: entry.revision,
+        clearedRevision: 0,
+        child: copy(entry.child),
+      };
+    } else if (prepared.verify) {
+      await this.executor.verifyStopped!(copy(entry));
+    }
     Object.assign(entry, this.transition({ type: "clear-commit", entry }).entry);
+  }
+
+  private retireClearRecovery(receipt: ClearRecoveryReceipt): void {
+    const pending = this.transition({ type: "pending-intent", entryId: receipt.entryId }).intent;
+    if (!pending || JSON.stringify(pending) !== JSON.stringify(receipt.intent)) return;
+    const result = step(this.machine, { type: "release-exact", intent: receipt.intent });
+    if (!result.ok) throw new Error(result.reason);
+    this.journal.save(
+      result.state.intents.length ? copy(result.state.intents.map((item) => item.intent)) : null,
+    );
+    this.machine = result.state;
+  }
+
+  private finishCommittedClearRecoveries(): void {
+    for (const receipt of this.state.clearRecoveryReceipts ?? []) {
+      const entry = this.state.entries.find((candidate) => candidate.id === receipt.entryId);
+      if (
+        !receipt.clearRequestId ||
+        !receipt.clearRequestFingerprint ||
+        receipt.clearRequest.requestId !== receipt.clearRequestId ||
+        receipt.clearRequest.action !== "goals.clear" ||
+        receipt.clearRequest.expectedGoalId !== receipt.entryId ||
+        receipt.clearRequest.expectedEntryRevision !== receipt.entryRevision ||
+        fingerprint(receipt.clearRequest) !== receipt.clearRequestFingerprint ||
+        receipt.intent.action !== "goals.start" ||
+        receipt.intent.entryId !== receipt.entryId ||
+        receipt.intent.previousChild !== null ||
+        !receipt.intent.writerEpoch ||
+        entry?.status !== "cleared" ||
+        entry.revision !== receipt.clearedRevision ||
+        entry.id !== receipt.entryId ||
+        !receipt.child ||
+        receipt.child.backend !== "pi-auto" ||
+        entry.child?.backend !== "pi-auto" ||
+        JSON.stringify(entry.child) !== JSON.stringify(receipt.child)
+      )
+        continue;
+      this.retireClearRecovery(receipt);
+    }
   }
 
   private async updateLimits(

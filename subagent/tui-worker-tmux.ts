@@ -436,6 +436,8 @@ export type TuiWorkerLaunch = {
   piAutoRepositories?: string[];
   piAutoStateDirectory?: string;
   piAutoResumeDraftId?: string;
+  piAutoPriorResourceRecordPath?: string;
+  piAutoPriorManifestPath?: string;
   piAutoResumeRepositoryBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
   piAutoOriginBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
   ownerSessionId: string;
@@ -829,7 +831,20 @@ export class TuiWorkerTmux {
           resolve(piAutoStateDirectory) !== piAutoStateDirectory ||
           (input.piAutoResumeDraftId !== undefined &&
             !isPiAutoDraftId(input.piAutoResumeDraftId)) ||
-          (input.piAutoResumeDraftId !== undefined && !input.piAutoStateDirectory)
+          (input.piAutoResumeDraftId !== undefined && !input.piAutoStateDirectory) ||
+          (input.piAutoPriorResourceRecordPath !== undefined) !==
+            (input.piAutoPriorManifestPath !== undefined) ||
+          (input.piAutoResumeDraftId !== undefined &&
+            (!input.piAutoPriorResourceRecordPath || !input.piAutoPriorManifestPath)) ||
+          (input.piAutoResumeDraftId === undefined &&
+            (input.piAutoPriorResourceRecordPath || input.piAutoPriorManifestPath)) ||
+          (input.piAutoPriorResourceRecordPath !== undefined &&
+            (!isAbsolute(input.piAutoPriorResourceRecordPath) ||
+              resolve(input.piAutoPriorResourceRecordPath) !==
+                input.piAutoPriorResourceRecordPath)) ||
+          (input.piAutoPriorManifestPath !== undefined &&
+            (!isAbsolute(input.piAutoPriorManifestPath) ||
+              resolve(input.piAutoPriorManifestPath) !== input.piAutoPriorManifestPath))
         )
           throw new Error("Invalid host-pinned Pi Auto Draft continuation");
         const roots = input.piAutoRepositories ?? input.assignedGoal!.repos;
@@ -1254,7 +1269,15 @@ export class TuiWorkerTmux {
         workerExecutable: piAutoWorker,
         manifestPath: piAutoManifestPath,
         stateDirectory: piAutoStateDirectory,
-        ...(input.piAutoResumeDraftId ? { resumeDraftId: input.piAutoResumeDraftId } : {}),
+        resourceRecordVersion: 1,
+        resourceRecordPath: store.path("pi-auto-goal-resources.json"),
+        ...(input.piAutoResumeDraftId
+          ? {
+              resumeDraftId: input.piAutoResumeDraftId,
+              priorResourceRecordPath: input.piAutoPriorResourceRecordPath,
+              priorManifestPath: input.piAutoPriorManifestPath,
+            }
+          : {}),
         ...(input.piAutoOriginBindings ? { originBindings: input.piAutoOriginBindings } : {}),
         repositoryBindings: piAutoRepositoryBindings,
       };

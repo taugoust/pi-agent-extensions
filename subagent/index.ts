@@ -222,7 +222,7 @@ import { dedicatedGoalPolicy, sameGoalLimits } from "./goal-policy.ts";
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
-import type { GoalPr } from "../workflows/goal/prs.ts";
+import { checkPr, type GoalPr } from "../workflows/goal/prs.ts";
 
 type Mode = "single" | "parallel" | "chain";
 
@@ -3563,6 +3563,102 @@ export default function (pi: ExtensionAPI) {
             }
             const store = new NativeTaskStore(path.join(getAgentDir(), "state", "native-tasks-v1"));
             await store.verifyStopped(sessionId, child.taskId, child.childId, child.attempt);
+          },
+          async verifyClearable(context) {
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Clear-only resource verifier is unavailable");
+            await manager.verifyGoalClearable(sessionId, context);
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+          },
+          async humanForgetReport(entry) {
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Human recovery inventory is unavailable");
+            const report = await manager.humanForgetReport(sessionId, entry.child, entry.id);
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            return report;
+          },
+          async verifyLegacyForget(entry, pendingIntent) {
+            const current = () => {
+              if (
+                generation !== sessionGeneration ||
+                lifecycleClosing ||
+                activeSessionId !== sessionId
+              )
+                throw new Error("Dedicated goal parent runtime changed");
+            };
+            current();
+            if (entry.status === "active") throw new Error("Pause the Goal before human recovery");
+            const refs = new Set([
+              ...(entry.prs ?? []).map((pr) => pr.ref),
+              ...(entry.hostPrs ?? []).map((pr) => pr.ref),
+              ...(entry.initialHostPrRefs ?? []),
+              ...(entry.hostPrFailures ?? []).map((failure) => failure.ref),
+            ]);
+            for (const ref of refs) {
+              const check = await checkPr(ref, false);
+              current();
+              if (!["merged", "closed"].includes(check.state))
+                throw new Error("A Goal with an open or unchecked PR cannot be forgotten");
+            }
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Human recovery inventory is unavailable");
+            await manager.verifyLegacyGoalForget(sessionId, entry.child, entry.id);
+            if (!pendingIntent) {
+              if (!entry.child) throw new Error("Use normal Clear for this Goal");
+              const report = await manager.humanForgetReport(sessionId, entry.child, entry.id);
+              if (
+                report.state === "legacy" ||
+                (report.state === "readable" &&
+                  report.entries.every((item) =>
+                    item.kind === "created" ? item.status === "recorded" : item.status === "gone",
+                  ))
+              ) {
+                let stopped = false;
+                try {
+                  if (manager.ownsGoalGroup(sessionId, entry.child))
+                    await manager.verifyGoalStopped(sessionId, entry.child, entry.id);
+                  else {
+                    const store = new NativeTaskStore(
+                      path.join(getAgentDir(), "state", "native-tasks-v1"),
+                    );
+                    await store.verifyStopped(
+                      sessionId,
+                      entry.child.taskId,
+                      entry.child.childId,
+                      entry.child.attempt,
+                    );
+                  }
+                  stopped = true;
+                } catch {
+                  /* Refused automatic reconciliation is the reason for this UI. */
+                }
+                current();
+                if (stopped) throw new Error("Normal Clear can handle this Goal; use it instead");
+              }
+            }
+            current();
           },
           async verifyLaunchAbsent(entry) {
             if (

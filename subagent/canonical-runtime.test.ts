@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { TuiWorkerTmux } from "./tui-worker-tmux.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
+import { waitForRootPaneCondition } from "./tui-root-wait.ts";
 
 const exec = promisify(execFile);
 const launcher = process.env.PI_TUI_TEST_PI;
@@ -116,12 +117,34 @@ test(
       const before = await callTuiWorker(manifest, { operation: "status" });
       const names = new TaskNameStore(directory, manifest);
       assert.equal(names.read()?.displayName, "Parser Review");
-      await tmux("send-keys", "-t", manifest.placement!.paneId, "-l", "/name Human Parser Name");
+      const capturePane = () =>
+        tmux("capture-pane", "-p", "-S", "-80", "-t", manifest.placement!.paneId);
+      const terminal = {
+        readPaneStatus: async () => ({ dead: (await backend.inspect(manifest)).dead }),
+        capturePane,
+        readValue: capturePane,
+        timeoutMs: 10000,
+        maxMs: 15000,
+      };
+      // RPC readiness does not prove that the terminal has rendered its editor (#539).
+      await waitForRootPaneCondition({
+        ...terminal,
+        description: "canonical worker terminal editor",
+        isReady: (text) => /mock/i.test(text) && /[─━]{5}/.test(text),
+      });
+      const command = "/name Human Parser Name";
+      await tmux("send-keys", "-t", manifest.placement!.paneId, "-l", command);
+      // Do not submit until the real editor has consumed and displayed the keyboard input.
+      await waitForRootPaneCondition({
+        ...terminal,
+        description: "canonical rename keyboard input",
+        isReady: (text) => text.includes(command),
+      });
       await tmux("send-keys", "-t", manifest.placement!.paneId, "Enter");
       const deadline = Date.now() + 10000;
       while (names.read()?.displayName !== "Human Parser Name" && Date.now() < deadline)
         await pause(50);
-      assert.equal(names.read()?.displayName, "Human Parser Name");
+      assert.equal(names.read()?.displayName, "Human Parser Name", await capturePane());
       while (
         (await tmux("display-message", "-p", "-t", manifest.placement!.paneId, "#{pane_title}")) !==
           "human-parser" &&

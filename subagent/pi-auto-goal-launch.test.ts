@@ -336,6 +336,8 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     resumed.input.piAutoOriginBindings = input.piAutoOriginBindings;
     resumed.input.piAutoStateDirectory = stateDirectory;
     resumed.input.piAutoResumeDraftId = priorDraftId;
+    resumed.input.piAutoPriorResourceRecordPath = join(directory, "pi-auto-goal-resources.json");
+    resumed.input.piAutoPriorManifestPath = join(directory, "pi-auto-goal-manifest.json");
     resumed.input.piAutoResumeRepositoryBindings = state.piAutoGoal!.repositoryBindings;
     process.env.PI_AUTO_STATE_DIR = join(root, "new-current-state");
     delete process.env.AGENTSH_CONFIG;
@@ -346,11 +348,30 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     const resumedState = new TuiWorkerStore(resumedDirectory).readManifest();
     assert.equal(resumedState.piAutoGoal?.stateDirectory, stateDirectory);
     assert.equal(resumedState.piAutoGoal?.resumeDraftId, priorDraftId);
+    assert.equal(
+      resumedState.piAutoGoal?.priorResourceRecordPath,
+      resumed.input.piAutoPriorResourceRecordPath,
+    );
+    assert.equal(resumedState.piAutoGoal?.priorManifestPath, resumed.input.piAutoPriorManifestPath);
     const resumedPrivate = JSON.parse(
       await readFile(resumedManifest.piAutoGoal!.manifestPath, "utf8"),
     );
     assert.equal(resumedPrivate.resume_draft_id, priorDraftId);
     assert.equal(resumedPrivate.system_prompt_file, undefined);
+    const missingPrior = await fakeBackend(repository);
+    missingPrior.input.directory = join(root, "missing-prior-worker");
+    missingPrior.input.assignedGoal.piAutoWorkerBin = wrapper;
+    missingPrior.input.assignedGoal.repos = [repository];
+    missingPrior.input.piAutoOriginBindings = input.piAutoOriginBindings;
+    missingPrior.input.piAutoStateDirectory = stateDirectory;
+    missingPrior.input.piAutoResumeDraftId = priorDraftId;
+    missingPrior.input.piAutoResumeRepositoryBindings = state.piAutoGoal!.repositoryBindings;
+    await assert.rejects(missingPrior.backend.launch(missingPrior.input), /Invalid host-pinned/);
+    assert.equal(
+      missingPrior.calls.some((args) => args[0] === "new-window"),
+      false,
+    );
+
     const movedResume = await fakeBackend(repository);
     movedResume.input.directory = join(root, "moved-resume-worker");
     movedResume.input.assignedGoal.piAutoWorkerBin = wrapper;
@@ -358,6 +379,11 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     movedResume.input.piAutoOriginBindings = input.piAutoOriginBindings;
     movedResume.input.piAutoStateDirectory = stateDirectory;
     movedResume.input.piAutoResumeDraftId = priorDraftId;
+    movedResume.input.piAutoPriorResourceRecordPath = join(
+      directory,
+      "pi-auto-goal-resources.json",
+    );
+    movedResume.input.piAutoPriorManifestPath = join(directory, "pi-auto-goal-manifest.json");
     movedResume.input.piAutoResumeRepositoryBindings = [
       { ...state.piAutoGoal!.repositoryBindings[0]!, baseline_commit: "c".repeat(40) },
     ];

@@ -15,6 +15,7 @@ import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
 import { delegatedGoalStore } from "./delegated-goal-store.ts";
 import { validateSavedGoalControl, type SavedGoalControl } from "./saved-goal-control.ts";
+import { confirmHumanLegacyForget } from "./human-goal-forget.ts";
 import { defaultSavedGoalRepository, validateSavedGoalRepositories } from "./goal/repositories.ts";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { workspaceRepositories } from "./worktree/repositories.js";
@@ -326,6 +327,27 @@ export function createWorkflowService(
         if (!executor.verifyStopped)
           throw new Error("Owned child stop verification is unavailable");
         return executor.verifyStopped(entry);
+      },
+      verifyClearable: async (context) => {
+        const executor = childExecutor();
+        if (!executor.verifyClearable)
+          throw new Error("Clear-only resource verification is unavailable");
+        await executor.verifyClearable(context);
+        current();
+      },
+      verifyLegacyForget: async (entry, pendingIntent) => {
+        const executor = childExecutor();
+        if (!executor.verifyLegacyForget)
+          throw new Error("Human recovery eligibility is unavailable");
+        await executor.verifyLegacyForget(entry, pendingIntent);
+        current();
+      },
+      humanForgetReport: async (entry) => {
+        const executor = childExecutor();
+        if (!executor.humanForgetReport) throw new Error("Human recovery inventory is unavailable");
+        const report = await executor.humanForgetReport(entry);
+        current();
+        return report;
       },
       verifyCleanup: async (entry) => {
         if (entry.child?.backend !== "pi-auto") return;
@@ -1793,6 +1815,110 @@ export function createWorkflowService(
         `(now: ${JSON.stringify(view)}). Check it still applies and call again`,
     );
   }
+  /** UI command only: no saved-tool action or generic workflow mutation exposes this. */
+  async function forgetLegacyGoalFromHumanUi(id: string, caller: ExtensionContext) {
+    current();
+    if (
+      !caller.hasUI ||
+      !caller.isIdle() ||
+      caller.sessionManager.getSessionId() !== sessionId ||
+      caller.cwd !== ctx.cwd ||
+      runtime.activeGoal?.status === "active"
+    )
+      throw new Error("Open legacy recovery in the owning human UI with the current Goal paused");
+    if (operation || toolMutation)
+      throw new Error("Finish the current workflow operation before legacy recovery");
+    const cwd = ctx.cwd;
+    const leaf = caller.sessionManager.getLeafId();
+    const menuGeneration = runtime.menuGeneration;
+    const menuController = runtime.menuController;
+    const fence = {
+      check() {
+        if (
+          closed ||
+          lifetime.signal.aborted ||
+          caller.sessionManager.getSessionId() !== sessionId ||
+          caller.cwd !== cwd ||
+          ctx.cwd !== cwd ||
+          caller.sessionManager.getLeafId() !== leaf ||
+          runtime.menuGeneration !== menuGeneration ||
+          runtime.menuController !== menuController ||
+          menuController.signal.aborted ||
+          !caller.isIdle()
+        )
+          throw new Error("Legacy recovery owner or UI context changed");
+      },
+    };
+    toolMutation = fence;
+    try {
+      const binding = await delegated.previewLegacyForget(sessionId, id);
+      current();
+      const backend = childExecutor();
+      if (!backend.humanForgetReport)
+        throw new Error("Resource check UI is unavailable; reload the updated parent runtime");
+      const entry = findDelegatedEntry(id);
+      if (!entry) throw new Error("Goal changed before the recovery checklist");
+      const report = await backend.humanForgetReport(entry);
+      current();
+      const reportKey = (value: typeof report) =>
+        JSON.stringify([
+          value.state,
+          value.recordPath,
+          value.recordSha256,
+          value.entries.map((item) => [
+            item.sequence,
+            item.kind,
+            item.key,
+            item.resource,
+            item.status,
+            item.detail,
+          ]),
+          value.unverifiedRows ?? [],
+          value.cleanupCommands,
+          value.note,
+        ]);
+      const originalReport = reportKey(report);
+      const authorization = await confirmHumanLegacyForget(binding, caller, {
+        delegatedChild: false,
+        report,
+        prepareCleanup(commands) {
+          fence.check();
+          caller.ui.setEditorText(
+            "Run these exact guarded cleanup commands through normal permissions. " +
+              "Stop if ownership cannot be proved; do not guess sessions or rewrite records.\n" +
+              commands.join("\n"),
+          );
+          caller.ui.notify("Cleanup is ready to submit. No Goal records were changed.", "info");
+        },
+        isCurrent: () =>
+          !closed &&
+          toolMutation === fence &&
+          ctx.cwd === cwd &&
+          caller.sessionManager.getLeafId() === leaf &&
+          runtime.menuGeneration === menuGeneration &&
+          runtime.menuController === menuController &&
+          !menuController.signal.aborted,
+      });
+      if (!authorization) return;
+      current();
+      const freshEntry = findDelegatedEntry(id);
+      if (!freshEntry) throw new Error("Goal changed during recovery confirmation");
+      const freshReport = await backend.humanForgetReport(freshEntry);
+      current();
+      if (reportKey(freshReport) !== originalReport)
+        throw new Error("Resource checks changed. Review the updated checklist before forgetting.");
+      await delegated.forgetLegacyHuman(sessionId, id, binding.expectedRevision, authorization);
+      current();
+      seenSavedRevisions.delete(id);
+      syncSavedPrWatchers();
+      caller.ui.notify(
+        "Forgot the Goal records only. No resources were stopped or removed.",
+        "info",
+      );
+    } finally {
+      if (toolMutation === fence) toolMutation = undefined;
+    }
+  }
   async function manageSavedGoal(
     params: SavedGoalControl,
     caller: ExtensionContext,
@@ -2032,6 +2158,7 @@ export function createWorkflowService(
     serviceEpoch,
     handle,
     manageSavedGoal,
+    forgetLegacyGoalFromHumanUi,
     piAutoCoordinatorEnabled: () => runtime.settings.experimental?.piAutoCoordinator === true,
     hasOperation: () => !!operation || !!toolMutation,
     refreshContext(next: ExtensionContext) {

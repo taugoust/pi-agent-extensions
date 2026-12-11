@@ -150,6 +150,7 @@ import {
 import { requestGoalWorker } from "./goal-rpc.ts";
 import { isPiAutoDraftId, piAutoGoalStatusEnvironment } from "./pi-auto-goal-environment.ts";
 import {
+  validatePiAutoWorkerManifest,
   verifyPiAutoGoalCleanup,
   verifyPiAutoGoalSeal,
   verifyPiAutoGoalStopped,
@@ -158,6 +159,21 @@ import {
   type PiAutoRepositoryBinding,
 } from "./pi-auto-goal-receipt.ts";
 import { parsePrRef, type GoalPr } from "../workflows/goal/prs.ts";
+import {
+  isHumanForgetResourceStatus,
+  validHumanForgetResourceViews,
+  type HumanForgetReport,
+} from "../workflows/human-goal-forget.ts";
+import { isDeepStrictEqual } from "node:util";
+import {
+  readPiAutoClearSnapshot,
+  bindPiAutoResourceReport,
+  runPiAutoClearProof,
+  runPiAutoResourceRecordInspect,
+  runPiAutoResourceReport,
+  unverifiedPiAutoResourceRows,
+  verifyPiAutoClearProof,
+} from "./pi-auto-goal-clear.ts";
 import type { ChildGoalSnapshot } from "./goal-executor.ts";
 import { validateDelegatedGoals, type DelegatedGoalChild } from "../workflows/delegated-goals.ts";
 import { stopWorkerLeftovers } from "../shared/worker-leftovers.ts";
@@ -443,6 +459,64 @@ function runPiAutoGoalStatus(
     );
   });
 }
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
+}
+function runPiAutoGoalResourceInspect(
+  workerExecutable: string,
+  manifestPath: string,
+  sessionId: string,
+  stateDirectory: string,
+): Promise<unknown> {
+  if (
+    !isAbsolute(workerExecutable) ||
+    !workerExecutable.startsWith("/nix/store/") ||
+    realpathSync.native(workerExecutable) !== workerExecutable ||
+    !isAbsolute(manifestPath) ||
+    !isPiAutoDraftId(sessionId)
+  )
+    return Promise.reject(new Error("Pinned Pi Auto resource inspection context is invalid"));
+  const executableStat = lstatSync(workerExecutable);
+  if (!executableStat.isFile() || executableStat.isSymbolicLink() || !(executableStat.mode & 0o111))
+    return Promise.reject(new Error("Pinned Pi Auto worker executable is not immutable"));
+  return new Promise((resolveOutput, reject) => {
+    execFile(
+      workerExecutable,
+      ["--goal-resource-inspect", manifestPath, sessionId],
+      {
+        encoding: "utf8",
+        timeout: PI_AUTO_STATUS_TIMEOUT_MS,
+        maxBuffer: 8 * 1024 * 1024,
+        env: piAutoGoalStatusEnvironment(stateDirectory),
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(
+            new Error(
+              `Pi Auto resource journal inspection failed: ${
+                String(stderr).trim().slice(0, 1000) || error.message
+              }`,
+            ),
+          );
+          return;
+        }
+        try {
+          resolveOutput(JSON.parse(stdout));
+        } catch {
+          reject(new Error("Pi Auto resource inspection returned invalid JSON"));
+        }
+      },
+    );
+  });
+}
 function workerSessionId(sessionFile: string): string | undefined {
   let fd: number;
   try {
@@ -496,6 +570,8 @@ type Spec = {
   /** Exact pinned state and draft continuation for an unfinalized prior Pi Auto draft. */
   piAutoStateDirectory?: string;
   piAutoResumeDraftId?: string;
+  piAutoPriorResourceRecordPath?: string;
+  piAutoPriorManifestPath?: string;
   piAutoResumeRepositoryBindings?: PiAutoRepositoryBinding[];
 };
 type TerminalNotificationFailure = {
@@ -4360,6 +4436,8 @@ export class TuiNativeManager {
                 piAutoOriginBindings: c.spec.hostGoalOrigins,
                 piAutoStateDirectory: c.spec.piAutoStateDirectory,
                 piAutoResumeDraftId: c.spec.piAutoResumeDraftId,
+                piAutoPriorResourceRecordPath: c.spec.piAutoPriorResourceRecordPath,
+                piAutoPriorManifestPath: c.spec.piAutoPriorManifestPath,
                 piAutoResumeRepositoryBindings: c.spec.piAutoResumeRepositoryBindings,
                 worktreeIdentity: c.spec.worktreeInfo?.identity,
                 resumeSessionFile: c.resumeSessionFile,
@@ -5187,6 +5265,8 @@ export class TuiNativeManager {
           ? {
               piAutoStateDirectory: piAutoContinuity.stateDirectory,
               piAutoResumeDraftId: piAutoContinuity.resumeDraftId,
+              piAutoPriorResourceRecordPath: piAutoContinuity.priorResourceRecordPath,
+              piAutoPriorManifestPath: piAutoContinuity.priorManifestPath,
               piAutoResumeRepositoryBindings: piAutoContinuity.repositoryBindings,
             }
           : {}),
@@ -5581,6 +5661,9 @@ export class TuiNativeManager {
       manifestPath,
       workerExecutable: retained.workerExecutable as string,
       stateDirectory: retained.stateDirectory as string,
+      resourceRecordVersion: retained.resourceRecordVersion as 1 | undefined,
+      resourceRecordPath: retained.resourceRecordPath as string | undefined,
+      launcherManifestPath: join(directory, "manifest.json"),
       originBindings: origins,
       resumeDraftId: retained.resumeDraftId as string | undefined,
       expected: {
@@ -5600,6 +5683,41 @@ export class TuiNativeManager {
     );
     return { ...launch, status };
   }
+  private async inspectPiAutoGoalResources(
+    launch: { workerExecutable: string; manifestPath: string; stateDirectory: string },
+    sessionId: string,
+  ) {
+    return await runPiAutoGoalResourceInspect(
+      launch.workerExecutable,
+      launch.manifestPath,
+      sessionId,
+      launch.stateDirectory,
+    );
+  }
+  /** Narrow diagnostic runner seams. Resume keeps its receipt-gated inspector above. */
+  private piAutoHumanForgetWorkerSha256(executable: string): string {
+    return createHash("sha256").update(readFileSync(executable)).digest("hex");
+  }
+  private async runPiAutoHumanForgetReport(
+    executable: string,
+    manifestPath: string,
+    stateDirectory: string,
+  ) {
+    return await runPiAutoResourceReport(executable, manifestPath, stateDirectory);
+  }
+  private async inspectPiAutoHumanForgetRecord(
+    executable: string,
+    manifestPath: string,
+    sessionId: string,
+    stateDirectory: string,
+  ) {
+    return await runPiAutoResourceRecordInspect(
+      executable,
+      manifestPath,
+      sessionId,
+      stateDirectory,
+    );
+  }
   async preparePiAutoGoalResume(
     owner: string,
     child: DelegatedGoalChild,
@@ -5610,6 +5728,8 @@ export class TuiNativeManager {
         stateDirectory: string;
         resumeDraftId: string;
         repositoryBindings: PiAutoRepositoryBinding[];
+        priorResourceRecordPath: string;
+        priorManifestPath: string;
       }
     | undefined
   > {
@@ -5625,6 +5745,8 @@ export class TuiNativeManager {
         stateDirectory: string;
         resumeDraftId: string;
         repositoryBindings: PiAutoRepositoryBinding[];
+        priorResourceRecordPath: string;
+        priorManifestPath: string;
       }
     | undefined
   > {
@@ -5667,6 +5789,47 @@ export class TuiNativeManager {
     }
     const resumeDraftId = verifyPiAutoUnappliedDraft(status, sealed);
     if (
+      launch.resourceRecordVersion !== 1 ||
+      typeof launch.resourceRecordPath !== "string" ||
+      !isAbsolute(launch.resourceRecordPath) ||
+      resolve(launch.resourceRecordPath) !== launch.resourceRecordPath ||
+      dirname(launch.resourceRecordPath) !== launch.expected.workerDirectory ||
+      basename(launch.resourceRecordPath) !== "pi-auto-goal-resources.json"
+    )
+      throw new Error(
+        "This older Pi Auto Goal has no complete resource journal. Automatic Resume is refused. " +
+          "Use normal human recovery without backfilling the journal.",
+      );
+    const journal = (await this.inspectPiAutoGoalResources(launch, resumeDraftId)) as any;
+    const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const selectedIdentity = launch.binding.identity;
+    if (
+      !journal ||
+      journal.schema_version !== 1 ||
+      journal.kind !== "pi-auto-goal-resource-record" ||
+      journal.entry_id !== entryId ||
+      journal.session_id !== resumeDraftId ||
+      journal.owner_uid !== process.getuid?.() ||
+      journal.owner_boot_id !== bootId ||
+      journal.identity?.sessionId !== selectedIdentity.sessionId ||
+      journal.identity?.runtimeId !== selectedIdentity.runtimeId ||
+      journal.identity?.taskId !== selectedIdentity.taskId ||
+      journal.identity?.childId !== selectedIdentity.childId ||
+      journal.identity?.jobId !== selectedIdentity.jobId ||
+      journal.identity?.attempt !== selectedIdentity.attempt ||
+      journal.identity?.workerEpoch !== selectedIdentity.workerEpoch ||
+      journal.manifest?.path !== launch.manifestPath ||
+      journal.launcher?.path !== launch.launcherManifestPath ||
+      !/^[a-f0-9]{64}$/.test(journal.header_digest ?? "") ||
+      !Number.isSafeInteger(journal.sequence) ||
+      !Array.isArray(journal.resources) ||
+      journal.resources.length !== journal.sequence ||
+      JSON.stringify(journal.repos) !== JSON.stringify((launch.manifest as any).repos) ||
+      canonicalJson(journal.origin_bindings) !== canonicalJson(launch.originBindings) ||
+      canonicalJson(journal.repository_bindings) !== canonicalJson(launch.expected.repositories)
+    )
+      throw new Error("Pi Auto resource journal does not authenticate the exact retained Draft");
+    if (
       currentBindings.some(
         (binding, index) =>
           binding.baseline_commit !== launch.expected.repositories[index]?.baseline_commit,
@@ -5679,6 +5842,8 @@ export class TuiNativeManager {
       stateDirectory: launch.stateDirectory,
       resumeDraftId,
       repositoryBindings: launch.expected.repositories,
+      priorResourceRecordPath: launch.resourceRecordPath,
+      priorManifestPath: launch.manifestPath,
     };
   }
   async waitPiAutoGoalExit(
@@ -5862,6 +6027,254 @@ export class TuiNativeManager {
         "Host forge verification did not bind the PR head to the applied result commit",
       );
   }
+  /** Fresh clear-only authority; never reused by normal stop or launch reconciliation. */
+  async verifyGoalClearable(
+    owner: string,
+    context: import("../workflows/delegated-goals.ts").DelegatedGoalClearVerification,
+  ) {
+    const { entry, child, intent, entryRevision } = context;
+    if (
+      !child ||
+      child.backend !== "pi-auto" ||
+      entryRevision !== entry.revision ||
+      entry.status === "active" ||
+      intent.entryId !== entry.id ||
+      intent.action !== "goals.start" ||
+      typeof intent.requestId !== "string" ||
+      !intent.requestId ||
+      typeof intent.writerEpoch !== "string" ||
+      !intent.writerEpoch ||
+      !Number.isSafeInteger(intent.expectedEntryRevision) ||
+      intent.expectedEntryRevision < 1 ||
+      intent.expectedEntryRevision > entryRevision ||
+      intent.previousChild !== null ||
+      !isDeepStrictEqual(child, entry.child)
+    )
+      throw new Error("Clear-only verification requires the exact failed pi-auto attempt");
+    const { c, m } = this.goalManifest(owner, child, entry.id, true);
+    const recordPath = join(dirname(m.controlSocket), "pi-auto-goal-resources.json");
+    if (m.piAutoGoal?.resourceRecordVersion !== 1 || m.piAutoGoal.resourceRecordPath !== recordPath)
+      throw new Error(
+        `Automatic cleanup cannot be proved. A human can use /goal forget ${entry.id}`,
+      );
+    await this.verifyGoalHostStopped(owner, child, entry.id, c, m);
+    await this.verifyPiAutoHostCleanup(owner, child, entry.id);
+    const launch = this.piAutoGoalState(owner, child, entry.id);
+    validatePiAutoWorkerManifest(
+      launch.manifest,
+      launch.binding.identity,
+      entry.id,
+      launch.expected,
+    );
+    const nonce = randomBytes(16).toString("hex");
+    const proof = await runPiAutoClearProof(
+      launch.workerExecutable,
+      launch.manifestPath,
+      launch.stateDirectory,
+      nonce,
+    );
+    const manifest = readPiAutoClearSnapshot(launch.manifestPath);
+    const launcherPath = join(dirname(m.controlSocket), "manifest.json");
+    const launcher = readPiAutoClearSnapshot(launcherPath);
+    const record = readPiAutoClearSnapshot(recordPath);
+    const abortPath = join(dirname(m.controlSocket), "launch-abort");
+    const abort = readPiAutoClearSnapshot(abortPath);
+    if (
+      abort.bytes.toString("utf8") !== "abort\n" ||
+      typeof process.getuid !== "function" ||
+      !isDeepStrictEqual(JSON.parse(manifest.bytes.toString("utf8")), launch.manifest) ||
+      !isDeepStrictEqual(JSON.parse(launcher.bytes.toString("utf8")), m)
+    )
+      throw new Error("Retained launch changed during clear verification");
+    const tracked = m.piAutoGoal as typeof m.piAutoGoal & {
+      priorResourceRecordPath?: string;
+      priorManifestPath?: string;
+    };
+    verifyPiAutoClearProof(proof, {
+      nonce,
+      entryId: entry.id,
+      identity: launch.binding.identity,
+      manifest: { path: launch.manifestPath, sha256: manifest.sha256 },
+      launcher: { path: launcherPath, sha256: launcher.sha256 },
+      worker: {
+        path: launch.workerExecutable,
+        sha256: createHash("sha256").update(readFileSync(launch.workerExecutable)).digest("hex"),
+      },
+      record: {
+        path: recordPath,
+        sha256: record.sha256,
+        document: JSON.parse(record.bytes.toString("utf8")),
+      },
+      launchAbort: { path: abortPath, sha256: abort.sha256 },
+      uid: process.getuid(),
+      bootId: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+      stateDirectory: launch.stateDirectory,
+      priorRecordPath: tracked?.priorResourceRecordPath,
+      priorManifestPath: tracked?.priorManifestPath,
+      repositories: launch.expected.repositories,
+      origins: launch.originBindings,
+    });
+    this.goalManifest(owner, child, entry.id, true);
+    await this.verifyPiAutoHostCleanup(owner, child, entry.id);
+  }
+  /** Read-only diagnostics for the human UI. Never an automatic absence certificate. */
+  async humanForgetReport(
+    owner: string,
+    child: DelegatedGoalChild | null,
+    entryId: string,
+  ): Promise<HumanForgetReport> {
+    if (!this.lifecycleContext(owner, undefined, false))
+      throw new Error("Managed Goal owner context changed");
+    const legacy = (): HumanForgetReport => ({
+      state: "legacy",
+      entries: [],
+      cleanupCommands: [],
+      note: "No complete allocation record is available; cleanup cannot be proved automatically.",
+    });
+    if (!child || child.backend !== "pi-auto") return legacy();
+    let recordPath: string | undefined;
+    try {
+      const { m } = this.goalManifest(owner, child, entryId, true);
+      if (!m.piAutoGoal) return legacy();
+      const tracked = m.piAutoGoal;
+      if (
+        !Object.hasOwn(tracked, "resourceRecordVersion") &&
+        !Object.hasOwn(tracked, "resourceRecordPath")
+      )
+        return legacy();
+      recordPath = join(dirname(m.controlSocket), "pi-auto-goal-resources.json");
+      if (tracked.resourceRecordVersion !== 1 || tracked.resourceRecordPath !== recordPath)
+        throw new Error("Resource record marker is invalid");
+      const binding = managedGoalBinding(m);
+      const launcherPath = join(dirname(m.controlSocket), "manifest.json");
+      const manifestSnapshot = readPiAutoClearSnapshot(tracked.manifestPath);
+      const launcherSnapshot = readPiAutoClearSnapshot(launcherPath);
+      const recordSnapshot = readPiAutoClearSnapshot(recordPath);
+      const manifestDocument = JSON.parse(manifestSnapshot.bytes.toString("utf8"));
+      const launcherDocument = JSON.parse(launcherSnapshot.bytes.toString("utf8"));
+      if (
+        !isDeepStrictEqual(
+          manifestDocument,
+          this.piAutoGoalState(owner, child, entryId).manifest,
+        ) ||
+        !isDeepStrictEqual(launcherDocument, m)
+      )
+        throw new Error("Retained launch changed during resource inspection");
+      const value: any = await this.runPiAutoHumanForgetReport(
+        tracked.workerExecutable,
+        tracked.manifestPath,
+        tracked.stateDirectory,
+      );
+      let retainedSessionId: unknown;
+      try {
+        retainedSessionId = JSON.parse(recordSnapshot.bytes.toString("utf8"))?.session_id;
+      } catch {
+        throw new Error("Retained resource record header is not readable");
+      }
+      if (typeof retainedSessionId !== "string")
+        throw new Error("Retained resource record has no session identity");
+      const inspected = await this.inspectPiAutoHumanForgetRecord(
+        tracked.workerExecutable,
+        tracked.manifestPath,
+        retainedSessionId,
+        tracked.stateDirectory,
+      );
+      const entries = bindPiAutoResourceReport(value, {
+        record: { path: recordPath, ...recordSnapshot },
+        inspected,
+        sessionId: retainedSessionId,
+        manifest: {
+          path: tracked.manifestPath,
+          ...manifestSnapshot,
+          document: manifestDocument,
+        },
+        launcher: { path: launcherPath, ...launcherSnapshot, document: launcherDocument },
+        entryId,
+        identity: binding.identity,
+        uid: process.getuid?.() ?? -1,
+        worker: {
+          path: tracked.workerExecutable,
+          sha256: this.piAutoHumanForgetWorkerSha256(tracked.workerExecutable),
+        },
+        bootId: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+      });
+      const manifestAfter = readPiAutoClearSnapshot(tracked.manifestPath);
+      const launcherAfter = readPiAutoClearSnapshot(launcherPath);
+      const recordAfter = readPiAutoClearSnapshot(recordPath);
+      if (
+        manifestAfter.sha256 !== manifestSnapshot.sha256 ||
+        launcherAfter.sha256 !== launcherSnapshot.sha256 ||
+        recordAfter.sha256 !== recordSnapshot.sha256
+      )
+        throw new Error("Retained snapshot changed during resource inspection");
+      // The generic wrapped header and every row were bound above to the same
+      // Go-inspected snapshots. Do not reinterpret it as Go's flat CLI report.
+      const views = entries.map((item: any, index: number) => {
+        if (
+          item.sequence !== index + 1 ||
+          typeof item.kind !== "string" ||
+          typeof item.key !== "string" ||
+          !item.key ||
+          !item.resource ||
+          typeof item.resource !== "object" ||
+          Array.isArray(item.resource) ||
+          !isHumanForgetResourceStatus(item.kind, item.status) ||
+          (item.detail !== undefined && typeof item.detail !== "string")
+        )
+          throw new Error("Resource check entry does not match its reservation");
+        return {
+          sequence: item.sequence,
+          kind: item.kind,
+          key: item.key,
+          resource: item.resource,
+          status: item.status,
+          ...(typeof item.detail === "string" ? { detail: item.detail } : {}),
+        };
+      });
+      if (!validHumanForgetResourceViews(views))
+        throw new Error("Resource check inventory has invalid completion linkage");
+      const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+      return {
+        state: "readable",
+        recordPath,
+        recordSha256: value.record.sha256,
+        entries: views,
+        cleanupCommands: views.some((item: any) => item.status === "present")
+          ? [`${quote(tracked.workerExecutable)} --goal-repair ${quote(tracked.manifestPath)}`]
+          : [],
+        note: "Current checks are not cleanup proof. Review before acting.",
+      };
+    } catch {
+      let unverifiedRows: unknown[] = [];
+      if (recordPath) {
+        try {
+          unverifiedRows = unverifiedPiAutoResourceRows(readPiAutoClearSnapshot(recordPath).bytes);
+        } catch {
+          // Preserve an empty list only when no snapshot rows can safely be extracted.
+        }
+      }
+      return {
+        state: "unverified",
+        ...(recordPath ? { recordPath } : {}),
+        entries: [],
+        unverifiedRows,
+        cleanupCommands: [],
+        note:
+          "The pinned Go inspection and retained snapshot could not be bound. " +
+          "Every displayed row is unverified. Report this bug with the Goal ID and record path; " +
+          "do not include credentials.",
+      };
+    }
+  }
+  /** Owner check only for explicit human disposition, never cleanup or stop proof.
+   * Registry/UI additionally require non-active state, no open PR and refused reconciliation.
+   * Missing/corrupt resource records cannot disable this human-only escape hatch.
+   */
+  async verifyLegacyGoalForget(owner: string, _child: DelegatedGoalChild | null, entryId: string) {
+    if (!this.lifecycleContext(owner, undefined, false))
+      throw new Error("Managed Goal owner context changed");
+    if (!entryId) throw new Error("Human Forget requires the exact saved Goal");
+  }
   async verifyGoalStopped(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
     if (child.backend === "pi-auto") {
@@ -5875,6 +6288,20 @@ export class TuiNativeManager {
           launch.expected,
         );
       } catch (error) {
+        const legacy =
+          m.piAutoGoal &&
+          !Object.hasOwn(m.piAutoGoal, "resourceRecordVersion") &&
+          !Object.hasOwn(m.piAutoGoal, "resourceRecordPath");
+        if (legacy)
+          throw new Error(
+            "Pi cannot prove cleanup for this older Goal: it has no complete resource record. " +
+              "Keep it blocked; a dead host worker is not VM cleanup proof.\n" +
+              `Human-only next step: /goal forget ${entryId}\n` +
+              "Review its resource checklist. Forgetting removes only Goal records, " +
+              "never resources or cleanup obligations.\n" +
+              `Backend detail: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
         const worker = m.piAutoGoal?.workerExecutable ?? child.piAutoWorkerBin;
         const manifest = m.piAutoGoal?.manifestPath;
         const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -5890,7 +6317,8 @@ export class TuiNativeManager {
             "Keep this Goal blocked and preserve its recovery records if repair cannot " +
             "authenticate the exact attempt. Do not rewrite session identity or infer cleanup " +
             "from missing files.\n" +
-            `Backend proof: ${error instanceof Error ? error.message : String(error)}`,
+            `Backend proof: ${error instanceof Error ? error.message : String(error)}\n` +
+            "Normal Clear checks the recorded resources; it does not assume cleanup.",
           { cause: error },
         );
       }
@@ -8177,6 +8605,7 @@ export class TuiNativeManager {
         return response(c?.error ? `Worker failed: ${c.error}` : "Result not ready. Use wait.", {
           operation: op,
           job_id: g.id,
+          failed: c?.state === "failed" || (!!c && verificationFailedForDelivery(c)),
         });
       const raw = readPrivateJson(c.report) as any;
       if (retainedResult || c.reaped)

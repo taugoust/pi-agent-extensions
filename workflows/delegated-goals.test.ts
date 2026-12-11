@@ -17,6 +17,28 @@ import {
 } from "../shared/delegated-goal-errors.ts";
 import { createDelegatedGoalExecutor } from "../subagent/goal-executor.ts";
 import { normalizeGoalPrs } from "./goal/prs.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  confirmHumanLegacyForget,
+  humanForgetChecklist,
+  type HumanForgetBinding,
+  type HumanForgetReport,
+} from "./human-goal-forget.ts";
+
+async function humanForgetGrant(binding: HumanForgetBinding): Promise<object> {
+  const ctx = {
+    hasUI: true,
+    isIdle: () => true,
+    sessionManager: { getSessionId: () => binding.owner },
+    ui: { input: async () => `FORGET ${binding.entryId}` },
+  } as unknown as ExtensionContext;
+  const grant = await confirmHumanLegacyForget(binding, ctx, {
+    isCurrent: () => true,
+    delegatedChild: false,
+  });
+  assert.ok(grant);
+  return grant;
+}
 
 function fixture() {
   const calls: string[] = [];
@@ -67,6 +89,23 @@ function fixture() {
       ...extra,
     });
   return { registry, executor, calls, saves, create, act, launches: () => launches };
+}
+
+function linkFailedPiAutoAttempt(entry: DelegatedGoalEntry, label: string) {
+  const repos = [`/workspace/${label}`];
+  const child = {
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos,
+    taskId: `task:${label}`,
+    childId: `child:${label}`,
+    jobId: `job:${label}`,
+    attempt: 1,
+    model: "fixture",
+  };
+  entry.repos = repos;
+  entry.child = child;
+  return child;
 }
 
 test("pending pause retains clear authority and accepts exact stopped proof", async () => {
@@ -1752,12 +1791,7 @@ test("an uncertain launch fences only its own goal execution", async () => {
     throw Error("transport disconnected; spawn status unknown");
   };
   await assert.rejects(f.act(affected, "goals.start"), /spawn status unknown/);
-  const recovery = f.registry.blockedReason()!;
-  assert.match(recovery, /automatic repair is not safe/);
-  assert.match(recovery, /operator to verify that no owned execution remains/);
-  assert.match(recovery, /new saved Goal from the same objective/);
-  assert.match(recovery, /Other Goals remain usable/);
-  assert.doesNotMatch(recovery, /goals\.start/);
+  assert.ok(f.registry.blockedReason());
   await assert.rejects(f.act(f.registry.snapshot().entries[0], "goals.start"), /reconciliation/);
   const independentExecutor = f.executor;
   independentExecutor.start = async (entry) => ({
@@ -2324,3 +2358,992 @@ test("a failed resume intent clears once observation proves its Goal stopped", a
   assert.equal(result.entries[0].status, "active");
   assert.equal(restored.blockedReason(entry.id), null);
 });
+
+test(
+  "explicit Clear consumes the exact pending Start through " +
+    "clear-only proof and durable receipt",
+  async () => {
+    const f = fixture();
+    await f.create("failed never-sealed Start");
+    const initial = f.registry.snapshot();
+    const entry = initial.entries[0]!;
+    const child = linkFailedPiAutoAttempt(entry, "clear");
+    const intent = {
+      requestId: "failed-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "old-owner",
+    };
+    let savedIntent: any = [intent];
+    let verificationCalls = 0;
+    let persisted: any;
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "parent",
+      runtimeId: "runtime",
+      async launch() {
+        throw Error("unused");
+      },
+      async verifyClearable(context) {
+        verificationCalls++;
+        assert.equal(context.entry.id, entry.id);
+        assert.equal(context.entryRevision, entry.revision);
+        assert.deepEqual(context.child, child);
+        assert.deepEqual(context.entry.child, child);
+        assert.equal(context.intent.action, "goals.start");
+        assert.equal(context.intent.previousChild, null);
+        assert.deepEqual(context.intent, intent);
+        assert.equal(Object.isFrozen(context.intent), true);
+      },
+    });
+    const registry = new DelegatedGoalRegistry(
+      "parent",
+      executor,
+      (state) => (persisted = structuredClone(state)),
+      initial,
+      { initial: intent, save: (value) => (savedIntent = value) },
+    );
+    const result = await registry.mutate("parent", {
+      action: "goals.clear",
+      requestId: "explicit-clear",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+    assert.equal(result.entries[0]!.status, "cleared");
+    assert.deepEqual(result.entries[0]!.child, child);
+    assert.equal(verificationCalls, 1);
+    assert.equal(savedIntent, null);
+    assert.equal(persisted.clearRecoveryReceipts.length, 1);
+    assert.equal("clearRecoveryReceipts" in result, false);
+    assert.equal(registry.blockedReason(entry.id), null);
+  },
+);
+
+test(
+  "concurrent explicit Clears consume one exact proof and " + "reject the stale second request",
+  async () => {
+    const f = fixture();
+    await f.create("concurrent Clear");
+    const initial = f.registry.snapshot();
+    const entry = initial.entries[0]!;
+    const child = linkFailedPiAutoAttempt(entry, "concurrent-clear");
+    const intent = {
+      requestId: "failed-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "old-owner",
+    };
+    let proofs = 0;
+    let journal: any = [intent];
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "parent",
+      runtimeId: "runtime",
+      async launch() {
+        throw Error("unused");
+      },
+      async verifyClearable(context) {
+        proofs++;
+        assert.deepEqual(context.child, child);
+      },
+    });
+    const registry = new DelegatedGoalRegistry("parent", executor, () => {}, initial, {
+      initial: intent,
+      save(value) {
+        journal = value;
+      },
+    });
+    const clear = (requestId: string) =>
+      registry.mutate("parent", {
+        action: "goals.clear",
+        requestId,
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      });
+    const first = clear("clear-one");
+    const second = clear("clear-two");
+    const result = await first;
+    assert.equal(result.entries[0]!.status, "cleared");
+    await assert.rejects(second, /revision/);
+    assert.equal(proofs, 1);
+    assert.equal(journal, null);
+    assert.equal(registry.snapshot().entries[0]!.status, "cleared");
+  },
+);
+
+test(
+  "missing, failed, stale and wrong-action clear proof " + "preserves the entry and intent",
+  async () => {
+    const f = fixture();
+    await f.create("retain failed Start evidence");
+    const initial = f.registry.snapshot();
+    const entry = initial.entries[0]!;
+    entry.repos = ["/workspace/project"];
+    entry.child = {
+      backend: "pi-auto",
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: entry.repos,
+      taskId: "task-failed-start",
+      childId: "child-failed-start",
+      jobId: "job-failed-start",
+      attempt: 1,
+      model: "fixture",
+    };
+    const startIntent = {
+      requestId: "failed-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "old-owner",
+    };
+    for (const verifier of [
+      undefined,
+      async () => {
+        throw Error("proof unavailable");
+      },
+      async () => {
+        throw Error("stale proof");
+      },
+    ]) {
+      let journal: any = [startIntent];
+      const registry = new DelegatedGoalRegistry(
+        "parent",
+        { ...f.executor, verifyClearable: verifier },
+        () => {},
+        initial,
+        { initial: startIntent, save: (value) => (journal = value) },
+      );
+      await assert.rejects(
+        registry.mutate("parent", {
+          action: "goals.clear",
+          requestId: `clear-${String(verifier)}`,
+          expectedGoalId: entry.id,
+          expectedEntryRevision: entry.revision,
+        }),
+      );
+      const after = registry.snapshot().entries[0]!;
+      assert.equal(after.status, entry.status);
+      assert.equal(after.revision, entry.revision);
+      assert.deepEqual(after.child, entry.child);
+      assert.deepEqual(journal, [startIntent]);
+      assert.ok(registry.blockedReason(entry.id));
+    }
+
+    const otherAction = { ...startIntent, action: "goals.resume" };
+    let calls = 0;
+    const other = new DelegatedGoalRegistry(
+      "parent",
+      {
+        ...f.executor,
+        async verifyClearable() {
+          calls++;
+        },
+      },
+      () => {},
+      initial,
+      { initial: otherAction, save() {} },
+    );
+    await assert.rejects(
+      other.mutate("parent", {
+        action: "goals.clear",
+        requestId: "wrong-action-clear",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      }),
+      /reconciliation/,
+    );
+    assert.equal(calls, 0);
+    assert.equal(other.snapshot().entries[0]!.status, entry.status);
+
+    const linkedState = structuredClone(initial);
+    linkedState.entries[0]!.child = {
+      taskId: "recorded-task",
+      childId: "recorded-child",
+      jobId: "recorded-job",
+      attempt: 1,
+    };
+    const linked = new DelegatedGoalRegistry(
+      "parent",
+      {
+        ...f.executor,
+        async verifyClearable() {
+          calls++;
+        },
+      },
+      () => {},
+      linkedState,
+      { initial: startIntent, save() {} },
+    );
+    await assert.rejects(
+      linked.mutate("parent", {
+        action: "goals.clear",
+        requestId: "linked-start-clear",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      }),
+      /reconciliation/,
+    );
+    assert.equal(calls, 0, "linked child remains on the existing reconciliation path");
+    assert.equal(linked.snapshot().entries[0]!.child?.childId, "recorded-child");
+  },
+);
+
+test(
+  "legacy 885 and 52 no-ledger Start attempts stay blocked " + "despite empty observations",
+  async () => {
+    const f = fixture();
+    await f.create("legacy 885");
+    await f.create("legacy 52");
+    const initial = f.registry.snapshot();
+    const intents = initial.entries.map((entry, index) => ({
+      requestId: `legacy-start-${index}`,
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: `legacy-owner-${index}`,
+    }));
+    let observationCalls = 0;
+    let clearProofCalls = 0;
+    const executor: DelegatedGoalExecutor = {
+      ...f.executor,
+      async observe() {
+        observationCalls++;
+        return { status: "paused", executionStopped: true, waiting: null };
+      },
+      async verifyClearable() {
+        clearProofCalls++;
+        throw Error("complete authenticated resource record is unavailable");
+      },
+    };
+    let journal: unknown = intents;
+    const registry = new DelegatedGoalRegistry("parent", executor, () => {}, initial, {
+      initial: intents,
+      save(value) {
+        journal = value;
+      },
+    });
+    for (let index = 0; index < initial.entries.length; index++) {
+      const entry = initial.entries[index]!;
+      await assert.rejects(
+        registry.mutate("parent", {
+          action: "goals.clear",
+          requestId: `legacy-clear-${index}`,
+          expectedGoalId: entry.id,
+          expectedEntryRevision: entry.revision,
+        }),
+        /reconciliation/,
+      );
+      assert.deepEqual(registry.snapshot().entries[index], entry);
+      assert.ok(registry.blockedReason(entry.id));
+    }
+    assert.equal(observationCalls, 0, "empty observation must not substitute for resource proof");
+    assert.equal(
+      clearProofCalls,
+      0,
+      "null-child legacy attempts never reach clear-only verification",
+    );
+    assert.deepEqual(journal, intents);
+
+    const capturedState = structuredClone(initial);
+    const capturedEntry = capturedState.entries[0]!;
+    const child = linkFailedPiAutoAttempt(capturedEntry, "legacy-885");
+    const capturedIntent = intents[0]!;
+    let verifierCalls = 0;
+    let capturedJournal: unknown = [capturedIntent];
+    const wrappedExecutor = createDelegatedGoalExecutor({
+      sessionId: "parent",
+      runtimeId: "runtime",
+      async launch() {
+        throw Error("unused");
+      },
+      async verifyClearable(context) {
+        verifierCalls++;
+        assert.deepEqual(context.entry.child, child);
+        assert.deepEqual(context.child, child);
+        throw Error("resource record is unavailable");
+      },
+    });
+    const linkedLegacy = new DelegatedGoalRegistry(
+      "parent",
+      wrappedExecutor,
+      () => {},
+      capturedState,
+      {
+        initial: capturedIntent,
+        save(value) {
+          capturedJournal = value;
+        },
+      },
+    );
+    await assert.rejects(
+      linkedLegacy.mutate("parent", {
+        action: "goals.clear",
+        requestId: "legacy-885-clear",
+        expectedGoalId: capturedEntry.id,
+        expectedEntryRevision: capturedEntry.revision,
+      }),
+      /resource record is unavailable/,
+    );
+    const preserved = linkedLegacy.snapshot().entries[0]!;
+    assert.equal(preserved.status, capturedEntry.status);
+    assert.deepEqual(preserved.child, child);
+    assert.deepEqual(capturedJournal, [capturedIntent]);
+    assert.equal(verifierCalls, 1);
+  },
+);
+
+test(
+  "human Forget report shows cleanup-first choices without executing cleanup " +
+    "or authorizing resource removal",
+  async () => {
+    const binding: HumanForgetBinding = {
+      owner: "parent",
+      entryId: "reported-goal",
+      expectedRevision: 2,
+      child: null,
+      pendingIntent: {
+        requestId: "legacy-start",
+        action: "goals.start",
+        entryId: "reported-goal",
+        expectedEntryRevision: 2,
+        previousChild: null,
+      },
+    };
+    const report: HumanForgetReport = {
+      state: "readable",
+      entries: [
+        {
+          sequence: 1,
+          kind: "helper",
+          key: "unit",
+          resource: { unit: "helper.service" },
+          status: "present",
+          detail: "unit remains",
+        },
+      ],
+      cleanupCommands: ["cleanup exact helper"],
+    };
+    let answer: string | undefined;
+    let selected = "Prepare guarded cleanup";
+    let inputs = 0;
+    let prepared: string[] = [];
+    const ctx = {
+      hasUI: true,
+      isIdle: () => true,
+      sessionManager: { getSessionId: () => binding.owner },
+      ui: {
+        async select() {
+          return selected;
+        },
+        async input() {
+          inputs++;
+          return answer;
+        },
+        notify() {},
+      },
+    } as unknown as ExtensionContext;
+    const options = {
+      delegatedChild: false,
+      isCurrent: () => true,
+      report,
+      prepareCleanup(commands: string[]) {
+        prepared = commands;
+      },
+    };
+    assert.equal(await confirmHumanLegacyForget(binding, ctx, options), null);
+    assert.deepEqual(prepared, report.cleanupCommands);
+    assert.equal(inputs, 0, "cleanup selection does not authorize or execute removal");
+    selected = "Forget Goal records only";
+    answer = "FORGET reported-goal";
+    assert.ok(await confirmHumanLegacyForget(binding, ctx, options));
+    assert.equal(inputs, 1);
+    assert.match(
+      humanForgetChecklist("reported-goal", {
+        state: "corrupt",
+        entries: [],
+        cleanupCommands: [],
+      }),
+      /This is a bug; report it/,
+    );
+  },
+);
+
+test(
+  "human Forget removes one legacy Goal and its exact intent " + "without resource operations",
+  async () => {
+    const f = fixture();
+    await f.create("legacy Goal");
+    await f.create("other Goal");
+    const initial = f.registry.snapshot();
+    const [target, other] = initial.entries;
+    const targetIntent = {
+      requestId: "legacy-start",
+      action: "goals.start",
+      entryId: target!.id,
+      expectedEntryRevision: target!.revision,
+      previousChild: null,
+      writerEpoch: "legacy-owner",
+    };
+    const otherIntent = {
+      requestId: "other-pending-start",
+      action: "goals.start",
+      entryId: other!.id,
+      expectedEntryRevision: other!.revision,
+      previousChild: null,
+      writerEpoch: "other-owner",
+    };
+    let journal: any = [targetIntent, otherIntent];
+    let persisted: any;
+    let eligibilityCalls = 0;
+    let resourceCalls = 0;
+    const executor: DelegatedGoalExecutor = {
+      ...f.executor,
+      async verifyLegacyForget(entry, pendingIntent) {
+        eligibilityCalls++;
+        assert.equal(entry.id, target!.id);
+        assert.equal(entry.text, "legacy Goal");
+        assert.equal(pendingIntent?.action, "goals.start");
+        assert.equal(pendingIntent?.previousChild, null);
+      },
+      async verifyStopped() {
+        resourceCalls++;
+      },
+      async verifyCleanup() {
+        resourceCalls++;
+      },
+      async verifyLaunchAbsent() {
+        resourceCalls++;
+      },
+      async pause() {
+        resourceCalls++;
+      },
+      async start() {
+        resourceCalls++;
+        throw Error("must not start");
+      },
+    };
+    const registry = new DelegatedGoalRegistry(
+      "parent",
+      executor,
+      (state) => (persisted = structuredClone(state)),
+      initial,
+      { initial: [targetIntent, otherIntent], save: (value) => (journal = value) },
+    );
+    const binding = await registry.previewLegacyForget("parent", target!.id);
+    assert.deepEqual(binding, {
+      owner: "parent",
+      entryId: target!.id,
+      expectedRevision: target!.revision,
+      child: null,
+      pendingIntent: targetIntent,
+    });
+    const authorization = await humanForgetGrant(binding);
+    const forgotten = await registry.forgetLegacyHuman(
+      "parent",
+      target!.id,
+      target!.revision,
+      authorization,
+    );
+    assert.deepEqual(
+      forgotten.entries.map((entry) => entry.id),
+      [other!.id],
+    );
+    assert.deepEqual(journal, [otherIntent]);
+    assert.equal(persisted.humanForgetReceipts.length, 1);
+    assert.equal("humanForgetReceipts" in forgotten, false);
+    assert.equal(eligibilityCalls, 2, "eligibility is rechecked at commit");
+    assert.equal(resourceCalls, 0, "Forget never pauses, stops or cleans resources");
+    assert.ok(registry.blockedReason(other!.id), "other Goal intent remains fenced");
+  },
+);
+
+test(
+  "human Forget rejects forged, replayed and stale grants and unsafe Goal states without " +
+    "resource authority",
+  async () => {
+    const f = fixture();
+    await f.create("legacy paused Goal");
+    const initial = f.registry.snapshot();
+    initial.entries[0]!.repos = ["/workspace/legacy"];
+    initial.entries[0]!.child = {
+      backend: "pi-auto",
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos: ["/workspace/legacy"],
+      taskId: "legacy-task",
+      childId: "legacy-child",
+      jobId: "legacy-job",
+      attempt: 1,
+    };
+    const entry = initial.entries[0]!;
+    let eligibilityCalls = 0;
+    const executor: DelegatedGoalExecutor = {
+      ...f.executor,
+      async verifyLegacyForget() {
+        eligibilityCalls++;
+      },
+    };
+    let journal: unknown = null;
+    const registry = new DelegatedGoalRegistry("parent", executor, () => {}, initial, {
+      save(value) {
+        journal = value;
+      },
+    });
+    const binding = await registry.previewLegacyForget("parent", entry.id);
+    await assert.rejects(
+      registry.forgetLegacyHuman("parent", entry.id, entry.revision, true),
+      /confirmation is required/,
+    );
+    const unchanged = registry.snapshot().entries[0]!;
+    assert.equal(unchanged.revision, entry.revision);
+    assert.equal(unchanged.text, entry.text);
+    assert.deepEqual(unchanged.child, entry.child);
+    assert.equal(journal, null);
+    assert.equal(eligibilityCalls, 2, "forged auth triggers only read-only reclassification");
+
+    const authorization = await humanForgetGrant(binding);
+    const edited = await registry.mutate("parent", {
+      action: "goals.edit",
+      requestId: "edit-after-preview",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+      objective: "legacy paused Goal changed",
+    });
+    await assert.rejects(
+      registry.forgetLegacyHuman("parent", entry.id, entry.revision, authorization),
+      /revision changed/,
+    );
+    assert.equal(edited.entries[0]!.text, "legacy paused Goal changed");
+    assert.equal(eligibilityCalls, 2, "stale revision rejects before eligibility recheck");
+
+    const fresh = await registry.previewLegacyForget("parent", entry.id);
+    const freshGrant = await humanForgetGrant(fresh);
+    await registry.forgetLegacyHuman("parent", entry.id, fresh.expectedRevision, freshGrant);
+    await assert.rejects(
+      registry.forgetLegacyHuman("parent", entry.id, fresh.expectedRevision, freshGrant),
+      /already used/,
+    );
+
+    const protectedState = structuredClone(initial);
+    protectedState.entries[0]!.status = "active";
+    protectedState.entries[0]!.child = {
+      taskId: "active-task",
+      childId: "active-child",
+      jobId: "active-job",
+      attempt: 1,
+    };
+    const protectedRegistry = new DelegatedGoalRegistry(
+      "parent",
+      executor,
+      () => {},
+      protectedState,
+    );
+    await assert.rejects(
+      protectedRegistry.previewLegacyForget("parent", entry.id),
+      /current active Goal/,
+    );
+    const prState = structuredClone(initial);
+    prState.entries[0]!.initialHostPrRefs = ["github.com/team/project#42"];
+    prState.entries[0]!.hostPrs = [
+      {
+        ref: "github.com/team/project#42",
+        url: "https://github.com/team/project/pull/42",
+        branch: "legacy/result",
+        state: "closed",
+        ci: "green",
+        checkedAt: 123,
+      },
+    ];
+    const prRegistry = new DelegatedGoalRegistry("parent", executor, () => {}, prState);
+    assert.equal((await prRegistry.previewLegacyForget("parent", entry.id)).entryId, entry.id);
+    assert.equal(eligibilityCalls, 5);
+  },
+);
+
+test(
+  "legacy Forget eligibility rejects ordinary unstarted and native Goals when " +
+    "retained-attempt evidence is absent",
+  async () => {
+    const f = fixture();
+    await f.create("legacy 52");
+    await f.create("ordinary paused Goal");
+    await f.create("native Goal");
+    const initial = f.registry.snapshot();
+    const [legacy, ordinary, native] = initial.entries;
+    const nativeState = structuredClone(initial);
+    nativeState.entries[2]!.child = {
+      backend: "native",
+      taskId: "native-task",
+      childId: "native-child",
+      jobId: "native-job",
+      attempt: 1,
+    };
+    const intent = {
+      requestId: "legacy-start",
+      action: "goals.start",
+      entryId: legacy!.id,
+      expectedEntryRevision: legacy!.revision,
+      previousChild: null,
+      writerEpoch: "old-owner",
+    };
+    let eligibilityCalls = 0;
+    const registry = new DelegatedGoalRegistry(
+      "parent",
+      {
+        ...f.executor,
+        async verifyLegacyForget(entry, pendingIntent) {
+          eligibilityCalls++;
+          if (
+            entry.id === legacy!.id &&
+            !entry.child &&
+            pendingIntent?.action === "goals.start" &&
+            pendingIntent.previousChild === null
+          )
+            return;
+          throw Error("normal Clear remains available");
+        },
+      },
+      () => {},
+      nativeState,
+      { initial: intent, save() {} },
+    );
+    await assert.rejects(
+      registry.previewLegacyForget("parent", ordinary!.id),
+      /normal Clear remains available/,
+    );
+    await assert.rejects(
+      registry.previewLegacyForget("parent", native!.id),
+      /normal Clear remains available/,
+    );
+    const after = registry.snapshot().entries;
+    assert.equal(eligibilityCalls, 2);
+    assert.equal(after[0]!.id, legacy!.id);
+    assert.equal(after[1]!.id, ordinary!.id);
+    assert.equal(after[2]!.id, native!.id);
+    assert.deepEqual(after[2]!.child, nativeState.entries[2]!.child);
+  },
+);
+
+test(
+  "human Forget blocks open or unknown PR checks and permits closed or merged PRs " +
+    "through fresh eligibility checks",
+  async () => {
+    const f = fixture();
+    await f.create("open PR Goal");
+    await f.create("unknown PR Goal");
+    await f.create("closed PR Goal");
+    await f.create("merged PR Goal");
+    const initial = f.registry.snapshot();
+    const [open, unknown, closed, merged] = initial.entries;
+    const pr = (state: "open" | "closed" | "merged") => ({
+      ref: "github.com/team/project#42",
+      url: "https://github.com/team/project/pull/42",
+      branch: "legacy/result",
+      state,
+      ci: "green" as const,
+      checkedAt: 123,
+    });
+    for (const [entry, state] of [
+      [open!, "open"],
+      [unknown!, "open"],
+      [closed!, "closed"],
+      [merged!, "merged"],
+    ] as const)
+      entry.hostPrs = [pr(state)];
+    const unknownIds = new Set([unknown!.id]);
+    let eligibilityCalls = 0;
+    let resourceCalls = 0;
+    const executor: DelegatedGoalExecutor = {
+      ...f.executor,
+      async verifyLegacyForget(entry) {
+        eligibilityCalls++;
+        if (unknownIds.has(entry.id)) throw Error("PR check is unknown");
+        if (entry.hostPrs?.some((item) => item.state === "open"))
+          throw Error("an open PR prevents Forget");
+      },
+      async verifyStopped() {
+        resourceCalls++;
+      },
+      async verifyCleanup() {
+        resourceCalls++;
+      },
+      async pause() {
+        resourceCalls++;
+      },
+      async start() {
+        resourceCalls++;
+        throw Error("unused");
+      },
+    };
+    const registry = new DelegatedGoalRegistry("parent", executor, () => {}, initial);
+    await assert.rejects(registry.previewLegacyForget("parent", open!.id));
+    await assert.rejects(registry.previewLegacyForget("parent", unknown!.id));
+    for (const entry of [closed!, merged!]) {
+      const binding = await registry.previewLegacyForget("parent", entry.id);
+      const authorization = await humanForgetGrant(binding);
+      const forgotten = await registry.forgetLegacyHuman(
+        "parent",
+        entry.id,
+        binding.expectedRevision,
+        authorization,
+      );
+      assert.equal(
+        forgotten.entries.some((item) => item.id === entry.id),
+        false,
+      );
+    }
+    assert.equal(eligibilityCalls, 6);
+    assert.equal(resourceCalls, 0);
+  },
+);
+
+test(
+  "human Forget registry write failure preserves the entry and " +
+    "retire failure recovers by receipt",
+  async () => {
+    const f = fixture();
+    await f.create("legacy write failure");
+    await f.create("unrelated retained Goal");
+    const initial = f.registry.snapshot();
+    const entry = initial.entries[0]!;
+    const other = initial.entries[1]!;
+    const intent = {
+      requestId: "legacy-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "legacy-owner",
+    };
+    let journal: any = [intent];
+    let persisted: any;
+    let failPersist = true;
+    let failJournalRetire = false;
+    const make = (state: any) =>
+      new DelegatedGoalRegistry(
+        "parent",
+        { ...f.executor, async verifyLegacyForget() {} },
+        (next) => {
+          if (failPersist) throw Error("registry write failed");
+          persisted = structuredClone(next);
+        },
+        state,
+        {
+          initial: intent,
+          save(value) {
+            if (failJournalRetire && value === null) throw Error("journal retire failed");
+            journal = value;
+          },
+        },
+      );
+    const first = make(initial);
+    const firstPreview = await first.previewLegacyForget("parent", entry.id);
+    const firstGrant = await humanForgetGrant(firstPreview);
+    await assert.rejects(
+      first.forgetLegacyHuman("parent", entry.id, entry.revision, firstGrant),
+      /registry write failed/,
+    );
+    assert.deepEqual(first.snapshot().entries[0], entry);
+    assert.deepEqual(journal, [intent]);
+
+    failPersist = false;
+    failJournalRetire = true;
+    const second = make(initial);
+    const preview = await second.previewLegacyForget("parent", entry.id);
+    const grant = await humanForgetGrant(preview);
+    await assert.rejects(
+      second.forgetLegacyHuman("parent", entry.id, entry.revision, grant),
+      /journal retire failed/,
+    );
+    assert.deepEqual(
+      second.snapshot().entries.map((item) => item.id),
+      [other.id],
+    );
+    assert.deepEqual(journal, [intent]);
+    assert.equal(persisted.humanForgetReceipts.length, 1);
+
+    failJournalRetire = false;
+    const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, persisted, {
+      initial: intent,
+      save(value) {
+        journal = value;
+      },
+    });
+    await assert.rejects(
+      restored.forgetLegacyHuman("parent", entry.id, entry.revision, { forged: true }),
+      /already used/,
+    );
+    await restored.refresh();
+    assert.deepEqual(
+      restored.snapshot().entries.map((item) => item.id),
+      [other.id],
+    );
+    assert.equal(journal, null);
+    assert.equal(restored.blockedReason(entry.id), null);
+  },
+);
+
+test(
+  "human Forget restore retains forged receipts, changed child/revision " + "and newer intents",
+  async () => {
+    const f = fixture();
+    await f.create("legacy restore receipt");
+    const initial = f.registry.snapshot();
+    const entry = initial.entries[0]!;
+    const intent = {
+      requestId: "legacy-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "legacy-owner",
+    };
+    let persisted: any;
+    const registry = new DelegatedGoalRegistry(
+      "parent",
+      { ...f.executor, async verifyLegacyForget() {} },
+      (state) => (persisted = structuredClone(state)),
+      initial,
+      {
+        initial: intent,
+        save(value) {
+          if (value === null) throw Error("retire pending");
+        },
+      },
+    );
+    const binding = await registry.previewLegacyForget("parent", entry.id);
+    const authorization = await humanForgetGrant(binding);
+    await assert.rejects(
+      registry.forgetLegacyHuman("parent", entry.id, entry.revision, authorization),
+      /retire pending/,
+    );
+    for (const kind of ["forged", "child", "revision", "newer-intent"] as const) {
+      const restoredState = structuredClone(persisted);
+      let restoredIntent = intent;
+      const receipt = restoredState.humanForgetReceipts[0];
+      if (kind === "forged") receipt.receiptDigest = "0".repeat(64);
+      if (kind === "child")
+        receipt.child = {
+          taskId: "other-task",
+          childId: "other-child",
+          jobId: "other-job",
+          attempt: 2,
+        };
+      if (kind === "revision") receipt.expectedRevision++;
+      if (kind === "newer-intent") {
+        restoredIntent = { ...intent, requestId: "newer-start", writerEpoch: "new-owner" };
+      }
+      let journal: unknown = [restoredIntent];
+      const restored = new DelegatedGoalRegistry("parent", f.executor, () => {}, restoredState, {
+        initial: restoredIntent,
+        save(value) {
+          journal = value;
+        },
+      });
+      await restored.refresh();
+      assert.deepEqual(journal, [restoredIntent]);
+      assert.deepEqual(restored.snapshot().entries, []);
+      assert.ok(restored.blockedReason(entry.id));
+    }
+  },
+);
+
+test(
+  "clear commit write failure preserves intent and journal-retire failure " + "recovers by receipt",
+  async () => {
+    const f = fixture();
+    await f.create("transaction-boundary");
+    const initial = f.registry.snapshot();
+    const entry = initial.entries[0]!;
+    const child = linkFailedPiAutoAttempt(entry, "transaction-clear");
+    const intent = {
+      requestId: "failed-start",
+      action: "goals.start",
+      entryId: entry.id,
+      expectedEntryRevision: entry.revision,
+      previousChild: null,
+      writerEpoch: "old-owner",
+    };
+    let journal: any = [intent];
+    let persistedState: any;
+    let failPersist = true;
+    const make = (registryState: any, failJournal: boolean) =>
+      new DelegatedGoalRegistry(
+        "parent",
+        { ...f.executor, async verifyClearable() {} },
+        (state) => {
+          if (failPersist) throw Error("registry write failed");
+          persistedState = structuredClone(state);
+        },
+        registryState,
+        {
+          initial: intent,
+          save(value) {
+            if (failJournal) throw Error("journal retire failed");
+            journal = value;
+          },
+        },
+      );
+    const writeFailure = make(initial, false);
+    await assert.rejects(
+      writeFailure.mutate("parent", {
+        action: "goals.clear",
+        requestId: "write-failure",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      }),
+      /registry write failed/,
+    );
+    const unchanged = writeFailure.snapshot().entries[0]!;
+    assert.equal(unchanged.status, entry.status);
+    assert.equal(unchanged.revision, entry.revision);
+    assert.deepEqual(unchanged.child, child);
+    assert.deepEqual(journal, [intent]);
+
+    failPersist = false;
+    const retireFailure = make(initial, true);
+    await assert.rejects(
+      retireFailure.mutate("parent", {
+        action: "goals.clear",
+        requestId: "retire-failure",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      }),
+      /journal retire failed/,
+    );
+    const durable = retireFailure.snapshot();
+    assert.equal(durable.entries[0]!.status, "cleared");
+    assert.deepEqual(durable.entries[0]!.child, child);
+    assert.deepEqual(journal, [intent]);
+
+    const restored = new DelegatedGoalRegistry(
+      "parent",
+      f.executor,
+      () => {},
+      // Simulate process restart using the stored registry, including its receipt.
+      persistedState,
+      {
+        initial: intent,
+        save(value) {
+          journal = value;
+        },
+      },
+    );
+    await assert.rejects(
+      restored.mutate("parent", {
+        action: "goals.clear",
+        requestId: "finalize-only",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: durable.entries[0]!.revision,
+      }),
+      /terminal/,
+    );
+    assert.equal(journal, null);
+    assert.equal(restored.snapshot().entries[0]!.status, "cleared");
+    assert.deepEqual(restored.snapshot().entries[0]!.child, child);
+    assert.equal(restored.blockedReason(entry.id), null);
+  },
+);

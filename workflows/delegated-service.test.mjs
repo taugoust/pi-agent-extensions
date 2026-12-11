@@ -157,6 +157,174 @@ function discoveryFixture(t, busy = true) {
   };
 }
 
+for (const changedDiagnostic of ["detail", "note", "rows", "rows-unchanged", null]) {
+  test(`human Forget report freshness (${changedDiagnostic ?? "unchanged"})`, async (t) => {
+    const f = discoveryFixture(t, false);
+    f.ctx.hasUI = true;
+    f.ctx.isIdle = () => true;
+    f.runtime.menuGeneration = 1;
+    f.runtime.menuController = new AbortController();
+    const created = await f.service.manageSavedGoal(
+      {
+        scope: "saved",
+        action: "create",
+        objective: "Retain unresolved recovery diagnostics",
+        request_id: "create-human-recovery",
+      },
+      f.ctx,
+    );
+    const id = created.goal.id;
+    let eligibilityChecks = 0;
+    let reportReads = 0;
+    const backend = globalThis.__paeDelegatedGoalExecutorV1;
+    backend.verifyLegacyForget = async () => {
+      eligibilityChecks++;
+    };
+    backend.humanForgetReport = async () => {
+      reportReads++;
+      return {
+        state: ["rows", "rows-unchanged"].includes(changedDiagnostic) ? "unverified" : "readable",
+        recordPath: "/private/fixture/resources.json",
+        recordSha256: "a".repeat(64),
+        entries: ["rows", "rows-unchanged"].includes(changedDiagnostic)
+          ? []
+          : [
+              {
+                sequence: 1,
+                kind: "helper",
+                key: "fixture-helper",
+                resource: { lease_id: "fixture-helper" },
+                status: "unknown",
+                detail:
+                  changedDiagnostic === "detail" && reportReads > 1
+                    ? "changed resource diagnostic"
+                    : "initial resource diagnostic",
+              },
+            ],
+        ...(["rows", "rows-unchanged"].includes(changedDiagnostic)
+          ? {
+              unverifiedRows: [
+                {
+                  sequence: 1,
+                  kind: "helper",
+                  key:
+                    changedDiagnostic === "rows" && reportReads > 1
+                      ? "changed-lease"
+                      : "fixture-lease",
+                  resource: { lease_id: "fixture-lease", status: "gone" },
+                },
+              ],
+            }
+          : {}),
+        cleanupCommands: [],
+        note:
+          changedDiagnostic === "note" && reportReads > 1
+            ? "changed inventory note"
+            : "initial inventory note",
+      };
+    };
+    let confirmations = 0;
+    f.ctx.ui.input = async (checklist) => {
+      confirmations++;
+      assert.ok(checklist.includes("initial inventory note"));
+      if (["rows", "rows-unchanged"].includes(changedDiagnostic)) {
+        assert.ok(checklist.includes("fixture-lease"));
+        assert.ok(checklist.includes("Raw fields are not checked results"));
+        assert.ok(!checklist.includes("fixture-lease: gone"));
+      } else assert.ok(checklist.includes("initial resource diagnostic"));
+      return `FORGET ${id}`;
+    };
+    f.ctx.ui.notify = () => {};
+    const shouldRefuse = changedDiagnostic !== null && changedDiagnostic !== "rows-unchanged";
+    if (shouldRefuse) {
+      await assert.rejects(f.service.forgetLegacyGoalFromHumanUi(id, f.ctx));
+    } else {
+      await f.service.forgetLegacyGoalFromHumanUi(id, f.ctx);
+    }
+    assert.equal(confirmations, 1);
+    assert.equal(reportReads, 2);
+    assert.equal(eligibilityChecks, shouldRefuse ? 1 : 2);
+    const remaining = await f.service.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx);
+    assert.equal(
+      remaining.goals.some((entry) => entry.id === id),
+      shouldRefuse,
+    );
+  });
+}
+
+test("saved Clear service forwards the exact captured failed Start proof", async (t) => {
+  const f = discoveryFixture(t, false);
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "--quiet", f.root]);
+  const created = await f.service.manageSavedGoal(
+    { scope: "saved", action: "create", objective: "Clear tracked failure", request_id: "create" },
+    f.ctx,
+  );
+  f.service.dispose();
+  const { delegatedGoalStore } = await import("./delegated-goal-store.ts");
+  const sessionId = f.ctx.sessionManager.getSessionId();
+  const store = delegatedGoalStore(sessionId);
+  const initial = store.load();
+  const entry = initial.entries[0];
+  entry.repos = [f.root];
+  entry.child = {
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: entry.repos,
+    taskId: "task:clear-service",
+    childId: "child:clear-service",
+    jobId: "job:clear-service",
+    attempt: 1,
+    model: "fixture",
+  };
+  const intent = {
+    requestId: "failed-start",
+    entryId: entry.id,
+    action: "goals.start",
+    expectedEntryRevision: entry.revision,
+    previousChild: null,
+    writerEpoch: "prior-runtime",
+  };
+  store.save(initial);
+  store.saveIntent([intent]);
+  let proofs = 0;
+  const backend = globalThis.__paeDelegatedGoalExecutorV1;
+  backend.verifyClearable = async (context) => {
+    proofs++;
+    assert.deepEqual(context.child, entry.child);
+    assert.deepEqual(context.intent, intent);
+    assert.equal(context.entryRevision, entry.revision);
+  };
+  backend.verifyStopped = async () => assert.fail("clear-only cannot use ordinary stop proof");
+  const reloaded = createWorkflowService(
+    {
+      appendEntry() {
+        throw Error("No parent message");
+      },
+    },
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => reloaded.dispose());
+  const result = await reloaded.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "clear",
+      goal_id: created.goal.id,
+      request_id: "clear-failure",
+    },
+    f.ctx,
+  );
+  assert.equal(result.goal.status, "cleared");
+  assert.deepEqual(result.goal.child, entry.child);
+  assert.equal(proofs, 1);
+  assert.deepEqual(store.loadIntent(), []);
+  assert.equal(store.load().clearRecoveryReceipts.length, 1);
+});
+
 test(
   "direct saved create atomically allocates paused Goal/checklist IDs without a model turn or " +
     "parent activation",

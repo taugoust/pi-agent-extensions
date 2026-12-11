@@ -18,6 +18,286 @@ const entry = (id: string): DelegatedGoalEntry => ({
   summary: null,
   waiting: null,
 });
+
+test(
+  "legacy Forget report is read-only and never invokes resource operations " +
+    "or normalizes unknown status to empty",
+  async () => {
+    const goal = entry("forget-report");
+    const report = {
+      state: "readable" as const,
+      recordPath: "/state/goal-resources.json",
+      recordSha256: "a".repeat(64),
+      entries: [
+        {
+          sequence: 1,
+          kind: "helper",
+          key: "unit",
+          resource: { name: "helper.service" },
+          status: "present" as const,
+          detail: "unit is still active",
+        },
+      ],
+      cleanupCommands: ["cleanup exact helper"],
+    };
+    let launches = 0;
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      async launch() {
+        launches++;
+        throw Error("unused");
+      },
+      async humanForgetReport(observed) {
+        assert.deepEqual(observed, goal);
+        assert.equal(Object.isFrozen(observed), true);
+        return report;
+      },
+    });
+    const observed = await executor.humanForgetReport(goal);
+    assert.deepEqual(observed, report);
+    assert.notEqual(observed, report);
+    assert.equal(Object.isFrozen(observed), true);
+    assert.equal(Object.isFrozen(observed.entries), true);
+    assert.equal(launches, 0);
+    await assert.rejects(
+      createDelegatedGoalExecutor({
+        sessionId: "owner",
+        runtimeId: "runtime",
+        async launch() {
+          throw Error("unused");
+        },
+      }).humanForgetReport(goal),
+    );
+    await assert.rejects(
+      createDelegatedGoalExecutor({
+        sessionId: "owner",
+        runtimeId: "runtime",
+        async launch() {
+          throw Error("unused");
+        },
+        async humanForgetReport() {
+          return { state: "missing", entries: "unknown", cleanupCommands: [] } as any;
+        },
+      }).humanForgetReport(goal),
+    );
+  },
+);
+
+test("recovery report keeps completion metadata distinct", async () => {
+  const uncertain = {
+    state: "unverified" as const,
+    entries: [],
+    unverifiedRows: [{ sequence: 1, key: "lease-A", resource: { lease_id: "lease-B" } }],
+    cleanupCommands: [],
+  };
+  const uncertainExecutor = createDelegatedGoalExecutor({
+    sessionId: "owner",
+    runtimeId: "runtime",
+    async launch() {
+      throw Error("unused");
+    },
+    async humanForgetReport() {
+      return uncertain;
+    },
+  });
+  assert.deepEqual(
+    await uncertainExecutor.humanForgetReport(entry("unverified-report")),
+    uncertain,
+  );
+  for (const inconsistent of [
+    {
+      ...uncertain,
+      entries: [
+        {
+          sequence: 1,
+          kind: "helper",
+          key: "lease",
+          resource: { lease_id: "lease" },
+          status: "unknown",
+        },
+      ],
+    },
+    { ...uncertain, cleanupCommands: ["cleanup"] },
+    { ...uncertain, state: "readable", unverifiedRows: [] },
+  ]) {
+    const invalidExecutor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      async launch() {
+        throw Error("unused");
+      },
+      async humanForgetReport() {
+        return inconsistent as any;
+      },
+    });
+    await assert.rejects(invalidExecutor.humanForgetReport(entry("inconsistent-report")));
+  }
+
+  for (const [kind, status, valid] of [
+    ["created", "recorded", true],
+    ["created", "unknown", true],
+    ["created", "gone", false],
+    ["created", "present", false],
+    ["helper", "recorded", false],
+    ["unknown-kind", "gone", false],
+  ] as const) {
+    const report = {
+      state: "readable",
+      entries: [
+        {
+          sequence: 1,
+          kind: "helper",
+          key: "lease",
+          resource: { lease_id: "lease" },
+          status: "unknown",
+        },
+        {
+          sequence: 2,
+          kind,
+          key: "helper/lease",
+          resource: { kind: "helper", key: "lease", exit_status: 0 },
+          status,
+        },
+      ],
+      cleanupCommands: [],
+    };
+    let launches = 0;
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      async launch() {
+        launches++;
+        throw Error("unused");
+      },
+      async humanForgetReport() {
+        return report as any;
+      },
+    });
+    if (valid) {
+      assert.deepEqual(await executor.humanForgetReport(entry("metadata-report")), report);
+      report.entries.shift();
+      report.entries[0]!.sequence = 1;
+      await assert.rejects(executor.humanForgetReport(entry("metadata-report")));
+    } else await assert.rejects(executor.humanForgetReport(entry("metadata-report")));
+    assert.equal(launches, 0);
+  }
+});
+
+test(
+  "legacy Forget executor callback is eligibility-only and never invokes " +
+    "resource operations or stop/cleanup capabilities",
+  async () => {
+    const goal = entry("legacy-forget");
+    let eligibilityCalls = 0;
+    let launchCalls = 0;
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      async launch() {
+        launchCalls++;
+        throw Error("unused");
+      },
+      async verifyLegacyForget(observed, pendingIntent) {
+        eligibilityCalls++;
+        assert.deepEqual(observed, goal);
+        assert.equal(pendingIntent, null);
+      },
+    });
+    await executor.verifyLegacyForget(goal, null);
+    assert.equal(eligibilityCalls, 1);
+    assert.equal(launchCalls, 0);
+    await assert.rejects(
+      createDelegatedGoalExecutor({
+        sessionId: "owner",
+        runtimeId: "runtime",
+        async launch() {
+          throw Error("unused");
+        },
+      }).verifyLegacyForget(goal, null),
+      /eligibility is unavailable/,
+    );
+  },
+);
+
+test(
+  "clear-only executor verifier binds the exact failed Start child and refuses successors " +
+    "without changing retained Goal records",
+  async () => {
+    const goal = entry("clear-only");
+    const repos = ["/workspace/project"];
+    const child = {
+      backend: "pi-auto" as const,
+      piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+      repos,
+      taskId: "task-clear",
+      childId: "child-clear",
+      jobId: "job-clear",
+      attempt: 1,
+      model: "fixture",
+    };
+    goal.repos = repos;
+    goal.child = child;
+    const calls: unknown[] = [];
+    let launches = 0;
+    const executor = createDelegatedGoalExecutor({
+      sessionId: "owner",
+      runtimeId: "runtime",
+      async launch() {
+        launches++;
+        throw Error("unused");
+      },
+      async verifyClearable(context) {
+        assert.deepEqual(context.entry.child, child);
+        assert.deepEqual(context.child, child);
+        assert.equal(context.intent.action, "goals.start");
+        assert.equal(context.intent.previousChild, null);
+        calls.push(context);
+      },
+    });
+    const context = {
+      entry: goal,
+      child,
+      entryRevision: goal.revision,
+      intent: {
+        requestId: "start-request",
+        action: "goals.start",
+        entryId: goal.id,
+        expectedEntryRevision: goal.revision,
+        previousChild: null,
+        writerEpoch: "old-owner",
+      },
+    } as const;
+    await executor.verifyClearable(context);
+    assert.equal(calls.length, 1);
+    assert.equal(Object.isFrozen((calls[0] as any).intent), true);
+    for (const invalid of [
+      {
+        ...context,
+        intent: { ...context.intent, action: "goals.resume" },
+      },
+      {
+        ...context,
+        child: { ...child, childId: "wrong-child" },
+      },
+      {
+        ...context,
+        child: { ...child, backend: "native" as const },
+      },
+      {
+        ...context,
+        child: { ...child, attempt: 2 },
+      },
+      {
+        ...context,
+        child: null,
+      },
+    ])
+      await assert.rejects(executor.verifyClearable(invalid as any));
+    assert.equal(calls.length, 1);
+    assert.equal(launches, 0);
+  },
+);
 test(
   "pi-auto start receipt loss and pre-bootstrap failure use exact " + "settled teardown",
   async () => {

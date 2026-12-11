@@ -2,10 +2,16 @@ import type {
   DelegatedGoalCompletionVerification,
   DelegatedGoalEntry,
   DelegatedGoalChild,
+  DelegatedGoalClearVerification,
+  DelegatedGoalIntent,
   DelegatedGoalStartPreparation,
   DelegatedGoalResumePreparation,
   GoalOriginBinding,
 } from "../workflows/delegated-goals.ts";
+import {
+  validHumanForgetResourceViews,
+  type HumanForgetReport,
+} from "../workflows/human-goal-forget.ts";
 import { sameGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
 import {
@@ -102,6 +108,13 @@ export function createDelegatedGoalExecutor(options: {
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   verifyLaunchAbsent?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
+  verifyLegacyForget?(
+    entry: Readonly<DelegatedGoalEntry>,
+    pendingIntent: Readonly<DelegatedGoalIntent> | null,
+  ): Promise<void>;
+  /** Read-only resource report for the human UI. Never authorizes cleanup or Forget. */
+  humanForgetReport?(entry: Readonly<DelegatedGoalEntry>): Promise<HumanForgetReport>;
   verifyCleanup?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   verifyCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<{
     requiresPrs: boolean;
@@ -126,6 +139,13 @@ export function createDelegatedGoalExecutor(options: {
     }
   >();
   const restorationFailures = new Map<string, string>();
+  const freeze = <T>(value: T): T => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      for (const child of Object.values(value)) freeze(child);
+    }
+    return value;
+  };
   // Retain a spawned exact attempt when launch RPC/receipt fails before the saved
   // registry can link it. A durable registry intent still blocks retry/replay.
   const uncertainLaunches = new Map<
@@ -436,6 +456,72 @@ export function createDelegatedGoalExecutor(options: {
         if (!options.verifyLaunchAbsent)
           throw new Error("Dedicated Goal launch absence verification is unavailable");
         await options.verifyLaunchAbsent(entry);
+      }),
+    verifyLegacyForget: (
+      goal: Readonly<DelegatedGoalEntry>,
+      pendingIntent: Readonly<DelegatedGoalIntent> | null,
+    ) =>
+      serialize(async () => {
+        if (!options.verifyLegacyForget)
+          throw new Error("Legacy Goal forget eligibility is unavailable");
+        const exactGoal = freeze(structuredClone(goal));
+        const exactIntent = pendingIntent === null ? null : freeze(structuredClone(pendingIntent));
+        await options.verifyLegacyForget(exactGoal, exactIntent);
+      }),
+    humanForgetReport: (goal: Readonly<DelegatedGoalEntry>) =>
+      serialize(async () => {
+        if (!options.humanForgetReport) throw new Error("Goal resource report is unavailable");
+        if (!goal.id || !Number.isSafeInteger(goal.revision) || goal.revision < 1)
+          throw new Error("Goal resource report identity is invalid");
+        if (goal.status === "active") throw new Error("Cannot report a current active Goal");
+        if (goal.child && bindings.has(goal.id)) binding(goal);
+        const report = await options.humanForgetReport(freeze(structuredClone(goal)));
+        if (
+          !report ||
+          !["legacy", "readable", "missing", "corrupt", "unreadable", "unverified"].includes(
+            report.state,
+          ) ||
+          !Array.isArray(report.entries) ||
+          (report.unverifiedRows !== undefined &&
+            (!Array.isArray(report.unverifiedRows) || report.state !== "unverified")) ||
+          !Array.isArray(report.cleanupCommands) ||
+          report.cleanupCommands.some((command) => typeof command !== "string") ||
+          (report.recordPath !== undefined && typeof report.recordPath !== "string") ||
+          (report.recordSha256 !== undefined && !/^[0-9a-f]{64}$/.test(report.recordSha256)) ||
+          (report.note !== undefined && typeof report.note !== "string") ||
+          !validHumanForgetResourceViews(report.entries) ||
+          (report.state === "unverified" &&
+            (report.entries.length !== 0 || report.cleanupCommands.length !== 0))
+        )
+          throw new Error("Invalid Goal resource report");
+        return freeze(structuredClone(report));
+      }),
+    verifyClearable: (context: DelegatedGoalClearVerification) =>
+      serialize(async () => {
+        const exact = structuredClone(context);
+        if (
+          !options.verifyClearable ||
+          exact.intent.action !== "goals.start" ||
+          exact.intent.entryId !== exact.entry.id ||
+          !exact.intent.requestId ||
+          !Number.isSafeInteger(exact.intent.expectedEntryRevision) ||
+          exact.intent.expectedEntryRevision < 1 ||
+          exact.intent.expectedEntryRevision > exact.entryRevision ||
+          exact.intent.previousChild !== null ||
+          !exact.intent.writerEpoch ||
+          !exact.child ||
+          exact.child.backend !== "pi-auto" ||
+          !exact.child.taskId ||
+          !exact.child.childId ||
+          !exact.child.jobId ||
+          !Number.isSafeInteger(exact.child.attempt) ||
+          exact.child.attempt < 1 ||
+          exact.entry.child?.backend !== "pi-auto" ||
+          JSON.stringify(exact.child) !== JSON.stringify(exact.entry.child) ||
+          exact.entry.revision !== exact.entryRevision
+        )
+          throw new Error("Exact pi-auto Start clear verification is unavailable");
+        await options.verifyClearable(freeze(exact));
       }),
     verifyCleanup: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {

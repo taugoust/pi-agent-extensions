@@ -48,6 +48,8 @@ tests=(
   workflows/worktree/add-machine.test.ts
   workflows/worktree/add-flow.test.ts
   workflows/delegated-goals.test.ts
+  workflows/human-goal-forget.test.ts
+  subagent/pi-auto-goal-clear.test.ts
   workflows/delegated-goal-machine.test.ts
   workflows/delegated-goal-control.test.ts
   workflows/delegated-goal-observation.test.ts

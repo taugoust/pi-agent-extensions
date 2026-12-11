@@ -74,7 +74,13 @@ export type ControlEvent =
       now: number;
       storyIds: string[];
     }
-  | { type: "clear-prepare"; entry: DelegatedGoalEntry; canVerify: boolean }
+  | {
+      type: "clear-prepare";
+      entry: DelegatedGoalEntry;
+      canVerify: boolean;
+      pendingIntent?: DelegatedGoalIntent;
+      canVerifyClearable?: boolean;
+    }
   | { type: "clear-commit"; entry: DelegatedGoalEntry }
   | {
       type: "limits-prepare";
@@ -89,6 +95,7 @@ export type ControlResult = {
   directive?: "noop" | "observe" | "complete" | "apply";
   reply?: GoalQuestionReply;
   verify?: boolean;
+  clearOnly?: boolean;
   intent?: DelegatedGoalIntent;
 };
 
@@ -241,6 +248,27 @@ export function control(event: ControlEvent): ControlResult {
     }
     case "clear-prepare":
       if (entry.status === "active") throw new Error("Pause child before clearing goal");
+      if (event.pendingIntent) {
+        const intent = event.pendingIntent;
+        if (
+          intent.action !== "goals.start" ||
+          intent.entryId !== entry.id ||
+          !intent.requestId ||
+          !Number.isSafeInteger(intent.expectedEntryRevision) ||
+          intent.expectedEntryRevision < 1 ||
+          intent.expectedEntryRevision > entry.revision ||
+          intent.previousChild !== null ||
+          typeof intent.writerEpoch !== "string" ||
+          !intent.writerEpoch ||
+          entry.child?.backend !== "pi-auto"
+        )
+          throw new Error(
+            "Clear-only verification requires the exact failed pi-auto Start attempt",
+          );
+        if (!event.canVerifyClearable)
+          throw new Error("Exact pi-auto Start clear verification is unavailable");
+        return { entry, clearOnly: true };
+      }
       if (entry.child && !event.canVerify)
         throw new Error("Cannot clear until owned child stop is verified");
       return { entry, verify: !!entry.child };
