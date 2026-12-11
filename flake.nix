@@ -50,6 +50,12 @@
         "x86_64-linux"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+      tlxSystems = [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+      hasTlx = system: builtins.elem system tlxSystems;
       treefmtFor =
         system:
         let
@@ -130,6 +136,11 @@
             chmod -R u+rwX "$out"
           '';
 
+          apalache = pkgs.callPackage ./nix/apalache.nix { };
+          apalache-tla-modules = pkgs.callPackage ./nix/apalache-tla-modules.nix { };
+          tlc = pkgs.callPackage ./nix/tlc.nix {
+            inherit (self.packages.${system}) apalache-tla-modules;
+          };
           quint-language-server = pkgs.callPackage ./nix/quint-language-server.nix { };
           knowledge-search = pkgs.callPackage ./nix/knowledge-search-package.nix {
             src = "${self}/knowledge-search";
@@ -152,6 +163,11 @@
             ];
           };
         }
+        // pkgs.lib.optionalAttrs (hasTlx system) {
+          tlx = pkgs.callPackage ./nix/tlx.nix {
+            inherit (self.packages.${system}) apalache-tla-modules;
+          };
+        }
       );
 
       formatter = forAllSystems (system: (treefmtFor system).config.build.wrapper);
@@ -168,7 +184,14 @@
               pkgs.nodejs
               pkgs.typescript
               self.packages.${system}.quint-language-server
-            ];
+              self.packages.${system}.tlc
+              self.packages.${system}.apalache
+              pkgs.jre
+            ]
+            ++ pkgs.lib.optional (hasTlx system) self.packages.${system}.tlx;
+            TLA2TOOLS_JAR = self.packages.${system}.tlc.jar;
+            CLASSPATH = self.packages.${system}.tlc.classpath;
+            TLX_PATH = "${self.packages.${system}.apalache-tla-modules}/tla2sany/StandardModules";
           };
         }
       );
@@ -272,6 +295,21 @@
             }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           background-job = import ./nix/background-job-check.nix { inherit self pkgs; };
+        }
+        // pkgs.lib.optionalAttrs (hasTlx system) {
+          tlc-toolchain = import ./nix/tlc-toolchain-check.nix {
+            inherit pkgs;
+            inherit (self.packages.${system}) tlx tlc apalache;
+          };
+          spec-lifecycle-recoverability = import ./nix/spec-lifecycle-recoverability-check.nix {
+            inherit self pkgs;
+            inherit (self.packages.${system})
+              tlx
+              tlc
+              apalache
+              apalache-tla-modules
+              ;
+          };
         }
         // import ./nix/spec-check.nix { inherit self pkgs; }
       );
