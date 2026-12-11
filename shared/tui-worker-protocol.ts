@@ -57,6 +57,9 @@ type TuiWorkerManifestBase = {
   worktreeIdentity?: import("./worker-worktree-context.ts").WorktreeIdentity;
   /** Physical launch-time effective checkout identity; absent only in legacy manifests. */
   activityCwd?: string;
+  /** Launch host identity qualifies pane PID/start tokens against reboot and namespace reuse. */
+  processBootId?: string;
+  processPidNamespace?: string;
   sessionFile: string;
   /** Private optional Goal binding on an otherwise ordinary managed worker. */
   assignedGoal?: import("../subagent/managed-goal.ts").ManagedGoalAssignment;

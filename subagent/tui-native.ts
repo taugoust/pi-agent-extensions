@@ -52,6 +52,8 @@ import {
 type LifecycleControlChild = {
   state: LifecycleStatus;
   exited?: boolean;
+  verifiedProcessStopped?: boolean;
+  cancelledRunSequence?: number;
   finishedSince?: { token: string; at: number };
   exitAttempt?: string;
 };
@@ -73,6 +75,10 @@ function applyLifecycleControl(
 ): void {
   if (child && result.state.childStatus !== undefined) child.state = result.state.childStatus;
   if (child && result.state.childExited !== undefined) child.exited = result.state.childExited;
+  if (child && result.state.verifiedProcessStopped !== undefined)
+    child.verifiedProcessStopped = result.state.verifiedProcessStopped;
+  if (child && result.state.cancelledRunSequence !== undefined)
+    child.cancelledRunSequence = result.state.cancelledRunSequence;
   if (child && result.state.finishedSince !== undefined)
     child.finishedSince = result.state.finishedSince;
   if (child && result.state.exitAttempt !== undefined) child.exitAttempt = result.state.exitAttempt;
@@ -87,6 +93,12 @@ function lifecycleControlState(
     ...(child ? { childStatus: child.state } : {}),
     ...(group ? { groupCancelled: group.cancelled } : {}),
     ...(child?.exited !== undefined ? { childExited: child.exited } : {}),
+    ...(child?.verifiedProcessStopped !== undefined
+      ? { verifiedProcessStopped: child.verifiedProcessStopped }
+      : {}),
+    ...(child?.cancelledRunSequence !== undefined
+      ? { cancelledRunSequence: child.cancelledRunSequence }
+      : {}),
     ...(child?.finishedSince !== undefined ? { finishedSince: child.finishedSince } : {}),
     ...(child?.exitAttempt !== undefined ? { exitAttempt: child.exitAttempt } : {}),
   };
@@ -358,6 +370,24 @@ function sessionNotWrittenYet(
   return missing.code === "ENOENT" && missing.path === path;
 }
 
+function boundedOperationSignal(timeoutMs: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error("Worker lifecycle request timed out")),
+    timeoutMs,
+  );
+  return { signal: controller.signal, dispose: () => clearTimeout(timer) };
+}
+function timedOutLifecycleRequest(error: unknown, signal: AbortSignal): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return (
+    signal.aborted ||
+    ["ECONNREFUSED", "ENOENT", "EPIPE", "ECONNRESET"].includes(code ?? "") ||
+    /timed? ?out|timeout|did not answer|without receipt|disconnected/i.test(
+      error instanceof Error ? error.message : String(error),
+    )
+  );
+}
 function finishedWorkerGraceMs(): number {
   const raw = Number(process.env.PI_SUBAGENT_FINISHED_EXIT_MS);
   return Number.isSafeInteger(raw) && raw >= 0 ? raw : FINISHED_WORKER_GRACE_MS;
@@ -477,6 +507,8 @@ type Child = {
   /** When the parent first saw this finished run, so it exits only after a grace period. */
   finishedSince?: { token: string; at: number };
   exited?: true;
+  verifiedProcessStopped?: boolean;
+  cancelledRunSequence?: number;
   reaped?: boolean;
   cleanupWorktreeRequested?: boolean;
   worktreeCleanup?: ReapReport;
@@ -487,6 +519,15 @@ type Child = {
   historicalVerification?: unknown;
   acceptedDelivery?: boolean;
   assignedGoalStatus?: string | null;
+  forceStopProof?: {
+    workerEpoch: string;
+    paneId: string;
+    panePid: number;
+    processToken: string;
+    processBootId: string;
+    processPidNamespace: string;
+    stoppedAt: string;
+  };
   workerSessionId?: string;
   verificationBypasses?: Array<{
     workerEpoch: string;
@@ -815,6 +856,9 @@ export class TuiNativeManager {
   private goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
   private groups = new Map<string, Group>();
   private groupDiskSnapshots = new WeakMap<Group, string>();
+  private cancellingChildren = new Set<string>();
+  private observationEpochs = new Map<string, number>();
+  private cancelTimeoutMs = TUI_WORKER_CANCEL_TIMEOUT_MS;
   private retainedGroups = new Map<string, RetainedGroupIndex>();
   private groupIndex = new Map<string, string>();
   private inventoryErrors: string[] = [];
@@ -2709,9 +2753,29 @@ export class TuiNativeManager {
             throw new Error("Descendant owner resumed during reap. Refusing stale cleanup");
           if (cleanup) await reconcile();
         };
+        const recordVerifiedStop = async (stopProof: NonNullable<Child["forceStopProof"]>) => {
+          const recorded = lifecycleControlTransition(lifecycleControlState(c, g), {
+            type: "verifiedForceStop",
+            identityVerified: true,
+            processDead: true,
+            cancelGroup: false,
+            publishCancellation: false,
+            ...(c.runSequence === undefined ? {} : { lastSequence: c.runSequence }),
+          });
+          if (recorded.decision !== "forceStopPublished")
+            throw new Error("Verified reap stop was not accepted by lifecycle policy");
+          applyLifecycleControl(recorded, c, g);
+          c.forceStopProof = stopProof;
+          if (!(await persistGroup()))
+            throw new Error(
+              "Descendant owner changed before stop reconciliation. Retry from its controller",
+            );
+          if (c.spec.assignedGoal) await this.reconcileVerifiedStoppedGoal(g, c, stopProof);
+        };
         await this.tmux.reap(manifest, undefined, {
           ...options,
           ...(cleanup || this.owner !== g.owner ? { beforeRemove } : {}),
+          onVerifiedStop: recordVerifiedStop,
         });
         stopWorkerLeftovers(c.childId);
       } else if (c.started)
@@ -3580,7 +3644,33 @@ export class TuiNativeManager {
     c.state = settled.state.status;
     return true;
   }
+  private cancellationPending(c: Child): boolean {
+    return this.cancellingChildren?.has(c.childId) === true;
+  }
+  private observationSuperseded(g: Group, c: Child, observedSequence?: number): boolean {
+    return (
+      lifecycleControlDecision({
+        type: "observationAdmission",
+        childStatus: c.state,
+        verifiedProcessStopped: c.verifiedProcessStopped === true,
+        groupCancelled: g.cancelled,
+        cancelledRunSequence: c.cancelledRunSequence ?? c.runSequence,
+        observedSequence,
+      }) === "ignoreStoppedObservation" || this.cancellationPending(c)
+    );
+  }
+  private cancellationSuperseded(c: Child, observedEpoch?: number): boolean {
+    return (
+      c.verifiedProcessStopped === true ||
+      this.cancellationPending(c) ||
+      (observedEpoch !== undefined &&
+        (this.observationEpochs?.get(c.childId) ?? 0) !== observedEpoch)
+    );
+  }
   private async observe(g: Group, c: Child, observationOnly = false): Promise<void> {
+    const observationEpoch = this.observationEpochs?.get(c.childId) ?? 0;
+    const cancellationSuperseded = () => this.cancellationSuperseded(c, observationEpoch);
+    if (cancellationSuperseded()) return;
     // Revoke cached acceptance BEFORE awaiting any observation. A disconnect,
     // non-ok response or missing manifest must never leave a prior pass current.
     this.invalidateVerification(
@@ -3625,7 +3715,9 @@ export class TuiNativeManager {
       );
       if (failurePolicy.accepted && failurePolicy.decision === "retryFailure") {
         const reason = c.error?.split("\n")[0] || "Launch stop is pending";
-        c.error = (await this.failLaunch(c, new Error(reason))).slice(0, 1000);
+        const failure = await this.failLaunch(c, new Error(reason));
+        if (cancellationSuperseded()) return;
+        c.error = failure.slice(0, 1000);
       }
       return;
     }
@@ -3645,6 +3737,7 @@ export class TuiNativeManager {
       c.observationError = String(error).slice(0, 300);
       return;
     }
+    if (cancellationSuperseded()) return;
     let m: TuiWorkerManifest | undefined;
     try {
       m = this.manifest(c);
@@ -3661,6 +3754,7 @@ export class TuiNativeManager {
           launchEpoch && launchEpoch !== currentEpoch
             ? await processIsAlive(Number(launchEpoch.split(":")[0]), launchEpoch)
             : undefined;
+        if (cancellationSuperseded()) return;
         const missingManifestPolicy = nativeLaunchPolicy(
           {},
           {
@@ -3676,6 +3770,7 @@ export class TuiNativeManager {
         );
         if (missingManifestPolicy.decision === "keepUncommitted") return;
         await this.tmux.stopUncommittedStartup(c.directory);
+        if (cancellationSuperseded()) return;
         this.confirmLaunch(g, c, true, observationOnly);
       } catch (error) {
         c.observationError = String(error).slice(0, 300);
@@ -3683,6 +3778,7 @@ export class TuiNativeManager {
       return;
     }
     try {
+      if (cancellationSuperseded()) return;
       try {
         const tombstone = readPrivateJson(
           new TuiWorkerStore(c.directory).path("reaped.json"),
@@ -3710,6 +3806,7 @@ export class TuiNativeManager {
       // A finished worker that exited keeps its saved report and state; nothing is left to ask.
       if (c.exited) return;
       const result = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 1000 });
+      if (cancellationSuperseded()) return;
       if (!result.ok) {
         c.observationError = result.code;
         return;
@@ -3729,7 +3826,9 @@ export class TuiNativeManager {
         state.attempt !== (c.attempt ?? 1)
       )
         throw new Error("Worker status identity mismatch");
+      if (this.observationSuperseded(g, c, state.sequence)) return;
       await this.rebindStaleGuidance(m, state.guidance?.scope);
+      if (cancellationSuperseded() || this.observationSuperseded(g, c, state.sequence)) return;
       c.lastOutcome = state.lastOutcome
         ? taskOutcome(
             this.retainedArtifact(c, state.lastOutcome, "outcome"),
@@ -3867,14 +3966,16 @@ export class TuiNativeManager {
         if (!g.cancelled && this.discardPromptsAfterStart(c) && !observationOnly) this.save(g);
       }
       // Ancestor observation never consumes/reroutes notifications or dispatches work.
-      if (observationOnly) return;
+      if (observationOnly || cancellationSuperseded()) return;
       await this.sendPromptsAfterStart(g, c, m);
+      if (cancellationSuperseded()) return;
       if (state.active) this.notifyActivity(g, c, state.sequence);
       const events = await callTuiWorker(
         m,
         { operation: "events", afterSequence: c.notifiedSequence },
         { timeoutMs: 1000 },
       );
+      if (cancellationSuperseded()) return;
       if (events.ok) {
         for (const event of (events.data as any)?.events ?? []) {
           if (event.workerEpoch !== m.workerEpoch) continue;
@@ -3982,8 +4083,18 @@ export class TuiNativeManager {
           },
         },
       );
-      if (resendPolicy.decision === "resendPrompt") await this.startPrompt(g, c, m);
+      if (resendPolicy.decision === "resendPrompt" && !cancellationSuperseded())
+        await this.startPrompt(g, c, m);
     } catch (error) {
+      if (cancellationSuperseded()) return;
+      if (c.state === "cancelled") {
+        try {
+          if ((await this.tmux.inspect(m)).dead) await this.workerGone(g, c, observationOnly);
+        } catch {
+          /* Retain the cancelled state when process-death evidence is unavailable. */
+        }
+        return;
+      }
       this.invalidateVerification(
         c,
         "unavailable",
@@ -4001,6 +4112,14 @@ export class TuiNativeManager {
   /** The worker's process is provably gone, so its saved state is final and a failed
    * observation no longer means it might still run. */
   private async workerGone(g: Group, c: Child, observationOnly = false): Promise<void> {
+    const admission = () =>
+      lifecycleControlDecision({
+        type: "observationAdmission",
+        childStatus: c.state,
+        verifiedProcessStopped: c.verifiedProcessStopped === true,
+        processDead: true,
+      });
+    if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
     let cleanupError: string | undefined;
     if (!observationOnly || this.ownsObserverLease(g.owner)) {
       try {
@@ -4010,6 +4129,7 @@ export class TuiNativeManager {
         cleanupError = String(error).slice(0, 300);
       }
     }
+    if (admission() !== "observeProcessDeath" || this.cancellationPending(c)) return;
     this.confirmLaunch(g, c, true, observationOnly);
     const wasActive = active(c);
     // A worker that settled and saved its report before it ended finished its work.
@@ -4394,6 +4514,7 @@ export class TuiNativeManager {
     return task;
   }
   private async startPrompt(g: Group, c: Child, m: TuiWorkerManifest): Promise<void> {
+    if (this.observationSuperseded(g, c)) return;
     const promptPolicy = nativeLaunchPolicy(
       {},
       {
@@ -4421,6 +4542,7 @@ export class TuiNativeManager {
       },
     );
     if (modePolicy.decision === "sendMode") await this.sendMode(g, c, m);
+    if (this.observationSuperseded(g, c)) return;
     if (promptPolicy.decision === "goal") {
       // The same managed worker owns the task. Its authenticated Goal engine,
       // not an additional generic task prompt, performs the initial dispatch.
@@ -4437,6 +4559,7 @@ export class TuiNativeManager {
         { operation: "compact" },
         { requestId: `resume-compact:${c.childId}`, timeoutMs: 300_000 },
       );
+      if (this.observationSuperseded(g, c)) return;
       if (!compacted.ok)
         throw new Error(`Resume compaction not confirmed: ${compacted.code}: ${compacted.message}`);
     }
@@ -4453,11 +4576,13 @@ export class TuiNativeManager {
       `Failures are reported back for correction. ` +
       `You may call verify to start configured checks explicitly. ` +
       `It does not itself claim delivery. The parent handles pane cleanup.`;
+    if (this.observationSuperseded(g, c)) return;
     const accepted = await callTuiWorker(
       m,
       { operation: "prompt", mode: "steer", message: prompt },
       { requestId: `initial:${c.childId}`, enqueueAck: true },
     );
+    if (this.observationSuperseded(g, c)) return;
     const receiptPolicy = nativeLaunchPolicy(
       {},
       {
@@ -4554,8 +4679,9 @@ export class TuiNativeManager {
           )
             g.caller = caller;
         }
-        for (const c of g.children) await this.observe(g, c);
-        for (const c of g.children) await this.exitFinishedWorker(g, c);
+        for (const c of g.children) if (!this.cancellationSuperseded(c)) await this.observe(g, c);
+        for (const c of g.children)
+          if (!this.cancellationSuperseded(c)) await this.exitFinishedWorker(g, c);
         let launchReady = false;
         let launchDisposition: Disposition | undefined;
         if (!this.reapReserved && !g.cancelled) {
@@ -5883,12 +6009,59 @@ export class TuiNativeManager {
     );
     if (matching) throw new Error("A managed Goal attempt exists without a recorded identity");
   }
+  private async reconcileVerifiedStoppedGoal(
+    g: Group,
+    c: Child,
+    proof: NonNullable<Child["forceStopProof"]>,
+  ): Promise<void> {
+    const assignment = c.spec.assignedGoal;
+    if (!assignment) return;
+    const manifest = this.manifest(c);
+    if (
+      !manifest ||
+      manifest.ownerSessionId !== g.owner ||
+      manifest.groupId !== g.id ||
+      manifest.taskId !== c.taskId ||
+      manifest.childId !== c.childId ||
+      manifest.attempt !== c.attempt ||
+      manifest.workerEpoch !== proof.workerEpoch ||
+      manifest.placement?.paneId !== proof.paneId ||
+      manifest.panePid !== proof.panePid ||
+      manifest.paneProcessToken !== proof.processToken ||
+      manifest.processBootId !== proof.processBootId ||
+      manifest.processPidNamespace !== proof.processPidNamespace
+    )
+      throw new Error("Verified Goal stop proof does not match the retained worker identity");
+    const service = (globalThis as any).__paeWorkflowsV1;
+    if (typeof service?.reconcileVerifiedStoppedGoal !== "function")
+      throw new Error("Parent Goal reducer is unavailable. Verified stop is retained for retry");
+    await service.reconcileVerifiedStoppedGoal(
+      {
+        entryId: assignment.entryId,
+        taskId: c.taskId,
+        childId: c.childId,
+        jobId: g.id,
+        attempt: c.attempt,
+      },
+      {
+        sessionId: g.owner,
+        entryId: assignment.entryId,
+        taskId: c.taskId,
+        childId: c.childId,
+        jobId: g.id,
+        attempt: c.attempt,
+        ...proof,
+      },
+    );
+    c.assignedGoalStatus = "paused";
+  }
   async goalRequest(
     owner: string,
     child: DelegatedGoalChild,
     entryId: string,
     request: Record<string, unknown>,
     timeoutMs = 30_000,
+    signal?: AbortSignal,
   ): Promise<ChildGoalSnapshot> {
     const { m } = this.goalManifest(owner, child, entryId),
       binding = managedGoalBinding(m);
@@ -5900,6 +6073,7 @@ export class TuiNativeManager {
         request,
       },
       timeoutMs,
+      signal,
     )) as ChildGoalSnapshot;
   }
   goalIdentity(owner: string, child: DelegatedGoalChild, entryId: string) {
@@ -6286,15 +6460,23 @@ export class TuiNativeManager {
     ref: { taskId: string; childId: string; jobId: string; attempt: number },
     c: Child,
     goal: ChildGoalSnapshot,
+    signal?: AbortSignal,
   ) {
     const deadline = Date.now() + GOAL_SETTLE_TIMEOUT_MS;
     for (;;) {
       try {
-        await this.goalRequest(owner, ref, c.spec.assignedGoal!.entryId, {
-          operation: "settle",
-          expectedGoalId: goal.goalId,
-          expectedActivationId: goal.activationId,
-        });
+        await this.goalRequest(
+          owner,
+          ref,
+          c.spec.assignedGoal!.entryId,
+          {
+            operation: "settle",
+            expectedGoalId: goal.goalId,
+            expectedActivationId: goal.activationId,
+          },
+          this.cancelTimeoutMs,
+          signal,
+        );
         return;
       } catch (error) {
         if (goalEvidenceDecision({ type: "retryGoalSettle", now: Date.now(), deadline }) !== true)
@@ -6377,20 +6559,36 @@ export class TuiNativeManager {
     delete c.promptsAfterStart;
     return discarded;
   }
-  private async cancelGroup(g: Group): Promise<number> {
-    applyLifecycleControl(
-      lifecycleControlTransition(lifecycleControlState(undefined, g), {
-        type: "publishGroupCancellation",
-        cancelled: true,
-      }),
-      undefined,
-      g,
-    );
+  private cancelGroup(g: Group, onlyChild?: Child): Promise<number> {
+    const targets = onlyChild ? [onlyChild] : g.children;
+    if (targets.some((child) => this.cancellingChildren.has(child.childId)))
+      return Promise.reject(new Error("Worker cancellation is already in progress"));
+    for (const child of targets) {
+      this.observationEpochs.set(
+        child.childId,
+        (this.observationEpochs.get(child.childId) ?? 0) + 1,
+      );
+      this.cancellingChildren.add(child.childId);
+    }
+    return this.cancelGroupBody(g, onlyChild).finally(() => {
+      for (const child of targets) this.cancellingChildren.delete(child.childId);
+    });
+  }
+  private async cancelGroupBody(g: Group, onlyChild?: Child): Promise<number> {
+    if (!onlyChild)
+      applyLifecycleControl(
+        lifecycleControlTransition(lifecycleControlState(undefined, g), {
+          type: "publishGroupCancellation",
+          cancelled: true,
+        }),
+        undefined,
+        g,
+      );
     delete g.cancelError;
     this.save(g);
     const failures: string[] = [];
     let discarded = 0;
-    for (const c of g.children) {
+    for (const c of onlyChild ? [onlyChild] : g.children) {
       const cancelResult = lifecycleControlTransition(lifecycleControlState(c, g), {
         type: "cancelChild",
         pending: c.state === "pending",
@@ -6430,7 +6628,11 @@ export class TuiNativeManager {
           // A gone worker runs nothing more. Its Goal stop is proven by the same
           // inspection, so only jobs it left running can still need cancelling.
           await this.tmux.cancelDeadJobs(m);
-          publishLifecycleControl(c, g, { type: "publishCancellation", cancelled: true });
+          publishLifecycleControl(c, g, {
+            type: "publishCancellation",
+            cancelled: true,
+            ...(c.runSequence === undefined ? {} : { lastSequence: c.runSequence }),
+          });
           delete c.error;
           discarded += this.discardPromptsAfterStart(c);
           this.save(g);
@@ -6438,32 +6640,82 @@ export class TuiNativeManager {
         }
         let goal: ChildGoalSnapshot | undefined;
         const ref = { taskId: c.taskId, childId: c.childId, jobId: g.id, attempt: c.attempt };
-        if (c.spec.assignedGoal) {
-          goal = await this.goalRequest(g.owner, ref, c.spec.assignedGoal.entryId, {
-            operation: "observe",
+        const bounded = boundedOperationSignal(this.cancelTimeoutMs);
+        let forceStopRequired = false;
+        let cancellationSequence: number | undefined;
+        try {
+          const stopped = await callTuiWorker(
+            m,
+            { operation: "cancel" },
+            { timeoutMs: this.cancelTimeoutMs, signal: bounded.signal },
+          );
+          if (
+            lifecycleControlDecision({
+              type: "goalCancelResult",
+              accepted: stopped.ok,
+            }) !== "goalCancelConfirmed"
+          )
+            throw new Error(stopped.message || "Worker cancellation was not confirmed");
+          if (stopped.ok) cancellationSequence = stopped.sequence;
+          if (c.spec.assignedGoal) {
+            try {
+              goal = await this.goalRequest(
+                g.owner,
+                ref,
+                c.spec.assignedGoal.entryId,
+                { operation: "observe" },
+                this.cancelTimeoutMs,
+                bounded.signal,
+              );
+              if (goal.status === "active")
+                await this.goalRequest(
+                  g.owner,
+                  ref,
+                  c.spec.assignedGoal.entryId,
+                  {
+                    operation: "pause",
+                    expectedGoalId: goal.goalId,
+                    expectedActivationId: goal.activationId,
+                  },
+                  this.cancelTimeoutMs,
+                  bounded.signal,
+                );
+              await this.settleCancelledGoal(g.owner, ref, c, goal, bounded.signal);
+            } catch (error) {
+              forceStopRequired = true;
+              throw error;
+            }
+          }
+        } catch (error) {
+          if (!forceStopRequired && !timedOutLifecycleRequest(error, bounded.signal)) throw error;
+          bounded.dispose();
+          const stopProof = await this.tmux.forceStopUnresponsive(m);
+          const forceStop = lifecycleControlTransition(lifecycleControlState(c, g), {
+            type: "verifiedForceStop",
+            identityVerified: true,
+            processDead: true,
+            cancelGroup: !onlyChild,
+            ...(c.runSequence === undefined ? {} : { lastSequence: c.runSequence }),
           });
-          if (goal.status === "active")
-            await this.goalRequest(g.owner, ref, c.spec.assignedGoal.entryId, {
-              operation: "pause",
-              expectedGoalId: goal.goalId,
-              expectedActivationId: goal.activationId,
-            });
+          if (forceStop.decision !== "forceStopPublished")
+            throw new Error("Verified worker stop was not accepted by lifecycle policy");
+          applyLifecycleControl(forceStop, c, g);
+          c.forceStopProof = stopProof;
+          this.save(g);
+          if (c.spec.assignedGoal) await this.reconcileVerifiedStoppedGoal(g, c, stopProof);
+          delete c.error;
+          discarded += this.discardPromptsAfterStart(c);
+          this.save(g);
+          continue;
+        } finally {
+          bounded.dispose();
         }
-        const stopped = await callTuiWorker(
-          m,
-          { operation: "cancel" },
-          { timeoutMs: TUI_WORKER_CANCEL_TIMEOUT_MS },
-        );
-        if (
-          lifecycleControlDecision({
-            type: "goalCancelResult",
-            accepted: stopped.ok,
-          }) !== "goalCancelConfirmed"
-        )
-          throw new Error(stopped.message || "Worker cancellation was not confirmed");
-        if (goal) await this.settleCancelledGoal(g.owner, ref, c, goal);
         if (c.spec.assignedGoal) await this.exitCancelledCoordinator(m);
-        publishLifecycleControl(c, g, { type: "publishCancellation", cancelled: true });
+        publishLifecycleControl(c, g, {
+          type: "publishCancellation",
+          cancelled: true,
+          ...(cancellationSequence === undefined ? {} : { lastSequence: cancellationSequence }),
+        });
         delete c.error;
         discarded += this.discardPromptsAfterStart(c);
         this.save(g);
@@ -6554,9 +6806,17 @@ export class TuiNativeManager {
         taskId: c.taskId,
         ownerSessionId: owner,
         childId: c.childId,
+        groupId: g.id,
         attempt: c.attempt ?? 1,
         spec: c.spec,
         state: active(c) && c.state !== "waiting" ? "running" : "idle",
+        executionStatus: c.state,
+        reaped: c.reaped === true,
+        groupChildren: g.children.map((child) => ({
+          childId: child.childId,
+          status: child.state,
+          reaped: child.reaped === true,
+        })),
         createdAt: g.createdAt,
         updatedAt: g.createdAt,
         checkpointed: (c.lastOutcome as any)?.state === "checkpointed",
@@ -7030,8 +7290,15 @@ export class TuiNativeManager {
             tasks.set(c.taskId, {
               task_id: c.taskId,
               child_id: c.childId,
+              group_id: g.id,
               attempt: c.attempt ?? 1,
               state: active(c) && c.state !== "waiting" ? "running" : "idle",
+              reaped: c.reaped === true,
+              group_children: g.children.map((child) => ({
+                child_id: child.childId,
+                status: child.state,
+                reaped: child.reaped === true,
+              })),
               title: this.canonicalTitle(c),
               outcome: (c.lastOutcome as any)?.state,
               execution: c.state,
@@ -7420,6 +7687,18 @@ export class TuiNativeManager {
       descendants: descendants.map((group) => this.publicGroup(group)),
     };
   }
+  private requireForceReapAdmission(g: Group): void {
+    const result = lifecycleControlTransition(
+      {},
+      {
+        type: "forceReapAdmission",
+        force: true,
+        active: g.children.some(active),
+      },
+    );
+    if (result.decision !== "forceReapAllowed")
+      throw new Error("Force reap requires every target worker to be stopped first");
+  }
   private async reapGroup(
     g: Group,
     owner: string,
@@ -7427,6 +7706,8 @@ export class TuiNativeManager {
     params: any,
   ): Promise<void> {
     let ownsReapFlight = false;
+    if (params.force === true && g.children.some(active)) await this.cancelGroup(g);
+    if (params.force === true) this.requireForceReapAdmission(g);
     try {
       let allowFinishedWaiters = false;
       await this.serial(async () => {
@@ -7606,13 +7887,19 @@ export class TuiNativeManager {
     else this.loadRetainedTarget(owner, params);
     this.resolveReapingCompletions(owner);
     let ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
-    const directTarget = ownedGroups.some((g) =>
+    const directGroup = ownedGroups.find((g) =>
       params.job_id
         ? g.id === params.job_id
         : g.children.some((c) => c.childId === params.child_id || c.taskId === params.task_id),
     );
+    const directTarget = directGroup !== undefined;
+    if (op === "reap" && params.force === true && directGroup?.children.some(active))
+      await this.cancelGroup(directGroup);
+    if (op === "reap" && params.force === true && directGroup)
+      this.requireForceReapAdmission(directGroup);
     const descendantRead =
-      ["list", "tasks", "reap", "cancel"].includes(op) ||
+      ["list", "tasks", "reap"].includes(op) ||
+      (op === "cancel" && !directTarget) ||
       (!directTarget && ["status", "output", "result"].includes(op));
     if (descendantRead && op !== "list" && op !== "tasks") {
       this.loadRetainedGroups(owner);
@@ -7744,8 +8031,6 @@ export class TuiNativeManager {
         group: this.publicGroup(descendant),
       });
     }
-    if (op === "cancel" && directTarget && params.child_id)
-      throw new Error("Exact-child cancellation only targets finished Goal descendants");
     let selected: Group | undefined;
     let child: Child | undefined;
     if (params.child_id || params.task_id) {
@@ -7892,6 +8177,9 @@ export class TuiNativeManager {
           this.currentVerification(child, manifest);
         }
       }
+    } else if (op === "cancel" || (op === "reap" && params.force === true)) {
+      // User stop and explicit force-reap must not wait behind refresh observation.
+      stale = true;
     } else if (BOUNDED_REFRESH_OPS.has(op)) {
       // A slow operation in the shared queue (a launch, a cancel) must not hold a prompt for
       // hours. Go ahead with the last known state instead.
@@ -7940,6 +8228,10 @@ export class TuiNativeManager {
           ? "Group reap is already in progress"
           : "Worker control is unavailable while group reap is in progress",
       );
+    if (op === "promote" && g.children.some((target) => this.observationSuperseded(g, target)))
+      throw new Error("Worker cancellation or stop is already in progress");
+    if (child && ["verify", "idle_decision"].includes(op) && this.observationSuperseded(g, child))
+      throw new Error("Worker cancellation or stop is already in progress");
     if (op === "verify") {
       const targets = child
         ? [child]
@@ -8174,11 +8466,15 @@ export class TuiNativeManager {
         },
       );
     }
+    if (child && ["prompt", "resume"].includes(op) && this.cancellationSuperseded(child))
+      throw new Error("Worker cancellation or stop is already in progress");
     if (op === "idle_decision") {
       const m = this.manifest(child!);
       if (!m || child!.childId !== params.child_id || m.workerEpoch !== params.worker_epoch)
         throw new Error("Idle decision target is stale");
       const status = await callTuiWorker(m, { operation: "status" }, { timeoutMs: 2000 });
+      if (this.cancellationSuperseded(child!))
+        throw new Error("Worker cancellation or stop superseded the idle decision");
       if (
         !status.ok ||
         isRetainedWorkerStatus(status) ||
@@ -8196,6 +8492,8 @@ export class TuiNativeManager {
             .slice(0, 48)}`,
         },
       );
+      if (this.cancellationSuperseded(child!))
+        throw new Error("Worker cancellation or stop superseded the idle decision");
       if (!result.ok) throw new Error(`Idle decision rejected: ${result.code}`);
       return response(
         `Resolved idle decision ${params.request_id} for ${child!.childId}: ${params.choice}.`,
@@ -8222,6 +8520,8 @@ export class TuiNativeManager {
           c.spec.assignedGoal.entryId,
           { operation: "observe" },
         );
+        if (this.observationSuperseded(g, c))
+          throw new Error("Worker cancellation or stop superseded the prompt");
         if (
           lifecycleControlDecision({
             type: "goalPromptStatus",
@@ -8328,6 +8628,8 @@ export class TuiNativeManager {
           stale,
         );
       await this.sendPromptsAfterStart(g, c, m!);
+      if (this.cancellationSuperseded(c))
+        throw new Error("Worker cancellation or stop superseded the prompt");
       if (c.promptsAfterStart?.length)
         return this.holdPromptAfterStart(
           g,
@@ -8342,6 +8644,8 @@ export class TuiNativeManager {
           { operation: "compact" },
           { timeoutMs: 300_000, signal },
         );
+        if (this.cancellationSuperseded(c))
+          throw new Error("Worker cancellation or stop superseded resume compaction");
         if (!compacted.ok)
           throw new Error(`Resume compaction failed: ${compacted.code}: ${compacted.message}`);
       }
@@ -8356,6 +8660,8 @@ export class TuiNativeManager {
       );
       if (params.wait_for_response || params.control_mode === "interrupt")
         result = await awaitTuiWorkerPromptDispatch(m!, result, signal);
+      if (this.cancellationSuperseded(c))
+        throw new Error("Worker cancellation or stop superseded the prompt");
       if (!result.ok) throw new Error(`Worker prompt failed: ${result.code}: ${result.message}`);
       this.notifyActivity(g, c, result.sequence);
       publishLifecycleControl(c, g, { type: "publishPrompt", running: true });
@@ -8385,11 +8691,12 @@ export class TuiNativeManager {
       );
     }
     if (op === "cancel") {
-      const discarded = await this.serial(() => this.cancelGroup(g));
+      const discarded = await this.cancelGroup(g, params.child_id ? child : undefined);
       const noun = discarded === 1 ? "prompt" : "prompts";
       return response(this.text(g) + `\nDiscarded ${discarded} unsent ${noun}.`, {
         operation: op,
         job_id: g.id,
+        ...(params.child_id ? { child_id: child?.childId } : {}),
         group: this.publicGroup(g),
         prompts_discarded: discarded,
       });

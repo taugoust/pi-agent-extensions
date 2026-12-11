@@ -33,6 +33,7 @@ import type {
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { callTuiWorker, isRetainedWorkerStatus } from "./tui-worker-client.ts";
 import { processEntryGone, processIdentity, processIsAlive } from "./process-identity.ts";
+import { processGroupIdAsync, processIdentityEnvironment } from "../shared/process-identity.mjs";
 export { processIdentity, processIsAlive } from "./process-identity.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { guidanceLaunchEnvironment } from "./guidance.ts";
@@ -180,6 +181,25 @@ async function signalPaneGroup(pid: number, token: string, signal: NodeJS.Signal
 async function processEnds(pid: number, token: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (await processIsAlive(pid, token)) {
+    if (Date.now() >= deadline) return false;
+    await pause(100);
+  }
+  return true;
+}
+function processGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
+  }
+}
+async function processGroupEnds(pgid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (processGroupAlive(pgid)) {
     if (Date.now() >= deadline) return false;
     await pause(100);
   }
@@ -370,6 +390,42 @@ function requiredPlacement(manifest: TuiWorkerManifest): TuiWorkerPlacement {
 }
 
 type ProcessIdentityStatus = "alive" | "gone" | "unknown";
+export type TuiWorkerStopProof = {
+  workerEpoch: string;
+  paneId: string;
+  panePid: number;
+  processToken: string;
+  processBootId: string;
+  processPidNamespace: string;
+  stoppedAt: string;
+};
+const FORCE_STOP_PROOF_FILE = "force-stop-proof.json";
+function forceStopProofMatches(
+  manifest: TuiWorkerManifest,
+  value: unknown,
+): value is TuiWorkerStopProof {
+  if (!value || typeof value !== "object") return false;
+  const proof = value as TuiWorkerStopProof;
+  return (
+    proof.workerEpoch === manifest.workerEpoch &&
+    proof.paneId === manifest.placement?.paneId &&
+    proof.panePid === manifest.panePid &&
+    proof.processToken === manifest.paneProcessToken &&
+    proof.processBootId === manifest.processBootId &&
+    proof.processPidNamespace === manifest.processPidNamespace &&
+    typeof proof.stoppedAt === "string" &&
+    Number.isFinite(Date.parse(proof.stoppedAt))
+  );
+}
+function workerRpcUnanswered(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return (
+    ["ECONNREFUSED", "EPIPE", "ECONNRESET", "ETIMEDOUT"].includes(code ?? "") ||
+    /timed? ?out|timeout|without receipt|disconnected|did not answer/i.test(
+      error instanceof Error ? error.message : String(error),
+    )
+  );
+}
 
 /** Launch state carried from preparation into the commit that opens the gate. */
 interface LaunchCommit {
@@ -471,6 +527,7 @@ export function tuiWorkerLaunchContract(
 
 export class TuiWorkerTmux {
   readonly executable: string;
+  private readonly workerStatusTimeoutMs = WORKER_STATUS_TIMEOUT_MS;
   constructor(executable = "tmux") {
     if (process.platform !== "linux") throw new Error("Durable native TUI workers are Linux-only");
     this.executable = executable;
@@ -1055,10 +1112,15 @@ export class TuiWorkerTmux {
     if (placement.serverEpoch !== caller.serverEpoch)
       throw new Error("Tmux server changed during worker launch");
     const paneProcessToken = await processIdentity(panePid);
+    const processEnvironment = processIdentityEnvironment();
+    if (!processEnvironment.bootId || !processEnvironment.pidNamespace)
+      throw new Error("Worker process boot identity is unavailable");
     atomicPrivateJson(store.path("launch-pane.json"), {
       ...placement,
       panePid,
       paneProcessToken,
+      processBootId: processEnvironment.bootId,
+      processPidNamespace: processEnvironment.pidNamespace,
     });
     // Freeze only newly allocated presentation; never rename joined/live windows.
     if (!input.groupWindowId) {
@@ -1125,6 +1187,8 @@ export class TuiWorkerTmux {
       placement,
       panePid,
       paneProcessToken,
+      processBootId: processEnvironment.bootId,
+      processPidNamespace: processEnvironment.pidNamespace,
       presentation: input.foreground ? "foreground-staged" : "background",
       execution: "tmux",
       launchMode: input.launchMode,
@@ -1400,6 +1464,75 @@ export class TuiWorkerTmux {
       `Worker startup timed out (${reason}).\n${STARTUP_TIMEOUT_DETAIL[reason]}\n` +
         "Launch artifacts were retained.",
     );
+  }
+  /** Stop an unresponsive worker only after proving its exact recorded pane identity. */
+  async forceStopUnresponsive(manifest: TuiWorkerManifest): Promise<TuiWorkerStopProof> {
+    const pid = manifest.panePid;
+    const token = manifest.paneProcessToken;
+    if (!pid || !token || !manifest.processBootId || !manifest.processPidNamespace)
+      throw new Error(
+        "Worker process identity is unavailable. Refusing to signal an unverified pane.",
+      );
+    const currentEnvironment = processIdentityEnvironment();
+    if (
+      currentEnvironment.bootId !== manifest.processBootId ||
+      currentEnvironment.pidNamespace !== manifest.processPidNamespace
+    )
+      throw new Error("Worker process boot identity changed. Refusing to signal the recorded PID.");
+    const proof = () => {
+      const stopped: TuiWorkerStopProof = {
+        workerEpoch: manifest.workerEpoch,
+        paneId: manifest.placement!.paneId,
+        panePid: pid,
+        processToken: token,
+        processBootId: manifest.processBootId!,
+        processPidNamespace: manifest.processPidNamespace!,
+        stoppedAt: new Date().toISOString(),
+      };
+      atomicPrivateJson(
+        new TuiWorkerStore(dirname(manifest.sessionFile)).path(FORCE_STOP_PROOF_FILE),
+        stopped,
+      );
+      return stopped;
+    };
+    let targetWasVerified = false;
+    const verifyTarget = async () => {
+      const inspected = await this.inspect(manifest);
+      if (inspected.panePid !== pid || inspected.placement.paneId !== manifest.placement?.paneId)
+        throw new Error("Worker pane identity changed. Refusing to signal another process.");
+      let observedToken: string;
+      try {
+        observedToken = await processIdentity(pid);
+      } catch (error) {
+        if (!processEntryGone(error)) throw error;
+        if (processGroupAlive(pid)) {
+          if (targetWasVerified) return true;
+          throw new Error(
+            "Worker process identity is unavailable. Refusing to signal its live group.",
+          );
+        }
+        return false;
+      }
+      if (observedToken !== token)
+        throw new Error(
+          "Worker pane process identity changed. Refusing to signal another process.",
+        );
+      if ((await processGroupIdAsync(pid)) !== pid)
+        throw new Error("Worker process group identity changed. Refusing to signal it.");
+      targetWasVerified = true;
+      return processIsAlive(pid, token);
+    };
+    if (!(await verifyTarget())) return proof();
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      if (!(await verifyTarget())) return proof();
+      try {
+        process.kill(-pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+      if (await processGroupEnds(pid, signal === "SIGTERM" ? 1500 : 3000)) return proof();
+    }
+    throw new Error("Verified worker pane did not stop after SIGKILL.");
   }
   /** Stop a failed launch and wait for its process to end before reading its receipt. */
   async stopFailedStartup(manifest: TuiWorkerManifest, graceMs = STARTUP_STOP_GRACE_MS) {
@@ -1720,9 +1853,11 @@ export class TuiWorkerTmux {
       confirmAdoptedCleanup?: (
         records: Array<{ id: string; kind: "pane" | "observed" }>,
       ) => Promise<boolean>;
+      onVerifiedStop?: (proof: TuiWorkerStopProof) => Promise<void>;
     } = {},
-  ): Promise<void> {
+  ): Promise<TuiWorkerStopProof | undefined> {
     const store = new TuiWorkerStore(dirname(manifest.sessionFile));
+    let forceStopProof: TuiWorkerStopProof | undefined;
     // A prior verified deletion is idempotent. No other pane is sought by name.
     try {
       const tombstone = readPrivateJson(store.path("reaped.json")) as {
@@ -1737,6 +1872,18 @@ export class TuiWorkerTmux {
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    let savedStopProof: unknown;
+    try {
+      savedStopProof = readPrivateJson(store.path(FORCE_STOP_PROOF_FILE));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (savedStopProof !== undefined) {
+      if (!forceStopProofMatches(manifest, savedStopProof))
+        throw new Error("Recorded worker stop proof does not match the retained pane identity");
+      forceStopProof = await this.forceStopUnresponsive(manifest);
+      await options.onVerifiedStop?.(forceStopProof);
     }
     const verifyCleanup = () => {
       const state = store.readState();
@@ -1868,51 +2015,64 @@ export class TuiWorkerTmux {
       return;
     }
     if (!info.dead) {
-      const status = await callTuiWorker(
-        manifest,
-        { operation: "status" },
-        { timeoutMs: WORKER_STATUS_TIMEOUT_MS },
-      );
-      if (isRetainedWorkerStatus(status))
-        throw new Error("Worker controller stopped. Retry reap against its saved state");
-      if (!status.ok)
-        throw new Error(
-          `Worker cleanup capability query failed (${status.code}). Recover its controller ` +
-            `before retrying reap. No pane was killed`,
+      let status: Awaited<ReturnType<typeof callTuiWorker>> | undefined;
+      try {
+        status = await callTuiWorker(
+          manifest,
+          { operation: "status" },
+          { timeoutMs: this.workerStatusTimeoutMs },
         );
-      if ((status.data as any)?.recursiveCleanup !== true)
-        throw new Error(
-          "Worker lacks recursive subagent cleanup support. A legacy worker may be pinned to an " +
-            "old immutable --extension entrypoint, so ordinary reload/resume may not upgrade it. " +
-            "Preserve the pane and recover a current child-local controller with verified " +
-            "job/subagent cleanup before reaping. No pane was killed",
-        );
-      const response = await callTuiWorker(
-        manifest,
-        {
-          operation: "prepare_reap",
-          ...(options.force ? { force: true, reason: options.reason! } : {}),
-        },
-        {
-          requestId: `reap:${manifest.workerEpoch}:${
-            options.force
-              ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
-              : "verify"
-          }`,
-          timeoutMs: prepareReapBudget(manifest),
-        },
-      );
-      if (!response.ok)
-        throw new Error(`Worker reap rejected: ${response.code}: ${response.message}`);
-      const deadline = Date.now() + timeoutMs;
-      while (!info.dead && Date.now() < deadline) {
-        await pause(50);
+      } catch (error) {
+        if (!options.force || !workerRpcUnanswered(error)) throw error;
+        forceStopProof = await this.forceStopUnresponsive(manifest);
+        await options.onVerifiedStop?.(forceStopProof);
         info = await this.inspect(manifest);
+        if (!info.dead)
+          throw new Error("Verified worker stop did not end its recorded pane process group");
       }
-      if (!info.dead)
-        throw new Error(
-          "Worker has not exited after idle cleanup reservation. Refusing to kill a live Pi",
+      if (!info.dead) {
+        if (isRetainedWorkerStatus(status!))
+          throw new Error("Worker controller stopped. Retry reap against its saved state");
+        if (!status!.ok)
+          throw new Error(
+            `Worker cleanup query failed (${status!.code}). Recover its controller. ` +
+              "Retry reap after repair. No pane was killed",
+          );
+        if ((status!.data as any)?.recursiveCleanup !== true)
+          throw new Error(
+            "Worker lacks recursive subagent cleanup support. A legacy worker may be pinned " +
+              "to an old immutable --extension entrypoint. " +
+              "Ordinary reload/resume may not upgrade it. " +
+              "Preserve the pane and recover a current child-local controller with verified " +
+              "job/subagent cleanup before reaping. No pane was killed",
+          );
+        const response = await callTuiWorker(
+          manifest,
+          {
+            operation: "prepare_reap",
+            ...(options.force ? { force: true, reason: options.reason! } : {}),
+          },
+          {
+            requestId: `reap:${manifest.workerEpoch}:${
+              options.force
+                ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
+                : "verify"
+            }`,
+            timeoutMs: prepareReapBudget(manifest),
+          },
         );
+        if (!response.ok)
+          throw new Error(`Worker reap rejected: ${response.code}: ${response.message}`);
+        const deadline = Date.now() + timeoutMs;
+        while (!info.dead && Date.now() < deadline) {
+          await pause(50);
+          info = await this.inspect(manifest);
+        }
+        if (!info.dead)
+          throw new Error(
+            "Worker has not exited after idle cleanup reservation. Refusing to kill a live Pi",
+          );
+      }
     }
     // A dead worker cannot delegate cleanup. Its exact placement proves death, and its
     // saved session scopes job cleanup. Verification and recursive cleanup remain separate.
@@ -1947,6 +2107,8 @@ export class TuiWorkerTmux {
       workerEpoch: manifest.workerEpoch,
       paneId: placement.paneId,
       reapedAt: new Date().toISOString(),
+      ...(options.force ? { forced: true, reason: options.reason } : {}),
     });
+    return forceStopProof;
   }
 }

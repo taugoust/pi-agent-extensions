@@ -121,11 +121,16 @@ export function requestGoalWorker(
   path: string,
   input: GoalWorkerRequest,
   timeoutMs = 30_000,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const encoded = JSON.stringify(input) + "\n";
   if (Buffer.byteLength(encoded) > MAX_FRAME)
     return Promise.reject(new Error("Goal workflow request too large"));
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("Goal workflow request cancelled"));
+      return;
+    }
     const socket = createConnection(path);
     socket.setEncoding("utf8");
     let frame = "",
@@ -133,9 +138,17 @@ export function requestGoalWorker(
     const finish = (error?: Error, result?: unknown) => {
       if (done) return;
       done = true;
+      signal?.removeEventListener("abort", abort);
       socket.destroy();
       error ? reject(error) : resolve(result);
     };
+    const abort = () =>
+      finish(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new Error("Goal workflow request cancelled"),
+      );
+    signal?.addEventListener("abort", abort, { once: true });
     socket.setTimeout(timeoutMs, () =>
       finish(new Error("Goal workflow request timed out. Inspect before retrying")),
     );

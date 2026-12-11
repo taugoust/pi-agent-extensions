@@ -11,10 +11,14 @@ import { watchMenu } from "../shared/watch-menu.js";
 
 type DashboardServices = {
   list(ctx: ExtensionCommandContext): Promise<any[]>;
+  refresh(ctx: ExtensionCommandContext): Promise<void>;
   record(ctx: ExtensionCommandContext, id: string): Promise<any>;
   report(ctx: ExtensionCommandContext, id: string): Promise<string>;
   resume(ctx: ExtensionCommandContext, id: string): Promise<any>;
   jobs(ctx: ExtensionCommandContext, id: string, params: any): Promise<any>;
+  cancel(ctx: ExtensionCommandContext, taskId: string): Promise<any>;
+  reap(ctx: ExtensionCommandContext, groupId: string): Promise<any>;
+  forceReap(ctx: ExtensionCommandContext, groupId: string, reason: string): Promise<any>;
 };
 
 export function readableTaskReport(text: string): string {
@@ -138,7 +142,7 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
     }
   };
   pi.registerCommand("tasks", {
-    description: "Task dashboard: outcomes, reports, resume, build output, and alerts",
+    description: "View reports, resume tasks, stop and reap workers, and inspect builds or alerts",
     handler: async (args, ctx) => {
       if (!ctx.hasUI) return;
       if (open) {
@@ -174,11 +178,23 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
         let id = selectedTask.task_id;
         for (;;) {
           const current = (await services.list(ctx)).find((t) => t.task_id === id) ?? selectedTask;
+          const groupHasUnreaped =
+            !!current.group_id &&
+            (Array.isArray(current.group_children)
+              ? current.group_children.some((child: any) => child.reaped !== true)
+              : current.reaped !== true);
+          const workerActive =
+            current.state === "running" ||
+            current.execution === "running" ||
+            current.execution === "waiting";
           const actions = [
             "View task report",
             "Open build output",
             "Review alerts",
             ...(current.can_resume && current.outcome !== "delivered" ? ["Resume saved task"] : []),
+            ...(current.group_id && !current.reaped && workerActive ? ["Stop this worker"] : []),
+            ...(groupHasUnreaped && !workerActive ? ["Reap this worker group"] : []),
+            ...(groupHasUnreaped ? ["Force reap worker group"] : []),
             "Refresh",
             "Choose another task",
             "Technical details",
@@ -186,7 +202,10 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
           ];
           const action = await taskChoice(ctx, taskListText([current], false), actions);
           if (!action || action === "Close") return;
-          if (action === "Refresh") continue;
+          if (action === "Refresh") {
+            await services.refresh(ctx);
+            continue;
+          }
           if (action === "Choose another task") {
             const latest = await services.list(ctx);
             const labels = latest.map(
@@ -231,6 +250,57 @@ export function registerTaskDashboard(pi: ExtensionAPI, services: DashboardServi
                 ),
               ].join("\n"),
             );
+          } else if (action === "Stop this worker") {
+            const decision = await taskChoice(
+              ctx,
+              `Stop only worker ${uiText(current.child_id, 100)}? ` +
+                "Its conversation and results remain.",
+              ["Stop this worker", "Back"],
+            );
+            if (decision !== "Stop this worker") continue;
+            const result = await services.cancel(ctx, id);
+            await show(ctx, "Worker stopped", result.content?.[0]?.text ?? "Stop completed.");
+          } else if (action === "Reap this worker group" || action === "Force reap worker group") {
+            const record = await services.record(ctx, id);
+            const children = record.groupChildren ?? [];
+            const affected = children
+              .map(
+                (child: any) =>
+                  `${child.childId} · ${child.status}${child.reaped ? " · reaped" : ""}`,
+              )
+              .join("\n");
+            const force = action === "Force reap worker group";
+            const decision = await taskChoice(
+              ctx,
+              force
+                ? `Force reap the entire group? Active workers will be stopped. ` +
+                    `Dirty work stays.\n${affected}`
+                : `Reap the entire group? This does not cancel active work.\n${affected}`,
+              [force ? "Force reap entire group" : "Reap entire group", "Back"],
+            );
+            if (decision === "Back") continue;
+            if (force) {
+              if (decision !== "Force reap entire group") continue;
+              const reason = await ctx.ui.input(
+                "Reason for forced reap",
+                `Describe why the entire group should be force reaped.\n${affected}`,
+              );
+              if (!reason?.trim()) continue;
+              const result = await services.forceReap(ctx, record.groupId, reason.trim());
+              await show(
+                ctx,
+                "Worker group force reaped",
+                result.content?.[0]?.text ?? "Reap completed.",
+              );
+            } else {
+              if (decision !== "Reap entire group") continue;
+              const result = await services.reap(ctx, record.groupId);
+              await show(
+                ctx,
+                "Worker group reaped",
+                result.content?.[0]?.text ?? "Reap completed.",
+              );
+            }
           } else if (action === "Resume saved task") {
             if (!ctx.isIdle()) {
               await show(

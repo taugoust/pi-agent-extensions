@@ -274,6 +274,18 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
   if (m.operatorCapabilityHash !== undefined && !/^[a-f0-9]{64}$/.test(m.operatorCapabilityHash))
     throw new Error("Invalid operator capability hash");
   if (
+    (m.processBootId === undefined) !== (m.processPidNamespace === undefined) ||
+    (m.processBootId !== undefined &&
+      (typeof m.processBootId !== "string" ||
+        !m.processBootId ||
+        Buffer.byteLength(m.processBootId) > 128)) ||
+    (m.processPidNamespace !== undefined &&
+      (typeof m.processPidNamespace !== "string" ||
+        !m.processPidNamespace ||
+        Buffer.byteLength(m.processPidNamespace) > 128))
+  )
+    throw new Error("Invalid worker process boot identity");
+  if (
     (m.panePid === undefined) !== (m.paneProcessToken === undefined) ||
     (m.panePid !== undefined && (!Number.isSafeInteger(m.panePid) || m.panePid < 1)) ||
     (m.paneProcessToken !== undefined &&

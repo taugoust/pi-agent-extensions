@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  processGroupIdAsync,
   processIdentityEnvironment,
   processStartToken,
   sameProcessStartTokenFamily,
@@ -27,6 +28,29 @@ test("Linux identity keeps the stable proc start token and rejects malformed sta
   assert.throws(
     () => processStartToken(42, { platform: "linux", readFileSync: () => stat(42, "??") }),
     /process state/,
+  );
+});
+
+test("Linux process-group identity parses stat and reads the current process", async () => {
+  const fields = Array(20).fill("0");
+  fields[2] = "314";
+  assert.equal(
+    await processGroupIdAsync(42, {
+      platform: "linux",
+      readFile: async (path) => {
+        assert.equal(path, "/proc/42/stat");
+        return `42 (name with spaces) ${fields.join(" ")}`;
+      },
+    }),
+    314,
+  );
+  assert.ok((await processGroupIdAsync(process.pid)) > 0);
+  await assert.rejects(
+    processGroupIdAsync(42, {
+      platform: "linux",
+      readFile: async () => `42 (broken) S 0 nope ${Array(17).fill("0").join(" ")}`,
+    }),
+    /process group/,
   );
 });
 

@@ -5,6 +5,8 @@ export type State = {
   childStatus?: Status;
   groupCancelled?: boolean;
   childExited?: boolean;
+  verifiedProcessStopped?: boolean;
+  cancelledRunSequence?: number;
   groupReaping?: boolean;
   finishedSince?: { token: string; at: number };
   exitAttempt?: string;
@@ -26,7 +28,25 @@ export type Event =
   | { type: "goalCancelFailure" }
   | { type: "publishGoalStart" }
   | { type: "publishPrompt"; running: boolean }
-  | { type: "publishCancellation"; cancelled: boolean }
+  | { type: "publishCancellation"; cancelled: boolean; lastSequence?: number }
+  | {
+      type: "verifiedForceStop";
+      identityVerified: boolean;
+      processDead: boolean;
+      cancelGroup: boolean;
+      lastSequence?: number;
+      publishCancellation?: boolean;
+    }
+  | { type: "forceReapAdmission"; force: boolean; active: boolean }
+  | {
+      type: "observationAdmission";
+      childStatus?: Status;
+      verifiedProcessStopped?: boolean;
+      processDead?: boolean;
+      groupCancelled?: boolean;
+      cancelledRunSequence?: number;
+      observedSequence?: number;
+    }
   | { type: "publishGroupCancellation"; cancelled: boolean }
   | { type: "publishExit"; exited: boolean }
   | { type: "cancelLaunchResult"; launchFailed: boolean }
@@ -96,6 +116,13 @@ export type Decision =
   | "promptUnchanged"
   | "cancellationPublished"
   | "cancellationUnchanged"
+  | "forceStopPublished"
+  | "forceStopUnverified"
+  | "forceReapAllowed"
+  | "forceReapRejected"
+  | "observeSnapshot"
+  | "ignoreStoppedObservation"
+  | "observeProcessDeath"
   | "groupCancellationPublished"
   | "groupCancellationUnchanged"
   | "exitPublished"
@@ -210,8 +237,46 @@ export function step(state: State, event: Event): Result {
       return accepted(
         state,
         event.cancelled ? "cancellationPublished" : "cancellationUnchanged",
-        event.cancelled ? { ...state, childStatus: "cancelled" } : state,
+        event.cancelled
+          ? {
+              ...state,
+              childStatus: "cancelled",
+              ...(event.lastSequence === undefined
+                ? {}
+                : { cancelledRunSequence: event.lastSequence }),
+            }
+          : state,
       );
+    case "verifiedForceStop":
+      return event.identityVerified && event.processDead
+        ? accepted(state, "forceStopPublished", {
+            ...state,
+            ...(event.publishCancellation === false ? {} : { childStatus: "cancelled" }),
+            ...(event.publishCancellation === false || !event.cancelGroup
+              ? {}
+              : { groupCancelled: true }),
+            verifiedProcessStopped: true,
+            ...(event.lastSequence === undefined
+              ? {}
+              : { cancelledRunSequence: event.lastSequence }),
+          })
+        : accepted(state, "forceStopUnverified");
+    case "forceReapAdmission":
+      return event.force && !event.active
+        ? accepted(state, "forceReapAllowed")
+        : accepted(state, "forceReapRejected");
+    case "observationAdmission":
+      if (event.verifiedProcessStopped) return accepted(state, "ignoreStoppedObservation");
+      if (event.processDead) return accepted(state, "observeProcessDeath");
+      if (event.childStatus !== "cancelled") return accepted(state, "observeSnapshot");
+      if (
+        !event.groupCancelled &&
+        Number.isSafeInteger(event.observedSequence) &&
+        Number.isSafeInteger(event.cancelledRunSequence) &&
+        event.observedSequence! > event.cancelledRunSequence!
+      )
+        return accepted(state, "observeSnapshot");
+      return accepted(state, "ignoreStoppedObservation");
     case "publishGroupCancellation":
       return accepted(
         state,

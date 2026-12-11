@@ -1,5 +1,37 @@
 [
   {
+    "id": "force-stop-publishes-without-process-death",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "event.identityVerified && event.processDead",
+    "replace": "event.identityVerified",
+    "adapters": ["force-stop"],
+    "why": "A process stop is published from identity alone before death is verified."
+  },
+  {
+    "id": "force-reap-admits-active-child",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "event.force && !event.active",
+    "replace": "event.force",
+    "adapters": ["force-stop"],
+    "why": "Forced reap bypasses cancellation admission while the worker is active."
+  },
+  {
+    "id": "cancelled-worker-observation-resurrected",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "if (event.childStatus !== \"cancelled\") return accepted(state, \"observeSnapshot\");",
+    "replace": "if (true) return accepted(state, \"observeSnapshot\");",
+    "adapters": ["force-stop"],
+    "why": "A stale status snapshot can resurrect a cancelled worker."
+  },
+  {
+    "id": "cancelled-worker-fresh-turn-rejected",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "event.observedSequence! > event.cancelledRunSequence!",
+    "replace": "event.observedSequence! <= event.cancelledRunSequence!",
+    "adapters": ["force-stop"],
+    "why": "A fresh direct human turn is rejected after cancellation."
+  },
+  {
     "id": "identity-ignores-owner",
     "file": "shared/worktree-provision-machine.ts",
     "find": "  a.ownerSessionId === b.ownerSessionId &&\n",

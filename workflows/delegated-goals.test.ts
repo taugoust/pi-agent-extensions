@@ -68,6 +68,52 @@ function fixture() {
   return { registry, executor, calls, saves, create, act, launches: () => launches };
 }
 
+test("verified stopped worker reconciles the parent Goal registry without child RPC", async () => {
+  const f = fixture();
+  const created = await f.create("stop a blocked coordinator");
+  const started = await f.act(created.entries[0], "goals.start");
+  const active = started.entries[0];
+  const child = active.child!;
+  const proof = {
+    sessionId: "parent",
+    entryId: active.id,
+    ...child,
+    workerEpoch: "worker-epoch",
+    paneId: "%21",
+    panePid: 2100,
+    processToken: "2100:98765",
+    processBootId: "boot-21",
+    processPidNamespace: "pid:[4026531836]",
+    stoppedAt: new Date().toISOString(),
+  };
+  const paused = await f.registry.reconcileVerifiedStoppedChild(
+    "parent",
+    { entryId: active.id, ...child },
+    proof,
+  );
+  assert.equal(paused.entries[0].status, "paused");
+  assert.deepEqual(paused.entries[0].stopProof, proof);
+  const repeated = await f.registry.reconcileVerifiedStoppedChild(
+    "parent",
+    { entryId: active.id, ...child },
+    { ...proof, stoppedAt: new Date(Date.parse(proof.stoppedAt) + 1).toISOString() },
+  );
+  assert.equal(repeated.entries[0].revision, paused.entries[0].revision);
+  assert.deepEqual(repeated.entries[0].stopProof, proof);
+  assert.equal(
+    f.calls.some((call) => call.startsWith("pause:")),
+    false,
+  );
+  await assert.rejects(
+    f.registry.reconcileVerifiedStoppedChild(
+      "parent",
+      { entryId: active.id, ...child, childId: "other" },
+      proof,
+    ),
+    /identity/,
+  );
+});
+
 test("saved goal brief creation, atomic replacement and legacy absence", async () => {
   const f = fixture();
   const objective = "Short outcome";
