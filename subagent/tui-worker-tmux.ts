@@ -406,7 +406,16 @@ function forceStopProofMatches(
 ): value is TuiWorkerStopProof {
   if (!value || typeof value !== "object") return false;
   const proof = value as TuiWorkerStopProof;
+  const nonempty = (field: unknown): field is string =>
+    typeof field === "string" && field.length > 0;
   return (
+    nonempty(proof.workerEpoch) &&
+    nonempty(proof.paneId) &&
+    Number.isSafeInteger(proof.panePid) &&
+    proof.panePid > 0 &&
+    nonempty(proof.processToken) &&
+    nonempty(proof.processBootId) &&
+    nonempty(proof.processPidNamespace) &&
     proof.workerEpoch === manifest.workerEpoch &&
     proof.paneId === manifest.placement?.paneId &&
     proof.panePid === manifest.panePid &&

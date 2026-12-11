@@ -422,6 +422,21 @@ test("foreign stop receipts never apply to a different attempt or process identi
     assert.equal(child.verifiedProcessStopped, undefined);
     assert.equal(child.forceStopProof, undefined);
     child.attempt = 1;
+    for (const [manifestField, proofField] of [
+      ["workerEpoch", "workerEpoch"],
+      ["placement", "paneId"],
+      ["panePid", "panePid"],
+      ["paneProcessToken", "processToken"],
+      ["processBootId", "processBootId"],
+      ["processPidNamespace", "processPidNamespace"],
+    ]) {
+      fixture.manager.manifest = () => ({ ...manifest, [manifestField]: undefined });
+      atomicPrivateJson(store.path("force-stop-proof.json"), { ...valid, [proofField]: undefined });
+      await fixture.manager.observe(fixture.group, child);
+      assert.equal(child.verifiedProcessStopped, undefined);
+      assert.equal(child.forceStopProof, undefined);
+      assert.equal(child.state, "running");
+    }
   } finally {
     await fixture.worker.close().catch(() => {});
     await fixture.manager.shutdown(false);
