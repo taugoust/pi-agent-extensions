@@ -293,6 +293,69 @@ test("reap reservation fences recovery returning from a live receipt RPC", async
   }
 });
 
+test("prepareReap reservation fences recovery while preserve is pending", async () => {
+  const f = await fixture("accepted");
+  let startReceipt!: () => void;
+  let releaseReceipt!: () => void;
+  let preserveStarted!: () => void;
+  let releasePreserve!: () => void;
+  const receiptStarted = new Promise<void>((resolve) => (startReceipt = resolve));
+  const receiptGate = new Promise<void>((resolve) => (releaseReceipt = resolve));
+  const preserveEntered = new Promise<void>((resolve) => (preserveStarted = resolve));
+  const preserveGate = new Promise<void>((resolve) => (releasePreserve = resolve));
+  const originalLaunch = structuredClone(f.child.launch);
+  const originalState = f.child.state;
+  let recovery: Promise<any> | undefined;
+  let preparing: Promise<() => void> | undefined;
+  let releaseReservation: (() => void) | undefined;
+  try {
+    f.manager.owner = owner;
+    f.manager.lifecycleContext = Object.getPrototypeOf(f.manager).lifecycleContext.bind(f.manager);
+    f.manager.observe = async () => {};
+    f.manager.reapChild = async () => {};
+    const handle = f.server.handle.bind(f.server);
+    f.server.handle = async (request: any) => {
+      if (request.operation === "receipt") {
+        startReceipt();
+        await receiptGate;
+      }
+      return await handle(request);
+    };
+
+    recovery = f.manager.operation(params(f, "reconcile"), owner);
+    await receiptStarted;
+    preparing = f.manager.prepareReap(owner, async () => {
+      preserveStarted();
+      await preserveGate;
+    });
+    await preserveEntered;
+    assert.equal(f.manager.reapReserved, true);
+    assert.equal(f.group.reaping, false);
+
+    releaseReceipt();
+    await assert.rejects(recovery, /authority changed during inspection/);
+    assert.deepEqual(f.child.launch, originalLaunch);
+    assert.equal(f.child.state, originalState);
+
+    releasePreserve();
+    releaseReservation = await preparing;
+    assert.equal(f.manager.reapReserved, true);
+    releaseReservation();
+    releaseReservation = undefined;
+    assert.equal(f.manager.reapReserved, false);
+  } finally {
+    releaseReceipt();
+    releasePreserve();
+    if (recovery) await Promise.allSettled([recovery]);
+    if (preparing) {
+      const settled = await Promise.allSettled([preparing]);
+      if (settled[0].status === "fulfilled") settled[0].value()();
+    }
+    releaseReservation?.();
+    await close(f);
+  }
+});
+
 test("recovery rechecks child identity after awaited live RPC evidence", async () => {
   const f = await fixture("accepted");
   try {

@@ -7451,6 +7451,8 @@ export class TuiNativeManager {
         throw new Error("Initial dispatch recovery worker identity is stale");
       const oldLaunch = JSON.stringify(target.launch);
       const recheckIdentity = () => {
+        if (!this.lifecycleContext(owner, signal))
+          throw new Error("Initial dispatch recovery authority changed during inspection");
         if (
           !lifecycleControlStep({ groupReaping: g.reaping }, { type: "operation", operation: op })
             .accepted
