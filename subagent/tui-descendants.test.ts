@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -1034,6 +1035,123 @@ test("headless cleanup skips only provably never-launched cancelled successors",
 });
 
 test(
+  "root prompt delivery and coordinator continuation list bypass a suspended " +
+    "root observation lease",
+  async () => {
+    const f = await fixture();
+    const coordinator = new TuiWorkerServer(f.stores[0], {
+      isIdle: () => false,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    const childManager: any = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const leaseAttempts: string[] = [];
+    const acquire = f.manager.tryOwnerLease.bind(f.manager);
+    f.manager.tryOwnerLease = (owner: string) => {
+      leaseAttempts.push(owner);
+      return acquire(owner);
+    };
+    const observe = f.manager.observe.bind(f.manager);
+    f.manager.observe = async (group: any, child: any, observationOnly: boolean) => {
+      if (group.owner === "session-1") {
+        entered.resolve();
+        await resume.promise;
+      }
+      await observe(group, child, observationOnly);
+    };
+    try {
+      await coordinator.start();
+      coordinator.running(true);
+      f.groups[0].children[0].reaped = false;
+      atomicPrivateJson(join(f.root, "groups", `${f.groups[0].id}.json`), f.groups[0]);
+      f.manager.groups.set(f.groups[0].id, f.groups[0]);
+      const rootObservation = f.manager.refresh("session-0");
+      await entered.promise;
+      childManager.tmux.inspect = async () => ({ dead: false });
+      childManager.activate("session-1");
+      const lock = join(
+        f.root,
+        `owner-${createHash("sha256").update("session-1").digest("hex").slice(0, 32)}.lock`,
+      );
+      const [prompt, listing] = await Promise.all([
+        callTuiWorker(
+          f.manifests[0],
+          { operation: "prompt", mode: "steer", message: "Continue your coordinator work" },
+          { timeoutMs: 1000 },
+        ),
+        childManager.operation({ operation: "list" }, "session-1"),
+      ]);
+      assert.equal(prompt.ok, true);
+      assert.equal(listing.details.groups.length, 1);
+      assert.equal(existsSync(lock), true, "the coordinator process retains its scheduler lease");
+      assert.equal(leaseAttempts.includes("session-1"), false);
+      resume.resolve();
+      await rootObservation;
+    } finally {
+      resume.resolve();
+      await childManager.shutdown(false);
+      await coordinator.close();
+      await f.close();
+    }
+  },
+);
+
+test(
+  "a resumed owner fences stale writes and destructive cleanup during " + "dead-owner reap",
+  async () => {
+    const f = await fixture();
+    const group = f.groups[1];
+    const child = group.children[0];
+    child.reaped = false;
+    atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    f.manager.groups.set(group.id, group);
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    f.manager.tmux.reap = async (manifest: any, _timeout: number, options: any) => {
+      entered.resolve();
+      await resume.promise;
+      await options.beforeRemove();
+      f.reaped.push(manifest.childId);
+    };
+    const childManager: any = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    try {
+      const reaping = f.manager.reapStoppedDescendants([group], { requireAll: true });
+      await entered.promise;
+      childManager.tmux.inspect = async () => ({ dead: false });
+      childManager.activate("session-1");
+      const current: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
+      assert.equal(current.reaping, true, "the resumed owner must retain the cleanup fence");
+      const listing = await childManager.operation({ operation: "list" }, "session-1");
+      assert.equal(listing.details.groups[0].reaping, true);
+      resume.resolve();
+      await assert.rejects(reaping, /owner resumed during reap/);
+      const after: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
+      assert.equal(after.children[0].reaped, false, "root must not save its stale child snapshot");
+      assert.equal(after.reaping, true, "the owner keeps its cleanup fence");
+      assert.deepEqual(f.reaped, [], "root must not complete destructive cleanup after resume");
+    } finally {
+      resume.resolve();
+      await childManager.shutdown(false);
+      await f.close();
+    }
+  },
+);
+
+test(
   "root discovers multilevel orphan, blocks active ancestor reap, reconciles settlement and " +
     "retains result",
   async () => {
@@ -1076,6 +1194,7 @@ test(
       f.server.settled({
         assistant: { stopReason: "stop", content: [{ type: "text", text: "leaf final answer" }] },
       });
+      f.manager.tmux.inspect = async () => ({ dead: true });
       const done = await f.manager.operation({ operation: "list" }, "session-0");
       assert.equal(done.details.descendants[1].children[0].status, "completed");
       const saved: any = readPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`));
@@ -1135,6 +1254,7 @@ test(
       );
       assert.deepEqual(f.reaped, []);
       f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
+      f.manager.tmux.inspect = async () => ({ dead: true });
       await f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0");
       assert.deepEqual(f.reaped, [f.manifests[2].childId]);
     } finally {

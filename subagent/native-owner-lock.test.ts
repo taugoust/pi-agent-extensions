@@ -17,6 +17,7 @@ import { test } from "node:test";
 import { TuiNativeManager } from "./tui-native.ts";
 
 const childMode = process.env.PI_OWNER_LOCK_CHILD === "1";
+const activationChildMode = process.env.PI_OWNER_LOCK_ACTIVATE_CHILD === "1";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "native-owner-lock-"));
@@ -157,7 +158,25 @@ async function runLeaseChild(manager: any) {
   writeFileSync(`${resultPath}.done`, "done", { mode: 0o600 });
 }
 
-if (childMode) {
+if (activationChildMode) {
+  (async () => {
+    writeFileSync(`${process.env.PI_OWNER_LOCK_RESULT!}.attempting`, "attempting", {
+      mode: 0o600,
+    });
+    const manager: any = new TuiNativeManager(
+      process.env.PI_OWNER_LOCK_ROOT!,
+      () => "native",
+      () => false,
+      8,
+    );
+    manager.activate(process.env.PI_OWNER_LOCK_OWNER!);
+    writeFileSync(process.env.PI_OWNER_LOCK_RESULT!, "activated", { mode: 0o600 });
+    await manager.shutdown(false);
+  })().catch((error) => {
+    writeFileSync(process.env.PI_OWNER_LOCK_RESULT!, String(error), { mode: 0o600 });
+    process.exitCode = 1;
+  });
+} else if (childMode) {
   (async () => {
     const root = process.env.PI_OWNER_LOCK_ROOT!;
     const manager: any = new TuiNativeManager(
@@ -223,6 +242,67 @@ if (childMode) {
     }
   });
 
+  test("same-process reconciliation never blocks synchronous activation", async () => {
+    const { root, manager } = fixture();
+    const release = manager.observerLease("same-process-reconciliation", true);
+    assert.equal(typeof release, "function");
+    try {
+      assert.throws(
+        () => manager.activate("same-process-reconciliation"),
+        /Another live parent owns this session/,
+      );
+    } finally {
+      release!();
+      await manager.shutdown(false);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("activation waits briefly for a dead-owner reconciliation lease", async () => {
+    const { root, manager } = fixture();
+    const owner = "resume-during-reconciliation";
+    const resultPath = join(root, "activation-result");
+    const release = manager.observerLease(owner, true);
+    assert.equal(typeof release, "function");
+    const child = spawn(process.execPath, ["--experimental-transform-types", process.argv[1]], {
+      env: {
+        ...process.env,
+        PI_OWNER_LOCK_ACTIVATE_CHILD: "1",
+        PI_OWNER_LOCK_ROOT: root,
+        PI_OWNER_LOCK_OWNER: owner,
+        PI_OWNER_LOCK_RESULT: resultPath,
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let errorOutput = "";
+    child.stderr.on("data", (data: Buffer) => {
+      errorOutput = `${errorOutput}${data}`.slice(-8192);
+    });
+    const exit = new Promise<void>((resolve, reject) => {
+      child.once("close", (code) =>
+        code === 0 ? resolve() : reject(new Error(`Activation child failed: ${errorOutput}`)),
+      );
+    });
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      release!();
+    };
+    try {
+      await waitForFile(`${resultPath}.attempting`);
+      const timer = setTimeout(releaseOnce, 100);
+      await waitForFile(resultPath);
+      clearTimeout(timer);
+      await exit;
+      assert.equal(readFileSync(resultPath, "utf8"), "activated");
+    } finally {
+      releaseOnce();
+      await manager.shutdown(false);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("activation excludes a second live owner and release permits a successor", async () => {
     const { root, manager } = fixture();
     const second: any = new TuiNativeManager(
@@ -251,7 +331,7 @@ if (childMode) {
     const { root, manager } = fixture();
     const owner = "observer-session";
     try {
-      const release = manager.observerLease(owner);
+      const release = manager.observerLease(owner, true);
       assert.equal(typeof release, "function");
       assert.equal(manager.tryOwnerLease(owner), undefined);
       release();

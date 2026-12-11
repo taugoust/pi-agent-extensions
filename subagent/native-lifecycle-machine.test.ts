@@ -362,6 +362,22 @@ test("auto-reap gates completion delivery and descendant settlement", () => {
   assert.equal(result({ ...ready, descendantsReaped: false }), false);
 });
 
+test("scheduler owner leases require exact process-gone evidence", () => {
+  for (const ownerProcessGone of [false, "unknown", true] as const) {
+    const result = step(
+      { kind: "child", status: "completed" },
+      {
+        type: "schedulerLeaseAdmission",
+        ownerProcessGone,
+      },
+    );
+    assert.deepEqual(result, {
+      accepted: true,
+      decision: ownerProcessGone === true,
+    });
+  }
+});
+
 test("auto-reap descendant cascade requires exited owners, settled trees and all leases", () => {
   const decide = (descendants: Extract<Event, { type: "autoReapDescendants" }>["descendants"]) => {
     const result = step(

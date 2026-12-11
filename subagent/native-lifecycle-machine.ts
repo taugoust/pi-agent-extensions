@@ -100,6 +100,7 @@ export type Event =
         leaseAvailable: boolean;
       }>;
     }
+  | { type: "schedulerLeaseAdmission"; ownerProcessGone: boolean | "unknown" }
   | {
       type: "reapChildAdmission";
       status: Status;
@@ -306,6 +307,8 @@ export function step(state: State, event: Event): Result {
                 descendant.ownerProcessGone && descendant.settled && descendant.leaseAvailable,
             ),
       };
+    case "schedulerLeaseAdmission":
+      return { accepted: true, decision: event.ownerProcessGone === true };
     case "reapChildAdmission":
       return {
         accepted: true,
