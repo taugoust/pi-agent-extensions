@@ -153,7 +153,7 @@ function hookModules() {
 export async function setup() {
   hookModules();
   const load = (path) => import(pathToFileURL(join(repoRoot, path)).href);
-  return {
+  const context = {
     worktrees: await load("shared/subagent-worktrees.ts"),
     provisioning: await load("shared/worktree-provision-machine.ts"),
     reap: await load("shared/worktree-reap.ts"),
@@ -163,11 +163,61 @@ export async function setup() {
     processOwner: await load("shared/process-owner.ts"),
     base: await fs.mkdtemp(join(tmpdir(), "lifecycle-diff-worktrees-")),
   };
+  context.coordinatorIntegrationFailure = await coordinatorIntegrationProbe(context);
+  return context;
 }
 
 export async function teardown(context) {
   delete process.env[AGENT_ENV];
   if (context?.base) await fs.rm(context.base, { recursive: true, force: true });
+}
+
+async function coordinatorIntegrationProbe(context) {
+  const previousAgentDir = process.env[AGENT_ENV];
+  const world = await World.create(context);
+  try {
+    const owner = "lifecycle-coordinator-integration-probe";
+    const source = {
+      taskId: `subagent-task-${hex(2401)}`,
+      childId: `subagent-child-${hex(2401)}`,
+      spec: { task: "Shared Goal checkout", cwd: world.repo, worktree: true },
+    };
+    await world.provision([source], owner, false, undefined, undefined, async () => false);
+    const sourceTree = source.spec.worktreeInfo;
+    if (!sourceTree || sourceTree.path === world.repo)
+      throw new Error("fixture failed to create the owned source checkout");
+
+    const coordinator = {
+      taskId: `subagent-task-${hex(2402)}`,
+      childId: `subagent-child-${hex(2402)}`,
+      spec: { task: "Goal coordinator", cwd: sourceTree.path, worktree: {} },
+    };
+    await world.provision([coordinator], owner, false, undefined, undefined, async () => false);
+    if (
+      !coordinator.spec.worktreeInfo ||
+      coordinator.spec.worktreeInfo.path === sourceTree.path ||
+      coordinator.spec.worktreeInfo.borrowed
+    )
+      throw new Error("coordinator reused a checkout it did not create");
+
+    const legacyResume = {
+      taskId: `subagent-task-${hex(2403)}`,
+      childId: `subagent-child-${hex(2403)}`,
+      spec: { task: "Legacy shared-cwd Goal Resume", cwd: world.repo, worktree: {} },
+    };
+    await world.provision([legacyResume], owner, false, undefined, undefined, async () => false);
+    if (!legacyResume.spec.worktreeInfo || legacyResume.spec.worktreeInfo.path === world.repo)
+      throw new Error("legacy shared-cwd Resume did not get an owned checkout");
+    if (git(["branch", "--show-current"], world.repo) !== "main")
+      throw new Error("coordinator changed the source branch");
+    return undefined;
+  } catch (error) {
+    return message(error);
+  } finally {
+    await world.dispose();
+    if (previousAgentDir === undefined) delete process.env[AGENT_ENV];
+    else process.env[AGENT_ENV] = previousAgentDir;
+  }
 }
 
 // ---------------------------------------------------------------- Git and files
@@ -987,6 +1037,15 @@ export async function replay(steps, context, options = {}) {
   const world = await World.create(context);
   const mismatches = [];
   const covered = new Set();
+  if (context.coordinatorIntegrationFailure) {
+    mismatches.push({
+      rule: "coordinator-integration-borrowed-shared-checkout",
+      step: 0,
+      move: "coordinator-integration-probe",
+      detail: context.coordinatorIntegrationFailure,
+    });
+    covered.add("coordinator-integration-probe");
+  }
   const probed = new Set();
   const masked = new Set();
   let lastStep = 0;

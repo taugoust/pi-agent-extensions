@@ -4,6 +4,12 @@ import { dirname, resolve } from "node:path";
 import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { installWorkerWorktreeContext } from "../shared/worker-worktree-context.ts";
+import {
+  clearParentInterruptedTurn,
+  installWorkerInterruptContext,
+  markParentInterruptedTurn,
+  setWorkerTurnGeneration,
+} from "../shared/worker-interrupt-context.ts";
 import { admitHarnessWake } from "../shared/idle-admission.ts";
 import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-worker-protocol.ts";
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
@@ -117,9 +123,12 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     return { trusted: "no", remember: false };
   });
   let clearWorktreeContext: (() => void) | undefined;
+  let clearInterruptContext: (() => void) | undefined;
   pi.on("session_shutdown", () => {
     clearWorktreeContext?.();
     clearWorktreeContext = undefined;
+    clearInterruptContext?.();
+    clearInterruptContext = undefined;
   });
   let worker: TuiWorkerServer | undefined;
   let context: ExtensionContext | undefined;
@@ -376,6 +385,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     context = ctx;
     clearWorktreeContext?.();
     clearWorktreeContext = undefined;
+    clearInterruptContext?.();
+    clearInterruptContext = undefined;
     try {
       const store = new TuiWorkerStore(dirname(resolve(manifestPath)));
       if (store.path("manifest.json") !== resolve(manifestPath))
@@ -418,10 +429,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       const actualSession = ctx.sessionManager.getSessionFile();
       if (!actualSession || resolve(actualSession) !== resolve(manifest.sessionFile))
         throw new Error("Worker Pi session does not match launch manifest");
-      clearWorktreeContext = installWorkerWorktreeContext(
-        ctx.sessionManager.getSessionId(),
-        manifest,
-      );
+      const sessionId = ctx.sessionManager.getSessionId();
+      clearWorktreeContext = installWorkerWorktreeContext(sessionId, manifest);
+      if (manifest.assignedGoal)
+        clearInterruptContext = installWorkerInterruptContext(
+          sessionId,
+          manifest.assignedGoal.entryId,
+        );
       const displayName = process.env.PI_SUBAGENT_NAME?.trim().slice(0, 80);
       if (process.env.PI_SUBAGENT_CANONICAL_NAMES === "1") {
         nameStore = new TaskNameStore(store.directory, manifest);
@@ -666,6 +680,13 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           if (manifest.execution === "rpc-headless") await sendRpcCommand("abort");
           context?.abort();
         },
+        markParentInterrupt: (generation) => {
+          if (!markParentInterruptedTurn(ctx.sessionManager.getSessionId(), generation))
+            throw new Error("Assigned Goal interrupt generation changed");
+        },
+        clearParentInterrupt: (generation) => {
+          clearParentInterruptedTurn(ctx.sessionManager.getSessionId(), generation);
+        },
         shutdown: () => {
           if (worker?.state.sealed && !announcedReap) {
             announcedReap = true;
@@ -876,6 +897,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         true,
         event.messageType === "custom" && event.message?.customType === "harness-state",
       );
+      if (worker!.manifest.assignedGoal)
+        setWorkerTurnGeneration(ctx.sessionManager.getSessionId(), worker!.turnGeneration);
     } catch (error) {
       fail(ctx, error);
     }
@@ -895,6 +918,8 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
     }
     try {
       worker!.running();
+      if (worker!.manifest.assignedGoal)
+        setWorkerTurnGeneration(ctx.sessionManager.getSessionId(), worker!.turnGeneration);
     } catch (error) {
       fail(ctx, error);
     }

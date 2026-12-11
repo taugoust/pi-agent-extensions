@@ -21,6 +21,7 @@ tests=(
   shared/goal-lifecycle-machine.test.ts
   shared/goal-admission-policy.test.ts
   shared/goal-restore-policy.test.ts
+  shared/worker-interrupt-context.test.ts
   shared/goal-runtime-policy.test.ts
   shared/goal-completion-policy.test.ts
   shared/worktree-completion.test.ts

@@ -85,6 +85,23 @@ test("durable intents, every effect outcome, restart and pause retry admission",
   state = accepted(state, { type: "release", entryId: "goal" });
   accepted(state, { type: "admit", request });
 });
+test("start preflight no-effect clears intent while unknown outcomes stay blocked", () => {
+  const prepared = accepted(initialState(), { type: "prepare", intent });
+  const inFlight = accepted(prepared, { type: "effect", entryId: "goal", phase: "in_flight" });
+  const cleared = step(inFlight, { type: "effect-outcome", entryId: "goal", noEffect: true });
+  assert.equal(cleared.ok, true);
+  if (!cleared.ok) throw new Error("Certified no-effect rejected");
+  assert.deepEqual(cleared.state.intents, []);
+  assert.equal(cleared.journalChanged, true);
+  assert.equal(step(cleared.state, { type: "admit", request }).ok, true);
+
+  const unknown = step(inFlight, { type: "effect-outcome", entryId: "goal", noEffect: false });
+  assert.equal(unknown.ok, true);
+  if (!unknown.ok) throw new Error("Unknown outcome rejected");
+  assert.equal(unknown.state.intents[0].phase, "unresolved");
+  assert.equal(step(unknown.state, { type: "admit", request }).ok, false);
+});
+
 test("pause receipts preserve independently stopped outcomes", () => {
   const state = initialState();
   rejected(state, { type: "pause", entry });

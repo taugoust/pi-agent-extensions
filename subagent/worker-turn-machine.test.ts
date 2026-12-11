@@ -523,6 +523,91 @@ test("prompt and compaction reservations do not advance clocks", () => {
     assert.equal(next.control.runningGeneration, 0);
   }
 });
+test("parent interruption marker is goal-scoped, generation-bound and consumed once", () => {
+  let s = state();
+  s = apply(s, { type: "interrupt-generation", generation: 4 }).state;
+  assert.equal(
+    step(s, {
+      type: "parent-interrupt",
+      action: "mark",
+      generation: 3,
+      goalAssigned: true,
+    }).parentInterrupt,
+    false,
+  );
+  let result = apply(s, {
+    type: "parent-interrupt",
+    action: "mark",
+    generation: 4,
+    goalAssigned: true,
+  });
+  assert.equal(result.parentInterrupt, true);
+  s = result.state;
+  result = apply(s, {
+    type: "parent-interrupt",
+    action: "consume",
+    generation: 4,
+    goalAssigned: true,
+  });
+  assert.equal(result.parentInterrupt, true);
+  s = result.state;
+  assert.equal(
+    apply(s, {
+      type: "parent-interrupt",
+      action: "consume",
+      generation: 4,
+      goalAssigned: true,
+    }).parentInterrupt,
+    false,
+  );
+  s = apply(s, { type: "interrupt-generation", generation: 5 }).state;
+  s = apply(s, {
+    type: "parent-interrupt",
+    action: "mark",
+    generation: 5,
+    goalAssigned: true,
+  }).state;
+  s = apply(s, {
+    type: "parent-interrupt",
+    action: "clear",
+    generation: 5,
+    goalAssigned: false,
+  }).state;
+  assert.equal(
+    apply(s, {
+      type: "parent-interrupt",
+      action: "consume",
+      generation: 5,
+      goalAssigned: true,
+    }).parentInterrupt,
+    true,
+  );
+  s = apply(s, {
+    type: "parent-interrupt",
+    action: "clear",
+    generation: 5,
+    goalAssigned: true,
+  }).state;
+  assert.equal(
+    apply(s, {
+      type: "parent-interrupt",
+      action: "consume",
+      generation: 5,
+      goalAssigned: true,
+    }).parentInterrupt,
+    false,
+  );
+  assert.equal(
+    apply(state(), {
+      type: "parent-interrupt",
+      action: "mark",
+      generation: 0,
+      goalAssigned: false,
+    }).parentInterrupt,
+    false,
+  );
+});
+
 test("interrupt observations reject lost authority, sealing and newer input", () => {
   apply(state(), { type: "interrupt-check", generation: 0, canRun: true });
   refused(

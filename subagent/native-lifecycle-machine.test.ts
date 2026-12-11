@@ -86,6 +86,86 @@ test("reap tests every child status and both finished Goal hold facts", () => {
       }
 });
 
+test("Goal coordinator integration worktrees never borrow a shared or borrowed checkout", () => {
+  const decide = (event: Extract<Event, { type: "coordinatorWorktree" }>) => {
+    const result = step({ kind: "child", status: "pending" }, event);
+    assert.ok("decision" in result);
+    return result.decision;
+  };
+  assert.equal(
+    decide({
+      type: "coordinatorWorktree",
+      gitCheckout: false,
+      retainedWorktree: false,
+      borrowedWorktree: false,
+    }),
+    "skip",
+  );
+  assert.equal(
+    decide({
+      type: "coordinatorWorktree",
+      gitCheckout: true,
+      retainedWorktree: true,
+      borrowedWorktree: false,
+    }),
+    "reuse",
+  );
+  for (const retainedWorktree of [false, true])
+    assert.equal(
+      decide({
+        type: "coordinatorWorktree",
+        gitCheckout: true,
+        retainedWorktree,
+        borrowedWorktree: true,
+      }),
+      "create",
+    );
+});
+
+test("live legacy Goal coordinators cannot resume from a shared Git checkout", () => {
+  const decide = (event: Extract<Event, { type: "coordinatorResume" }>) => {
+    const result = step({ kind: "child", status: "waiting" }, event);
+    assert.ok("decision" in result);
+    return result.decision;
+  };
+  assert.equal(
+    decide({
+      type: "coordinatorResume",
+      gitCheckout: true,
+      priorProcessDead: false,
+      ownedIntegrationWorktree: false,
+    }),
+    "stop-and-relaunch",
+  );
+  assert.equal(
+    decide({
+      type: "coordinatorResume",
+      gitCheckout: true,
+      priorProcessDead: false,
+      ownedIntegrationWorktree: true,
+    }),
+    "reuse",
+  );
+  assert.equal(
+    decide({
+      type: "coordinatorResume",
+      gitCheckout: false,
+      priorProcessDead: false,
+      ownedIntegrationWorktree: false,
+    }),
+    "reuse",
+  );
+  assert.equal(
+    decide({
+      type: "coordinatorResume",
+      gitCheckout: true,
+      priorProcessDead: true,
+      ownedIntegrationWorktree: false,
+    }),
+    "relaunch",
+  );
+});
+
 test("empty and terminal groups admit but descendants independently hold reap", () => {
   assert.deepEqual(step({ kind: "group", reaping: false }, reap), {
     accepted: true,

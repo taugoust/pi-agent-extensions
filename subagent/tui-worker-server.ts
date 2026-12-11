@@ -66,6 +66,8 @@ export type TuiWorkerAdapter = {
   send(message: string, mode: "steer" | "follow_up", source?: "parent" | "user"): void;
   clearQueue?(): void | Promise<void>;
   abort(): void | Promise<void>;
+  markParentInterrupt?(generation: number): void;
+  clearParentInterrupt?(generation: number): void;
   /** Gracefully exit this idle Pi, retaining its tmux pane. */
   shutdown(): void;
   compact?(): Promise<void | {
@@ -146,6 +148,9 @@ export class TuiWorkerServer {
   }
   private get runningGeneration() {
     return this.turnControl.runningGeneration;
+  }
+  get turnGeneration() {
+    return this.runningGeneration;
   }
   private idleWaiters = new Set<() => void>();
   get preparingReap() {
@@ -455,6 +460,13 @@ export class TuiWorkerServer {
         done = true;
         clearTimeout(timer);
         this.idleWaiters.delete(check);
+        this.turn({
+          type: "parent-interrupt",
+          action: "clear",
+          generation,
+          goalAssigned: this.manifest.assignedGoal !== undefined,
+        });
+        this.adapter.clearParentInterrupt?.(generation);
         resolve(reason);
       };
       const check = () => {
@@ -468,6 +480,13 @@ export class TuiWorkerServer {
       );
       this.idleWaiters.add(check);
       try {
+        const marker = this.turn({
+          type: "parent-interrupt",
+          action: "mark",
+          generation,
+          goalAssigned: this.manifest.assignedGoal !== undefined,
+        });
+        if (marker.parentInterrupt) this.adapter.markParentInterrupt?.(generation);
         Promise.resolve(this.adapter.abort()).then(
           () => {
             acknowledged = true;

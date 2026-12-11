@@ -179,7 +179,9 @@ import {
   releaseWorktree,
   ownedWorktrees,
   pruneOwnedWorktrees,
+  verifyOwnedIntegrationWorktree,
   worktreeOption,
+  worktreeGit,
   type WorktreeOption,
   type WorktreeInfo,
 } from "../shared/subagent-worktrees.ts";
@@ -840,6 +842,9 @@ export class TuiNativeManager {
   private resuming = new Set<string>();
   private processToken(pid: number): string | undefined {
     return processStartToken(pid);
+  }
+  private initializeWorkerStore(directory: string) {
+    return new TuiWorkerStore(directory, true);
   }
   private groupLimit: number;
   private routingEnvironment: (model?: string) => Record<string, string>;
@@ -5116,6 +5121,8 @@ export class TuiNativeManager {
     update?: (value: any) => void,
     resume?: ResumeFrom,
     assignedGoal?: ManagedGoalAssignment,
+    freshWorktreeOnResume = false,
+    effectBoundary?: () => void,
   ) {
     if (assignedGoal) validateManagedGoalAssignment(assignedGoal);
     const forms = [
@@ -5169,9 +5176,15 @@ export class TuiNativeManager {
     });
     if (specs.length > 8) throw new Error("At most eight subagent children are allowed");
     if (!this.lifecycleContext(undefined, signal))
-      throw new Error("Subagent launch cancelled or cleanup reserved");
+      throw assignedGoal
+        ? new DelegatedGoalNoEffectError("Subagent launch cancelled or cleanup reserved")
+        : new Error("Subagent launch cancelled or cleanup reserved");
     if (!this.ready())
-      throw new Error("Parent authority is not active. Refusing native TUI launch");
+      throw assignedGoal
+        ? new DelegatedGoalNoEffectError(
+            "Parent authority is not active. Refusing native TUI launch",
+          )
+        : new Error("Parent authority is not active. Refusing native TUI launch");
     let contract: ReturnType<typeof tuiWorkerLaunchContract>;
     try {
       contract = tuiWorkerLaunchContract(this.disposition());
@@ -5180,7 +5193,17 @@ export class TuiNativeManager {
       throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
     }
     const enabled = contract.launchMode === "guard-only" ? this.liveOperatorMode(owner) : true;
-    if (typeof enabled !== "boolean") throw new Error("Parent operator authority unavailable");
+    if (typeof enabled !== "boolean")
+      throw assignedGoal
+        ? new DelegatedGoalNoEffectError("Parent operator authority unavailable")
+        : new Error("Parent operator authority unavailable");
+    let caller: Awaited<ReturnType<TuiWorkerTmux["resolveCaller"]>>;
+    try {
+      caller = await this.tmux.resolveCaller();
+    } catch (error) {
+      if (!assignedGoal) throw error;
+      throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
+    }
     const groupId = id("subagent-job");
     const g: Group = {
       renameWindowWithFirstChild:
@@ -5199,7 +5222,7 @@ export class TuiNativeManager {
       parentOwnerToken: this.processToken(process.pid)!,
       operatorEnabled: enabled,
       ...contract,
-      caller: await this.tmux.resolveCaller(),
+      caller,
       children: specs.map((spec) => ({
         childId: id("subagent-child"),
         taskId: resume?.child.taskId ?? id("subagent-task"),
@@ -5226,9 +5249,17 @@ export class TuiNativeManager {
         terminalNotification: "",
       })),
     };
+    let launchEffectStarted = false;
+    const noteLaunchEffect = () => {
+      if (launchEffectStarted) return;
+      launchEffectStarted = true;
+      effectBoundary?.();
+    };
     await this.serial(async () => {
       if (!this.lifecycleContext(undefined, signal))
-        throw new Error("Launch cancelled before commit");
+        throw assignedGoal
+          ? new DelegatedGoalNoEffectError("Launch cancelled before commit")
+          : new Error("Launch cancelled before commit");
       if (
         !publicationStep(
           {
@@ -5248,7 +5279,11 @@ export class TuiNativeManager {
           },
         ).accepted
       )
-        throw new Error(`Subagent concurrency limit reached (${this.groupLimit})`);
+        throw assignedGoal
+          ? new DelegatedGoalNoEffectError(
+              `Subagent concurrency limit reached (${this.groupLimit})`,
+            )
+          : new Error(`Subagent concurrency limit reached (${this.groupLimit})`);
       const occupiedAliases = [...this.groups.values()].flatMap((group) =>
         group.children
           .map((child) => child.spec.tmuxAlias)
@@ -5277,7 +5312,7 @@ export class TuiNativeManager {
           owner,
           signal,
           () => this.lifecycleContext(owner) && this.ready(),
-          !!resume,
+          !!resume && !freshWorktreeOnResume,
           workerWorktreeContext(owner),
           resume?.child.childId,
           async (path, supervisors) => {
@@ -5291,16 +5326,22 @@ export class TuiNativeManager {
               this.groupLimit,
             ).worktreeReuseActivity(path, supervisors);
           },
+          noteLaunchEffect,
         );
         if (!this.lifecycleContext(owner, signal))
           throw new Error("Worktree launch context changed");
-        for (const child of g.children) new TuiWorkerStore(child.directory, true);
+        noteLaunchEffect();
+        for (const child of g.children) this.initializeWorkerStore(child.directory);
         this.groups.set(g.id, g);
         this.save(g);
       } catch (error) {
         this.groups.delete(g.id);
         for (const child of g.children)
           if (child.spec.worktree) await releaseWorktree(owner, child.taskId, child.childId);
+        if (assignedGoal && !launchEffectStarted) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new DelegatedGoalNoEffectError(message);
+        }
         throw error;
       }
     });
@@ -5585,6 +5626,61 @@ export class TuiNativeManager {
     publishLifecycleControl(c, g, { type: "goalStopResult", status: goal.status });
     this.save(g);
   }
+  async preflightGoalLaunch(
+    owner: string,
+    cwd: string,
+    retainedIntegrationWorktree = false,
+  ): Promise<boolean> {
+    if (!this.lifecycleContext(owner) || !this.ready())
+      throw new Error("Ordinary subagent manager is not ready for Goal launch");
+    if (!this.processToken(process.pid)) throw new Error("Parent process identity is unavailable");
+    const contract = tuiWorkerLaunchContract(this.disposition());
+    if (contract.launchMode === "guard-only" && typeof this.liveOperatorMode(owner) !== "boolean")
+      throw new Error("Parent operator authority unavailable");
+    const capacity = publicationStep(
+      {
+        kind: "context",
+        owner: this.owner,
+        closed: this.closed,
+        reapReserved: this.reapReserved,
+      },
+      {
+        type: "groupLimit",
+        owner,
+        groups: [...this.groups.values()].map((group) => ({
+          owner: group.owner,
+          statuses: group.children.map((child) => child.state),
+        })),
+        limit: this.groupLimit,
+      },
+    );
+    if (!capacity.accepted)
+      throw new Error(`Subagent concurrency limit reached (${this.groupLimit})`);
+    await this.tmux.resolveCaller();
+    try {
+      const repo = (await worktreeGit(["rev-parse", "--show-toplevel"], cwd)).trim();
+      if (!repo) throw new Error("Git did not identify the Goal checkout");
+      const status = retainedIntegrationWorktree
+        ? ""
+        : await worktreeGit(
+            ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"],
+            repo,
+          );
+      if (status)
+        throw new Error(
+          "Goal integration checkout is dirty. Review or explicitly resolve source changes " +
+            "before starting the coordinator",
+        );
+      return true;
+    } catch (error) {
+      if (/not a git repository|outside repository/i.test(String(error))) {
+        if (retainedIntegrationWorktree)
+          throw new Error("Retained Goal integration worktree is no longer Git-backed");
+        return false;
+      }
+      throw error;
+    }
+  }
   async launchGoal(
     owner: string,
     cwd: string,
@@ -5592,64 +5688,154 @@ export class TuiNativeManager {
     assignment: ManagedGoalAssignment,
     previous?: DelegatedGoalChild,
     legacySession?: string,
+    gitCheckout = false,
   ): Promise<DelegatedGoalChild> {
     validateManagedGoalAssignment(assignment);
     // Preflight failures happen before any worker exists. Reporting no effect
     // clears the start or resume intent, so the goal isn't blocked for good.
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
       throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
-    if (previous) {
-      this.loadRetainedGoal(owner, previous);
-      const existing = this.owned(owner, previous.jobId);
-      if (existing) {
-        const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
-        // A just-cancelled turn takes a moment to unwind, so wait for it.
-        await waitForGoalStop(
-          () => this.verifyGoalStopped(owner, previous, assignment.entryId),
-          this.goalStopTimeoutMs,
-        );
-        const previousProcessDead = c.reaped || (await this.tmux.inspect(m)).dead;
-        if (
-          lifecycleControlDecision({
-            type: "goalPriorAttempt",
-            reaped: c.reaped,
-            processDead: previousProcessDead,
-          }) === "reuseGoalWorker"
-        ) {
-          if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
-          publishLifecycleControl(c, g, {
-            type: "goalResume",
-            cancelled: g.cancelled,
-            childCancelled: c.state === "cancelled",
-            restart: true,
-          });
-          this.save(g);
-          return previous;
-        }
-        legacySession = m.sessionFile;
-      }
-      if (!legacySession || (!existing && this.byChild(owner, previous.taskId)))
-        throw new Error("Legacy Goal resume requires exact stopped retained-session proof");
+    let launchGitCheckout = false;
+    try {
+      await worktreeGit(["rev-parse", "--show-toplevel"], cwd);
+      launchGitCheckout = true;
+    } catch (error) {
+      if (!/not a git repository|outside repository/i.test(String(error)))
+        throw new DelegatedGoalNoEffectError(String(error));
     }
-    const resumed = previous
-      ? {
-          child: {
-            taskId: previous.taskId,
-            attempt: previous.attempt,
-            spec: { ...spec, cwd },
-          } as Child,
-          sessionFile: legacySession!,
-          compact: false,
+    if (launchGitCheckout !== gitCheckout)
+      throw new DelegatedGoalNoEffectError("Goal checkout type changed during launch preflight");
+    let effectStarted = false;
+    let createWorktreeForResume = false;
+    let coordinatorSpec: any;
+    let resumed: ResumeFrom | undefined;
+    try {
+      let retainedWorktreeInfo: WorktreeInfo | undefined;
+      if (previous) {
+        this.loadRetainedGoal(owner, previous);
+        const existing = this.owned(owner, previous.jobId);
+        if (existing) {
+          const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
+          retainedWorktreeInfo = c.spec.worktreeInfo;
+          // A just-cancelled turn takes a moment to unwind, so wait for it.
+          await waitForGoalStop(
+            () => this.verifyGoalStopped(owner, previous, assignment.entryId),
+            this.goalStopTimeoutMs,
+          );
+          const previousProcessDead = c.reaped || (await this.tmux.inspect(m)).dead;
+          let ownedIntegrationWorktree = false;
+          if (
+            gitCheckout &&
+            retainedWorktreeInfo !== undefined &&
+            retainedWorktreeInfo.borrowed !== true
+          ) {
+            const record = await verifyOwnedIntegrationWorktree(
+              owner,
+              {
+                ownerSessionId: owner,
+                taskId: previous.taskId,
+                childId: previous.childId,
+              },
+              retainedWorktreeInfo,
+            );
+            ownedIntegrationWorktree = !record.released;
+          }
+          const resumeDecision = lifecycleStep(undefined, {
+            type: "coordinatorResume",
+            gitCheckout,
+            priorProcessDead: previousProcessDead,
+            ownedIntegrationWorktree,
+          });
+          if (resumeDecision.accepted && resumeDecision.decision === "reuse") {
+            effectStarted = true;
+            if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
+            publishLifecycleControl(c, g, {
+              type: "goalResume",
+              cancelled: g.cancelled,
+              childCancelled: c.state === "cancelled",
+              restart: true,
+            });
+            this.save(g);
+            return previous;
+          }
+          if (
+            resumeDecision.accepted &&
+            resumeDecision.decision === "stop-and-relaunch" &&
+            !previousProcessDead
+          ) {
+            effectStarted = true;
+            await this.exitGoalWorker(owner, previous, assignment.entryId);
+            await this.refresh(owner);
+          }
+          legacySession = m.sessionFile;
         }
-      : undefined;
+        if (!legacySession || (!existing && this.byChild(owner, previous.taskId)))
+          throw new Error("Legacy Goal resume requires exact stopped retained-session proof");
+      }
+      const worktreePlan = lifecycleStep(undefined, {
+        type: "coordinatorWorktree",
+        gitCheckout,
+        retainedWorktree: retainedWorktreeInfo !== undefined,
+        borrowedWorktree: retainedWorktreeInfo?.borrowed === true,
+      });
+      createWorktreeForResume = worktreePlan.accepted && worktreePlan.decision === "create";
+      const coordinatorWorktree =
+        worktreePlan.accepted && worktreePlan.decision === "create"
+          ? {}
+          : worktreePlan.accepted && worktreePlan.decision === "reuse"
+            ? retainedWorktreeInfo
+            : undefined;
+      coordinatorSpec = {
+        ...spec,
+        ...(coordinatorWorktree !== undefined
+          ? {
+              worktree: worktreePlan.accepted && worktreePlan.decision === "reuse" ? true : {},
+              ...(worktreePlan.accepted && worktreePlan.decision === "reuse"
+                ? { worktreeInfo: coordinatorWorktree }
+                : {}),
+            }
+          : {}),
+      };
+      if (
+        gitCheckout &&
+        worktreePlan.accepted &&
+        worktreePlan.decision === "create" &&
+        (await ownedWorktrees(owner)).some((record) => record.taskId === previous?.taskId)
+      )
+        throw new Error(
+          "The prior Goal worktree identity is recorded but unavailable. Refusing to replace it",
+        );
+      resumed = previous
+        ? {
+            child: {
+              taskId: previous.taskId,
+              attempt: previous.attempt,
+              spec: { ...coordinatorSpec, cwd },
+            } as Child,
+            sessionFile: legacySession!,
+            compact: false,
+          }
+        : undefined;
+    } catch (error) {
+      if (effectStarted) throw error;
+      if (isDelegatedGoalNoEffectError(error)) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new DelegatedGoalNoEffectError(message);
+    }
     let jobId: string | undefined;
-    const failAttempt = (error: unknown): never => {
+    const failAttempt = async (error: unknown): Promise<never> => {
       if (isDelegatedGoalNoEffectError(error)) throw error;
       const group = jobId ? this.owned(owner, jobId) : undefined;
-      const child = group?.children[0];
-      if (!group || !child) throw error;
+      const child = group?.children?.[0];
+      if (!group || !child) {
+        if (!effectStarted) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new DelegatedGoalNoEffectError(message);
+        }
+        throw error;
+      }
       const message = child.error ?? (error instanceof Error ? error.message : String(error));
-      if (child.state === "failed" && launchDidNothing(child.launch)) {
+      if (child.state === "failed" && launchDidNothing(child.launch) && !effectStarted) {
         child.launchNoEffect = true;
         this.save(group);
         throw new DelegatedGoalNoEffectError(message);
@@ -5659,7 +5845,7 @@ export class TuiNativeManager {
     let result: any;
     try {
       result = await this.launch(
-        { ...spec, background: true },
+        { ...coordinatorSpec, background: true },
         owner,
         cwd,
         undefined,
@@ -5669,9 +5855,13 @@ export class TuiNativeManager {
         },
         resumed,
         assignment,
+        createWorktreeForResume,
+        () => {
+          effectStarted = true;
+        },
       );
     } catch (error) {
-      failAttempt(error);
+      return await failAttempt(error);
     }
     const responseJobId = (result.details as any).job_id;
     if (typeof responseJobId === "string") jobId = responseJobId;
@@ -5700,7 +5890,7 @@ export class TuiNativeManager {
         model: child.spec.model,
       };
     } catch (error) {
-      failAttempt(error);
+      return await failAttempt(error);
     }
   }
   /** A cancelled run takes a moment to go idle, so settle is retried briefly. */

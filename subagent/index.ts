@@ -42,7 +42,7 @@ import {
   sessionRoutingEnvironment,
 } from "../shared/session-routing.ts";
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
-import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
+import { ownedWorktrees, verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
 import { Container, Markdown, Spacer, Text } from "@mariozechner/pi-tui";
@@ -193,6 +193,7 @@ import { dedicatedGoalTools } from "./goal-tools.ts";
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
 import { setDedicatedGoalEnvironment } from "./goal-environment.ts";
 import { dedicatedGoalPolicy, sameGoalLimits } from "./goal-policy.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
@@ -3384,9 +3385,144 @@ export default function (pi: ExtensionAPI) {
             },
           };
         };
+        const preparedCoordinatorLaunches = new Map<string, any>();
+        const coordinatorLaunchKey = (entry: DelegatedGoalEntry, previous?: DelegatedGoalChild) =>
+          `${entry.id}:${previous?.taskId ?? "new"}:${previous?.attempt ?? 0}`;
         delegatedGoalGlobal.__paeDelegatedGoalExecutorV1 = createDelegatedGoalExecutor({
           sessionId,
           runtimeId,
+          async preflight(entry, previous) {
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const disposition = nativeDisposition();
+            const authority = currentSubagentPermissionAuthority();
+            if (
+              !["native", "guard-only"].includes(disposition) ||
+              (disposition === "guard-only" && !authority)
+            )
+              throw new Error(
+                "Dedicated native goal execution is unavailable under current permission policy",
+              );
+            const allowed = pi.getActiveTools();
+            const goalTools = dedicatedGoalTools(allowed);
+            if (process.platform !== "linux" || !allowed.includes("subagent"))
+              throw new Error(
+                "Saved Goal execution requires the ordinary native subagent capability",
+              );
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Ordinary subagent manager unavailable");
+            const taskStore = new NativeTaskStore(
+              path.join(getAgentDir(), "state", "native-tasks-v1"),
+            );
+            const managed = previous && manager.ownsGoalGroup(sessionId, previous);
+            const retained = previous
+              ? managed
+                ? manager.goalDetails(sessionId, previous, entry.id)
+                : taskStore.get(sessionId, previous.taskId)
+              : undefined;
+            if (
+              previous &&
+              (retained!.attempt !== previous.attempt || retained!.childId !== previous.childId)
+            )
+              throw new Error("Goal retained attempt changed");
+            if (previous && !managed)
+              await taskStore.verifyStopped(
+                sessionId,
+                previous.taskId,
+                previous.childId,
+                previous.attempt,
+              );
+            const role = await resolveCoordinatorRole(retained?.spec, (input) =>
+              resolveSubagentProfiles(input, ctx),
+            );
+            let tools = allowed.filter(
+              (tool) =>
+                ![
+                  "goal_manage",
+                  "goal_complete",
+                  "goal_blocked",
+                  "goal_wait",
+                  "update_progress",
+                  "questionnaire",
+                  "goal_reference",
+                  "goal_pr",
+                ].includes(tool),
+            );
+            if (retained) tools = tools.filter((tool) => retained.spec.tools?.includes(tool));
+            else if (role?.tools) tools = tools.filter((tool) => role.tools.includes(tool));
+            if (
+              (retained && !retained.spec.tools?.includes("questionnaire")) ||
+              (role?.tools && !role.tools.includes("questionnaire"))
+            ) {
+              const questionnaire = goalTools.indexOf("questionnaire");
+              if (questionnaire >= 0) goalTools.splice(questionnaire, 1);
+            }
+            if (goalTools.includes("questionnaire")) {
+              nativeHelperEntrypoint("../questionnaire/index", Boolean(authority));
+              tools.push("questionnaire");
+            }
+            if (goalTools.includes("goal_reference")) {
+              if (
+                !tools.includes("read") ||
+                (retained && !retained.spec.tools?.includes("goal_reference")) ||
+                (role?.tools && !role.tools.includes("goal_reference"))
+              )
+                goalTools.splice(goalTools.indexOf("goal_reference"), 1);
+              else tools.push("goal_reference");
+            }
+            const selectedTools = [...new Set([...tools, ...goalTools])];
+            if (
+              selectedTools.some(
+                (tool) =>
+                  !allowed.includes(tool) &&
+                  !(tool === "bash" && allowed.includes(SUBAGENT_PERMISSION_BASH_TOOL)),
+              )
+            )
+              throw new Error("Goal tool policy changed before launch");
+            const model = resolveSubagentModel(
+              role?.model,
+              subagentModelSettings,
+              ctx,
+              readInheritedSessionRoutingProfile(ctx),
+            );
+            const retainedIntegrationWorktree =
+              previous &&
+              retained?.spec.worktreeInfo !== undefined &&
+              retained.spec.worktreeInfo.borrowed !== true;
+            if (retainedIntegrationWorktree)
+              await verifyOwnedIntegrationWorktree(
+                sessionId,
+                {
+                  ownerSessionId: sessionId,
+                  taskId: previous!.taskId,
+                  childId: previous!.childId,
+                },
+                retained!.spec.worktreeInfo!,
+              );
+            const gitCheckout = await manager.preflightGoalLaunch(
+              sessionId,
+              retained?.spec.cwd ?? ctx.cwd,
+              retainedIntegrationWorktree === true,
+            );
+            preparedCoordinatorLaunches.set(coordinatorLaunchKey(entry, previous), {
+              authority,
+              gitCheckout,
+              managed,
+              goalTools,
+              manager,
+              model,
+              policy: dedicatedGoalPolicy({ continuationLimits: entry.continuationLimits }),
+              previous,
+              retained,
+              selectedTools,
+              taskStore,
+              role,
+            });
+          },
           executionUnavailableReason() {
             try {
               if (
@@ -3531,133 +3667,41 @@ export default function (pi: ExtensionAPI) {
             };
           },
           async launch(entry, previous) {
-            const policy = dedicatedGoalPolicy({ continuationLimits: entry.continuationLimits });
+            const preflightKey = coordinatorLaunchKey(entry, previous);
+            const prepared = preparedCoordinatorLaunches.get(preflightKey);
+            if (!prepared)
+              throw new DelegatedGoalNoEffectError("Goal launch preflight result is unavailable");
+            preparedCoordinatorLaunches.delete(preflightKey);
             if (
               generation !== sessionGeneration ||
               lifecycleClosing ||
               activeSessionId !== sessionId
             )
-              throw new Error("Dedicated goal parent runtime changed");
-            const disposition = nativeDisposition();
-            const authority = currentSubagentPermissionAuthority();
-            if (
-              !["native", "guard-only"].includes(disposition) ||
-              (disposition === "guard-only" && !authority)
-            )
-              throw new Error(
-                "Dedicated native goal execution is unavailable under current permission policy",
-              );
-            const allowed = pi.getActiveTools();
-            const goalTools = dedicatedGoalTools(allowed);
-            // Use ordinary inherited task capabilities, not the old filesystem-only
-            // Goal worker subset that prevented coordinators from delegating.
-            let tools = allowed.filter(
-              (tool) =>
-                ![
-                  "goal_manage",
-                  "goal_complete",
-                  "goal_blocked",
-                  "goal_wait",
-                  "update_progress",
-                  "questionnaire",
-                  "goal_reference",
-                  "goal_pr",
-                ].includes(tool),
-            );
-            const taskStore = new NativeTaskStore(
-              path.join(getAgentDir(), "state", "native-tasks-v1"),
-            );
-            const manager = nativeTui(ctx);
-            if (!manager || !allowed.includes("subagent"))
-              throw new Error("Ordinary subagent delegation unavailable");
-            const managed = previous && manager.ownsGoalGroup(sessionId, previous);
-            const retained = previous
-              ? managed
-                ? manager.goalDetails(sessionId, previous, entry.id)
-                : taskStore.get(sessionId, previous.taskId)
-              : undefined;
-            if (
-              previous &&
-              (retained!.attempt !== previous.attempt || retained!.childId !== previous.childId)
-            )
-              throw new Error("Goal retained attempt changed");
-            if (previous && !managed)
-              await taskStore.verifyStopped(
-                sessionId,
-                previous.taskId,
-                previous.childId,
-                previous.attempt,
-              );
-            const role = await resolveCoordinatorRole(retained?.spec, (input) =>
-              resolveSubagentProfiles(input, ctx),
-            );
-            if (retained) tools = tools.filter((tool) => retained.spec.tools?.includes(tool));
-            else if (role?.tools) tools = tools.filter((tool) => role.tools.includes(tool));
-            if (
-              (retained && !retained.spec.tools?.includes("questionnaire")) ||
-              (role?.tools && !role.tools.includes("questionnaire"))
-            ) {
-              const questionnaire = goalTools.indexOf("questionnaire");
-              if (questionnaire >= 0) goalTools.splice(questionnaire, 1);
-            }
-            if (goalTools.includes("questionnaire")) {
-              nativeHelperEntrypoint("../questionnaire/index", Boolean(authority));
-              tools.push("questionnaire"); // retain the explicit optional capability for Resume
-            }
-            if (goalTools.includes("goal_reference")) {
-              if (
-                !tools.includes("read") ||
-                (retained && !retained.spec.tools?.includes("goal_reference")) ||
-                (role?.tools && !role.tools.includes("goal_reference"))
-              )
-                goalTools.splice(goalTools.indexOf("goal_reference"), 1);
-              else tools.push("goal_reference");
-            }
-            // Fail model resolution before changing the retained attempt.
-            const selectedModel = resolveSubagentModel(
-              role?.model,
-              subagentModelSettings,
-              ctx,
-              readInheritedSessionRoutingProfile(ctx),
-            );
-            const coordinatorPrompt = role?.systemPrompt;
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Goal parent context changed before launch");
-            dedicatedGoalTools(pi.getActiveTools());
-            const selectedTools = [...new Set([...tools, ...goalTools])];
-            if (
-              selectedTools.some(
-                (tool) =>
-                  !allowed.includes(tool) &&
-                  !(tool === "bash" && allowed.includes(SUBAGENT_PERMISSION_BASH_TOOL)),
-              )
-            )
-              throw new Error("Goal tool policy changed before launch");
-            const child = await manager.launchGoal(
+              throw new DelegatedGoalNoEffectError("Dedicated goal parent runtime changed");
+            const child = await prepared.manager.launchGoal(
               sessionId,
-              retained?.spec.cwd ?? ctx.cwd,
+              prepared.retained?.spec.cwd ?? ctx.cwd,
               {
                 task: entry.text,
                 acceptance: [MANAGED_GOAL_ACCEPTANCE],
-                model: selectedModel,
-                systemPrompt: coordinatorPrompt,
-                tools: selectedTools,
-                cleanupWorktreesOnReap: role?.cleanupWorktreesOnReap === true,
-                automaticWorktrees: role?.automaticWorktrees === true,
+                model: prepared.model,
+                systemPrompt: prepared.role?.systemPrompt,
+                tools: prepared.selectedTools,
+                cleanupWorktreesOnReap: prepared.role?.cleanupWorktreesOnReap === true,
+                automaticWorktrees: prepared.role?.automaticWorktrees === true,
               },
               {
                 entryId: entry.id,
-                policy,
-                goalTools,
-                questionnaireEnabled: goalTools.includes("questionnaire"),
-                reviewEnabled: goalTools.includes("goal_reference"),
+                policy: prepared.policy,
+                goalTools: prepared.goalTools,
+                questionnaireEnabled: prepared.goalTools.includes("questionnaire"),
+                reviewEnabled: prepared.goalTools.includes("goal_reference"),
               },
               previous,
-              previous && !managed ? taskStore.sessionPath(previous.taskId) : undefined,
+              previous && !prepared.managed
+                ? prepared.taskStore.sessionPath(previous.taskId)
+                : undefined,
+              prepared.gitCheckout,
             );
             return managedHandle(entry, child);
           },

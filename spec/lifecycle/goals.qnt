@@ -53,14 +53,24 @@ module goals {
 
   pure def doWriteIntent(s: S): S =
     setGoal(s, s.goal.with("intent", LaunchIntent(latest(s, "t1") + 1))
-      .with("intentEpoch", s.epoch))
+      .with("preflightNoEffect", false).with("intentEpoch", s.epoch))
+
+  // A deliberately failing launch preflight uses the same durable intent as Start. The harness
+  // must clear it only after the preflight certifies that no attempt could have been created.
+  pure def canPreflightStart(s: S): bool = canStart(s)
+
+  pure def doPreflightStart(s: S): S = {
+    val started = doWriteIntent(s)
+    setGoal(started, started.goal.with("preflightNoEffect", true))
+  }
 
   // The launched coordinator took its first prompt and is still alive. A coordinator that
   // died before commit must be observed and its intent reconciled, not made active.
   pure def canCommitLaunch(s: S): bool = match s.goal.intent {
     | NoIntent => false
     | LaunchIntent(n) =>
-      s.up and phaseOf(s, ("t1", n)) == Running and att(s, ("t1", n)).proc
+      s.up and s.goal.intentEpoch == s.epoch and phaseOf(s, ("t1", n)) == Running
+        and att(s, ("t1", n)).proc
   }
 
   pure def doCommitLaunch(s: S): S = match s.goal.intent {
@@ -79,7 +89,18 @@ module goals {
         or (not(known(s, ("t1", n))) and s.goal.intentEpoch < s.epoch))
   }
 
-  pure def doReconcile(s: S): S = setGoal(s, s.goal.with("intent", NoIntent))
+  pure def doReconcile(s: S): S = setGoal(s, s.goal.with("intent", NoIntent)
+    .with("preflightNoEffect", false))
+
+  // A launch preflight can positively prove that no coordinator attempt was created. Clear the
+  // intent in the same writer epoch so a corrected role/model can be retried immediately.
+  pure def canNoEffect(s: S): bool = match s.goal.intent {
+    | NoIntent => false
+    | LaunchIntent(n) => s.up and s.goal.preflightNoEffect and not(known(s, ("t1", n)))
+  }
+
+  pure def doNoEffect(s: S): S =
+    setGoal(s, s.goal.with("intent", NoIntent).with("preflightNoEffect", false))
 
   pure def canResumeLive(s: S): bool = and {
     s.up,
@@ -150,6 +171,16 @@ module goals {
   pure def doWake(s: S): S = {
     val s2 = setGoal(s, s.goal.with("waiting", false))
     setAttempt(s2, recordedAttempt(s2), startRun(att(s2, recordedAttempt(s2))))
+  }
+
+  // A parent interrupt replaces only this coordinator turn. Goal ownership and status remain
+  // intact, and startRun represents delivery of the replacement prompt.
+  pure def canParentInterrupt(s: S): bool =
+    s.goal.status == GoalActive and coordinatorRunning(s)
+
+  pure def doParentInterrupt(s: S): S = {
+    val a = recordedAttempt(s)
+    setAttempt(s, a, startRun(att(s, a)))
   }
 
   pure def canBlock(s: S): bool = s.goal.status == GoalActive and coordinatorRunning(s)

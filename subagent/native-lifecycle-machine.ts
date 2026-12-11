@@ -122,7 +122,19 @@ export type Event =
   | { type: "markExited"; processProof: boolean | "unknown" }
   | { type: "markReaped"; cleanupComplete: boolean }
   | { type: "finishGroupReap"; childrenReaped: boolean[] }
-  | { type: "reapFlightOwner"; closed: boolean; ownerMatches: boolean };
+  | { type: "reapFlightOwner"; closed: boolean; ownerMatches: boolean }
+  | {
+      type: "coordinatorWorktree";
+      gitCheckout: boolean;
+      retainedWorktree: boolean;
+      borrowedWorktree: boolean;
+    }
+  | {
+      type: "coordinatorResume";
+      gitCheckout: boolean;
+      priorProcessDead: boolean;
+      ownedIntegrationWorktree: boolean;
+    };
 export type Result =
   | { accepted: true; state: State }
   | {
@@ -136,7 +148,17 @@ export type Result =
         | "evidenceUnavailable"
         | "incompleteCleanup";
     }
-  | { accepted: true; decision: boolean | "unknown" };
+  | {
+      accepted: true;
+      decision:
+        | boolean
+        | "unknown"
+        | "skip"
+        | "reuse"
+        | "create"
+        | "relaunch"
+        | "stop-and-relaunch";
+    };
 
 /** Report and Goal facts are authenticated by the shell before entering this reducer.
  * Admission does not prove any process stopped and does not authorize physical removal.
@@ -333,5 +355,23 @@ export function step(state: State, event: Event): Result {
     case "reapFlightOwner":
       if (state.kind !== "group") return { accepted: false, reason: "wrongState" };
       return { accepted: true, decision: !event.closed && event.ownerMatches };
+    case "coordinatorWorktree":
+      return {
+        accepted: true,
+        decision: !event.gitCheckout
+          ? "skip"
+          : event.retainedWorktree && !event.borrowedWorktree
+            ? "reuse"
+            : "create",
+      };
+    case "coordinatorResume":
+      return {
+        accepted: true,
+        decision: event.priorProcessDead
+          ? "relaunch"
+          : !event.gitCheckout || event.ownedIntegrationWorktree
+            ? "reuse"
+            : "stop-and-relaunch",
+      };
   }
 }

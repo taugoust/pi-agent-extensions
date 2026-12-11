@@ -96,6 +96,7 @@ export type Event =
   | {
       type: "stop-cause";
       stopReason?: string;
+      parentInterrupt?: boolean;
       errorMessage?: string;
       retryable: boolean;
       usageLimited: boolean;
@@ -483,7 +484,8 @@ function startupRestore(event: StartupRestoreEvent): StartupRestoreDecision {
 }
 
 function stopCause(event: Extract<Event, { type: "stop-cause" }>): StopCauseResult {
-  if (event.stopReason === "aborted") return { action: "pause", status: "paused" };
+  if (event.stopReason === "aborted")
+    return event.parentInterrupt ? { action: "continue" } : { action: "pause", status: "paused" };
   if (event.stopReason !== "error") return { action: "continue" };
   if (event.retryable) {
     return {

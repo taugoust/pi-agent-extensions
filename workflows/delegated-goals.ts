@@ -138,6 +138,7 @@ export interface DelegatedGoalExecutor {
   /** Live preflight; object presence alone does not authorize executable tools. */
   executionAvailable?(entry?: ReadonlyEntry): boolean;
   executionUnavailableReason?(entry?: ReadonlyEntry): string | null;
+  preflight?(entry: ReadonlyEntry, action: "goals.start" | "goals.resume"): Promise<void>;
   start(entry: ReadonlyEntry): Promise<DelegatedGoalChild>;
   resume(entry: ReadonlyEntry): Promise<DelegatedGoalChild>;
   pause(entry: ReadonlyEntry): Promise<void | DelegatedGoalObservation>;
@@ -564,6 +565,8 @@ export class DelegatedGoalRegistry {
     if (gate.directive === "noop") return null;
     const previousBrief = entry.brief;
     try {
+      if (r.action === "goals.start" || r.action === "goals.resume")
+        await this.executor.preflight?.(copy(entry), r.action);
       await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
     } catch (error) {
       const failure = this.transition({

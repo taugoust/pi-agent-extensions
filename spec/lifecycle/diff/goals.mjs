@@ -52,6 +52,10 @@ registerHooks({
 const root = new URL("../../../", import.meta.url);
 const { DelegatedGoalRegistry } = await import(new URL("workflows/delegated-goals.ts", root).href);
 const { step: goalStep } = await import(new URL("workflows/delegated-goal-machine.ts", root).href);
+const { step: goalRestoreStep } = await import(new URL("shared/goal-restore-policy.ts", root).href);
+const { stepWorkerTurn, initialWorkerState, initialWorkerTurnControl } = await import(
+  new URL("subagent/worker-turn-machine.ts", root).href
+);
 const { delegatedGoalStore } = await import(
   new URL("workflows/delegated-goal-store.ts", root).href
 );
@@ -67,6 +71,7 @@ export const step = "goalFocus";
 // Enough walks that the launch failures and resumes show up on every run.
 export const traces = 150;
 export const maxSteps = 50;
+export const scenarios = true;
 // Rare states, reached on purpose. The crash witnesses use goalFocusCrash: a parent crash while
 // a launch is in flight, and a launch intent that outlives a restart while its coordinator runs.
 export const witnesses = [
@@ -146,6 +151,8 @@ class Replay {
     // Why the last launch intent may still be pending in the registry.
     this.intentCause = null;
     this.resumeLive = false;
+    this.preflightFailureNext = false;
+    this.expectedPreflightFailure = false;
     this.needsRefresh = false;
     this.mismatches = [];
     this.covered = new Set();
@@ -172,6 +179,11 @@ class Replay {
   // The executor the registry calls. Launches wait for the model, the rest reads the model.
   makeExecutor() {
     return {
+      preflight: async () => {
+        if (!this.preflightFailureNext) return;
+        this.preflightFailureNext = false;
+        throw new DelegatedGoalNoEffectError("Coordinator preflight positively found no effect");
+      },
       start: (entry) => this.launch("start", entry),
       resume: (entry) => {
         if (this.resumeLive) return Promise.resolve(structuredClone(entry.child));
@@ -380,6 +392,14 @@ class Replay {
     const first = await Promise.race([call.called.promise.then(() => null), outcome]);
     if (first) {
       this.inflight = null;
+      if (
+        this.expectedPreflightFailure &&
+        !first.ok &&
+        first.error instanceof DelegatedGoalNoEffectError
+      ) {
+        this.intentCause = null;
+        return true;
+      }
       if (first.ok) {
         return this.mismatch(stepInfo, `${stepInfo.move}-completed-without-launch`, {});
       }
@@ -394,6 +414,21 @@ class Replay {
         { error: message.split("\n")[0], pending: this.pendingAction() },
         true,
       );
+    }
+    if (this.expectedPreflightFailure) {
+      const mismatch = this.mismatch(
+        stepInfo,
+        "preflight-runs-after-launch-intent",
+        { pending: this.pendingAction() },
+        true,
+      );
+      this.inflight = null;
+      this.intentCause = null;
+      call.result.reject(
+        new DelegatedGoalNoEffectError("Unexpected launch after preflight rejection"),
+      );
+      await call.outcome;
+      return mismatch;
     }
     this.intentCause = "in-flight-launch";
     return this.compare(stepInfo, { probe: false });
@@ -515,6 +550,18 @@ class Replay {
       case "goalStart":
         this.covered.add(move);
         return this.beginLaunch(stepInfo, "start");
+      case "goalPreflightStart":
+        this.covered.add(move);
+        this.preflightFailureNext = true;
+        this.expectedPreflightFailure = true;
+        try {
+          return await this.beginLaunch(stepInfo, "start");
+        } finally {
+          this.expectedPreflightFailure = false;
+        }
+      case "preflightNoEffect":
+        this.covered.add(move);
+        return this.compare(stepInfo);
       case "goalResume":
         this.covered.add(move);
         return this.beginLaunch(stepInfo, "resume");
@@ -541,6 +588,39 @@ class Replay {
           // The attempt never launched: the launcher refused before it did anything.
           if (!(await this.settleLaunch(stepInfo, "no-effect"))) return false;
         }
+        return this.compare(stepInfo);
+      }
+      case "parentInterrupt": {
+        this.covered.add(move);
+        const initial = {
+          durable: initialWorkerState(),
+          control: initialWorkerTurnControl(),
+        };
+        let worker = stepWorkerTurn(initial, { type: "interrupt-generation", generation: 1 });
+        worker = stepWorkerTurn(worker.state, {
+          type: "parent-interrupt",
+          action: "mark",
+          generation: 1,
+          goalAssigned: true,
+        });
+        const lifecycle = goalRestoreStep(undefined, {
+          type: "stop-cause",
+          stopReason: "aborted",
+          parentInterrupt: worker.parentInterrupt === true,
+          retryable: false,
+          usageLimited: false,
+          contextOverflow: false,
+        });
+        if (lifecycle.action !== "continue")
+          return this.mismatch(stepInfo, "parent-interrupt-paused-goal", { lifecycle });
+        const consumed = stepWorkerTurn(worker.state, {
+          type: "parent-interrupt",
+          action: "consume",
+          generation: 1,
+          goalAssigned: true,
+        });
+        if (!consumed.parentInterrupt)
+          return this.mismatch(stepInfo, "parent-interrupt-marker-not-consumed", {});
         return this.compare(stepInfo);
       }
       case "goalResumeLive": {

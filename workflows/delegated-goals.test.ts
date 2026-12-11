@@ -148,6 +148,31 @@ test("brief participates in saved-goal request idempotency", async () => {
   await assert.rejects(f.registry.mutate("parent", { ...request, brief: "Different brief" }));
 });
 
+test("coordinator preflight failures leave the Goal retryable before intent", async () => {
+  const f = fixture();
+  await f.create("Retry after coordinator preflight");
+  const entry = f.registry.snapshot().entries[0];
+  let failure: string | undefined;
+  f.executor.preflight = async () => {
+    if (failure) throw new Error(failure);
+  };
+  for (const reason of [
+    "invalid coordinator role",
+    "invalid model",
+    "tmux unavailable",
+    "concurrency limit",
+  ]) {
+    failure = reason;
+    await assert.rejects(f.act(entry, "goals.start"), new RegExp(reason));
+    assert.equal(f.registry.blockedReason(entry.id), null);
+    assert.equal(f.registry.snapshot().entries[0].status, "paused");
+    failure = undefined;
+  }
+  await f.act(entry, "goals.start");
+  assert.equal(f.registry.snapshot().entries[0].status, "active");
+  assert.equal(f.launches(), 1);
+});
+
 test("saved goal create and edit enforce the new objective limit", async () => {
   const f = fixture();
   const objective = "x".repeat(200);
@@ -951,6 +976,18 @@ test(
     }
   },
 );
+
+test("uncertain failure after launch effect retains the intent", async () => {
+  const f = fixture();
+  await f.create("Keep ambiguous launches fenced");
+  const entry = f.registry.snapshot().entries[0];
+  f.executor.start = async () => {
+    throw new Error("worker launch outcome is unknown");
+  };
+  await assert.rejects(f.act(entry, "goals.start"), /outcome is unknown/);
+  assert.notEqual(f.registry.blockedReason(entry.id), null);
+  assert.equal(f.registry.snapshot().entries[0].status, "paused");
+});
 
 test("failed start records the exact launched attempt for intent reconciliation", async () => {
   const f = fixture();
