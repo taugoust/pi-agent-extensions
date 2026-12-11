@@ -1450,6 +1450,8 @@ test(
         /planned first-group reap failure/,
       );
       heldLease?.();
+      const secondAfterFailure: any = readPrivateJson(join(f.root, "groups", `${second.id}.json`));
+      assert.equal(secondAfterFailure.reaping, undefined);
       const fenced: any = readPrivateJson(join(f.root, "groups", `${first.id}.json`));
       assert.equal(fenced.reaping, true, "completion artifact keeps an active owner fenced");
       assert.equal(typeof fenced.reapingToken, "string");
