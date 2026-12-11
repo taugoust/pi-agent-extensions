@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  piAutoGoalHostConfigurationEnvironment,
   piAutoGoalStateDirectory,
   piAutoGoalStatusEnvironment,
 } from "./pi-auto-goal-environment.ts";
@@ -28,6 +29,26 @@ test("pi-auto launch captures the caller state root instead of tmux defaults", (
     piAutoGoalStateDirectory("/workspace", { PI_AUTO_STATE_DIR: "relative/state" }),
     "/workspace/relative/state",
   );
+});
+
+test("pi-auto host configuration uses the caller path without inheriting tmux defaults", () => {
+  assert.deepEqual(piAutoGoalHostConfigurationEnvironment("/workspace", {}), {});
+  assert.deepEqual(
+    piAutoGoalHostConfigurationEnvironment("/workspace", { AGENTSH_CONFIG: "" }),
+    {},
+  );
+  assert.deepEqual(
+    piAutoGoalHostConfigurationEnvironment("/workspace", { AGENTSH_CONFIG: "/caller/config.yaml" }),
+    { AGENTSH_CONFIG: "/caller/config.yaml" },
+  );
+  assert.deepEqual(
+    piAutoGoalHostConfigurationEnvironment("/workspace", { AGENTSH_CONFIG: "config/agentsh.yaml" }),
+    { AGENTSH_CONFIG: "/workspace/config/agentsh.yaml" },
+  );
+  for (const invalid of ["bad\u0000path", "bad\npath", "bad\rpath"])
+    assert.throws(() =>
+      piAutoGoalHostConfigurationEnvironment("/workspace", { AGENTSH_CONFIG: invalid }),
+    );
 });
 
 test("status and recovery retain the launch root after owner environment changes", () => {

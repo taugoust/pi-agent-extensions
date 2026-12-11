@@ -255,6 +255,9 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
   const root = await mkdtemp(join(tmpdir(), "pi-auto-launch-"));
   const originalAgentDir = process.env.PI_SUBAGENT_TEST_AGENT_DIR;
   const originalStateDirectory = process.env.PI_AUTO_STATE_DIR;
+  const originalConfig = process.env.AGENTSH_CONFIG;
+  const hostConfig = join(root, "caller-config.yaml");
+  process.env.AGENTSH_CONFIG = hostConfig;
   const stateDirectory = join(root, "pinned-pi-auto-state");
   process.env.PI_AUTO_STATE_DIR = stateDirectory;
   process.env.PI_SUBAGENT_TEST_AGENT_DIR = join(root, "agent");
@@ -320,6 +323,8 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     assert.ok(command.includes(`'${wrapper}' '--goal' '${state.piAutoGoal!.manifestPath}'`));
     assert.doesNotMatch(command, /--session/);
     assert.ok(command.includes(`'PI_AUTO_STATE_DIR=${stateDirectory}'`));
+    assert.match(command, /'-u' 'AGENTSH_CONFIG'/);
+    assert.ok(command.includes(`'AGENTSH_CONFIG=${hostConfig}'`));
     assert.equal(manifest.piAutoGoal?.workerExecutable, wrapper);
 
     const priorDraftId = "session-12345678-1234-4234-9234-123456789abc";
@@ -333,7 +338,11 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     resumed.input.piAutoResumeDraftId = priorDraftId;
     resumed.input.piAutoResumeRepositoryBindings = state.piAutoGoal!.repositoryBindings;
     process.env.PI_AUTO_STATE_DIR = join(root, "new-current-state");
+    delete process.env.AGENTSH_CONFIG;
     const resumedManifest = await resumed.backend.launch(resumed.input);
+    const resumedCommand = resumed.calls.find((args) => args[0] === "new-window")!.join(" ");
+    assert.match(resumedCommand, /'-u' 'AGENTSH_CONFIG'/);
+    assert.doesNotMatch(resumedCommand, /'AGENTSH_CONFIG=/);
     const resumedState = new TuiWorkerStore(resumedDirectory).readManifest();
     assert.equal(resumedState.piAutoGoal?.stateDirectory, stateDirectory);
     assert.equal(resumedState.piAutoGoal?.resumeDraftId, priorDraftId);
@@ -409,6 +418,8 @@ test("pi-auto Goal launches the pinned wrapper with its private manifest", async
     else process.env.PI_SUBAGENT_TEST_AGENT_DIR = originalAgentDir;
     if (originalStateDirectory === undefined) delete process.env.PI_AUTO_STATE_DIR;
     else process.env.PI_AUTO_STATE_DIR = originalStateDirectory;
+    if (originalConfig === undefined) delete process.env.AGENTSH_CONFIG;
+    else process.env.AGENTSH_CONFIG = originalConfig;
     delete process.env.PI_TUI_WORKER_STATE_ROOT;
     await rm(root, { recursive: true, force: true });
   }

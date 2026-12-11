@@ -35,7 +35,11 @@ import { processEntryGone, processIdentity, processIsAlive } from "./process-ide
 export { processIdentity, processIsAlive } from "./process-identity.ts";
 import { TaskNameStore } from "./task-name-store.ts";
 import { managedGoalBinding, validateManagedGoalAssignment } from "./managed-goal.ts";
-import { isPiAutoDraftId, piAutoGoalStateDirectory } from "./pi-auto-goal-environment.ts";
+import {
+  isPiAutoDraftId,
+  piAutoGoalHostConfigurationEnvironment,
+  piAutoGoalStateDirectory,
+} from "./pi-auto-goal-environment.ts";
 import { buildPiAutoRepositoryBindings } from "./pi-auto-repository-bindings.ts";
 export {
   buildPiAutoRepositoryBindings,
@@ -913,6 +917,7 @@ export class TuiWorkerTmux {
         ...rootPromptEnvironment(),
         ...routing,
         ...(piAutoStateDirectory ? { PI_AUTO_STATE_DIR: piAutoStateDirectory } : {}),
+        ...(piAuto ? piAutoGoalHostConfigurationEnvironment(cwd) : {}),
         [TUI_WORKER_MANIFEST_ENV]: manifestPath,
         PI_TUI_WORKER_LAUNCH_MODE: input.launchMode,
         PI_TUI_WORKER_LAUNCHER: launcher,
@@ -930,7 +935,12 @@ export class TuiWorkerTmux {
         identityEnv[name] = String(identity[key as keyof typeof identity]);
       }
       if (piAuto)
-        remove.push("PI_SUBAGENT_ID", TUI_WORKER_DISCOVERY_ENV.childId, "PI_AUTO_STATE_DIR");
+        remove.push(
+          "PI_SUBAGENT_ID",
+          TUI_WORKER_DISCOVERY_ENV.childId,
+          "PI_AUTO_STATE_DIR",
+          "AGENTSH_CONFIG",
+        );
       const command = [
         "env",
         ...remove.flatMap((name) => ["-u", name]),

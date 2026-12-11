@@ -18,6 +18,19 @@ export function piAutoGoalStateDirectory(
   return directory;
 }
 
+/** Host bootstrap configuration follows the caller, never the tmux server.
+ * This is only for the trusted host wrapper, not guest command environments.
+ */
+export function piAutoGoalHostConfigurationEnvironment(
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const selected = env.AGENTSH_CONFIG;
+  if (!selected) return {};
+  if (/[\0\r\n]/.test(selected)) throw new Error("Invalid Pi Auto host configuration path");
+  return { AGENTSH_CONFIG: resolve(cwd, selected) };
+}
+
 /** Status and recovery use the same pinned root even if the owner environment changed. */
 export function piAutoGoalStatusEnvironment(
   directory: string,
