@@ -150,12 +150,10 @@ record("safety", "safety", "holds", safety);
 if (safety !== "holds")
   for (const invariant of SAFETY) record("safety-detail", invariant, "holds", simulate(invariant));
 record("progress", "autoReapProgress", "holds", simulate("autoReapProgress"));
-record(
-  "recovery",
-  "recoverable",
-  "holds",
-  simulate("recoverable", here, String(Math.ceil(samples / 4))),
-);
+// Keep the old random diagnostic, but do not mistake a bounded strategy for AG EF_user.
+// Strict clean now exposes the same-epoch unallocated Start that restart used to hide.
+report.recoveryDiagnostic = simulate("recoverable", here, String(Math.ceil(samples / 4)));
+console.log(`diagnostic bounded recovery: ${report.recoveryDiagnostic}`);
 
 // Apalache checks every path up to the depth, not a random sample.
 if (apalacheDepth !== "0") {
@@ -214,6 +212,19 @@ for (const mutation of mutations) {
     rmSync(copy, { recursive: true, force: true });
   }
 }
+
+const exhaustive = spawnSync(
+  process.execPath,
+  [join(here, "tlc/check.mjs"), ...(outDir ? ["--out", join(outDir, "tlc")] : [])],
+  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 330000 },
+);
+console.log(exhaustive.stdout ?? "");
+record(
+  "exhaustive",
+  "user-only recovery and fair quiescence",
+  "ok",
+  exhaustive.status === 0 ? "ok" : `${exhaustive.error ?? ""}${exhaustive.stderr ?? ""}`,
+);
 
 if (outDir) {
   mkdirSync(outDir, { recursive: true });

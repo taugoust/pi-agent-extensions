@@ -10,6 +10,7 @@ pkgs.runCommand "spec-lifecycle-recoverability"
   {
     nativeBuildInputs = [
       pkgs.coreutils
+      pkgs.git
       pkgs.nodejs
       pkgs.quint
       pkgs.jre
@@ -24,7 +25,8 @@ pkgs.runCommand "spec-lifecycle-recoverability"
     # Per-process budgets. The outer timeout also bounds a failing checker subprocess.
     TLX_MAXMEM = "1024";
     TLX_MAXDISK = "1024";
-    _JAVA_OPTIONS = "-Xmx1024m";
+    # Unlike _JAVA_OPTIONS, explicit checker -Xmx512m may lower this default.
+    JAVA_TOOL_OPTIONS = "-Xmx1024m";
     JVM_ARGS = "-Xmx1024m";
   }
   ''
@@ -34,5 +36,6 @@ pkgs.runCommand "spec-lifecycle-recoverability"
     cp -r ${self} "$TMPDIR/src"
     chmod -R u+w "$TMPDIR/src"
     cd "$TMPDIR/src"
-    timeout --kill-after=10s 300s node spec/lifecycle/tlc/check.mjs --out "$out"
+    # Leave the runner's 300s deadline time to kill its detached checker process group.
+    timeout --kill-after=10s 330s node spec/lifecycle/tlc/check.mjs --out "$out"
   ''

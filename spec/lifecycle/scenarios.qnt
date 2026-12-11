@@ -11,6 +11,7 @@ module scenarios {
   import worktrees.* from "./worktrees"
   import jobs.* from "./jobs"
   import recovery.* from "./recovery"
+  import userControls.* from "./userControls"
   import lifecycle.* from "./lifecycle"
 
   pure val c1: AttemptId = ("t1", 1)
@@ -474,6 +475,40 @@ module scenarios {
       .expect(s.goal.waiting and phaseOf(s, c1) == Idle and s.goal.status == GoalActive)
       .then(move("goalWake", canWake(s), doWake(s)))
       .expect(not(s.goal.waiting) and coordinatorRunning(s))
+
+  run unallocatedIntentIsNotSilentlyRecoveredTest =
+    init
+      .then(move("create", canCreate(s), doCreate(s)))
+      .then(move("start", canStart(s), doWriteIntent(s)))
+      .expect(not(clean(recover(s))) and recover(s).epoch == s.epoch)
+
+  run staleLockUserRecoveryTest =
+    init
+      .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+      .then(move("crash", s.up, s.with("up", false)))
+      .then(move("restart", not(s.up), restart(s)))
+      .expect(not(clean(s)) and clean(recover(s)))
+
+  run retainedDirtyWorkIsNotDeletedTest =
+    init
+      .then(move("launch", canLaunch(s, "t3", Root), doLaunch(s, "t3", Root)))
+      .then(move("prepare", canPrepareDone(s, "w2"), doPrepareDone(s, "w2")))
+      .then(move("commit", canCommit(s, p1), doCommit(s, p1)))
+      .then(move("gate", canReleaseGate(s, p1), doReleaseGate(s, p1)))
+      .then(move("prompt", canFirstPrompt(s, p1), doFirstPrompt(s, p1)))
+      .then(move("edit", canEdit(s, p1), doEdit(s, p1)))
+      .then(move("stop", canUserStop(s, p1), doUserStop(s, p1)))
+      .expect(not(clean(s)))
+      .then(move("reap", canReapBy(s, p1), doReap(s, p1)))
+      .expect(not(clean(s)))
+      .then(move("retain", canUserReleaseTree(s, "w2"), doUserReleaseTree(s, "w2")))
+      .expect(clean(s) and tree(s, "w2").dirty and tree(s, "w2").branch)
+
+  run stoppedGoalHeldCoordinatorIsNotCleanTest =
+    goalRunningTest
+      .then(move("pause", canPause(s), doPause(s)))
+      .then(move("stop", canUserStop(s, c1), doUserStop(s, c1)))
+      .expect(not(clean(s)) and clean(recover(s)))
 
   // Recovery from a messy state: the parent died with a running Goal, a worker and a job.
   run recoveryCleansUpTest =

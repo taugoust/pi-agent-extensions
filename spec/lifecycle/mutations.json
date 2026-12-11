@@ -173,8 +173,7 @@
     "file": "recovery.qnt",
     "find": ["    if (canTakeOver(x, w)) doTakeOver(x, w)", "    else if"],
     "replace": ["    if (false) x", "    else if"],
-    "invariant": "recoverable",
-    "step": "treeStep"
+    "test": "staleLockUserRecoveryTest"
   },
   {
     "name": "dead-worker inventory accepts unknown owner identity",

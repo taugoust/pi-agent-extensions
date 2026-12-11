@@ -1,0 +1,49 @@
+[
+  {
+    "class": "unallocated-intent",
+    "issue": 622,
+    "cause": "A same-epoch unallocated Start has no authenticated user cancel path.",
+    "trace": ["init", "create", "startIntent"]
+  },
+  {
+    "class": "receipt-resume",
+    "issue": 618,
+    "cause": "An ambiguous receipt fences retained Resume. Stop and reap still work.",
+    "trace": [
+      "init",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "settle",
+      "receiptUndecided"
+    ]
+  },
+  {
+    "class": "stale-batch-reap",
+    "issue": 619,
+    "cause": "Normal reap blocks before absence reconciliation. Audited force reap still works.",
+    "trace": [
+      "init",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "stopFirst",
+      "reapFirst",
+      "resumeNewAttempt",
+      "stopSecond",
+      "reapSecond",
+      "removeStart",
+      "removeDone",
+      "oldBatchRoot"
+    ]
+  },
+  {
+    "class": "same-content-notifications",
+    "issue": 573,
+    "cause": "Internal wakes change the terminal run token without changing the outcome or summary."
+  }
+]

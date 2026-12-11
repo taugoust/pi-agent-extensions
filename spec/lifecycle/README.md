@@ -21,7 +21,9 @@ is who owns what, which moves are allowed, and what must always be true.
 | `worktrees.qnt`        | Worktrees, branches and PRs                                                                         |
 | `jobs.qnt`             | Background jobs, watches and their notifications                                                    |
 | `jobCleanupGuards.qnt` | Positive-death guards for worker-owned job cleanup                                                  |
-| `recovery.qnt`         | The recovery procedure, as a pure function                                                          |
+| `recovery.qnt`         | A bounded recovery strategy and the strict clean predicate                                          |
+| `userControls.qnt`     | Enforced user stop and audited release of retained work                                             |
+| `tlc/`                 | Generated TLA+, exhaustive finite user recovery, temporal checks and checker tests                  |
 | `lifecycle.qnt`        | The state variable, every move, the safety rules and the witnesses                                  |
 | `scenarios.qnt`        | Step-by-step stories, including one for each bug found while writing the model                      |
 | `mutations.json`       | Broken guards the checks must catch                                                                 |
@@ -188,10 +190,18 @@ separately.
 | `jobsHaveOwners`         | No running job outlives the worker that owns it                    |
 | `watchesDrained`         | A finished watch read the whole log                                |
 
-**Recovery.** `recoverable` runs the recovery procedure from every reached state and expects a clean
-state. Clean means nothing runs, nothing is half done and no lock is held. A stopped coordinator its
-Goal still records may stay, so the Goal can resume. This is the property that the harness never
-gets stuck in a state that only force can clear.
+**Recovery.** [`tlc/`](tlc/README.md) checks **AG EF_user strictClean** on exhaustive finite
+scenario slices. It reverse-traverses only user edges in the complete graph, not random bounded
+recovery traces. Clean excludes stopped Goal-held coordinators, intents, locks, unreaped jobs and
+owned tree leftovers. Dirty or unmerged retained work is released to the user and reported, not
+deleted. Independent `tlx -tlc` and Java TLC graphs and temporal verdicts must agree. Known main
+failures are listed exactly, while a separately labelled reference proposal must pass. The slices,
+fairness, plants and limits are documented there.
+
+The Quint `recoverable` check remains a bounded strategy diagnostic only. It no longer silently
+restarts a live parent to hide a same-epoch unallocated intent. Its known failure is not a proof
+that all recovery is impossible, just as a successful bounded strategy was never an exhaustive
+proof.
 
 **Witnesses.** Each `w_` invariant must be violated by some run. That proves the state is reachable.
 Deeper states are reached by the scenarios instead.
@@ -284,11 +294,11 @@ comparing status and outcome. A fresh report that stays cancelled is still a mis
 difference. The freshness regression tests run with
 `node --test spec/lifecycle/diff/attempts/settlement.test.mjs`.
 
-Before this round the tests caught 8 of the first 19 bugs. They now catch 18 of 19. The one they
-miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a
-receipt for each delivered completion in the session and drops a second copy
-(`shared/quiet-state.ts:1818`), so the agent still sees the completion once. Catching it would mean
-counting the poll's enqueue calls instead of what reaches the agent.
+The differential baseline catches 21 of the 22 plants in `diff/planted.json`. The one it misses,
+`completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a receipt
+for each delivered completion in the session and drops a second copy (`shared/quiet-state.ts:1818`),
+so the agent still sees the completion once. Catching it would mean counting the poll's enqueue
+calls instead of what reaches the agent.
 
 ## Running it by hand
 
@@ -331,7 +341,8 @@ preparation finishes only for a still pending attempt.
 
 ## Limits
 
-- Random simulation and bounded Apalache runs are not proofs. They check what they reach.
+- Random simulation and bounded Apalache runs are not proofs. They check what they reach. The TLC
+  checks exhaust finite slices, not the whole unbounded product. See `tlc/README.md`.
 - The model has no time. Grace periods, timeouts and polling are just moves that may or may not
   happen.
 - One Goal, one coordinator chain and one PR. A session's own Goal is the same machine without a
