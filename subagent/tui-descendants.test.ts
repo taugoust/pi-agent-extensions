@@ -18,11 +18,6 @@ import {
   serialized as serializeWorktree,
 } from "../shared/subagent-worktrees.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import {
-  saveOwnedWorktree,
-  serialized as serializeWorktree,
-} from "../shared/subagent-worktrees.ts";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
