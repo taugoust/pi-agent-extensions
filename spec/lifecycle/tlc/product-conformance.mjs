@@ -6,10 +6,43 @@
  * the checker must compare them with its main envelope BEFORE accepting known counterexamples.
  * A product fix changes these facts and requires updating that envelope and its expected classes.
  *
+ * watchInfrastructureHiddenFromJobsList Runner is hidden from job listing and active counts.
+ * hungWatchUnwatchOnlyRequestsStop     Authenticated unwatch leaves the durable record running.
+ * hungWatchWorkerCancelLeavesInfrastructure Worker cancel excludes the infrastructure runner.
+ * hungWatchNormalAndForceReapBlocked   Real worker/controller admission rejects active watches.
+ * hungWatchKnownRunnerCancelKillsButWatchRuns Known-ID job cancel kills runner, not watch state.
+ * hungWatchKilledRunnerStillBlocksReap Immediate reap after kill still sees a running watch.
+ * hungWatchKnownRunnerReapStillBlocksWatch Reaping its job record still leaves the watch active.
+ * responsiveWatchScanCompletesStop     Explicit responsive daemon scan persists stopped state.
+ * responsiveWatchReapSucceeds          Reap succeeds after that separate environment response.
+ * watchSupervisorRecoverStartsReplacement Real recovery allocates a different daemon job.
+ * watchPostKillSupervisorContinuationPermitsReap Recovery plus responsive scan permits reap.
+ * hungWatchDeadForceReapSucceedsWithRunningWatch Actual dead cleanup ignores running watches.
+ * hungWatchClearedGoalCannotResume      Persisted terminal Goal rejects its Resume dispatch.
+ * hungWatchNativeGoalResumeRejected    Native Resume cannot bypass assigned Goal control.
+ * ordinaryResumeCanCarryOrphanWatchSession Ordinary Resume preserves the saved session contract.
+ * hungWatchGoalExitStopsRunnerButLeavesWatchRunning Goal exit cleans runner, not watch state.
+ * hungWatchTrace                      Command/evidence trace. Responsive forks are labelled.
+ * pendingDescendantPausedOwnerVerified Real paused Goal and stopped-owner policy agree.
+ * pendingDescendantRootControlsBlocked Pending manifestless borrower blocks root controls.
+ * pendingDescendantRootControlsBlockedAfterOwnerExit Same refusals persist after verified exit.
+ * pendingDescendantOwnCancelReapAllowed Direct owner authority can cancelPending then reap.
+ * pendingDescendantNoWorkerAllocated   No borrower process, RPC or cleanup effect was allocated.
+ * pendingDescendantTrace              Structured command/evidence trace, not a boolean.
  * receiptResumeFenced                 An undecided saved receipt rejects explicit Resume.
  * staleBatchAbsentRootBlocked         An old batch root is refused before absence inspection.
  * staleBatchForceEscapes              Force audits that absent, mismatched root without removal.
- * terminalNoticeChangesOnInternalWake Equal outcome/summary with a new run gets a new notice ID.
+ * terminalNoticeChangesOnInternalWake No report plus sequence-only wake changes the notice ID.
+ * terminalNoticeFixedReportSequenceSuppressed A sequence-only wake with a report is suppressed.
+ * terminalNoticeChangedReportRenotifies A report-only change permits another actual notice.
+ * terminalNoticeChangedContentRenotifies A content-only change permits another actual notice.
+ * terminalNoticeActiveGoalSuppressed An active coordinator is ineligible for a terminal notice.
+ * unresponsiveCancelLeavesRunning    Cancel loses its RPC receipt and leaves the worker running.
+ * unresponsiveForceReapRefusesBusy    Force reap still refuses that running worker.
+ * unresponsiveForceReapDoesNotKill   No teardown occurs and the RPC endpoint stays listening.
+ * responsiveCancelStopsRun           A successful cancel stops the run and marks it cancelled.
+ * cancelDoesNotKillProcess           Successful cancel leaves the process and endpoint alive.
+ * guardedReapAfterCancelExitsProcess Subsequent ordinary reap performs separate pane teardown.
  * sameRuntimeUnallocatedStartClearBlocked  A failed Start without a child still fences Clear.
  * forceReapPreservesFiles             Dirty files and unmerged branch survive forced reap.
  * forceReapReportsRemaining           The public reap response inventories the kept tree.
@@ -19,14 +52,20 @@
  * stand-ins. Worker liveness/teardown, scheduler observation, manager snapshot writes and goal
  * preallocation failure are scripted. The absent-root host scripts filesystem inspection. The
  * goal registry is in memory. Owned-worktree persistence, receipt parsing, control, cleanup,
- * audit and lease release use product code. The private notice declaration slices are
- * evaluated with the real publication reducer and crypto dependency. Unrecognized syntax fails
- * closed rather than silently testing a copied implementation.
+ * audit and lease release use product code. Notices call the actual private notifyTerminal method
+ * with real eligibility and publication. A real Unix RPC fixture disconnects without a cancel
+ * receipt. Its process liveness is scripted. The watch probe uses a real in-process worker server,
+ * controller and background-job manager. Only backend process I/O and autonomous polling are
+ * scripted. Dashboard parameter routes are exercised without UI selection. Responsive scans
+ * are separate environment controls. Supervisor recovery uses real recover/start policy with
+ * fake launch I/O. Dead-worker reap uses real TuiWorkerTmux admission with fake pane I/O. No real
+ * worker process or process kill is tested. Trace IDs are stable roles after real identity checks.
+ * Process effects are grouped by runner role, preserving within-runner order.
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { promises as fs, readFileSync } from "node:fs";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,6 +81,9 @@ async function productModules() {
     "@earendil-works/pi-coding-agent": "pi-coding-agent-stub.mjs",
     "@earendil-works/pi-ai": "pi-ai-stub.mjs",
     "@earendil-works/pi-tui": "pi-tui-stub.mjs",
+    "@mariozechner/pi-coding-agent": "pi-coding-agent-stub.mjs",
+    "@mariozechner/pi-ai": "pi-ai-stub.mjs",
+    "@mariozechner/pi-tui": "pi-tui-stub.mjs",
     "@sinclair/typebox": "typebox-stub.mjs",
   };
   const hooks = registerHooks({
@@ -72,28 +114,63 @@ async function productModules() {
     },
   });
   try {
-    const [native, store, launch, publication, goals, executor, worktrees, reap] =
-      await Promise.all(
-        [
-          "subagent/tui-native.ts",
-          "subagent/tui-worker-store.ts",
-          "subagent/launch-record.ts",
-          "subagent/native-lifecycle-publication-machine.ts",
-          "workflows/delegated-goals.ts",
-          "subagent/goal-executor.ts",
-          "shared/subagent-worktrees.ts",
-          "shared/worktree-reap.ts",
-        ].map((path) => import(product(path).href)),
-      );
+    const [
+      native,
+      store,
+      launch,
+      goals,
+      executor,
+      worktrees,
+      reap,
+      goalRpc,
+      goalStore,
+      backgroundExtension,
+      watch,
+      jobs,
+      tmux,
+      jobStore,
+      watchRunner,
+      workerServer,
+      workerClient,
+    ] = await Promise.all(
+      [
+        "subagent/tui-native.ts",
+        "subagent/tui-worker-store.ts",
+        "subagent/launch-record.ts",
+        "workflows/delegated-goals.ts",
+        "subagent/goal-executor.ts",
+        "shared/subagent-worktrees.ts",
+        "shared/worktree-reap.ts",
+        "subagent/goal-rpc.ts",
+        "workflows/delegated-goal-store.ts",
+        "background-job/index.ts",
+        "background-job/watch.ts",
+        "background-job/manager.ts",
+        "background-job/tmux.ts",
+        "background-job/store.ts",
+        "background-job/watch-runner.mjs",
+        "subagent/tui-worker-server.ts",
+        "subagent/tui-worker-client.ts",
+      ].map((path) => import(product(path).href)),
+    );
     modules = {
       ...native,
       ...store,
       ...launch,
-      publication,
       ...goals,
       ...executor,
       ...worktrees,
       ...reap,
+      ...goalRpc,
+      ...goalStore,
+      backgroundExtension: backgroundExtension.default,
+      ...watch,
+      ...jobs,
+      ...tmux,
+      ...jobStore,
+      watchRunner,
+      ...workerServer,
+      ...workerClient,
     };
     return modules;
   } finally {
@@ -278,93 +355,1205 @@ async function intentProbe(m) {
   };
 }
 
-function noticeProbe(m) {
-  const source = readFileSync(product("subagent/tui-native.ts"), "utf8");
-  const declarations = ["terminalToken", "terminalNotificationId"].map((name) => {
-    const start = `const ${name} = `;
-    const at = source.indexOf(start);
-    assert.ok(
-      at >= 0 && source.indexOf(start, at + start.length) === -1,
-      `Unsupported private ${name} declaration`,
-    );
-    const end = source.indexOf("\n};", at);
-    assert.ok(end > at, `Unsupported private ${name} boundary`);
-    // Exact source is used, not a handwritten equivalent or a hash-based behavioral claim.
-    return source.slice(at, end + 3);
-  });
-  const evaluate = new Function(
-    "publicationStep",
-    "createHash",
-    stripTypeScriptTypes(declarations.join("\n"), { mode: "transform" }) +
-      "\nreturn { terminalToken, terminalNotificationId };",
-  );
-  const { terminalToken, terminalNotificationId } = evaluate(m.publication.step, createHash);
-  const group = { id: id("job", "b") };
-  const first = {
-    childId: id("child", "b"),
-    attempt: 1,
-    state: "waiting",
+async function noticeProbe(m, root) {
+  const group = scriptedGroup(root, "b"),
+    manager = managerFixture(m, root, group);
+  // A real cleanup policy prevents an unrelated auto-reap inventory scan in the notice body.
+  const base = {
+    ...group.children[0],
     runSequence: 1,
-    report: "/fixture/report-1-aaaaaaaaaaaaaaaa.json",
+    spec: { ...group.children[0].spec, cleanupWorktreesOnReap: true },
     reportOutcome: { state: "partial", summary: "Waiting for the same external check" },
     lastOutcome: { state: "partial" },
-    spec: {},
   };
-  const wake = {
-    ...first,
-    runSequence: 2,
-    report: "/fixture/report-2-bbbbbbbbbbbbbbbb.json",
+  let notices = [];
+  manager.notify = (notice) => {
+    notices.push(structuredClone(notice));
+    return true;
   };
-  const firstId = terminalNotificationId(group, first);
-  const secondId = terminalNotificationId(group, wake);
-  // Exercise actual publication suppression as well as identity generation.
-  const prepared = m.publication.step(
-    { kind: "publication" },
-    {
-      type: "prepare",
-      token: terminalToken(first),
-      now: 1,
-      reaped: false,
-      finished: true,
-      activeGoal: false,
-      background: true,
-      guidanceYielded: false,
-    },
+  const reset = (fields = {}) => {
+    notices = [];
+    const child = { ...structuredClone(base), ...fields };
+    group.children = [child];
+    return child;
+  };
+  const send = (child) => manager.notifyTerminal(group, child);
+  try {
+    // Central #573 witness. There is NO report in either observation. Only sequence advances.
+    const missing = reset();
+    send(missing);
+    assert.equal(notices.length, 1);
+    const missingFirst = notices[0];
+    send(missing);
+    const terminalNoticeSameRunSuppressed = notices.length === 1;
+    missing.runSequence = 2;
+    send(missing);
+    const terminalNoticeChangesOnInternalWake =
+      notices.length === 2 && missingFirst.id !== notices[1].id;
+    const terminalNoticeRenotifiesOnInternalWake =
+      notices.length === 2 &&
+      notices[0].message === notices[1].message &&
+      notices[0].state === notices[1].state;
+
+    // Independent report precedence control. Sequence changes but the report does not.
+    const report = join(base.directory, "report-1-aaaaaaaaaaaaaaaa.json");
+    const fixed = reset({ report });
+    send(fixed);
+    assert.equal(notices.length, 1);
+    fixed.runSequence = 2;
+    send(fixed);
+    const terminalNoticeFixedReportSequenceSuppressed = notices.length === 1;
+
+    // Report changes without sequence or semantic-content changes.
+    const changedReport = reset({ report });
+    send(changedReport);
+    assert.equal(notices.length, 1);
+    const reportFirst = notices[0];
+    changedReport.report = join(base.directory, "report-2-bbbbbbbbbbbbbbbb.json");
+    send(changedReport);
+    const terminalNoticeChangedReportRenotifies =
+      notices.length === 2 &&
+      reportFirst.id !== notices[1].id &&
+      reportFirst.message === notices[1].message;
+
+    // Semantic content changes without a new report, sequence or attempt.
+    const content = reset();
+    send(content);
+    assert.equal(notices.length, 1);
+    content.reportOutcome = { state: "delivered", summary: "The external check passed" };
+    content.lastOutcome = { state: "delivered" };
+    send(content);
+    const terminalNoticeChangedContentRenotifies = notices.length === 2;
+
+    // finishedRun is true for this completed turn. Only active Goal eligibility prevents send.
+    const coordinator = reset({
+      spec: { ...base.spec, assignedGoal: { entryId: "00000000-0000-4000-8000-000000000001" } },
+      assignedGoalStatus: "active",
+    });
+    send(coordinator);
+    coordinator.runSequence = 2;
+    send(coordinator);
+    const activeSuppressed = notices.length === 0;
+    coordinator.assignedGoalStatus = "paused";
+    send(coordinator);
+    const terminalNoticeActiveGoalSuppressed = activeSuppressed && notices.length === 1;
+    return {
+      terminalNoticeChangesOnInternalWake,
+      terminalNoticeRenotifiesOnInternalWake,
+      terminalNoticeSameRunSuppressed,
+      terminalNoticeFixedReportSequenceSuppressed,
+      terminalNoticeChangedReportRenotifies,
+      terminalNoticeChangedContentRenotifies,
+      terminalNoticeActiveGoalSuppressed,
+    };
+  } finally {
+    await manager.shutdown(false);
+  }
+}
+
+async function workerStopProbe(m, root, responsive = false) {
+  const group = scriptedGroup(root, "f"),
+    child = group.children[0];
+  child.state = "running";
+  child.started = true;
+  child.launch = { rec: "started", confirmedBy: "dispatch" };
+  const manager = managerFixture(m, root, group);
+  const store = new m.TuiWorkerStore(child.directory, true);
+  await fs.writeFile(
+    store.path("session.jsonl"),
+    JSON.stringify({ type: "session", id: "unresponsive-worker-session" }) + "\n",
+    { mode: 0o600 },
   );
-  assert.equal(prepared.accepted, true);
-  const published = m.publication.step(prepared.state, {
-    type: "published",
-    token: terminalToken(first),
-    accepted: true,
-    error: "",
-    now: 1,
-  });
-  assert.equal(published.accepted, true);
-  const next = m.publication.step(published.state, {
-    type: "prepare",
-    token: terminalToken(wake),
-    now: 2,
-    reaped: false,
-    finished: true,
-    activeGoal: false,
-    background: true,
-    guidanceYielded: false,
-  });
-  const repeat = m.publication.step(published.state, {
-    type: "prepare",
-    token: terminalToken(first),
-    now: 2,
-    reaped: false,
-    finished: true,
-    activeGoal: false,
-    background: true,
-    guidanceYielded: false,
-  });
-  return {
-    terminalNoticeChangesOnInternalWake: firstId !== secondId,
-    terminalNoticeRenotifiesOnInternalWake: next.accepted && next.effect === "notify",
-    terminalNoticeSameRunSuppressed: !repeat.accepted && repeat.reason === "alreadyPublished",
+  // No worker is launched. This local Unix socket is the actual RPC boundary.
+  const socketPath = join(root, "rpc.sock");
+  const manifest = {
+    ...rootIdentity({ ...child, ownerSessionId: group.owner }),
+    runtimeId: "unresponsive-runtime",
+    groupId: group.id,
+    attempt: 1,
+    workerEpoch: "f".repeat(32),
+    controlToken: "f".repeat(64),
+    controlSocket: socketPath,
+    sessionFile: store.path("session.jsonl"),
   };
+  manager.manifest = () => manifest;
+  let alive = true,
+    runActive = true,
+    inspections = 0,
+    teardown = 0;
+  manager.tmux.inspect = async () => {
+    inspections++;
+    return { dead: !alive };
+  };
+  const kill = async () => {
+    teardown++;
+    alive = false;
+    if (responsive) {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  };
+  manager.tmux.reap = kill;
+  manager.tmux.stopUncommittedStartup = kill;
+  manager.tmux.cancelDeadJobs = kill;
+  const requests = [],
+    sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    let buffer = "";
+    socket.on("data", (bytes) => {
+      buffer += bytes.toString();
+      if (!buffer.includes("\n")) return;
+      requests.push(JSON.parse(buffer.slice(0, buffer.indexOf("\n"))));
+      const request = requests.at(-1);
+      if (responsive && request.operation === "cancel") {
+        // External worker contract. Cancelling its run does not exit its process or pane.
+        runActive = false;
+        socket.end(
+          JSON.stringify({
+            protocol: 1,
+            requestId: request.requestId,
+            workerEpoch: manifest.workerEpoch,
+            ok: true,
+            receipt: "applied",
+            sequence: 1,
+          }) + "\n",
+        );
+      } else {
+        // Actual transport failure. No cancellation acknowledgement and no scripted stop.
+        socket.destroy();
+      }
+    });
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, resolve);
+    });
+    const cancelled = await attempt(() =>
+      manager.operation(
+        {
+          operation: "cancel",
+          job_id: group.id,
+        },
+        group.owner,
+      ),
+    );
+    const cancelReachedRpc =
+      requests.length === 1 &&
+      requests[0].operation === "cancel" &&
+      requests[0].childId === child.childId &&
+      requests[0].workerEpoch === manifest.workerEpoch;
+    if (responsive) {
+      const responsiveCancelStopsRun =
+        cancelReachedRpc &&
+        cancelled.accepted &&
+        !runActive &&
+        child.state === "cancelled" &&
+        !child.reaped;
+      const cancelDoesNotKillProcess =
+        responsiveCancelStopsRun &&
+        alive &&
+        teardown === 0 &&
+        server.listening &&
+        !(await manager.tmux.inspect(manifest)).dead;
+      const reaped = await attempt(() =>
+        manager.operation(
+          {
+            operation: "reap",
+            job_id: group.id,
+          },
+          group.owner,
+        ),
+      );
+      return {
+        responsiveCancelStopsRun,
+        cancelDoesNotKillProcess,
+        // Only this external pane/process effect is scripted. Reap admission/finalization is real.
+        guardedReapAfterCancelExitsProcess:
+          reaped.accepted &&
+          child.reaped === true &&
+          !alive &&
+          !runActive &&
+          !server.listening &&
+          teardown === 1 &&
+          requests.length === 1,
+      };
+    }
+    const unresponsiveCancelLeavesRunning =
+      cancelReachedRpc &&
+      !cancelled.accepted &&
+      child.state === "running" &&
+      !child.reaped &&
+      alive &&
+      inspections > 0 &&
+      typeof group.cancelError === "string";
+    const reaped = await attempt(() =>
+      manager.operation(
+        {
+          operation: "reap",
+          job_id: group.id,
+          force: true,
+          reason: "Recover the unresponsive worker",
+        },
+        group.owner,
+      ),
+    );
+    const unresponsiveForceReapRefusesBusy =
+      !reaped.accepted && child.state === "running" && !child.reaped && group.reaping !== true;
+    // The local endpoint remains real and connectable. Worker process liveness is scripted.
+    await new Promise((resolve, reject) => {
+      const socket = net.createConnection(socketPath);
+      socket.once("error", reject);
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve();
+      });
+    });
+    return {
+      unresponsiveCancelLeavesRunning,
+      unresponsiveForceReapRefusesBusy,
+      unresponsiveForceReapDoesNotKill:
+        teardown === 0 && alive && server.listening && requests.length === 1,
+    };
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+    await manager.shutdown(false);
+  }
+}
+
+// Seed only the launch prefix. An authenticated coordinator owns a committed group whose child
+// is still Pending without manifest, receipt or process. No scheduler or model turn is run.
+async function pendingDescendantProbe(m, root) {
+  const coordinatorGroup = scriptedGroup(root, "1"),
+    coordinator = coordinatorGroup.children[0];
+  const borrowerGroup = scriptedGroup(root, "2"),
+    borrower = borrowerGroup.children[0];
+  const parent = coordinatorGroup.owner,
+    owner = "pending-coordinator-session";
+  borrowerGroup.owner = owner;
+  borrower.state = "pending";
+  borrower.started = false;
+  borrower.launch = { rec: "failed", started: false, noEffect: false };
+  coordinator.state = "waiting";
+  coordinator.started = true;
+  coordinator.workerSessionId = owner;
+  coordinator.launch = { rec: "started", confirmedBy: "dispatch" };
+  const init = new m.TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  await init.shutdown(false);
+  const store = new m.TuiWorkerStore(coordinator.directory, true);
+  await fs.writeFile(
+    store.path("session.jsonl"),
+    JSON.stringify({ type: "session", id: owner }) + "\n",
+    { mode: 0o600 },
+  );
+  const goalStore = m.delegatedGoalStore(parent);
+  const ref = {
+    taskId: coordinator.taskId,
+    childId: coordinator.childId,
+    jobId: coordinatorGroup.id,
+    attempt: 1,
+  };
+  let manager,
+    goalStatus = "active",
+    alive = true,
+    workerIdle = true;
+  const trace = [],
+    requests = [];
+  const registry = new m.DelegatedGoalRegistry(
+    parent,
+    {
+      async start() {
+        return ref;
+      },
+      async pause() {
+        // Stop execution first, then test explicit process exit as a separate recovery phase.
+        await manager.goalRequest(parent, ref, entry.id, { operation: "pause" });
+        await manager.stopGoal(parent, ref, entry.id);
+        return { status: "paused", executionStopped: true, waiting: null };
+      },
+      async verifyStopped() {
+        await manager.verifyGoalStopped(parent, ref, entry.id);
+      },
+      async resume() {
+        throw new Error("This probe must not resume the coordinator");
+      },
+    },
+    (state) => goalStore.save(state),
+  );
+  await registry.mutate(parent, {
+    action: "goals.create",
+    requestId: "pending-create",
+    expectedGoalId: null,
+    objective: "Own an unallocated pending borrower",
+  });
+  let entry = registry.snapshot().entries[0];
+  const assignment = {
+    entryId: entry.id,
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_manage", "goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  coordinator.spec.assignedGoal = assignment;
+  coordinator.assignedGoalStatus = "active";
+  const manifest = {
+    protocol: 1,
+    ...rootIdentity({ ...coordinator, ownerSessionId: parent }),
+    runtimeId: "pending-coordinator-runtime",
+    groupId: coordinatorGroup.id,
+    attempt: 1,
+    workerEpoch: "1".repeat(32),
+    controlToken: "1".repeat(64),
+    controlSocket: join(root, "rpc.sock"),
+    sessionFile: store.path("session.jsonl"),
+    launchMode: "none",
+    presentation: "background",
+    assignedGoal: assignment,
+    tools: assignment.goalTools,
+    placement: {
+      socketPath: "/tmp/probe-tmux",
+      serverEpoch: "1:2",
+      sessionId: "$1",
+      windowId: "@1",
+      paneId: "%1",
+      ownershipNonce: "1".repeat(64),
+    },
+  };
+  // The actual manifest reader requires its canonical socket path.
+  manifest.controlSocket = store.path("control.sock");
+  store.writeManifest(manifest);
+  for (const group of [coordinatorGroup, borrowerGroup])
+    m.atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+  const observe = async (_group, child) => {
+    if (child.childId === coordinator.childId) {
+      child.assignedGoalStatus = goalStatus;
+      if (!alive) child.exited = true;
+    }
+    // Pending has no manifest and no process. Observation cannot cancel or allocate it.
+  };
+  manager = new m.TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  manager.owner = parent;
+  manager.refresh = async () => {};
+  manager.observe = observe;
+  manager.tmux.inspect = async () => ({ dead: !alive });
+  const ownerManager = new m.TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  ownerManager.owner = owner;
+  ownerManager.refresh = async () => {};
+  ownerManager.observe = observe;
+  let preserveCalls = 0,
+    teardown = 0;
+  manager.tmux.reap = async () => {
+    teardown++;
+  };
+  ownerManager.tmux.reap = async () => {
+    teardown++;
+  };
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    let buffer = "";
+    socket.on("data", (bytes) => {
+      buffer += bytes.toString();
+      if (!buffer.includes("\n")) return;
+      const request = JSON.parse(buffer.slice(0, buffer.indexOf("\n")));
+      requests.push(request.operation);
+      if (request.operation === "cancel") workerIdle = true;
+      if (request.operation === "exit") alive = false;
+      socket.end(
+        JSON.stringify({
+          protocol: 1,
+          requestId: request.requestId,
+          workerEpoch: manifest.workerEpoch,
+          ok: true,
+          receipt: "applied",
+          sequence: 1,
+          data: request.operation === "status" ? { active: !workerIdle } : {},
+        }) + "\n",
+      );
+    });
+  });
+  let goalServer;
+  const outcome = async (label, action) => {
+    const result = await attempt(action);
+    const durable = m.readPrivateJson(join(root, "groups", `${borrowerGroup.id}.json`)).children[0];
+    trace.push({
+      command: label,
+      accepted: result.accepted,
+      borrower: durable.state,
+      borrowerReaped: durable.reaped === true,
+      goal: goalStatus,
+      ownerProcessAlive: alive,
+      ...(result.accepted ? {} : { error: result.error.message }),
+    });
+    return result;
+  };
+  const controls = async (suffix) => {
+    const cancel = await outcome(`root exact-child descendant cancel ${suffix}`, () =>
+      manager.operation({ operation: "cancel", child_id: borrower.childId }, parent),
+    );
+    const reap = await outcome(`root descendant reap ${suffix}`, () =>
+      manager.operation({ operation: "reap", job_id: borrowerGroup.id }, parent),
+    );
+    const forced = await outcome(`root descendant force reap ${suffix}`, () =>
+      manager.operation(
+        {
+          operation: "reap",
+          job_id: borrowerGroup.id,
+          force: true,
+          reason: "Recover the pending descendant",
+        },
+        parent,
+      ),
+    );
+    const ancestor = await outcome(`root coordinator reap ${suffix}`, () =>
+      manager.operation({ operation: "reap", job_id: coordinatorGroup.id }, parent),
+    );
+    const prepare = await outcome(`owner prepareReap ${suffix}`, () =>
+      ownerManager.prepareReap(owner, async () => {
+        preserveCalls++;
+      }),
+    );
+    if (prepare.accepted) prepare.value();
+    return [cancel, reap, forced, ancestor, prepare].every((result) => !result.accepted);
+  };
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(manifest.controlSocket, resolve);
+    });
+    goalServer = await m.serveGoalWorker({
+      path: store.path("goal.sock"),
+      token: manifest.controlToken,
+      identity: {
+        sessionId: parent,
+        runtimeId: manifest.runtimeId,
+        ...ref,
+        workerEpoch: manifest.workerEpoch,
+      },
+      isCurrent: () => true,
+      async handle(request) {
+        if (request.operation === "pause") goalStatus = "paused";
+        return {
+          goalId: entry.id,
+          status: goalStatus,
+          executionStopped: workerIdle,
+          waiting: null,
+        };
+      },
+    });
+    await registry.mutate(parent, {
+      action: "goals.start",
+      requestId: "pending-start",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+    entry = registry.snapshot().entries[0];
+    await registry.mutate(parent, {
+      action: "goals.pause",
+      requestId: "pending-pause",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+    const ownerPaused = registry.snapshot().entries[0].status === "paused" && workerIdle && alive;
+    const stoppedOwnerRecognized = await manager.stoppedGoalOwner(owner);
+    assert.equal(
+      manager.descendantGroups(parent).some((group) => group.id === borrowerGroup.id),
+      true,
+    );
+    const before = await controls("while owner idle");
+    const exited = await outcome("explicit exitGoalWorker after verified Goal stop", () =>
+      manager.exitGoalWorker(parent, ref, entry.id),
+    );
+    const stoppedAfterExit = await manager.stoppedGoalOwner(owner);
+    const after = await controls("after owner exit");
+    // Authority control only. This is NOT a root-user path after the owner has exited.
+    const ownCancel = await outcome("direct owner cancel pending control", () =>
+      ownerManager.operation({ operation: "cancel", job_id: borrowerGroup.id }, owner),
+    );
+    const ownReap = await outcome("direct owner reap cancelled control", () =>
+      ownerManager.operation({ operation: "reap", job_id: borrowerGroup.id }, owner),
+    );
+    return {
+      facts: {
+        pendingDescendantPausedOwnerVerified: ownerPaused && stoppedOwnerRecognized,
+        pendingDescendantRootControlsBlocked: before,
+        pendingDescendantRootControlsBlockedAfterOwnerExit:
+          exited.accepted && !alive && stoppedAfterExit && after,
+        pendingDescendantOwnCancelReapAllowed: ownCancel.accepted && ownReap.accepted,
+        pendingDescendantNoWorkerAllocated:
+          !manager.manifest(borrower) &&
+          requests.every((operation) => ["cancel", "status", "exit"].includes(operation)) &&
+          preserveCalls === 0 &&
+          teardown === 0,
+      },
+      trace,
+    };
+  } finally {
+    await goalServer?.close();
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+    await manager.shutdown(false);
+    await ownerManager.shutdown(false);
+  }
+}
+
+async function hungWatchProbe(m, root) {
+  const owner = "watch-worker-session";
+  let runner = `job-${"7".repeat(24)}`;
+  const runnerLabels = new Map([[runner, "original-runner"]]);
+  const runnerLabel = (id) => runnerLabels.get(id) ?? "unknown-runner";
+  const jobStore = new m.JobStore(
+    join(process.env.PI_CODING_AGENT_DIR, "state", "background-jobs-v1"),
+  );
+  await jobStore.initialize();
+  let metadata = {
+    schemaVersion: 1,
+    id: runner,
+    name: "Persistent log watch service",
+    command: "node watch-runner.mjs",
+    cwd: root,
+    shell: "/bin/sh",
+    createdAt: new Date().toISOString(),
+    ownerPid: process.pid,
+    ownerToken: await m.processStartToken(process.pid),
+    sessionId: owner,
+    infrastructure: true,
+  };
+  const launch = {
+    schemaVersion: 1,
+    windowId: "@7",
+    paneId: "%7",
+    panePid: 2147483000,
+    paneStartToken: "2147483000:1",
+    launchedAt: new Date().toISOString(),
+  };
+  await fs.mkdir(root, { recursive: true });
+  await jobStore.create(metadata, metadata.command, Buffer.alloc(0));
+  await jobStore.writeLaunch(runner, launch);
+  let runnerAlive = true,
+    responsive = false,
+    allowRecoveryLaunch = false,
+    starts = 0;
+  const effects = [];
+  const backend = {
+    async launch(id) {
+      starts++;
+      if (!allowRecoveryLaunch) throw new Error("Daemon launch is outside this frozen prefix");
+      runner = id;
+      runnerLabels.set(id, "replacement-runner");
+      runnerAlive = true;
+      effects.push({ action: "launch", id });
+      return { ...launch, windowId: "@8", paneId: "%8", launchedAt: new Date().toISOString() };
+    },
+    async paneState(id) {
+      return { exists: true, dead: id !== runner || !runnerAlive };
+    },
+    async capture() {
+      return "";
+    },
+    async signal(id, _launch, signal) {
+      effects.push({ action: "signal", id, signal });
+      if (responsive && id === runner) {
+        runnerAlive = false;
+        await jobStore.publishResult(id, {
+          schemaVersion: 1,
+          status: "cancelled",
+          exitCode: null,
+          signal,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+    },
+    async kill(id) {
+      effects.push({ action: "kill", id });
+      if (id === runner) runnerAlive = false;
+    },
+    async reap(id) {
+      effects.push({ action: "reap", id });
+      if (id === runner) runnerAlive = false;
+    },
+  };
+  // Only process/terminal I/O is scripted. Manager/controller/worker admission code is untouched.
+  const originals = Object.fromEntries(
+    Object.keys(backend).map((key) => [key, m.TmuxBackend.prototype[key]]),
+  );
+  for (const [key, value] of Object.entries(backend)) m.TmuxBackend.prototype[key] = value;
+  const globals = new Map(
+    Object.keys(globalThis)
+      .filter((key) => key.startsWith("__pae"))
+      .map((key) => [key, globalThis[key]]),
+  );
+  const handlers = new Map(),
+    intervals = globalThis.setInterval;
+  const ctx = {
+    cwd: root,
+    hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    sessionManager: { getSessionId: () => owner, getBranch: () => [] },
+  };
+  let worker, manager, controller, goalServer;
+  // Simulated OS process teardown must close its transport even after the protocol marks closing.
+  const closeTransport = async (target) => {
+    if (!target) return;
+    for (const socket of target.sockets) socket.destroy();
+    await new Promise((resolve) =>
+      target.server?.listening ? target.server.close(resolve) : resolve(),
+    );
+  };
+  const trace = [];
+  const watches = new m.WatchManager(new m.BackgroundJobManager(jobStore, backend), owner);
+  await fs.mkdir(watches.root, { recursive: true });
+  await fs.writeFile(join(watches.root, "service"), runner, { mode: 0o600 });
+  const log = join(root, "watched.log");
+  await fs.writeFile(log, "unchanged\n");
+  const watched = await watches.create(root, {
+    log_path: log,
+    patterns: [{ name: "never", match: "not present" }],
+    poll_ms: 250,
+  });
+  const watchFile = join(watches.root, `${watched.watch_id}.json`);
+  const run = async (command, action) => {
+    const result = await attempt(action);
+    trace.push({
+      command,
+      accepted: result.accepted,
+      runnerAlive,
+      watchStatus: m.watchRunner.readWatch(watchFile).status,
+      ...(result.accepted
+        ? {}
+        : {
+            error: [...runnerLabels].reduce(
+              (text, [id, label]) => text.replaceAll(id, label),
+              result.error.message.replaceAll(watched.watch_id, "watch-under-test"),
+            ),
+          }),
+    });
+    return result;
+  };
+  try {
+    // Freeze only autonomous polling. A hung daemon never executes scanWatch in this branch.
+    globalThis.setInterval = (callback, ms, ...args) =>
+      ms === 2000 ? { unref() {} } : intervals(callback, ms, ...args);
+    m.backgroundExtension({
+      registerTool() {},
+      registerCommand() {},
+      appendEntry() {},
+      sendMessage() {},
+      getActiveTools: () => ["background_job"],
+      on(name, handler) {
+        handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+      },
+    });
+    for (const handler of handlers.get("session_start") ?? []) await handler({}, ctx);
+    globalThis.setInterval = intervals;
+    controller = globalThis.__paeLocalJobControllerV1;
+    assert.equal(controller.sessionId, owner);
+    const group = scriptedGroup(join(root, "manager"), "3"),
+      child = group.children[0];
+    child.state = "running";
+    child.started = true;
+    child.launch = { rec: "started", confirmedBy: "dispatch" };
+    manager = managerFixture(m, join(root, "manager"), group);
+    const store = new m.TuiWorkerStore(child.directory, true);
+    const manifest = {
+      protocol: 1,
+      ...rootIdentity({ ...child, ownerSessionId: group.owner }),
+      groupId: group.id,
+      runtimeId: "watch-worker-runtime",
+      attempt: 1,
+      workerEpoch: "3".repeat(32),
+      controlToken: "3".repeat(64),
+      controlSocket: store.path("control.sock"),
+      sessionFile: store.path("session.jsonl"),
+      launchMode: "none",
+      presentation: "background",
+      placement: {
+        socketPath: "/tmp/probe-tmux",
+        serverEpoch: "1:2",
+        sessionId: "$3",
+        windowId: "@3",
+        paneId: "%3",
+        ownershipNonce: "3".repeat(64),
+      },
+    };
+    store.writeManifest(manifest);
+    await fs.writeFile(
+      manifest.sessionFile,
+      JSON.stringify({ type: "session", id: owner }) + "\n",
+      { mode: 0o600 },
+    );
+    let idle = false,
+      workerAlive = true,
+      workerTeardown = 0,
+      branch = 0;
+    const adapter = {
+      isIdle: () => idle,
+      send() {},
+      abort() {
+        idle = true;
+      },
+      shutdown() {
+        if (branch === 0) workerAlive = false;
+      },
+      recursiveCleanup: true,
+      activeJobs: () => controller.activeJobs(),
+      cancelOwnedJobs: () => controller.cancelOwnedActiveJobs(),
+      jobs: (params, id) => controller.execute(id, params),
+      prepareJobReap: (preserve) => controller.prepareReap(preserve),
+    };
+    worker = new m.TuiWorkerServer(store, adapter);
+    await worker.start();
+    worker.running(true);
+    const actualPaneReap = manager.tmux.reap.bind(manager.tmux);
+    manager.tmux.inspect = async () => ({
+      dead: !workerAlive,
+      panePid: 2147483000,
+      placement: manifest.placement,
+    });
+    manager.tmux.reap = async (target, _timeout, options) => {
+      const prepared = await m.callTuiWorker(target, {
+        operation: "prepare_reap",
+        ...(options.force ? { force: true, reason: options.reason } : {}),
+      });
+      if (!prepared.ok) throw new Error(`${prepared.code} ${prepared.message}`);
+      workerTeardown++;
+      await closeTransport(worker);
+      workerAlive = false;
+    };
+    const jobs = (params) => manager.jobs(group.owner, child.taskId, params);
+    const listing = await jobs({ action: "list" });
+    const watchInfrastructureHiddenFromJobsList =
+      listing.details.jobs.length === 0 && (await controller.activeJobs()) === 0;
+    const stopped = await run("authenticated parent Alerts unwatch", () =>
+      jobs({
+        action: "unwatch",
+        watch_id: watched.watch_id,
+      }),
+    );
+    const hungWatchUnwatchOnlyRequestsStop =
+      stopped.accepted &&
+      stopped.value.details.status === "stopping" &&
+      m.watchRunner.readWatch(watchFile).status === "running";
+    const cancelled = await run("ordinary parent worker cancel", () =>
+      manager.operation(
+        {
+          operation: "cancel",
+          job_id: group.id,
+        },
+        group.owner,
+      ),
+    );
+    const hungWatchWorkerCancelLeavesInfrastructure =
+      cancelled.accepted && runnerAlive && child.state === "cancelled" && effects.length === 0;
+    const reap = async (force = false) =>
+      manager.operation(
+        {
+          operation: "reap",
+          job_id: group.id,
+          ...(force ? { force: true, reason: "Recover the hung watch runner" } : {}),
+        },
+        group.owner,
+      );
+    const ordinary = await run("parent ordinary worker reap with hung daemon", () => reap());
+    const forced = await run("parent force worker reap with hung daemon", () => reap(true));
+    const hungWatchNormalAndForceReapBlocked =
+      !ordinary.accepted && !forced.accepted && workerTeardown === 0 && workerAlive;
+    const explicit = await run("authenticated jobs cancel known infrastructure ID", () =>
+      jobs({ action: "cancel", job_id: runner }),
+    );
+    const hungWatchKnownRunnerCancelKillsButWatchRuns =
+      explicit.accepted &&
+      !runnerAlive &&
+      effects.some((effect) => effect.action === "kill") &&
+      m.watchRunner.readWatch(watchFile).status === "running";
+    const cancelledRunner = {
+      metadata: await jobStore.readMetadata(runner),
+      launch: await jobStore.readLaunch(runner),
+      result: await jobStore.readResult(runner),
+    };
+    const retry = await run("force worker reap after known-ID runner kill", () => reap(true));
+    const hungWatchKilledRunnerStillBlocksReap =
+      !retry.accepted && !child.reaped && workerAlive && workerTeardown === 0;
+    const removed = await run("authenticated jobs reap known terminal infrastructure ID", () =>
+      jobs({ action: "reap", job_id: runner }),
+    );
+    const afterRemoval = await run("force worker reap after infrastructure record removal", () =>
+      reap(true),
+    );
+    const hungWatchKnownRunnerReapStillBlocksWatch =
+      removed.accepted &&
+      !afterRemoval.accepted &&
+      !(await jobStore.exists(jobStore.jobDir(runner))) &&
+      m.watchRunner.readWatch(watchFile).status === "running";
+
+    // Fork the exact post-cancel snapshot, before the independent known-ID record-removal test.
+    // Host supervisor recovery and the replacement scan are explicit continuations, not user steps.
+    runner = cancelledRunner.metadata.id;
+    await jobStore.create(
+      cancelledRunner.metadata,
+      cancelledRunner.metadata.command,
+      Buffer.alloc(0),
+    );
+    await jobStore.writeLaunch(runner, cancelledRunner.launch);
+    await jobStore.publishResult(runner, cancelledRunner.result);
+    const killedRunner = runner;
+    allowRecoveryLaunch = true;
+    const recovered = await run(
+      "host continuation. Real recover after known-ID daemon cancel",
+      () => watches.recover(),
+    );
+    allowRecoveryLaunch = false;
+    const serviceId = (await fs.readFile(join(watches.root, "service"), "utf8")).trim();
+    const watchSupervisorRecoverStartsReplacement =
+      recovered.accepted &&
+      starts === 1 &&
+      serviceId !== killedRunner &&
+      serviceId === runner &&
+      runnerAlive &&
+      (await jobStore.readMetadata(serviceId)).infrastructure === true &&
+      (await jobStore.readMetadata(serviceId)).sessionId === owner &&
+      (await jobStore.readLaunch(serviceId)) !== undefined &&
+      (await jobStore.exists(join(jobStore.jobDir(serviceId), "launch-ready"))) &&
+      m.watchRunner.readWatch(watchFile).status === "running";
+    Object.assign(trace.at(-1), {
+      previousRunner: runnerLabel(killedRunner),
+      replacementRunner: runnerLabel(serviceId),
+      replacementIdChanged: serviceId !== killedRunner,
+      ownershipVerified: (await jobStore.readMetadata(serviceId)).sessionId === owner,
+      launches: starts,
+    });
+    metadata = await jobStore.readMetadata(runner);
+    responsive = true;
+    const scanned = m.watchRunner.scanWatch(watchFile);
+    trace.push({
+      command: "host continuation. Responsive replacement scans the existing stop marker",
+      accepted: true,
+      runnerAlive,
+      watchStatus: scanned.status,
+    });
+    const responsiveWatchScanCompletesStop = scanned.status === "stopped";
+    const clean = await run("user control. Reap after explicit supervisor recovery and scan", () =>
+      reap(),
+    );
+    const responsiveWatchReapSucceeds =
+      clean.accepted && child.reaped && workerTeardown === 1 && !workerAlive && starts === 1;
+    const watchPostKillSupervisorContinuationPermitsReap =
+      watchSupervisorRecoverStartsReplacement &&
+      responsiveWatchScanCompletesStop &&
+      responsiveWatchReapSucceeds;
+
+    // Independent fork of the hung prefix. Exercise real public Goal exit and shutdown hooks.
+    await worker.close();
+    branch = 1;
+    runner = `job-${"9".repeat(24)}`;
+    runnerLabels.set(runner, "goal-exit-runner");
+    metadata = { ...metadata, id: runner, createdAt: new Date().toISOString() };
+    await fs.writeFile(join(watches.root, "service"), runner, { mode: 0o600 });
+    await fs.rm(store.path("state.json"), { force: true });
+    await jobStore.create(metadata, metadata.command, Buffer.alloc(0));
+    await jobStore.writeLaunch(runner, launch);
+    runnerAlive = workerAlive = true;
+    responsive = false;
+    child.reaped = false;
+    m.watchRunner.saveWatch(watchFile, {
+      ...m.watchRunner.readWatch(watchFile),
+      status: "running",
+    });
+    const goals = m.delegatedGoalStore(group.owner),
+      ref = { taskId: child.taskId, childId: child.childId, jobId: group.id, attempt: 1 };
+    let goalResumeDispatches = 0;
+    const registry = new m.DelegatedGoalRegistry(
+      group.owner,
+      {
+        async start() {
+          return ref;
+        },
+        async pause() {
+          return { status: "paused", executionStopped: true, waiting: null };
+        },
+        async verifyStopped() {
+          await manager.verifyGoalStopped(group.owner, ref, entry.id);
+        },
+        async resume() {
+          goalResumeDispatches++;
+          throw new Error("Resume dispatch must not reach a cleared Goal");
+        },
+      },
+      (state) => goals.save(state),
+      goals.load(),
+    );
+    await registry.mutate(group.owner, {
+      action: "goals.create",
+      requestId: "watch-goal-create",
+      expectedGoalId: null,
+      objective: "Paused Goal with a hung watch",
+    });
+    let entry = registry.snapshot().entries.at(-1);
+    const assignment = {
+      entryId: entry.id,
+      policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+      goalTools: ["goal_manage", "goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+    };
+    child.spec.assignedGoal = assignment;
+    child.assignedGoalStatus = "paused";
+    store.writeManifest({ ...manifest, assignedGoal: assignment, tools: assignment.goalTools });
+    m.atomicPrivateJson(join(manager.root, "groups", `${group.id}.json`), group);
+    manager.groups.set(group.id, group);
+    manager.retainedGroups.delete(group.id);
+    manager.save = m.TuiNativeManager.prototype.save.bind(manager);
+    goalServer = await m.serveGoalWorker({
+      path: store.path("goal.sock"),
+      token: manifest.controlToken,
+      identity: {
+        sessionId: group.owner,
+        runtimeId: manifest.runtimeId,
+        ...ref,
+        workerEpoch: manifest.workerEpoch,
+      },
+      isCurrent: () => true,
+      async handle() {
+        return { goalId: entry.id, status: "paused", executionStopped: true };
+      },
+    });
+    await registry.mutate(group.owner, {
+      action: "goals.start",
+      requestId: "watch-goal-start",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+    entry = registry.snapshot().entries.at(-1);
+    await registry.mutate(group.owner, {
+      action: "goals.pause",
+      requestId: "watch-goal-pause",
+      expectedGoalId: entry.id,
+      expectedEntryRevision: entry.revision,
+    });
+    let shutdownCalls = 0,
+      shutdownFlight;
+    const forkAdapter = {
+      ...adapter,
+      shutdown() {
+        shutdownCalls++;
+        shutdownFlight = (async () => {
+          for (const handler of handlers.get("session_shutdown") ?? [])
+            await handler({ reason: "quit" }, ctx);
+          await closeTransport(worker);
+          workerAlive = false;
+        })();
+      },
+    };
+    worker = new m.TuiWorkerServer(store, forkAdapter);
+    await worker.start();
+    const exit = await run(
+      "fork only. Public paused Goal exit invokes actual shutdown cleanup",
+      () => manager.exitGoalWorker(group.owner, ref, entry.id),
+    );
+    await shutdownFlight;
+    Object.assign(trace.at(-1), {
+      shutdownCalls,
+      workerAlive,
+      runnerRecordExists: await jobStore.exists(jobStore.jobDir(runner)),
+      processEffects: effects
+        .map((effect) => ({ ...effect, id: runnerLabel(effect.id) }))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+    });
+    const hungWatchGoalExitStopsRunnerButLeavesWatchRunning =
+      exit.accepted &&
+      shutdownCalls === 1 &&
+      !workerAlive &&
+      !runnerAlive &&
+      !(await jobStore.exists(jobStore.jobDir(runner))) &&
+      m.watchRunner.readWatch(watchFile).status === "running";
+    // Use the real dead-worker reap path. Only pane observation and the final tmux I/O are fake.
+    const paneCommands = [];
+    manager.tmux.reap = actualPaneReap;
+    manager.tmux.run = async (socket, args) => {
+      paneCommands.push({ socket, args });
+      return "";
+    };
+    const deadReap = await run("user control. Force reap dead worker after Goal shutdown", () =>
+      reap(true),
+    );
+    const tombstone = await attempt(() => m.readPrivateJson(store.path("reaped.json")));
+    const hungWatchDeadForceReapSucceedsWithRunningWatch =
+      deadReap.accepted &&
+      deadReap.value.details.group.children[0].reaped === true &&
+      tombstone.accepted &&
+      tombstone.value.workerEpoch === manifest.workerEpoch &&
+      paneCommands.length === 1 &&
+      paneCommands[0].args[0] === "if-shell" &&
+      m.watchRunner.readWatch(watchFile).status === "running";
+    Object.assign(trace.at(-1), {
+      paneCommands,
+      tombstonePublished: tombstone.accepted,
+      deadJobCleanup: await attempt(() =>
+        m.readPrivateJson(store.path("dead-job-cleanup.json")),
+      ).then((result) => result.accepted),
+    });
+    entry = registry.snapshot().entries.at(-1);
+    const cleared = await run("user control. Clear stopped Goal with verified child death", () =>
+      registry.mutate(group.owner, {
+        action: "goals.clear",
+        requestId: "watch-goal-clear",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      }),
+    );
+    entry = registry.snapshot().entries.at(-1);
+    const goalResume = await run("user control. Resume cleared Goal metadata", () =>
+      registry.mutate(group.owner, {
+        action: "goals.resume",
+        requestId: "watch-goal-resume",
+        expectedGoalId: entry.id,
+        expectedEntryRevision: entry.revision,
+      }),
+    );
+    const hungWatchClearedGoalCannotResume =
+      cleared.accepted &&
+      !goalResume.accepted &&
+      goalResumeDispatches === 0 &&
+      goals.load().entries.find((item) => item.id === entry.id)?.status === "cleared" &&
+      m.watchRunner.readWatch(watchFile).status === "running";
+    Object.assign(trace.at(-1), {
+      goalStatus: entry.status,
+      resumeDispatches: goalResumeDispatches,
+    });
+    let successorCalls = 0,
+      forbiddenWorkerLaunches = 0;
+    const successor = manager.launchSuccessor.bind(manager);
+    manager.launchSuccessor = (...args) => {
+      successorCalls++;
+      return successor(...args);
+    };
+    manager.tmux.launch = async () => {
+      forbiddenWorkerLaunches++;
+      throw new Error("No worker process launch is allowed in this probe");
+    };
+    manager.loadRetainedTarget = m.TuiNativeManager.prototype.loadRetainedTarget.bind(manager);
+    const nativeGoalResume = await run(
+      "user control. Native resume of assigned cleared Goal task",
+      () => manager.operation({ operation: "resume", task_id: child.taskId }, group.owner),
+    );
+    const hungWatchNativeGoalResumeRejected =
+      !nativeGoalResume.accepted &&
+      successorCalls === 0 &&
+      manager.manifest(child).assignedGoal.entryId === entry.id;
+
+    // Independent ordinary-task control. Admission and successor allocation are real, but the
+    // scheduler remains stopped. The saved session launch contract can restore this watch owner.
+    const ordinaryTask = scriptedGroup(manager.root, "4"),
+      previous = ordinaryTask.children[0];
+    previous.state = "cancelled";
+    previous.started = previous.reaped = true;
+    previous.launch = { rec: "started", confirmedBy: "dispatch" };
+    const priorStore = new m.TuiWorkerStore(previous.directory, true);
+    const priorManifest = {
+      ...manifest,
+      groupId: ordinaryTask.id,
+      taskId: previous.taskId,
+      childId: previous.childId,
+      workerEpoch: "4".repeat(32),
+      controlToken: "4".repeat(64),
+      controlSocket: priorStore.path("control.sock"),
+      sessionFile: priorStore.path("session.jsonl"),
+      placement: { ...manifest.placement, paneId: "%4", ownershipNonce: "4".repeat(64) },
+    };
+    priorStore.writeManifest(priorManifest);
+    await fs.writeFile(
+      priorManifest.sessionFile,
+      JSON.stringify({ type: "session", id: owner }) + "\n",
+      { mode: 0o600 },
+    );
+    m.atomicPrivateJson(priorStore.path("reaped.json"), {
+      workerEpoch: priorManifest.workerEpoch,
+      paneId: priorManifest.placement.paneId,
+    });
+    m.atomicPrivateJson(join(manager.root, "groups", `${ordinaryTask.id}.json`), ordinaryTask);
+    manager.groups.set(ordinaryTask.id, ordinaryTask);
+    manager.tmux.resolveCaller = async () => priorManifest.placement;
+    const savedLauncher = process.env.PI_TUI_WORKER_LAUNCHER,
+      savedMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    process.env.PI_TUI_WORKER_LAUNCHER = process.execPath;
+    process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+    let resumed;
+    try {
+      resumed = await run("control only. Ordinary task resume carries original session file", () =>
+        manager.operation({ operation: "resume", task_id: previous.taskId }, ordinaryTask.owner),
+      );
+    } finally {
+      if (savedLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+      else process.env.PI_TUI_WORKER_LAUNCHER = savedLauncher;
+      if (savedMode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+      else process.env.PI_TUI_WORKER_LAUNCH_MODE = savedMode;
+    }
+    const next = resumed.accepted && manager.groups.get(resumed.value.details.job_id)?.children[0];
+    const ordinaryResumeCanCarryOrphanWatchSession =
+      resumed.accepted &&
+      successorCalls === 1 &&
+      next?.taskId === previous.taskId &&
+      next.attempt === 2 &&
+      next.resumeSessionFile === priorManifest.sessionFile &&
+      forbiddenWorkerLaunches === 0;
+    Object.assign(trace.at(-1), {
+      successorAllocated: !!next,
+      sessionFilePreserved: next?.resumeSessionFile === priorManifest.sessionFile,
+      inheritedOwnerVerified:
+        JSON.parse((await fs.readFile(priorManifest.sessionFile, "utf8")).split("\n", 1)[0]).id ===
+        owner,
+      workerLaunches: forbiddenWorkerLaunches,
+    });
+    return {
+      facts: {
+        watchInfrastructureHiddenFromJobsList,
+        hungWatchUnwatchOnlyRequestsStop,
+        hungWatchWorkerCancelLeavesInfrastructure,
+        hungWatchNormalAndForceReapBlocked,
+        hungWatchKnownRunnerCancelKillsButWatchRuns,
+        hungWatchKilledRunnerStillBlocksReap,
+        hungWatchKnownRunnerReapStillBlocksWatch,
+        responsiveWatchScanCompletesStop,
+        responsiveWatchReapSucceeds,
+        watchSupervisorRecoverStartsReplacement,
+        watchPostKillSupervisorContinuationPermitsReap,
+        hungWatchGoalExitStopsRunnerButLeavesWatchRunning,
+        hungWatchDeadForceReapSucceedsWithRunningWatch,
+        hungWatchClearedGoalCannotResume,
+        hungWatchNativeGoalResumeRejected,
+        ordinaryResumeCanCarryOrphanWatchSession,
+      },
+      trace,
+    };
+  } finally {
+    globalThis.setInterval = intervals;
+    await goalServer?.close();
+    await closeTransport(worker);
+    await worker?.close();
+    await manager?.shutdown(false);
+    for (const handler of handlers.get("session_shutdown") ?? [])
+      await handler({ reason: "quit" }, ctx);
+    for (const key of Object.keys(backend)) m.TmuxBackend.prototype[key] = originals[key];
+    for (const key of Object.keys(globalThis).filter((key) => key.startsWith("__pae")))
+      if (!globals.has(key)) delete globalThis[key];
+    for (const [key, value] of globals) globalThis[key] = value;
+  }
 }
 
 function recordFixture(root, digit) {
@@ -579,18 +1768,28 @@ async function forceProbe(m, root) {
   }
 }
 
-/** Serial use only. The temporary agent directory is process-global, as in product tests. */
+/** Serial use only. Agent paths, extension globals, backend I/O and timer scheduling are scoped. */
 export async function probeProductConformance() {
   const root = await fs.mkdtemp(join(tmpdir(), "pi-recovery-correspondence-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
+  const previousGoals = process.env.PI_DELEGATED_GOALS_STATE_ROOT;
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_DELEGATED_GOALS_STATE_ROOT = join(root, "goals");
   try {
     await fs.mkdir(process.env.PI_CODING_AGENT_DIR, { recursive: true });
     const m = await productModules();
+    const pending = await pendingDescendantProbe(m, join(root, "pending"));
+    const watch = await hungWatchProbe(m, join(root, "watch"));
     const facts = {
+      ...watch.facts,
+      hungWatchTrace: watch.trace,
+      ...pending.facts,
+      pendingDescendantTrace: pending.trace,
       ...(await receiptProbe(m, join(root, "receipt"))),
       ...(await intentProbe(m)),
-      ...noticeProbe(m),
+      ...(await noticeProbe(m, join(root, "notice"))),
+      ...(await workerStopProbe(m, join(root, "unresponsive"))),
+      ...(await workerStopProbe(m, join(root, "responsive"), true)),
       ...(await batchProbe(m, join(root, "batch"))),
       ...(await forceProbe(m, join(root, "force"))),
     };
@@ -598,6 +1797,8 @@ export async function probeProductConformance() {
   } finally {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;
+    if (previousGoals === undefined) delete process.env.PI_DELEGATED_GOALS_STATE_ROOT;
+    else process.env.PI_DELEGATED_GOALS_STATE_ROOT = previousGoals;
     await fs.rm(root, { recursive: true, force: true });
   }
 }
