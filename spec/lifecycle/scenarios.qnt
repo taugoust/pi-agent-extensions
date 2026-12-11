@@ -162,6 +162,12 @@ module scenarios {
       .then(move("autoReap", canAutoReap(s, c1), doAutoReap(s, c1)))
       .expect(phaseOf(s, b1) == Reaped and phaseOf(s, c1) == Reaped and safety)
 
+  // A live Goal owner keeps its scheduler lease while root sends prompts or observes it.
+  run liveOwnerSchedulerLeaseRefusedTest =
+    goalRunningTest
+      .then(move("schedulerLease", phaseOf(s, c1) == Running, s))
+      .expect(phaseOf(s, c1) == Running and coordinatorRunning(s))
+
   // A coordinator dies while its worker runs. The orphan stops itself, and the root
   // session reaps both, child first.
   run orphanIsCleanedUpTest =

@@ -14,6 +14,21 @@ import {
 } from "../shared/delegated-goal-errors.ts";
 
 export type DelegatedGoalStatus = GoalStatus;
+export type DelegatedGoalStopProof = {
+  sessionId: string;
+  entryId: string;
+  taskId: string;
+  childId: string;
+  jobId: string;
+  attempt: number;
+  workerEpoch: string;
+  paneId: string;
+  panePid: number;
+  processToken: string;
+  processBootId: string;
+  processPidNamespace: string;
+  stoppedAt: string;
+};
 export type DelegatedGoalChild = {
   taskId: string;
   childId: string;
@@ -52,6 +67,8 @@ export type DelegatedGoalEntry = {
   checks?: GoalCheck[];
   /** Projection only: not a lifecycle transition or authority to execute. */
   observation?: { state: "current" | "unavailable"; at?: number; reason?: string };
+  /** Authenticated process-stop provenance used to pause a Goal without its dead child RPC. */
+  stopProof?: DelegatedGoalStopProof;
 };
 export type DelegatedGoals = { version: 1; revision: number; entries: DelegatedGoalEntry[] };
 export type DelegatedGoalAction =
@@ -260,6 +277,72 @@ export class DelegatedGoalRegistry {
 
   snapshot(): DelegatedGoals {
     return this.transition({ type: "snapshot", goals: this.state }).goals!;
+  }
+
+  reconcileVerifiedStoppedChild(
+    sessionId: string,
+    identity: Pick<DelegatedGoalChild, "taskId" | "childId" | "jobId" | "attempt"> & {
+      entryId: string;
+    },
+    proof: DelegatedGoalStopProof,
+  ): Promise<DelegatedGoals> {
+    if (sessionId !== this.sessionId)
+      return Promise.reject(new Error("Stale delegated goal session"));
+    const result = this.lane.then(() => {
+      const entry = this.state.entries.find((candidate) => candidate.id === identity.entryId);
+      if (
+        !entry ||
+        entry.id !== proof.entryId ||
+        entry.child?.taskId !== identity.taskId ||
+        entry.child?.childId !== identity.childId ||
+        entry.child?.jobId !== identity.jobId ||
+        entry.child?.attempt !== identity.attempt ||
+        proof.sessionId !== this.sessionId ||
+        proof.entryId !== identity.entryId ||
+        proof.taskId !== identity.taskId ||
+        proof.childId !== identity.childId ||
+        proof.jobId !== identity.jobId ||
+        proof.attempt !== identity.attempt
+      )
+        throw new Error("Verified Goal stop identity does not match the saved coordinator");
+      const previousProof = entry.stopProof;
+      if (
+        entry.status === "paused" &&
+        previousProof &&
+        [
+          "sessionId",
+          "entryId",
+          "taskId",
+          "childId",
+          "jobId",
+          "attempt",
+          "workerEpoch",
+          "paneId",
+          "panePid",
+          "processToken",
+          "processBootId",
+          "processPidNamespace",
+        ].every(
+          (key) =>
+            previousProof[key as keyof DelegatedGoalStopProof] ===
+            proof[key as keyof DelegatedGoalStopProof],
+        )
+      ) {
+        this.releaseIntents([entry.id]);
+        return this.snapshot();
+      }
+      const reduced = step(this.machine, { type: "stopped-pause", entry, proof, at: Date.now() });
+      if (!reduced.ok || !reduced.entry) throw new Error(reduced.reason ?? "Goal stop refused");
+      const next = copy(this.state);
+      Object.assign(next.entries.find((candidate) => candidate.id === entry.id)!, reduced.entry);
+      Object.assign(next, this.transition({ type: "registry-revision", registry: next }).registry!);
+      this.commit(next);
+      this.machine = reduced.state;
+      this.releaseIntents([entry.id]);
+      return this.snapshot();
+    });
+    this.lane = result.catch(() => {});
+    return result;
   }
 
   refresh(): Promise<void> {

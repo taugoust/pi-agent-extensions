@@ -1,4 +1,4 @@
-// Reference-only user controls stay out of the product differential scenario corpus.
+// Lifecycle user-control proofs stay out of the product differential scenario corpus.
 module recovery_scenarios {
   import state.* from "../state"
   import queries.* from "../queries"
@@ -32,7 +32,7 @@ module recovery_scenarios {
       .then(move("releaseGate", canReleaseGate(s, p1), doReleaseGate(s, p1)))
       .then(move("firstPrompt", canFirstPrompt(s, p1), doFirstPrompt(s, p1)))
       .then(move("edit", canEdit(s, p1), doEdit(s, p1)))
-      .then(move("candidateForceStop", canUserStop(s, p1), doUserStop(s, p1)))
+      .then(move("ownerStop", canUserStop(s, p1), doUserStop(s, p1)))
       .expect(not(clean(s)))
       .then(move("reap", canReapBy(s, p1), doReap(s, p1)))
       .expect(not(clean(s)))
@@ -42,6 +42,6 @@ module recovery_scenarios {
   run stoppedGoalHeldCoordinatorIsNotCleanTest =
     goalRunningTest
       .then(move("goalPause", canPause(s), doPause(s)))
-      .then(move("candidateForceStop", canUserStop(s, c1), doUserStop(s, c1)))
+      .then(move("ownerStop", canUserStop(s, c1), doUserStop(s, c1)))
       .expect(not(clean(s)) and clean(recover(s)))
 }

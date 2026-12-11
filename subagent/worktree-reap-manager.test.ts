@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
-import { TuiWorkerStore } from "./tui-worker-store.ts";
+import { atomicPrivateJson, TuiWorkerStore } from "./tui-worker-store.ts";
 
 function child(root: string, id: string, cleanupWorktreesOnReap: boolean, attempt = 1) {
   return {
@@ -114,6 +114,7 @@ test(
     );
     const c = child(root, "a", false),
       group: any = { id: `subagent-job-${"b".repeat(24)}`, owner: "parent", children: [c] };
+    manager.owner = "parent";
     const calls: any[] = [];
     let blocked = true;
     manager.manifest = () => ({
@@ -248,8 +249,8 @@ test(
     };
     manager.groups.set(group.id, group);
     manager.groups.set(externalGroup.id, externalGroup);
-    manager.save(group);
-    manager.save(externalGroup);
+    atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+    atomicPrivateJson(join(root, "groups", `${externalGroup.id}.json`), externalGroup);
     manager = new TuiNativeManager(
       root,
       () => "native",

@@ -305,6 +305,7 @@ runtimeTests=(
   shared/worker-leftovers.test.ts
   shared/worker-job-cleanup-machine.test.ts
   subagent/native-owner-lock.test.ts
+  subagent/native-foreign-persistence.test.ts
   subagent/native-owner-lease.test.ts
   shared/worktree-lock.test.mjs
   shared/worktree-lock-machine.test.mjs

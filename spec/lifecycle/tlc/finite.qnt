@@ -237,12 +237,17 @@ module finite {
   }
   action hang = { nondet id = ATTEMPT_IDS.oneOf() hangFor(id) }
   // Focused scenario seam for a verified owner-process crash. The ordinary graph keeps its
-  // declared hang prefix. Cleanup still requires observe-death and exact owner evidence.
+  // declared hang prefix; cleanup still requires observe-death and exact owner evidence.
   action crashOwnerFor(id: AttemptId): bool = all {
     known(s, id), att(s, id).proc,
     change("ownerProcessCrash", "environment", m.with("s", doCrash(s, id))),
   }
   val hungLive = m.hung.exists(id => att(s, id).proc)
+  val unresponsiveDescendant = m.hung.exists(child => att(s, child).proc
+    and match att(s, child).owner {
+      | Root => false
+      | ByAttempt(owner) => att(s, owner).proc and m.hung.contains(owner)
+    })
   pure def activeWatch(x: Model, j: str): bool =
     x.s.watches.get(j).phase == Watching and not(x.watchStopped.contains(j))
   val hungWatchLive = JOBS.exists(j =>
@@ -569,13 +574,46 @@ module finite {
     nondet kind = Set("cancel", "prepare").oneOf()
     requestRpcFor(id, kind)
   }
+  // A responsive coordinator's own manager can issue the child RPC. Root cannot borrow this
+  // authority or write the descendant group while its owner is live.
+  action requestDirectCancelFor(id: AttemptId): bool = all {
+    known(s, id), att(s, id).proc, match att(s, id).owner {
+      | Root => false
+      | ByAttempt(owner) => known(s, owner) and att(s, owner).proc
+        and not(m.hung.contains(owner))
+    },
+    not(m.rpc.keys().contains(id)), not(m.timedOut.contains(id)),
+    phaseOf(s, id) == Running or
+      (phaseOf(s, id) == Idle and
+        (requestsOf(s, id) != Set() or jobsBusy(s, ByAttempt(id)))),
+    change("requestDirectOwnerCancel", "user",
+      m.with("recovering", true).with("rpc", m.rpc.put(id, "cancel"))),
+  }
+
+  action requestDirectCancel = {
+    nondet id = RPC_IDS.oneOf()
+    requestDirectCancelFor(id)
+  }
+  action directOwnerReapFor(id: AttemptId): bool = all {
+    match att(s, id).owner {
+      | Root => false
+      | ByAttempt(owner) => known(s, owner) and att(s, owner).proc
+        and not(m.hung.contains(owner))
+    },
+    canReap(s, id), ownedWatchesSettled(m, id),
+    change("directOwnerReap", "user", reapWorkerState(m, id).with("recovering", true)),
+  }
+  action directOwnerReap = {
+    nondet id = ATTEMPT_IDS.oneOf()
+    directOwnerReapFor(id)
+  }
 
   // These are ONLY completions of an initiated user RPC. In the graph they are the expanded
   // user-command macro. FairRPC separately checks per-worker responsiveness, not user fairness.
   pure def exitState(x: Model, id: AttemptId): Model = {
     val after = x.with("s", doCrash(x.s, id))
     // A successful exit response follows the owner's actual session_shutdown cleanup. The
-    // manager consumes daemon cancellation evidence, settles the watch and reaps its daemon.
+    // manager consumes the daemon cancellation result, settles the watch and reaps its daemon.
     // Preserve the raw watch cursor and unread log. Filesystem/effect ordering stays in probes.
     val owned = JOBS.filter(j => job(x.s, j).owner == ByAttempt(id)
       and (activeWatch(x, j) or x.runnerOwned.contains(j) or x.runnerOldOwned.contains(j)))
@@ -607,14 +645,21 @@ module finite {
   action rpcResponses = { nondet id = RPC_IDS.oneOf() handleRpc(id) }
   action rpcTimeoutFor(id: AttemptId): bool = all {
     m.rpc.keys().contains(id), m.hung.contains(id),
-    change("rpcTimeoutRefused", "user", finishRpc(m, id)
+    change("rpcTimeoutRefused", "rpc-response", finishRpc(m, id)
       .with("timedOut", m.timedOut.union(Set(id)))),
   }
   action rpcTimeout = { nondet id = RPC_IDS.oneOf() rpcTimeoutFor(id) }
-  val forceStopEnabled = REFERENCE and PLANT != "force-stop"
+  val forceStopEnabled = PLANT != "force-stop"
+  def directStopAuthorized(x: S, id: AttemptId): bool = match att(x, id).owner {
+    | Root => x.up
+    | ByAttempt(owner) => known(x, owner) and att(x, owner).proc
+      and not(m.hung.contains(owner))
+  }
   action forceStopFor(id: AttemptId): bool = all {
     forceStopEnabled, m.timedOut.contains(id), canUserStop(s, id),
-    change("candidateForceStopExactIdentity", "user", finishRpc(m.with("s", doUserStop(s, id)), id)
+    att(s, id).proc, known(s, id), directStopAuthorized(s, id),
+    change("verifiedDirectOwnerTimedOutStop", "user",
+      finishRpc(m.with("s", doUserStop(s, id)), id)
       .with("recovering", true)),
   }
   action forceStop = { nondet id = ATTEMPT_IDS.oneOf() forceStopFor(id) }
@@ -687,8 +732,9 @@ module finite {
       change("reapBatch", "user", m.with("batch", 0).with("recovering", true)) },
   }
   action user = any {
-    userAttempt, userTree, userJob, requestRpc, requestJobRpc, requestGoalExit,
-    rpcResponses, rpcTimeout, forceStop, orphanWatchCleanup, envelopeUser,
+    userAttempt, userTree, userJob, requestRpc, requestJobRpc, requestDirectCancel,
+    directOwnerReap, requestGoalExit, rpcResponses, rpcTimeout, forceStop, orphanWatchCleanup,
+    envelopeUser,
   }
 
   val ordinaryWaiting = SLICE == 3 and m.waiting and phaseOf(s, ("t3", 1)) == Idle

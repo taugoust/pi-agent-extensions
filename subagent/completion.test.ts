@@ -313,6 +313,7 @@ test(
       background: true,
       children: [child],
     };
+    manager.owner = group.owner;
     manager.groups.set(group.id, group);
     manager.notify = () => false;
     try {
@@ -426,13 +427,16 @@ for (const failure of ["refused", "thrown"])
     let now = Date.now();
     const startedAt = now;
     t.mock.method(Date, "now", () => now);
-    const createManager = (): any =>
-      new TuiNativeManager(
+    const createManager = (): any => {
+      const manager: any = new TuiNativeManager(
         root,
         () => "native",
         () => false,
         16,
       );
+      manager.owner = "retry-parent";
+      return manager;
+    };
     let manager = createManager();
     const child: any = {
       childId: `subagent-child-${"b".repeat(24)}`,

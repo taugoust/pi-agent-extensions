@@ -1,5 +1,6 @@
 import type {
   DelegatedGoalEntry,
+  DelegatedGoalStopProof,
   DelegatedGoalIntent,
   DelegatedGoalRequest,
   DelegatedGoalChild,
@@ -70,7 +71,12 @@ export type Event =
       normalization: { id: string; now: number };
       pause: boolean;
     }
-  | { type: "stopped-pause"; entry: DelegatedGoalEntry; at: number }
+  | {
+      type: "stopped-pause";
+      entry: DelegatedGoalEntry;
+      proof?: DelegatedGoalStopProof;
+      at: number;
+    }
   | { type: "launch-absent"; entryId: string }
   | {
       type: "request-reconcile-plan";
@@ -340,8 +346,30 @@ export function step(state: State, event: Event): Result {
       }
       case "stopped-pause": {
         const entry = structuredClone(event.entry);
+        const child = entry.child;
+        const proof = event.proof;
+        if (
+          !child ||
+          (proof !== undefined &&
+            (child.taskId !== proof.taskId ||
+              child.childId !== proof.childId ||
+              child.jobId !== proof.jobId ||
+              child.attempt !== proof.attempt ||
+              !proof.sessionId ||
+              proof.entryId !== entry.id ||
+              !proof.workerEpoch ||
+              !/^%[0-9]+$/.test(proof.paneId) ||
+              !Number.isSafeInteger(proof.panePid) ||
+              proof.panePid < 1 ||
+              !new RegExp(`^${proof.panePid}:[0-9]+$`).test(proof.processToken) ||
+              !proof.processBootId ||
+              !proof.processPidNamespace ||
+              !Number.isFinite(Date.parse(proof.stoppedAt))))
+        )
+          return { ok: false, reason: "Verified Goal stop identity does not match" };
         const previousStatus = entry.status;
         entry.status = nextStatus(entry, "paused");
+        if (proof) entry.stopProof = structuredClone(proof);
         entry.waiting = null;
         if (entry.status !== previousStatus) bumpPolicyRevision(entry);
         entry.revision++;

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
@@ -12,10 +14,38 @@ import { serveGoalWorker } from "./goal-rpc.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { taskListText } from "../shared/task-presentation.ts";
+import {
+  ownedWorktrees,
+  saveOwnedWorktree,
+  serialized as serializeWorktree,
+} from "../shared/subagent-worktrees.ts";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createDelegatedGoalExecutor } from "./goal-executor.ts";
 import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import { openRetainedSession } from "./retained-session.ts";
+
+async function waitForBarrier(entered: Promise<void>, flight: Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("Timed out waiting for suspended operation")),
+      10_000,
+    );
+  });
+  try {
+    await Promise.race([
+      entered,
+      flight.then(
+        () => Promise.reject(new Error("Operation settled before its observation barrier")),
+        (error) => Promise.reject(error),
+      ),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pi-tree-"));
@@ -574,6 +604,10 @@ test("finished plain coordinators persist accepted idle descendant cancellation"
     );
     assert.equal(result.details.child_id, f.manifests[1].childId);
     assert.equal(childServer.state.parentCancelledIdle, true);
+    f.manager.tmux.inspect = async (manifest: any) => ({
+      dead: manifest.childId === f.manifests[0].childId,
+    });
+    await f.manager.operation({ operation: "list" }, "session-0");
     const persisted = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
     assert.equal(persisted.children[0].state, "cancelled");
     f.manager.tmux.reap = async (manifest: any) => {
@@ -906,18 +940,23 @@ test(
 
 test("parent worktree reconciliation refuses a live recovered owner even when forced", async () => {
   const f = await fixture();
-  const release = f.manager.observerLease("session-1");
-  assert.equal(typeof release, "function");
+  const activeManager: any = new TuiNativeManager(
+    f.root,
+    () => "native",
+    () => false,
+    16,
+  );
   try {
+    activeManager.activate("session-1");
     await assert.rejects(
       f.manager.reconcileWorktrees(f.groups[0], f.groups[0].children[0], {
         force: true,
         reason: "retain old pane",
       }),
-      /Live descendant owner blocks worktree reap: session-1/,
+      /Live descendant owner blocks worktree reap/,
     );
   } finally {
-    release();
+    await activeManager.shutdown(false);
     await f.close();
   }
 });
@@ -1034,6 +1073,555 @@ test("headless cleanup skips only provably never-launched cancelled successors",
 });
 
 test(
+  "root prompt delivery and coordinator continuation list bypass a suspended " +
+    "root observation lease",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const coordinator = new TuiWorkerServer(f.stores[0], {
+      isIdle: () => false,
+      send() {},
+      abort() {},
+      shutdown() {},
+    });
+    const childManager: any = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const leaseAttempts: string[] = [];
+    const acquire = f.manager.tryOwnerLease.bind(f.manager);
+    f.manager.tryOwnerLease = (owner: string) => {
+      leaseAttempts.push(owner);
+      return acquire(owner);
+    };
+    const observe = f.manager.observe.bind(f.manager);
+    f.manager.observe = async (group: any, child: any, observationOnly: boolean) => {
+      if (group.owner === "session-1") {
+        entered.resolve();
+        await resume.promise;
+      }
+      await observe(group, child, observationOnly);
+    };
+    try {
+      await coordinator.start();
+      coordinator.running(true);
+      f.groups[0].children[0].reaped = false;
+      atomicPrivateJson(join(f.root, "groups", `${f.groups[0].id}.json`), f.groups[0]);
+      f.manager.groups.set(f.groups[0].id, f.groups[0]);
+      const rootObservation = f.manager.refresh("session-0");
+      await waitForBarrier(entered.promise, rootObservation);
+      childManager.tmux.inspect = async () => ({ dead: false });
+      childManager.activate("session-1");
+      const lock = join(
+        f.root,
+        `owner-${createHash("sha256").update("session-1").digest("hex").slice(0, 32)}.lock`,
+      );
+      const [prompt, listing] = await Promise.all([
+        callTuiWorker(
+          f.manifests[0],
+          { operation: "prompt", mode: "steer", message: "Continue your coordinator work" },
+          { timeoutMs: 1000 },
+        ),
+        childManager.operation({ operation: "list" }, "session-1"),
+      ]);
+      assert.equal(prompt.ok, true);
+      assert.equal(listing.details.groups.length, 1);
+      assert.equal(existsSync(lock), true, "the coordinator process retains its scheduler lease");
+      assert.equal(leaseAttempts.includes("session-1"), false);
+      resume.resolve();
+      await rootObservation;
+      const [publicPrompt, continuedListing] = await Promise.all([
+        f.manager.operation(
+          {
+            operation: "prompt",
+            child_id: f.manifests[0].childId,
+            message: "Continue through the root public prompt route",
+          },
+          "session-0",
+        ),
+        childManager.operation({ operation: "list" }, "session-1"),
+      ]);
+      assert.equal(publicPrompt.details.operation, "prompt");
+      assert.equal(publicPrompt.details.child_id, f.manifests[0].childId);
+      assert.equal(continuedListing.details.groups.length, 1);
+      assert.equal(existsSync(lock), true);
+      assert.equal(leaseAttempts.includes("session-1"), false);
+    } finally {
+      resume.resolve();
+      await childManager.shutdown(false);
+      await coordinator.close();
+      await f.close();
+    }
+  },
+);
+
+test(
+  "worktree cleanup observes child status outside scheduler and registry locks",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const agentDir = join(f.root, "agent");
+    const checkout = join(f.root, "checkout");
+    await mkdir(agentDir, { mode: 0o700 });
+    await mkdir(checkout, { mode: 0o700 });
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    const nested = f.groups[2];
+    const nestedChild = nested.children[0];
+    nestedChild.activityCwd = checkout;
+    f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
+    atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
+    f.manager.groups.set(nested.id, nested);
+    await saveOwnedWorktree({
+      version: 1,
+      ownerSessionId: "session-2",
+      taskId: f.manifests[2].taskId,
+      childId: f.manifests[2].childId,
+      title: "nested fixture",
+      repo: checkout,
+      commonDir: checkout,
+      path: checkout,
+      cwd: checkout,
+      branch: "fixture",
+      baseCommit: "a".repeat(40),
+      includedChanges: false,
+      createdAt: new Date().toISOString(),
+      released: false,
+      state: "ready",
+    });
+    const registry = join(agentDir, "state", "subagent-worktrees-v1");
+    const worktreeRecordKey = createHash("sha256")
+      .update(`session-2\0${f.manifests[2].taskId}`)
+      .digest("hex");
+    const worktreeLock = join(registry, `${worktreeRecordKey}.json.lock`);
+    f.manager.owner = "session-0";
+    f.manager.worktreeHead = () => "a".repeat(40);
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const observe = f.manager.observe.bind(f.manager);
+    f.manager.observe = async (group: any, child: any, observationOnly: boolean) => {
+      if (group.owner === "session-2") {
+        assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
+        assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+        assert.equal(existsSync(worktreeLock), false);
+        entered.resolve();
+        await resume.promise;
+      }
+      await observe(group, child, observationOnly);
+    };
+    f.manager.runWorktreeReap = async (request: any) => ({
+      activity: await request.context.managedWorktreeActivity(checkout),
+    });
+    try {
+      const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
+      await waitForBarrier(entered.promise, cleanup);
+      let otherOperationCompleted = false;
+      await serializeWorktree("session-2", f.manifests[2].taskId, async () => {
+        otherOperationCompleted = true;
+      });
+      assert.equal(otherOperationCompleted, true);
+      assert.equal(existsSync(worktreeLock), false);
+      resume.resolve();
+      const report = await cleanup;
+      assert.equal(report.activity, true);
+    } finally {
+      resume.resolve();
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      await f.close();
+    }
+  },
+);
+
+test(
+  "worktree status RPC holds neither foreign scheduler nor registry lock",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const agentDir = join(f.root, "agent");
+    const checkout = join(f.root, "checkout");
+    await mkdir(agentDir, { mode: 0o700 });
+    await mkdir(checkout, { mode: 0o700 });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", timeout: 5000 });
+    git("init");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    await writeFile(join(checkout, "file"), "first head\n");
+    git("add", "file");
+    git("commit", "-m", "first head");
+    const initialHead = git("rev-parse", "HEAD").trim();
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    const nested = f.groups[2];
+    nested.children[0].activityCwd = checkout;
+    f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
+    atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
+    f.manager.groups.set(nested.id, nested);
+    const record = {
+      version: 1 as const,
+      ownerSessionId: "session-2",
+      taskId: f.manifests[2].taskId,
+      childId: f.manifests[2].childId,
+      title: "nested fixture",
+      repo: checkout,
+      commonDir: checkout,
+      path: checkout,
+      cwd: checkout,
+      branch: "fixture",
+      baseCommit: initialHead,
+      includedChanges: false,
+      createdAt: new Date().toISOString(),
+      released: false,
+      state: "ready" as const,
+    };
+    await saveOwnedWorktree(record);
+    const worktreeLock = join(
+      getAgentDir(),
+      "state",
+      "subagent-worktrees-v1",
+      `${createHash("sha256").update(`session-2\0${record.taskId}`).digest("hex")}.json.lock`,
+    );
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const handle = f.server.handle.bind(f.server);
+    f.server.handle = async (request: any) => {
+      if (request.operation === "status") {
+        assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
+        assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+        assert.equal(existsSync(worktreeLock), false);
+        entered.resolve();
+        await resume.promise;
+      }
+      return handle(request);
+    };
+    let cleanupUnderLock = false;
+    const worktreeHead = f.manager.worktreeHead.bind(f.manager);
+    f.manager.worktreeHead = (path: string) => {
+      if (cleanupUnderLock) assert.equal(existsSync(worktreeLock), true);
+      return worktreeHead(path);
+    };
+    f.manager.runWorktreeReap = async (request: any) =>
+      serializeWorktree("session-2", record.taskId, async () => {
+        cleanupUnderLock = true;
+        try {
+          return { activity: await request.context.managedWorktreeActivity(checkout) };
+        } finally {
+          cleanupUnderLock = false;
+        }
+      });
+    try {
+      const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
+      await waitForBarrier(entered.promise, cleanup);
+      let otherOperationCompleted = false;
+      await serializeWorktree("session-2", record.taskId, async () => {
+        otherOperationCompleted = true;
+      });
+      assert.equal(otherOperationCompleted, true);
+      assert.equal(existsSync(worktreeLock), false);
+      await writeFile(join(checkout, "file"), "second head\n");
+      git("add", "file");
+      git("commit", "-m", "second head");
+      cleanupUnderLock = false;
+      resume.resolve();
+      await assert.rejects(cleanup, /Worktree HEAD changed after activity observation/);
+      git("reset", "--hard", initialHead);
+      f.manager.runWorktreeReap = async (request: any) =>
+        serializeWorktree("session-2", record.taskId, async () => {
+          cleanupUnderLock = true;
+          try {
+            const current = (await ownedWorktrees("session-2")).find(
+              (row) => row.taskId === record.taskId,
+            );
+            assert.ok(current);
+            await saveOwnedWorktree({
+              ...current,
+              reap: {
+                version: 1,
+                phase: "worktree-removed",
+                requestedAt: new Date().toISOString(),
+                branchOid: initialHead,
+              },
+            });
+            await rm(checkout, { recursive: true, force: true });
+            return { activity: await request.context.managedWorktreeActivity(checkout) };
+          } finally {
+            cleanupUnderLock = false;
+          }
+        });
+      const authorized = await f.manager.reconcileWorktrees(
+        f.groups[1],
+        f.groups[1].children[0],
+        {},
+      );
+      assert.equal(authorized.activity, true, "same-flight cleanup may reconcile its removal");
+      assert.equal(existsSync(checkout), false);
+    } finally {
+      resume.resolve();
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      await f.close();
+    }
+  },
+);
+
+test(
+  "a resumed owner fences stale writes and destructive cleanup during " + "dead-owner reap",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const group = f.groups[1];
+    const child = group.children[0];
+    child.reaped = false;
+    atomicPrivateJson(join(f.root, "groups", `${group.id}.json`), group);
+    f.manager.groups.set(group.id, group);
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const childManager: any = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
+    f.manager.tmux.reap = async (manifest: any, _timeout: number, options: any) => {
+      entered.resolve();
+      await resume.promise;
+      await options.beforeRemove();
+      f.reaped.push(manifest.childId);
+    };
+    try {
+      const reaping = f.manager.reapStoppedDescendants([group], { requireAll: true });
+      await waitForBarrier(entered.promise, reaping);
+      childManager.tmux.inspect = async () => ({ dead: false });
+      childManager.activate("session-1");
+      assert.equal(existsSync(f.manager.ownerLockPath("session-1")), true);
+      const actualOwnerGone = f.manager.ownerProcessGone.bind(f.manager);
+      let staleProof = true;
+      f.manager.ownerProcessGone = async (owner: string, groups: any[]) => {
+        if (owner === "session-1" && staleProof) {
+          staleProof = false;
+          return true;
+        }
+        return actualOwnerGone(owner, groups);
+      };
+      const current: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
+      assert.equal(current.reaping, true, "the resumed owner must retain the cleanup fence");
+      await childManager.operation({ operation: "list" }, "session-1");
+      const afterList: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
+      assert.equal(afterList.reaping, true, "the active cleanup fence stays persisted");
+      resume.resolve();
+      await assert.rejects(reaping, /owner resumed during reap/);
+      const after: any = readPrivateJson(join(f.root, "groups", `${group.id}.json`));
+      assert.equal(after.children[0].reaped, false, "root must not save its stale child snapshot");
+      assert.equal(after.reaping, true, "the owner keeps its cleanup fence");
+      assert.deepEqual(f.reaped, [], "root must not complete destructive cleanup after resume");
+    } finally {
+      resume.resolve();
+      await childManager.shutdown(false);
+      await f.close();
+    }
+  },
+);
+
+test("a live resumed attempt blocks takeover of its dead prior session", async () => {
+  const f = await fixture();
+  try {
+    const digit = "e";
+    const directory = join(f.root, "workers", digit.repeat(24));
+    const store = new TuiWorkerStore(directory, true);
+    const groupId = `subagent-job-${digit.repeat(24)}`;
+    const manifest = {
+      ...f.manifests[0],
+      groupId,
+      childId: `subagent-child-${digit.repeat(24)}`,
+      attempt: 2,
+      directory,
+      controlSocket: join(directory, "control.sock"),
+      sessionFile: join(directory, "session.jsonl"),
+    };
+    store.writeManifest(manifest);
+    await writeFile(
+      manifest.sessionFile,
+      JSON.stringify({ type: "session", id: "session-1" }) + "\n",
+      { mode: 0o600 },
+    );
+    const resumed = {
+      ...f.groups[0],
+      id: groupId,
+      children: [
+        {
+          ...f.groups[0].children[0],
+          childId: manifest.childId,
+          taskId: manifest.taskId,
+          attempt: 2,
+          directory,
+          workerSessionId: "session-1",
+          reaped: false,
+          state: "running",
+        },
+      ],
+    };
+    atomicPrivateJson(join(f.root, "groups", `${groupId}.json`), resumed);
+    f.manager.groups.set(f.groups[0].id, f.groups[0]);
+    f.manager.groups.set(groupId, resumed);
+    f.manager.tmux.inspect = async (item: any) => ({
+      dead: item.childId === f.manifests[0].childId,
+    });
+    assert.equal(await f.manager.ownerProcessGone("session-1"), false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("worktree cleanup observes a child without holding its scheduler owner lease", async () => {
+  const f = await fixture();
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const agentDir = join(f.root, "agent");
+  const path = join(f.root, "checkout");
+  await mkdir(agentDir, { mode: 0o700 });
+  await mkdir(path);
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const nested = f.groups[2];
+  const child = nested.children[0];
+  child.activityCwd = path;
+  const manifest = { ...f.manifests[2], activityCwd: path };
+  f.stores[2].writeManifest(manifest);
+  atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
+  f.manager.groups.set(nested.id, nested);
+  await saveOwnedWorktree({
+    version: 1,
+    ownerSessionId: "session-2",
+    taskId: f.manifests[2].taskId,
+    childId: f.manifests[2].childId,
+    title: "nested fixture",
+    repo: path,
+    commonDir: path,
+    path,
+    cwd: path,
+    branch: "fixture",
+    baseCommit: "a".repeat(40),
+    includedChanges: false,
+    createdAt: new Date().toISOString(),
+    released: false,
+    state: "ready",
+  });
+  f.manager.worktreeHead = () => "a".repeat(40);
+  f.manager.tmux.inspect = async () => ({ dead: true });
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const observe = f.manager.observe.bind(f.manager);
+  f.manager.observe = async (group: any, observedChild: any, observationOnly: boolean) => {
+    if (group.owner === "session-2") {
+      assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
+      assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+      entered.resolve();
+      await resume.promise;
+    }
+    await observe(group, observedChild, observationOnly);
+  };
+  f.manager.runWorktreeReap = async (request: any) => {
+    const active = await request.context.managedWorktreeActivity(path);
+    assert.equal(active, true);
+    return { active };
+  };
+  try {
+    const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
+    await waitForBarrier(entered.promise, cleanup);
+    assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
+    assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+    resume.resolve();
+    await cleanup;
+  } finally {
+    resume.resolve();
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await f.close();
+  }
+});
+
+test(
+  "multi-group reap failures release every prepared fence and a resumed " + "owner retries",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const first = f.groups[1];
+    const second = f.groups[2];
+    for (const group of [f.groups[0], first, second]) f.manager.groups.set(group.id, group);
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    first.children[0].reaped = false;
+    first.children[0].state = "completed";
+    second.children[0].reaped = false;
+    second.children[0].state = "running";
+    atomicPrivateJson(join(f.root, "groups", `${first.id}.json`), first);
+    atomicPrivateJson(join(f.root, "groups", `${second.id}.json`), second);
+    try {
+      await assert.rejects(
+        f.manager.reapStoppedDescendants([second, first], { requireAll: true }),
+        /Active descendant blocks reap/,
+      );
+      const firstAfterPrepareFailure: any = readPrivateJson(
+        join(f.root, "groups", `${first.id}.json`),
+      );
+      assert.equal(firstAfterPrepareFailure.reaping, undefined);
+
+      f.server.settled({ assistant: { stopReason: "stop", content: "nested child done" } });
+      second.children[0].state = "completed";
+      atomicPrivateJson(join(f.root, "groups", `${second.id}.json`), second);
+      let heldLease: (() => void) | undefined;
+      f.manager.tmux.reap = async (manifest: any) => {
+        if (manifest.childId === f.manifests[2].childId) {
+          heldLease = f.manager.observerLease("session-1", true);
+          assert.equal(typeof heldLease, "function");
+          throw new Error("planned first-group reap failure");
+        }
+      };
+      await assert.rejects(
+        f.manager.reapStoppedDescendants([first, second], { requireAll: true }),
+        /planned first-group reap failure/,
+      );
+      heldLease?.();
+      const secondAfterFailure: any = readPrivateJson(join(f.root, "groups", `${second.id}.json`));
+      assert.equal(secondAfterFailure.reaping, undefined);
+      const fenced: any = readPrivateJson(join(f.root, "groups", `${first.id}.json`));
+      assert.equal(fenced.reaping, true, "completion artifact keeps an active owner fenced");
+      assert.equal(typeof fenced.reapingToken, "string");
+      const marker = f.manager.reapingCompletionPath(first.id, fenced.reapingToken);
+      assert.equal(existsSync(marker), true);
+
+      const resumed: any = new TuiNativeManager(
+        f.root,
+        () => "native",
+        () => true,
+        16,
+      );
+      try {
+        resumed.tmux.inspect = async () => ({ dead: false });
+        resumed.tmux.reap = async () => {};
+        resumed.activate("session-1");
+        const released: any = readPrivateJson(join(f.root, "groups", `${first.id}.json`));
+        assert.equal(released.reaping, undefined);
+        assert.equal(released.reapingToken, undefined);
+        assert.equal(existsSync(marker), false);
+        await resumed.operation({ operation: "reap", job_id: first.id }, "session-1");
+        const retried: any = readPrivateJson(join(f.root, "groups", `${first.id}.json`));
+        assert.equal(retried.children[0].reaped, true);
+      } finally {
+        await resumed.shutdown(false);
+      }
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
   "root discovers multilevel orphan, blocks active ancestor reap, reconciles settlement and " +
     "retains result",
   async () => {
@@ -1076,6 +1664,7 @@ test(
       f.server.settled({
         assistant: { stopReason: "stop", content: [{ type: "text", text: "leaf final answer" }] },
       });
+      f.manager.tmux.inspect = async () => ({ dead: true });
       const done = await f.manager.operation({ operation: "list" }, "session-0");
       assert.equal(done.details.descendants[1].children[0].status, "completed");
       const saved: any = readPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`));
@@ -1135,6 +1724,7 @@ test(
       );
       assert.deepEqual(f.reaped, []);
       f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
+      f.manager.tmux.inspect = async () => ({ dead: true });
       await f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0");
       assert.deepEqual(f.reaped, [f.manifests[2].childId]);
     } finally {
@@ -1149,6 +1739,7 @@ test(
     const f = await fixture();
     const cleanups: Array<{ owner: string; child: string; requested: boolean }> = [];
     try {
+      f.manager.tmux.inspect = async () => ({ dead: true });
       f.groups[2].children[0].state = "completed";
       f.groups[2].children[0].reaped = true;
       atomicPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`), f.groups[2]);
@@ -1250,7 +1841,7 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
     };
     await assert.rejects(
       tmux.reap(f.manifests[2]),
-      /pinned to an old immutable.*ordinary reload\/resume may not upgrade/,
+      /pinned to an old immutable.*ordinary reload\/resume may not upgrade/i,
     );
     assert.equal(f.server.state.sealed, false);
     assert.equal(f.server.state.reapReservation, undefined);
@@ -1259,21 +1850,20 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
   }
 });
 
-test("parallel reaps of one dead owner wait instead of reporting it live", async () => {
+test("parallel dead-owner reconciliations fail closed and can retry", async () => {
   const f = await fixture();
   try {
-    const first = f.manager.observerLease("session-2");
-    assert.ok(first, "a dead owner's lease is available");
-    let second: (() => void) | undefined;
-    const waiting = f.manager.awaitObserverLease("session-2").then((release: any) => {
-      second = release;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(second, undefined, "the second reap waits while the first holds the lease");
+    const first = f.manager.observerLease("session-2", true);
+    assert.ok(first, "a proven-dead owner's lease is available");
+    assert.equal(f.manager.observerLease("session-2", true), undefined);
     first();
-    await waiting;
-    assert.equal(typeof second, "function", "the second reap gets the lease once it is free");
-    second!();
+    const retry = f.manager.observerLease("session-2", true);
+    assert.equal(
+      typeof retry,
+      "function",
+      "the lease is available after the first flight releases it",
+    );
+    retry!();
   } finally {
     await f.close();
   }
@@ -1290,7 +1880,7 @@ test("a lease held by another live owner is not waited for", async () => {
   try {
     activeManager.activate("session-2");
     const started = Date.now();
-    assert.equal(await f.manager.awaitObserverLease("session-2"), undefined);
+    assert.equal(f.manager.observerLease("session-2", false), undefined);
     assert.ok(Date.now() - started < 5_000);
   } finally {
     await activeManager.shutdown(false);
@@ -1572,6 +2162,27 @@ test("parent cancels a running worker of a coordinator whose Goal stopped", asyn
     assert.equal(childServer.state.active, true);
 
     goalStatus = "blocked";
+    const descendantGroupPath = join(f.root, "groups", `${f.groups[1].id}.json`);
+    const beforeTimeout = readFileSync(descendantGroupPath);
+    const abortDescendant = f.manager.abortDescendant.bind(f.manager);
+    let forceStopCalls = 0;
+    f.manager.abortDescendant = async () => {
+      throw Object.assign(new Error("simulated cancel RPC timeout"), { code: "ETIMEDOUT" });
+    };
+    f.manager.tmux.forceStopUnresponsive = async () => {
+      forceStopCalls++;
+      throw new Error("Foreign descendant must not be force-stopped");
+    };
+    await assert.rejects(cancel(), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes("session-1"));
+      assert.ok(error.message.includes(f.manifests[1].childId));
+      return true;
+    });
+    assert.equal(forceStopCalls, 0, "ancestor cancellation must not kill a live owner's child");
+    assert.deepEqual(readFileSync(descendantGroupPath), beforeTimeout);
+    assert.equal(aborts, 0, "timeout leaves the child untouched");
+    f.manager.abortDescendant = abortDescendant;
     const cancelled = await cancel();
     assert.equal(cancelled.details.child_id, f.manifests[1].childId);
     assert.equal(aborts, 1);

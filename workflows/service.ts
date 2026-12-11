@@ -11,6 +11,7 @@ import {
   DelegatedGoalRegistry,
   type DelegatedGoalEntry,
   type DelegatedGoalExecutor,
+  type DelegatedGoalStopProof,
 } from "./delegated-goals.ts";
 import { registerGoalReview, previewGoalReview } from "./goal-review.ts";
 import { resolveGoalLimits } from "../shared/delegated-goal-policy.ts";
@@ -1718,6 +1719,19 @@ export function createWorkflowService(
   return {
     protocol: 1,
     sessionId,
+    reconcileVerifiedStoppedGoal(
+      identity: {
+        entryId: string;
+        taskId: string;
+        childId: string;
+        jobId: string;
+        attempt: number;
+      },
+      proof: DelegatedGoalStopProof,
+    ) {
+      current();
+      return delegated.reconcileVerifiedStoppedChild(sessionId, identity, proof);
+    },
     serviceEpoch,
     handle,
     manageSavedGoal,

@@ -6318,11 +6318,15 @@ export default function (pi: ExtensionAPI) {
   registerTaskDashboard(pi, {
     async list(ctx) {
       const owner = stableSessionId(ctx);
-      await nativeTui(ctx)?.refresh(owner);
+      // Dashboard inventory must stay available when a worker RPC or Goal observer is stuck.
       return [...(nativeTui(ctx)?.taskList(owner) ?? []), ...taskStore().list(owner, 50)].slice(
         0,
         50,
       );
+    },
+    async refresh(ctx) {
+      const owner = stableSessionId(ctx);
+      await nativeTui(ctx)?.refresh(owner);
     },
     async record(ctx, id) {
       return (
@@ -6381,6 +6385,28 @@ export default function (pi: ExtensionAPI) {
         { sessionId: owner, childId: id, cwd: task.spec.cwd },
         `task-ui-${Date.now()}`,
         params,
+      );
+    },
+    async cancel(ctx, id) {
+      const owner = stableSessionId(ctx);
+      const manager = nativeTui(ctx);
+      const task = manager?.taskRecord(owner, id);
+      if (!manager || !task) throw new Error("Only retained native workers can be stopped here.");
+      return await manager.operation({ operation: "cancel", child_id: task.childId }, owner);
+    },
+    async reap(ctx, groupId) {
+      const owner = stableSessionId(ctx);
+      const manager = nativeTui(ctx);
+      if (!manager) throw new Error("Native worker reap is unavailable in this session.");
+      return await manager.operation({ operation: "reap", job_id: groupId }, owner);
+    },
+    async forceReap(ctx, groupId, reason) {
+      const owner = stableSessionId(ctx);
+      const manager = nativeTui(ctx);
+      if (!manager) throw new Error("Native worker reap is unavailable in this session.");
+      return await manager.operation(
+        { operation: "reap", job_id: groupId, force: true, reason },
+        owner,
       );
     },
   });
