@@ -44,6 +44,7 @@ background_sources=(
   reader-gate-machine.ts reader-gate-machine.test.mjs
   execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
   execution-start.mjs execution-start.test.mjs
+  verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs
   completion-manager-machine.mjs completion-manager-machine.test.mjs
@@ -115,6 +116,7 @@ background_tests=(
   completion-store-machine.mjs completion-store-machine.test.mjs
   execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
   execution-start.mjs execution-start.test.mjs
+  verification-launch-machine.mjs verification-launch-machine.test.mjs
   execution-adoption.mjs execution-adoption.test.mjs
   test.mjs streams.test.mjs retention.test.mjs retention-races.test.mjs legacy-overlap.test.mjs
   runner.mjs watch-runner.mjs
@@ -134,6 +136,7 @@ node --test "$outdir/background-job/dead-session-cleanup.test.js"
 node --test "$outdir/background-job/execution-machine.test.mjs"
 node --test "$outdir/background-job/execution-control.test.mjs"
 node --test "$outdir/background-job/execution-start.test.mjs"
+node --test "$outdir/background-job/verification-launch-machine.test.mjs"
 node --test "$outdir/background-job/execution-adoption.test.mjs"
 node "$outdir/background-job/completion-removal-machine.test.mjs"
 node "$outdir/background-job/completion-manager-machine.test.mjs"
