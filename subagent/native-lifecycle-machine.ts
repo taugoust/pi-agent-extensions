@@ -104,7 +104,7 @@ export type Event =
   | {
       type: "restoreReapingFence";
       reaping: boolean;
-      ownerLiveness: "alive" | "dead" | "unknown" | "legacy";
+      ownerLiveness: "alive" | "dead" | "unknown" | "legacy" | "completed";
     }
   | {
       type: "reapChildAdmission";

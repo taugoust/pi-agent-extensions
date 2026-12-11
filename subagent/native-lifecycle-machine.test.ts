@@ -379,7 +379,7 @@ test("scheduler owner leases require exact process-gone evidence", () => {
 });
 
 test("restoring a reaping fence retains live or unknown owners and clears dead or legacy", () => {
-  for (const ownerLiveness of ["alive", "unknown", "dead", "legacy"] as const) {
+  for (const ownerLiveness of ["alive", "unknown", "dead", "legacy", "completed"] as const) {
     const result = step(
       { kind: "group", reaping: true },
       { type: "restoreReapingFence", reaping: true, ownerLiveness },

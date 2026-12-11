@@ -528,6 +528,7 @@ type Group = {
   promotionPending?: boolean;
   reaping?: boolean;
   reapingOwner?: ReturnType<typeof processOwnerIdentity>;
+  reapingToken?: string;
   retainedAt?: string;
   cleanupPending?: {
     at: string;
@@ -817,6 +818,7 @@ export class TuiNativeManager {
   private inventoryErrors: string[] = [];
   private savedGroups = new Map<string, string>();
   private persistenceWriter = atomicPrivateJson;
+  private runWorktreeReap: typeof reapOwnedWorktrees = reapOwnedWorktrees;
   private queue: Promise<unknown> = Promise.resolve();
   private refreshFlight?: Promise<void>;
   private retentionTimer?: ReturnType<typeof setInterval>;
@@ -949,6 +951,7 @@ export class TuiNativeManager {
     ) {
       delete group.reaping;
       delete group.reapingOwner;
+      delete group.reapingToken;
     }
     for (const child of group.children) {
       if (child.resolvedTask !== undefined && typeof child.resolvedTask !== "string")
@@ -1006,6 +1009,67 @@ export class TuiNativeManager {
         this.savedGroups.delete(g.id);
       }
     } else this.retainedGroups.delete(g.id);
+  }
+  private reapingCompletionPath(groupId: string, token: string): string {
+    if (!/^subagent-job-[a-f0-9]{24}$/.test(groupId) || !/^[a-f0-9]{24}$/.test(token))
+      throw new Error("Invalid reaping completion identity");
+    return join(this.root, "groups", `.reap-complete-${groupId}-${token}.json`);
+  }
+  private publishReapingCompletion(group: Group): void {
+    const token = group.reapingToken;
+    if (!token) return;
+    const current = this.readGroupFromDisk(group.id);
+    if (
+      !current ||
+      current.owner !== group.owner ||
+      current.reaping !== true ||
+      current.reapingToken !== token
+    )
+      return;
+    atomicPrivateJson(this.reapingCompletionPath(group.id, token), {
+      version: 1,
+      owner: group.owner,
+      groupId: group.id,
+      token,
+    });
+  }
+  private resolveReapingCompletions(owner: string): void {
+    if (this.owner !== owner || !this.holdsOwnLease(owner)) return;
+    for (const group of this.groups.values()) {
+      const token = group.reapingToken;
+      if (group.owner !== owner || group.reaping !== true || !token) continue;
+      const path = this.reapingCompletionPath(group.id, token);
+      let completion: any;
+      try {
+        completion = readPrivateJson(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      if (
+        completion.version !== 1 ||
+        completion.owner !== owner ||
+        completion.groupId !== group.id ||
+        completion.token !== token
+      )
+        continue;
+      if (
+        lifecycleDecision(
+          {
+            type: "restoreReapingFence",
+            reaping: group.reaping === true,
+            ownerLiveness: "completed",
+          },
+          { kind: "group", reaping: group.reaping === true },
+        )
+      )
+        continue;
+      delete group.reaping;
+      delete group.reapingOwner;
+      delete group.reapingToken;
+      this.save(group);
+      unlinkSync(path);
+    }
   }
   private canEvictRetainedGroup(group: Group): boolean {
     if (!evictableRetainedGroup(group)) return false;
@@ -1475,6 +1539,7 @@ export class TuiNativeManager {
     }
     this.ownerLock = lease;
     this.owner = owner;
+    this.resolveReapingCompletions(owner);
     this.notify = notify;
     this.watchGroupIndex();
     // Restore fail-closed suppression synchronously, before quiet-state timers
@@ -2565,10 +2630,10 @@ export class TuiNativeManager {
       })
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
-    const mayPersist = async () => this.persistDeadOwnerGroup(g);
+    const persistGroup = () => this.persistDeadOwnerGroup(g);
     if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
       c.cleanupWorktreeRequested = true;
-      if (await mayPersist()) this.save(g);
+      await persistGroup();
     }
     // A newer attempt resumed this task's session, so it owns the session's
     // workers and worktrees. Reaping the old attempt leaves their cleanup to it.
@@ -2600,7 +2665,7 @@ export class TuiNativeManager {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
         c.workerSessionId = workerSessionId(manifest.sessionFile);
-        if (c.workerSessionId && (await mayPersist())) this.save(g);
+        if (c.workerSessionId) await persistGroup();
       }
       if (manifest) {
         const beforeRemove = async () => {
@@ -2649,7 +2714,7 @@ export class TuiNativeManager {
       );
       if (finalized.kind !== "child") throw new Error("Invalid child reap finalization");
       c.reaped = finalized.reaped === true;
-      if (await mayPersist()) this.save(g);
+      await persistGroup();
     } else if (cleanup) {
       // A forced prior reap deliberately retained discoverable worktrees. A
       // later normal retry still reconciles them instead of silently succeeding.
@@ -2702,13 +2767,103 @@ export class TuiNativeManager {
       () => false,
       this.groupLimit,
     );
+    const ownerIds = [...owners].sort();
+    const targetRows = [
+      { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
+      ...this.worktreeTargets(nested),
+    ];
+    const relatedRecord = (record: Awaited<ReturnType<typeof ownedWorktrees>>[number]) =>
+      owners.has(record.ownerSessionId) ||
+      record.ownerSessionId === g.owner ||
+      !!record.borrowers?.some((borrower) =>
+        targetRows.some(
+          (target) =>
+            target.ownerSessionId === borrower.ownerSessionId &&
+            target.taskId === borrower.taskId &&
+            target.childId === borrower.childId,
+        ),
+      );
+    const activityRecord = (record: Awaited<ReturnType<typeof ownedWorktrees>>[number]) =>
+      JSON.stringify({
+        ownerSessionId: record.ownerSessionId,
+        taskId: record.taskId,
+        childId: record.childId,
+        path: record.path,
+        repo: record.repo,
+        commonDir: record.commonDir,
+        cwd: record.cwd,
+        branch: record.branch,
+        baseCommit: record.baseCommit,
+        includedChanges: record.includedChanges,
+        released: record.released,
+        state: record.state,
+        physicalIdentity: record.physicalIdentity,
+        checkoutIdentity: record.checkoutIdentity,
+        borrowers: record.borrowers,
+        completion: record.completion,
+        retain: record.retain,
+      });
+    const relevantRecords = (records: Awaited<ReturnType<typeof ownedWorktrees>>) => {
+      const related = records.filter(relatedRecord);
+      const paths = new Set(related.map((record) => record.path));
+      return records.filter((record) => relatedRecord(record) || paths.has(record.path));
+    };
+    const recordSnapshot = (records: Awaited<ReturnType<typeof ownedWorktrees>>) =>
+      new Map(
+        relevantRecords(records).map((record) => [
+          `${record.ownerSessionId}\0${record.taskId}`,
+          activityRecord(record),
+        ]),
+      );
+    const sameSnapshot = (left: Map<string, string>, right: Map<string, string>) =>
+      left.size === right.size && [...left].every(([key, value]) => right.get(key) === value);
+    const groupSnapshot = () => {
+      this.refreshGroupIndex();
+      const snapshot = new Map<string, string>();
+      for (const [id, owner] of this.groupIndex) {
+        if (!owners.has(owner)) continue;
+        const group = this.readGroupFromDisk(id);
+        if (group) snapshot.set(id, JSON.stringify(group));
+      }
+      return snapshot;
+    };
+    const expectedGroups = groupSnapshot();
+    const initialInventory = recordSnapshot(await ownedWorktrees());
+    const activityByPath = new Map<string, boolean>();
+    const justReaped = {
+      ownerSessionId: g.owner,
+      taskId: c.taskId,
+      childId: c.childId,
+      attempt: c.attempt,
+    };
+    for (const path of new Set(
+      relevantRecords(await ownedWorktrees()).map((record) => record.path),
+    )) {
+      const activity = await this.worktreeReapActivity(g.owner, path, justReaped, [g, ...nested]);
+      activityByPath.set(
+        path,
+        activity || (await foreground.worktreeReapActivity(g.owner, path, justReaped)),
+      );
+    }
+    if (!sameSnapshot(recordSnapshot(await ownedWorktrees()), initialInventory))
+      throw new Error("Worktree ownership changed during activity observation");
+    const observedGroups = groupSnapshot();
+    if (!sameSnapshot(observedGroups, expectedGroups))
+      throw new Error("Descendant activity changed during worktree observation");
     const leases: (() => void)[] = [];
+    const releaseOwnerLeases = () => {
+      for (const release of leases.splice(0).reverse()) release();
+    };
     try {
-      // The worker is verified dead at this boundary. Reuse scheduler leases
-      // to exclude a recovered/live owner creating new work during cleanup.
-      for (const owner of [...owners].sort()) {
-        const ownerGone = await this.ownerProcessGone(owner, [g, ...nested]);
-        const release = this.observerLease(owner, ownerGone === true);
+      const gone = await Promise.all(
+        ownerIds.map(async (owner) => this.ownerProcessGone(owner, [g, ...nested])),
+      );
+      if (gone.some((state) => state !== true))
+        throw new Error(
+          "Live descendant owner blocks worktree reap. Recover through its controller",
+        );
+      for (const owner of ownerIds) {
+        const release = this.observerLease(owner, true);
         if (!release)
           throw new Error(
             `Live descendant owner blocks worktree reap: ${owner}. ` +
@@ -2716,7 +2871,9 @@ export class TuiNativeManager {
           );
         leases.push(release);
       }
-      const report = await reapOwnedWorktrees({
+      if (!sameSnapshot(groupSnapshot(), expectedGroups))
+        throw new Error("Descendant activity changed before worktree cleanup");
+      const report = await this.runWorktreeReap({
         actorSessionId: g.owner,
         cleanupBorrowedRoot: c.cleanupWorktreeRequested === true,
         mergedRootPolicy: options.mergedRootPolicy === true,
@@ -2731,14 +2888,14 @@ export class TuiNativeManager {
           isIdle: () => !active(c) || this.idleFinishedWaiter(c, options.allowFinishedWaiters),
           hasPendingMessages: () => false,
           managedWorktreeActivity: async (path) => {
-            const justReaped = {
-              ownerSessionId: g.owner,
-              taskId: c.taskId,
-              childId: c.childId,
-              attempt: c.attempt,
-            };
-            if (await this.worktreeReapActivity(g.owner, path, justReaped)) return true;
-            return foreground.worktreeReapActivity(g.owner, path, justReaped);
+            if (!(await sameSnapshot(recordSnapshot(await ownedWorktrees()), initialInventory)))
+              throw new Error("Worktree ownership changed after activity observation");
+            if (!sameSnapshot(groupSnapshot(), expectedGroups))
+              throw new Error("Descendant activity changed after worktree observation");
+            const activity = activityByPath.get(path);
+            if (activity === undefined)
+              throw new Error("New worktree activity path was not observed before cleanup");
+            return activity;
           },
         },
         ...options,
@@ -2776,7 +2933,7 @@ export class TuiNativeManager {
       await this.persistDeadOwnerGroup(g, [g, ...nested]);
       return c.worktreeCleanup;
     } finally {
-      for (const release of leases.reverse()) release();
+      releaseOwnerLeases();
     }
   }
   /** A Goal coordinator attempt is reaped on its own once its process is provably gone and its
@@ -2932,84 +3089,110 @@ export class TuiNativeManager {
     if ([...processGone.values()].some((gone) => gone === "unknown")) return false;
     if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
     const deadGoalAttempts = new Map<Child, boolean>();
-    for (const nested of ordered) {
-      if (processGone.get(nested.owner) === "unknown") continue;
+    for (const nested of ordered)
       for (const child of nested.children) {
         await this.observe(nested, child, true);
         deadGoalAttempts.set(child, await this.deadGoalAttempt(nested, child));
       }
-    }
     const releases = new Map<string, () => void>();
-    if (options.requireAll) {
-      for (const owner of new Set(ordered.map((group) => group.owner))) {
-        const release = this.observerLease(owner, processGone.get(owner) === true);
-        if (!release) {
-          for (const held of releases.values()) held();
-          return false;
-        }
-        releases.set(owner, release);
-      }
-    }
     const prepared: Group[] = [];
-    try {
-      for (const nested of ordered) {
-        if (processGone.get(nested.owner) !== true) continue;
-        let release = releases.get(nested.owner);
-        if (!release) {
-          release = this.observerLease(nested.owner, true);
-          if (!release) {
-            if (options.requireAll) return false;
-            continue;
-          }
-          releases.set(nested.owner, release);
-        }
-        const fresh = this.readGroupFromDisk(nested.id);
-        this.restoreGroup(fresh);
-        if (!fresh || fresh.owner !== nested.owner)
-          throw new Error("Descendant ownership changed before reap");
-        if (
-          fresh.children.some(
-            (child) =>
-              lifecycleDecision({
-                type: "reapChildAdmission",
-                status: child.state,
-                allowFinishedWaiter: this.idleFinishedWaiter(child, options.allowFinishedWaiters),
-              }) !== true,
-          )
-        )
-          throw new Error(`Active descendant blocks reap: ${fresh.id}`);
-        fresh.reaping = true;
-        fresh.reapingOwner = processOwnerIdentity();
-        this.save(fresh);
-        prepared.push(fresh);
-      }
-    } finally {
+    const releaseAll = () => {
       for (const release of releases.values()) release();
-    }
-    for (const nested of prepared) {
+      releases.clear();
+    };
+    const finishFence = async (group: Group) => {
+      const token = group.reapingToken;
+      if (!token) return;
+      const stillGone = await this.ownerProcessGone(group.owner, ordered);
+      if (stillGone === true) {
+        const release = this.observerLease(group.owner, true);
+        if (release) {
+          let cleared = false;
+          try {
+            const current = this.readGroupFromDisk(group.id);
+            if (
+              current?.owner === group.owner &&
+              current.reaping === true &&
+              current.reapingToken === token
+            ) {
+              delete current.reaping;
+              delete current.reapingOwner;
+              delete current.reapingToken;
+              this.save(current);
+              cleared = true;
+            }
+          } catch {
+            /* Publish completion below so the owner can release its own fence. */
+          } finally {
+            release();
+          }
+          if (cleared) return;
+        }
+      }
+      this.publishReapingCompletion(group);
+    };
+    try {
       try {
+        if (options.requireAll) {
+          for (const owner of new Set(ordered.map((group) => group.owner))) {
+            const release = this.observerLease(owner, processGone.get(owner) === true);
+            if (!release) return false;
+            releases.set(owner, release);
+          }
+        }
+        for (const nested of ordered) {
+          if (processGone.get(nested.owner) !== true) continue;
+          if (!releases.has(nested.owner)) {
+            const release = this.observerLease(nested.owner, true);
+            if (!release) {
+              if (options.requireAll) return false;
+              continue;
+            }
+            releases.set(nested.owner, release);
+          }
+          const fresh = this.readGroupFromDisk(nested.id);
+          this.restoreGroup(fresh);
+          if (!fresh || fresh.owner !== nested.owner)
+            throw new Error("Descendant ownership changed before reap");
+          if (
+            fresh.children.some(
+              (child) =>
+                lifecycleDecision({
+                  type: "reapChildAdmission",
+                  status: child.state,
+                  allowFinishedWaiter: this.idleFinishedWaiter(child, options.allowFinishedWaiters),
+                }) !== true,
+            )
+          )
+            throw new Error(`Active descendant blocks reap: ${fresh.id}`);
+          fresh.reaping = true;
+          fresh.reapingOwner = processOwnerIdentity();
+          fresh.reapingToken = randomBytes(12).toString("hex");
+          this.save(fresh);
+          prepared.push(fresh);
+        }
+      } finally {
+        releaseAll();
+      }
+      for (const nested of prepared) {
         for (const child of nested.children) {
           if (child.report) this.retainedArtifact(child, child.report, "report");
           await this.reapChild(nested, child, options, deadGoalAttempts.get(child));
         }
-      } finally {
-        const stillGone = await this.ownerProcessGone(nested.owner, ordered);
-        const release = stillGone === true ? this.observerLease(nested.owner, true) : undefined;
-        if (release) {
-          try {
-            const current = this.readGroupFromDisk(nested.id);
-            if (current?.owner === nested.owner) {
-              delete current.reaping;
-              delete current.reapingOwner;
-              this.save(current);
-            }
-          } finally {
-            release();
-          }
+      }
+      return true;
+    } finally {
+      releaseAll();
+      const fenceErrors: unknown[] = [];
+      for (const nested of prepared) {
+        try {
+          await finishFence(nested);
+        } catch (error) {
+          fenceErrors.push(error);
         }
       }
+      if (fenceErrors.length) throw fenceErrors[0];
     }
-    return true;
   }
   private verificationProjection(c: Child, event: VerificationProjectionEvent) {
     const result = verificationProjectionStep(
@@ -4278,6 +4461,7 @@ export class TuiNativeManager {
     const autoReap: Group[] = [];
     const autoReapChildren: { group: Group; child: Child }[] = [];
     const flight = this.serial(async () => {
+      this.resolveReapingCompletions(owner);
       if (
         !publicationStep(
           { kind: "refresh", closed: this.closed, owner },
@@ -6938,6 +7122,7 @@ export class TuiNativeManager {
     owner: string,
     path: string,
     justReaped?: { ownerSessionId: string; taskId: string; childId: string; attempt: number },
+    extraGroups: readonly Group[] = [],
   ): Promise<boolean> {
     if ((!justReaped && this.owner !== owner) || (!this.reapReserved && !justReaped))
       throw new Error("Worktree cleanup requires the owning subagent reservation");
@@ -6989,7 +7174,7 @@ export class TuiNativeManager {
       )
     )
       throw new Error("Recently reaped managed worker identity is unavailable");
-    return this.inspectWorktreeActivity(targetPath, justReaped ? [justReaped] : []);
+    return this.inspectWorktreeActivity(targetPath, justReaped ? [justReaped] : [], extraGroups);
   }
   /**
    * Read-only activity gate for provisioning; exemptions are authenticated
@@ -7004,8 +7189,12 @@ export class TuiNativeManager {
   private async inspectWorktreeActivity(
     targetPath: string,
     supervisors: AttemptIdentity[],
+    extraGroups: readonly Group[] = [],
   ): Promise<boolean> {
-    for (const group of this.groups.values())
+    const groups = new Map(
+      [...this.groups.values(), ...extraGroups].map((group) => [group.id, group]),
+    );
+    for (const group of groups.values())
       for (const child of group.children) {
         if (
           supervisors.some(
@@ -7081,7 +7270,7 @@ export class TuiNativeManager {
           );
         if (child.activityCwd === undefined && manifest?.activityCwd) {
           child.activityCwd = activityCwd;
-          this.save(group);
+          await this.persistDeadOwnerGroup(group);
         }
         // Attribute by recorded launch identity before touching a possibly
         // removed, unrelated historical checkout.
@@ -7339,6 +7528,7 @@ export class TuiNativeManager {
     }
     if (op === "list" || op === "tasks") this.loadRetainedGroups(owner);
     else this.loadRetainedTarget(owner, params);
+    this.resolveReapingCompletions(owner);
     let ownedGroups = [...this.groups.values()].filter((g) => g.owner === owner);
     const directTarget = ownedGroups.some((g) =>
       params.job_id
