@@ -491,7 +491,7 @@ test("late-seeded task pending-to-in_progress does not wake the parent", async (
   }
 });
 
-test("a new report still wakes beside a routine checklist update", async () => {
+test("a quiet report carries forward until a checklist blocker wakes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-new-report-checklist-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -534,7 +534,7 @@ test("a new report still wakes beside a routine checklist update", async () => {
     );
     assert.deepEqual(
       notifications(server).map((item) => item.wake_parent === true),
-      [false],
+      [false, false],
     );
     assert.match(notifications(server)[0].message, /New finding/);
     assert.match(notifications(server)[0].message, /Review \(in_progress\)/);
@@ -546,9 +546,9 @@ test("a new report still wakes beside a routine checklist update", async () => {
         { steps: [{ id: "task-1", text: "Review", status: "blocked" }] },
       ),
     );
-    assert.equal(notifications(server)[1].wake_parent, true);
-    assert.match(notifications(server)[1].message, /New finding/);
-    assert.equal(notifications(server)[1].message.match(/Review \(blocked\)/g)?.length, 1);
+    assert.equal(notifications(server)[2].wake_parent, true);
+    assert.match(notifications(server)[2].message, /New finding/);
+    assert.equal(notifications(server)[2].message.match(/Review \(blocked\)/g)?.length, 1);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -891,7 +891,7 @@ test("old reports beside quiet checklist changes do not create another wake", as
   }
 });
 
-test("long reports cannot crowd the current checklist out of a wake", async () => {
+test("long quiet reports stay retained with the current checklist", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-checklist-budget-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -925,18 +925,20 @@ test("long reports cannot crowd the current checklist out of a wake", async () =
         },
       ),
     );
-    const wakes = notifications(server).filter((item) => item.wake_parent === true);
-    assert.equal(wakes.length, 0);
-    for (const wake of wakes) {
-      assert.ok(Buffer.byteLength(wake.message) <= 1000);
-      assert.ok(wake.message.includes("Review current code (in_progress)"));
-    }
+    const notices = notifications(server);
+    assert.equal(notices.length, 3);
+    assert.ok(notices.every((notice) => notice.wake_parent !== true));
+    assert.ok(notices.every((notice) => Buffer.byteLength(notice.message) <= 1000));
+    assert.ok(notices.some((notice) => notice.message.includes("Useful report")));
+    assert.ok(
+      notices.some((notice) => notice.message.includes("Review current code (in_progress)")),
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("a wait without a report wakes once, not again for rewording", async () => {
+test("a wait without a report stays quiet and dedupes rewording", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-empty-wait-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -1051,7 +1053,7 @@ test("reports skip empty assistant turns and fit byte limits with Unicode heads"
     assert.match(notification.message, /Useful opening 🧪/);
     assert.match(notification.message, /truncated/);
     assert.equal(notification.requires_guidance, false);
-    assert.equal(notification.wake_parent, true);
+    assert.equal(notification.wake_parent, undefined);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
