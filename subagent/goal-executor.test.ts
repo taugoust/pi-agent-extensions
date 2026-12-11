@@ -23,7 +23,7 @@ test(
   async () => {
     const workerBin = "/nix/store/pi-auto-worker/bin/pi-auto-worker";
     const repos = ["/workspace/project"];
-    for (const mode of ["lost-receipt", "before-bootstrap"] as const) {
+    for (const mode of ["lost-receipt", "before-bootstrap", "before-activation"] as const) {
       const calls: string[] = [];
       let status: "active" | "paused" = "paused";
       const e = entry(`cleanup-${mode}`);
@@ -33,7 +33,7 @@ test(
         backend: "pi-auto",
         piAutoWorkerBin: workerBin,
         repos,
-        model: "host/model",
+        model: mode === "before-activation" ? "" : "host/model",
         identity: {
           sessionId: "owner",
           runtimeId: "runtime",
@@ -90,7 +90,15 @@ test(
           return handle;
         },
       });
-      await assert.rejects(executor.start(e), /receipt lost|bootstrap failed/);
+      await assert.rejects(executor.start(e), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(
+          error.message,
+          /receipt lost|bootstrap failed|Invalid dedicated goal launch identity/,
+        );
+        assert.equal(isDelegatedGoalNoEffectError(error), false);
+        return true;
+      });
       assert.deepEqual(
         calls,
         mode === "lost-receipt"

@@ -1585,6 +1585,13 @@ export class TuiNativeManager {
       canonicalSubagentName(c.spec?.task ?? "Worker", undefined, c.spec?.name)
     );
   }
+  /** Native prompt non-delivery says nothing about a pi-auto bootstrap: it may
+   * already own a helper, session, VM or checkout before RPC becomes ready.
+   * Only the read-only preflight before group creation can certify no effect.
+   */
+  private launchHadNoEffect(c: Child): boolean {
+    return c.spec?.assignedGoal?.backend !== "pi-auto" && launchDidNothing(c.launch);
+  }
   private manifest(c: Child): TuiWorkerManifest | undefined {
     try {
       const m = new TuiWorkerStore(c.directory).readManifest();
@@ -1617,7 +1624,8 @@ export class TuiNativeManager {
         if (child.childId !== childId && child.taskId !== childId) continue;
         if (g.owner !== owner) throw new Error("Subagent belongs to a different Pi session");
         if (child.childId === childId) return { group: g, child };
-        if (child.launchNoEffect === true) continue;
+        if (child.launchNoEffect === true && child.spec?.assignedGoal?.backend !== "pi-auto")
+          continue;
         if (!latest || (child.attempt ?? 1) > (latest.child.attempt ?? 1))
           latest = { group: g, child };
       }
@@ -1638,12 +1646,15 @@ export class TuiNativeManager {
     let ambiguous = false;
     // A stopped later attempt never supersedes the attempt its Goal recorded, even once that
     // recorded attempt is reaped. A reaped attempt the Goal no longer records stays stale.
-    const skipStoppedLater = skipStopped && (child.reaped !== true || recorded);
+    const skipStoppedLater =
+      skipStopped &&
+      child.spec?.assignedGoal?.backend !== "pi-auto" &&
+      (child.reaped !== true || recorded);
     const stopped = (retained: RetainedGroupIndex["children"][number]) =>
       retained.reaped === true || STOPPED_CHILD_STATES.has(retained.state ?? "pending");
     const skipped = (retained: RetainedGroupIndex["children"][number]) =>
       retained.taskId !== child.taskId ||
-      retained.launchNoEffect === true ||
+      (retained.launchNoEffect === true && child.spec?.assignedGoal?.backend !== "pi-auto") ||
       (skipStoppedLater && retained.childId !== child.childId && stopped(retained));
     const consider = (candidate: { id: string; children: RetainedGroupIndex["children"] }) => {
       for (const retained of candidate.children) {
@@ -2599,10 +2610,17 @@ export class TuiNativeManager {
   }
   /** One past every attempt of the task that took effect, so a resume never reuses an
    * orphan's number. A no-effect attempt's number is free to reuse. */
-  private nextTaskAttempt(owner: string, child: { taskId: string; attempt?: number }): number {
+  private nextTaskAttempt(
+    owner: string,
+    child: Pick<Child, "taskId"> & Partial<Pick<Child, "attempt" | "spec">>,
+  ): number {
     let highest = child.attempt ?? 1;
     const seen = (other: { taskId: string; attempt?: number; launchNoEffect?: true }) => {
-      if (other.taskId !== child.taskId || other.launchNoEffect === true) return;
+      if (
+        other.taskId !== child.taskId ||
+        (other.launchNoEffect === true && child.spec?.assignedGoal?.backend !== "pi-auto")
+      )
+        return;
       highest = Math.max(highest, other.attempt ?? 1);
     };
     for (const [, indexed] of this.retainedGroups) {
@@ -2793,7 +2811,7 @@ export class TuiNativeManager {
         return lifecycleDecision({
           type: "processProof",
           manifest: "absent",
-          launchDidNothing: launchDidNothing(c.launch),
+          launchDidNothing: this.launchHadNoEffect(c),
           inspection: "unknown",
         });
       const evidence = await this.tmux.inspect(m);
@@ -3738,7 +3756,7 @@ export class TuiNativeManager {
       if (group.owner !== owner) continue;
       for (const child of group.children) {
         if (child.taskId !== taskId || active(child)) continue;
-        if (!child.reaped && !child.exited && !launchDidNothing(child.launch)) continue;
+        if (!child.reaped && !child.exited && !this.launchHadNoEffect(child)) continue;
         rows.push({
           ownerSessionId: owner,
           taskId,
@@ -3760,13 +3778,17 @@ export class TuiNativeManager {
     params: any,
     signal?: AbortSignal,
   ) {
+    if (c.spec?.assignedGoal?.backend === "pi-auto")
+      throw new Error(
+        "Pi Auto bootstrap effects must be reconciled through its saved Goal before retry",
+      );
     if (
       !nativeLaunchAuthorized(
         {},
         {
           type: "authorize",
           action: "relaunchUnstarted",
-          facts: { noEffect: launchDidNothing(c.launch) },
+          facts: { noEffect: this.launchHadNoEffect(c) },
         },
       )
     )
@@ -4604,7 +4626,12 @@ export class TuiNativeManager {
     let neverLaunched: boolean;
     let completionDelivered: boolean;
     try {
-      neverLaunched = launchDidNothing(c.launch) || (!c.started && !c.launch && !this.manifest(c));
+      neverLaunched =
+        this.launchHadNoEffect(c) ||
+        (c.spec?.assignedGoal?.backend !== "pi-auto" &&
+          !c.started &&
+          !c.launch &&
+          !this.manifest(c));
       if (
         lifecycleDecision({
           type: "settledReapProcessProof",
@@ -5224,7 +5251,7 @@ export class TuiNativeManager {
               compactBeforePrompt: resume.compact,
               resumeMessage: resume.message,
               resolvedTask: resume.child.resolvedTask,
-              ...(resume.child.launch?.rec === "failed" && resume.child.launch.noEffect
+              ...(this.launchHadNoEffect(resume.child)
                 ? { heldPrompts: resume.child.promptsAfterStart?.map((prompt) => prompt.message) }
                 : {}),
             }
@@ -6017,12 +6044,20 @@ export class TuiNativeManager {
     const piAutoContinuity = resumePreparation?.piAutoContinuity;
     let jobId: string | undefined;
     const failAttempt = (error: unknown): never => {
-      if (isDelegatedGoalNoEffectError(error)) throw error;
+      if (isDelegatedGoalNoEffectError(error) && assignment.backend !== "pi-auto") throw error;
       const group = jobId ? this.owned(owner, jobId) : undefined;
       const child = group?.children[0];
-      if (!group || !child) throw error;
+      if (!group || !child) {
+        if (assignment.backend === "pi-auto")
+          throw new Error(
+            "Pi Auto bootstrap allocation outcome requires reconciliation: " +
+              (error instanceof Error ? error.message : String(error)),
+            { cause: error },
+          );
+        throw error;
+      }
       const message = child.error ?? (error instanceof Error ? error.message : String(error));
-      if (child.state === "failed" && launchDidNothing(child.launch)) {
+      if (child.state === "failed" && this.launchHadNoEffect(child)) {
         child.launchNoEffect = true;
         this.save(group);
         throw new DelegatedGoalNoEffectError(message);
@@ -7068,7 +7103,7 @@ export class TuiNativeManager {
           continue;
         if (child.reaped === true && !active(child)) continue;
         // An attempt that never started never used any checkout.
-        if (launchDidNothing(child.launch)) continue;
+        if (this.launchHadNoEffect(child)) continue;
         let manifest: TuiWorkerManifest | undefined;
         try {
           manifest = this.manifest(child);
@@ -7909,7 +7944,7 @@ export class TuiNativeManager {
           this.confirmLaunch(g, c, true);
           if (c.launch?.rec === "launching") await this.failLaunch(c, new Error("Worker ended"));
         }
-        if (!m || launchDidNothing(c.launch))
+        if (!m || this.launchHadNoEffect(c))
           return await this.relaunchUnstarted(owner, g, c, params, signal);
         if (!c.launch || !launchStarted(c.launch))
           throw new Error("Launch effect is undecided. Resume is refused");

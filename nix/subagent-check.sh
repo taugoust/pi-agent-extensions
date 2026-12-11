@@ -280,6 +280,8 @@ export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-transform-typ
 node --experimental-transform-types --test \
   --test-name-pattern="direct and escalated guidance" \
   "$workdir/tui-runtime/subagent/guidance-integration.test.ts"
+node --experimental-transform-types --test \
+  "$workdir/tui-runtime/subagent/pi-auto-bootstrap-effects.test.ts"
 runtimeTests=(
   background-job/adopted-dead-cleanup.test.ts
   shared/pi-auto-goal-host.test.ts

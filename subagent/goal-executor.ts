@@ -374,6 +374,22 @@ export function createDelegatedGoalExecutor(options: {
           cause: cleanupError,
         });
       }
+      // A pi-auto handle may already own bootstrap resources before the Goal
+      // activates. Even successful teardown is not proof that nothing was allocated.
+      // Preserve its exact attempt so normal guarded reconciliation can stop/resume it.
+      if (backend === "pi-auto")
+        throw new DelegatedGoalLaunchFailure(errorText(error), {
+          taskId: id.taskId,
+          childId: id.childId,
+          jobId: id.jobId,
+          attempt: id.attempt,
+          ...(typeof handle.model === "string" && handle.model.trim()
+            ? { model: handle.model }
+            : {}),
+          backend,
+          piAutoWorkerBin: handle.piAutoWorkerBin,
+          repos: handle.repos,
+        });
       if (!goalActivated) throw new DelegatedGoalNoEffectError(errorText(error));
       throw error;
     }
