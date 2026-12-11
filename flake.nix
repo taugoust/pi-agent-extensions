@@ -181,6 +181,8 @@
           quint = pkgs.mkShell {
             packages = [
               pkgs.quint
+              pkgs.git
+              pkgs.tmux
               pkgs.nodejs
               pkgs.typescript
               self.packages.${system}.quint-language-server

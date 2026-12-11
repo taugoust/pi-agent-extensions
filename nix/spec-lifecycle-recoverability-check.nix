@@ -11,6 +11,7 @@ pkgs.runCommand "spec-lifecycle-recoverability"
     nativeBuildInputs = [
       pkgs.coreutils
       pkgs.git
+      pkgs.tmux
       pkgs.nodejs
       pkgs.quint
       pkgs.jre
