@@ -122,7 +122,8 @@ GraphView == [clean |-> strictClean, controls |-> controls, coverage |-> coverag
               pending |-> Cardinality(DOMAIN m.rpc),
               responseRank |-> responseRank, continuation |-> continuation,
               seedTrace |-> ToString(seedTrace),
-              trapClass |-> IF hungLive THEN "hung-live-worker"
+              trapClass |-> IF unresponsiveDescendant THEN "owner-and-descendant-hung"
+                ELSE IF hungLive THEN "hung-live-worker"
                 ELSE IF pendingDescendant THEN "pending-descendant-control"
                 ELSE IF terminalGoalOrphan THEN "terminal-goal-orphan-watch"
                 ELSE IF hungWatchLive THEN "unclassified-watch-trap"
@@ -346,6 +347,11 @@ try {
     "shutdownCalls",
     "workerAlive",
     "runnerRecordExists",
+    "ownerCancelStatus",
+    "watchOffsetBefore",
+    "watchOffsetAfter",
+    "unreadBytesPreserved",
+    "stopMarkerRemains",
     "tombstonePublished",
     "deadJobCleanup",
     "goalStatus",

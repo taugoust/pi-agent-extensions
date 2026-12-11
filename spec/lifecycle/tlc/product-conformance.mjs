@@ -17,11 +17,11 @@
  * responsiveWatchReapSucceeds          Reap succeeds after that separate environment response.
  * watchSupervisorRecoverStartsReplacement Real recovery allocates a different daemon job.
  * watchPostKillSupervisorContinuationPermitsReap Recovery plus responsive scan permits reap.
- * hungWatchDeadForceReapSucceedsWithRunningWatch Actual dead cleanup ignores running watches.
+ * hungWatchDeadForceReapSucceedsWithStoppedWatch Goal shutdown settles before dead-worker reap.
  * hungWatchClearedGoalCannotResume      Persisted terminal Goal rejects its Resume dispatch.
  * hungWatchNativeGoalResumeRejected    Native Resume cannot bypass assigned Goal control.
  * ordinaryResumeCanCarryOrphanWatchSession Ordinary Resume preserves the saved session contract.
- * hungWatchGoalExitStopsRunnerButLeavesWatchRunning Goal exit cleans runner, not watch state.
+ * hungWatchGoalExitSettlesWatch Goal shutdown consumes cancellation and preserves unread output.
  * hungWatchTrace                      Command/evidence trace. Responsive forks are labelled.
  * pendingDescendantPausedOwnerVerified Real paused Goal and stopped-owner policy agree.
  * pendingDescendantRootControlsBlocked Pending manifestless borrower blocks root controls.
@@ -37,9 +37,9 @@
  * terminalNoticeChangedReportRenotifies A report-only change permits another actual notice.
  * terminalNoticeChangedContentRenotifies A content-only change permits another actual notice.
  * terminalNoticeActiveGoalSuppressed An active coordinator is ineligible for a terminal notice.
- * unresponsiveCancelLeavesRunning    Cancel loses its RPC receipt and leaves the worker running.
- * unresponsiveForceReapRefusesBusy    Force reap still refuses that running worker.
- * unresponsiveForceReapDoesNotKill   No teardown occurs and the RPC endpoint stays listening.
+ * unresponsiveTimedOutCancelPublishesVerifiedStop Timeout cancellation proves the exact pane died.
+ * unresponsiveForceReapAfterVerifiedStopSucceeds Reap finalizes only after the stop proof.
+ * unresponsiveStopUsesOneCancelRpc   Timed-out cancellation is not misread as a kill attempt.
  * responsiveCancelStopsRun           A successful cancel stops the run and marks it cancelled.
  * cancelDoesNotKillProcess           Successful cancel leaves the process and endpoint alive.
  * guardedReapAfterCancelExitsProcess Subsequent ordinary reap performs separate pane teardown.
@@ -53,16 +53,18 @@
  * preallocation failure are scripted. The absent-root host scripts filesystem inspection. The
  * goal registry is in memory. Owned-worktree persistence, receipt parsing, control, cleanup,
  * audit and lease release use product code. Notices call the actual private notifyTerminal method
- * with real eligibility and publication. A real Unix RPC fixture disconnects without a cancel
- * receipt. Its process liveness is scripted. The watch probe uses a real in-process worker server,
+ * with real eligibility and publication. Real Unix RPC fixtures exercise both disconnect and
+ * authenticated timeout. The timeout probe stops only a disposable helper with exact process
+ * identity. The watch probe uses a real in-process worker server,
  * controller and background-job manager. Only backend process I/O and autonomous polling are
  * scripted. Dashboard parameter routes are exercised without UI selection. Responsive scans
  * are separate environment controls. Supervisor recovery uses real recover/start policy with
- * fake launch I/O. Dead-worker reap uses real TuiWorkerTmux admission with fake pane I/O. No real
- * worker process or process kill is tested. Trace IDs are stable roles after real identity checks.
+ * fake launch I/O. Dead-worker reap uses real TuiWorkerTmux admission with fake pane I/O. No Pi
+ * worker is launched. The only real process stop is the isolated helper used for #305 proof.
  * Process effects are grouped by runner role, preserving within-runner order.
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { promises as fs, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import net from "node:net";
@@ -131,6 +133,8 @@ async function productModules() {
       watchRunner,
       workerServer,
       workerClient,
+      processIdentity,
+      processTools,
     ] = await Promise.all(
       [
         "subagent/tui-native.ts",
@@ -150,6 +154,8 @@ async function productModules() {
         "background-job/watch-runner.mjs",
         "subagent/tui-worker-server.ts",
         "subagent/tui-worker-client.ts",
+        "shared/process-identity.mjs",
+        "subagent/process-identity.ts",
       ].map((path) => import(product(path).href)),
     );
     modules = {
@@ -170,6 +176,8 @@ async function productModules() {
       watchRunner,
       ...workerServer,
       ...workerClient,
+      ...processIdentity,
+      ...processTools,
     };
     return modules;
   } finally {
@@ -463,8 +471,23 @@ async function workerStopProbe(m, root, responsive = false) {
     JSON.stringify({ type: "session", id: "unresponsive-worker-session" }) + "\n",
     { mode: 0o600 },
   );
-  // No worker is launched. This local Unix socket is the actual RPC boundary.
+  // A local Unix socket exercises the actual RPC boundary. For the unresponsive branch only, a
+  // disposable detached helper gives the authenticated stop path a real process-group target.
   const socketPath = join(root, "rpc.sock");
+  let target;
+  if (!responsive) {
+    await fs.mkdir(root, { recursive: true });
+    target = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: "ignore",
+    });
+    await new Promise((resolve, reject) => {
+      target.once("spawn", resolve);
+      target.once("error", reject);
+    });
+  }
+  const processEnvironment = target ? m.processIdentityEnvironment() : undefined;
+  const paneProcessToken = target ? await m.processIdentity(target.pid) : undefined;
   const manifest = {
     ...rootIdentity({ ...child, ownerSessionId: group.owner }),
     runtimeId: "unresponsive-runtime",
@@ -474,15 +497,36 @@ async function workerStopProbe(m, root, responsive = false) {
     controlToken: "f".repeat(64),
     controlSocket: socketPath,
     sessionFile: store.path("session.jsonl"),
+    ...(target
+      ? {
+          panePid: target.pid,
+          paneProcessToken,
+          processBootId: processEnvironment.bootId,
+          processPidNamespace: processEnvironment.pidNamespace,
+          placement: {
+            socketPath: "/tmp/probe-tmux",
+            serverEpoch: "1:2",
+            sessionId: "$f",
+            windowId: "@f",
+            paneId: "%f",
+            ownershipNonce: "f".repeat(64),
+          },
+        }
+      : {}),
   };
   manager.manifest = () => manifest;
   let alive = true,
     runActive = true,
     inspections = 0,
     teardown = 0;
+  if (!responsive) manager.cancelTimeoutMs = 50;
   manager.tmux.inspect = async () => {
     inspections++;
-    return { dead: !alive };
+    alive = target ? await m.processIsAlive(target.pid, paneProcessToken) : alive;
+    return {
+      dead: !alive,
+      ...(target ? { panePid: target.pid, placement: manifest.placement } : {}),
+    };
   };
   const kill = async () => {
     teardown++;
@@ -519,8 +563,7 @@ async function workerStopProbe(m, root, responsive = false) {
             sequence: 1,
           }) + "\n",
         );
-      } else {
-        // Actual transport failure. No cancellation acknowledgement and no scripted stop.
+      } else if (responsive) {
         socket.destroy();
       }
     });
@@ -580,14 +623,22 @@ async function workerStopProbe(m, root, responsive = false) {
           requests.length === 1,
       };
     }
-    const unresponsiveCancelLeavesRunning =
+    alive = await m.processIsAlive(target.pid, paneProcessToken);
+    const stopProof = await attempt(() => m.readPrivateJson(store.path("force-stop-proof.json")));
+    const unresponsiveTimedOutCancelPublishesVerifiedStop =
       cancelReachedRpc &&
-      !cancelled.accepted &&
-      child.state === "running" &&
-      !child.reaped &&
-      alive &&
+      cancelled.accepted &&
+      child.state === "cancelled" &&
+      group.cancelled === true &&
+      !alive &&
       inspections > 0 &&
-      typeof group.cancelError === "string";
+      stopProof.accepted &&
+      stopProof.value.workerEpoch === manifest.workerEpoch &&
+      stopProof.value.paneId === manifest.placement.paneId &&
+      stopProof.value.panePid === target.pid &&
+      stopProof.value.processToken === paneProcessToken &&
+      stopProof.value.processBootId === processEnvironment.bootId &&
+      stopProof.value.processPidNamespace === processEnvironment.pidNamespace;
     const reaped = await attempt(() =>
       manager.operation(
         {
@@ -599,27 +650,28 @@ async function workerStopProbe(m, root, responsive = false) {
         group.owner,
       ),
     );
-    const unresponsiveForceReapRefusesBusy =
-      !reaped.accepted && child.state === "running" && !child.reaped && group.reaping !== true;
-    // The local endpoint remains real and connectable. Worker process liveness is scripted.
-    await new Promise((resolve, reject) => {
-      const socket = net.createConnection(socketPath);
-      socket.once("error", reject);
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve();
-      });
-    });
+    const unresponsiveForceReapAfterVerifiedStopSucceeds =
+      reaped.accepted &&
+      child.state === "cancelled" &&
+      child.reaped === true &&
+      !alive &&
+      teardown === 1;
     return {
-      unresponsiveCancelLeavesRunning,
-      unresponsiveForceReapRefusesBusy,
-      unresponsiveForceReapDoesNotKill:
-        teardown === 0 && alive && server.listening && requests.length === 1,
+      unresponsiveTimedOutCancelPublishesVerifiedStop,
+      unresponsiveForceReapAfterVerifiedStopSucceeds,
+      unresponsiveStopUsesOneCancelRpc:
+        requests.filter((request) => request.operation === "cancel").length === 1,
     };
   } finally {
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => server.close(resolve));
     await manager.shutdown(false);
+    if (target && (await m.processIsAlive(target.pid, paneProcessToken).catch(() => false))) {
+      try {
+        process.kill(-target.pid, "SIGKILL");
+      } catch {}
+      await new Promise((resolve) => target.once("exit", resolve));
+    }
   }
 }
 
@@ -1276,6 +1328,17 @@ async function hungWatchProbe(m, root) {
       ...m.watchRunner.readWatch(watchFile),
       status: "running",
     });
+    const unreadBytes = "unread-after-unwatch\n";
+    await fs.appendFile(log, unreadBytes);
+    const watchBeforeGoalExit = m.watchRunner.readWatch(watchFile);
+    const outputBeforeGoalExit = await fs.readFile(log, "utf8");
+    let ownerCancelResult;
+    const publishResult = m.JobStore.prototype.publishResult;
+    m.JobStore.prototype.publishResult = async function (id, result) {
+      const published = await publishResult.call(this, id, result);
+      if (id === runner) ownerCancelResult = await this.readResult(id);
+      return published;
+    };
     const goals = m.delegatedGoalStore(group.owner),
       ref = { taskId: child.taskId, childId: child.childId, jobId: group.id, attempt: 1 };
     let goalResumeDispatches = 0;
@@ -1366,21 +1429,58 @@ async function hungWatchProbe(m, root) {
       () => manager.exitGoalWorker(group.owner, ref, entry.id),
     );
     await shutdownFlight;
+    m.JobStore.prototype.publishResult = publishResult;
     Object.assign(trace.at(-1), {
       shutdownCalls,
       workerAlive,
       runnerRecordExists: await jobStore.exists(jobStore.jobDir(runner)),
+      ownerCancelResult,
+      ownerCancelStatus: ownerCancelResult?.status,
+      watchBeforeGoalExit,
+      watchAfterGoalExit: m.watchRunner.readWatch(watchFile),
+      watchOffsetBefore: watchBeforeGoalExit.offset,
+      watchOffsetAfter: m.watchRunner.readWatch(watchFile).offset,
+      unreadBytesPreserved:
+        (await fs.readFile(log, "utf8")) === outputBeforeGoalExit &&
+        outputBeforeGoalExit.endsWith(unreadBytes),
+      stopMarkerRemains: await fs.access(watchFile + ".stop").then(
+        () => true,
+        () => false,
+      ),
       processEffects: effects
         .map((effect) => ({ ...effect, id: runnerLabel(effect.id) }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     });
-    const hungWatchGoalExitStopsRunnerButLeavesWatchRunning =
+    const settledWatch = m.watchRunner.readWatch(watchFile);
+    Object.assign(trace.at(-1), {
+      watchOffsetAfter: settledWatch.offset,
+      unreadBytesPreserved:
+        (await fs.readFile(log, "utf8")) === outputBeforeGoalExit &&
+        outputBeforeGoalExit.endsWith(unreadBytes),
+      stopMarkerRemains: await fs.access(watchFile + ".stop").then(
+        () => true,
+        () => false,
+      ),
+    });
+    const hungWatchGoalExitSettlesWatch =
       exit.accepted &&
       shutdownCalls === 1 &&
       !workerAlive &&
       !runnerAlive &&
       !(await jobStore.exists(jobStore.jobDir(runner))) &&
-      m.watchRunner.readWatch(watchFile).status === "running";
+      ownerCancelResult?.status === "cancelled" &&
+      settledWatch.status === "stopped" &&
+      settledWatch.offset === watchBeforeGoalExit.offset &&
+      settledWatch.sequence > watchBeforeGoalExit.sequence &&
+      settledWatch.events.some(
+        (event) => event.kind === "stopped" && event.reason === "session-shutdown",
+      ) &&
+      (await fs.readFile(log, "utf8")) === outputBeforeGoalExit &&
+      outputBeforeGoalExit.endsWith(unreadBytes) &&
+      !(await fs.access(watchFile + ".stop").then(
+        () => true,
+        () => false,
+      ));
     // Use the real dead-worker reap path. Only pane observation and the final tmux I/O are fake.
     const paneCommands = [];
     manager.tmux.reap = actualPaneReap;
@@ -1392,14 +1492,14 @@ async function hungWatchProbe(m, root) {
       reap(true),
     );
     const tombstone = await attempt(() => m.readPrivateJson(store.path("reaped.json")));
-    const hungWatchDeadForceReapSucceedsWithRunningWatch =
+    const hungWatchDeadForceReapSucceedsWithStoppedWatch =
       deadReap.accepted &&
       deadReap.value.details.group.children[0].reaped === true &&
       tombstone.accepted &&
       tombstone.value.workerEpoch === manifest.workerEpoch &&
       paneCommands.length === 1 &&
       paneCommands[0].args[0] === "if-shell" &&
-      m.watchRunner.readWatch(watchFile).status === "running";
+      m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       paneCommands,
       tombstonePublished: tombstone.accepted,
@@ -1430,7 +1530,7 @@ async function hungWatchProbe(m, root) {
       !goalResume.accepted &&
       goalResumeDispatches === 0 &&
       goals.load().entries.find((item) => item.id === entry.id)?.status === "cleared" &&
-      m.watchRunner.readWatch(watchFile).status === "running";
+      m.watchRunner.readWatch(watchFile).status === "stopped";
     Object.assign(trace.at(-1), {
       goalStatus: entry.status,
       resumeDispatches: goalResumeDispatches,
@@ -1532,8 +1632,24 @@ async function hungWatchProbe(m, root) {
         responsiveWatchReapSucceeds,
         watchSupervisorRecoverStartsReplacement,
         watchPostKillSupervisorContinuationPermitsReap,
-        hungWatchGoalExitStopsRunnerButLeavesWatchRunning,
-        hungWatchDeadForceReapSucceedsWithRunningWatch,
+        hungWatchGoalExitSettlesWatch,
+        hungWatchOwnerSettlementPreservesUnread:
+          hungWatchGoalExitSettlesWatch &&
+          settledWatch.offset === watchBeforeGoalExit.offset &&
+          settledWatch.pending === watchBeforeGoalExit.pending &&
+          settledWatch.droppedThrough === watchBeforeGoalExit.droppedThrough &&
+          (await fs.readFile(log, "utf8")) === outputBeforeGoalExit &&
+          outputBeforeGoalExit.endsWith(unreadBytes),
+        hungWatchOwnerSettlementHasCancellationEvidence:
+          hungWatchGoalExitSettlesWatch &&
+          ownerCancelResult?.status === "cancelled" &&
+          !runnerAlive &&
+          !(await jobStore.exists(jobStore.jobDir(runner))) &&
+          !(await fs.access(watchFile + ".stop").then(
+            () => true,
+            () => false,
+          )),
+        hungWatchDeadForceReapSucceedsWithStoppedWatch,
         hungWatchClearedGoalCannotResume,
         hungWatchNativeGoalResumeRejected,
         ordinaryResumeCanCarryOrphanWatchSession,

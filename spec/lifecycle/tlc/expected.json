@@ -8,8 +8,20 @@
   {
     "class": "hung-live-worker",
     "issue": 305,
-    "cause": "Cancel times out on the live worker. Public force reap refuses while it is busy.",
-    "trace": ["init", "launch", "prepare", "commit", "releaseGate", "firstPrompt", "hang"]
+    "cause": "A hung coordinator with a pending child cannot finish cleanup after direct stop.",
+    "trace": [
+      "init",
+      "create",
+      "startIntent",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "commitGoal",
+      "borrow",
+      "hang"
+    ]
   },
   {
     "class": "pending-descendant-control",
@@ -29,9 +41,9 @@
     ]
   },
   {
-    "class": "terminal-goal-orphan-watch",
-    "issue": 628,
-    "cause": "Terminal Goal exit and dead reap leave a Running watch with no resume route.",
+    "class": "owner-and-descendant-hung",
+    "issue": 640,
+    "cause": "Both coordinator and descendant hang. Neither owner can stop the other.",
     "trace": [
       "init",
       "create",
@@ -42,12 +54,10 @@
       "releaseGate",
       "firstPrompt",
       "commitGoal",
-      "startOwnedJob",
-      "output",
-      "watch",
-      "pause",
-      "clear",
-      "requestGoalExit"
+      "borrow",
+      "commitBorrower",
+      "hang",
+      "hang"
     ]
   },
   {

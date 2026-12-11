@@ -28,12 +28,24 @@ test("responsive daemon completion is a separate environment control that permit
   assert.equal(facts.responsiveWatchReapSucceeds, true);
 });
 
-test("actual Goal exit invokes shutdown cleanup but does not terminalize the hung watch", () => {
-  assert.equal(facts.hungWatchGoalExitStopsRunnerButLeavesWatchRunning, true);
+test("actual Goal exit settles its watch without consuming unread output", () => {
+  assert.equal(facts.hungWatchGoalExitSettlesWatch, true);
+  assert.equal(facts.hungWatchOwnerSettlementPreservesUnread, true);
+  assert.equal(facts.hungWatchOwnerSettlementHasCancellationEvidence, true);
   const shutdown = facts.hungWatchTrace.find((step) => step.shutdownCalls !== undefined);
   assert.equal(shutdown.shutdownCalls, 1);
+  assert.equal(shutdown.ownerCancelResult.status, "cancelled");
   assert.equal(shutdown.runnerRecordExists, false);
-  assert.equal(shutdown.watchStatus, "running");
+  assert.equal(shutdown.watchBeforeGoalExit.offset, shutdown.watchAfterGoalExit.offset);
+  assert.ok(shutdown.watchAfterGoalExit.sequence > shutdown.watchBeforeGoalExit.sequence);
+  assert.equal(shutdown.watchAfterGoalExit.status, "stopped");
+  assert.ok(
+    shutdown.watchAfterGoalExit.events.some(
+      (event) => event.kind === "stopped" && event.reason === "session-shutdown",
+    ),
+  );
+  assert.equal(shutdown.unreadBytesPreserved, true);
+  assert.equal(shutdown.stopMarkerRemains, false);
 });
 
 test("real supervisor recovery replaces the killed runner and responsive scan permits reap", () => {
@@ -47,11 +59,11 @@ test("real supervisor recovery replaces the killed runner and responsive scan pe
   assert.equal(recovery.watchStatus, "running");
 });
 
-test("actual dead-worker force reap succeeds without terminalizing its running watch", () => {
-  assert.equal(facts.hungWatchDeadForceReapSucceedsWithRunningWatch, true);
+test("actual dead-worker force reap succeeds after owner watch settlement", () => {
+  assert.equal(facts.hungWatchDeadForceReapSucceedsWithStoppedWatch, true);
   const dead = facts.hungWatchTrace.find((step) => step.tombstonePublished !== undefined);
   assert.equal(dead.accepted, true);
-  assert.equal(dead.watchStatus, "running");
+  assert.equal(dead.watchStatus, "stopped");
   assert.equal(dead.tombstonePublished, true);
   assert.equal(dead.deadJobCleanup, true);
 });
@@ -135,10 +147,10 @@ test("actual terminal eligibility suppresses an active Goal but permits its paus
   assert.equal(facts.terminalNoticeActiveGoalSuppressed, true);
 });
 
-test("public cancel loses RPC receipt and force reap refuses the still-running worker", () => {
-  assert.equal(facts.unresponsiveCancelLeavesRunning, true);
-  assert.equal(facts.unresponsiveForceReapRefusesBusy, true);
-  assert.equal(facts.unresponsiveForceReapDoesNotKill, true);
+test("timed-out direct-owner cancel proves the exact process stopped before reap", () => {
+  assert.equal(facts.unresponsiveTimedOutCancelPublishesVerifiedStop, true);
+  assert.equal(facts.unresponsiveForceReapAfterVerifiedStopSucceeds, true);
+  assert.equal(facts.unresponsiveStopUsesOneCancelRpc, true);
 });
 
 test("public cancel stops only the run and guarded reap separately exits the pane", () => {
