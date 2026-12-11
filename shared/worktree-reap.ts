@@ -8,6 +8,7 @@ import {
 import { initial, step, type Event } from "./worktree-reap-machine.ts";
 import {
   initial as initialPlan,
+  sameIdentity as sameReapIdentity,
   step as planStep,
   type State as PlanState,
   type Event as PlanEvent,
@@ -190,8 +191,48 @@ export async function reapOwnedWorktrees(
       });
     }
   }
+  if (plan.staleRootCandidate) {
+    const staleRoot = plan.staleRootCandidate;
+    try {
+      await serialized(staleRoot.ownerSessionId, staleRoot.taskId, async () => {
+        const latestBefore = (await ownedWorktrees(staleRoot.ownerSessionId)).find(
+          (row) => row.taskId === staleRoot.taskId,
+        );
+        const observer = maybeRequest
+          ? host
+          : ownedWorktreeReapHost(
+              ctx,
+              safety,
+              undefined,
+              undefined,
+              {
+                ownerSessionId: staleRoot.ownerSessionId,
+                taskId: staleRoot.taskId,
+                childId: staleRoot.childId,
+              },
+              request.descendants,
+              request.ownedSessionIds,
+            );
+        const inspection = await observer.inspectForReap(
+          staleRoot.taskId,
+          true,
+          staleRoot.ownerSessionId,
+        );
+        const latest = (await ownedWorktrees(staleRoot.ownerSessionId)).find(
+          (row) => row.taskId === staleRoot.taskId,
+        );
+        if (!latestBefore || !sameReapIdentity(staleRoot, latestBefore))
+          throw new Error("Stale-root registry identity changed before absence inspection");
+        dispatch({ type: "stale-root-inspection", record: staleRoot, latest, inspection });
+      });
+    } catch (error) {
+      dispatch({ type: "blocked", record: staleRoot, reason: String(error) });
+    }
+  }
   if (report().blocked.length) {
-    await collectRemaining(remainingCandidates);
+    await collectRemaining(
+      plan.phase === "planned" ? plan.remainingCandidates : remainingCandidates,
+    );
     throw reportError(report());
   }
   if (request.force) {
@@ -251,10 +292,6 @@ export async function reapOwnedWorktrees(
     await reconcile(true);
     if (report().blocked.length) throw reportError(report());
     return report();
-  }
-  if (report().blocked.length) {
-    await collectRemaining(remainingCandidates);
-    throw reportError(report());
   }
   const rootRecord = request.mergedRootPolicy
     ? selected.find(

@@ -215,5 +215,77 @@
     "replace": "event.owner === \"live\"",
     "adapters": ["job-cleanup"],
     "why": "A locked cleanup recheck cancels a job without positive owner-death proof."
+  },
+  {
+    "id": "allocated-pending-descendant-cancelled",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "        event.allocated ||",
+    "replace": "",
+    "adapters": ["auto-reap"],
+    "why": "Root cancellation can bypass the allocation fence and cancel an ambiguous worker."
+  },
+  {
+    "id": "waiting-notice-follows-artifact-path",
+    "file": "subagent/native-lifecycle-publication-machine.ts",
+    "find": "event.waitingSummary ?? \"\"",
+    "replace": "event.report ?? event.waitingSummary ?? \"\"",
+    "adapters": ["retained-control"],
+    "why": "A self-wake changes its report path and republishes an unchanged waiting summary."
+  },
+  {
+    "id": "old-outcome-remains-current-after-scope-amendment",
+    "file": "subagent/worker-turn-machine.ts",
+    "find": "        outcomeScopeRevision: undefined,",
+    "replace": "        outcomeScopeRevision: event.expectedRevision,",
+    "adapters": ["retained-control"],
+    "why": "A report from the prior acceptance revision still authorizes current delivery."
+  },
+  {
+    "id": "stale-root-reconciles-a-present-checkout",
+    "file": "shared/worktree-reap-plan-machine.ts",
+    "find": "    if (inspection.worktreeExists || inspection.registeredWorktree !== false)",
+    "replace": "    if (inspection.registeredWorktree !== false)",
+    "adapters": ["retained-control"],
+    "why": "A stale batch gains cleanup authority when the newer checkout reappears."
+  },
+  {
+    "id": "pruned-receipt-can-replay",
+    "file": "subagent/worker-turn-machine.ts",
+    "find": "    addPrunedReceipt(fence, oldest);",
+    "replace": "    void oldest;",
+    "adapters": ["retained-control"],
+    "why": "A pruned request ID can repeat its effect after reload."
+  },
+  {
+    "id": "pending-descendant-root-cancel-remains-blocked",
+    "file": "subagent/native-lifecycle-control-machine.ts",
+    "find": "cancelPending\", { ...state, childStatus: \"cancelled\" });",
+    "replace": "cancelPending\", { ...state, childStatus: \"pending\" });",
+    "adapters": ["retained-control"],
+    "why": "The root cannot cancel an exact unallocated Pending child after owner stop."
+  },
+  {
+    "id": "cleanup-generation-allocated-before-queue",
+    "file": "subagent/tui-worker-client.ts",
+    "find": "await previous.catch(() => undefined);",
+    "replace": "await Promise.resolve();",
+    "adapters": ["retained-control"],
+    "why": "Concurrent cleanup callers reserve the same worker generation."
+  },
+  {
+    "id": "offline-amendment-accepts-mismatched-audit",
+    "file": "subagent/acceptance-amendment-recovery-machine.ts",
+    "find": "exactAudit &&",
+    "replace": "evidence.identityMatches &&",
+    "adapters": ["retained-control"],
+    "why": "A dead worker with unchanged scope is mistaken for an applied amendment."
+  },
+  {
+    "id": "confirmation-retry-aborts-fresh-verification",
+    "file": "subagent/acceptance-amendment-recovery-machine.ts",
+    "find": "action === \"apply\"",
+    "replace": "true",
+    "adapters": ["retained-control"],
+    "why": "Confirming a committed amendment interrupts a newer verification run."
   }
 ]

@@ -231,14 +231,19 @@ All runs use a fixed seed, so a failure reproduces.
 which records each move and the values it picked. An adapter per area performs the same moves on the
 real code and compares the real state with the model after every step.
 
-| Adapter       | Real code it drives                                           |
-| ------------- | ------------------------------------------------------------- |
-| `worktrees`   | the worktree registry, reap and completion, on real git repos |
-| `goals`       | the saved Goal registry, with a scripted executor             |
-| `jobs`        | the background job store, manager and watch runner            |
-| `job-cleanup` | the worker job cleanup reducer's inventory and locked recheck |
-| `attempts`    | a real subagent manager with the test provider                |
-| `auto-reap`   | the native lifecycle reducer decision against model scenarios |
+| Adapter            | Real code it drives                                                          |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `worktrees`        | the worktree registry, reap and completion, on real git repos                |
+| `goals`            | the saved Goal registry, with a scripted executor                            |
+| `jobs`             | the background job store, manager and watch runner                           |
+| `job-cleanup`      | the worker job cleanup reducer's inventory and locked recheck                |
+| `attempts`         | a real subagent manager with the test provider                               |
+| `auto-reap`        | the native lifecycle reducer decision against model scenarios                |
+| `retained-control` | retained lifecycle reducers plus real worker cleanup client/server scenarios |
+
+The retained-control adapter replays each recorded state from `retained-control-scenarios.qnt`. Its
+`lastMove` labels select reducer transitions or protocol scenarios. It compares real reducer and
+client/server decisions with the model's state instead of maintaining an independent oracle.
 
 A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
 issue that explains it, or with `bug` for a bug that has no issue yet, or with `design` for a

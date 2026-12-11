@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TuiWorkerStore } from "./tui-worker-store.ts";
 import {
   stepWorkerTurn as step,
   initialWorkerTurnControl,
   initialWorkerState,
   workerTurnSealed,
+  workerReceiptWasPruned,
+  WORKER_RECEIPT_CAPACITY,
   type WorkerTurnState,
   type WorkerTurnEvent,
 } from "./worker-turn-machine.ts";
@@ -28,6 +34,7 @@ const request = (operation = "prompt", requestId = "one") =>
     groupId: "group",
     childId: "child",
     attempt: 2,
+    ...(["cancel", "exit", "prepare_reap"].includes(operation) ? { cleanupGeneration: 1 } : {}),
   }) as TuiWorkerRequest;
 const value = (receipt: string, operation = "prompt") =>
   ({
@@ -212,6 +219,208 @@ for (const flag of ["closing", "failed", "cancelInProgress", "preparingReap"] as
     refused(s, enqueue(), flag === "preparingReap" ? "sealed" : "unavailable");
   });
 }
+test("bounded receipt pruning fences exact evicted IDs and pins uncertain dispatch", () => {
+  const s = state();
+  s.durable.receipts = Object.fromEntries(
+    Array.from({ length: 4095 }, (_, i) => [
+      `model:old-${i}`,
+      { digest: `d${i}`, response: value("applied") },
+    ]),
+  );
+  s.durable.receipts["model:initial:child"] = {
+    digest: "initial",
+    response: undefined,
+  };
+  s.durable.receipts["model:unknown"] = { digest: "unknown" };
+  s.durable.receipts["model:last"] = { digest: "last", response: value("applied") };
+  assert.equal(Object.keys(s.durable.receipts).length, 4098);
+  const capacity = apply(s, { type: "capacity", mutation: true, operation: "prompt" });
+  Object.assign(s.durable, capacity.state.durable);
+  assert.equal(Object.keys(s.durable.receipts).length, 4095);
+  assert.equal(Object.hasOwn(s.durable.receipts, "model:initial:child"), true);
+  assert.equal(Object.hasOwn(s.durable.receipts, "model:unknown"), true);
+  assert.equal(workerReceiptWasPruned(s.durable, "model:old-0"), true);
+  const replay = step(s, {
+    type: "retry",
+    request: request("prompt", "old-0"),
+    key: "model:old-0",
+    digest: "d0",
+    lane: "dispatch",
+  });
+  assert.equal(replay.accepted, false);
+  assert.equal(replay.code, "stale");
+  assert.deepEqual(replay.state, s);
+  const inserted = apply(s, {
+    type: "receipt",
+    key: "model:new",
+    digest: "new",
+    response: value("applied"),
+  });
+  Object.assign(s.durable, inserted.state.durable);
+  assert.equal(Object.keys(s.durable.receipts).length, 4096);
+});
+test("a saturated replay fence cannot deny safe shutdown controls", () => {
+  const s = state();
+  s.durable.receiptFence = Buffer.alloc(64 * 1024, 0xff).toString("hex");
+  s.durable.receipts = Object.fromEntries(
+    Array.from({ length: WORKER_RECEIPT_CAPACITY }, (_, index) => [
+      `model:open-${index}`,
+      { digest: `d${index}` },
+    ]),
+  );
+  const ordinary = step(s, {
+    type: "retry",
+    request: request("prompt", "fenced"),
+    key: "model:fenced",
+    digest: "d",
+    lane: "dispatch",
+  });
+  assert.equal(ordinary.accepted, false);
+  for (const operation of ["status", "receipt", "events"])
+    assert.equal(
+      step(s, {
+        type: "retry",
+        request: request(operation, `inspect-${operation}`),
+        key: `model:inspect-${operation}`,
+        digest: "d",
+        lane: "dispatch",
+      }).accepted,
+      true,
+      `${operation} is not blocked by a saturated replay fence`,
+    );
+  for (const operation of ["cancel", "exit", "prepare_reap"]) {
+    const result = step(s, {
+      type: "retry",
+      request: request(operation, `fenced-${operation}`),
+      key: `model:fenced-${operation}`,
+      digest: "d",
+      lane: "dispatch",
+    });
+    assert.equal(result.accepted, true, `${operation} bypasses false-positive replay fence`);
+    const admission = step(s, { type: "capacity", mutation: true, operation });
+    assert.equal(admission.accepted, true, `${operation} remains admitted at full capacity`);
+  }
+});
+test("pruned receipt fences survive reload across thousands of hashes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-receipt-fence-"));
+  const s = state();
+  s.durable.receipts = Object.fromEntries(
+    Array.from({ length: WORKER_RECEIPT_CAPACITY }, (_, index) => [
+      `model:seed-${index}`,
+      { digest: `seed-${index}`, response: value("applied") },
+    ]),
+  );
+  for (let index = 0; index < 512; index++) {
+    const capacity = step(s, {
+      type: "capacity",
+      mutation: true,
+      operation: "compact",
+    });
+    assert.equal(capacity.accepted, true);
+    Object.assign(s.durable, capacity.state.durable);
+    const inserted = step(s, {
+      type: "receipt",
+      key: `model:new-${index}`,
+      digest: `new-${index}`,
+      response: value("applied"),
+    });
+    Object.assign(s.durable, inserted.state.durable);
+  }
+  const store = new TuiWorkerStore(directory, true);
+  store.writeState(s.durable);
+  const reloaded = store.readState(false);
+  for (let index = 0; index < 512; index++) {
+    const key = `model:seed-${index}`;
+    assert.equal(workerReceiptWasPruned(reloaded, key), true, key);
+    const replay = step(
+      { durable: reloaded, control: initialWorkerTurnControl() },
+      {
+        type: "retry",
+        request: request("prompt", `seed-${index}`),
+        key,
+        digest: `seed-${index}`,
+        lane: "dispatch",
+      },
+    );
+    assert.equal(replay.accepted, false, `replayed ID ${index} must be fenced`);
+  }
+  assert.equal(workerReceiptWasPruned(reloaded, "model:seed-512"), false);
+  assert.equal(workerReceiptWasPruned(reloaded, "model:new-511"), false);
+  await rm(directory, { recursive: true, force: true });
+});
+test(
+  "cleanup request generations preserve digest binding while bypassing a saturated " + "fence",
+  () => {
+    const s = state();
+    s.durable.receiptFence = Buffer.alloc(64 * 1024, 0xff).toString("hex");
+    const firstRequest = request("cancel", "cancel-generation-1");
+    const first = step(s, {
+      type: "retry",
+      request: firstRequest,
+      key: "model:cancel-generation-1",
+      digest: "first-digest",
+      lane: "dispatch",
+    });
+    assert.equal(first.accepted, true);
+    const savedFirst = step(first.state, {
+      type: "receipt",
+      operation: "cancel",
+      generation: 1,
+      key: "model:cancel-generation-1",
+      digest: "first-digest",
+      response: value("applied", "cancel"),
+    });
+    assert.equal(savedFirst.accepted, true);
+    const secondRequest = { ...request("cancel", "cancel-generation-2"), cleanupGeneration: 2 };
+    const second = step(savedFirst.state, {
+      type: "retry",
+      request: secondRequest,
+      key: "model:cancel-generation-2",
+      digest: "second-digest",
+      lane: "dispatch",
+    });
+    assert.equal(second.accepted, true);
+    const savedSecond = step(second.state, {
+      type: "receipt",
+      operation: "cancel",
+      generation: 2,
+      key: "model:cancel-generation-2",
+      digest: "second-digest",
+      response: value("applied", "cancel"),
+    });
+    assert.equal(savedSecond.accepted, true);
+    const oldReplay = step(savedSecond.state, {
+      type: "retry",
+      request: firstRequest,
+      key: "model:cancel-generation-1",
+      digest: "first-digest",
+      lane: "dispatch",
+    });
+    assert.equal(oldReplay.accepted, false);
+    assert.equal(oldReplay.code, "stale");
+    const changedLatestPayload = step(savedSecond.state, {
+      type: "retry",
+      request: secondRequest,
+      key: "model:cancel-generation-2",
+      digest: "altered-digest",
+      lane: "dispatch",
+    });
+    assert.equal(changedLatestPayload.accepted, false);
+    assert.equal(changedLatestPayload.code, "invalid");
+    const next = step(savedSecond.state, {
+      type: "retry",
+      request: { ...request("cancel", "cancel-generation-3"), cleanupGeneration: 3 },
+      key: "model:cancel-generation-3",
+      digest: "third-digest",
+      lane: "dispatch",
+    });
+    assert.equal(
+      next.accepted,
+      true,
+      "new cleanup generation is admitted despite filter saturation",
+    );
+  },
+);
 test("enqueue refuses seal, lost authority and receipt exhaustion", () => {
   const s = state();
   s.durable.sealed = true;
@@ -264,6 +473,73 @@ test("Goal admission distinguishes unavailable, inactive and foreign evidence", 
       "unavailable",
     );
 });
+test("acceptance amendment intent recovers once or confirms only the matching audit", () => {
+  const s = state();
+  s.durable.acceptanceScope = {
+    revision: 1,
+    criteria: ["criterion", "drop"],
+    audit: [],
+  };
+  const amend = {
+    ...request("amend_acceptance", "acceptance-amend:child:2"),
+    expectedRevision: 1,
+    revision: 2,
+    criteria: ["criterion"],
+    reason: "Parent narrowed scope",
+  } as TuiWorkerRequest;
+  const key = `model:${amend.requestId}`;
+  const intent = step(s, {
+    type: "receipt",
+    key,
+    digest: "amend-digest",
+    operation: "amend_acceptance",
+  });
+  assert.equal(intent.accepted, true);
+  const pending = step(intent.state, {
+    type: "retry",
+    request: amend,
+    key,
+    digest: "amend-digest",
+    lane: "dispatch",
+    now: "2026-01-01T00:00:00.000Z",
+  });
+  assert.equal(pending.accepted, true);
+  assert.equal(pending.effects[0]?.type, "recover-amendment");
+  assert.equal((pending.effects[0] as any).action, "apply");
+  const applied = step(intent.state, {
+    type: "amend-acceptance",
+    expectedRevision: 1,
+    revision: 2,
+    criteria: amend.criteria,
+    reason: amend.reason,
+    at: "2026-01-01T00:00:00.000Z",
+    ownerSessionId: amend.ownerSessionId,
+    attempt: amend.attempt,
+    workerEpoch: amend.workerEpoch,
+    requestId: amend.requestId,
+  });
+  assert.equal(applied.accepted, true);
+  const confirmed = step(applied.state, {
+    type: "retry",
+    request: amend,
+    key,
+    digest: "amend-digest",
+    lane: "dispatch",
+  });
+  assert.equal(confirmed.accepted, true);
+  assert.equal((confirmed.effects[0] as any).action, "confirm");
+  const staleAudit = structuredClone(applied.state);
+  staleAudit.durable.acceptanceScope!.audit[0].requestId = "other-amendment";
+  const refusedRecovery = step(staleAudit, {
+    type: "retry",
+    request: amend,
+    key,
+    digest: "amend-digest",
+    lane: "dispatch",
+  });
+  assert.equal(refusedRecovery.accepted, false);
+  assert.equal(refusedRecovery.code, "stale");
+});
 test("receipt intent and terminal completion are immutable", () => {
   const s = apply(state(), { type: "receipt", key: "key", digest: "d" }).state;
   assert.deepEqual(s.durable.receipts.key, { digest: "d", response: undefined });
@@ -303,7 +579,9 @@ test("operation completion chooses accepted prompts and applied controls", () =>
         digest: "d",
         data,
       });
-      const reply = result.state.durable.receipts.key.response!;
+      const reply = ["cancel", "exit"].includes(operation)
+        ? result.state.durable.cleanupReceipts?.[operation as "cancel" | "exit"]?.response!
+        : result.state.durable.receipts.key.response!;
       assert.equal(
         reply.receipt,
         ["prompt", "user_prompt"].includes(operation) ? "accepted" : "applied",
@@ -866,7 +1144,7 @@ test("reap reservation, seal, rollback and failed-publication quarantine", () =>
   s = apply(s, event).state;
   assert.equal(workerTurnSealed(s), true);
   assert.deepEqual(s.durable.jobCleanup, { workerEpoch: "worker", artifact: "/external/cleanup" });
-  assert.equal(s.durable.receipts.reap.response?.ok, true);
+  assert.equal(s.durable.cleanupReceipts?.prepare_reap?.response?.ok, true);
   assert.equal(
     apply(s, { ...event, reservation: "other" }).state.durable.reapReservation,
     "reservation",
@@ -875,7 +1153,7 @@ test("reap reservation, seal, rollback and failed-publication quarantine", () =>
   assert.equal(rollback.durable.sealed, false);
   assert.equal(rollback.durable.reapReservation, undefined);
   assert.equal(rollback.durable.jobCleanup, undefined);
-  assert.equal(rollback.durable.receipts.reap, undefined);
+  assert.equal(rollback.durable.cleanupReceipts?.prepare_reap?.response?.ok, true);
   const failed = apply(s, { type: "failed" }).state;
   assert.deepEqual(apply(failed, { type: "reap-failed", key: "reap" }).state, failed);
   assert.equal(apply(s, { type: "reap-release" }).state.control.preparingReap, false);

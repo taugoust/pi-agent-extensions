@@ -282,6 +282,67 @@ test("authenticated idle coordinator can reap its own current root checkout", as
       process.chdir(originalCwd);
     }
   }));
+test(
+  "stale batch root reconciles only after real checkout and Git registration " + "absence",
+  async () =>
+    fixture(async (_root, records) => {
+      const stale = records[0];
+      const next = { ...stale, childId: childId("f"), released: true };
+      await git(["worktree", "remove", stale.path], stale.repo);
+      await saveOwnedWorktree(next);
+      const request = {
+        actorSessionId: stale.ownerSessionId,
+        root: {
+          ownerSessionId: stale.ownerSessionId,
+          taskId: stale.taskId,
+          childId: stale.childId,
+        },
+        descendants: records.slice(1, 3).map((record) => ({
+          ownerSessionId: record.ownerSessionId,
+          taskId: record.taskId,
+          childId: record.childId,
+          reaped: true,
+        })),
+        ownedSessionIds: [
+          stale.ownerSessionId,
+          records[1].ownerSessionId,
+          records[2].ownerSessionId,
+        ],
+        context: {
+          cwd: stale.repo,
+          isIdle: () => true,
+          hasPendingMessages: () => false,
+          safety: async () => ({ active: false, retained: false }),
+        },
+      };
+      const report = await reapOwnedWorktrees(request);
+      assert.deepEqual(
+        new Set(report.removed),
+        new Set(records.slice(1, 3).map((row) => row.path)),
+      );
+      assert.equal(report.blocked.length, 0);
+      assert.equal(
+        report.removed.includes(stale.path),
+        false,
+        "stale manifest never removes newer root",
+      );
+      const current = (await ownedWorktrees(stale.ownerSessionId)).find(
+        (record) => record.taskId === stale.taskId,
+      );
+      assert.equal(current.childId, next.childId);
+      assert.equal(current.reap, undefined, "newer root record remains untouched");
+      assert.equal(
+        await fs.stat(stale.path).then(
+          () => true,
+          () => false,
+        ),
+        false,
+      );
+      const trees = await git(["worktree", "list", "--porcelain"], stale.repo);
+      assert.equal(trees.includes(stale.path), false);
+    }),
+);
+
 test("merged proof host denies owners outside authenticated reap scope", async () =>
   fixture(async (_root, records) => {
     const request = req(records);

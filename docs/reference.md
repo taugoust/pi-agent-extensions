@@ -1050,6 +1050,17 @@ filesystem, process, network, and descendant enforcement.
 }
 
 {
+  "operation": "amend_acceptance",
+  "job_id": "subagent-job-...",
+  "child_id": "subagent-child-...",
+  "attempt": 2,
+  "worker_epoch": "...",
+  "acceptance_revision": 1,
+  "acceptance": ["Keep the remaining check"],
+  "reason": "The parent narrowed the task scope"
+}
+
+{
   "mode": "draft",
   "task": "Implement and commit the change in an isolated VM"
 }
@@ -1071,6 +1082,7 @@ disposition. Never combine an operation with launch options (`task`, `tasks`, `c
 | `profiles`                              | `agentScope?` (`user`, `project`, `both`)                                                                                                |
 | `resume`                                | `task_id`, `message?`, `compact?`                                                                                                        |
 | `recover_initial`                       | `action` (`inspect` or `reconcile`), `child_id`, `attempt`, `worker_epoch`, `job_id?`                                                    |
+| `amend_acceptance`                      | `child_id`, `attempt`, `worker_epoch`, `acceptance_revision`, `acceptance`, `reason`, `job_id?`                                          |
 | `prompt`                                | `child_id`, `message`, `job_id?`, `control_mode?`, `wait_for_response?`                                                                  |
 | `list`, `tasks`                         | `limit?` (1–50)                                                                                                                          |
 | `status`, `output`, `cancel`, `promote` | `job_id`                                                                                                                                 |
@@ -1089,11 +1101,20 @@ trust/precedence, narrowing-only tool overrides and examples.
 
 For `prompt`, optional `job_id` is a checked assertion that the child belongs to that group, not a
 second target. Unknown, foreign, or mismatched identities fail before delivery; omitting it retains
-child-only control. A rejected control call never relaunches the task. `recover_initial` inspects an
-exact retained worker receipt and process evidence. `reconcile` only records a proven dispatch or a
-proven not-dispatched receipt after process death. Queued, unknown, missing and stale-epoch evidence
-keep the delivery fence. It never resends the initial prompt. Inspect the same child, attempt and
-worker epoch again after uncertainty clears before resuming.
+child-only control. A rejected control call never relaunches the task. Root cancellation can also
+mark an exact unallocated Pending descendant cancelled after its owner is proven stopped. It does
+not require a worker manifest or RPC because no worker exists. Allocated, launching or ambiguous
+children still use the existing guarded cancellation path. `recover_initial` inspects the exact
+retained worker receipt and process evidence. `reconcile` only records a proven dispatch or a proven
+not-dispatched receipt after process death. Queued, unknown, missing and stale-epoch evidence keep
+the delivery fence. It never resends the initial prompt. Inspect the same child/attempt/worker epoch
+again after uncertainty clears before resuming.
+
+`amend_acceptance` is a parent-only scope change for the exact live worker attempt. It requires the
+current acceptance revision, a non-empty subset of the existing criteria, and a reason. The reason,
+prior scope and new scope are retained in the parent record. Amendment advances the worker revision,
+invalidate old outcome evidence and interrupts old verification. Fresh outcomes and configured
+verification are still required. A worker cannot waive its own criteria or runtime gates.
 
 Native workers can call `notify_parent({message, requires_guidance?})` without ending their task.
 Routine findings are retained outside model context; explicit guidance requests receive bounded,
@@ -1232,15 +1253,23 @@ persisted `queued` receipt before serialized control operations finish. This con
 Later dispatch failures surface through existing worker notifications. Internal callers can inspect
 the authenticated read-only receipt lookup. Queued work is never replayed automatically after
 reload. `steer` (the default) queues delivery at the next turn boundary; `follow_up` queues delivery
-after current work. `interrupt` first clears queued continuations and waits for the current run to
-abort, then submits the replacement. Native worker interrupts allow up to five seconds for confirmed
-idle and recheck local command authority before replacement. If cancellation was requested but the
-replacement was not dispatched, `interrupt_incomplete` retains that partial result: same-request-ID
-retries return the receipt without repeating cancellation or sending. Inspect worker state before
-explicitly retrying with a new request (the model tool creates a new request ID per prompt). Lost
-dispatch/persistence remains ambiguous, not a side-effect-free busy refusal. Use
-status/output/result or `yield` snapshots to supervise subsequent work. Foreground wait behavior is
-unchanged; background snapshots return immediately and leave workers running.
+after current work. Worker receipts retain a bounded replay window. Pruned request IDs are kept in a
+conservative fixed-size fence, so a false positive may reject a new mutation rather than risk
+replaying an old one. Read-only status and receipt inspection remain available. Cancel, exit and
+prepare-reap use reserved, per-operation generation receipts and remain admitted at ordinary receipt
+capacity. Stale cleanup generations are rejected, and an interrupted prepare-reap remains
+inspectable instead of being silently replayed. New clients negotiate generation support. The
+worker's returned generation-bearing `requestId` is the retry identity; clients must reuse it rather
+than an unversioned base ID. Legacy clients can still send distinct unversioned cleanup IDs;
+replay-fence false positives fail closed. `interrupt` first clears queued continuations and waits
+for the current run to abort, then submits the replacement. Native worker interrupts allow up to
+five seconds for confirmed idle and recheck local command authority before replacement. If
+cancellation was requested but the replacement was not dispatched, `interrupt_incomplete` retains
+that partial result: same-request-ID retries return the receipt without repeating cancellation or
+sending. Inspect worker state before explicitly retrying with a new request (the model tool creates
+a new request ID per prompt). Lost dispatch/persistence remains ambiguous, not a side-effect-free
+busy refusal. Use status/output/result or `yield` snapshots to supervise subsequent work. Foreground
+wait behavior is unchanged; background snapshots return immediately and leave workers running.
 
 Set `wait_for_response: true` only for a deliberately synchronous conversation: that waits through
 the child's next logical `agent_settled` boundary, potentially its entire long-running task, with a

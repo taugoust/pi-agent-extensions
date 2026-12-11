@@ -48,6 +48,7 @@ type TuiWorkerManifestBase = {
   launchMode?: "guard-only" | "none";
   foregroundOwner?: { pid: number; token: string };
   acceptance?: string[];
+  acceptanceRevision?: number;
   verification?: import("../subagent/acceptance.ts").VerificationGate[];
   tools?: string[];
   /** Trusted profile policy; absent in legacy manifests and therefore false. */
@@ -160,16 +161,23 @@ export type TuiWorkerOperation =
     }
   /** Parent-panel user input; not exposed in model tool parameters. */
   | { operation: "user_prompt"; message: string }
-  | { operation: "cancel"; idleOnly?: true }
+  | { operation: "cancel"; idleOnly?: true; cleanupGeneration?: number }
   | { operation: "compact" }
   | { operation: "verify" }
+  | {
+      operation: "amend_acceptance";
+      expectedRevision: number;
+      revision: number;
+      criteria: string[];
+      reason: string;
+    }
   /** Ends an idle worker's process without reaping it. Its records stay for resume and reap. */
-  | { operation: "exit" }
+  | { operation: "exit"; cleanupGeneration?: number }
   | { operation: "jobs"; params: TuiWorkerJobParams }
   // prepare_reap reserves input while the child controller preserves/cleans
   // owned terminal jobs, then seals the boundary before a launcher removes the
   // verified pane. It must reject a busy child; cancel is never implicit.
-  | { operation: "prepare_reap"; force?: boolean; reason?: string }
+  | { operation: "prepare_reap"; force?: boolean; reason?: string; cleanupGeneration?: number }
   | { operation: "promote"; placement: TuiWorkerPlacement }
   /** A restarted owner hands a live worker a fresh guidance socket and token. */
   | { operation: "rebind_guidance"; binding: GuidanceBinding }
@@ -321,6 +329,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     cancel: [],
     compact: [],
     verify: [],
+    amend_acceptance: ["expectedRevision", "revision", "criteria", "reason"],
     exit: [],
     jobs: ["params"],
     prepare_reap: [],
@@ -333,12 +342,14 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
   if (!Object.hasOwn(fields, operation)) throw new Error("Unknown worker operation");
   const optionalFields =
     operation === "prepare_reap"
-      ? ["force", "reason"].filter((key) => Object.hasOwn(data, key))
-      : operation === "cancel" && data.idleOnly === true
-        ? ["idleOnly"]
-        : operation === "prompt" && Object.hasOwn(data, "acknowledgment")
-          ? ["acknowledgment"]
-          : [];
+      ? ["force", "reason", "cleanupGeneration"].filter((key) => Object.hasOwn(data, key))
+      : operation === "cancel"
+        ? ["idleOnly", "cleanupGeneration"].filter((key) => Object.hasOwn(data, key))
+        : operation === "exit" && Object.hasOwn(data, "cleanupGeneration")
+          ? ["cleanupGeneration"]
+          : operation === "prompt" && Object.hasOwn(data, "acknowledgment")
+            ? ["acknowledgment"]
+            : [];
   exactKeys(data, [
     ...base,
     ...fields[operation].filter((key) => !optionalFields.includes(key)),
@@ -357,6 +368,12 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
     attempt: integer(data.attempt, 1),
     workerEpoch: text(data.workerEpoch, 64, /^[a-f0-9]{32}$/),
   };
+  if (
+    data.cleanupGeneration !== undefined &&
+    ["cancel", "exit", "prepare_reap"].includes(operation) &&
+    !new RegExp(`^cleanup-${operation}-[1-9][0-9]*:[a-f0-9]{24}$`).test(identity.requestId)
+  )
+    throw new Error("Cleanup generation must be bound to its request identity");
   switch (operation) {
     case "capabilities":
     case "status":
@@ -416,6 +433,7 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
       return { ...identity, operation, interactionId, answer };
     }
     case "prepare_reap": {
+      if (data.cleanupGeneration !== undefined) integer(data.cleanupGeneration, 1);
       if (data.force !== undefined && typeof data.force !== "boolean")
         throw new Error("force must be boolean");
       if (data.reason !== undefined) text(data.reason, 1000);
@@ -428,16 +446,63 @@ export function parseTuiWorkerRequest(value: unknown): TuiWorkerRequest {
         operation,
         ...(data.force !== undefined ? { force: data.force } : {}),
         ...(data.force === true ? { reason: String(data.reason) } : {}),
+        ...(data.cleanupGeneration === undefined
+          ? {}
+          : { cleanupGeneration: integer(data.cleanupGeneration, 1) }),
       };
     }
+    case "amend_acceptance": {
+      const criteria = data.criteria;
+      if (
+        !Number.isSafeInteger(data.expectedRevision) ||
+        (data.expectedRevision as number) < 1 ||
+        !Number.isSafeInteger(data.revision) ||
+        data.revision !== (data.expectedRevision as number) + 1 ||
+        !Array.isArray(criteria) ||
+        criteria.length < 1 ||
+        criteria.length > 16 ||
+        criteria.some(
+          (criterion) =>
+            typeof criterion !== "string" ||
+            !criterion.trim() ||
+            Buffer.byteLength(criterion) > 500,
+        ) ||
+        new Set(criteria).size !== criteria.length
+      )
+        throw new Error("Invalid acceptance amendment revision or criteria");
+      const reason = text(data.reason, 1000);
+      if (!reason.trim()) throw new Error("Acceptance amendment requires a reason");
+      return {
+        ...identity,
+        operation,
+        expectedRevision: data.expectedRevision as number,
+        revision: data.revision as number,
+        criteria: [...criteria] as string[],
+        reason,
+      };
+    }
+    case "exit":
+      return {
+        ...identity,
+        operation,
+        ...(data.cleanupGeneration === undefined
+          ? {}
+          : { cleanupGeneration: integer(data.cleanupGeneration, 1) }),
+      };
     case "compact":
     case "verify":
-    case "exit":
       return { ...identity, operation };
     case "cancel":
       if (data.idleOnly !== undefined && data.idleOnly !== true)
         throw new Error("idleOnly must be true when provided");
-      return { ...identity, operation, ...(data.idleOnly ? { idleOnly: true } : {}) };
+      return {
+        ...identity,
+        operation,
+        ...(data.idleOnly ? { idleOnly: true } : {}),
+        ...(data.cleanupGeneration === undefined
+          ? {}
+          : { cleanupGeneration: integer(data.cleanupGeneration, 1) }),
+      };
     default:
       throw new Error("Unknown worker operation");
   }
@@ -496,6 +561,7 @@ export function publicTuiWorkerManifest(
         }
       : { panePid: manifest.panePid, paneProcessToken: manifest.paneProcessToken }),
     tools: manifest.tools,
+    acceptanceRevision: manifest.acceptanceRevision ?? 1,
     cleanupWorktreesOnReap: manifest.cleanupWorktreesOnReap === true,
     automaticWorktrees: manifest.automaticWorktrees === true,
     ...(manifest.worktreeIdentity ? { worktreeIdentity: manifest.worktreeIdentity } : {}),

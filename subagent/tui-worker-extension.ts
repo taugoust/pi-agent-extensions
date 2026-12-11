@@ -843,11 +843,20 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
           if (!alive) {
             await ctx.abort();
             if (!ctx.isIdle()) return;
-            const reap = await callTuiWorker(
-              current,
-              { operation: "prepare_reap" },
-              { requestId: `owner-loss:${current.workerEpoch}`, timeoutMs: 30_000 },
-            );
+            const operation = { operation: "prepare_reap" as const };
+            const logicalRequestId = `owner-loss:${current.workerEpoch}`;
+            const requestId =
+              store.readOwnerLossRequest(current.workerEpoch, logicalRequestId) ?? logicalRequestId;
+            const reap = await callTuiWorker(current, operation, {
+              requestId,
+              timeoutMs: 30_000,
+              onRequestId: (canonicalRequestId) =>
+                store.writeOwnerLossRequest(
+                  current.workerEpoch,
+                  logicalRequestId,
+                  canonicalRequestId,
+                ),
+            });
             // Keep the child controller alive; never orphan unknown local jobs.
             if (!reap.ok) return;
           }
@@ -1298,7 +1307,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       )
         throw new Error("Assigned Goal delivery requires its verified goal_complete receipt");
       const report = normalizeOutcomeReport(params);
-      const outcome = validateTaskOutcome(report, worker.manifest.acceptance ?? []);
+      const outcome = validateTaskOutcome(report, worker.getAcceptanceCriteria());
       await worker.outcome(outcome, signal);
       const verification =
         outcome.state === "delivered" && worker.manifest.verification?.length

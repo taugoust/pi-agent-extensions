@@ -438,6 +438,7 @@ export type TuiWorkerLaunch = {
   routingEnvironment?: Record<string, string>;
   systemPrompt?: string;
   acceptance?: string[];
+  acceptanceRevision?: number;
   verification?: import("./acceptance.ts").VerificationGate[];
   cleanupWorktreesOnReap?: boolean;
   automaticWorktrees?: boolean;
@@ -1128,6 +1129,7 @@ export class TuiWorkerTmux {
       execution: "tmux",
       launchMode: input.launchMode,
       acceptance: input.acceptance ?? [],
+      acceptanceRevision: input.acceptanceRevision ?? 1,
       verification: input.verification,
       tools: input.tools,
       ...(input.assignedGoal ? { assignedGoal: input.assignedGoal } : {}),
@@ -1875,21 +1877,13 @@ export class TuiWorkerTmux {
             "Preserve the pane and recover a current child-local controller with verified " +
             "job/subagent cleanup before reaping. No pane was killed",
         );
-      const response = await callTuiWorker(
-        manifest,
-        {
-          operation: "prepare_reap",
-          ...(options.force ? { force: true, reason: options.reason! } : {}),
-        },
-        {
-          requestId: `reap:${manifest.workerEpoch}:${
-            options.force
-              ? createHash("sha256").update(options.reason!).digest("hex").slice(0, 12)
-              : "verify"
-          }`,
-          timeoutMs: prepareReapBudget(manifest),
-        },
-      );
+      const reapOperation = {
+        operation: "prepare_reap" as const,
+        ...(options.force ? { force: true, reason: options.reason! } : {}),
+      };
+      const response = await callTuiWorker(manifest, reapOperation, {
+        timeoutMs: prepareReapBudget(manifest),
+      });
       if (!response.ok)
         throw new Error(`Worker reap rejected: ${response.code}: ${response.message}`);
       const deadline = Date.now() + timeoutMs;

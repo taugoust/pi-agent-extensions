@@ -1,5 +1,5 @@
 import net from "node:net";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { processIsAlive } from "./process-identity.ts";
@@ -13,14 +13,45 @@ import type {
   TuiWorkerResponse,
 } from "../shared/tui-worker-protocol.ts";
 
+function cleanupGeneration(
+  manifest: TuiWorkerManifest,
+  operation: "cancel" | "exit" | "prepare_reap",
+): number {
+  const state = new TuiWorkerStore(dirname(manifest.sessionFile)).readState(false);
+  return (state.cleanupSequences?.[operation] ?? 0) + 1;
+}
 export function workerRequest(
   manifest: TuiWorkerManifest,
   operation: TuiWorkerOperation,
   requestId = randomBytes(16).toString("hex"),
+  cleanupGenerationSupported = true,
 ) {
-  return parseTuiWorkerRequest({
+  const existingCleanupId =
+    /^cleanup-(cancel|exit|prepare_reap)-([1-9][0-9]*):([a-f0-9]{24})$/.exec(requestId);
+  const cleanupOperation = ["cancel", "exit", "prepare_reap"].includes(operation.operation)
+    ? (operation.operation as "cancel" | "exit" | "prepare_reap")
+    : undefined;
+  const requestedGeneration = (operation as { cleanupGeneration?: number }).cleanupGeneration;
+  const useGeneration = cleanupOperation !== undefined && cleanupGenerationSupported;
+  if (existingCleanupId && existingCleanupId[1] !== cleanupOperation)
+    throw new Error("Cleanup request ID belongs to another operation");
+  const generation = useGeneration
+    ? existingCleanupId?.[2] !== undefined
+      ? Number(existingCleanupId[2])
+      : (requestedGeneration ?? cleanupGeneration(manifest, cleanupOperation!))
+    : undefined;
+  const actualRequestId = useGeneration
+    ? existingCleanupId
+      ? requestId
+      : `cleanup-${cleanupOperation}-${generation}:${createHash("sha256")
+          .update(`${cleanupOperation}\\0${requestId}`)
+          .digest("hex")
+          .slice(0, 24)}`
+    : requestId;
+  const selected = useGeneration ? { ...operation, cleanupGeneration: generation } : operation;
+  const parsed = parseTuiWorkerRequest({
     protocol: 1,
-    requestId,
+    requestId: actualRequestId,
     token: manifest.controlToken,
     ownerSessionId: manifest.ownerSessionId,
     taskId: manifest.taskId,
@@ -29,23 +60,83 @@ export function workerRequest(
     childId: manifest.childId,
     attempt: manifest.attempt,
     workerEpoch: manifest.workerEpoch,
-    ...operation,
+    ...selected,
   });
+  if (cleanupOperation && !useGeneration)
+    delete (parsed as { cleanupGeneration?: number }).cleanupGeneration;
+  return parsed;
 }
 
-/** A lost response never retries a mutation implicitly. Retry with the same ID. */
+/** A lost response never retries. Cleanup retries must reuse the generation-bearing response ID. */
+type WorkerCallOptions = {
+  requestId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  enqueueAck?: boolean;
+  /** Persist the canonical request ID before any cleanup request is sent. */
+  onRequestId?: (requestId: string) => void;
+};
+const cleanupCallQueues = new Map<string, Promise<void>>();
 export async function callTuiWorker(
   manifest: TuiWorkerManifest,
   operation: TuiWorkerOperation,
-  options: {
-    requestId?: string;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    enqueueAck?: boolean;
-  } = {},
+  options: WorkerCallOptions = {},
+): Promise<TuiWorkerResponse> {
+  if (!["cancel", "exit", "prepare_reap"].includes(operation.operation))
+    return await callTuiWorkerUnserialized(manifest, operation, options);
+  const key = `${manifest.controlSocket}\0${operation.operation}`;
+  const previous = cleanupCallQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => (release = resolve));
+  cleanupCallQueues.set(key, current);
+  await previous.catch(() => undefined);
+  try {
+    return await callTuiWorkerUnserialized(manifest, operation, options);
+  } finally {
+    release();
+    if (cleanupCallQueues.get(key) === current) cleanupCallQueues.delete(key);
+  }
+}
+async function callTuiWorkerUnserialized(
+  manifest: TuiWorkerManifest,
+  operation: TuiWorkerOperation,
+  options: WorkerCallOptions = {},
 ): Promise<TuiWorkerResponse> {
   const requestId = options.requestId ?? randomBytes(16).toString("hex");
   let selectedOperation = operation;
+  const isCleanupOperation = ["cancel", "exit", "prepare_reap"].includes(operation.operation);
+  const expectedCleanupId = isCleanupOperation
+    ? new RegExp(`^cleanup-${operation.operation}-[1-9][0-9]*:[a-f0-9]{24}$`).test(
+        options.requestId ?? "",
+      )
+    : false;
+  if (isCleanupOperation && options.requestId?.startsWith("cleanup-") && !expectedCleanupId)
+    throw new Error("Cleanup requestId is not bound to this operation");
+  let cleanupGenerationSupported = expectedCleanupId;
+  if (isCleanupOperation && !expectedCleanupId) {
+    try {
+      const capabilities = await exchangeTuiWorker(
+        manifest.controlSocket,
+        workerRequest(manifest, { operation: "capabilities" }),
+        manifest.workerEpoch,
+        { ...options, timeoutMs: Math.min(options.timeoutMs ?? 10_000, 1000) },
+      );
+      if (!capabilities.ok) {
+        if (capabilities.code === "unauthorized") return { ...capabilities, requestId };
+        throw new Error(`Cleanup capability inspection failed: ${capabilities.code}`);
+      }
+      cleanupGenerationSupported =
+        (
+          capabilities.data as
+            | { capabilities?: { cleanupReceiptGenerations?: unknown } }
+            | undefined
+        )?.capabilities?.cleanupReceiptGenerations === true;
+    } catch (error) {
+      if (options.signal?.aborted) throw options.signal.reason ?? new Error("Cleanup cancelled");
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Cleanup capability inspection failed. ${detail}`);
+    }
+  }
   if (options.enqueueAck && operation.operation === "prompt") {
     try {
       const capabilities = await exchangeTuiWorker(
@@ -67,7 +158,8 @@ export async function callTuiWorker(
       // Capability discovery is read-only. Send the original mutation once for old workers.
     }
   }
-  const request = workerRequest(manifest, selectedOperation, requestId);
+  const request = workerRequest(manifest, selectedOperation, requestId, cleanupGenerationSupported);
+  if (isCleanupOperation) options.onRequestId?.(request.requestId);
   try {
     return await exchangeTuiWorker(manifest.controlSocket, request, manifest.workerEpoch, {
       ...options,

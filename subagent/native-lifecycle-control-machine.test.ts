@@ -87,6 +87,38 @@ test("cancellation chooses exactly one child path with pending taking precedence
       }
 });
 
+test("root cancellation is limited to the exact stopped owner's unallocated Pending child", () => {
+  const pending = {
+    type: "cancelPendingDescendant" as const,
+    exactGroup: true,
+    exactChild: true,
+    ownerCannotSchedule: true,
+    pending: true,
+    allocated: false,
+    hasManifest: false,
+    launchAmbiguous: false,
+    reaped: false,
+  };
+  assert.deepEqual(step({ childStatus: "pending" }, pending), {
+    accepted: true,
+    decision: "cancelPending",
+    state: { childStatus: "cancelled" },
+  });
+  for (const patch of [
+    { exactGroup: false },
+    { exactChild: false },
+    { ownerCannotSchedule: false },
+    { pending: false },
+    { allocated: true },
+    { hasManifest: true },
+    { launchAmbiguous: true },
+    { reaped: true },
+  ])
+    assert.deepEqual(step({ childStatus: "pending" }, { ...pending, ...patch }), {
+      accepted: false,
+      reason: "pendingDescendantUnavailable",
+    });
+});
 test("Goal stop, restart and prior-attempt choices cover all evidence", () => {
   for (const stopped of [false, true])
     assert.deepEqual(decide({ type: "goalStop", stopped }), {

@@ -198,5 +198,63 @@
     "replace": ["  pure def lockedCancelAllows(owner: Owner): bool = owner != OwnerLive"],
     "test": "lockedRecheckRequiresPositiveDeathTest",
     "testFile": "jobCleanupGuards.qnt"
+  },
+  {
+    "name": "waiting self-wakes change the notification key",
+    "file": "retained-control.qnt",
+    "find": ["      x.summary != x.publishedSummary or"],
+    "replace": ["      x.runSequence != x.publishedRunSequence or"],
+    "test": "waitingSelfWakeDoesNotRepublishTest",
+    "testFile": "retained-control-scenarios.qnt"
+  },
+  {
+    "name": "scope amendment leaves old delivery current",
+    "file": "retained-control.qnt",
+    "find": [
+      "      .with(\"scopeRevision\", s.scopeRevision + 1)",
+      "      .with(\"outcomeRevision\", 0)"
+    ],
+    "replace": [
+      "      .with(\"scopeRevision\", s.scopeRevision + 1)",
+      "      .with(\"outcomeRevision\", s.scopeRevision + 1)"
+    ],
+    "test": "parentAcceptanceAmendmentInvalidatesOldEvidenceTest",
+    "testFile": "retained-control-scenarios.qnt"
+  },
+  {
+    "name": "newer worktree root gains stale-batch authority",
+    "file": "retained-control.qnt",
+    "find": ["    x.requestedRootChild != x.currentRootChild and"],
+    "replace": [],
+    "test": "currentRootCannotBeReconciledAsStaleTest",
+    "testFile": "retained-control-scenarios.qnt"
+  },
+  {
+    "name": "cleanup controls are blocked at receipt capacity",
+    "file": "retained-control.qnt",
+    "find": [
+      "    x.receiptCount >= x.receiptCapacity and",
+      "    x.unknownReceipts > 0 and",
+      "    x.requestedCleanupGeneration == x.cleanupGeneration + 1"
+    ],
+    "replace": ["    false"],
+    "test": "cleanupControlsRemainAvailableAtReceiptCapacityTest",
+    "testFile": "retained-control-scenarios.qnt"
+  },
+  {
+    "name": "stale cleanup generation repeats an old control",
+    "file": "retained-control.qnt",
+    "find": ["    x.requestedCleanupGeneration == x.cleanupGeneration + 1"],
+    "replace": ["    true"],
+    "test": "staleCleanupGenerationStaysFencedTest",
+    "testFile": "retained-control-scenarios.qnt"
+  },
+  {
+    "name": "allocated pending descendant can be cancelled by its root",
+    "file": "retained-control.qnt",
+    "find": ["    not(x.pendingAllocated) and"],
+    "replace": [],
+    "test": "allocatedPendingDescendantCannotBeRootCancelledTest",
+    "testFile": "retained-control-scenarios.qnt"
   }
 ]

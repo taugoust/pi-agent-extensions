@@ -243,11 +243,10 @@ test(
         },
       });
       f.manager.tmux.reap = async (manifest: any, _timeout: any, options: any) => {
-        const reply = await callTuiWorker(
-          manifest,
-          { operation: "prepare_reap", ...(options?.force ? options : {}) },
-          { requestId: "reap-gate" },
-        );
+        const reply = await callTuiWorker(manifest, {
+          operation: "prepare_reap",
+          ...(options?.force ? options : {}),
+        });
         if (!reply.ok) throw new Error(`${reply.code}: ${reply.message}`);
       };
       const reap = f.operation(f.manager, "reap");
