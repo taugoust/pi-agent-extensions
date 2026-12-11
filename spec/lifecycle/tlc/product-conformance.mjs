@@ -1691,6 +1691,8 @@ async function forceProbe(m, root) {
   await m.saveOwnedWorktree(record);
   const group = scriptedGroup(join(root, "manager"), "e"),
     child = group.children[0];
+  child.started = true;
+  child.workerSessionId = "force-worker-session";
   child.spec.worktree = true;
   child.spec.cwd = record.path;
   child.spec.worktreeInfo = {
@@ -1699,6 +1701,11 @@ async function forceProbe(m, root) {
     baseCommit: record.baseCommit,
     includedChanges: false,
   };
+  // Cleanup authenticates the exact recently reaped attempt against retained disk inventory.
+  await fs.mkdir(join(root, "manager", "groups"), { recursive: true, mode: 0o700 });
+  await fs.writeFile(join(root, "manager", "groups", `${group.id}.json`), JSON.stringify(group), {
+    mode: 0o600,
+  });
   const manager = managerFixture(m, join(root, "manager"), group);
   const store = new m.TuiWorkerStore(child.directory, true);
   await fs.writeFile(
@@ -1713,6 +1720,7 @@ async function forceProbe(m, root) {
     sessionFile: store.path("session.jsonl"),
   });
   let paneRemovals = 0;
+  manager.tmux.inspect = async () => ({ dead: true });
   manager.tmux.reap = async (_manifest, _timeout, options) => {
     assert.equal(typeof options.beforeRemove, "function");
     await options.beforeRemove();
