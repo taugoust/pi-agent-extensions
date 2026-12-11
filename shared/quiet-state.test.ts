@@ -236,6 +236,31 @@ assert.match(guidance.messages[0].message.content, /child_id/);
 // Notices without a broker record must not send the parent to guidance list.
 assert.doesNotMatch(guidance.messages[0].message.content, /use guidance list/);
 await guidance.emit("session_shutdown", { reason: "reload" });
+
+// A busy parent's guidance is queued as steering for its next turn boundary. Existing
+// queued messages are allowed to absorb it rather than holding the notice until idle.
+entries = [];
+idle = false;
+pending = true;
+sessionName = `quiet-guidance-busy-${process.pid}`;
+const busyGuidance = fixture();
+const quietBusyGuidance = installQuietState(busyGuidance.pi, 5);
+await busyGuidance.emit("session_start");
+quietBusyGuidance.enqueue(ctx, {
+  kind: "job",
+  id: "busy-needs-help",
+  requires_guidance: true,
+});
+await pause(80);
+assert.equal(busyGuidance.messages.length, 1, "busy guidance starved before a turn boundary");
+assert.equal(busyGuidance.messages[0].options.deliverAs, "steer");
+assert.equal(busyGuidance.messages[0].options.triggerTurn, true);
+quietBusyGuidance.consume(ctx, "job", "busy-needs-help");
+await pause(80);
+assert.equal(busyGuidance.messages.length, 1, "answered busy guidance was delivered again");
+await busyGuidance.emit("session_shutdown", { reason: "reload" });
+pending = false;
+idle = true;
 const rateReload = fixture();
 const quietRateReload = installQuietState(rateReload.pi, 5);
 await rateReload.emit("session_start", { reason: "reload" });
