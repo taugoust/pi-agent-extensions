@@ -649,6 +649,7 @@ test("missing old pane is a no-effect launch and the next explicit attempt succe
     return { details: { job_id: launches.length === 1 ? failedGroupId : nextGroupId } };
   };
   manager.refresh = async () => {};
+  manager.owner = owner;
   manager.owned = (_session: string, id: string) => groups.get(id);
   manager.manifest = (child: unknown) => (child === nextChild ? nextManifest : undefined);
   const assignment = {
@@ -781,6 +782,7 @@ test("persisted pre-gate resume failure does not become the current task attempt
   const failedGroup = group(failedGroupId, failedChild);
   manager.groups.set(oldGroupId, oldGroup);
   manager.groups.set(failedGroupId, failedGroup);
+  manager.owner = owner;
   manager.save(oldGroup);
   manager.save(failedGroup);
   await manager.shutdown(false);
@@ -944,6 +946,7 @@ test("restored task ledger retries after a persisted certified no-effect attempt
   );
   initialManager.groups.set(oldGroupId, oldGroup);
   initialManager.groups.set(failedGroupId, failedGroup);
+  initialManager.owner = owner;
   initialManager.save(oldGroup);
   initialManager.save(failedGroup);
   await initialManager.shutdown(false);
@@ -1311,6 +1314,7 @@ test(
       cancelled: false,
       children: [child, sibling],
     };
+    manager.owner = group.owner;
     manager.tmux.inspect = async () => ({ dead: true, gone: true });
     manager.goalRequest = async (...args: unknown[]) => goalCalls.push(args);
     manager.manifest = () => ({ placement: { paneId: "%1" } });
@@ -1641,6 +1645,7 @@ test(
       throw new Error("Must not advance");
     };
     manager.groups.set(group.id, group);
+    manager.owner = group.owner;
     try {
       const groupFile = join(root, "groups", `${group.id}.json`);
       let durableWrites = 0;
@@ -2403,6 +2408,7 @@ test("authority loss is a failed native result, including old tool-only reports"
     children: [child],
   };
   manager.groups.set(group.id, group);
+  manager.owner = group.owner;
   const assistant = {
     role: "assistant",
     stopReason: "toolUse",
@@ -2816,6 +2822,7 @@ test("a stopped Goal's dead coordinator attempt is reaped on its own", async () 
     16,
   );
   const owner = "parent";
+  manager.owner = owner;
   const entryId = "55555555-5555-4555-8555-555555555555";
   const assignment = {
     entryId,
