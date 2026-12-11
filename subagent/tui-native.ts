@@ -6805,7 +6805,7 @@ export class TuiNativeManager {
                 );
               await this.settleCancelledGoal(g.owner, ref, c, goal, bounded.signal);
             } catch (error) {
-              forceStopRequired = true;
+              forceStopRequired = timedOutLifecycleRequest(error, bounded.signal);
               throw error;
             }
           }

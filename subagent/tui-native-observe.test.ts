@@ -476,6 +476,51 @@ test("exact direct-child cancellation is reachable and leaves siblings unchanged
   }
 });
 
+test("responsive Goal refusals never authorize a process-group stop", async (t) => {
+  for (const refusedOperation of ["observe", "pause"]) {
+    await t.test(refusedOperation, async () => {
+      const fixture = await stopFixture(3);
+      const child = fixture.group.children[0];
+      child.spec.assignedGoal = {
+        entryId: "11111111-1111-1111-1111-111111111111",
+        policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+        goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+      };
+      fixture.manager.cancelTimeoutMs = 5000;
+      fixture.manager.save(fixture.group);
+      const requests: string[] = [];
+      let stopCalls = 0;
+      fixture.manager.goalRequest = async (...args: any[]) => {
+        const operation = args[3].operation;
+        requests.push(operation);
+        if (operation === refusedOperation) throw new Error("Goal refused by current policy");
+        assert.equal(operation, "observe");
+        return { status: "active", goalId: "goal", activationId: "activation" };
+      };
+      fixture.manager.tmux.forceStopUnresponsive = async () => {
+        stopCalls++;
+        throw new Error("Responsive refusal must not signal the process group");
+      };
+      try {
+        await assert.rejects(
+          fixture.manager.cancelGroup(fixture.group, child),
+          /Goal refused by current policy/,
+        );
+        assert.ok(requests.includes(refusedOperation));
+        assert.equal(stopCalls, 0);
+        assert.notEqual(child.verifiedProcessStopped, true);
+        assert.equal(child.forceStopProof, undefined);
+        assert.equal(fixture.group.cancelled, false);
+      } finally {
+        fixture.releaseCancel();
+        await fixture.worker.close();
+        await fixture.manager.shutdown(false);
+        await rm(fixture.root, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
 test("hung Goal RPC force-stops, reconciles parent state, then reaps", async () => {
   const fixture = await stopFixture(3, 100);
   const entryId = "11111111-1111-1111-1111-111111111111";
