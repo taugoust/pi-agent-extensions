@@ -1,0 +1,57 @@
+{
+  self,
+  pkgs,
+  tlx,
+  tlc,
+  apalache,
+  apalache-tla-modules,
+  tier ? "regular",
+}:
+assert builtins.elem tier [
+  "regular"
+  "deep"
+];
+let
+  deep = tier == "deep";
+  innerSeconds = if deep then 7470 else 360;
+  outerSeconds = if deep then 7500 else 390;
+in
+pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-recoverability")
+  {
+    nativeBuildInputs = [
+      pkgs.coreutils
+      pkgs.git
+      pkgs.tmux
+      pkgs.nodejs
+      pkgs.quint
+      pkgs.jre
+      tlx
+      tlc
+      apalache
+    ];
+    # nixpkgs' Quint wrapper fixes QUINT_HOME to its offline compiler/evaluator cache.
+    TLA2TOOLS_JAR = tlc.jar;
+    CLASSPATH = tlc.classpath;
+    TLX_PATH = "${apalache-tla-modules}/tla2sany/StandardModules";
+    # Per-process budgets. The outer timeout also bounds a failing checker subprocess.
+    TLX_MAXMEM = "1024";
+    TLX_MAXDISK = "1024";
+    # Fall back to dynamic values on a layout miss instead of repeatedly rebuilding the JIT.
+    TLX_MAX_RESTARTS = "0";
+    # Compiler and Java TLC heap budgets; no unbounded default JVM heap.
+    JAVA_TOOL_OPTIONS = "-Xmx1024m";
+    JVM_ARGS = "-Xmx1024m";
+    NODE_OPTIONS = "--max-old-space-size=1024";
+  }
+  ''
+    export HOME="$TMPDIR/home"
+    export TLX_CACHE="$TMPDIR/tlx-cache"
+    mkdir -p "$HOME"
+    cp -r ${self} "$TMPDIR/src"
+    chmod -R u+w "$TMPDIR/src"
+    cd "$TMPDIR/src"
+    # Deep: six paired-engine runs, each at most 1200s, plus a 300s outer margin.
+    # Regular retains its original 360/390s budgets; deep is not a default flake check.
+    timeout --kill-after=10s ${toString outerSeconds}s node spec/lifecycle/tlc/check.mjs \
+      --tier ${tier} --timeout ${toString innerSeconds} --out "$out"
+  ''

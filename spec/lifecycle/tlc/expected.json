@@ -1,0 +1,107 @@
+[
+  {
+    "class": "unallocated-intent",
+    "issue": 622,
+    "cause": "A same-epoch unallocated Start has no authenticated user cancel path.",
+    "trace": ["init", "create", "startIntent"]
+  },
+  {
+    "class": "hung-live-worker",
+    "issue": 305,
+    "cause": "Cancel times out on the live worker. Public force reap refuses while it is busy.",
+    "trace": ["init", "launch", "prepare", "commit", "releaseGate", "firstPrompt", "hang"]
+  },
+  {
+    "class": "pending-descendant-control",
+    "issue": 626,
+    "cause": "Root controls require a manifest, absent for a Pending child even after owner exit.",
+    "trace": [
+      "init",
+      "create",
+      "startIntent",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "commitGoal",
+      "borrow"
+    ]
+  },
+  {
+    "class": "terminal-goal-orphan-watch",
+    "issue": 628,
+    "cause": "Terminal Goal exit and dead reap leave a Running watch with no resume route.",
+    "trace": [
+      "init",
+      "create",
+      "startIntent",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "commitGoal",
+      "startOwnedJob",
+      "output",
+      "watch",
+      "pause",
+      "clear",
+      "requestGoalExit"
+    ]
+  },
+  {
+    "class": "receipt-resume",
+    "issue": 618,
+    "cause": "An ambiguous receipt fences retained Resume. Stop and reap still work.",
+    "trace": [
+      "init",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "settle",
+      "receiptUndecided"
+    ]
+  },
+  {
+    "class": "stale-batch-reap",
+    "issue": 619,
+    "cause": "Normal reap blocks before absence reconciliation. Audited force reap still works.",
+    "trace": [
+      "init",
+      "launch",
+      "prepare",
+      "commit",
+      "releaseGate",
+      "firstPrompt",
+      "stopFirst",
+      "reapFirst",
+      "resumeNewAttempt",
+      "stopSecond",
+      "reapSecond",
+      "removeStart",
+      "removeDone",
+      "oldBatchRoot"
+    ]
+  },
+  {
+    "class": "same-content-notifications",
+    "issue": 573,
+    "cause": "Internal wakes change the notice token without changing outcome or summary.",
+    "lasso": {
+      "prefix": [
+        "init",
+        "launch",
+        "prepare",
+        "commit",
+        "releaseGate",
+        "firstPrompt",
+        "settle",
+        "wait"
+      ],
+      "cycle": ["internalWakeSameContent", "notify"]
+    }
+  }
+]

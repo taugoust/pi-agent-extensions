@@ -1,0 +1,15 @@
+[
+  [false, "pending", false, "paused", true],
+  [false, "pending", false, "paused", true],
+  [false, "pending", false, "paused", true],
+  [false, "pending", false, "paused", true],
+  [false, "pending", false, "paused", true],
+  [true, "pending", false, "paused", false],
+  [false, "pending", false, "paused", false],
+  [false, "pending", false, "paused", false],
+  [false, "pending", false, "paused", false],
+  [false, "pending", false, "paused", false],
+  [false, "pending", false, "paused", false],
+  [true, "cancelled", false, "paused", false],
+  [true, "cancelled", true, "paused", false]
+]

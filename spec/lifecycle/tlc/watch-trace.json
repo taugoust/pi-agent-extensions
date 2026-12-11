@@ -1,0 +1,39 @@
+[
+  [true, true, "running", {}],
+  [true, true, "running", {}],
+  [false, true, "running", {}],
+  [false, true, "running", {}],
+  [true, false, "running", {}],
+  [false, false, "running", {}],
+  [true, false, "running", {}],
+  [false, false, "running", {}],
+  [
+    true,
+    true,
+    "running",
+    { "replacementIdChanged": true, "ownershipVerified": true, "launches": 1 }
+  ],
+  [true, true, "stopped", {}],
+  [true, false, "stopped", {}],
+  [
+    true,
+    false,
+    "running",
+    { "shutdownCalls": 1, "workerAlive": false, "runnerRecordExists": false }
+  ],
+  [true, false, "running", { "tombstonePublished": true, "deadJobCleanup": true }],
+  [true, false, "running", {}],
+  [false, false, "running", { "goalStatus": "cleared", "resumeDispatches": 0 }],
+  [false, false, "running", {}],
+  [
+    true,
+    false,
+    "running",
+    {
+      "successorAllocated": true,
+      "sessionFilePreserved": true,
+      "inheritedOwnerVerified": true,
+      "workerLaunches": 0
+    }
+  ]
+]
