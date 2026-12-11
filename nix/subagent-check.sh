@@ -277,6 +277,7 @@ runtimeTests=(
   subagent/acceptance-manager.test.ts
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
+  subagent/initial-dispatch-recovery.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts

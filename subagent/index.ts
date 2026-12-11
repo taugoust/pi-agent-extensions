@@ -273,6 +273,7 @@ type BackgroundSubagentDetails = {
   background_subagent: true;
   operation:
     | "start"
+    | "recover_initial"
     | "list"
     | "status"
     | "output"
@@ -2085,6 +2086,7 @@ export function validateBackgroundOperation(params: any): void {
       "promote",
       "prompt",
       "resume",
+      "recover_initial",
       "tasks",
       "idle_decision",
       "profiles",
@@ -2157,6 +2159,28 @@ export function validateBackgroundOperation(params: any): void {
         (!Number.isSafeInteger(params.limit) || params.limit < 1 || params.limit > 50))
     )
       throw new Error("tasks accepts only optional limit (1–50)");
+    return;
+  }
+  if (operation === "recover_initial") {
+    if (
+      Object.keys(params).some(
+        (key) =>
+          !["operation", "action", "child_id", "attempt", "worker_epoch", "job_id"].includes(key),
+      ) ||
+      !["inspect", "reconcile"].includes(params.action) ||
+      typeof params.child_id !== "string" ||
+      !SUBAGENT_CHILD_ID_PATTERN.test(params.child_id) ||
+      !Number.isSafeInteger(params.attempt) ||
+      params.attempt < 1 ||
+      typeof params.worker_epoch !== "string" ||
+      !/^[a-f0-9]{32}$/.test(params.worker_epoch) ||
+      (params.job_id !== undefined &&
+        (typeof params.job_id !== "string" || !/^subagent-job-[a-f0-9]{24}$/.test(params.job_id)))
+    )
+      throw new Error(
+        "recover_initial requires action, exact child_id, attempt and worker_epoch. " +
+          "Use inspect first. Reconcile never retries an uncertain prompt.",
+      );
     return;
   }
   if (operation === "resume") {
@@ -2645,10 +2669,10 @@ function subagentParams() {
     ),
     action: Type.Optional(
       Type.String({
-        pattern: "^(review|apply|discard)$",
+        pattern: "^(review|apply|discard|inspect|reconcile)$",
         description:
-          "AgentSH Draft disposition. Use with mode=draft and draft_id instead of " +
-          "task/tasks/chain.",
+          "AgentSH Draft disposition with mode=draft, or recover_initial action " +
+          "inspect/reconcile with exact worker identity.",
       }),
     ),
     draft_id: Type.Optional(
@@ -2662,13 +2686,14 @@ function subagentParams() {
       Type.String({
         pattern:
           "^(list|status|output|yield|result|cancel|reap|promote|" +
-          "prompt|resume|tasks|idle_decision|profiles|verify)$",
+          "prompt|resume|recover_initial|tasks|idle_decision|profiles|verify)$",
         description: [
           "Omit for new launches/Draft disposition. Accepted fields besides operation:",
           "profiles {agentScope?}. resume {task_id, message?, compact?}. prompt {child_id,",
           "message, job_id?, control_mode?, wait_for_response?}. verify {job_id?, child_id?}.",
           "reap {job_id, cleanup_worktree?, force?, reason?}. idle_decision {child_id,",
-          "request_id, worker_epoch, choice, job_id?}. list/tasks {limit?}.",
+          "request_id, worker_epoch, choice, job_id?}. recover_initial {action:inspect|reconcile,",
+          "child_id, attempt, worker_epoch, job_id?}. list/tasks {limit?}.",
           "status/output/cancel/promote {job_id}. cancel",
           "also supports an exact child_id for a finished coordinator's idle descendant.",
           "yield {job_id?} returns current state immediately and ends only the current run when",
@@ -2716,6 +2741,12 @@ function subagentParams() {
           "(mismatch rejects before delivery). Omit for resume/list/tasks.",
       }),
     ),
+    attempt: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description: "recover_initial only: exact child attempt from status.",
+      }),
+    ),
     child_id: Type.Optional(
       Type.String({
         pattern: "^subagent-child-[0-9a-f]{24}$",
@@ -2735,7 +2766,7 @@ function subagentParams() {
     worker_epoch: Type.Optional(
       Type.String({
         pattern: "^[a-f0-9]{32}$",
-        description: "idle_decision only: worker epoch matching the exact pending request.",
+        description: "Exact worker epoch for recover_initial or idle_decision.",
       }),
     ),
     choice: Type.Optional(

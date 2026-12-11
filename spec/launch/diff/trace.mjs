@@ -65,11 +65,19 @@ function itfFiles(dir, result, what) {
 }
 
 // One trace per scenario test.
-export function generateScenarios({ dir }) {
+export function generateScenarios({ dir, match }) {
   mkdirSync(dir, { recursive: true });
   const result = spawnSync(
     "quint",
-    ["test", "scenarios.qnt", "--backend", "rust", "--out-itf", join(dir, "{test}_{seq}.itf.json")],
+    [
+      "test",
+      "scenarios.qnt",
+      ...(match ? ["--match", match] : []),
+      "--backend",
+      "rust",
+      "--out-itf",
+      join(dir, "{test}_{seq}.itf.json"),
+    ],
     { cwd: modelDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   return itfFiles(dir, result, "scenario traces");

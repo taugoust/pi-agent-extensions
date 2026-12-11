@@ -38,7 +38,11 @@ export class LaunchFailedBeforeProcess extends Error {
 }
 
 /** Read offline. Unreadable or ambiguous evidence throws rather than proving no effect. */
-export function readInitialDispatch(directory: string, childId: string): InitialDispatch {
+export function readInitialDispatch(
+  directory: string,
+  childId: string,
+  expectedWorkerEpoch?: string,
+): InitialDispatch {
   const requestId = `initial:${childId}`;
   const state = new TuiWorkerStore(directory).readState(false);
   // The protocol request ID is initial:<childId>. The server namespaces model requests.
@@ -52,6 +56,7 @@ export function readInitialDispatch(directory: string, childId: string): Initial
     !response ||
     response.protocol !== 1 ||
     response.requestId !== requestId ||
+    (expectedWorkerEpoch !== undefined && response.workerEpoch !== expectedWorkerEpoch) ||
     typeof response.ok !== "boolean"
   ) {
     throw new Error("Initial prompt dispatch is undecided");

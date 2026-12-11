@@ -128,5 +128,13 @@
     "replace": "protocol.authorize(\"processCreated\");",
     "adapters": ["headless"],
     "why": "A headless launch attempts process creation before its durable recovery intent."
+  },
+  {
+    "id": "initial-recovery-allows-live-not-dispatched",
+    "file": "subagent/native-launch-machine.ts",
+    "find": "f.dispatchNotDispatched &&\n              f.processDead",
+    "replace": "f.dispatchNotDispatched",
+    "adapters": ["recovery-policy"],
+    "why": "A live worker with a not-dispatched receipt is reconciled as safe to replace."
   }
 ]

@@ -53,11 +53,28 @@ module state {
     deliveries: int, // how often the first prompt was dispatched
   }
 
+  type InitialEvidence =
+    | EvidenceDispatched
+    | EvidenceNotDispatched
+    | EvidenceQueued
+    | EvidenceNone
+    | EvidenceUndecided
+
+  type RecoveryFacts = {
+    currentAttempt: bool,
+    exactWorkerEpoch: bool,
+    undecidedLaunch: bool,
+    dispatchEvidence: InitialEvidence,
+    processDead: bool,
+  }
+
   type S = {
     up: bool,
     epoch: int,
     atts: int -> Att,
     name: int, // the attempt the canonical task name record names, 0 for none
+    recoveryFacts: RecoveryFacts,
+    recoveryDecision: str,
   }
 
   pure val noAttempt: Att = {
@@ -83,7 +100,22 @@ module state {
     deliveries: 0,
   }
 
-  pure val initialState: S = { up: true, epoch: 1, atts: Map(), name: 0 }
+  pure val noRecoveryFacts: RecoveryFacts = {
+    currentAttempt: false,
+    exactWorkerEpoch: false,
+    undecidedLaunch: false,
+    dispatchEvidence: EvidenceUndecided,
+    processDead: false,
+  }
+
+  pure val initialState: S = {
+    up: true,
+    epoch: 1,
+    atts: Map(),
+    name: 0,
+    recoveryFacts: noRecoveryFacts,
+    recoveryDecision: "retainRecovery",
+  }
 
   // Reads are total, because the simulator evaluates effects even when a guard is false.
   pure def known(s: S, n: int): bool = s.atts.keys().contains(n)
