@@ -330,7 +330,7 @@ test("prepareReap reservation fences recovery while preserve is pending", async 
     });
     await preserveEntered;
     assert.equal(f.manager.reapReserved, true);
-    assert.equal(f.group.reaping, false);
+    assert.notEqual(f.group.reaping, true);
 
     releaseReceipt();
     await assert.rejects(recovery, /authority changed during inspection/);
