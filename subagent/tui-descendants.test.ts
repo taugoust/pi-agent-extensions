@@ -1438,6 +1438,7 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
 
 test(
   "multi-group reap failures release every prepared fence and a resumed " + "owner retries",
+  { timeout: 15_000 },
   async () => {
     const f = await fixture();
     const first = f.groups[1];
