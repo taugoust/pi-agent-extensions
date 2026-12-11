@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1190,6 +1191,15 @@ test("worktree status RPC holds neither foreign scheduler nor registry lock", as
   const checkout = join(f.root, "checkout");
   await mkdir(agentDir, { mode: 0o700 });
   await mkdir(checkout, { mode: 0o700 });
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", timeout: 5000 });
+  git("init");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  await writeFile(join(checkout, "file"), "first head\n");
+  git("add", "file");
+  git("commit", "-m", "first head");
+  const initialHead = git("rev-parse", "HEAD").trim();
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const nested = f.groups[2];
   nested.children[0].activityCwd = checkout;
@@ -1207,7 +1217,7 @@ test("worktree status RPC holds neither foreign scheduler nor registry lock", as
     path: checkout,
     cwd: checkout,
     branch: "fixture",
-    baseCommit: "a".repeat(40),
+    baseCommit: initialHead,
     includedChanges: false,
     createdAt: new Date().toISOString(),
     released: false,
@@ -1234,9 +1244,16 @@ test("worktree status RPC holds neither foreign scheduler nor registry lock", as
     }
     return handle(request);
   };
-  f.manager.runWorktreeReap = async (request: any) => ({
-    activity: await request.context.managedWorktreeActivity(checkout),
-  });
+  let statusResumed = false;
+  const worktreeHead = f.manager.worktreeHead.bind(f.manager);
+  f.manager.worktreeHead = (path: string) => {
+    if (statusResumed) assert.equal(existsSync(worktreeLock), true);
+    return worktreeHead(path);
+  };
+  f.manager.runWorktreeReap = async (request: any) =>
+    serializeWorktree("session-2", record.taskId, async () => ({
+      activity: await request.context.managedWorktreeActivity(checkout),
+    }));
   try {
     const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
     await entered.promise;
@@ -1246,9 +1263,12 @@ test("worktree status RPC holds neither foreign scheduler nor registry lock", as
     });
     assert.equal(otherOperationCompleted, true);
     assert.equal(existsSync(worktreeLock), false);
+    await writeFile(join(checkout, "file"), "second head\n");
+    git("add", "file");
+    git("commit", "-m", "second head");
+    statusResumed = true;
     resume.resolve();
-    const report = await cleanup;
-    assert.equal(report.activity, true);
+    await assert.rejects(cleanup, /Worktree HEAD changed after activity observation/);
   } finally {
     resume.resolve();
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

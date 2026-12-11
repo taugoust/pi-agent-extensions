@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { resultPage } from "./result-page.ts";
 import {
   step as goalEvidenceStep,
@@ -2840,6 +2841,7 @@ export class TuiNativeManager {
     const expectedGroups = groupSnapshot();
     const initialInventory = recordSnapshot(await ownedWorktrees());
     const activityByPath = new Map<string, boolean>();
+    const headSnapshots = new Map<string, string | null>();
     const justReaped = {
       ownerSessionId: g.owner,
       taskId: c.taskId,
@@ -2849,6 +2851,7 @@ export class TuiNativeManager {
     for (const path of new Set(
       relevantRecords(await ownedWorktrees()).map((record) => record.path),
     )) {
+      headSnapshots.set(path, this.worktreeHead(path));
       const activity = await this.worktreeReapActivity(g.owner, path, justReaped, [g, ...nested]);
       activityByPath.set(
         path,
@@ -2903,8 +2906,10 @@ export class TuiNativeManager {
             if (!sameSnapshot(groupSnapshot(), expectedGroups))
               throw new Error("Descendant activity changed after worktree observation");
             const activity = activityByPath.get(path);
-            if (activity === undefined)
+            if (activity === undefined || !headSnapshots.has(path))
               throw new Error("New worktree activity path was not observed before cleanup");
+            if (this.worktreeHead(path) !== headSnapshots.get(path))
+              throw new Error("Worktree HEAD changed after activity observation");
             return activity;
           },
         },
@@ -7308,6 +7313,27 @@ export class TuiNativeManager {
         if (child.reaped !== true || active(child)) return true;
       }
     return false;
+  }
+  private worktreeHead(path: string): string | null {
+    let stat;
+    try {
+      stat = lstatSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path)
+      throw new Error("Worktree path identity changed during activity observation");
+    const result = spawnSync("git", ["-C", path, "rev-parse", "--verify", "HEAD"], {
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 4096,
+    });
+    if (result.error || result.status !== 0)
+      throw new Error(`Worktree HEAD is unavailable for ${path}`);
+    const head = result.stdout.trim().toLowerCase();
+    if (!/^[a-f0-9]{40,64}$/.test(head)) throw new Error(`Worktree HEAD is invalid for ${path}`);
+    return head;
   }
   private worktreeTargets(all: Group[]) {
     const latest = new Map<
