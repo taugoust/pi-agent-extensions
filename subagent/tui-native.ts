@@ -814,7 +814,7 @@ export class TuiNativeManager {
   readonly tmux = new TuiWorkerTmux();
   private goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
   private groups = new Map<string, Group>();
-  private descendantRawSnapshots = new WeakMap<Group, string>();
+  private groupDiskSnapshots = new WeakMap<Group, string>();
   private retainedGroups = new Map<string, RetainedGroupIndex>();
   private groupIndex = new Map<string, string>();
   private inventoryErrors: string[] = [];
@@ -887,6 +887,7 @@ export class TuiNativeManager {
       try {
         const g = readPrivateJson(join(this.root, "groups", name)) as Group;
         const persistedGroup = JSON.stringify(g);
+        this.groupDiskSnapshots.set(g, persistedGroup);
         if (
           g.version !== 1 ||
           `${g.id}.json` !== name ||
@@ -916,7 +917,6 @@ export class TuiNativeManager {
         )
           throw new Error("Invalid retained child");
         const retained = this.canEvictRetainedGroup(g);
-        this.descendantRawSnapshots.set(g, persistedGroup);
         this.restoreGroup(g);
         this.groups.set(g.id, g);
         this.groupIndex.set(g.id, g.owner);
@@ -998,16 +998,40 @@ export class TuiNativeManager {
       }
     }
   }
-  private save(g: Group) {
+  private save(g: Group, expectedSnapshot?: string) {
     const file = join(this.root, "groups", `${g.id}.json`);
     const text = JSON.stringify(g);
+    if (g.owner !== this.owner) {
+      const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(g);
+      if (baseline === undefined) throw new Error("Foreign group snapshot is unavailable");
+      const current = this.readGroupFromDisk(g.id);
+      if (JSON.stringify(current) !== baseline)
+        throw new Error("Foreign group changed before persistence");
+      if (text === baseline) {
+        this.savedGroups.set(g.id, text);
+        this.groupDiskSnapshots.set(g, text);
+        return;
+      }
+      this.persistenceWriter(file, g);
+      this.savedGroups.set(g.id, text);
+      this.groupDiskSnapshots.set(g, text);
+      this.groupIndex.set(g.id, g.owner);
+      if (this.canEvictRetainedGroup(g)) {
+        this.indexRetainedGroup(g);
+        if (g.owner !== this.owner) {
+          this.groups.delete(g.id);
+          this.savedGroups.delete(g.id);
+        }
+      } else this.retainedGroups.delete(g.id);
+      return;
+    }
     if (this.savedGroups.get(g.id) === text) {
-      this.descendantRawSnapshots.set(g, text);
+      this.groupDiskSnapshots.set(g, text);
       return;
     }
     this.persistenceWriter(file, g);
-    this.descendantRawSnapshots.set(g, text);
     this.savedGroups.set(g.id, text);
+    this.groupDiskSnapshots.set(g, text);
     this.groupIndex.set(g.id, g.owner);
     if (this.canEvictRetainedGroup(g)) {
       this.indexRetainedGroup(g);
@@ -1219,7 +1243,7 @@ export class TuiNativeManager {
       )
     )
       throw new Error("Invalid retained group identity");
-    this.descendantRawSnapshots.set(group, JSON.stringify(group));
+    this.groupDiskSnapshots.set(group, JSON.stringify(group));
     return group;
   }
   private refreshGroupIndexEntry(name: string) {
@@ -1827,9 +1851,7 @@ export class TuiNativeManager {
           const nested = [...this.groupIndex]
             .filter(([, candidateOwner]) => candidateOwner === sessionId)
             .map(([groupId]) => {
-              const group = this.readGroupFromDisk(groupId);
-              if (group) this.descendantRawSnapshots.set(group, JSON.stringify(group));
-              return group;
+              return this.readGroupFromDisk(groupId);
             })
             .filter((group): group is Group => !!group);
           result.push(...nested);
@@ -1944,7 +1966,7 @@ export class TuiNativeManager {
     const acquired = await this.withDeadOwnerLease(group.owner, related, () => {
       const current = this.readGroupFromDisk(group.id);
       const persisted = JSON.stringify(current);
-      const baseline = expectedSnapshot ?? this.descendantRawSnapshots.get(group);
+      const baseline = expectedSnapshot ?? this.groupDiskSnapshots.get(group);
       if (
         !current ||
         current.owner !== group.owner ||
@@ -1952,8 +1974,7 @@ export class TuiNativeManager {
         persisted !== baseline
       )
         return;
-      this.savedGroups.set(group.id, baseline);
-      this.save(group);
+      this.save(group, baseline);
       saved = true;
     });
     return acquired && saved;
@@ -2615,7 +2636,7 @@ export class TuiNativeManager {
         const g = groups[index];
         if (!g || g.owner !== session)
           throw new Error("Descendant ownership changed during reconciliation");
-        const snapshot = this.descendantRawSnapshots.get(g) ?? JSON.stringify(g);
+        const snapshot = this.groupDiskSnapshots.get(g) ?? JSON.stringify(g);
         for (const c of g.children) await this.observe(g, c, true);
         if (!processGone) continue;
         await this.persistDeadOwnerGroup(g, groups, snapshot);
