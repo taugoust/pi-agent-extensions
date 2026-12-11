@@ -233,15 +233,15 @@ test("gate status priority preserves cancellation and timeout through cleanup", 
 
 test("resolution distinguishes absent, unknown and observed jobs", () => {
   const state = fixture();
-  assert.equal(
-    apply(state, { type: "resolved", index: 0, jobId: null }).state.record.runs[0].dispatchState,
-    "not-dispatched",
-  );
+  const absent = apply(state, { type: "resolved", index: 0, jobId: null });
+  assert.equal(absent.state.record.runs[0].dispatchState, "not-dispatched");
+  assert.equal(absent.state.record.runs[0].status, "unavailable");
+  assert.deepEqual(absent.effects, ["persist"]);
+  state.record.runs[0].status = "timed-out";
   state.record.runs[0].evidenceCaptured = true;
-  assert.equal(
-    apply(state, { type: "resolved", index: 0, jobId: null }).state.record.runs[0].dispatchState,
-    "cleaned",
-  );
+  const evidenceAbsent = apply(state, { type: "resolved", index: 0, jobId: null });
+  assert.equal(evidenceAbsent.state.record.runs[0].dispatchState, "cleaned");
+  assert.equal(evidenceAbsent.state.record.runs[0].status, "timed-out");
   const observed = apply(state, { type: "resolved", index: 0, jobId });
   assert.equal(observed.state.record.runs[0].dispatchState, "cleanup-pending");
   assert.deepEqual(observed.effects, ["continue", "persist"]);
