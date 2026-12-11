@@ -983,9 +983,11 @@ export class TuiNativeManager {
   private disposition: () => Disposition;
   private ready: () => boolean;
   private restoreGroup(group: Group): void {
-    const ownerLiveness = group.reapingOwner
-      ? this.ownerProcessLiveness(group.reapingOwner)
-      : "legacy";
+    const ownerLiveness = !group.reapingOwner
+      ? "legacy"
+      : group.reapingOwner.pid === process.pid
+        ? "alive"
+        : this.ownerProcessLiveness(group.reapingOwner);
     if (
       !lifecycleDecision(
         {
