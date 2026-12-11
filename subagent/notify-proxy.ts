@@ -20,6 +20,7 @@ export default function parentNotifications(pi: ExtensionAPI) {
           "not paste reports or logs.",
       }),
       requires_guidance: Type.Optional(Type.Boolean()),
+      wake_parent: Type.Optional(Type.Boolean()),
     }),
     async execute(toolCallId, params, signal, _update, ctx) {
       if (ctx.mode !== "rpc" || !process.env.PI_SUBAGENT_ID)

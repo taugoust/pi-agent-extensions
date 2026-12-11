@@ -65,7 +65,7 @@ export function createGoalParentNotificationService(
   allowed: () => boolean,
 ) {
   return Object.assign(
-    (message: string, states: { key: string; revision: string }[], wakeParent = true) => {
+    (message: string, states: { key: string; revision: string }[], wakeParent = false) => {
       const worker = getWorker();
       if (!worker || worker.sealed || !allowed()) return false;
       worker.notification(
@@ -1170,6 +1170,7 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       properties: {
         message: { type: "string", minLength: 1, maxLength: 1000 },
         requires_guidance: { type: "boolean" },
+        wake_parent: { type: "boolean" },
       },
       required: ["message"],
       additionalProperties: false,
@@ -1189,7 +1190,11 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
         );
       notificationTimes.push(Date.now());
       const requires_guidance = params.requires_guidance === true;
-      const notification_id = worker.notification({ message: params.message, requires_guidance });
+      const notification_id = worker.notification({
+        message: params.message,
+        requires_guidance,
+        ...(params.wake_parent === true ? { wake_parent: true } : {}),
+      });
       // Same receipt as the RPC path. Accepted means recorded, not delivered to or answered by the
       // parent.
       return {

@@ -212,14 +212,14 @@ test("new explicit report is offered before a quiet checklist and accepted once"
   m.send(observed(progress("in_progress"), [report()]));
   m.receipts();
   assert.equal(m.state.offer?.explicit, true);
-  assert.equal(m.state.offer?.wakeParent, undefined);
+  assert.equal(m.state.offer?.wakeParent, false);
   assert.equal(m.state.previousReport, undefined);
   m.outcome();
   assert.equal(m.state.previousReport, "tool:report-1");
   assert.equal(m.state.offer?.wakeParent, false);
   assert.equal(m.state.offer?.report, undefined);
   m.outcome();
-  assert.equal(m.state.sentReports.has(receipt("tool:report-1").key), true);
+  assert.equal(m.state.pendingReports.has(receipt("tool:report-1").key), true);
   m.send(observed(progress("completed"), [report()]));
   assert.equal(m.drain().length, 1);
 });
@@ -235,7 +235,8 @@ test("refused explicit and attached offers stay retryable", () => {
   m.send(observed(progress("blocked"), [report()]));
   const retried = m.drain();
   assert.equal(retried[0].report?.identity, "tool:report-1");
-  assert.equal(retried[1].report, undefined);
+  assert.equal(retried[1].report?.identity, "tool:report-1");
+  assert.equal(retried[1].wakeParent, true);
 });
 
 test("PR canonicalization and attachment honor accepted and restored receipts", () => {
@@ -247,6 +248,7 @@ test("PR canonicalization and attachment honor accepted and restored receipts", 
   const m = machine([], tasks());
   m.send(observed(pr, [assistant("Finding", "entry-1")]));
   const [offer] = m.drain();
+  assert.equal(offer.wakeParent, true);
   assert.equal(offer.states[0].key, `coordinator-pr:${hash("github.com/org/repo#7")}`);
   assert.equal(offer.report?.identity, "entry:entry-1");
   assert.equal(m.state.previousReport, undefined);
@@ -279,11 +281,19 @@ for (const event of [
   });
 }
 
+test("an explicit wake request marks a coordinator report actionable", () => {
+  const m = machine();
+  m.send(observed(tool("notify_parent", { message: "Act now", wake_parent: true })));
+  assert.equal(m.drain()[0].wakeParent, true);
+});
+
 test("explicit reports use call identity rather than text and dedupe accepted retries", () => {
   const m = machine();
   const event = tool("notify_parent", { message: "Same" }, {}, "report-1");
   m.send(observed(event));
-  assert.equal(m.drain()[0].report?.identity, "tool:report-1");
+  const first = m.drain()[0];
+  assert.equal(first.report?.identity, "tool:report-1");
+  assert.equal(first.wakeParent, false);
   m.send(observed(event));
   assert.deepEqual(m.drain(), []);
   m.send(observed({ ...event, toolCallId: "report-2" }));
@@ -302,6 +312,7 @@ test("wait revisions use report identity and do not reattach an accepted report"
   const [first] = m.drain();
   assert.equal(first.states[0].revision, hash("tool:report-1"));
   assert.equal(first.report?.identity, "tool:report-1");
+  assert.equal(first.wakeParent, false);
   m.send(observed(tool("goal_wait", {}, { status: "waiting" }), [report()]));
   assert.equal(m.drain()[0].report, undefined);
 });
