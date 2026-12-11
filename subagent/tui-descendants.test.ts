@@ -1134,6 +1134,22 @@ test(
       assert.equal(leaseAttempts.includes("session-1"), false);
       resume.resolve();
       await rootObservation;
+      const [publicPrompt, continuedListing] = await Promise.all([
+        f.manager.operation(
+          {
+            operation: "prompt",
+            child_id: f.manifests[0].childId,
+            message: "Continue through the root public prompt route",
+          },
+          "session-0",
+        ),
+        childManager.operation({ operation: "list" }, "session-1"),
+      ]);
+      assert.equal(publicPrompt.details.operation, "prompt");
+      assert.equal(publicPrompt.details.child_id, f.manifests[0].childId);
+      assert.equal(continuedListing.details.groups.length, 1);
+      assert.equal(existsSync(lock), true);
+      assert.equal(leaseAttempts.includes("session-1"), false);
     } finally {
       resume.resolve();
       await childManager.shutdown(false);
