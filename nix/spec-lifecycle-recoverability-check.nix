@@ -5,8 +5,18 @@
   tlc,
   apalache,
   apalache-tla-modules,
+  tier ? "regular",
 }:
-pkgs.runCommand "spec-lifecycle-recoverability"
+assert builtins.elem tier [
+  "regular"
+  "deep"
+];
+let
+  deep = tier == "deep";
+  innerSeconds = if deep then 7470 else 360;
+  outerSeconds = if deep then 7500 else 390;
+in
+pkgs.runCommand (if deep then "lifecycle-recovery-deep" else "spec-lifecycle-recoverability")
   {
     nativeBuildInputs = [
       pkgs.coreutils
@@ -26,9 +36,12 @@ pkgs.runCommand "spec-lifecycle-recoverability"
     # Per-process budgets. The outer timeout also bounds a failing checker subprocess.
     TLX_MAXMEM = "1024";
     TLX_MAXDISK = "1024";
-    # Unlike _JAVA_OPTIONS, explicit checker -Xmx512m may lower this default.
+    # Fall back to dynamic values on a layout miss instead of repeatedly rebuilding the JIT.
+    TLX_MAX_RESTARTS = "0";
+    # Compiler and Java TLC heap budgets; no unbounded default JVM heap.
     JAVA_TOOL_OPTIONS = "-Xmx1024m";
     JVM_ARGS = "-Xmx1024m";
+    NODE_OPTIONS = "--max-old-space-size=1024";
   }
   ''
     export HOME="$TMPDIR/home"
@@ -37,6 +50,8 @@ pkgs.runCommand "spec-lifecycle-recoverability"
     cp -r ${self} "$TMPDIR/src"
     chmod -R u+w "$TMPDIR/src"
     cd "$TMPDIR/src"
-    # Leave the runner's 360s deadline time to kill its detached checker process group.
-    timeout --kill-after=10s 390s node spec/lifecycle/tlc/check.mjs --timeout 360 --out "$out"
+    # Deep: six paired-engine runs, each at most 1200s, plus a 300s outer margin.
+    # Regular retains its original 360/390s budgets; deep is not a default flake check.
+    timeout --kill-after=10s ${toString outerSeconds}s node spec/lifecycle/tlc/check.mjs \
+      --tier ${tier} --timeout ${toString innerSeconds} --out "$out"
   ''

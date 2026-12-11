@@ -173,7 +173,9 @@
     "file": "recovery.qnt",
     "find": ["    if (canTakeOver(x, w)) doTakeOver(x, w)", "    else if"],
     "replace": ["    if (false) x", "    else if"],
-    "test": "staleLockUserRecoveryTest"
+    "test": "staleLockUserRecoveryTest",
+    "testFile": "tlc/recovery-scenarios.qnt",
+    "main": "recovery_scenarios"
   },
   {
     "name": "dead-worker inventory accepts unknown owner identity",

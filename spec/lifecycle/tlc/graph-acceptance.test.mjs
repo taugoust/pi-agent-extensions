@@ -110,7 +110,10 @@ test("empty, incomplete and disconnected exploration fails closed", () => {
 
 test("DOT requires explicit semantic observations and a complete document", () => {
   const label =
-    String.raw`[clean |-> TRUE, controls |-> TRUE, intent |-> FALSE, ` +
+    String.raw`[clean |-> TRUE, controls |-> TRUE, coverage |-> TRUE, ` +
+    String.raw`intent |-> FALSE, hung |-> FALSE, pending |-> 0, watchHung |-> FALSE, ` +
+    String.raw`responseRank |-> 0, continuation |-> FALSE, ` +
+    String.raw`seedTrace |-> \"<<\\\"init\\\">>\", ` +
     String.raw`trapClass |-> \"unclassified-trap\", actor |-> \"setup\", ` +
     String.raw`last |-> \"init\", pc |-> 0, raw |-> \"full-state\"]`;
   const text = `digraph {\n  1 [label="${label}"];\n}\n`;

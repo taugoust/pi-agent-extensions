@@ -1,4 +1,4 @@
-// A bounded recovery strategy for Quint simulation, not an exhaustive recoverability proof.
+// A bounded reference strategy for Quint simulation, not a main capability or exhaustive proof.
 //
 // An explicitly restarted parent takes over stale locks, pauses and clears the Goal, stops
 // workers, reaps bottom-up, drains jobs, and releases retained work to the user. A live parent

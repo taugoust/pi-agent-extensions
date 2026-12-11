@@ -11,7 +11,9 @@ test("strict cleanup retains dirty work without keeping harness ownership", () =
     "quint",
     [
       "test",
-      "scenarios.qnt",
+      "tlc/recovery-scenarios.qnt",
+      "--main",
+      "recovery_scenarios",
       "--backend",
       "rust",
       "--match",

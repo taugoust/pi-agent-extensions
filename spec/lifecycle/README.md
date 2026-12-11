@@ -199,10 +199,12 @@ supervisors stay responsive during recovery. It does not assume fair user action
 settlement. Clean excludes stopped Goal-held coordinators, intents, locks, unreaped jobs and owned
 tree leftovers. Dirty or unmerged retained work is released to the user and reported, not deleted.
 Independent `tlx -tlc` and Java TLC graphs and temporal verdicts must agree. Known main failures are
-listed exactly, while a separately labelled reference proposal must pass. The slices, fairness,
-plants and limits are documented there.
+listed exactly, while a separately labelled reference proposal must pass. Both the bounded regular
+check (slices 0–4 and 6–12, all nine plants) and the opt-in deep package (slice 5) are required for
+full finite coverage. The deep package is outside default flake checks; scheduling belongs to the
+parent. The slices, fairness, plants and limits are documented there.
 
-The Goal/watch configuration starts from a reachable terminal-Goal snapshot. Watch combined with
+The Goal/watch configuration starts from a guarded reachable terminal-Goal seed. Watch combined with
 paused, non-terminal Goal prefixes is not explored.
 [#630](https://github.com/taugoust/pi-agent-extensions/issues/630) tracks the Resume, fresh-worker
 and session-inheritance model needed to cover those prefixes without false orphan traps.

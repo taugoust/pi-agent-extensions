@@ -194,6 +194,7 @@ for (const mutation of mutations) {
         [
           "test",
           mutation.testFile ?? "scenarios.qnt",
+          ...(mutation.main ? ["--main", mutation.main] : []),
           "--match",
           mutation.test,
           "--backend",
@@ -212,19 +213,6 @@ for (const mutation of mutations) {
     rmSync(copy, { recursive: true, force: true });
   }
 }
-
-const exhaustive = spawnSync(
-  process.execPath,
-  [join(here, "tlc/check.mjs"), ...(outDir ? ["--out", join(outDir, "tlc")] : [])],
-  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 330000 },
-);
-console.log(exhaustive.stdout ?? "");
-record(
-  "exhaustive",
-  "user-only recovery and fair quiescence",
-  "ok",
-  exhaustive.status === 0 ? "ok" : `${exhaustive.error ?? ""}${exhaustive.stderr ?? ""}`,
-);
 
 if (outDir) {
   mkdirSync(outDir, { recursive: true });

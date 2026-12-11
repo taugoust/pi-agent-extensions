@@ -7,8 +7,9 @@ module userControls {
   import goals.* from "./goals"
   import worktrees.* from "./worktrees"
 
-  // User stop is an enforced process stop followed by observed death, not worker cooperation.
-  // The root can stop descendants even if the intermediate owner is waiting or dead.
+  // REFERENCE CANDIDATE ONLY. Authenticated exact-identity force stop after RPC timeout.
+  // Main has no public forced process stop for a busy unresponsive worker (#305).
+  // finite.qnt gates this effect with REFERENCE and an exact timed-out attempt.
   pure def canUserStop(x: S, a: AttemptId): bool =
     x.up and known(x, a) and not(Set(Stopped, Reaped).contains(phaseOf(x, a)))
 

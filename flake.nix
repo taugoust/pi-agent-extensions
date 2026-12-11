@@ -167,6 +167,17 @@
           tlx = pkgs.callPackage ./nix/tlx.nix {
             inherit (self.packages.${system}) apalache-tla-modules;
           };
+          # Explicit lifecycle pre-merge/nightly job, never in the default checks set.
+          lifecycle-recovery-deep = import ./nix/spec-lifecycle-recoverability-check.nix {
+            inherit self pkgs;
+            inherit (self.packages.${system})
+              tlx
+              tlc
+              apalache
+              apalache-tla-modules
+              ;
+            tier = "deep";
+          };
         }
       );
 
