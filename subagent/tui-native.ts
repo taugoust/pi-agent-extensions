@@ -916,6 +916,7 @@ export class TuiNativeManager {
         )
           throw new Error("Invalid retained child");
         const retained = this.canEvictRetainedGroup(g);
+        this.descendantRawSnapshots.set(g, persistedGroup);
         this.restoreGroup(g);
         this.groups.set(g.id, g);
         this.groupIndex.set(g.id, g.owner);
@@ -1000,8 +1001,12 @@ export class TuiNativeManager {
   private save(g: Group) {
     const file = join(this.root, "groups", `${g.id}.json`);
     const text = JSON.stringify(g);
-    if (this.savedGroups.get(g.id) === text) return;
+    if (this.savedGroups.get(g.id) === text) {
+      this.descendantRawSnapshots.set(g, text);
+      return;
+    }
     this.persistenceWriter(file, g);
+    this.descendantRawSnapshots.set(g, text);
     this.savedGroups.set(g.id, text);
     this.groupIndex.set(g.id, g.owner);
     if (this.canEvictRetainedGroup(g)) {
@@ -1214,6 +1219,7 @@ export class TuiNativeManager {
       )
     )
       throw new Error("Invalid retained group identity");
+    this.descendantRawSnapshots.set(group, JSON.stringify(group));
     return group;
   }
   private refreshGroupIndexEntry(name: string) {
@@ -1938,16 +1944,12 @@ export class TuiNativeManager {
     const acquired = await this.withDeadOwnerLease(group.owner, related, () => {
       const current = this.readGroupFromDisk(group.id);
       const persisted = JSON.stringify(current);
-      const savedBaseline = this.savedGroups.get(group.id);
-      const baseline = expectedSnapshot ?? savedBaseline;
+      const baseline = expectedSnapshot ?? this.descendantRawSnapshots.get(group);
       if (
         !current ||
         current.owner !== group.owner ||
         baseline === undefined ||
-        persisted !== baseline ||
-        (expectedSnapshot !== undefined &&
-          savedBaseline !== undefined &&
-          savedBaseline !== expectedSnapshot)
+        persisted !== baseline
       )
         return;
       this.savedGroups.set(group.id, baseline);
