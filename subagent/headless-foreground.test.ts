@@ -3,6 +3,7 @@ import {
   extractToolPresentationArguments,
 } from "../shared/tool-presentation.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   mkdtemp,
@@ -247,6 +248,152 @@ async function headlessWorktreeFixture(
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("launchWorker writes intent before reservation and process creation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-launch-intent-order-"));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const oldLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const oldMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  const oldMkfifo = process.env.TEST_MKFIFO;
+  process.env.TEST_MKFIFO = execFileSync("/bin/sh", ["-c", "command -v mkfifo"], {
+    encoding: "utf8",
+  }).trim();
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_TUI_WORKER_LAUNCHER = process.execPath;
+  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+  try {
+    for (const boundary of ["unreserved", "reserved"] as const) {
+      const reserve = boundary !== "unreserved";
+      const directory = join(root, boundary);
+      const manager: any = new HeadlessForegroundManager(
+        root,
+        () => "native",
+        () => true,
+      );
+      const owner = `intent-owner-${boundary}`;
+      manager.activate(owner);
+      manager.persist = () => {};
+      manager.failLaunch = async () => {};
+      const child: any = {
+        directory,
+        taskId: identity.taskId,
+        childId: identity.childId,
+        attempt: 1,
+        spec: { task: "launch intent order", cwd: root },
+        status: "queued",
+      };
+      const group: any = {
+        id: identity.groupId,
+        owner,
+        launchMode: "none",
+        children: [child],
+      };
+      manager.groups.set(group.id, group);
+      const originalReserve = manager.reserveLaunchStderr.bind(manager);
+      let reservedStderr = false;
+      manager.reserveLaunchStderr = (target: any) => {
+        const store = new TuiWorkerStore(target.directory);
+        assert.doesNotThrow(() => readFileSync(store.path("launch-intent.json")));
+        if (!reserve) throw new Error("fixture crash before process reservation");
+        const fd = originalReserve(target);
+        reservedStderr = true;
+        return fd;
+      };
+      manager.spawnProcess = () => {
+        const store = new TuiWorkerStore(directory);
+        assert.doesNotThrow(() => readFileSync(store.path("launch-intent.json")));
+        assert.doesNotThrow(() => readFileSync(store.path("rpc.stderr.log")));
+        throw new Error("fixture crash after process reservation");
+      };
+      try {
+        let launchError: unknown;
+        await assert.rejects(manager.launchWorker(group, child), (error) => {
+          launchError = error;
+          return true;
+        });
+        const store = new TuiWorkerStore(directory);
+        const intent = JSON.parse(await readFile(store.path("launch-intent.json"), "utf8"));
+        assert.deepEqual(Object.keys(intent).sort(), [
+          "childId",
+          "fifoPath",
+          "groupId",
+          "runtimeId",
+          "workerEpoch",
+        ]);
+        assert.equal(intent.groupId, group.id);
+        assert.equal(intent.childId, child.childId);
+        assert.match(intent.runtimeId, /^rpc-[a-f0-9]{24}$/);
+        assert.match(intent.workerEpoch, /^[a-f0-9]{32}$/);
+        assert.equal(intent.fifoPath, new TuiWorkerStore(directory).path("stdin.fifo"));
+        assert.equal(
+          reservedStderr,
+          reserve,
+          `${boundary} launch failed at ${String(launchError)}`,
+        );
+        if (reserve) await readFile(store.path("rpc.stderr.log"));
+        manager.reserveLaunchStderr = originalReserve;
+        assert.equal(
+          manager.fenceUnspawnedLaunch(child),
+          boundary === "unreserved",
+          boundary === "unreserved"
+            ? "intent without a reservation proves spawn was not requested"
+            : "reservation without identity remains ambiguous",
+        );
+      } finally {
+        await manager.shutdown(false);
+      }
+    }
+  } finally {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    if (oldLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = oldLauncher;
+    if (oldMode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = oldMode;
+    if (oldMkfifo === undefined) delete process.env.TEST_MKFIFO;
+    else process.env.TEST_MKFIFO = oldMkfifo;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless recovery uses saved identity and refuses an ambiguous reservation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-launch-intent-recovery-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  const directory = join(root, "worker");
+  await mkdir(directory, { mode: 0o700 });
+  const store = new TuiWorkerStore(directory);
+  atomicPrivateJson(store.path("launch-intent.json"), {
+    groupId: identity.groupId,
+    childId: identity.childId,
+    runtimeId: identity.runtimeId,
+    workerEpoch: "5".repeat(32),
+    fifoPath: store.path("stdin.fifo"),
+  });
+  const child: any = {
+    directory,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    attempt: 1,
+    spec: { task: "fixture", cwd: root },
+  };
+  const group: any = { id: identity.groupId, owner: identity.ownerSessionId, children: [child] };
+  manager.groups.set(group.id, group);
+  try {
+    assert.equal(manager.fenceUnspawnedLaunch(child), true);
+    assert.equal(manager.fenceUnspawnedLaunch(child), false);
+    child.launcherPid = process.pid;
+    child.launcherToken = await processIdentity(process.pid);
+    assert.equal(await processIsAlive(child.launcherPid, child.launcherToken), true);
+    assert.equal(manager.fenceUnspawnedLaunch(child), false);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("launch flights reserve reap until their reducer-owned lifetime settles", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-launch-flight-"));

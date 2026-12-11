@@ -99,10 +99,10 @@ What a new attempt gets:
 
 `subagent/launch-commit-machine.ts` authorizes each launch I/O stage before it runs and accepts
 completion only for the pending stage. Failed stages fence further launch I/O. Both launchers use
-`LaunchCommitProtocol` to interpret these decisions. The tmux order saves intent before process
-creation. The headless order still saves intent after the manifest and canonical name claim. This
-existing difference is tracked in
-[#531](https://github.com/taugoust/pi-agent-extensions/issues/531).
+`LaunchCommitProtocol` to interpret these decisions. Both transports save the existing intent record
+before requesting process creation. Headless recovery distinguishes an intent with no
+`rpc.stderr.log` reservation from a reservation whose launcher identity was not saved. The latter
+stays ambiguous and cannot be replayed as no effect.
 
 `subagent/task-name-machine.ts` decides canonical claim and rename authority, revisions, identity
 replacement and alias allocation. The store retains its root lock and private atomic writes. The
@@ -162,10 +162,13 @@ helper handles an unreleased gate and a worker with a manifest. Old pane files w
 identity do not prove that the process stopped. A live launch can separately report that it failed
 before it asked tmux to create any process.
 
-The intent is an atomic write-ahead fence before all pane requests. Creation tags the new pane in
-the same tmux command list. Recovery without a saved PID fences the gate, then asks the recorded
-server for the tag. A missing tag on that server proves no process was created. A changed or
-unavailable server stays undecided. A readable attempt directory without an intent also proves no
+The intent is an atomic write-ahead fence before all pane requests. Headless reserves
+`rpc.stderr.log` with O_EXCL immediately before spawn. If that reservation is absent, recovery can
+prove spawn was not requested. If it exists but launcher PID/token were not persisted, recovery
+stays undecided. A saved process identity follows normal process recovery. Creation tags the new
+pane in the same tmux command list. Recovery without a saved PID fences the gate, then asks the
+recorded server for the tag. A missing tag on that server proves no process was created. A changed
+or unavailable server stays undecided. A readable attempt directory without an intent also proves no
 pane request was made. New attempt directories exist before the group is saved. Adopt writes the
 abort marker when an intent exists, including the create/save gap.
 
@@ -341,8 +344,9 @@ state, which a crash forgets, so the next parent decides again from the files.
 - One task. Name contention between tasks and attempt number reuse (`launchNoEffect` frees a number
   for reuse, `tui-native.ts:2218`) are not modelled. The model never reuses a number.
 - The Goal path, where `startPrompt` records `started` without a prompt, is left out.
-- The differential test drives the real launch and decisions, but the pipeline around them is a
-  mirror of `refresh`, and Pi is a stand-in. The headless pipeline is checked by reading only.
+- The TUI differential adapter drives the real launch and decisions, but the pipeline around them is
+  a mirror of `refresh`, and Pi is a stand-in. A separate headless adapter calls the real
+  `launchWorker` through a spawn seam and checks write-ahead intent and ambiguous recovery.
 - The stand-in worker always exits when asked, so the signal steps of `stopFailedStartup` only run
   for a gate shell, which has no socket.
 
@@ -351,7 +355,7 @@ state, which a crash forgets, so the next parent decides again from the files.
 ```sh
 nix develop .#quint
 node spec/launch/check.mjs
-node spec/launch/diff/run.mjs                 # both adapters
+node spec/launch/diff/run.mjs                 # files, headless and TUI adapters
 node spec/launch/diff/run.mjs --sandbox       # files only
 node spec/launch/diff/run.mjs --long          # ten times the traces, random seed
 node spec/lib/sensitivity.mjs launch          # the planted bugs, one at a time

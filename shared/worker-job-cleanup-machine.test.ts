@@ -165,34 +165,64 @@ test("evidence snapshots keep a bounded UTF-8 tail before publication and remova
   rejects(session(), { type: "publish-evidence" });
 });
 
-test("dead-session preflight checks all jobs and preserves unknown facts", () => {
-  for (const mode of ["dead", "discard"] as const) {
-    rejects(
-      session(),
-      {
-        type: "inventory",
-        mode,
-        records: [job("one"), job("live")],
-        owners: { one: "dead", live: "live" },
-      },
-      true,
-    );
-    for (const owner of ["dead", "absent", "unknown"] as const)
-      accepts(session(), { type: "inventory", mode, records: [job()], owners: { one: owner } });
+test("dead-session preflight requires positive death and preserves unknown facts", () => {
+  rejects(
+    session(),
+    {
+      type: "inventory",
+      mode: "dead",
+      records: [job("one"), job("live")],
+      owners: { one: "dead", live: "live" },
+    },
+    true,
+  );
+  accepts(session(), {
+    type: "inventory",
+    mode: "dead",
+    records: [job()],
+    owners: { one: "dead" },
+  });
+  for (const owner of [undefined, "absent", "unknown", "live"] as const) {
+    const owners = owner === undefined ? {} : { one: owner };
+    rejects(session(), { type: "inventory", mode: "dead", records: [job()], owners }, true);
   }
+  for (const owner of ["dead", "absent", "unknown"] as const)
+    accepts(session(), {
+      type: "inventory",
+      mode: "discard",
+      records: [job()],
+      owners: { one: owner },
+    });
+  rejects(
+    session(),
+    {
+      type: "inventory",
+      mode: "discard",
+      records: [job("one"), job("live")],
+      owners: { one: "dead", live: "live" },
+    },
+    true,
+  );
   for (const record of [job("pane", { pane: {} }), job("observed", { observed: {} })])
     rejects(session(), { type: "inventory", mode: "dead", records: [job(), record] }, true);
-  const state = inventory("dead").state;
+  const state = requireCleanup(
+    step(session(), {
+      type: "inventory",
+      mode: "dead",
+      records: [job()],
+      owners: { one: "dead" },
+    }),
+  ).state;
   accepts(state, { type: "dead-record", owner: "absent" }, "skip");
-  for (const owner of ["dead", "absent", "unknown"] as const)
-    accepts(state, { type: "dead-record", record: job(), owner }, "cancel");
+  accepts(state, { type: "dead-record", record: job(), owner: "dead" }, "cancel");
+  for (const owner of ["live", "absent", "unknown"] as const)
+    rejects(state, { type: "dead-record", record: job(), owner }, true);
   for (const record of [
-    job(),
     job("pane", { pane: {} }),
     job("observed", { observed: {} }),
     job("foreign", { sessionId: "foreign" }),
   ])
-    rejects(state, { type: "dead-record", record, owner: "live" }, true);
+    rejects(state, { type: "dead-record", record, owner: "dead" }, true);
   rejects(
     state,
     { type: "dead-record", record: job("adopted", { observed: {} }), owner: "dead" },

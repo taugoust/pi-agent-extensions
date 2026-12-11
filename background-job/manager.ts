@@ -22,6 +22,8 @@ import { constants, writeFileSync } from "node:fs";
 import { access, lstat, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative } from "node:path";
 import { processStartToken, type JobProcessBackend } from "./tmux.ts";
+import { inspectCleanupOwner } from "./cleanup-owner.ts";
+import { publishAndReadWinner } from "./publication.ts";
 import { JobStore } from "./store.ts";
 import {
   initialReadLease,
@@ -680,12 +682,14 @@ export class BackgroundJobManager {
     });
   }
 
-  private async ownerIsAlive(metadata: JobMetadata): Promise<boolean> {
-    if (!metadata.ownerToken) return false;
+  private async ownerIsAlive(metadata: JobMetadata): Promise<boolean | undefined> {
+    if (!metadata.ownerToken) return undefined;
     try {
       return (await processStartToken(metadata.ownerPid)) === metadata.ownerToken;
-    } catch {
-      return false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ESRCH") return false;
+      return undefined;
     }
   }
 
@@ -1341,16 +1345,12 @@ export class BackgroundJobManager {
           state.candidate.reason,
         );
         try {
-          await this.store.publishResult(id, candidate);
+          const winner = await publishAndReadWinner(this.store, id, candidate);
           if (state.releasePane)
             await releasePane(await resolveExecutable("tmux"), metadata.pane!).catch(
               () => undefined,
             );
-          advance({
-            type: "published",
-            candidate,
-            winner: state.readWinner === false ? undefined : await this.store.readResult(id),
-          });
+          advance({ type: "published", winner });
         } catch (error) {
           if (!state.publicationErrorsUnavailable) throw error;
           advance({ type: "publication-error", reason: String(error) });
@@ -2166,13 +2166,7 @@ export class BackgroundJobManager {
   }
 
   private async cleanupOwner(metadata: JobMetadata): Promise<CleanupOwner> {
-    if (!metadata.ownerToken) return "absent";
-    try {
-      return (await processStartToken(metadata.ownerPid)) === metadata.ownerToken ? "live" : "dead";
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      return code === "ENOENT" || code === "ESRCH" ? "dead" : "unknown";
-    }
+    return inspectCleanupOwner(metadata, processStartToken);
   }
 
   private async cleanupOwners(records: JobRecord[]): Promise<Record<string, CleanupOwner>> {

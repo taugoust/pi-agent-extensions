@@ -175,5 +175,21 @@
     "replace": "descendant.ownerProcessGone === false &&",
     "adapters": ["auto-reap"],
     "why": "Exited owners leave their finished descendants unreaped."
+  },
+  {
+    "id": "dead-cleanup-admits-unknown-inventory-owner",
+    "file": "shared/worker-job-cleanup-machine.ts",
+    "find": "event.owners?.[record.metadata.id] !== \"dead\"",
+    "replace": "event.owners?.[record.metadata.id] === \"live\"",
+    "adapters": ["job-cleanup"],
+    "why": "Dead-worker cleanup cancels jobs when owner identity evidence is unknown."
+  },
+  {
+    "id": "dead-cleanup-admits-unknown-locked-owner",
+    "file": "shared/worker-job-cleanup-machine.ts",
+    "find": "event.owner !== \"dead\"",
+    "replace": "event.owner === \"live\"",
+    "adapters": ["job-cleanup"],
+    "why": "A locked cleanup recheck cancels a job without positive owner-death proof."
   }
 ]

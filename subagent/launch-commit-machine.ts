@@ -2,8 +2,7 @@ import * as headlessPolicy from "./headless-launch-machine.ts";
 import * as nativePolicy from "./native-launch-machine.ts";
 
 /** Pure authorization for the next launch I/O stage. The shell reports its result.
- * Headless intentionally retains its legacy late intent write. Gate release is
- * the commit marker. Durable recovery remains in launch-record-machine. */
+ * Gate release is the commit marker. Durable recovery remains in launch-record-machine. */
 export type Transport = "tmux" | "headless";
 export type Stage =
   | "reserved"
@@ -117,10 +116,10 @@ const orders: Record<Transport, readonly Stage[]> = {
     "reserved",
     "locked",
     "sessionPrepared",
+    "intentSaved",
     "processCreated",
     "manifestSaved",
     "nameClaimed",
-    "intentSaved",
     "gateReleased",
   ],
 };

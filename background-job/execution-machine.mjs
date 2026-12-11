@@ -22,12 +22,12 @@
  * loggerFailed?: boolean, cancelled?: boolean} |
  * {type: 'launch-failed', cancelled: boolean, reason?: string} |
  * {type: 'cancellation-requested'} |
- * {type: 'published', winner?: any, candidate?: any} |
+ * {type: 'published', winner: any} |
  * {type: 'publication-error', reason: string} |
  * {type: 'pane', unknown?: boolean, gone?: boolean, jobEnded?: boolean, dead?: boolean,
  * exitCode?: number, reason?: string, observationError?: string} |
  * {type: 'process' | 'command-process', alive: boolean | undefined} |
- * {type: 'owner', expired: boolean, alive: boolean} |
+ * {type: 'owner', expired: boolean, alive: boolean | undefined} |
  * {type: 'runner', exists: boolean, dead: boolean} |
  * {type: 'late-result', result?: any}} Event
  */
@@ -73,11 +73,10 @@ export function step(state, event) {
   }
   if (event.type === "published") {
     if (!state.candidate || state.result) return reject("no publication candidate");
-    const winner = event.winner ?? event.candidate;
+    const winner = event.winner;
     if (!winner || !terminal.has(winner.status)) return reject("invalid publication outcome");
     next.result = winner;
-    // Two legacy inspect paths report lost even if a different terminal publisher won.
-    next.status = state.forceLostStatus ? "lost" : next.result.status;
+    next.status = next.result.status;
     return accept("return");
   }
   if (event.type === "publication-error" && state.publicationErrorsUnavailable) {
@@ -223,7 +222,6 @@ export function step(state, event) {
         next.status = "running";
         return accept("return");
       }
-      next.readWinner = false;
       return finish(
         "lost",
         null,
@@ -232,9 +230,11 @@ export function step(state, event) {
       );
     case "owner":
       if (state.launch) return reject("launch already exists");
-      if (state.reconcile && event.expired && !event.alive) {
-        next.forceLostStatus = true;
+      if (state.reconcile && event.expired && event.alive === false)
         return finish("lost", null, "launch metadata was never published");
+      if (state.reconcile && event.expired && event.alive === undefined) {
+        next.status = "unavailable";
+        next.observationError = "Owner process identity is unknown";
       }
       return accept("return");
     case "runner":

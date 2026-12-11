@@ -81,7 +81,7 @@ test("exit snapshots cancel before drain and a later cancel cannot change comple
 test("first publisher wins and terminal states reject execution events", () => {
   const proposed = advance(running(), { type: "command-close", code: 0, signal: null });
   assert.equal(
-    advance(proposed, { type: "published", candidate: proposed.candidate }).status,
+    advance(proposed, { type: "published", winner: proposed.candidate }).status,
     "completed",
   );
   const competing = advance(proposed, { type: "launch-failed", cancelled: false });
@@ -120,17 +120,43 @@ test("first publisher wins and terminal states reject execution events", () => {
   reject(empty(), { type: "unknown" });
 });
 
-test("starting owner grace needs both elapsed grace and a dead owner and reconciliation", () => {
+test("startup reconciliation returns every terminal publication winner", () => {
   for (const reconcile of [true, false])
     for (const expired of [true, false])
-      for (const alive of [true, false]) {
+      for (const alive of [true, false, undefined]) {
         const s = advance(restore({}, undefined, reconcile), { type: "owner", expired, alive });
-        assert.equal(s.status, reconcile && expired && !alive ? "lost" : "starting");
+        assert.equal(
+          s.status,
+          reconcile && expired && alive === false
+            ? "lost"
+            : reconcile && expired && alive === undefined
+              ? "unavailable"
+              : "starting",
+        );
         if (s.candidate) {
-          const winner = { status: "completed" };
-          assert.equal(advance(s, { type: "published", winner }).status, "lost");
+          for (const status of ["completed", "failed", "cancelled", "lost"]) {
+            const winner = { status };
+            const published = advance(s, { type: "published", winner });
+            assert.equal(published.status, status);
+            assert.deepEqual(published.result, winner);
+          }
+          reject(s, { type: "published" });
+          reject(s, { type: "published", winner: { status: "running" } });
         }
       }
+});
+test("observed-process reconciliation returns the exclusive terminal winner", () => {
+  const proposed = advance(restore({ observed: { pid: 12, startToken: "exact" } }), {
+    type: "process",
+    alive: false,
+  });
+  for (const status of ["completed", "failed", "cancelled", "lost"]) {
+    const winner = { status };
+    const published = advance(proposed, { type: "published", winner });
+    assert.equal(published.status, status);
+    assert.deepEqual(published.result, winner);
+  }
+  reject(proposed, { type: "published" });
 });
 
 test("adoption retains physical identity and worker cwd without resolving paths", () => {
