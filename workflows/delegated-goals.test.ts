@@ -1714,7 +1714,12 @@ test("an uncertain launch fences only its own goal execution", async () => {
     throw Error("transport disconnected; spawn status unknown");
   };
   await assert.rejects(f.act(affected, "goals.start"), /spawn status unknown/);
-  assert.ok(f.registry.blockedReason());
+  const recovery = f.registry.blockedReason()!;
+  assert.match(recovery, /automatic repair is not safe/);
+  assert.match(recovery, /operator to verify that no owned execution remains/);
+  assert.match(recovery, /new saved Goal from the same objective/);
+  assert.match(recovery, /Other Goals remain usable/);
+  assert.doesNotMatch(recovery, /goals\.start/);
   await assert.rejects(f.act(f.registry.snapshot().entries[0], "goals.start"), /reconciliation/);
   const independentExecutor = f.executor;
   independentExecutor.start = async (entry) => ({

@@ -307,13 +307,21 @@ export class DelegatedGoalRegistry {
     if (!intent) return null;
     const { action, entryId: affectedGoalId } = intent;
     const lines = [
-      `Dedicated child delivery requires reconciliation (${action}, goal ${affectedGoalId}).`,
-      "This Goal is blocked to prevent duplicate execution.",
+      "The previous coordinator action needs recovery (reconciliation).",
+      "Pi could not verify whether it finished, so this Goal is blocked to prevent duplicate work.",
     ];
     // Say why the coordinator's stop isn't proven, and how to get there.
     const reason = this.machine.observations[affectedGoalId]?.reason;
     if (reason) lines.push(`Its coordinator's stop isn't proven: ${reason}`);
     const entry = this.state.entries.find((candidate) => candidate.id === affectedGoalId);
+    if ((action === "goals.start" || action === "goals.resume") && !entry?.child) {
+      lines.push(
+        "No coordinator attempt was recorded, so automatic repair is not safe.",
+        "Keep this Goal's recovery records. Ask an operator to verify that no owned execution " +
+          "remains before creating a new saved Goal from the same objective.",
+        "Other Goals remain usable while this recovery entry stays blocked.",
+      );
+    }
     if (action === "goals.pause" && entry?.child) {
       lines.push(
         `Cancel the coordinator with subagent operation=cancel job_id=${entry.child.jobId},` +

@@ -147,6 +147,7 @@ test("refresh failure after worker creation reports its exact Goal attempt", asy
   const group = { id: jobId, owner, children: [child] };
   manager.ready = () => true;
   manager.disposition = () => "native";
+  manager.tmux.resolveCaller = async () => ({});
   manager.launch = async () => ({ details: { job_id: jobId } });
   manager.refresh = async () => {
     throw new Error("refresh failed after launch");

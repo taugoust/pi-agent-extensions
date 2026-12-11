@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiNativeManager } from "./tui-native.ts";
+import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
 const child = {
   taskId: `subagent-task-${"a".repeat(24)}`,
@@ -334,19 +335,27 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
   }
 });
 
-test("pi-auto root uses VM workspaces, not unused automatic host worktrees", async () => {
+test("pi-auto caller preflight is retryable before allocating a VM attempt", async () => {
   const manager: any = Object.create(TuiNativeManager.prototype);
   manager.ready = () => true;
   manager.disposition = () => "native";
   let launched: any;
+  let launchCount = 0;
+  let callerAvailable = false;
   manager.launch = async (spec: any) => {
+    launchCount++;
     launched = spec;
     return { details: { job_id: "job" } };
   };
   manager.refresh = async () => {};
   manager.owned = () => ({ id: "job", children: [{ ...child, state: "waiting", spec: launched }] });
   manager.manifest = () => ({});
-  manager.tmux = { waitReady: async () => {} };
+  manager.tmux = {
+    resolveCaller: async () => {
+      if (!callerAvailable) throw new Error("TUI workers require a calling tmux pane");
+    },
+    waitReady: async () => {},
+  };
   const assignment = {
     entryId: "12345678-1234-4234-9234-123456789abc",
     backend: "pi-auto",
@@ -362,9 +371,20 @@ test("pi-auto root uses VM workspaces, not unused automatic host worktrees", asy
     automaticWorktrees: true,
     cleanupWorktreesOnReap: true,
   };
-  await manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, [
-    { ...repository, baseline_commit: "a".repeat(40) },
-  ]);
+  const origins = [{ ...repository, baseline_commit: "a".repeat(40) }];
+  await assert.rejects(
+    manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins),
+    (error: unknown) => {
+      assert.ok(isDelegatedGoalNoEffectError(error));
+      assert.match(error.message, /No coordinator or VM was started/);
+      assert.match(error.message, /retry Start/);
+      return true;
+    },
+  );
+  assert.equal(launchCount, 0, "caller refusal is certified before attempting any launch");
+  callerAvailable = true;
+  await manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins);
+  assert.equal(launchCount, 1, "the same Goal can launch after its caller is repaired");
   assert.equal(launched.automaticWorktrees, false);
   assert.equal(launched.systemPrompt, spec.systemPrompt);
   assert.equal(spec.automaticWorktrees, true, "role policy itself is not mutated");

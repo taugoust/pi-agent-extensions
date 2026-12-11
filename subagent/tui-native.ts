@@ -5948,6 +5948,20 @@ export class TuiNativeManager {
       throw new DelegatedGoalNoEffectError("Retained Goal backend identity changed");
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
       throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
+    if (!previous) {
+      // Resolve the read-only caller placement before allocating an attempt.
+      // An ordinary tmux refusal must not strand the saved launch intent.
+      try {
+        await this.tmux.resolveCaller();
+      } catch (cause) {
+        const refusal = new DelegatedGoalNoEffectError(
+          "The saved Goal could not start because its Pi tmux pane is unavailable. " +
+            "No coordinator or VM was started. Reopen Pi in its tmux session, then retry Start.",
+        );
+        Object.defineProperty(refusal, "cause", { value: cause });
+        throw refusal;
+      }
+    }
     if (previous) {
       this.loadRetainedGoal(owner, previous);
       const existing = this.owned(owner, previous.jobId);
