@@ -128,6 +128,17 @@ test("live legacy Goal Resume leaves the shared cwd before opening an owned work
     () => true,
     16,
   );
+  const refreshFlights = new Set<Promise<void>>();
+  const refresh = manager.refresh.bind(manager);
+  manager.refresh = async (sessionOwner: string) => {
+    const flight = refresh(sessionOwner);
+    refreshFlights.add(flight);
+    try {
+      await flight;
+    } finally {
+      refreshFlights.delete(flight);
+    }
+  };
   const dead = new Set<string>();
   const launches: any[] = [];
   let exits = 0;
@@ -309,6 +320,7 @@ test("live legacy Goal Resume leaves the shared cwd before opening an owned work
     assert.equal((await worktreeGit(["branch", "--show-current"], repo)).trim(), "main");
   } finally {
     await manager.shutdown(false);
+    while (refreshFlights.size) await Promise.allSettled([...refreshFlights]);
     restore();
     await rm(root, { recursive: true, force: true });
   }
