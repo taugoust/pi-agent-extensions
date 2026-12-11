@@ -29,14 +29,12 @@ function watches(root, id) {
       if (!/^watch-[0-9a-f]{24}\.json$/.test(name)) continue;
       const file = path.join(directory, name);
       const w = read(file);
-      if (
-        step(w ?? {}, {
-          type: "retention-interest",
-          resultPath,
-          stop: fs.existsSync(file + ".stop"),
-        }).needed
-      )
-        found.push({ directory, file });
+      const interest = step(w ?? {}, {
+        type: "retention-interest",
+        resultPath,
+        stop: fs.existsSync(file + ".stop"),
+      });
+      if (interest.needed) found.push({ directory, file, durable: interest.durable });
     }
   }
   return found;
@@ -149,7 +147,17 @@ export async function sweepWatchedOutput(root, serviceAlive, withJobLock) {
         const valid = jobId.test(service ?? "");
         services.push({ valid, alive: valid ? await serviceAlive(service) : false });
       }
-      if (step({}, { type: "retention-sweep", handoff, services }).remove)
+      if (
+        step(
+          {},
+          {
+            type: "retention-sweep",
+            handoff,
+            preserve: active.some((watch) => watch.durable),
+            services,
+          },
+        ).remove
+      )
         fs.rmSync(retainedOutput(root, id), { recursive: true, force: true });
     });
   }

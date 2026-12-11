@@ -291,15 +291,18 @@ export function step(state, event) {
     return {
       state: w,
       needed:
-        w.status === "running" &&
-        Boolean(w.jobOutput) &&
+        ((w.status === "running" && Boolean(w.jobOutput)) ||
+          (w.status === "stopped" && w.retainOutput === true)) &&
         w.resultPath === event.resultPath &&
         !event.stop,
+      durable: w.status === "stopped" && w.retainOutput === true && !event.stop,
     };
   } else if (event.type === "retention-sweep") {
     return {
       state: w,
-      remove: !event.handoff || !event.services.some((service) => service.valid && service.alive),
+      remove:
+        !event.preserve &&
+        (!event.handoff || !event.services.some((service) => service.valid && service.alive)),
     };
   } else if (event.type === "runner-recovery") {
     const previous = event.previous;
@@ -337,6 +340,7 @@ export function step(state, event) {
     if (!["session-shutdown", "dead-owner-reap"].includes(event.reason))
       return { rejected: "Invalid watch owner settlement reason" };
     if (w.status !== "running") return { state: w, settled: false };
+    w.retainOutput = Boolean(w.jobOutput && w.resultPath);
     w.status = "stopped";
     emit("stopped", { reason: event.reason });
     return { state: w, settled: true };

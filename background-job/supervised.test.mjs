@@ -2225,7 +2225,26 @@ try {
   });
   const ordinary = await manager.start({ command: "sleep 60", cwd: work });
   const ordinaryLaunch = ordinary.launch;
+  const actualReap = BackgroundJobManager.prototype.reap;
+  let quiescedWatchReaps = 0;
+  BackgroundJobManager.prototype.reap = async function (id, ...args) {
+    const metadata = await this.store.readMetadata(id).catch(() => undefined);
+    if (
+      metadata?.sessionId === ownerPiSessionId &&
+      metadata.infrastructure === true &&
+      metadata.name === "Persistent log watch service"
+    ) {
+      assert.ok(await this.store.readResult(id), "watch runner had no terminal result before reap");
+      const launch = await this.store.readLaunch(id);
+      assert.equal((await this.backend.paneState(id, launch)).dead, true);
+      assert.equal(readWatch(shutdownWatchFile).status, "stopped");
+      quiescedWatchReaps++;
+    }
+    return await actualReap.call(this, id, ...args);
+  };
   for (const handler of handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+  BackgroundJobManager.prototype.reap = actualReap;
+  assert.ok(quiescedWatchReaps > 0, "shutdown did not settle watches before removing their runner");
   for (const id of ownedWatchServices)
     await assert.rejects(readFile(store.path(id, "metadata.json")), /ENOENT/);
   await assert.rejects(readFile(store.path(shutdownServiceId, "metadata.json")), /ENOENT/);

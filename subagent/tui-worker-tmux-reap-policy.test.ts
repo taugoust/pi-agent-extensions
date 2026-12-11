@@ -9,6 +9,7 @@ import { TuiWorkerStore } from "./tui-worker-store.ts";
 import { TuiWorkerServer } from "./tui-worker-server.ts";
 import { BackgroundJobManager } from "../background-job/manager.ts";
 import { JobStore } from "../background-job/store.ts";
+import { WatchManager } from "../background-job/watch.ts";
 import { step as watchStep } from "../background-job/watch-machine.mjs";
 import { readWatch, saveWatch } from "../background-job/watch-runner.mjs";
 import { TuiNativeManager } from "./tui-native.ts";
@@ -460,19 +461,36 @@ test("#628 dead-owner reap settles watches without a shutdown hook or daemon rec
       },
     ).state;
     saveWatch(file, watch);
+    const watchManager = new WatchManager(f.manager, owner);
+    const retainedLog = join(f.jobs.root, "watch-output", f.id, "output.log");
+    const reapDeadSession = f.manager.reapDeadSession.bind(f.manager);
+    let outputPreservedAfterJobReap = false;
+    f.manager.reapDeadSession = async (...args: any[]) => {
+      await reapDeadSession(...args);
+      outputPreservedAfterJobReap = await f.jobs.exists(retainedLog);
+    };
+    const listed = await watchManager.list();
+    assert.equal(listed[0].job_id, f.id);
+    assert.equal(listed[0].status, "running");
+    await new JobStore(join(watchManager.root, "lock-state")).withLock(() =>
+      watchManager.preserveOwnerOutputLocked(),
+    );
+    assert.equal(
+      await readFile(join(f.jobs.root, "watch-output", f.id, "output.log"), "utf8"),
+      "retained output\n",
+    );
+    await rm(join(f.jobs.root, "watch-output", f.id), { recursive: true, force: true });
 
     await f.tmux.reap(f.manifest);
 
     const settled = readWatch(file);
+    assert.equal(outputPreservedAfterJobReap, true);
     assert.equal(settled.status, "stopped");
     assert.equal(settled.events.at(-1).kind, "stopped");
     assert.equal(settled.events.at(-1).reason, "dead-owner-reap");
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.id)), false);
     assert.equal(await f.jobs.exists(f.jobs.jobDir(f.foreign)), true);
-    assert.equal(
-      await readFile(join(f.jobs.root, "watch-output", f.id, "output.log"), "utf8"),
-      "retained output\n",
-    );
+    assert.equal(await readFile(retainedLog, "utf8"), "retained output\n");
     assert.equal(await f.jobs.exists(join(directory, "owner-settling")), false);
   } finally {
     delete process.env.PI_CODING_AGENT_DIR;
