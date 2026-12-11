@@ -154,25 +154,27 @@ it does not grant new stop authority or pretend that a hung actor replies. A Qui
 refusal → hang → retry → timeout → exact stop. Root simulation/differential files are unchanged by
 this correction.
 
-Nine semantic plants must fail in reference mode. The requested receipt, batch, Start-intent and
-notification plants are supplemented by release/report, force-stop, pending-cancel and orphan-watch
-plants. They alter guards or effects rather than searching output prose for bug names.
+Nine semantic plants must fail in reference mode. The receipt, batch, Start-intent and notification
+plants are supplemented by release/report, force-stop, pending-cancel and orphan-watch plants. The
+batch, notification and pending-cancel plants remain negative controls for exact root absence,
+semantic-notice quiescence and the unallocated-child fence. They no longer classify fixed issues as
+current-main recovery failures.
 
 Required issue classes and plants are partitioned by `tiers.mjs`. Its tests require all thirteen
 configurations and all nine plants with no gap. Every plant is in regular. Deep adds state coverage,
 not plant coverage. Each tier rejects unexpected or stale issue classes independently.
 
-| Issue/class or plant                             | Regular | Deep |
-| ------------------------------------------------ | ------- | ---- |
-| #622 unallocated-intent / start-intent           | yes     | no   |
-| #618 receipt-resume / receipt                    | yes     | no   |
-| #619 stale-batch-reap / batch                    | yes     | no   |
-| #573 same-content-notifications / notifications  | yes     | no   |
-| #305 hung-live-worker                            | yes     | yes  |
-| force-stop                                       | yes     | no   |
-| #626 pending-descendant-control / pending-cancel | yes     | no   |
-| #628 terminal-goal-orphan-watch / orphan-watch   | yes     | no   |
-| retention-release, retention-report              | yes     | no   |
+| Issue/class or plant                           | Regular | Deep |
+| ---------------------------------------------- | ------- | ---- |
+| #622 unallocated-intent / start-intent         | yes     | no   |
+| #618 receipt-resume / receipt                  | yes     | no   |
+| #305 hung-live-worker                          | yes     | yes  |
+| batch stale-root guard                         | yes     | no   |
+| notifications same-content guard               | yes     | no   |
+| force-stop                                     | yes     | no   |
+| pending-cancel allocation/owner guard          | yes     | no   |
+| #628 terminal-goal-orphan-watch / orphan-watch | yes     | no   |
+| retention-release, retention-report            | yes     | no   |
 
 ## Finite configurations and limits
 
@@ -180,12 +182,12 @@ not plant coverage. Each tier rejects unexpected or stale issue classes independ
 | ----- | ---------------------------------------------------------------------------- |
 | 0     | Same-epoch Start without an allocated attempt                                |
 | 1     | Retained ordinary worker with an ambiguous dispatch receipt                  |
-| 2     | Two attempts, reused checkout, later removal and old batch root              |
-| 3     | Ordinary waiting worker with arbitrarily many same-content internal wakes    |
+| 2     | Two attempts, reused checkout, later removal and an absent unregistered root |
+| 3     | Waiting worker, sequence-only wakes and semantic-content changes             |
 | 4     | Dirty stopped work at the two-commit bound                                   |
 | 5     | Worker-owned job at the three-line bound, watch, question and root-owned job |
 | 6     | Interrupted preparation, stale lock and restart at epoch three               |
-| 7     | Goal coordinator and borrower, pending and running descendants               |
+| 7     | Paused Goal coordinator and unallocated Pending/running descendants          |
 | 8     | Final notice followed by arbitrary stuttering                                |
 | 9     | Completed checkout with newer unmerged and dirty work                        |
 | 10    | Active Goal coordinator suppresses terminal notices                          |
