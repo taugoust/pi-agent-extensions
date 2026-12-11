@@ -3189,23 +3189,40 @@ export class TuiNativeManager {
     } = {},
   ): Promise<boolean> {
     const ordered = [...groups].reverse();
+    const actionGroups = ordered.filter((group) =>
+      group.children.some(
+        (child) =>
+          child.reaped !== true ||
+          options.cleanupWorktree === true ||
+          child.cleanupWorktreeRequested === true ||
+          child.spec.worktree !== undefined,
+      ),
+    );
+    if (!actionGroups.length) return true;
     let processGone = new Map<string, boolean | "unknown">();
-    for (const nested of ordered)
+    for (const nested of actionGroups)
       if (!processGone.has(nested.owner))
-        processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, ordered));
+        processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, actionGroups));
     if ([...processGone.values()].some((gone) => gone === "unknown")) return false;
     if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
     const deadGoalAttempts = new Map<Child, boolean>();
-    for (const nested of ordered) {
+    for (const nested of actionGroups) {
       if (processGone.get(nested.owner) === "unknown") continue;
       for (const child of nested.children) {
+        if (
+          child.reaped === true &&
+          options.cleanupWorktree !== true &&
+          child.cleanupWorktreeRequested !== true &&
+          child.spec.worktree === undefined
+        )
+          continue;
         await this.observe(nested, child, true);
         deadGoalAttempts.set(child, await this.deadGoalAttempt(nested, child));
       }
     }
     const verifiedGone = new Map<string, boolean | "unknown">();
     for (const owner of processGone.keys())
-      verifiedGone.set(owner, await this.ownerProcessGone(owner, ordered));
+      verifiedGone.set(owner, await this.ownerProcessGone(owner, actionGroups));
     if ([...verifiedGone.values()].some((gone) => gone === "unknown")) return false;
     if (
       [...processGone].some(([owner, initial]) => verifiedGone.get(owner) !== initial) ||
@@ -3222,7 +3239,7 @@ export class TuiNativeManager {
     const finishFence = async (group: Group) => {
       const token = group.reapingToken;
       if (!token) return;
-      const stillGone = await this.ownerProcessGone(group.owner, ordered);
+      const stillGone = await this.ownerProcessGone(group.owner, actionGroups);
       if (stillGone === true) {
         const release = this.observerLease(group.owner, true);
         if (release) {
@@ -3253,13 +3270,13 @@ export class TuiNativeManager {
     try {
       try {
         if (options.requireAll) {
-          for (const owner of new Set(ordered.map((group) => group.owner))) {
+          for (const owner of new Set(actionGroups.map((group) => group.owner))) {
             const release = this.observerLease(owner, processGone.get(owner) === true);
             if (!release) return false;
             releases.set(owner, release);
           }
         }
-        for (const nested of ordered) {
+        for (const nested of actionGroups) {
           if (processGone.get(nested.owner) !== true) continue;
           if (!releases.has(nested.owner)) {
             const release = this.observerLease(nested.owner, true);
