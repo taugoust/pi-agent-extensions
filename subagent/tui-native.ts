@@ -2880,6 +2880,7 @@ export class TuiNativeManager {
     for (const nested of ordered)
       if (!processGone.has(nested.owner))
         processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, ordered));
+    if ([...processGone.values()].some((gone) => gone === "unknown")) return false;
     if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
     const deadGoalAttempts = new Map<Child, boolean>();
     for (const nested of ordered) {
