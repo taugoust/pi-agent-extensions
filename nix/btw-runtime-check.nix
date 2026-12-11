@@ -19,9 +19,7 @@ pkgs.runCommand "btw-immutable-runtime-check"
     export PI_OFFLINE=1
     export NODE_PATH=
     mkdir -p "$PI_CODING_AGENT_DIR"
-    mkdir -p btw-test/candidate
-    cp ${../btw/claude-bridge-prompt.test.mjs} btw-test/
-    cp ${../btw/candidate/prompt-wrapper.mjs} btw-test/candidate/
+    cp -r ${../btw} btw-test
     node --test btw-test/claude-bridge-prompt.test.mjs
     timeout 150s node ${../tests/package-load.mjs} ${piPackage}/bin/pi \
       ${extensionBundle}/btw --expect btw
