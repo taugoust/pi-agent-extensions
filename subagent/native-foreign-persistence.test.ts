@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { atomicPrivateJson, readPrivateJson } from "./tui-worker-store.ts";
 import { TuiNativeManager } from "./tui-native.ts";
+import { processOwnerIdentity } from "../shared/process-owner.ts";
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "foreign-persistence-"));
@@ -70,6 +71,21 @@ test("a fresh foreign snapshot reconciles after the owner's final disk update", 
     const saved: any = readPrivateJson(f.path);
     assert.equal(saved.cancelled, true);
     assert.equal(saved.reaping, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a reused PID cannot retain a dead cleanup owner's fence", async () => {
+  const f = await fixture();
+  try {
+    const group: any = f.initial;
+    group.reaping = true;
+    group.reapingToken = "f".repeat(24);
+    group.reapingOwner = { ...processOwnerIdentity(), bootId: "previous-boot" };
+    f.manager.restoreGroup(group);
+    assert.equal(group.reaping, undefined);
+    assert.equal(group.reapingOwner, undefined);
   } finally {
     await f.close();
   }

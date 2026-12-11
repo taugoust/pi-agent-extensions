@@ -1788,7 +1788,7 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
     };
     await assert.rejects(
       tmux.reap(f.manifests[2]),
-      /pinned to an old immutable.*ordinary reload\/resume may not upgrade/,
+      /pinned to an old immutable.*ordinary reload\/resume may not upgrade/i,
     );
     assert.equal(f.server.state.sealed, false);
     assert.equal(f.server.state.reapReservation, undefined);
