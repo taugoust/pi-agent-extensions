@@ -3194,7 +3194,7 @@ export class TuiNativeManager {
       group.children.some(
         (child) =>
           child.reaped !== true ||
-          options.cleanupWorktree === true ||
+          options.cleanupWorktreeGroupId === group.id ||
           child.cleanupWorktreeRequested === true ||
           child.spec.worktree !== undefined,
       ),
@@ -3212,7 +3212,7 @@ export class TuiNativeManager {
       for (const child of nested.children) {
         if (
           child.reaped === true &&
-          options.cleanupWorktree !== true &&
+          options.cleanupWorktreeGroupId !== nested.id &&
           child.cleanupWorktreeRequested !== true &&
           child.spec.worktree === undefined
         )
