@@ -1,0 +1,761 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TuiNativeManager } from "./tui-native.ts";
+import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
+
+const child = {
+  taskId: `subagent-task-${"a".repeat(24)}`,
+  childId: `subagent-child-${"b".repeat(24)}`,
+  jobId: "job",
+  attempt: 1,
+};
+const repository = {
+  name: "project",
+  repository: "/workspace/project",
+  assigned_branch: "feature",
+  baseline_commit: "b".repeat(40),
+  forgeRepository: "github.com/team/project",
+};
+function launchEvidence() {
+  const identity = { sessionId: "owner", runtimeId: "runtime", ...child, workerEpoch: "epoch" };
+  const result = { ...repository, result_commit: "c".repeat(40) };
+  return {
+    binding: { identity },
+    originBindings: [{ ...repository, baseline_commit: "a".repeat(40) }],
+    expected: {
+      workerDirectory: "/state/worker",
+      sessionFile: "/state/worker/session.jsonl",
+      repositories: [repository],
+    },
+    manifest: {
+      schema_version: 1,
+      binding: {
+        path: "/state/worker/goal.sock",
+        token: "token",
+        entryId: "goal",
+        backend: "pi-auto",
+        identity,
+      },
+      model: "provider/model",
+      tools: [],
+      repos: [repository.repository],
+      session_file: "/state/worker/session.jsonl",
+      receipt_path: "/state/worker/pi-auto-goal-receipt.json",
+    },
+    status: {
+      schema_version: 1,
+      identity,
+      entry_id: "goal",
+      draft_id: "session-12345678-1234-4234-9234-123456789abc",
+      status: "sealed",
+      sealed: true,
+      summary: "verified",
+      lifecycle: { microvm_stopped: true, artifacts_retained: true },
+      repositories: [result],
+      finalization: {
+        complete: true,
+        repositories: [{ ...result, intent: "applied" }],
+        volume_deleted: true,
+        artifacts_deleted: true,
+        helper_released: true,
+        teardown_verified: true,
+      },
+    },
+  };
+}
+
+test("Pi Auto Resume uses only the exact authenticated prior journal context", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const evidence = launchEvidence() as any;
+  const resumeDraftId = evidence.status.draft_id;
+  const priorDirectory = "/state/selected-retained-attempt";
+  const priorManifestPath = join(priorDirectory, "pi-auto-goal-manifest.json");
+  const priorRecordPath = join(priorDirectory, "pi-auto-goal-resources.json");
+  evidence.expected.workerDirectory = priorDirectory;
+  evidence.expected.sessionFile = join(priorDirectory, "session.jsonl");
+  evidence.manifest.session_file = evidence.expected.sessionFile;
+  evidence.manifest.receipt_path = join(priorDirectory, "pi-auto-goal-receipt.json");
+  evidence.status.finalization = {
+    complete: false,
+    repositories: [{ ...evidence.status.repositories[0], intent: null, published: false }],
+    volume_deleted: false,
+    artifacts_deleted: false,
+    helper_released: false,
+    teardown_verified: false,
+  };
+  evidence.resourceRecordVersion = 1;
+  evidence.resourceRecordPath = priorRecordPath;
+  evidence.launcherManifestPath = join(priorDirectory, "manifest.json");
+  evidence.manifest.resume_draft_id = undefined;
+  evidence.manifestPath = priorManifestPath;
+  evidence.workerExecutable = "/nix/store/pinned-worker/bin/pi-auto-worker";
+  evidence.stateDirectory = "/state/pi-auto";
+  let journal: any = {
+    schema_version: 1,
+    kind: "pi-auto-goal-resource-record",
+    owner_uid: process.getuid?.(),
+    owner_boot_id: (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim(),
+    entry_id: "goal",
+    identity: evidence.binding.identity,
+    manifest: { path: priorManifestPath, sha256: "a".repeat(64) },
+    launcher: { path: join(priorDirectory, "manifest.json"), sha256: "b".repeat(64) },
+    session_id: resumeDraftId,
+    repos: evidence.manifest.repos,
+    origin_bindings: evidence.originBindings,
+    repository_bindings: [repository],
+    header_digest: "c".repeat(64),
+    sequence: 0,
+    resources: [],
+  };
+  const validJournal = structuredClone(journal);
+  let inspected: unknown[] = [];
+  manager.readPiAutoGoalStatus = async () => evidence;
+  manager.inspectPiAutoGoalResources = async (...args: unknown[]) => {
+    inspected = args;
+    return journal;
+  };
+  manager.preparePiAutoGoalOrigins = async () => [repository];
+  const continuity = await manager.piAutoGoalContinuity(
+    "owner",
+    { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
+    "goal",
+    evidence.originBindings,
+  );
+  assert.equal(continuity.resumeDraftId, resumeDraftId);
+  assert.equal(continuity.priorResourceRecordPath, priorRecordPath);
+  assert.equal(continuity.priorManifestPath, priorManifestPath);
+  const inspectedLaunch = inspected[0] as any;
+  assert.equal(
+    inspectedLaunch.workerExecutable,
+    evidence.workerExecutable,
+    "inspection uses the retained worker pin",
+  );
+  assert.equal(
+    inspectedLaunch.manifestPath,
+    priorManifestPath,
+    "inspection uses the exact selected raw manifest",
+  );
+  assert.equal(inspected[1], resumeDraftId, "inspection uses the verified receipt SID");
+
+  const invalidJournals = [
+    { ...journal, session_id: "session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+    { ...journal, entry_id: "another-goal" },
+    ...["sessionId", "runtimeId", "taskId", "childId", "jobId", "attempt", "workerEpoch"].map(
+      (field) => ({
+        ...journal,
+        identity: { ...journal.identity, [field]: "stale" },
+      }),
+    ),
+    { ...journal, repos: ["/other/repository"] },
+    { ...journal, origin_bindings: [] },
+    { ...journal, repository_bindings: [] },
+    {
+      ...journal,
+      repository_bindings: [{ ...repository, baseline_commit: "d".repeat(40) }],
+    },
+    { ...journal, header_digest: "invalid" },
+    { ...journal, launcher: { ...journal.launcher, path: "/state/retargeted/manifest.json" } },
+    { ...journal, manifest: { ...journal.manifest, path: "/state/retargeted/raw.json" } },
+  ];
+  for (const invalid of invalidJournals) {
+    journal = invalid;
+    await assert.rejects(
+      manager.piAutoGoalContinuity(
+        "owner",
+        { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
+        "goal",
+        evidence.originBindings,
+      ),
+      /does not authenticate the exact retained Draft/,
+    );
+  }
+  const validPin = {
+    resourceRecordVersion: evidence.resourceRecordVersion,
+    resourceRecordPath: evidence.resourceRecordPath,
+  };
+  for (const marker of [
+    { resourceRecordVersion: undefined, resourceRecordPath: priorRecordPath },
+    { resourceRecordVersion: 1, resourceRecordPath: undefined },
+    { resourceRecordVersion: 1, resourceRecordPath: join(priorDirectory, "other.json") },
+    {
+      resourceRecordVersion: 1,
+      resourceRecordPath: join("/state/retargeted", "pi-auto-goal-resources.json"),
+    },
+  ]) {
+    Object.assign(evidence, validPin, marker);
+    await assert.rejects(
+      manager.piAutoGoalContinuity(
+        "owner",
+        { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
+        "goal",
+        evidence.originBindings,
+      ),
+      /older Pi Auto Goal has no complete resource journal/,
+    );
+  }
+  Object.assign(evidence, {
+    ...validPin,
+    resourceRecordVersion: 1,
+    resourceRecordPath: priorRecordPath,
+  });
+  journal = undefined;
+  await assert.rejects(
+    manager.piAutoGoalContinuity(
+      "owner",
+      { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
+      "goal",
+      evidence.originBindings,
+    ),
+    /does not authenticate the exact retained Draft/,
+  );
+  journal = { ...validJournal, owner_boot_id: "old-host-boot" };
+  await assert.rejects(
+    manager.piAutoGoalContinuity(
+      "owner",
+      { ...child, backend: "pi-auto", piAutoWorkerBin: evidence.workerExecutable },
+      "goal",
+      evidence.originBindings,
+    ),
+    /does not authenticate the exact retained Draft/,
+  );
+});
+
+test("Pi Auto Resume cannot substitute a retained worker or manifest pin", () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const entryId = "12345678-1234-4234-9234-123456789abc";
+  const workerExecutable = "/nix/store/pinned-worker/bin/pi-auto-worker";
+  const origins = [{ ...repository, baseline_commit: "a".repeat(40) }];
+  const m: any = {
+    ownerSessionId: "owner",
+    runtimeId: "runtime",
+    taskId: child.taskId,
+    groupId: child.jobId,
+    childId: child.childId,
+    attempt: child.attempt,
+    workerEpoch: "epoch",
+    controlSocket: "/state/worker/control.sock",
+    controlToken: "a".repeat(64),
+    sessionFile: "/state/worker/session.jsonl",
+    assignedGoal: {
+      entryId,
+      backend: "pi-auto",
+      piAutoWorkerBin: workerExecutable,
+      repos: [repository.repository],
+      policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+      goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+    },
+    piAutoGoal: {
+      workerExecutable,
+      manifestPath: "/state/worker/pi-auto-goal-manifest.json",
+      stateDirectory: "/state/pi-auto",
+      resourceRecordVersion: 1,
+      resourceRecordPath: "/state/worker/pi-auto-goal-resources.json",
+      repositoryBindings: [repository],
+      originBindings: origins,
+    },
+  };
+  manager.goalManifest = () => ({ m });
+  const childWithPin = {
+    ...child,
+    backend: "pi-auto",
+    piAutoWorkerBin: workerExecutable,
+    repos: [repository.repository],
+  };
+  assert.throws(
+    () =>
+      manager.piAutoGoalState(
+        "owner",
+        {
+          ...childWithPin,
+          piAutoWorkerBin: "/nix/store/other-worker/bin/pi-auto-worker",
+        },
+        entryId,
+      ),
+    /Pinned Pi Auto executable or repository bindings changed/,
+  );
+  m.piAutoGoal.manifestPath = "/state/worker/retargeted-manifest.json";
+  assert.throws(
+    () => manager.piAutoGoalState("owner", childWithPin, entryId),
+    /Pinned Pi Auto executable or repository bindings changed/,
+  );
+});
+
+test("stale retained Pi Auto attempt is rejected before journal inspection", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.lifecycleContext = () => true;
+  manager.goalManifest = () => {
+    throw new Error("Managed Goal has a successor attempt");
+  };
+  let inspections = 0;
+  manager.inspectPiAutoGoalResources = async () => {
+    inspections++;
+    throw new Error("must not inspect a stale attempt");
+  };
+  await assert.rejects(
+    manager.preparePiAutoGoalResume("owner", { ...child, backend: "pi-auto" }, "goal", []),
+    /successor attempt/,
+  );
+  assert.equal(inspections, 0);
+});
+
+test("host PR verification uses the retained lifetime origin", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.verifyGoalStopped = async () => {};
+  manager.readPiAutoGoalStatus = async () => launchEvidence();
+  manager.verifyPiAutoHostCleanup = async () => {
+    throw Error("host tree awaits PR merge");
+  };
+  const pr = { ref: "github.com/team/project#1", branch: "feature", headSha: "c".repeat(40) };
+  await manager.verifyGoalPublishedPr("owner", child, "goal", pr);
+  await assert.rejects(
+    manager.verifyGoalPublishedPr("owner", child, "goal", {
+      ...pr,
+      headSha: "d".repeat(40),
+    }),
+    /does not uniquely match/,
+  );
+  const original = launchEvidence();
+  original.originBindings[0]!.baseline_commit = "c".repeat(40);
+  manager.readPiAutoGoalStatus = async () => original;
+  await assert.rejects(
+    manager.verifyGoalPublishedPr("owner", child, "goal", pr),
+    /changed host-applied/,
+  );
+});
+
+test("same-forge clone PRs match branch and head without ambiguity", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.verifyGoalStopped = async () => {};
+  const evidence = launchEvidence();
+  const clone = {
+    ...repository,
+    name: "clone",
+    repository: "/workspace/clone",
+    assigned_branch: "other",
+    result_commit: "d".repeat(40),
+  };
+  evidence.expected.repositories.push(clone);
+  evidence.originBindings.push({ ...clone, baseline_commit: "a".repeat(40) });
+  evidence.manifest.repos.push(clone.repository);
+  evidence.status.repositories.push(clone);
+  evidence.status.finalization.repositories.push({ ...clone, intent: "applied" });
+  manager.readPiAutoGoalStatus = async () => evidence;
+  for (const [branch, headSha] of [
+    ["feature", "c".repeat(40)],
+    ["other", "d".repeat(40)],
+  ])
+    await manager.verifyGoalPublishedPr("owner", child, "goal", {
+      ref: "github.com/team/project#1",
+      branch,
+      headSha,
+    });
+  clone.assigned_branch = "feature";
+  clone.result_commit = "c".repeat(40);
+  evidence.originBindings[1]!.assigned_branch = "feature";
+  evidence.status.finalization.repositories[1] = { ...clone, intent: "applied" };
+  await assert.rejects(
+    manager.verifyGoalPublishedPr("owner", child, "goal", {
+      ref: "github.com/team/project#1",
+      branch: "feature",
+      headSha: "c".repeat(40),
+    }),
+  );
+});
+
+test("VM teardown never hides host root, borrower or descendant leftovers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-auto-manager-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.root = join(root, "native");
+  manager.disposition = () => "native";
+  manager.groupLimit = 16;
+  manager.inventoryErrors = [];
+  const group = { owner: "owner", children: [child] };
+  manager.goalManifest = () => ({ g: group, c: child, m: {} });
+  let workerDead = true;
+  manager.tmux = { inspect: async () => ({ dead: workerDead }) };
+  let descendants: any[] = [];
+  manager.descendantGroups = (
+    _owner: string,
+    _roots: unknown,
+    owners: Set<string>,
+    strict: boolean,
+    fresh: boolean,
+  ) => {
+    assert.equal(strict, true);
+    assert.equal(fresh, true);
+    owners.add("coordinator-session");
+    return descendants;
+  };
+  manager.verifyGoalStopped = async () => {};
+  manager.readPiAutoGoalStatus = async () => launchEvidence();
+  const directory = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1");
+  const recordPath = (owner: string, task: string) =>
+    join(directory, `${createHash("sha256").update(`${owner}\0${task}`).digest("hex")}.json`);
+  const record = {
+    version: 1,
+    ownerSessionId: "owner",
+    ...child,
+    released: true,
+    path: join(root, "checkout"),
+    repo: root,
+    cwd: root,
+    commonDir: join(root, ".git"),
+  };
+  const verifyBoth = async (pattern?: RegExp) => {
+    for (const method of ["verifyGoalCleanup", "verifyGoalCompletion"]) {
+      if (pattern) await assert.rejects(manager[method]("owner", child, "goal"), pattern);
+      else await manager[method]("owner", child, "goal");
+    }
+  };
+  try {
+    await verifyBoth();
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const path = recordPath(record.ownerSessionId, record.taskId);
+    await writeFile(path, JSON.stringify(record), { mode: 0o600 });
+    await verifyBoth(/owned host worktrees/);
+    const borrowed = {
+      ...record,
+      ownerSessionId: "other",
+      borrowers: [
+        {
+          ownerSessionId: "coordinator-session",
+          taskId: child.taskId,
+          childId: child.childId,
+          released: false,
+        },
+      ],
+    };
+    await rm(path);
+    const borrowedPath = recordPath(borrowed.ownerSessionId, borrowed.taskId);
+    await writeFile(borrowedPath, JSON.stringify(borrowed), { mode: 0o600 });
+    await verifyBoth(/owned host worktrees/);
+    await rm(borrowedPath);
+    descendants = [{ owner: "coordinator-session", children: [{ ...child, reaped: false }] }];
+    await verifyBoth(/descendants must be reaped/);
+    descendants = [];
+    manager.inventoryErrors = ["unreadable group"];
+    await verifyBoth(/inventory is unverifiable/);
+    manager.inventoryErrors = [];
+    await verifyBoth();
+    workerDead = false;
+    await verifyBoth(/controlling host worker must exit/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("rotated child retains native, foreground and borrower cleanup obligations", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-auto-rotated-cleanup-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.root = join(root, "native");
+  manager.disposition = () => "native";
+  manager.groupLimit = 16;
+  manager.inventoryErrors = [];
+  manager.tmux = { inspect: async () => ({ dead: true }) };
+  const stableSession = "retained-coordinator-session";
+  const current: any = {
+    ...child,
+    childId: `subagent-child-${"c".repeat(24)}`,
+    attempt: 2,
+    directory: join(root, "current"),
+    started: true,
+  };
+  const older: any = {
+    taskId: `subagent-task-${"d".repeat(24)}`,
+    childId: `subagent-child-${"e".repeat(24)}`,
+    directory: join(root, "older-native"),
+    attempt: 1,
+    started: true,
+    reaped: false,
+    state: "completed",
+    spec: { cwd: root },
+  };
+  const group = { id: "current-job", owner: "owner", children: [current] };
+  const nested = { id: "older-job", owner: stableSession, children: [older] };
+  manager.goalManifest = () => ({ g: group, c: current, m: {} });
+  manager.refreshGroupIndex = () => {};
+  manager.groupIndex = new Map([[nested.id, stableSession]]);
+  manager.readGroupFromDisk = () => nested;
+  manager.manifest = (value: any) => ({
+    ownerSessionId: value === current ? "owner" : stableSession,
+    groupId: value === current ? group.id : nested.id,
+    attempt: value.attempt,
+    sessionFile: join(value.directory, "session.jsonl"),
+  });
+  const verify = () => manager.verifyPiAutoHostCleanup("owner", current, "goal");
+  try {
+    for (const [value, session] of [
+      [current, stableSession],
+      [older, "older-worker-session"],
+    ]) {
+      await mkdir(value.directory, { mode: 0o700 });
+      await writeFile(
+        join(value.directory, "session.jsonl"),
+        JSON.stringify({ type: "session", id: session }) + "\n",
+        { mode: 0o600 },
+      );
+    }
+    await assert.rejects(verify());
+    older.reaped = true;
+    await verify();
+    const foreground: any = {
+      version: 1,
+      id: `subagent-job-${"f".repeat(24)}`,
+      owner: stableSession,
+      children: [
+        {
+          taskId: older.taskId,
+          childId: older.childId,
+          attempt: 1,
+          started: true,
+          reaped: false,
+          status: "completed",
+          directory: join(manager.root, "workers", "1".repeat(24)),
+          operatorCapability: "2".repeat(64),
+          spec: { cwd: root },
+        },
+      ],
+    };
+    const foregroundFile = join(manager.root, "headless-groups", `${foreground.id}.json`);
+    await writeFile(foregroundFile, JSON.stringify(foreground), { mode: 0o600 });
+    await assert.rejects(verify());
+    foreground.children[0].reaped = true;
+    await writeFile(foregroundFile, JSON.stringify(foreground), { mode: 0o600 });
+    await verify();
+    const directory = join(process.env.PI_CODING_AGENT_DIR, "state", "subagent-worktrees-v1");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const record = {
+      version: 1,
+      ownerSessionId: "unrelated-owner",
+      taskId: older.taskId,
+      childId: older.childId,
+      released: true,
+      path: join(root, "borrowed"),
+      repo: root,
+      cwd: root,
+      commonDir: join(root, ".git"),
+      borrowers: [
+        {
+          ownerSessionId: stableSession,
+          taskId: older.taskId,
+          childId: older.childId,
+          released: false,
+        },
+      ],
+    };
+    const recordPath = join(
+      directory,
+      `${createHash("sha256")
+        .update(`${record.ownerSessionId}\0${record.taskId}`)
+        .digest("hex")}.json`,
+    );
+    await writeFile(recordPath, JSON.stringify(record), { mode: 0o600 });
+    await assert.rejects(verify());
+    await rm(recordPath);
+    await verify();
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("dead pi-auto host or native tombstone cannot substitute for VM stop proof", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-auto-stop-proof-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(
+    join(directory, "reaped.json"),
+    JSON.stringify({ workerEpoch: "epoch", paneId: "%1" }),
+    { mode: 0o600 },
+  );
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const vmChild = {
+    ...child,
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: [repository.repository],
+  };
+  const c: any = {
+    ...vmChild,
+    directory,
+    spec: { assignedGoal: { backend: "pi-auto" } },
+    reaped: false,
+  };
+  const m: any = {
+    workerEpoch: "epoch",
+    placement: { paneId: "%1" },
+    assignedGoal: { backend: "pi-auto" },
+    piAutoGoal: {
+      workerExecutable: vmChild.piAutoWorkerBin,
+      manifestPath: "/state/worker/pi-auto-goal-manifest.json",
+      resourceRecordVersion: 1,
+      resourceRecordPath: "/state/worker/pi-auto-goal-resources.json",
+    },
+  };
+  manager.goalManifest = () => ({ g: { owner: "owner", children: [c] }, c, m });
+  manager.tmux = { inspect: async () => ({ dead: true }) };
+  let statusReads = 0;
+  let receipt: any;
+  manager.readPiAutoGoalStatus = async () => {
+    statusReads++;
+    if (!receipt) throw new Error("Goal receipt is missing");
+    return receipt;
+  };
+  for (const reaped of [false, true]) {
+    c.reaped = reaped;
+    await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /Pi Auto stop is not proven/);
+      assert.match(error.message, /Guarded cleanup action:.*--goal-repair/);
+      assert.match(error.message, /Do not rewrite session identity/);
+      return true;
+    });
+  }
+  assert.equal(statusReads, 2, "native reaped markers must still request backend proof");
+  delete m.piAutoGoal.resourceRecordVersion;
+  delete m.piAutoGoal.resourceRecordPath;
+  await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Human-only next step: \/goal forget goal/);
+    assert.doesNotMatch(error.message, /Guarded cleanup action/);
+    return true;
+  });
+  m.piAutoGoal.resourceRecordVersion = 1;
+  m.piAutoGoal.resourceRecordPath = "/state/worker/pi-auto-goal-resources.json";
+  c.reaped = false;
+  // Model settlement must remain possible before wrapper exit/seal; it is not VM proof.
+  statusReads = 0;
+  await manager.stopGoal("owner", vmChild, "goal");
+  assert.equal(statusReads, 0);
+  receipt = launchEvidence();
+  receipt.status.lifecycle = { microvm_stopped: true, artifacts_retained: true };
+  await manager.verifyGoalStopped("owner", vmChild, "goal");
+  assert.equal(statusReads, 1);
+  c.reaped = true;
+  await manager.verifyGoalStopped("owner", vmChild, "goal");
+  c.reaped = false;
+  receipt.status.identity = { ...receipt.status.identity, workerEpoch: "stale" };
+  await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), /stop is not proven/);
+  // Ordinary native behavior does not acquire a VM receipt requirement.
+  statusReads = 0;
+  m.assignedGoal.backend = "native";
+  delete m.piAutoGoal;
+  c.spec.assignedGoal.backend = "native";
+  await manager.verifyGoalStopped("owner", child, "goal");
+  assert.equal(statusReads, 0);
+});
+
+test("human Forget legacy classification never proves cleanup", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.lifecycleContext = () => true;
+  const vmChild = { ...child, backend: "pi-auto" as const };
+  const m: any = { piAutoGoal: {} };
+  manager.loadRetainedGroups = () => {};
+  manager.inventoryErrors = [];
+  manager.groups = new Map();
+  manager.goalManifest = () => ({ m });
+  manager.readPiAutoGoalStatus = async () => {
+    throw new Error("must not inspect stop proof");
+  };
+  manager.tmux = {
+    inspect: async () => {
+      throw new Error("must not stop a worker");
+    },
+  };
+  await manager.verifyLegacyGoalForget("owner", vmChild, "goal");
+  await manager.verifyLegacyGoalForget("owner", null, "goal");
+  await manager.verifyLegacyGoalForget("owner", child, "goal");
+  manager.lifecycleContext = () => false;
+  await assert.rejects(manager.verifyLegacyGoalForget("owner", vmChild, "goal"), /owner context/);
+});
+
+test("human Forget new records do not grant cleanup authority", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.lifecycleContext = () => true;
+  const vmChild = { ...child, backend: "pi-auto" as const };
+  for (const metadata of [
+    { resourceRecordVersion: 1 },
+    { resourceRecordPath: "/state/worker/pi-auto-goal-resources.json" },
+    { resourceRecordVersion: 1, resourceRecordPath: "/state/worker/missing.json" },
+    { resourceRecordVersion: undefined },
+  ]) {
+    manager.goalManifest = () => ({ m: { piAutoGoal: metadata } });
+    await manager.verifyLegacyGoalForget("owner", vmChild, "goal");
+  }
+});
+
+test("pi-auto caller preflight is retryable before allocating a VM attempt", async () => {
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  manager.ready = () => true;
+  manager.disposition = () => "native";
+  let launched: any;
+  let launchCount = 0;
+  let callerAvailable = false;
+  manager.launch = async (spec: any) => {
+    launchCount++;
+    launched = spec;
+    return { details: { job_id: "job" } };
+  };
+  manager.refresh = async () => {};
+  manager.owned = () => ({ id: "job", children: [{ ...child, state: "waiting", spec: launched }] });
+  manager.manifest = () => ({});
+  manager.tmux = {
+    resolveCaller: async () => {
+      if (!callerAvailable) throw new Error("TUI workers require a calling tmux pane");
+    },
+    waitReady: async () => {},
+  };
+  const assignment = {
+    entryId: "12345678-1234-4234-9234-123456789abc",
+    backend: "pi-auto",
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: [repository.repository],
+    policy: { continuationLimits: { automaticTurns: null, noProgressTurns: null } },
+    goalTools: ["goal_complete", "goal_blocked", "goal_wait", "update_progress"],
+  };
+  const spec = {
+    task: "test",
+    model: "model",
+    systemPrompt: "coordinator role",
+    automaticWorktrees: true,
+    cleanupWorktreesOnReap: true,
+  };
+  const origins = [{ ...repository, baseline_commit: "a".repeat(40) }];
+  await assert.rejects(
+    manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins),
+    (error: unknown) => {
+      assert.ok(isDelegatedGoalNoEffectError(error));
+      assert.match(error.message, /No coordinator or VM was started/);
+      assert.match(error.message, /retry Start/);
+      return true;
+    },
+  );
+  assert.equal(launchCount, 0, "caller refusal is certified before attempting any launch");
+  callerAvailable = true;
+  await manager.launchGoal("owner", "/workspace", spec, assignment, undefined, undefined, origins);
+  assert.equal(launchCount, 1, "the same Goal can launch after its caller is repaired");
+  assert.equal(launched.automaticWorktrees, false);
+  assert.equal(launched.systemPrompt, spec.systemPrompt);
+  assert.equal(spec.automaticWorktrees, true, "role policy itself is not mutated");
+  await assert.rejects(
+    manager.launchGoal("owner", "/workspace", { ...spec, worktree: true }, assignment),
+    /not an additional host worktree/,
+  );
+  await manager.launchGoal("owner", "/workspace", spec, {
+    ...assignment,
+    backend: "native",
+    piAutoWorkerBin: undefined,
+    repos: undefined,
+  });
+  assert.equal(launched.automaticWorktrees, true);
+});

@@ -199,6 +199,7 @@ import {
   type AgentSHStartupClassification,
   type AgentSHSupervisorProtocol,
 } from "../shared/agentsh-mode.js";
+import { usesAgentSHChildTransport as isAgentSHChild } from "../shared/pi-auto-goal-host.ts";
 import { bufferedHttpRequest, HttpTransportError } from "../shared/http-transport.js";
 import {
   CommandExecutionTimeoutError,
@@ -1003,15 +1004,6 @@ function containsDraftRequest(params: JsonObject): boolean {
     ["tasks", "chain"].some(
       (key) => Array.isArray(params[key]) && (params[key] as unknown[]).some(isDraft),
     )
-  );
-}
-
-function isAgentSHChild(processEnv: NodeJS.ProcessEnv = process.env): boolean {
-  return (
-    isAgentSHChildProcess(processEnv) ||
-    Boolean(processEnv.AGENTSH_SUBAGENT_ID?.trim()) ||
-    Boolean(processEnv.PI_SUBAGENT_ID?.trim()) ||
-    Number(processEnv.AGENTSH_SUBAGENT_DEPTH) > 0
   );
 }
 

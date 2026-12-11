@@ -1,8 +1,8 @@
 ---
 name: coordinator
 description: Coordinates an assigned goal and reviews delegated work
-model: expensive
-thinking: high
+model: cheap
+thinking: low
 cleanupWorktreesOnReap: true
 automaticWorktrees: true
 ---

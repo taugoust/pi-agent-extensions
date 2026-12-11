@@ -147,6 +147,7 @@ test("refresh failure after worker creation reports its exact Goal attempt", asy
   const group = { id: jobId, owner, children: [child] };
   manager.ready = () => true;
   manager.disposition = () => "native";
+  manager.tmux.resolveCaller = async () => ({});
   manager.launch = async () => ({ details: { job_id: jobId } });
   manager.refresh = async () => {
     throw new Error("refresh failed after launch");
@@ -1672,6 +1673,96 @@ test(
     }
   },
 );
+
+test("no-report result marks failed and pending children correctly", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pi-result-no-report-failure-"));
+  const owner = "result-no-report-parent";
+  const jobId = `subagent-job-${"a".repeat(24)}`;
+  const verification = [{ command: "exit 0" }];
+  const children: any[] = [
+    {
+      childId: `subagent-child-${"b".repeat(24)}`,
+      taskId: `subagent-task-${"c".repeat(24)}`,
+      attempt: 1,
+      directory: join(root, "workers", "b".repeat(24)),
+      state: "failed",
+      error: "Worker response timeout",
+      reaped: true,
+      acceptedDelivery: false,
+      verification: { status: "unavailable", runs: [] },
+      spec: { task: "failed launch", verification },
+    },
+    {
+      childId: `subagent-child-${"d".repeat(24)}`,
+      taskId: `subagent-task-${"e".repeat(24)}`,
+      attempt: 1,
+      directory: join(root, "workers", "d".repeat(24)),
+      state: "completed",
+      reaped: true,
+      acceptedDelivery: false,
+      lastOutcome: { state: "delivered" },
+      verification: { status: "unavailable", runs: [] },
+      spec: { task: "unverified delivery", verification },
+    },
+    {
+      childId: `subagent-child-${"f".repeat(24)}`,
+      taskId: `subagent-task-${"1".repeat(24)}`,
+      attempt: 1,
+      directory: join(root, "workers", "f".repeat(24)),
+      state: "waiting",
+      reaped: true,
+      acceptedDelivery: false,
+      verification: { status: "checking", runs: [] },
+      spec: { task: "pending verification", verification },
+    },
+  ];
+  const group: any = {
+    id: jobId,
+    owner,
+    background: true,
+    mode: "single",
+    children,
+  };
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => true,
+    16,
+  );
+  manager.activate(owner);
+  manager.groups.set(jobId, group);
+  try {
+    const failedChild = await manager.operation(
+      { operation: "result", job_id: jobId, child: 1 },
+      owner,
+    );
+    assert.equal(failedChild.details.failed, true);
+    assert.notEqual(failedChild.details.accepted_delivery, true);
+    assert.notEqual(failedChild.details.task_outcome?.state, "delivered");
+    assert.equal(children[0].acceptedDelivery, false);
+
+    const unverifiedDelivery = await manager.operation(
+      { operation: "result", job_id: jobId, child: 2 },
+      owner,
+    );
+    assert.equal(unverifiedDelivery.details.failed, true);
+    assert.notEqual(unverifiedDelivery.details.accepted_delivery, true);
+    assert.notEqual(unverifiedDelivery.details.task_outcome?.state, "delivered");
+    assert.equal(children[1].acceptedDelivery, false);
+
+    const pendingChild = await manager.operation(
+      { operation: "result", job_id: jobId, child: 3 },
+      owner,
+    );
+    assert.equal(pendingChild.details.failed, false);
+    assert.notEqual(pendingChild.details.accepted_delivery, true);
+    assert.equal(children[2].acceptedDelivery, false);
+    assert.match(pendingChild.content[0].text, /not ready/i);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("native resume compacts only measured high context or an explicit request", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-resume-compact-failure-"));

@@ -4,8 +4,16 @@ import type {
   DelegatedGoalObservation,
   DelegatedGoalChild,
   DelegatedGoals,
+  GoalOriginBinding,
 } from "./delegated-goals.ts";
-import { MAX_GOAL_PRS, normalizeGoalChecks, normalizeGoalPrs } from "./goal/prs.ts";
+import {
+  MAX_GOAL_PRS,
+  MAX_PI_AUTO_GOAL_PRS,
+  normalizeGoalChecks,
+  normalizeGoalPrs,
+  parsePrRef,
+} from "./goal/prs.ts";
+import { validatePersistedRepositoryRoots } from "./goal/repositories.ts";
 import {
   MAX_GOAL_OBJECTIVE_LENGTH,
   MAX_SAVED_GOAL_BRIEF_LENGTH,
@@ -100,12 +108,16 @@ const CREATE_REQUEST_FIELDS = [
   "continuationLimits",
   "initialTasks",
   "initialPrs",
+  "repos",
 ];
 const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
   ["goals.edit", ["objective", "brief", "tokenBudget", "continuationLimits"]],
   ["goals.limits", ["tokenBudget", "continuationLimits"]],
   ["goals.add_task", ["text"]],
-  ["goals.tasks", ["taskEdits", "removeTaskIds", "brief"]],
+  ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief"]],
+  ["goals.start", ["repos"]],
+  ["goals.resume", ["repos"]],
+  ["goals.pr", ["pr", "remove"]],
   ["goals.complete", ["user_authorized", "summary", "taskEvidence", "userOverride", "checkedPrs"]],
   ["goals.reference", ["reviewTitle", "reviewTarget", "reviewRole"]],
   ["goals.answer", ["questionId", "questionRevision", "workerEpoch", "answer"]],
@@ -121,6 +133,7 @@ const EVENT_KINDS = new Map<string, GoalTimelineKind>([
   ["goals.add_task", "task"],
   ["goals.tasks", "edited"],
   ["goals.reference", "edited"],
+  ["goals.pr", "edited"],
   ["goals.dependencies", "edited"],
   ["goals.blocker.add", "edited"],
   ["goals.blocker.clear", "edited"],
@@ -159,7 +172,14 @@ function goalRecord(entry: DelegatedGoalEntry) {
 }
 export function controlFingerprint(entry: DelegatedGoalEntry) {
   const record = goalControlFingerprint(goalRecord(entry));
-  return JSON.stringify([record, entry.child, entry.story?.questions, entry.planning]);
+  return JSON.stringify([
+    record,
+    entry.child,
+    entry.story?.questions,
+    entry.planning,
+    entry.repos,
+    entry.originBindings,
+  ]);
 }
 export function nextStatus(entry: DelegatedGoalEntry, status: GoalStatus) {
   return resolveGoalTransitionStatus(goalRecord(entry), status);
@@ -284,6 +304,10 @@ export function createEntry(
     tasks,
     child: null,
     ...limits,
+    ...(r.repos === undefined ? {} : { repos: copy(r.repos) }),
+    hostPrs: copy(initialPrs.prs),
+    hostChecks: copy(initialPrs.checks),
+    initialHostPrRefs: initialPrs.prs.map((pr) => parsePrRef(pr.ref).ref),
     tokenBudget: record.tokenBudget ?? null,
     tokensUsed: record.tokensUsed,
     automaticTurns: record.automaticModelTurns,
@@ -339,9 +363,14 @@ export function applyEntryAction(
       return;
     case "goals.tasks": {
       if (entry.status === "active") throw new Error("Pause goal before editing tasks");
+      if (r.repos !== undefined) {
+        if (entry.child && JSON.stringify(entry.repos ?? []) !== JSON.stringify(r.repos))
+          throw new Error("Repository scope is pinned to the retained child attempt");
+        entry.repos = copy(r.repos);
+      }
       const taskChanges = Boolean(r.taskEdits?.length || r.removeTaskIds?.length);
-      if (r.brief === undefined && !taskChanges)
-        throw new Error("Saved Goal update must change its brief or tasks");
+      if (r.brief === undefined && !taskChanges && r.repos === undefined)
+        throw new Error("Saved Goal update must change its brief, repositories or tasks");
       if (r.brief !== undefined) {
         const brief = savedGoalBrief(r.brief);
         if (brief === undefined) delete entry.brief;
@@ -421,6 +450,12 @@ export function applyEntryEvent(
     case "goals.add_task":
       text = `Task added: ${request.text?.trim()}`;
       break;
+    case "goals.pr":
+      text =
+        request.remove === true
+          ? `Host-registered PR removed: ${request.pr}`
+          : `Host-registered PR added or refreshed: ${request.pr}`;
+      break;
     case "goals.tasks":
       text = "Saved-Goal checklist edited";
       break;
@@ -480,16 +515,92 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
   validateChild(e.child, childTasks);
   if (e.status === "active" && !e.child)
     throw new Error("Active delegated goal requires child linkage");
-  if (e.prs !== undefined && normalizeGoalPrs(e.prs)?.length !== e.prs.length)
+  if (
+    e.child?.backend === "pi-auto" &&
+    JSON.stringify(e.repos ?? []) !== JSON.stringify(e.child.repos ?? [])
+  )
+    throw new Error("Saved Goal repository scope differs from its pinned pi-auto attempt");
+  if (e.child?.backend === "native" && e.originBindings)
+    throw new Error("Native Goal cannot contain Pi Auto repository origins");
+  if (e.repos !== undefined && !validatePersistedRepositoryRoots(e.repos))
+    throw new Error("Invalid saved Goal repository scope");
+  if (e.originBindings !== undefined) validateGoalOriginBindings(e.originBindings, e.repos);
+  const prLimit =
+    e.child?.backend === "pi-auto" || e.originBindings ? MAX_PI_AUTO_GOAL_PRS : MAX_GOAL_PRS;
+  if (e.prs !== undefined && normalizeGoalPrs(e.prs, prLimit)?.length !== e.prs.length)
     throw new Error("Invalid goal PRs");
-  if (e.checks !== undefined && normalizeGoalChecks(e.checks)?.length !== e.checks.length)
+  if (e.checks !== undefined && normalizeGoalChecks(e.checks, prLimit)?.length !== e.checks.length)
     throw new Error("Invalid goal checks");
+  if (e.hostPrs !== undefined && normalizeGoalPrs(e.hostPrs, prLimit)?.length !== e.hostPrs.length)
+    throw new Error("Invalid host-registered Goal PRs");
+  if (
+    e.initialHostPrRefs !== undefined &&
+    (!Array.isArray(e.initialHostPrRefs) ||
+      e.initialHostPrRefs.length > MAX_GOAL_PRS ||
+      new Set(e.initialHostPrRefs).size !== e.initialHostPrRefs.length ||
+      e.initialHostPrRefs.some((ref) => typeof ref !== "string" || parsePrRef(ref).ref !== ref))
+  )
+    throw new Error("Invalid create-time Goal PR provenance");
+  if (
+    e.hostChecks !== undefined &&
+    normalizeGoalChecks(e.hostChecks, prLimit)?.length !== e.hostChecks.length
+  )
+    throw new Error("Invalid host Goal checks");
+  if (
+    e.hostPrFailures !== undefined &&
+    (!Array.isArray(e.hostPrFailures) ||
+      e.hostPrFailures.length > prLimit ||
+      e.hostPrFailures.some(
+        (failure) =>
+          !failure ||
+          typeof failure.ref !== "string" ||
+          !e.hostPrs?.some((pr) => pr.ref === failure.ref) ||
+          typeof failure.event !== "string" ||
+          failure.event.length > 64 ||
+          typeof failure.eventId !== "string" ||
+          failure.eventId.length > 256 ||
+          !Number.isFinite(failure.at) ||
+          !Number.isSafeInteger(failure.attempts) ||
+          failure.attempts < 1 ||
+          typeof failure.reason !== "string" ||
+          failure.reason.length > 1000,
+      ))
+  )
+    throw new Error("Invalid saved Goal host PR watch failure");
   for (const [value, max] of [
     [e.summary, MAX_SUMMARY_LENGTH],
     [e.waiting, 1000],
   ] as const)
     if (value !== null && (typeof value !== "string" || value.length > max))
       throw new Error("Invalid delegated status detail");
+}
+export function validateGoalOriginBindings(bindings: GoalOriginBinding[], roots?: string[]): void {
+  const valid =
+    Array.isArray(bindings) &&
+    bindings.length > 0 &&
+    bindings.length <= 32 &&
+    bindings.every(
+      (binding) =>
+        !!binding &&
+        typeof binding.name === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(binding.name) &&
+        typeof binding.repository === "string" &&
+        typeof binding.assigned_branch === "string" &&
+        binding.assigned_branch.length > 0 &&
+        binding.assigned_branch.length <= 512 &&
+        !/[\0\r\n]/.test(binding.assigned_branch) &&
+        /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(binding.baseline_commit) &&
+        (binding.forgeRepository === undefined ||
+          (typeof binding.forgeRepository === "string" &&
+            binding.forgeRepository.length <= 512 &&
+            binding.forgeRepository === binding.forgeRepository.toLowerCase())),
+    );
+  if (!valid || !validatePersistedRepositoryRoots(bindings.map((item) => item.repository)))
+    throw new Error("Invalid host-captured Goal repository origins");
+  if (roots && JSON.stringify(bindings.map((item) => item.repository)) !== JSON.stringify(roots))
+    throw new Error("Goal repository origins differ from the pinned repository scope");
+  if (new Set(bindings.map((item) => item.name)).size !== bindings.length)
+    throw new Error("Goal repository origins contain duplicate names");
 }
 function validateTasks(tasks: DelegatedGoalEntry["tasks"]): void {
   const validList =
@@ -514,6 +625,15 @@ function validateChild(child: DelegatedGoalChild | null, childTasks: Set<string>
   if (child === null) return;
   if (
     !child ||
+    (child.backend !== undefined && !["native", "pi-auto"].includes(child.backend)) ||
+    (child.piAutoWorkerBin !== undefined &&
+      (child.backend !== "pi-auto" ||
+        typeof child.piAutoWorkerBin !== "string" ||
+        !child.piAutoWorkerBin.startsWith("/nix/store/") ||
+        child.piAutoWorkerBin.length > 4096)) ||
+    (child.backend === "pi-auto" &&
+      (!child.piAutoWorkerBin || !validatePersistedRepositoryRoots(child.repos))) ||
+    (child.repos !== undefined && !validatePersistedRepositoryRoots(child.repos)) ||
     ![child.taskId, child.childId, child.jobId].every(isLinkId) ||
     !isPositiveInteger(child.attempt)
   )
@@ -542,8 +662,12 @@ export function applyObservedFields(
   observed: DelegatedGoalObservation,
   fields: readonly ObservedField[],
 ): void {
-  for (const key of fields)
+  for (const key of fields) {
+    if (entry.child?.backend === "pi-auto" && (key === "prs" || key === "checks")) continue;
+    if (entry.child?.backend === "pi-auto" && key === "status" && observed.status === "complete")
+      throw new Error("Pi Auto saved Goal completion is host-owned");
     if (Object.hasOwn(observed, key)) (entry as any)[key] = copy(observed[key]);
+  }
 }
 export function mergeObservedMetadata(
   entry: DelegatedGoalEntry,

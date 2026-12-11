@@ -18,6 +18,7 @@ import {
 import { dirname, resolve, join, isAbsolute } from "node:path";
 import { randomBytes } from "node:crypto";
 import { validateManagedGoalAssignment } from "./managed-goal.ts";
+import { isPiAutoDraftId } from "./pi-auto-goal-environment.ts";
 import { validateVerification, type VerificationRecord } from "./acceptance.ts";
 import { parseTuiWorkerPlacement, parseTuiWorkerRequest } from "../shared/tui-worker-protocol.ts";
 import type {
@@ -188,6 +189,72 @@ export function validateWorkerManifest(value: unknown): TuiWorkerManifest {
     validateManagedGoalAssignment(m.assignedGoal);
     if (m.assignedGoal.goalTools.some((tool) => !m.tools?.includes(tool)))
       throw new Error("Managed Goal exceeds the worker tool allowlist");
+  }
+  if (m.piAutoGoal !== undefined) {
+    const pin = m.piAutoGoal;
+    if (
+      m.assignedGoal?.backend !== "pi-auto" ||
+      !pin ||
+      typeof pin.workerExecutable !== "string" ||
+      !pin.workerExecutable.startsWith("/nix/store/") ||
+      pin.workerExecutable !== m.assignedGoal.piAutoWorkerBin ||
+      typeof pin.manifestPath !== "string" ||
+      !isAbsolute(pin.manifestPath) ||
+      pin.manifestPath !== join(dirname(m.sessionFile), "pi-auto-goal-manifest.json") ||
+      typeof pin.stateDirectory !== "string" ||
+      !isAbsolute(pin.stateDirectory) ||
+      resolve(pin.stateDirectory) !== pin.stateDirectory ||
+      /[\0\r\n]/.test(pin.stateDirectory) ||
+      (pin.resumeDraftId !== undefined && !isPiAutoDraftId(pin.resumeDraftId)) ||
+      !Array.isArray(pin.repositoryBindings) ||
+      pin.repositoryBindings.length < 1 ||
+      pin.repositoryBindings.length > 32 ||
+      (pin.originBindings !== undefined &&
+        (!Array.isArray(pin.originBindings) ||
+          pin.originBindings.length !== pin.repositoryBindings.length))
+    )
+      throw new Error("Invalid pinned pi-auto Goal launch");
+    if (pin.originBindings) {
+      for (let index = 0; index < pin.originBindings.length; index++) {
+        const origin = pin.originBindings[index]!;
+        const attempt = pin.repositoryBindings[index]!;
+        if (
+          origin.name !== attempt.name ||
+          origin.repository !== attempt.repository ||
+          origin.assigned_branch !== attempt.assigned_branch ||
+          origin.forgeRepository !== attempt.forgeRepository ||
+          !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(origin.baseline_commit)
+        )
+          throw new Error("Invalid host-pinned pi-auto Goal origins");
+      }
+    }
+    const repositories = new Set<string>();
+    const repositoryNames = new Set<string>();
+    for (const repo of pin.repositoryBindings) {
+      if (
+        !repo ||
+        typeof repo.name !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(repo.name) ||
+        typeof repo.repository !== "string" ||
+        !isAbsolute(repo.repository) ||
+        resolve(repo.repository) !== repo.repository ||
+        typeof repo.assigned_branch !== "string" ||
+        !repo.assigned_branch ||
+        repo.assigned_branch.length > 256 ||
+        typeof repo.baseline_commit !== "string" ||
+        !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(repo.baseline_commit) ||
+        (repo.forgeRepository !== undefined &&
+          (typeof repo.forgeRepository !== "string" ||
+            !/^[a-z0-9.-]+\.[a-z]{2,}\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(
+              repo.forgeRepository,
+            ))) ||
+        repositories.has(repo.repository) ||
+        repositoryNames.has(repo.name)
+      )
+        throw new Error("Invalid pinned pi-auto repository binding");
+      repositories.add(repo.repository);
+      repositoryNames.add(repo.name);
+    }
   }
   if (m.cleanupWorktreesOnReap !== undefined && typeof m.cleanupWorktreesOnReap !== "boolean")
     throw new Error("Invalid retained cleanup policy");

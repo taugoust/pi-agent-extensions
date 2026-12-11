@@ -1167,7 +1167,7 @@ Home Manager exposes the same two fields under `programs.pi.extensions.subagent`
 single, parallel, and chain launches on both backends, including nested children. An explicit task
 `model` takes precedence; append `:medium`, `:high`, etc. to override thinking as well. A
 [tier](#model-tiers) or bare model ID runs on the session's provider and account. Profiles name
-tiers too, including the coordinator's `expensive` tier.
+tiers too. Saved Goal coordinators default to `cheap:low`.
 
 ### Subagent provider setting
 

@@ -60,6 +60,30 @@ type TuiWorkerManifestBase = {
   sessionFile: string;
   /** Private optional Goal binding on an otherwise ordinary managed worker. */
   assignedGoal?: import("../subagent/managed-goal.ts").ManagedGoalAssignment;
+  /** Immutable host wrapper and repository snapshot for a retained pi-auto Goal. */
+  piAutoGoal?: {
+    workerExecutable: string;
+    manifestPath: string;
+    /** Absolute launch-time PI_AUTO_STATE_DIR, shared by launch/status/recovery. */
+    stateDirectory: string;
+    /** Required on new launches, absent only on legacy untracked attempts. */
+    resourceRecordVersion?: 1;
+    resourceRecordPath?: string;
+    /** Exact authenticated journal and raw manifest selected for this resumed Draft. */
+    priorResourceRecordPath?: string;
+    priorManifestPath?: string;
+    /** Raw continuation key copied from a trusted exact prior Draft receipt. */
+    resumeDraftId?: string;
+    /** Original Goal-lifetime host pins; never included in the guest-facing pi-auto manifest. */
+    originBindings?: import("../workflows/delegated-goals.ts").GoalOriginBinding[];
+    repositoryBindings: Array<{
+      name: string;
+      repository: string;
+      assigned_branch: string;
+      baseline_commit: string;
+      forgeRepository?: string;
+    }>;
+  };
 };
 export type TuiWorkerManifest = TuiWorkerManifestBase &
   (

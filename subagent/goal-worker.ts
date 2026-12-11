@@ -12,6 +12,7 @@ import {
   GOAL_QUESTION_RECORDER_KEY,
 } from "../workflows/goal-questions.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
+import type { PrEvent } from "../workflows/goal/prs.ts";
 import { dedicatedGoalPolicy, sameGoalLimits, type DedicatedGoalPolicy } from "./goal-policy.ts";
 import type { createDelegatedChildGoalService } from "../workflows/delegated-child.ts";
 import {
@@ -28,6 +29,9 @@ type Binding = {
   path: string;
   token: string;
   entryId: string;
+  backend?: "native" | "pi-auto";
+  repos?: string[];
+  goalTools: string[];
   policy: DedicatedGoalPolicy;
   identity: GoalWorkerIdentity;
   questionnaireEnabled?: boolean;
@@ -45,6 +49,8 @@ type ParentRequest = {
   expectedGoalId?: string;
   expectedActivationId?: string;
   expectedPolicyRevision?: number;
+  ref?: string;
+  event?: PrEvent;
 };
 const PARENT_REQUEST_FIELDS = [
   "operation",
@@ -54,6 +60,8 @@ const PARENT_REQUEST_FIELDS = [
   "expectedGoalId",
   "expectedActivationId",
   "expectedPolicyRevision",
+  "ref",
+  "event",
 ];
 
 const globals = globalThis as any;
@@ -94,6 +102,11 @@ function readBinding(): Binding {
     !binding.path ||
     !binding.entryId ||
     !binding.identity ||
+    (binding.backend !== undefined && !["native", "pi-auto"].includes(binding.backend)) ||
+    (binding.backend === "pi-auto" &&
+      (process.env.PI_AUTO_GOAL_WORKER !== "1" ||
+        binding.goalTools.includes("goal_pr") ||
+        !binding.repos?.length)) ||
     binding.identity.childId !== process.env.PI_SUBAGENT_ID
   )
     throw new Error("Dedicated goal worker launch identity mismatch");
@@ -248,6 +261,26 @@ export default async function goalWorker(pi: ExtensionAPI) {
         return r.operation === "resume"
           ? service.resume(snapshot.entryId, r.expectedGoalId!, r.entry!, r.expectedActivationId!)
           : service.pause(snapshot.entryId, r.expectedGoalId!, r.expectedActivationId!);
+      case "pr-event": {
+        if (!sameActivation || typeof r.ref !== "string" || !r.event)
+          throw new Error("PR event identity changed");
+        const allowed = ["review", "comment", "push", "ci-green", "ci-failed", "merged", "closed"];
+        if (
+          !allowed.includes(r.event.event) ||
+          Object.keys(r.event).length > 32 ||
+          (r.event.pr !== undefined && r.event.pr !== r.ref) ||
+          (r.event.watchEventId !== undefined &&
+            (typeof r.event.watchEventId !== "string" || r.event.watchEventId.length > 256))
+        )
+          throw new Error("Invalid host PR event");
+        return service.recordHostPrEvent(
+          binding.entryId,
+          r.expectedGoalId!,
+          r.expectedActivationId!,
+          r.ref,
+          r.event,
+        );
+      }
       case "answer":
         if (!binding.questionnaireEnabled || !r.reply || !r.requestId)
           throw new Error("Goal question reply unavailable");
@@ -304,6 +337,37 @@ export default async function goalWorker(pi: ExtensionAPI) {
       throw new Error("Unknown child goal request field");
 
     const before = service.snapshot();
+    if (r.operation === "shutdown") {
+      if (
+        binding.backend !== "pi-auto" ||
+        (before.entryId !== null && before.entryId !== binding.entryId) ||
+        r.entry !== undefined ||
+        r.reply !== undefined ||
+        r.ref !== undefined ||
+        r.event !== undefined
+      )
+        throw new Error("Pi Auto shutdown request identity changed");
+      let stopped = service.snapshot();
+      if (stopped.goal?.status === "active") {
+        if (!stopped.childGoalId || !stopped.childActivationId)
+          throw new Error("Active pi-auto Goal identity is unavailable during shutdown");
+        stopped = await service.pause(
+          binding.entryId,
+          stopped.childGoalId,
+          stopped.childActivationId,
+        );
+      }
+      if (stopped.goal?.status === "active" || !ctx.isIdle() || ctx.hasPendingMessages())
+        throw new Error("Pi Auto Goal shutdown requires an idle, stopped worker");
+      questions?.cancelPending();
+      return {
+        stopped: true,
+        entryId: binding.entryId,
+        goalId: stopped.childGoalId,
+        activationId: stopped.childActivationId,
+        executionStopped: true,
+      };
+    }
     if (!sameGoalLimits(policy.continuationLimits, before.limits))
       throw new Error("Dedicated child effective limits differ from parent confirmation");
     if (r.operation !== "start" && before.entryId !== binding.entryId)
@@ -371,6 +435,18 @@ export default async function goalWorker(pi: ExtensionAPI) {
       ...binding,
       isCurrent: () => current,
       handle: (input) => handle(input, ctx),
+      afterReply: (input) => {
+        if (
+          binding.backend === "pi-auto" &&
+          input !== null &&
+          typeof input === "object" &&
+          ["settle", "shutdown"].includes(String(Reflect.get(input, "operation")))
+        ) {
+          setImmediate(() => {
+            if (current && ctx.isIdle() && !ctx.hasPendingMessages()) ctx.shutdown();
+          });
+        }
+      },
     });
   });
   pi.on("tool_result", (event) => {

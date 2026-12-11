@@ -15,6 +15,11 @@ import { TUI_WORKER_MANIFEST_ENV, type TuiWorkerManifest } from "../shared/tui-w
 import { WORKER_INTERACTIONS_KEY } from "../shared/foreground-tasks.ts";
 import { reapOwnedWorktrees } from "../shared/worktree-reap.ts";
 import { currentSubagentPermissionAuthority } from "../shared/subagent-permission.ts";
+import {
+  workerCommandAuthority,
+  isPiAutoGoalManagedLaunch,
+  piAutoGoalCommandAuthority,
+} from "../shared/pi-auto-goal-host.ts";
 import { TuiWorkerStore } from "./tui-worker-store.ts";
 import guidanceWorker from "./guidance-worker.ts";
 import { managedGoalBinding, MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
@@ -250,8 +255,10 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       !failed &&
       !worker.sealed &&
       !worker.preparingReap &&
-      (worker.manifest.launchMode !== "guard-only" ||
-        currentSubagentPermissionAuthority()?.active === true),
+      workerCommandAuthority(
+        worker.manifest,
+        currentSubagentPermissionAuthority()?.active === true,
+      ),
     );
   const sendRpcCommand = async (type: "clear_queue" | "abort"): Promise<void> => {
     if (worker?.manifest.execution !== "rpc-headless") return;
@@ -392,7 +399,19 @@ export default async function tuiWorkerExtension(pi: ExtensionAPI): Promise<void
       if (store.path("manifest.json") !== resolve(manifestPath))
         throw new Error("Invalid worker manifest filename");
       const manifest = store.readManifest();
-      if (manifest.execution === "rpc-headless" ? ctx.mode !== "rpc" : ctx.mode !== "tui")
+      // Pi Auto's controlling host Pi uses RPC while its ordinary owned tmux pane
+      // retains delegation/jobs. This is not a flat rpc-headless worker, nor does
+      // an environment marker grant the exception to an ordinary native launch.
+      const authenticatedVmRpc =
+        manifest.execution === "tmux" &&
+        ctx.mode === "rpc" &&
+        isPiAutoGoalManagedLaunch(manifest) &&
+        piAutoGoalCommandAuthority(manifest);
+      if (
+        manifest.execution === "rpc-headless"
+          ? ctx.mode !== "rpc"
+          : ctx.mode !== "tui" && !authenticatedVmRpc
+      )
         throw new Error("Worker execution mode does not match launch manifest");
       // --tools limits builtins, not ordinary extension tools. Apply the parent
       // allowlist explicitly. Headless helpers must not advertise recursive

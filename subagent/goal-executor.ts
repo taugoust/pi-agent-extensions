@@ -1,4 +1,17 @@
-import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
+import type {
+  DelegatedGoalCompletionVerification,
+  DelegatedGoalEntry,
+  DelegatedGoalChild,
+  DelegatedGoalClearVerification,
+  DelegatedGoalIntent,
+  DelegatedGoalStartPreparation,
+  DelegatedGoalResumePreparation,
+  GoalOriginBinding,
+} from "../workflows/delegated-goals.ts";
+import {
+  validHumanForgetResourceViews,
+  type HumanForgetReport,
+} from "../workflows/human-goal-forget.ts";
 import { sameGoalWorker, type GoalWorkerIdentity } from "./goal-rpc.ts";
 import type { GoalQuestionReply } from "../workflows/goal-story.ts";
 import {
@@ -6,6 +19,8 @@ import {
   DelegatedGoalNoEffectError,
   isDelegatedGoalLaunchFailure,
 } from "../shared/delegated-goal-errors.ts";
+import type { GoalPr, PrEvent } from "../workflows/goal/prs.ts";
+import type { FinalRepositoryResult } from "./pi-auto-goal-receipt.ts";
 
 export type ChildGoalSnapshot = {
   goalId: string;
@@ -45,6 +60,9 @@ export async function resumeRestoredGoal(
 export type GoalChildHandle = {
   /** Identity is verified by the ordinary manager, not a separate parent RPC run. */
   managed?: true;
+  backend?: "native" | "pi-auto";
+  piAutoWorkerBin?: string;
+  repos?: string[];
   identity: GoalWorkerIdentity;
   model: string;
   start(entry: Readonly<DelegatedGoalEntry>): Promise<ChildGoalSnapshot>;
@@ -53,6 +71,12 @@ export type GoalChildHandle = {
   observe(): Promise<ChildGoalSnapshot>;
   /** Idle stop receipt cancels actual pending waiters before process teardown. */
   settle?(expectedGoalId: string, expectedActivationId?: string): Promise<ChildGoalSnapshot>;
+  prEvent?(
+    ref: string,
+    event: PrEvent,
+    expectedGoalId: string,
+    expectedActivationId: string,
+  ): Promise<ChildGoalSnapshot>;
   answer?(reply: GoalQuestionReply, requestId: string): Promise<ChildGoalSnapshot>;
   updateLimits?(
     entry: Readonly<DelegatedGoalEntry>,
@@ -72,13 +96,44 @@ export function createDelegatedGoalExecutor(options: {
   launch(
     entry: Readonly<DelegatedGoalEntry>,
     previous?: DelegatedGoalChild,
+    backend?: "native" | "pi-auto",
+    resumePreparation?: DelegatedGoalResumePreparation,
+    preflightPreparation?: unknown,
   ): Promise<GoalChildHandle>;
-  preflight?(entry: Readonly<DelegatedGoalEntry>, previous?: DelegatedGoalChild): Promise<void>;
+  /** Selects only new attempts; Resume is pinned to the retained child discriminator. */
+  selectBackend?(): "native" | "pi-auto";
+  preparePiAutoStart?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalOriginBinding[]>;
+  preparePiAutoResume?(
+    entry: Readonly<DelegatedGoalEntry>,
+  ): Promise<DelegatedGoalResumePreparation>;
+  preflight?(
+    entry: Readonly<DelegatedGoalEntry>,
+    previous: DelegatedGoalChild | undefined,
+    backend: "native" | "pi-auto",
+    action: "goals.start" | "goals.resume",
+  ): Promise<unknown>;
   recover?(entry: Readonly<DelegatedGoalEntry>): Promise<GoalChildHandle | null>;
   verifyStopped?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
   verifyLaunchAbsent?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  verifyClearable?(context: DelegatedGoalClearVerification): Promise<void>;
+  verifyLegacyForget?(
+    entry: Readonly<DelegatedGoalEntry>,
+    pendingIntent: Readonly<DelegatedGoalIntent> | null,
+  ): Promise<void>;
+  /** Read-only resource report for the human UI. Never authorizes cleanup or Forget. */
+  humanForgetReport?(entry: Readonly<DelegatedGoalEntry>): Promise<HumanForgetReport>;
+  verifyCleanup?(entry: Readonly<DelegatedGoalEntry>): Promise<void>;
+  verifyCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<{
+    requiresPrs: boolean;
+    repositories: FinalRepositoryResult[];
+  }>;
+  requiredPrs?(
+    entry: Readonly<DelegatedGoalEntry>,
+  ): Promise<Array<{ forgeRepository: string; branch: string; headSha: string }>>;
+  verifyPublishedPr?(entry: Readonly<DelegatedGoalEntry>, pr: GoalPr): Promise<void>;
   retainedCompletion?(entry: Readonly<DelegatedGoalEntry>): Promise<ChildGoalSnapshot | null>;
-  executionUnavailableReason?(): string | null;
+  executionAvailable?(entry?: Readonly<DelegatedGoalEntry>): boolean;
+  executionUnavailableReason?(entry?: Readonly<DelegatedGoalEntry>): string | null;
   reviewRoot?(entry: Readonly<DelegatedGoalEntry>): Promise<string>;
 }) {
   const bindings = new Map<
@@ -92,13 +147,37 @@ export function createDelegatedGoalExecutor(options: {
     }
   >();
   const restorationFailures = new Map<string, string>();
-  const completedPreflights = new Set<string>();
+  const freeze = <T>(value: T): T => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      for (const child of Object.values(value)) freeze(child);
+    }
+    return value;
+  };
+  // Retain a spawned exact attempt when launch RPC/receipt fails before the saved
+  // registry can link it. A durable registry intent still blocks retry/replay.
+  const uncertainLaunches = new Map<
+    string,
+    { handle: GoalChildHandle; identity: GoalWorkerIdentity }
+  >();
+  const completedPreflights = new Map<
+    string,
+    {
+      backend: "native" | "pi-auto";
+      result: unknown;
+      startPreparation?: DelegatedGoalStartPreparation;
+      resumePreparation?: DelegatedGoalResumePreparation;
+    }
+  >();
   const preflightKey = (
     entry: Readonly<DelegatedGoalEntry>,
     action: "goals.start" | "goals.resume",
+    backend: "native" | "pi-auto",
   ) =>
-    `${entry.id}:${action}:${entry.child?.taskId ?? "new"}:${entry.child?.childId ?? ""}:` +
-    `${entry.child?.attempt ?? 0}`;
+    `${entry.id}:${entry.revision}:${action}:${backend}:${entry.child?.taskId ?? "new"}:` +
+    `${entry.child?.childId ?? ""}:${entry.child?.jobId ?? ""}:${entry.child?.attempt ?? 0}:` +
+    `${entry.child?.piAutoWorkerBin ?? ""}:${JSON.stringify(entry.child?.repos ?? [])}:` +
+    `${JSON.stringify(entry.repos ?? [])}`;
   let lane: Promise<unknown> = Promise.resolve();
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
     const result = lane.then(fn);
@@ -115,7 +194,10 @@ export function createDelegatedGoalExecutor(options: {
       child.taskId !== b.identity.taskId ||
       child.childId !== b.identity.childId ||
       child.jobId !== b.identity.jobId ||
-      child.attempt !== b.identity.attempt
+      child.attempt !== b.identity.attempt ||
+      (child.backend ?? "native") !== (b.handle.backend ?? "native") ||
+      child.piAutoWorkerBin !== b.handle.piAutoWorkerBin ||
+      JSON.stringify(child.repos ?? []) !== JSON.stringify(b.handle.repos ?? [])
     )
       throw new Error("Stale dedicated goal child binding");
     return b;
@@ -149,6 +231,9 @@ export function createDelegatedGoalExecutor(options: {
       id.childId !== child.childId ||
       id.jobId !== child.jobId ||
       id.attempt !== child.attempt ||
+      (child.backend ?? "native") !== (handle.backend ?? "native") ||
+      child.piAutoWorkerBin !== handle.piAutoWorkerBin ||
+      JSON.stringify(child.repos ?? []) !== JSON.stringify(handle.repos ?? []) ||
       !id.workerEpoch ||
       !id.runtimeId
     )
@@ -176,12 +261,39 @@ export function createDelegatedGoalExecutor(options: {
       throw new Error("Goal stop settlement changed lifecycle or is not idle");
     return settled;
   }
+  async function runPreflight(
+    entry: Readonly<DelegatedGoalEntry>,
+    action: "goals.start" | "goals.resume",
+    backend: "native" | "pi-auto",
+    previous?: DelegatedGoalChild,
+  ) {
+    const key = preflightKey(entry, action, backend);
+    if (completedPreflights.has(key)) return;
+    if (action === "goals.resume") {
+      await recover(entry);
+      const bound = bindings.has(entry.id) ? binding(entry) : undefined;
+      if (!previous || (bound && !bound.stopped))
+        throw new Error("Previous dedicated goal execution is not stopped");
+      if (!bound) await verifyStopped(entry);
+    }
+    const result = await options.preflight?.(
+      structuredClone(entry),
+      previous ? structuredClone(previous) : undefined,
+      backend,
+      action,
+    );
+    completedPreflights.set(key, { backend, result });
+  }
   async function launch(
     entry: Readonly<DelegatedGoalEntry>,
     resume: boolean,
+    preparedBackend?: "native" | "pi-auto",
+    resumePreparation?: DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild> {
-    const unavailable = restorationFailures.get(entry.id) ?? options.executionUnavailableReason?.();
-    if (options.executionAvailable?.(structuredClone(entry)) === false)
+    const exactEntry = structuredClone(entry);
+    const unavailable =
+      restorationFailures.get(entry.id) ?? options.executionUnavailableReason?.(exactEntry);
+    if (options.executionAvailable?.(exactEntry) === false)
       throw new Error(unavailable ?? "Dedicated goal execution is unavailable");
     if (unavailable) throw new Error(unavailable);
     if (resume) await recover(entry);
@@ -192,23 +304,27 @@ export function createDelegatedGoalExecutor(options: {
     if (!resume && (entry.child || bindings.has(entry.id)))
       throw new Error("Goal already has a child");
     const action = resume ? "goals.resume" : "goals.start";
-    const launchKey = preflightKey(entry, action);
-    if (options.preflight && !completedPreflights.has(launchKey)) {
-      try {
-        await options.preflight(
-          structuredClone(entry),
-          resume ? structuredClone(entry.child!) : undefined,
-        );
-      } catch (error) {
-        throw new DelegatedGoalNoEffectError(errorText(error));
-      }
-    }
+    const selectedBackend = options.selectBackend?.() ?? "native";
+    if (!resume && preparedBackend && selectedBackend !== preparedBackend)
+      throw new DelegatedGoalNoEffectError("Goal launch backend changed after preparation");
+    const backend = resume
+      ? (entry.child!.backend ?? "native")
+      : (preparedBackend ?? selectedBackend);
+    const launchKey = preflightKey(entry, action, backend);
+    const preflight = completedPreflights.get(launchKey);
+    if (options.preflight && !preflight)
+      throw new DelegatedGoalNoEffectError("Goal launch preflight is missing or stale");
+    if (preflight && preflight.backend !== backend)
+      throw new DelegatedGoalNoEffectError("Goal launch backend changed after preflight");
     completedPreflights.delete(launchKey);
     let handle: GoalChildHandle;
     try {
       handle = await options.launch(
         structuredClone(entry),
         resume ? structuredClone(entry.child!) : undefined,
+        backend,
+        resumePreparation,
+        preflight?.result,
       );
     } catch (error) {
       if (isDelegatedGoalLaunchFailure(error)) {
@@ -228,10 +344,15 @@ export function createDelegatedGoalExecutor(options: {
     const id = structuredClone(handle.identity);
     // Set once the goal itself is started or resumed in the new worker.
     let goalActivated = false;
+    if (!resume) uncertainLaunches.set(entry.id, { handle, identity: id });
     try {
       if (
         typeof handle.model !== "string" ||
         !handle.model.trim() ||
+        (handle.backend !== undefined && handle.backend !== backend) ||
+        (backend === "pi-auto" &&
+          (handle.backend !== "pi-auto" || !handle.piAutoWorkerBin || !handle.repos?.length)) ||
+        JSON.stringify(handle.repos ?? []) !== JSON.stringify(entry.repos ?? []) ||
         handle.model.length > 512 ||
         id.sessionId !== options.sessionId ||
         (!handle.managed && id.runtimeId !== options.runtimeId) ||
@@ -305,12 +426,13 @@ export function createDelegatedGoalExecutor(options: {
         last: structuredClone(snapshot),
       };
       bindings.set(entry.id, bound);
+      uncertainLaunches.delete(entry.id);
       if (snapshot.status !== "active") {
         snapshot = await settle(handle, snapshot);
         if (!sameGoalWorker(id, handle.identity))
           throw new Error("Dedicated goal attempt changed during settlement");
         bound.last = structuredClone(snapshot);
-        await handle.stop(snapshot.status === "complete" ? snapshot : undefined);
+        await handle.stop(snapshot);
         bound.stopped = true;
         bound.last.executionStopped = true;
       }
@@ -320,17 +442,39 @@ export function createDelegatedGoalExecutor(options: {
         jobId: id.jobId,
         attempt: id.attempt,
         model: handle.model,
+        backend,
+        piAutoWorkerBin: handle.piAutoWorkerBin,
+        repos: handle.repos,
       };
     } catch (error) {
       try {
         await handle.stop();
-      } catch (stopError) {
-        // Keep the cause. The stop failure alone hides why the launch failed.
-        throw new Error(`${errorText(error)}\n${errorText(stopError)}`);
+        uncertainLaunches.delete(entry.id);
+      } catch (cleanupError) {
+        const reason =
+          `Pi Auto launch/receipt failed and exact worker cleanup is uncertain: ` +
+          `${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
+        restorationFailures.set(entry.id, reason);
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; ${reason}`, {
+          cause: cleanupError,
+        });
       }
-      // The goal never ran in the new worker, and that worker is verifiably
-      // stopped, so this attempt left nothing behind. Saying so clears the
-      // write-ahead intent, so the goal isn't blocked for reconciliation.
+      // A pi-auto handle may already own bootstrap resources before the Goal
+      // activates. Even successful teardown is not proof that nothing was allocated.
+      // Preserve its exact attempt so normal guarded reconciliation can stop/resume it.
+      if (backend === "pi-auto")
+        throw new DelegatedGoalLaunchFailure(errorText(error), {
+          taskId: id.taskId,
+          childId: id.childId,
+          jobId: id.jobId,
+          attempt: id.attempt,
+          ...(typeof handle.model === "string" && handle.model.trim()
+            ? { model: handle.model }
+            : {}),
+          backend,
+          piAutoWorkerBin: handle.piAutoWorkerBin,
+          repos: handle.repos,
+        });
       if (!goalActivated) throw new DelegatedGoalNoEffectError(errorText(error));
       throw error;
     }
@@ -360,13 +504,23 @@ export function createDelegatedGoalExecutor(options: {
   return {
     protocol: 1 as const,
     sessionId: options.sessionId,
-    executionAvailable: (entry?: Readonly<DelegatedGoalEntry>) =>
-      !entry || !restorationFailures.has(entry.id)
-        ? (options.executionUnavailableReason?.() ?? null) === null
-        : false,
+    executionAvailable: (entry?: Readonly<DelegatedGoalEntry>) => {
+      if (entry && (restorationFailures.has(entry.id) || uncertainLaunches.has(entry.id)))
+        return false;
+      return (
+        options.executionAvailable?.(entry) !== false &&
+        (options.executionUnavailableReason?.(entry) ?? null) === null
+      );
+    },
     executionUnavailableReason: (entry?: Readonly<DelegatedGoalEntry>) =>
       (entry ? restorationFailures.get(entry.id) : undefined) ??
-      options.executionUnavailableReason?.() ??
+      (entry && uncertainLaunches.has(entry.id)
+        ? "An exact child launch is retained for cleanup/reconciliation; do not retry Start"
+        : undefined) ??
+      (options.executionAvailable?.(entry) === false
+        ? options.executionUnavailableReason?.(entry) ?? "Dedicated goal execution is unavailable"
+        : undefined) ??
+      options.executionUnavailableReason?.(entry) ??
       null,
     verifyStopped: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => verifyStopped(entry)),
     verifyLaunchAbsent: (entry: Readonly<DelegatedGoalEntry>) =>
@@ -374,6 +528,139 @@ export function createDelegatedGoalExecutor(options: {
         if (!options.verifyLaunchAbsent)
           throw new Error("Dedicated Goal launch absence verification is unavailable");
         await options.verifyLaunchAbsent(entry);
+      }),
+    verifyLegacyForget: (
+      goal: Readonly<DelegatedGoalEntry>,
+      pendingIntent: Readonly<DelegatedGoalIntent> | null,
+    ) =>
+      serialize(async () => {
+        if (!options.verifyLegacyForget)
+          throw new Error("Legacy Goal forget eligibility is unavailable");
+        const exactGoal = freeze(structuredClone(goal));
+        const exactIntent = pendingIntent === null ? null : freeze(structuredClone(pendingIntent));
+        await options.verifyLegacyForget(exactGoal, exactIntent);
+      }),
+    humanForgetReport: (goal: Readonly<DelegatedGoalEntry>) =>
+      serialize(async () => {
+        if (!options.humanForgetReport) throw new Error("Goal resource report is unavailable");
+        if (!goal.id || !Number.isSafeInteger(goal.revision) || goal.revision < 1)
+          throw new Error("Goal resource report identity is invalid");
+        if (goal.status === "active") throw new Error("Cannot report a current active Goal");
+        if (goal.child && bindings.has(goal.id)) binding(goal);
+        const report = await options.humanForgetReport(freeze(structuredClone(goal)));
+        if (
+          !report ||
+          !["legacy", "readable", "missing", "corrupt", "unreadable", "unverified"].includes(
+            report.state,
+          ) ||
+          !Array.isArray(report.entries) ||
+          (report.unverifiedRows !== undefined &&
+            (!Array.isArray(report.unverifiedRows) || report.state !== "unverified")) ||
+          !Array.isArray(report.cleanupCommands) ||
+          report.cleanupCommands.some((command) => typeof command !== "string") ||
+          (report.recordPath !== undefined && typeof report.recordPath !== "string") ||
+          (report.recordSha256 !== undefined && !/^[0-9a-f]{64}$/.test(report.recordSha256)) ||
+          (report.note !== undefined && typeof report.note !== "string") ||
+          !validHumanForgetResourceViews(report.entries) ||
+          (report.state === "unverified" &&
+            (report.entries.length !== 0 || report.cleanupCommands.length !== 0))
+        )
+          throw new Error("Invalid Goal resource report");
+        return freeze(structuredClone(report));
+      }),
+    verifyClearable: (context: DelegatedGoalClearVerification) =>
+      serialize(async () => {
+        const exact = structuredClone(context);
+        if (
+          !options.verifyClearable ||
+          exact.intent.action !== "goals.start" ||
+          exact.intent.entryId !== exact.entry.id ||
+          !exact.intent.requestId ||
+          !Number.isSafeInteger(exact.intent.expectedEntryRevision) ||
+          exact.intent.expectedEntryRevision < 1 ||
+          exact.intent.expectedEntryRevision > exact.entryRevision ||
+          exact.intent.previousChild !== null ||
+          !exact.intent.writerEpoch ||
+          !exact.child ||
+          exact.child.backend !== "pi-auto" ||
+          !exact.child.taskId ||
+          !exact.child.childId ||
+          !exact.child.jobId ||
+          !Number.isSafeInteger(exact.child.attempt) ||
+          exact.child.attempt < 1 ||
+          exact.entry.child?.backend !== "pi-auto" ||
+          JSON.stringify(exact.child) !== JSON.stringify(exact.entry.child) ||
+          exact.entry.revision !== exact.entryRevision
+        )
+          throw new Error("Exact pi-auto Start clear verification is unavailable");
+        await options.verifyClearable(freeze(exact));
+      }),
+    verifyCleanup: (entry: Readonly<DelegatedGoalEntry>) =>
+      serialize(async () => {
+        if (entry.child?.backend !== "pi-auto") return;
+        if (!options.verifyCleanup)
+          throw new Error(
+            "Pi Auto volume, artifact and helper teardown verification is unavailable",
+          );
+        await options.verifyCleanup(entry);
+      }),
+    verifyCompletion: (entry: Readonly<DelegatedGoalEntry>) =>
+      serialize(async () => {
+        if (entry.child?.backend !== "pi-auto") return false;
+        if (!options.verifyCompletion)
+          throw new Error("Pi Auto Draft Apply and cleanup receipt verification is unavailable");
+        const result = await options.verifyCompletion(entry);
+        const origins = entry.originBindings;
+        if (!origins?.length || origins.length !== result.repositories.length)
+          throw new Error("Original Pi Auto Goal repository origins are unavailable");
+        const requiredPrs = result.repositories.flatMap((repo) => {
+          const origin = origins.find((binding) => binding.repository === repo.repository);
+          if (
+            !origin ||
+            origin.name !== repo.name ||
+            origin.assigned_branch !== repo.assigned_branch ||
+            origin.forgeRepository !== repo.forgeRepository
+          )
+            throw new Error("Applied repository changed its pinned Goal origin");
+          return ["applied", "unchanged"].includes(repo.intent) &&
+            repo.result_commit !== origin.baseline_commit
+            ? [
+                {
+                  forgeRepository: repo.forgeRepository ?? "",
+                  branch: origin.assigned_branch,
+                  headSha: repo.result_commit,
+                },
+              ]
+            : [];
+        });
+        return { requiresPrs: requiredPrs.length > 0, requiredPrs };
+      }),
+    requiredPrs: (entry: Readonly<DelegatedGoalEntry>) =>
+      serialize(async () => {
+        if (entry.child?.backend !== "pi-auto" || !options.requiredPrs)
+          throw new Error("Pi Auto applied repository coverage is unavailable");
+        return await options.requiredPrs(entry);
+      }),
+    verifyPublishedPr: (entry: Readonly<DelegatedGoalEntry>, pr: GoalPr) =>
+      serialize(async () => {
+        if (entry.child?.backend !== "pi-auto" || !options.verifyPublishedPr)
+          throw new Error("Pi Auto host PR registration is unavailable");
+        await options.verifyPublishedPr(entry, pr);
+      }),
+    prEvent: (entry: Readonly<DelegatedGoalEntry>, ref: string, event: PrEvent) =>
+      serialize(async () => {
+        await recover(entry);
+        const b = binding(entry);
+        if (b.stopped || !b.handle.prEvent)
+          throw new Error("Pi Auto PR event delivery requires the exact active child");
+        const observed = validate(
+          await b.handle.prEvent(ref, structuredClone(event), b.goalId, b.last.activationId!),
+          b.goalId,
+          b.last.activationId,
+        );
+        binding(entry);
+        b.last = structuredClone(observed);
+        return structuredClone(observed);
       }),
     reviewRoot: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
@@ -438,26 +725,64 @@ export function createDelegatedGoalExecutor(options: {
         b.last = structuredClone(observed);
         return structuredClone(observed);
       }),
+    prepareStart: async (entry: Readonly<DelegatedGoalEntry>) => {
+      const backend = options.selectBackend?.() ?? "native";
+      const key = preflightKey(entry, "goals.start", backend);
+      let prepared = completedPreflights.get(key);
+      if (!prepared && !options.preflight) {
+        prepared = { backend, result: undefined };
+        completedPreflights.set(key, prepared);
+      }
+      if (!prepared) throw new DelegatedGoalNoEffectError("Goal Start preflight is unavailable");
+      if (prepared.startPreparation) return structuredClone(prepared.startPreparation);
+      if (backend !== "pi-auto") {
+        prepared.startPreparation = { backend };
+        return { backend };
+      }
+      if (!options.preparePiAutoStart)
+        throw new Error("Trusted Pi Auto repository-origin preparation is unavailable");
+      const originBindings = await options.preparePiAutoStart(entry);
+      prepared.startPreparation = { backend, originBindings };
+      return { backend, originBindings: structuredClone(originBindings) };
+    },
+    start: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalStartPreparation) =>
+      serialize(() => launch(entry, false, preparation?.backend)),
+    prepareResume: async (entry: Readonly<DelegatedGoalEntry>) => {
+      const backend = entry.child?.backend ?? "native";
+      const key = preflightKey(entry, "goals.resume", backend);
+      let prepared = completedPreflights.get(key);
+      if (!prepared && !options.preflight) {
+        prepared = { backend, result: undefined };
+        completedPreflights.set(key, prepared);
+      }
+      if (!prepared) throw new DelegatedGoalNoEffectError("Goal Resume preflight is unavailable");
+      if (backend !== "pi-auto") return undefined;
+      if (prepared.resumePreparation) return structuredClone(prepared.resumePreparation);
+      if (!options.preparePiAutoResume)
+        throw new Error("Trusted Pi Auto continuation preparation is unavailable");
+      const resumePreparation = await options.preparePiAutoResume(entry);
+      prepared.resumePreparation = structuredClone(resumePreparation);
+      return resumePreparation;
+    },
+    resume: (entry: Readonly<DelegatedGoalEntry>, preparation?: DelegatedGoalResumePreparation) =>
+      serialize(() => launch(entry, true, undefined, preparation)),
     preflight: (entry: Readonly<DelegatedGoalEntry>, action: "goals.start" | "goals.resume") =>
       serialize(async () => {
         const preflightEntry = structuredClone(entry);
-        const unavailable = options.executionUnavailableReason?.(preflightEntry);
-        if (options.executionAvailable?.(preflightEntry) === false)
+        const unavailable =
+          restorationFailures.get(entry.id) ?? options.executionUnavailableReason?.(preflightEntry);
+        if (
+          uncertainLaunches.has(entry.id) ||
+          options.executionAvailable?.(preflightEntry) === false
+        )
           throw new Error(unavailable ?? "Dedicated goal execution is unavailable");
         if (unavailable) throw new Error(unavailable);
         const previous = action === "goals.resume" ? structuredClone(entry.child!) : undefined;
-        if (action === "goals.resume") {
-          await recover(entry);
-          const bound = bindings.has(entry.id) ? binding(entry) : undefined;
-          if (!previous || (bound && !bound.stopped))
-            throw new Error("Previous dedicated goal execution is not stopped");
-          if (!bound) await verifyStopped(entry);
-        }
-        await options.preflight?.(structuredClone(entry), previous);
-        completedPreflights.add(preflightKey(entry, action));
+        const backend = action === "goals.resume"
+          ? (previous!.backend ?? "native")
+          : (options.selectBackend?.() ?? "native");
+        await runPreflight(preflightEntry, action, backend, previous);
       }),
-    start: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => launch(entry, false)),
-    resume: (entry: Readonly<DelegatedGoalEntry>) => serialize(() => launch(entry, true)),
     pause: (entry: Readonly<DelegatedGoalEntry>) =>
       serialize(async () => {
         await recover(entry);
@@ -479,7 +804,7 @@ export function createDelegatedGoalExecutor(options: {
             !snapshot.executionStopped)
         )
           throw new Error("Dedicated child goal pause did not verify stopped execution");
-        await b.handle.stop(snapshot.status === "complete" ? snapshot : undefined);
+        await b.handle.stop(snapshot);
         if (snapshot.status === "complete") snapshot.executionStopped = true;
         binding(entry);
         b.stopped = true;
@@ -569,7 +894,7 @@ export function createDelegatedGoalExecutor(options: {
         if (snapshot.status !== "active") {
           snapshot = await settle(b.handle, snapshot);
           binding(entry);
-          await b.handle.stop(snapshot.status === "complete" ? snapshot : undefined);
+          await b.handle.stop(snapshot);
           binding(entry);
           b.stopped = true;
           snapshot.executionStopped = true;

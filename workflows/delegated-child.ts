@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { GoalRuntime } from "./goal/runtime.js";
 import type { GoalCommandController } from "./goal/commands.js";
 import type { DelegatedGoalEntry } from "./delegated-goals.ts";
+import type { PrEvent } from "./goal/prs.ts";
 import { readGoalTasks, writeProgress } from "../shared/goal-progress.ts";
 import { createGoalStoryRecorder, GOAL_STORY_ENTRY } from "./goal-story-recorder.ts";
 import {
@@ -207,6 +208,10 @@ export function createDelegatedChildGoalService(
     });
     // Synchronize metadata into the existing paused engine before activation.
     runtime.activeGoal = prepared.goal;
+    if (process.env.PI_AUTO_GOAL_WORKER === "1" && runtime.activeGoal) {
+      runtime.activeGoal.prs = structuredClone(entry!.hostPrs ?? entry!.prs ?? []);
+      runtime.activeGoal.checks = structuredClone(entry!.hostChecks ?? entry!.checks ?? []);
+    }
     runtime.persistGoal(runtime.activeGoal);
     writeProgress(pi, ctx, entry!.tasks, childGoalId, true);
     send({ type: "confirmed-limits" });
@@ -234,6 +239,20 @@ export function createDelegatedChildGoalService(
     bootstrap: (entry: Readonly<DelegatedGoalEntry>) => serial(() => bootstrap(entry)),
     pause: (entryId: string, childGoalId: string, activationId: string) =>
       serial(() => pause(entryId, childGoalId, activationId)),
+    recordHostPrEvent(
+      entryId: string,
+      childGoalId: string,
+      activationId: string,
+      ref: string,
+      event: PrEvent,
+    ) {
+      return serial(() => {
+        current(entryId, childGoalId, activationId);
+        runtime.applyHostPrEvent(ctx, ref, event);
+        recordState();
+        return snapshot();
+      });
+    },
     updateLimits: (
       entryId: string,
       childGoalId: string,

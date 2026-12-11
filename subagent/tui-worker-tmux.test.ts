@@ -39,7 +39,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 for (const foreground of [false, true]) {
   test(
-    `routing launch input publishes identity before tmux creation ` + `(foreground=${foreground})`,
+    `native launcher persists a real session header before tmux creation ` +
+      `(foreground=${foreground})`,
     async () => {
       const root = await mkdtemp(join(tmpdir(), "pi-routing-tmux-"));
       const backend = new TuiWorkerTmux();
@@ -78,6 +79,13 @@ for (const foreground of [false, true]) {
             "initial tmux command carries the already-published launch identity",
           );
           await assert.rejects(readFile(join(root, "manifest.json")), { code: "ENOENT" });
+          const sessionFile = join(root, "session.jsonl");
+          const sessionBytes = await readFile(sessionFile, "utf8");
+          const header = JSON.parse(sessionBytes.split("\n", 1)[0]!);
+          assert.equal(header.type, "session");
+          assert.equal(typeof header.id, "string");
+          assert.equal(header.cwd, root);
+          assert.equal((await stat(sessionFile)).mode & 0o777, 0o600);
           return `%42 ${process.pid}`;
         }
         if (args.at(-1) === "#{pane_pid}") return String(process.pid);

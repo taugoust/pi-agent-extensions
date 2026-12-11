@@ -171,7 +171,7 @@ const legacyOpenAI = {
 };
 const accountsFile = join(agent, "pi-accounts.json");
 
-let parent, child, sibling, grandchild, plainParent, orphan, bridgeRouted;
+let parent, child, sibling, grandchild, plainParent, orphan, bridgeRouted, missingAccount;
 try {
   await writeFile(
     join(agent, "auth.json"),
@@ -262,6 +262,25 @@ try {
   assert.equal(profile.providerId, CODEX, "legacy alias migrates to the physical Codex model");
   assert.equal(profile.accountId, "Alpha", "new sessions adopt the stored Codex default");
   assert.equal(JSON.stringify(profile).includes("fixture-"), false);
+
+  const missingAccountRoute = join(agent, "missing-account-routing.json");
+  writeSessionRoutingProfile(missingAccountRoute, {
+    version: 1,
+    ownerSessionId: "fixture-missing-account-parent",
+    providerId: CODEX,
+    accountId: "NotInOriginalStore",
+    revision: 1,
+  });
+  missingAccount = await start("missing-account", {
+    PI_SESSION_ROUTING_FILE: missingAccountRoute,
+    PI_SESSION_ROUTING_OWNER_SESSION: "fixture-missing-account-parent",
+  });
+  await turn(missingAccount, "unresolvable inherited account");
+  assert.equal(
+    lines(log).filter((row) => row.role === "missing-account").length,
+    0,
+    "an inherited account missing from the original store must not fall back to base auth",
+  );
 
   // Unsupported requests are rejected before any state changes.
   const storeBefore = await readFile(accountsFile, "utf8");
@@ -548,7 +567,16 @@ try {
       "rejection, legacy openai section preserved, non-Codex parent route fails closed, zero HTTP",
   );
 } finally {
-  for (const target of [bridgeRouted, orphan, plainParent, grandchild, sibling, child, parent])
+  for (const target of [
+    bridgeRouted,
+    missingAccount,
+    orphan,
+    plainParent,
+    grandchild,
+    sibling,
+    child,
+    parent,
+  ])
     if (target) await target.close();
   await rm(root, { recursive: true, force: true });
 }

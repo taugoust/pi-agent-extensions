@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import {
+  DEFAULT_GOAL_EXPERIMENTAL_SETTINGS,
+  normalizeGoalExperimentalSettings,
+  type GoalExperimentalSettings,
+} from "./experimental-settings.ts";
 
 export const GOAL_SETTINGS_FILE = "pi-goal.json";
 
@@ -12,6 +17,7 @@ export interface GoalSettings {
   rpc: {
     enabled: boolean;
   };
+  experimental: GoalExperimentalSettings;
   continuationLimits: {
     automaticTurns: ContinuationLimit;
     noProgressTurns: ContinuationLimit;
@@ -20,6 +26,7 @@ export interface GoalSettings {
 
 export const DEFAULT_GOAL_SETTINGS: GoalSettings = {
   rpc: { enabled: false },
+  experimental: { ...DEFAULT_GOAL_EXPERIMENTAL_SETTINGS },
   continuationLimits: { automaticTurns: null, noProgressTurns: null },
 };
 
@@ -53,6 +60,11 @@ export function normalizeGoalSettings(value: unknown): GoalSettings | undefined 
       : DEFAULT_GOAL_SETTINGS.rpc.enabled;
   if (typeof rpcEnabled !== "boolean") return undefined;
 
+  const experimental = normalizeGoalExperimentalSettings(
+    Object.hasOwn(value, "experimental") ? Reflect.get(value, "experimental") : undefined,
+  );
+  if (!experimental) return undefined;
+
   const continuationLimitsValue = Object.hasOwn(value, "continuationLimits")
     ? Reflect.get(value, "continuationLimits")
     : undefined;
@@ -80,6 +92,7 @@ export function normalizeGoalSettings(value: unknown): GoalSettings | undefined 
 
   return {
     rpc: { enabled: rpcEnabled },
+    experimental,
     continuationLimits: { automaticTurns, noProgressTurns },
   };
 }
@@ -116,11 +129,16 @@ export function saveGoalSettings(
   }
 
   const rpc = ownRecord(raw.rpc) ?? {};
+  const experimental = ownRecord(raw.experimental) ?? {};
   const continuationLimits = ownRecord(raw.continuationLimits) ?? {};
   const document = `${JSON.stringify(
     {
       ...raw,
       rpc: { ...rpc, enabled: normalized.rpc.enabled },
+      experimental: {
+        ...experimental,
+        piAutoCoordinator: normalized.experimental.piAutoCoordinator,
+      },
       continuationLimits: {
         ...continuationLimits,
         automaticTurns: normalized.continuationLimits.automaticTurns,

@@ -247,6 +247,18 @@ test(
       await waitForPaneText("Deterministic completed task.", 30_000);
       await send("/tui-root-verification");
       const verification = await waitFile(result, 150_000);
+      for (const stage of verification.result?.resultStages ?? []) {
+        console.log(
+          "ROOT_VERIFICATION_PHASE",
+          JSON.stringify({
+            exitCode: stage.exitCode,
+            launched: stage.launched,
+            terminal: stage.terminal,
+          }),
+        );
+        console.log("ROOT_VERIFICATION_RESULT_CONTENT", JSON.stringify(stage.result.content));
+        console.log("ROOT_VERIFICATION_RESULT_DETAILS", JSON.stringify(stage.result.details));
+      }
       assert.equal(verification.ok, true, JSON.stringify(verification));
       assert.equal(verification.result.nativeManager, true);
       assert.equal(verification.result.realPermissionGate, mode === "guard-only");

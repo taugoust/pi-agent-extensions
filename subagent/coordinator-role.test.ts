@@ -4,9 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoverAgentProfiles, resolveAgentProfileLaunch } from "./profiles.ts";
-import { resolveCoordinatorRole } from "./coordinator-role.ts";
+import { resolveCoordinatorLaunchPreflight, resolveCoordinatorRole } from "./coordinator-role.ts";
+import { isDelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
-test("new dedicated coordinator uses the expensive tier; explicit selection wins", async () => {
+test("new dedicated coordinator defaults cheap/low; explicit selection wins", async () => {
   const root = await mkdtemp(join(tmpdir(), "coordinator-role-"));
   try {
     const profiles = await discoverAgentProfiles({
@@ -17,14 +18,14 @@ test("new dedicated coordinator uses the expensive tier; explicit selection wins
     const discover = async (input: { agent: "coordinator" }) =>
       resolveAgentProfileLaunch(input, profiles, { defaultModel: "cheap" });
     const role = await resolveCoordinatorRole(undefined, discover);
-    assert.equal(role.model, "expensive:high");
+    assert.equal(role.model, "cheap:low");
     assert.match(role.systemPrompt!, /single-coordinator execution controls/);
-    assert.equal(
-      resolveAgentProfileLaunch({ agent: "coordinator", model: "gpt-6-astra:low" }, profiles, {
-        defaultModel: "cheap",
-      }).model,
-      "gpt-6-astra:low",
+    const explicitlySelected = resolveAgentProfileLaunch(
+      { agent: "coordinator", model: "gpt-6-astra:low" },
+      profiles,
+      { defaultModel: "cheap" },
     );
+    assert.equal(explicitlySelected.model, "gpt-6-astra:low");
     assert.equal(
       resolveAgentProfileLaunch({ agent: "worker" }, profiles, { defaultModel: "cheap" }).model,
       "cheap:high",
@@ -51,6 +52,22 @@ test(
     );
   },
 );
+
+test("deterministic coordinator model failure is certified no-effect before launch", async () => {
+  let launches = 0;
+  const launch = async () => {
+    await resolveCoordinatorLaunchPreflight(async () => {
+      throw new Error("No expensive model configured for the selected provider");
+    });
+    launches++;
+  };
+  await assert.rejects(launch(), (error) => {
+    assert.equal(isDelegatedGoalNoEffectError(error), true);
+    assert.match((error as Error).message, /before worker launch/);
+    return true;
+  });
+  assert.equal(launches, 0);
+});
 
 test("new coordinator discovery failures are not replaced with a hardcoded model", async () => {
   await assert.rejects(

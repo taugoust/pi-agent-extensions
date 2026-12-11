@@ -34,6 +34,7 @@ import {
   sameGoalCompletionState,
 } from "./completion.js";
 import { unmergedPrs } from "./pr-tool.ts";
+import { MAX_GOAL_PRS } from "./prs.ts";
 import { GOAL_WAIT_WAKE_SEMANTICS } from "./wait.js";
 import { readGoalSessionActivity } from "./activity.js";
 import { manageSavedGoal } from "../saved-goal-control.ts";
@@ -44,10 +45,12 @@ const DESCRIPTION = [
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
     "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
     "current-goal briefs.",
-  "Saved goal actions: list, status, create (optional brief, steps and PR refs), start, resume, " +
-    "pause, clear, update (optional brief, task_edits, remove_task_ids) and complete (summary " +
-    "and task_evidence). Briefs are saved-Goal instructions shown in expanded results only.",
-  "Saved creation is always paused. Use a separate start action to begin it.",
+  "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
+    "resume, pause, clear, update (optional brief, task_edits, remove_task_ids and repos), " +
+    "pr (host-register/remove a pi-auto PR) and complete (summary and task_evidence). " +
+    "Briefs are saved-Goal instructions shown in expanded results only. Repos default only to " +
+    "the repository containing the owner Pi cwd; container workspaces require an explicit list.",
+  "Saved creation is always paused. Use a separate action:start call to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
   "Changing a goal needs a new instruction from the user.",
@@ -57,9 +60,18 @@ const TaskId = Type.String({ minLength: 1, maxLength: 128 });
 const Parameters = Type.Object(
   {
     action: Type.Union(
-      ["status", "list", "start", "create", "update", "pause", "resume", "clear", "complete"].map(
-        (value) => Type.Literal(value),
-      ),
+      [
+        "status",
+        "list",
+        "start",
+        "create",
+        "update",
+        "pause",
+        "resume",
+        "clear",
+        "complete",
+        "pr",
+      ].map((value) => Type.Literal(value)),
     ),
     scope: Type.Optional(Type.Union([Type.Literal("current"), Type.Literal("saved")])),
     goal_id: Type.Optional(
@@ -85,14 +97,31 @@ const Parameters = Type.Object(
           "instructions in goal_reference, and task details in steps.",
       }),
     ),
+    repos: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
+        minItems: 1,
+        maxItems: 32,
+        description: "Explicit canonical Git roots; no sibling repositories are discovered.",
+      }),
+    ),
     steps: Type.Optional(ProgressParameters.properties.steps),
     prs: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
-        maxItems: 20,
-        description: "PR references to verify and record on this saved goal.",
+        maxItems: MAX_GOAL_PRS,
+        description: "PR references to verify and record (pi-auto execution caps at 32).",
       }),
     ),
     token_budget: Type.Optional(Type.Integer({ minimum: 1, maximum: 1_000_000 })),
+    pr: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 512,
+        description: "Published PR reference, saved pi-auto Goals only.",
+      }),
+    ),
+    remove: Type.Optional(
+      Type.Boolean({ description: "Remove this registered PR if coverage remains." }),
+    ),
     summary: Type.Optional(
       Type.String({
         minLength: 1,
@@ -175,11 +204,15 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
     const savedOnly =
       params.action === "list" ||
       params.action === "start" ||
+      params.action === "pr" ||
       params.goal_id !== undefined ||
       params.offset !== undefined ||
       params.task_evidence !== undefined ||
       params.task_edits !== undefined ||
       params.prs !== undefined ||
+      params.repos !== undefined ||
+      params.pr !== undefined ||
+      params.remove !== undefined ||
       params.brief !== undefined;
     if (savedOnly)
       throw new Error(

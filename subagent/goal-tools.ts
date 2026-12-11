@@ -29,3 +29,14 @@ export function dedicatedGoalTools(parentTools: readonly string[]): string[] {
   ];
   return [...DEDICATED_GOAL_TOOLS, ...optional];
 }
+
+/** Pi Auto guest workers cannot use host forge or host-filesystem review capabilities. */
+export function dedicatedGoalToolsForBackend(
+  parentTools: readonly string[],
+  backend: "native" | "pi-auto",
+): string[] {
+  const tools = dedicatedGoalTools(parentTools);
+  return backend === "pi-auto"
+    ? tools.filter((tool) => tool !== "goal_pr" && tool !== "goal_reference")
+    : tools;
+}

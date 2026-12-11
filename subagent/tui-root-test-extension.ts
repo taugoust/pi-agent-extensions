@@ -883,6 +883,7 @@ export default function rootTest(pi: ExtensionAPI) {
   register("tui-root-verification", async (ctx) => {
     const permission = (globalThis as any).__PAE_PERMISSION_GATE_OPERATOR_V1__;
     permission?.applyMode(ctx.sessionManager.getSessionId(), false);
+    const resultStages: unknown[] = [];
     const cwd = join(dirname(output), "verification-cwd");
     await mkdir(cwd, { mode: 0o700 });
     for (const code of [0, 7]) {
@@ -915,12 +916,52 @@ export default function rootTest(pi: ExtensionAPI) {
         child_id: child.child_id,
         diagnostics: true,
       });
-      assert.equal(evidence.details.failed, !permission || code !== 0);
+      assert.equal(
+        evidence.details.failed,
+        !permission || code !== 0,
+        JSON.stringify({
+          exitCode: code,
+          permissionAvailable: !!permission,
+          launched,
+          terminal: result,
+          result: evidence,
+        }),
+      );
       assert.equal(typeof evidence.content[0].text, "string");
       assert.ok(
         !evidence.content[0].text.trimStart().startsWith("{"),
         "diagnostics must remain human-readable",
       );
+      const phaseChild = (snapshot: any) => {
+        const child = snapshot.details.group.children[0];
+        return {
+          child_id: child.child_id,
+          status: child.status,
+          error: child.error,
+          report: child.report,
+          task_outcome: child.task_outcome,
+          verification: child.verification,
+          accepted_delivery: child.accepted_delivery,
+        };
+      };
+      resultStages.push({
+        exitCode: code,
+        launched: {
+          content: launched.content,
+          operation: launched.details.operation,
+          job_id: launched.details.job_id,
+          group_status: launched.details.group.status,
+          child: phaseChild(launched),
+        },
+        terminal: {
+          content: result.content,
+          operation: result.details.operation,
+          job_id: result.details.job_id,
+          group_status: result.details.group.status,
+          child: phaseChild(result),
+        },
+        result: evidence,
+      });
       const raw = { runtimeVerification: evidence.details.verification };
       if (permission) {
         assert.equal(raw.runtimeVerification.runs[0].exitCode, code);
@@ -1059,7 +1100,11 @@ export default function rootTest(pi: ExtensionAPI) {
       force: true,
       reason: "fixture intentionally exercises unavailable verification",
     });
-    return { nativeManager: true, realPermissionGate: !!permission };
+    return {
+      nativeManager: true,
+      realPermissionGate: !!permission,
+      resultStages,
+    };
   });
   register("tui-root-background", async (ctx) => {
     pi.setSessionName("tui-root-test");

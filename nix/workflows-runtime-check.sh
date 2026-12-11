@@ -12,9 +12,10 @@ test -f "$bundle/workflows/goal/LICENSE"
 test -f "$bundle/workflows/worktree/LICENSE"
 export HOME="$TMPDIR/home"
 export PI_CODING_AGENT_DIR="$HOME/agent"
+export PI_TUI_WORKER_STATE_ROOT="$TMPDIR/tui-worker-state"
 export PI_OFFLINE=1
 export NODE_PATH=
-mkdir -p "$PI_CODING_AGENT_DIR"
+mkdir -p "$PI_CODING_AGENT_DIR" "$PI_TUI_WORKER_STATE_ROOT"
 # All Git mutations and removals are confined to disposable repositories.
 # Fixture hooks prohibit use of the live ownership registry.
 tests=(
@@ -50,9 +51,12 @@ tests=(
   workflows/worktree/add-machine.test.ts
   workflows/worktree/add-flow.test.ts
   workflows/delegated-goals.test.ts
+  workflows/human-goal-forget.test.ts
+  subagent/pi-auto-goal-clear.test.ts
   workflows/delegated-goal-machine.test.ts
   workflows/delegated-goal-control.test.ts
   workflows/delegated-goal-observation.test.ts
+  workflows/saved-goal-notifications.test.ts
   workflows/saved-goal-tasks.test.ts
   workflows/goal-story.test.ts
   workflows/goal-story-machine.test.ts
@@ -77,6 +81,9 @@ tests=(
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts
+  workflows/goal/settings.test.ts
+  workflows/goal/repositories.test.ts
+  workflows/goal/host-publication-gate.test.ts
   workflows/delegated-restore.test.mjs
   subagent/goal-policy.test.ts
   subagent/coordinator-role.test.ts
@@ -84,6 +91,9 @@ tests=(
   subagent/goal-reload.test.ts
   subagent/goal-pause-race.test.ts
   subagent/goal-completion.test.ts
+  subagent/pi-auto-goal-receipt.test.ts
+  subagent/pi-auto-goal-environment.test.ts
+  tests/pi-auto-goal/installed-pi-rpc.test.mjs
 )
 for i in "${!tests[@]}"; do
   tests[$i]="$source_root/${tests[$i]}"
@@ -103,4 +113,6 @@ timeout 150s node "$probe" "$pi_package/bin/pi" \
 # A normal CLI exit is insufficient: missing registration must fail for the intended reason.
 node "$source_root/nix/workflows-runtime-check/missing-registration.mjs" \
   "$probe" "$pi_package/bin/pi" "$bundle/workflows"
+timeout 90s node "$source_root/tests/pi-auto-goal/guarded-host-runtime.mjs" \
+  "$pi_package/bin/pi" "$bundle/permission-gate/index.ts" "$(command -v bash)"
 printf 'Worktree and Goal commands registered in the actual immutable Pi runtime.\n' >"$out"

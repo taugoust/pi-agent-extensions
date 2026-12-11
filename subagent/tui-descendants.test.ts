@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -372,16 +372,13 @@ test("reaped native Goal pauses and completes with retained worker identity", as
     assert.equal(child.workerSessionId, "session-1");
 
     const details = f.manager.goalDetails(group.owner, state.entries[0].child!, entry.id);
-    let retainedOpens = 0;
+    const retainedBytes = await readFile(details.sessionFile);
     const restored = createDelegatedGoalExecutor({
       sessionId: group.owner,
       runtimeId: "restored",
       async verifyStopped() {},
       async retainedCompletion() {
-        const manager = await openRetainedSession(details.sessionFile, details.sessionId, () => {
-          retainedOpens++;
-          return { getSessionId: () => "session-1" };
-        });
+        const manager = await openRetainedSession(details.sessionFile, details.sessionId);
         assert.ok(manager);
         return null; // The retained session has no child completion marker.
       },
@@ -398,7 +395,7 @@ test("reaped native Goal pauses and completes with retained worker identity", as
     });
     assert.equal(state.entries[0].status, "paused");
     assert.equal(details.sessionId, "session-1");
-    assert.ok(retainedOpens > 0, "Pause must read the native retained session");
+    assert.deepEqual(await readFile(details.sessionFile), retainedBytes);
     state = await restoredRegistry.mutate(group.owner, {
       action: "goals.complete",
       requestId: "complete-native",
@@ -449,9 +446,7 @@ test("reaped native Goal rejects a retained session with a different pinned iden
       { mode: 0o600 },
     );
     await assert.rejects(
-      openRetainedSession(details.sessionFile, details.sessionId, () => ({
-        getSessionId: () => "foreign-session",
-      })),
+      openRetainedSession(details.sessionFile, details.sessionId),
       /Retained child session identity changed/,
     );
   } finally {

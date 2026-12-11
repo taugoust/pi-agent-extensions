@@ -83,6 +83,15 @@ collected either way.
 `null` means unlimited. Per-goal limits win over these. The limits also have named options under
 `extensions.workflows.goal.continuationLimits`.
 
+The experimental pi-auto coordinator backend is disabled by default. Opt in with
+`programs.pi.extensions.workflows.goal.experimental.piAutoCoordinator = true;` to select it for new
+saved coordinator Goal launches. Existing attempts retain their recorded backend across pause,
+reload and Resume; changing this option does not change or bypass their lifecycle or completion
+checks. The native executor remains the default. Saved Goals accept an optional `repos` list of
+canonical Git roots at create/update; omission defaults only to the repository containing the owner
+Pi cwd. A container cwd requires explicit roots. Sibling repositories are never auto-discovered, and
+a linked attempt's roots cannot be widened on Resume.
+
 `extensions.workflows.settings.worktree` writes `pi-worktree.json`
 ([schema](../workflows/worktree/settings.ts)). Its only field is `worktreeRoot`, default
 `~/.worktrees`. It takes an absolute path or one starting with `~/`.

@@ -117,6 +117,12 @@ export default function workflows(
   goalState = goal(api, {
     settingsPath: options.goalSettingsPath,
     restorePaused: options.delegatedChild === true,
+    forgetLegacy: options.delegatedChild
+      ? undefined
+      : async (id, ctx) => {
+          if (!service) throw new Error("Legacy recovery UI is unavailable for this session");
+          await service.forgetLegacyGoalFromHumanUi(id, ctx);
+        },
   });
   registerGoalReferenceTool(api);
   const settings =

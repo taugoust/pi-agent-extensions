@@ -58,6 +58,8 @@ test("tiers and bare IDs follow the session provider, provider/model is kept", (
   assert.equal(resolve("claude-sonnet-5-5", claude), "claude-bridge/claude-sonnet-5-5:low");
   assert.equal(resolve("openai-codex/gpt-6-luna:high", claude), "openai-codex/gpt-6-luna:high");
   const codex = session("openai-codex");
+  assert.equal(resolve("cheap:low", codex), "openai-codex/gpt-6-luna:low");
+  assert.notEqual(resolve("cheap:low", codex), "openai-codex/gpt-6.1-sol:high");
   assert.equal(resolve("expensive", codex), "openai-codex/gpt-6.1-sol:low");
   assert.equal(
     resolve("claude-bridge/claude-opus-5-5", codex),
