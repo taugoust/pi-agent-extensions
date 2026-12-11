@@ -236,6 +236,12 @@ module finite {
     change("hang", "environment", m.with("hung", m.hung.union(Set(id)))),
   }
   action hang = { nondet id = ATTEMPT_IDS.oneOf() hangFor(id) }
+  // Focused scenario seam for a verified owner-process crash. The ordinary graph keeps its
+  // declared hang prefix. Cleanup still requires observe-death and exact owner evidence.
+  action crashOwnerFor(id: AttemptId): bool = all {
+    known(s, id), att(s, id).proc,
+    change("ownerProcessCrash", "environment", m.with("s", doCrash(s, id))),
+  }
   val hungLive = m.hung.exists(id => att(s, id).proc)
   pure def activeWatch(x: Model, j: str): bool =
     x.s.watches.get(j).phase == Watching and not(x.watchStopped.contains(j))
@@ -568,13 +574,17 @@ module finite {
   // user-command macro. FairRPC separately checks per-worker responsiveness, not user fairness.
   pure def exitState(x: Model, id: AttemptId): Model = {
     val after = x.with("s", doCrash(x.s, id))
-    // Public Goal exit invokes actual session_shutdown cleanup. Raw watch status/cursor
-    // is NOT changed by killing/reaping its daemon. This is the #628 orphan.
-    if (isCoordinator(id._1) and x.s.goal.recorded == id._2)
-      after.with("runnerAlive", x.runnerAlive.filter(j => job(x.s, j).owner != ByAttempt(id)))
-        .with("runnerOwned", x.runnerOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
-        .with("runnerOldOwned", x.runnerOldOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
-    else after
+    // A successful exit response follows the owner's actual session_shutdown cleanup. The
+    // manager consumes daemon cancellation evidence, settles the watch and reaps its daemon.
+    // Preserve the raw watch cursor and unread log. Filesystem/effect ordering stays in probes.
+    val owned = JOBS.filter(j => job(x.s, j).owner == ByAttempt(id)
+      and (activeWatch(x, j) or x.runnerOwned.contains(j) or x.runnerOldOwned.contains(j)))
+    after.with("runnerAlive", x.runnerAlive.filter(j => job(x.s, j).owner != ByAttempt(id)))
+      .with("runnerOwned", x.runnerOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
+      .with("runnerOldOwned", x.runnerOldOwned.filter(j => job(x.s, j).owner != ByAttempt(id)))
+      .with("watchStopped", x.watchStopped.union(owned.filter(j => activeWatch(x, j))))
+      .with("watchReleased", x.watchReleased.union(owned))
+      .with("watchStop", x.watchStop.exclude(owned))
   }
 
   action handleRpc(id: AttemptId): bool = all {
@@ -616,11 +626,13 @@ module finite {
         other._1 != id._1 or not(att(x.s, other).proc))
   }
   action releaseOrphanWatch(j: str): bool = all {
-    REFERENCE, PLANT != "orphan-watch", orphanWatchOwnerGone(m, j),
+    PLANT != "orphan-watch", orphanWatchOwnerGone(m, j),
     s.watches.get(j).phase != NoWatch or m.runnerOwned.contains(j)
       or m.runnerOldOwned.contains(j),
-    // Proposed exact-session, manifest and PID/token-fenced orphan cleanup. It does not
-    // claim that ordinary dead-worker reap closes a raw Running watch (#628).
+    m.runnerOwned.contains(j) or m.runnerOldOwned.contains(j)
+      or m.runnerCancelled.contains(j),
+    // Successful dead-owner cleanup represents exact session/process evidence, cancellation
+    // receipt and terminal settlement. It preserves the raw cursor and never scans to the end.
     change("candidateReleaseOrphanWatch", "user",
       m.with("runnerAlive", m.runnerAlive.exclude(Set(j)))
         .with("runnerOwned", m.runnerOwned.exclude(Set(j)))
