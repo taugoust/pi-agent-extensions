@@ -164,7 +164,7 @@ module scenarios {
 
   // A live Goal owner keeps its scheduler lease while root sends prompts or observes it.
   run liveOwnerSchedulerLeaseRefusedTest =
-    goalLaunchingTest
+    goalRunningTest
       .then(move("schedulerLease", phaseOf(s, c1) == Running, s))
       .expect(phaseOf(s, c1) == Running and coordinatorRunning(s))
 
