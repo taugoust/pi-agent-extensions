@@ -15,6 +15,7 @@ import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { callTuiWorker } from "./tui-worker-client.ts";
 import { taskListText } from "../shared/task-presentation.ts";
 import {
+  ownedWorktrees,
   saveOwnedWorktree,
   serialized as serializeWorktree,
 } from "../shared/subagent-worktrees.ts";
