@@ -554,7 +554,7 @@ test("a quiet report carries forward until a checklist blocker wakes", async () 
   }
 });
 
-test("reports are attached only once across checklist and PR changes", async () => {
+test("quiet reports are attached again to the next waking PR", async () => {
   const directory = await mkdtemp(join(tmpdir(), "goal-parent-report-freshness-"));
   try {
     const store = new TuiWorkerStore(directory);
@@ -592,13 +592,13 @@ test("reports are attached only once across checklist and PR changes", async () 
       ),
     );
     const messages = notifications(server).map((notification) => notification.message);
-    assert.equal(messages.filter((message) => message.includes(report)).length, 1);
+    assert.equal(messages.filter((message) => message.includes(report)).length, 2);
     assert.ok(messages[0].includes(report));
     assert.ok(messages[2].includes("Review (completed)"));
     assert.ok(messages[3].includes("github.com/org/repo#8"));
+    assert.ok(messages[3].includes(report));
     assert.equal(messages[1].includes(report), false);
     assert.equal(messages[2].includes(report), false);
-    assert.equal(messages[3].includes(report), false);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -650,7 +650,7 @@ test("report delivery retries after missing and refused parent delivery", async 
       notifications(server).filter((notification) =>
         notification.message.includes("Review needs attention."),
       ).length,
-      1,
+      2,
     );
   } finally {
     await rm(directory, { recursive: true, force: true });
