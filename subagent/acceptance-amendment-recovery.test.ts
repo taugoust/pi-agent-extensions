@@ -32,6 +32,7 @@ async function fixture(amendmentSupported = true) {
     () => true,
     16,
   ) as any;
+  manager.owner = owner;
   const directory = join(manager.root, "workers", "e".repeat(24));
   const store = new TuiWorkerStore(directory, true);
   const manifest: TuiWorkerManifest = {
@@ -157,6 +158,7 @@ function resumedManager(root: string) {
     () => true,
     16,
   ) as any;
+  manager.owner = owner;
   manager.lifecycleContext = () => !manager.closed && !manager.reapReserved;
   manager.refresh = async () => {};
   manager.tmux.inspect = async () => ({ dead: true });
