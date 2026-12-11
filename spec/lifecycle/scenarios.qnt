@@ -338,15 +338,16 @@ module scenarios {
       .then(move("goalStart", canStart(s), doWriteIntent(s)))
       .expect(s.goal.intent == LaunchIntent(2))
 
-  // A still running coordinator can be recovered and committed after the restart.
+  // A parent cannot commit an in-flight launch after restart. Its intent stays until the
+  // retained coordinator is proven stopped, so the Goal cannot falsely claim it is active.
   run liveLaunchAcrossRestartTest =
     goalLaunchingTest
       .then(move("parentCrash", s.up, s.with("up", false)))
       .then(move("parentRestart", not(s.up), s.with("up", true).with("epoch", s.epoch + 1)))
       .then(refused(canReconcile(s)))
-      .then(move("goalCommitLaunch", canCommitLaunch(s), doCommitLaunch(s)))
-      .expect(s.goal.status == GoalActive and s.goal.recorded == 1
-        and s.goal.intent == NoIntent and coordinatorRunning(s) and safety)
+      .then(refused(canCommitLaunch(s)))
+      .expect(s.goal.status == GoalPaused and s.goal.recorded == 0
+        and s.goal.intent == LaunchIntent(1) and not(coordinatorRunning(s)) and safety)
 
   // #368: a paused Goal can't be completed by a tool call that was already in flight,
   // because pause ends the run in the same step.

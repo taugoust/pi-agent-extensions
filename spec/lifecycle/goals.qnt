@@ -69,7 +69,8 @@ module goals {
   pure def canCommitLaunch(s: S): bool = match s.goal.intent {
     | NoIntent => false
     | LaunchIntent(n) =>
-      s.up and phaseOf(s, ("t1", n)) == Running and att(s, ("t1", n)).proc
+      s.up and s.goal.intentEpoch == s.epoch and phaseOf(s, ("t1", n)) == Running
+        and att(s, ("t1", n)).proc
   }
 
   pure def doCommitLaunch(s: S): S = match s.goal.intent {
