@@ -300,6 +300,26 @@ assert.equal(ownerSettlement.state.status, "stopped");
 assert.equal(ownerSettlement.state.events.at(-1).kind, "stopped");
 assert.equal(ownerSettlement.state.events.at(-1).reason, "dead-owner-reap");
 assert.equal(ownerSettlement.settled, true);
+const retainedSettlement = transition(
+  "owner-stopped",
+  { owner: "owner", reason: "dead-owner-reap" },
+  { ...initial(), owner: "owner", jobOutput: {}, resultPath: "/jobs/id/result.json" },
+);
+assert.equal(retainedSettlement.state.retainOutput, true);
+const durableInterest = transition(
+  "retention-interest",
+  {
+    resultPath: "/jobs/id/result.json",
+  },
+  retainedSettlement.state,
+);
+assert.equal(durableInterest.needed, true);
+assert.equal(durableInterest.durable, true);
+assert.equal(
+  transition("retention-sweep", { handoff: true, preserve: durableInterest.durable, services: [] })
+    .remove,
+  false,
+);
 assert.ok(
   transition("owner-stopped", { owner: "other" }, { ...initial(), owner: "owner" }).rejected,
 );

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JobStore } from "./store.ts";
 import { BackgroundJobManager } from "./manager.ts";
 import { WatchManager } from "./watch.ts";
-import { readWatch, saveWatch, scanWatch } from "./watch-runner.mjs";
+import { readWatch, saveWatch, scanSupervisedWatch, scanWatch } from "./watch-runner.mjs";
+import { step as watchStep } from "./watch-machine.mjs";
 import { processStartToken } from "./tmux.ts";
 
 for (const cleanup of [
@@ -17,6 +18,8 @@ for (const cleanup of [
   "reap",
   "multiple",
   "owner-stop",
+  "owner-retry",
+  "owner-create-retry",
   "live-startup",
   "live-pane",
   "bounded",
@@ -129,10 +132,41 @@ for (const cleanup of [
         await store.initialize();
         assert.ok(await stat(retained));
       }
-      if (["unwatch", "startup", "reap", "owner-stop"].includes(cleanup)) {
+      if (
+        ["unwatch", "startup", "reap", "owner-stop", "owner-retry", "owner-create-retry"].includes(
+          cleanup,
+        )
+      ) {
+        if (["owner-retry", "owner-create-retry"].includes(cleanup)) {
+          const reason = cleanup === "owner-retry" ? "dead-owner-reap" : "session-shutdown";
+          await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
+            await watches.beginOwnerSettlementLocked(reason, assertOwned);
+            await assert.rejects(
+              watches.settleOwnerLocked(reason, async () => {
+                throw new Error("interrupted settlement");
+              }),
+              /interrupted settlement/,
+            );
+          });
+          assert.ok(await stat(join(watches.root, "owner-settling")));
+          if (cleanup === "owner-retry") await watches.recover();
+          else {
+            const retryLog = join(root, "retry.log");
+            await writeFile(retryLog, "line\n");
+            const retried = await watches.create(root, {
+              log_path: retryLog,
+              patterns: [{ name: "retry", match: "line" }],
+            });
+            assert.equal(retried.status, "running");
+          }
+          const settled = await watches.events(watch.watch_id, 0);
+          assert.equal(settled.status, "stopped");
+          assert.equal(settled.events.at(-1).reason, reason);
+          await assert.rejects(stat(join(watches.root, "owner-settling")), { code: "ENOENT" });
+        }
         if (cleanup === "owner-stop")
           await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
-            await watches.beginOwnerSettlementLocked(assertOwned);
+            await watches.beginOwnerSettlementLocked("dead-owner-reap", assertOwned);
             await watches.settleOwnerLocked("dead-owner-reap", assertOwned);
             assert.equal(
               saveWatch(join(watches.root, `${watch.watch_id}.json`), {
@@ -150,12 +184,20 @@ for (const cleanup of [
           await manager.reap(id).catch((error) => {
             assert.equal(error.code, "BACKGROUND_JOB_NOT_FOUND");
           });
-        if (cleanup === "owner-stop") {
+        if (["owner-stop", "owner-retry", "owner-create-retry"].includes(cleanup)) {
+          await store.sweepWatchedOutput();
           const stopped = await watches.events(watch.watch_id, 0);
           assert.equal(stopped.status, "stopped");
           assert.equal(stopped.events.at(-1).kind, "stopped");
-          assert.equal(stopped.events.at(-1).reason, "dead-owner-reap");
+          assert.equal(
+            stopped.events.at(-1).reason,
+            cleanup === "owner-create-retry" ? "session-shutdown" : "dead-owner-reap",
+          );
           assert.ok(await stat(retained), "unread job output remains available after settlement");
+          if (cleanup === "owner-stop") {
+            await watches.stop(watch.watch_id);
+            await assert.rejects(stat(retained), { code: "ENOENT" });
+          }
           return;
         }
         await assert.rejects(stat(retained), { code: "ENOENT" });
@@ -189,3 +231,67 @@ for (const cleanup of [
     }
   });
 }
+
+const ownerSettlementRaceTitle =
+  "owner settlement prevents an in-flight supervised scan from restoring running state";
+test(ownerSettlementRaceTitle, async () => {
+  const root = await mkdtemp(join(tmpdir(), "watch-settlement-race-"));
+  try {
+    const store = new JobStore(root);
+    await store.initialize();
+    const watches = new WatchManager({ store }, "race-owner");
+    const id = `watch-${"9".repeat(24)}`;
+    await mkdir(watches.root, { recursive: true, mode: 0o700 });
+    const file = join(watches.root, `${id}.json`);
+    saveWatch(
+      file,
+      watchStep(
+        {},
+        {
+          type: "create-record",
+          now: Date.now(),
+          from: "start",
+          info: { size: 0 },
+          record: {
+            version: 1,
+            id,
+            owner: "race-owner",
+            path: join(root, "supervised.log"),
+            cwd: root,
+            patterns: [{ name: "line", match: "line" }],
+            pollMs: 250,
+            supervised: { sessionId: "supervised-session", socketPath: "/fixture.sock" },
+          },
+        },
+      ).state,
+    );
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    let finishRead!: () => void;
+    const blockedRead = new Promise<void>((resolve) => (finishRead = resolve));
+    const pending = scanSupervisedWatch(file, Date.now(), async () => {
+      markStarted();
+      await blockedRead;
+      return {
+        device: 1,
+        inode: 2,
+        size: 4,
+        byteOffset: 0,
+        nextByteOffset: 4,
+        eof: true,
+        content: Buffer.from("line"),
+      };
+    });
+    await started;
+    await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
+      await watches.beginOwnerSettlementLocked("session-shutdown", assertOwned);
+      await watches.settleOwnerLocked("session-shutdown", assertOwned);
+    });
+    finishRead();
+    assert.equal((await pending).status, "running");
+    assert.equal(readWatch(file).status, "stopped");
+    assert.equal(readWatch(file).events.at(-1).kind, "stopped");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

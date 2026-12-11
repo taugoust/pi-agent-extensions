@@ -1595,7 +1595,11 @@ export default function backgroundJob(pi: ExtensionAPI) {
             currentControllerToken,
             assertOwned,
           );
-          await watches.beginOwnerSettlementLocked(assertOwned);
+          await watches.beginOwnerSettlementLocked(
+            "session-shutdown",
+            assertOwned,
+            owned.map((record) => record.metadata),
+          );
           await quiesceOwnedWatchRunners(service, owned, assertOwned);
           await watches.preserveOwnerOutputLocked();
           await watches.settleOwnerLocked("session-shutdown", assertOwned);

@@ -1689,7 +1689,8 @@ export class TuiWorkerTmux {
     await new JobStore(join(watches.root, "lock-state")).withLock(async (assertOwned) => {
       // Cancel only after the manager proves this exact session's process owners dead.
       await service.cancelDeadSession(sessionId);
-      await watches.beginOwnerSettlementLocked(assertOwned);
+      const runnerEvidence = await watches.ownerRunnerEvidenceLocked();
+      await watches.beginOwnerSettlementLocked("dead-owner-reap", assertOwned, runnerEvidence);
       await assertOwned();
       await watches.preserveOwnerOutputLocked();
       await watches.settleOwnerLocked("dead-owner-reap", assertOwned);
