@@ -196,7 +196,7 @@ function dedicatedLaunchMessage(
     entry.text,
     "",
     `Workspace: ${workspace}`,
-    "Role: coordinator (default gpt-6.1-sol. Resume retains the recorded model)",
+    "Role: coordinator (default cheap:low. Resume retains the recorded model)",
     "Execution: independent dedicated child. The parent never executes this goal.",
     "It may edit this workspace and make paid model calls.",
     `Dedicated automatic limit: ${limits.automaticTurns ?? "unlimited"} responses.`,

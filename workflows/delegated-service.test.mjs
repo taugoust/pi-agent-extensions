@@ -1433,7 +1433,7 @@ test(
         expectedEntryRevision: first.revision,
       });
       assert.equal(snapshot.dialog.kind, "confirm");
-      assert.match(snapshot.dialog.message, /gpt-6\.1-sol/);
+      assert.match(snapshot.dialog.message, /cheap:low/);
       assert.match(snapshot.dialog.message, /Workspace:/);
       assert.match(snapshot.dialog.message, /Dedicated automatic limit: unlimited/);
       assert.match(snapshot.dialog.message, /Dedicated no-progress limit: unlimited/);

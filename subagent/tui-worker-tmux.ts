@@ -48,6 +48,7 @@ export {
 } from "./pi-auto-repository-bindings.ts";
 import { guidanceLaunchEnvironment } from "./guidance.ts";
 import { subagentTmuxName, subagentTmuxAlias } from "./tui-names.ts";
+import { initializePiAutoGoalSession } from "./pi-auto-goal-session.ts";
 
 const exec = promisify(execFile);
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -795,6 +796,7 @@ export class TuiWorkerTmux {
         // Pi preserves permissions when opening an existing --session path; if
         // left absent, its default create mode may be group/world-readable.
         await writeFile(sessionFile, "", { flag: "wx", mode: 0o600 });
+        await initializePiAutoGoalSession(sessionFile, cwd);
       }
       protocol.completed("sessionPrepared");
       const manifestPath = store.path("manifest.json");

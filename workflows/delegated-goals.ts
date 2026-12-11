@@ -322,7 +322,20 @@ export class DelegatedGoalRegistry {
         "Other Goals remain usable while this recovery entry stays blocked.",
       );
     }
-    if (action === "goals.pause" && entry?.child) {
+    if (entry?.child?.backend === "pi-auto" && reason) {
+      lines.push(
+        "A pi-auto bootstrap can own resources before its session becomes ready; " +
+          "the host worker exiting is not VM cleanup proof.",
+        "Use the exact guarded backend cleanup action, then retry normal Pause. " +
+          "Do not rewrite session headers, ownership or recovery records.",
+        "If older code left an unrecoverable session identity, " +
+          "keep this entry blocked as evidence. " +
+          "Only after an operator verifies no owned helper, relay, volume, VM " +
+          "or worktree remains is it safe to create a fresh Goal from the objective.",
+        "Other Goals remain usable while this recovery entry stays blocked.",
+      );
+    }
+    if (action === "goals.pause" && entry?.child && entry.child.backend !== "pi-auto") {
       lines.push(
         `Cancel the coordinator with subagent operation=cancel job_id=${entry.child.jobId},` +
           " then pause the goal again.",

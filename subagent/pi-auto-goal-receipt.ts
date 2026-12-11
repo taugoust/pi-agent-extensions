@@ -279,6 +279,99 @@ export function verifyPiAutoGoalCleanup(
   return result;
 }
 
+/** Stop evidence is backend-specific. A sealed receipt proves a resumable stopped
+ * VM; a failed unsealed receipt is stop proof only after fully verified Discard.
+ * Neither case grants Apply, publishing or successful Goal completion authority.
+ */
+export function verifyPiAutoGoalStopped(
+  manifestValue: unknown,
+  statusValue: unknown,
+  identity: GoalWorkerIdentity,
+  entryId: string,
+  expected: {
+    workerDirectory: string;
+    sessionFile: string;
+    repositories: PiAutoRepositoryBinding[];
+    resumeDraftId?: string;
+  },
+): "sealed" | "discarded-failure" {
+  if (record(statusValue) && statusValue.sealed === true) {
+    verifyPiAutoGoalSeal(manifestValue, statusValue, identity, entryId, expected, {
+      allowFailedSealed: true,
+    });
+    if (
+      !record(statusValue.lifecycle) ||
+      statusValue.lifecycle.microvm_stopped !== true ||
+      typeof statusValue.lifecycle.artifacts_retained !== "boolean" ||
+      !record(statusValue.finalization) ||
+      typeof statusValue.finalization.complete !== "boolean"
+    )
+      throw new Error("Pi Auto receipt does not prove that the exact VM stopped");
+    if (statusValue.finalization.complete === true)
+      verifyPiAutoGoalCleanup(manifestValue, statusValue, identity, entryId, expected);
+    else if (statusValue.lifecycle.artifacts_retained !== true)
+      throw new Error("Stopped Pi Auto Draft has neither retained artifacts nor verified cleanup");
+    return "sealed";
+  }
+  const manifest = validatePiAutoWorkerManifest(manifestValue, identity, entryId, expected);
+  if (
+    !record(statusValue) ||
+    statusValue.schema_version !== 1 ||
+    statusValue.entry_id !== entryId ||
+    !record(statusValue.identity) ||
+    !sameGoalWorker(identity, statusValue.identity) ||
+    !isPiAutoDraftId(statusValue.draft_id) ||
+    (manifest.resume_draft_id !== undefined && statusValue.draft_id !== manifest.resume_draft_id) ||
+    statusValue.status !== "failed" ||
+    statusValue.sealed !== false ||
+    typeof statusValue.summary !== "string" ||
+    statusValue.summary.length > 6000 ||
+    !record(statusValue.lifecycle) ||
+    statusValue.lifecycle.microvm_stopped !== false ||
+    statusValue.lifecycle.artifacts_retained !== false ||
+    !record(statusValue.finalization) ||
+    !Array.isArray(statusValue.repositories)
+  )
+    throw new Error("Pi Auto failed-bootstrap stop receipt is missing, incomplete, or stale");
+  const finalization = statusValue.finalization;
+  for (const key of [
+    "complete",
+    "volume_deleted",
+    "artifacts_deleted",
+    "helper_released",
+    "teardown_verified",
+  ])
+    if (finalization[key] !== true)
+      throw new Error("Pi Auto failed-bootstrap helper, relay, volume or VM cleanup is unverified");
+  const validate = (rows: unknown, finalized: boolean) => {
+    if (!Array.isArray(rows) || rows.length !== expected.repositories.length)
+      throw new Error("Pi Auto failed-bootstrap cleanup omitted its repository roster");
+    const seen = new Set<string>();
+    for (const row of rows) {
+      if (!record(row) || typeof row.name !== "string")
+        throw new Error("Pi Auto failed-bootstrap cleanup repository is invalid");
+      const pinned = expected.repositories.find((repo) => repo.name === row.name);
+      if (
+        !pinned ||
+        seen.has(row.name) ||
+        row.repository !== pinned.repository ||
+        row.assigned_branch !== pinned.assigned_branch ||
+        row.baseline_commit !== pinned.baseline_commit ||
+        row.result_commit !== null ||
+        (row.forgeRepository !== undefined && row.forgeRepository !== pinned.forgeRepository) ||
+        (row.published !== undefined && row.published !== false) ||
+        (row.intent !== undefined && row.intent !== null && row.intent !== "discarded") ||
+        (finalized && (row.intent !== "discarded" || row.published !== false))
+      )
+        throw new Error("Pi Auto failed-bootstrap cleanup changed ownership or invented output");
+      seen.add(row.name);
+    }
+  };
+  validate(statusValue.repositories, false);
+  validate(finalization.repositories, true);
+  return "discarded-failure";
+}
+
 /** Accept only a sealed, fully enumerated Draft with no Apply/discard intent yet. */
 export function verifyPiAutoUnappliedDraft(
   statusValue: unknown,

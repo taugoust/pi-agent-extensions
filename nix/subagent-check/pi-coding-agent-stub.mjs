@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 export function getAgentDir() {
@@ -5,6 +6,47 @@ export function getAgentDir() {
   if (!process.env.PI_SUBAGENT_TEST_AGENT_DIR)
     throw new Error("Tests must pass an isolated agent directory");
   return process.env.PI_SUBAGENT_TEST_AGENT_DIR;
+}
+export function parseSessionEntries(content) {
+  return content
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line));
+}
+export class SessionManager {
+  static inMemory(cwd, _options, entries) {
+    const header = entries.find((entry) => entry.type === "session");
+    return {
+      getSessionId: () => header?.id ?? "",
+      getCwd: () => resolve(cwd ?? header?.cwd ?? process.cwd()),
+      getSessionFile: () => undefined,
+      getBranch: () => entries.filter((entry) => entry.type !== "session"),
+    };
+  }
+  static open(path, sessionDir, cwdOverride) {
+    const sessionFile = resolve(path);
+    let content = readFileSync(sessionFile, "utf8");
+    if (!content) {
+      const cwd = resolve(cwdOverride ?? process.cwd());
+      const header = {
+        type: "session",
+        version: 3,
+        id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        cwd,
+      };
+      writeFileSync(sessionFile, `${JSON.stringify(header)}\n`);
+      content = readFileSync(sessionFile, "utf8");
+    }
+    const header = JSON.parse(content.split("\n", 1)[0]);
+    return {
+      getSessionId: () => header.id,
+      getSessionFile: () => sessionFile,
+      getCwd: () => resolve(cwdOverride ?? header.cwd),
+      getSessionDir: () => resolve(sessionDir ?? process.cwd()),
+      getBranch: () => [],
+    };
+  }
 }
 export async function compact() {
   throw new Error("Native compaction is not available in the test double");

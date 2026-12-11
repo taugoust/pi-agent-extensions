@@ -370,6 +370,7 @@ runtimeTests=(
   subagent/session-source.test.ts
   subagent/tui-worker-seal.test.ts
   subagent/tui-worker-tmux.test.ts
+  subagent/retained-session.test.ts
   subagent/tui-root-wait.test.ts
   subagent/tui-root-progress.test.ts
   subagent/tui-root-diagnostics.test.ts

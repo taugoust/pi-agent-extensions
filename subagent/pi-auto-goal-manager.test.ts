@@ -54,6 +54,7 @@ function launchEvidence() {
       status: "sealed",
       sealed: true,
       summary: "verified",
+      lifecycle: { microvm_stopped: true, artifacts_retained: true },
       repositories: [result],
       finalization: {
         complete: true,
@@ -333,6 +334,79 @@ test("rotated child retains native, foreground and borrower cleanup obligations"
     else process.env.PI_CODING_AGENT_DIR = previous;
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("dead pi-auto host or native tombstone cannot substitute for VM stop proof", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-auto-stop-proof-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(
+    join(directory, "reaped.json"),
+    JSON.stringify({ workerEpoch: "epoch", paneId: "%1" }),
+    { mode: 0o600 },
+  );
+  const manager: any = Object.create(TuiNativeManager.prototype);
+  const vmChild = {
+    ...child,
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: [repository.repository],
+  };
+  const c: any = {
+    ...vmChild,
+    directory,
+    spec: { assignedGoal: { backend: "pi-auto" } },
+    reaped: false,
+  };
+  const m: any = {
+    workerEpoch: "epoch",
+    placement: { paneId: "%1" },
+    assignedGoal: { backend: "pi-auto" },
+    piAutoGoal: {
+      workerExecutable: vmChild.piAutoWorkerBin,
+      manifestPath: "/state/worker/pi-auto-goal-manifest.json",
+    },
+  };
+  manager.goalManifest = () => ({ g: { owner: "owner", children: [c] }, c, m });
+  manager.tmux = { inspect: async () => ({ dead: true }) };
+  let statusReads = 0;
+  let receipt: any;
+  manager.readPiAutoGoalStatus = async () => {
+    statusReads++;
+    if (!receipt) throw new Error("Goal receipt is missing");
+    return receipt;
+  };
+  for (const reaped of [false, true]) {
+    c.reaped = reaped;
+    await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /Pi Auto stop is not proven/);
+      assert.match(error.message, /Guarded cleanup action:.*--goal-repair/);
+      assert.match(error.message, /Do not rewrite session identity/);
+      return true;
+    });
+  }
+  assert.equal(statusReads, 2, "native reaped markers must still request backend proof");
+  c.reaped = false;
+  // Model settlement must remain possible before wrapper exit/seal; it is not VM proof.
+  statusReads = 0;
+  await manager.stopGoal("owner", vmChild, "goal");
+  assert.equal(statusReads, 0);
+  receipt = launchEvidence();
+  receipt.status.lifecycle = { microvm_stopped: true, artifacts_retained: true };
+  await manager.verifyGoalStopped("owner", vmChild, "goal");
+  assert.equal(statusReads, 1);
+  c.reaped = true;
+  await manager.verifyGoalStopped("owner", vmChild, "goal");
+  c.reaped = false;
+  receipt.status.identity = { ...receipt.status.identity, workerEpoch: "stale" };
+  await assert.rejects(manager.verifyGoalStopped("owner", vmChild, "goal"), /stop is not proven/);
+  // Ordinary native behavior does not acquire a VM receipt requirement.
+  statusReads = 0;
+  m.assignedGoal.backend = "native";
+  delete m.piAutoGoal;
+  c.spec.assignedGoal.backend = "native";
+  await manager.verifyGoalStopped("owner", child, "goal");
+  assert.equal(statusReads, 0);
 });
 
 test("pi-auto caller preflight is retryable before allocating a VM attempt", async () => {

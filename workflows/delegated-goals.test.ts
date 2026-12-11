@@ -1241,6 +1241,44 @@ test(
   },
 );
 
+test("failed pi-auto bootstrap preserves identity and recovery guidance", async () => {
+  const f = fixture();
+  await f.registry.mutate("parent", {
+    action: "goals.create",
+    requestId: "create-pi-auto",
+    expectedGoalId: null,
+    objective: "preserve a failed bootstrap",
+    repos: ["/workspace/project"],
+  });
+  const initial = f.registry.snapshot().entries[0];
+  const failed = {
+    taskId: "task-failed-vm",
+    childId: "child-failed-vm",
+    jobId: "job-failed-vm",
+    attempt: 1,
+    backend: "pi-auto" as const,
+    piAutoWorkerBin: "/nix/store/pi-auto-worker/bin/pi-auto-worker",
+    repos: ["/workspace/project"],
+  };
+  f.executor.start = async () => {
+    throw new DelegatedGoalLaunchFailure("bootstrap failed", failed);
+  };
+  await assert.rejects(f.act(initial, "goals.start"), /bootstrap failed/);
+  f.executor.observe = async () => {
+    throw new Error("Pi Auto stop is not proven: retained child session identity changed");
+  };
+  await assert.rejects(f.act(f.registry.snapshot().entries[0], "goals.pause"), /blocked/);
+  const reason = f.registry.blockedReason(initial.id)!;
+  assert.match(reason, /host worker exiting is not VM cleanup proof/);
+  assert.match(reason, /guarded backend cleanup action/);
+  assert.match(reason, /Do not rewrite session headers/);
+  assert.match(reason, /keep this entry blocked as evidence/);
+  assert.match(reason, /Only after an operator verifies no owned helper/);
+  assert.match(reason, /Other Goals remain usable/);
+  assert.doesNotMatch(reason, /Cancel the coordinator with subagent/);
+  assert.deepEqual(f.registry.snapshot().entries[0].child, failed);
+});
+
 test("failed start records the exact launched attempt for intent reconciliation", async () => {
   const f = fixture();
   await f.create("start must reconcile its attempted child");

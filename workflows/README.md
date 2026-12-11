@@ -27,9 +27,9 @@ Agents:
 - **Work → Goals:** the parent-session registry holds independent paused goals. Creating an entry
   saves metadata only, even while the parent is chatting. Explicit Start/Resume requires
   confirmation and delegates execution to an independent child using the named `coordinator` profile
-  (default `gpt-6.1-sol:high`, provider/account inherited from the owner); Resume preserves the
-  recorded model and instructions; it never starts the parent's singular Goal runtime. Each child
-  runs the existing Goal engine and its own checklist/accounting. Dedicated executions use per-goal
+  (default `cheap:low`, provider/account inherited from the owner); Resume preserves the recorded
+  model and instructions; it never starts the parent's singular Goal runtime. Each child runs the
+  existing Goal engine and its own checklist/accounting. Dedicated executions use per-goal
   automatic-response and no-progress overrides, or the parent's configured defaults when blank. Both
   default to **unlimited**. Effective limits are shown in confirmation and installed in the child
   before activation; unrelated child preferences cannot change that confirmed policy. Pause must

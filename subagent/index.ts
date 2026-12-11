@@ -3605,9 +3605,7 @@ export default function (pi: ExtensionAPI) {
             const sessionFile = ordinary
               ? (record as any).sessionFile
               : store.sessionPath(entry.child.taskId);
-            const manager = await openRetainedSession(sessionFile, record.sessionId, (file) =>
-              SessionManager.open(file),
-            );
+            const manager = await openRetainedSession(sessionFile, record.sessionId);
             if (!manager) return null;
             const branch = manager.getBranch() as any[];
             const binding = branch.findLast(

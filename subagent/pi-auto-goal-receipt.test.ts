@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   verifyPiAutoGoalCleanup,
   verifyPiAutoGoalSeal,
+  verifyPiAutoGoalStopped,
   verifyPiAutoGoalStatus,
   verifyPiAutoUnappliedDraft,
   type PiAutoRepositoryBinding,
@@ -66,6 +67,7 @@ function files() {
     status: "sealed",
     sealed: true,
     summary: "Draft applied through the host path.",
+    lifecycle: { microvm_stopped: true, artifacts_retained: true },
     repositories: [sealedRepository],
     finalization: {
       complete: true,
@@ -315,6 +317,99 @@ test("finalization cannot substitute repo, branch, baseline or result; discard i
     () => verifyPiAutoGoalStatus(manifest, notApplied, identity, "goal-id", expected),
     /not applied/,
   );
+});
+
+test("pi-auto stop requires exact backend lifecycle proof, not a native host outcome", () => {
+  const { manifest, status } = files();
+  assert.equal(verifyPiAutoGoalStopped(manifest, status, identity, "goal-id", expected), "sealed");
+  const resumable = structuredClone(status);
+  resumable.finalization.complete = false;
+  resumable.finalization.volume_deleted = false;
+  resumable.finalization.artifacts_deleted = false;
+  resumable.finalization.helper_released = false;
+  resumable.finalization.teardown_verified = false;
+  assert.equal(
+    verifyPiAutoGoalStopped(manifest, resumable, identity, "goal-id", expected),
+    "sealed",
+  );
+  for (const mutate of [
+    (value: any) => {
+      delete value.lifecycle;
+    },
+    (value: any) => {
+      value.lifecycle.microvm_stopped = false;
+    },
+    (value: any) => {
+      value.identity.workerEpoch = "stale";
+    },
+    (value: any) => {
+      value.entry_id = "other";
+    },
+    (value: any) => {
+      value.repositories[0].repository = "/workspace/other";
+    },
+    (value: any) => {
+      value.finalization.helper_released = false;
+    },
+  ]) {
+    const changed = structuredClone(status);
+    mutate(changed);
+    assert.throws(() => verifyPiAutoGoalStopped(manifest, changed, identity, "goal-id", expected));
+  }
+  assert.throws(() => verifyPiAutoGoalStopped(manifest, null, identity, "goal-id", expected));
+});
+
+test("failed unsealed stop needs guarded Discard and never authorizes output", () => {
+  const { manifest, status } = files();
+  const failed: any = structuredClone(status);
+  failed.status = "failed";
+  failed.sealed = false;
+  failed.lifecycle = { microvm_stopped: false, artifacts_retained: false };
+  failed.repositories = [{ ...repository, result_commit: null }];
+  failed.finalization.repositories = [
+    { ...repository, result_commit: null, intent: "discarded", published: false },
+  ];
+  assert.equal(
+    verifyPiAutoGoalStopped(manifest, failed, identity, "goal-id", expected),
+    "discarded-failure",
+  );
+  assert.throws(() => verifyPiAutoGoalSeal(manifest, failed, identity, "goal-id", expected));
+  assert.throws(() => verifyPiAutoGoalStatus(manifest, failed, identity, "goal-id", expected));
+  for (const key of [
+    "complete",
+    "volume_deleted",
+    "artifacts_deleted",
+    "helper_released",
+    "teardown_verified",
+  ]) {
+    const partial = structuredClone(failed);
+    partial.finalization[key] = false;
+    assert.throws(() => verifyPiAutoGoalStopped(manifest, partial, identity, "goal-id", expected));
+  }
+  for (const mutate of [
+    (value: any) => {
+      value.repositories = [];
+    },
+    (value: any) => {
+      value.finalization.repositories = [];
+    },
+    (value: any) => {
+      value.repositories[0].result_commit = "b".repeat(40);
+    },
+    (value: any) => {
+      value.finalization.repositories[0].intent = "applied";
+    },
+    (value: any) => {
+      value.finalization.repositories[0].published = true;
+    },
+    (value: any) => {
+      value.identity.childId = "other";
+    },
+  ]) {
+    const changed = structuredClone(failed);
+    mutate(changed);
+    assert.throws(() => verifyPiAutoGoalStopped(manifest, changed, identity, "goal-id", expected));
+  }
 });
 
 test("receipt rejects duplicate and missing finalization rows", () => {

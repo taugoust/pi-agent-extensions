@@ -152,6 +152,7 @@ import { isPiAutoDraftId, piAutoGoalStatusEnvironment } from "./pi-auto-goal-env
 import {
   verifyPiAutoGoalCleanup,
   verifyPiAutoGoalSeal,
+  verifyPiAutoGoalStopped,
   verifyPiAutoGoalStatus,
   verifyPiAutoUnappliedDraft,
   type PiAutoRepositoryBinding,
@@ -5634,6 +5635,16 @@ export class TuiNativeManager {
       launch.originBindings.map((origin) => origin.repository),
       launch.originBindings,
     );
+    if (
+      verifyPiAutoGoalStopped(
+        launch.manifest,
+        launch.status,
+        launch.binding.identity,
+        entryId,
+        launch.expected,
+      ) === "discarded-failure"
+    )
+      return undefined;
     const sealed = verifyPiAutoGoalSeal(
       launch.manifest,
       launch.status,
@@ -5683,13 +5694,12 @@ export class TuiNativeManager {
       if ((await this.tmux.inspect(m)).dead) {
         try {
           const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
-          verifyPiAutoGoalSeal(
+          verifyPiAutoGoalStopped(
             launch.manifest,
             launch.status,
             launch.binding.identity,
             entryId,
             launch.expected,
-            { allowFailedSealed: true },
           );
           return;
         } catch (error) {
@@ -5782,13 +5792,22 @@ export class TuiNativeManager {
     await this.verifyGoalStopped(owner, child, entryId);
     await this.verifyPiAutoHostCleanup(owner, child, entryId);
     const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
-    return verifyPiAutoGoalCleanup(
+    const kind = verifyPiAutoGoalStopped(
       launch.manifest,
       launch.status,
       launch.binding.identity,
       entryId,
       launch.expected,
     );
+    // A fully discarded failed bootstrap is cleanup, never sealed output.
+    if (kind === "sealed")
+      verifyPiAutoGoalCleanup(
+        launch.manifest,
+        launch.status,
+        launch.binding.identity,
+        entryId,
+        launch.expected,
+      );
   }
   async verifyGoalCompletion(owner: string, child: DelegatedGoalChild, entryId: string) {
     await this.verifyGoalStopped(owner, child, entryId);
@@ -5845,6 +5864,47 @@ export class TuiNativeManager {
   }
   async verifyGoalStopped(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { c, m } = this.goalManifest(owner, child, entryId, true);
+    if (child.backend === "pi-auto") {
+      try {
+        const launch = await this.readPiAutoGoalStatus(owner, child, entryId);
+        verifyPiAutoGoalStopped(
+          launch.manifest,
+          launch.status,
+          launch.binding.identity,
+          entryId,
+          launch.expected,
+        );
+      } catch (error) {
+        const worker = m.piAutoGoal?.workerExecutable ?? child.piAutoWorkerBin;
+        const manifest = m.piAutoGoal?.manifestPath;
+        const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+        const action =
+          worker && manifest
+            ? `${quote(worker)} --goal-repair ${quote(manifest)}`
+            : "use the owning Goal's guarded repair/Discard controls " +
+              "with its exact retained manifest";
+        throw new Error(
+          "Pi Auto stop is not proven. A dead host pane or native reap marker is not " +
+            "helper, relay, volume or VM stop evidence.\n" +
+            `Guarded cleanup action: ${action}\n` +
+            "Keep this Goal blocked and preserve its recovery records if repair cannot " +
+            "authenticate the exact attempt. Do not rewrite session identity or infer cleanup " +
+            "from missing files.\n" +
+            `Backend proof: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+    }
+    await this.verifyGoalHostStopped(owner, child, entryId, c, m);
+  }
+  /** Model cancellation precedes VM teardown. This internal phase is never VM stop proof. */
+  private async verifyGoalHostStopped(
+    owner: string,
+    child: DelegatedGoalChild,
+    entryId: string,
+    c: Child,
+    m: TuiWorkerManifest,
+  ) {
     if (c.reaped) {
       const tombstone = readPrivateJson(new TuiWorkerStore(c.directory).path("reaped.json")) as any;
       if (tombstone.workerEpoch !== m.workerEpoch || tombstone.paneId !== m.placement?.paneId)
@@ -5915,13 +5975,16 @@ export class TuiNativeManager {
       return;
     this.save(g);
   }
+  /** Stop the coordinator model so settle can reply before the pi-auto wrapper exits.
+   * The managed handle must still shut down the backend and verify its receipt afterward.
+   */
   async stopGoal(owner: string, child: DelegatedGoalChild, entryId: string) {
     const { g, c, m } = this.goalManifest(owner, child, entryId, true);
     const alreadyStopped = c.reaped || (await this.tmux.inspect(m)).dead;
     if (
       lifecycleControlDecision({ type: "goalStop", stopped: alreadyStopped }) === "verifyStopped"
     ) {
-      await this.verifyGoalStopped(owner, child, entryId);
+      await this.verifyGoalHostStopped(owner, child, entryId, c, m);
       return;
     }
     try {
@@ -5944,7 +6007,7 @@ export class TuiNativeManager {
       throw error;
     }
     await waitForGoalStop(
-      () => this.verifyGoalStopped(owner, child, entryId),
+      () => this.verifyGoalHostStopped(owner, child, entryId, c, m),
       this.goalStopTimeoutMs,
     );
     const goal = await this.goalRequest(owner, child, entryId, { operation: "observe" }, 1000);
