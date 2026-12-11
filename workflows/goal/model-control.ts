@@ -4,6 +4,10 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import {
+  MAX_GOAL_OBJECTIVE_LENGTH,
+  MAX_SAVED_GOAL_BRIEF_LENGTH,
+} from "../../shared/goal-text-limits.ts";
 import { Text } from "@earendil-works/pi-tui";
 import {
   goalManagePresentation,
@@ -39,13 +43,14 @@ import type { ActiveGoal } from "./persistence.js";
 const DESCRIPTION = [
   "Manage the current goal, or with scope saved, the saved goals of this session.",
   "Current goal actions: status, pause, resume, clear, update (objective, token_budget, " +
-    "remove_task_ids) and complete (paused goals only, with a summary).",
-  "Saved goal actions: list, status, create (steps with valid statuses, optional PRs and repos), " +
-    "start, resume, pause, clear, update (task_edits, remove_task_ids, repos), " +
+    "remove_task_ids) and complete (paused goals only, with a summary). Use goal_reference for " +
+    "current-goal briefs.",
+  "Saved goal actions: list, status, create (optional brief, steps, PR refs and repos), start, " +
+    "resume, pause, clear, update (optional brief, task_edits, remove_task_ids and repos), " +
     "pr (host-register/remove a pi-auto PR) and complete (summary and task_evidence). " +
-    "Repos default only to the repository containing the owner Pi cwd; " +
-    "container workspaces require an explicit list.",
-  "Saved creation is always paused; use a separate start action to begin it.",
+    "Briefs are saved-Goal instructions shown in expanded results only. Repos default only to " +
+    "the repository containing the owner Pi cwd; container workspaces require an explicit list.",
+  "Saved creation is always paused. Use a separate action:start call to begin it.",
   "Saved goal actions other than list and create take a goal_id. Nothing else takes an ID.",
   "A call is rejected if the goal changed since you last saw it. The error shows the new state.",
   "Changing a goal needs a new instruction from the user.",
@@ -75,7 +80,23 @@ const Parameters = Type.Object(
     offset: Type.Optional(
       Type.Integer({ minimum: 0, maximum: 1000, description: "Saved list paging." }),
     ),
-    objective: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
+    brief: Type.Optional(
+      Type.String({
+        maxLength: MAX_SAVED_GOAL_BRIEF_LENGTH,
+        description:
+          "Saved create/update only. Plain text instructions for the coordinator, up to 4000 " +
+          "characters. Empty clears it. Current goals use goal_reference instead.",
+      }),
+    ),
+    objective: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: MAX_GOAL_OBJECTIVE_LENGTH,
+        description:
+          "One plain sentence at a glance. Put saved-Goal instructions in brief, current-Goal " +
+          "instructions in goal_reference, and task details in steps.",
+      }),
+    ),
     repos: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), {
         minItems: 1,
@@ -156,7 +177,12 @@ function savedGoalPresentation(action: GoalManageAction, result: any) {
     return goalManagePresentation(action, undefined, { goals });
   }
   const goal = goalSummary(result?.goal);
-  return goalManagePresentation(action, goal?.objective, goal ? { goal } : undefined);
+  const brief = typeof result?.goal?.brief === "string" ? result.goal.brief : undefined;
+  return goalManagePresentation(
+    action,
+    goal?.objective,
+    goal ? { goal, ...(brief ? { brief } : {}) } : undefined,
+  );
 }
 
 function savedGoalOutput(action: string, result: any): string {
@@ -186,10 +212,11 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       params.prs !== undefined ||
       params.repos !== undefined ||
       params.pr !== undefined ||
-      params.remove !== undefined;
+      params.remove !== undefined ||
+      params.brief !== undefined;
     if (savedOnly)
       throw new Error(
-        "list/start, goal_id, offset, task_evidence, task_edits and prs require scope:saved",
+        "list/start, goal_id, offset, task_evidence, task_edits, prs and brief require scope:saved",
       );
     if (params.action === "create")
       throw new Error(
@@ -274,8 +301,13 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
 
   function updated(goal: ActiveGoal, params: Params, ctx: ExtensionContext): ActiveGoal {
     const next = nextGoalInstance(goal);
-    if (params.objective !== undefined && !params.objective.trim())
-      throw new Error("Provide a concrete goal outcome");
+    if (params.objective !== undefined) {
+      if (!params.objective.trim()) throw new Error("Provide a concrete goal outcome");
+      if (params.objective.trim().length > MAX_GOAL_OBJECTIVE_LENGTH)
+        throw new Error(
+          `Keep the goal objective to at most ${MAX_GOAL_OBJECTIVE_LENGTH} characters`,
+        );
+    }
     if (params.token_budget !== undefined && params.token_budget <= next.tokensUsed)
       throw new Error("The new budget must exceed tokens already used");
     return {
@@ -370,7 +402,9 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
         "Inspect or manage the current goal, or create paused and manage saved goals " +
         "with scope saved.",
       promptGuidelines: [
-        "Keep a goal objective to a short outcome. Put the steps in update_progress.",
+        "Keep objectives to one plain sentence of at most 200 characters. Put saved-Goal " +
+          "instructions in brief, current-Goal instructions in goal_reference, and task details " +
+          "in tasks.",
         "After a pause, blocker or safety limit, wait for the user to resume the goal. Task " +
           "updates never resume a goal.",
         "To complete a verified paused goal when the user asks, use goal_manage complete with a " +
@@ -382,8 +416,8 @@ export function registerGoalManagement(pi: ExtensionAPI, runtime: GoalRuntime) {
       renderCall(args, theme) {
         return new Text(theme.fg("toolTitle", theme.bold(goalManageTitle(args))), 0, 0);
       },
-      renderResult(result, _options, theme, context) {
-        const display = normalizeGoalManageDisplay(result, context.isError);
+      renderResult(result, { expanded }, theme, context) {
+        const display = normalizeGoalManageDisplay(result, context.isError, expanded);
         return new Text(theme.fg(display.isError ? "error" : "toolOutput", display.text), 0, 0);
       },
       async execute(toolCallId, params, signal, _update, ctx) {
@@ -460,6 +494,6 @@ function goalContext(goal: ActiveGoal, tasks: unknown) {
         "verified paused goal, use goal_manage complete with a summary. Don't resume it first.";
   return (
     `Current goal data: ${JSON.stringify(data)}\nUpdate tasks with update_progress, sending ` +
-    `only changed or new steps. ${guidance}`
+    `only changed or new steps. Keep user-facing status text brief and plain. ${guidance}`
   );
 }

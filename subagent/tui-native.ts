@@ -34,6 +34,11 @@ import {
   type State as LifecycleState,
 } from "./native-lifecycle-machine.ts";
 import {
+  refusalNotice as nativeReapRefusalNotice,
+  refusalPolicy as nativeReapRefusalPolicy,
+  step as nativeReapPolicyStep,
+} from "./native-reap-policy-machine.ts";
+import {
   step as lifecycleControlStep,
   type Event as LifecycleControlEvent,
   type Result as LifecycleControlResult,
@@ -202,7 +207,9 @@ import {
   releaseWorktree,
   ownedWorktrees,
   pruneOwnedWorktrees,
+  verifyOwnedIntegrationWorktree,
   worktreeOption,
+  worktreeGit,
   type WorktreeOption,
   type WorktreeInfo,
 } from "../shared/subagent-worktrees.ts";
@@ -273,6 +280,7 @@ import {
   isRetainedWorkerStatus,
   awaitTuiWorkerPromptDispatch,
   awaitTuiWorkerVerification,
+  lookupTuiWorkerReceipt,
   applyTuiWorkerOperatorMode,
 } from "./tui-worker-client.ts";
 import {
@@ -288,7 +296,11 @@ import {
 } from "./retained-conversation.ts";
 import { validateLiveEvents, validateLiveStatus } from "./live-conversation.ts";
 import { QUIET_STATE_RECEIPT_CUSTOM_TYPE, type QuietUpdate } from "../shared/quiet-state.ts";
-import type { TuiWorkerManifest, TuiWorkerPlacement } from "../shared/tui-worker-protocol.ts";
+import type {
+  TuiWorkerManifest,
+  TuiWorkerPlacement,
+  TuiWorkerResponse,
+} from "../shared/tui-worker-protocol.ts";
 
 const id = (prefix: string) => `${prefix}-${randomBytes(12).toString("hex")}`;
 function nativeLaunchPolicy(state: NativeLaunchState, event: NativeLaunchEvent) {
@@ -749,6 +761,8 @@ const worktreeCleanupResolved = (child: Child) => {
     report.remainingWorktrees.length === 0 &&
     Array.isArray(report.blocked) &&
     report.blocked.length === 0 &&
+    (report.retainedWorktrees === undefined ||
+      (Array.isArray(report.retainedWorktrees) && report.retainedWorktrees.length === 0)) &&
     Array.isArray(report.retainedParentWorktrees)
   );
 };
@@ -980,6 +994,9 @@ export class TuiNativeManager {
   private resuming = new Set<string>();
   private processToken(pid: number): string | undefined {
     return processStartToken(pid);
+  }
+  private initializeWorkerStore(directory: string) {
+    return new TuiWorkerStore(directory, true);
   }
   private groupLimit: number;
   private routingEnvironment: (model?: string) => Record<string, string>;
@@ -2618,13 +2635,28 @@ export class TuiNativeManager {
     // A newer attempt resumed this task's session, so it owns the session's
     // workers and worktrees. Reaping the old attempt leaves their cleanup to it.
     const superseded = this.newerAttempt(g.owner, c);
-    const cleanup =
-      !superseded &&
-      (c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true);
-    // A dead coordinator of a Goal that no longer runs in it is reaped even when its worktree
-    // cleanup is refused. Those worktrees are kept, never removed.
-    const keepRefused = cleanup && (await this.deadGoalAttempt(g, c));
-    const reconcile = () => this.reconcileWorktrees(g, c, options, keepRefused);
+    const worktreePolicy = nativeReapPolicyStep({
+      type: "worktreePolicy",
+      superseded,
+      hasOwnWorktree: !!c.spec.worktreeInfo,
+      borrowedWorktree: c.spec.worktreeInfo?.borrowed === true,
+      cleanupRequested: c.cleanupWorktreeRequested === true,
+      cleanupConfigured: c.spec.cleanupWorktreesOnReap === true,
+    }).decision;
+    const cleanup = worktreePolicy.cleanup;
+    // Legacy descendant-only cleanup may retain refused trees while reaping a dead Goal. Owned
+    // roots always propagate cleanup refusal so dirty work remains actionable.
+    const deadGoalAttempt = cleanup && (await this.deadGoalAttempt(g, c));
+    const reconcile = () =>
+      this.reconcileWorktrees(
+        g,
+        c,
+        {
+          ...options,
+          ...(worktreePolicy.mergedRootPolicy ? { mergedRootPolicy: true } : {}),
+        },
+        deadGoalAttempt,
+      );
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
@@ -2682,7 +2714,7 @@ export class TuiNativeManager {
       // later normal retry still reconciles them instead of silently succeeding.
       await reconcile();
     }
-    // Ordinary profiles release only the worker lease and retain the Git worktree.
+    // Reaping releases the worker lease after guarded root/descendant cleanup or retention.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
   }
   /** One past every attempt of the task that took effect, so a resume never reuses an
@@ -2720,8 +2752,13 @@ export class TuiNativeManager {
   private async reconcileWorktrees(
     g: Group,
     c: Child,
-    options: { force?: true; reason?: string; allowFinishedWaiters?: true },
-    keepRefused = false,
+    options: {
+      force?: true;
+      reason?: string;
+      allowFinishedWaiters?: true;
+      mergedRootPolicy?: boolean;
+    },
+    deadGoalAttempt = false,
   ) {
     const owners = new Set<string>();
     const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true);
@@ -2747,6 +2784,7 @@ export class TuiNativeManager {
       const report = await reapOwnedWorktrees({
         actorSessionId: g.owner,
         cleanupBorrowedRoot: c.cleanupWorktreeRequested === true,
+        mergedRootPolicy: options.mergedRootPolicy === true,
         root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
         descendants: [
           ...this.worktreeTargets(nested),
@@ -2781,6 +2819,23 @@ export class TuiNativeManager {
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
+      const keepRefused =
+        error instanceof WorktreeReapError &&
+        nativeReapRefusalPolicy({
+          type: "reapRefusalPolicy",
+          cleanupEnabled: true,
+          deadGoalAttempt,
+          mergedRootPolicy: options.mergedRootPolicy === true,
+          root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
+          blocked: error.report.blocked.map(
+            ({ ownerSessionId, taskId, childId, remainingFiles }) => ({
+              ownerSessionId,
+              taskId,
+              childId,
+              remainingFiles,
+            }),
+          ),
+        }).decision.keepRefused;
       if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
       c.worktreeCleanup = keptAfterRefusal(error.report);
       this.save(g);
@@ -2790,8 +2845,8 @@ export class TuiNativeManager {
     }
   }
   /** A Goal coordinator attempt is reaped on its own once its process is provably gone and its
-   * Goal no longer runs in it. Reap keeps its session and report, so a later resume still
-   * works, and keeps its worktrees unless they were set to be removed on reap. */
+   * Goal no longer runs in it. Reap keeps its session and report, so a later resume still works.
+   * Its root follows the merged-worktree policy. Descendants retain guarded cleanup. */
   private async goalAttemptReapsOnItsOwn(owner: string, g: Group): Promise<boolean> {
     const c = g.children[0];
     if (
@@ -4485,7 +4540,14 @@ export class TuiNativeManager {
     // an explicit reap later.
     for (const { group, child } of autoReapChildren)
       await this.reapSettledChild(owner, group, child).catch(() => undefined);
-    for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
+    for (const g of autoReap) {
+      try {
+        await this.reapGroup(g, owner, [], { automaticReap: true });
+      } catch (error) {
+        const child = g.children[0];
+        if (child) this.notifyAutomaticReapRefusal(g, child, error);
+      }
+    }
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
     if (
@@ -4787,6 +4849,34 @@ export class TuiNativeManager {
     else delete g.reaping;
     return finalized;
   }
+  private notifyAutomaticReapRefusal(g: Group, c: Child, error: unknown): void {
+    const reason = error instanceof Error ? error.message : String(error);
+    const notice = nativeReapRefusalNotice({
+      type: "reapRefusalNotice",
+      id: terminalNotificationId(g, c),
+      jobId: g.id,
+      childId: c.childId,
+      displayName: this.canonicalTitle(c),
+      state: c.state,
+      reason,
+      workerReaped: c.reaped === true,
+    });
+    let notified = false;
+    try {
+      notified = !!notice && this.notify?.(notice) === true;
+    } catch {
+      notified = false;
+    }
+    if (notice && !notified) {
+      try {
+        this.reportTerminalFailure?.(
+          `Automatic reap was refused for ${g.id}/${c.childId}. ${reason}`,
+        );
+      } catch {
+        /* The unreaped worker remains available for explicit repair. */
+      }
+    }
+  }
   private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
     let reserved = false;
     await this.serial(async () => {
@@ -4838,7 +4928,11 @@ export class TuiNativeManager {
         }) !== true
       )
         return;
-      await this.reapChild(g, c);
+      try {
+        await this.reapChild(g, c);
+      } catch (error) {
+        this.notifyAutomaticReapRefusal(g, c, error);
+      }
     } finally {
       await this.serial(async () => {
         const finalized = this.finishGroupReap(g);
@@ -5228,6 +5322,8 @@ export class TuiNativeManager {
       repositoryBindings: PiAutoRepositoryBinding[];
     },
     hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
+    freshWorktreeOnResume = false,
+    effectBoundary?: () => void,
   ) {
     if (assignedGoal) validateManagedGoalAssignment(assignedGoal);
     const forms = [
@@ -5291,9 +5387,15 @@ export class TuiNativeManager {
     });
     if (specs.length > 8) throw new Error("At most eight subagent children are allowed");
     if (!this.lifecycleContext(undefined, signal))
-      throw new Error("Subagent launch cancelled or cleanup reserved");
+      throw assignedGoal
+        ? new DelegatedGoalNoEffectError("Subagent launch cancelled or cleanup reserved")
+        : new Error("Subagent launch cancelled or cleanup reserved");
     if (!this.ready())
-      throw new Error("Parent authority is not active. Refusing native TUI launch");
+      throw assignedGoal
+        ? new DelegatedGoalNoEffectError(
+            "Parent authority is not active. Refusing native TUI launch",
+          )
+        : new Error("Parent authority is not active. Refusing native TUI launch");
     let contract: ReturnType<typeof tuiWorkerLaunchContract>;
     try {
       contract = tuiWorkerLaunchContract(this.disposition());
@@ -5302,7 +5404,17 @@ export class TuiNativeManager {
       throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
     }
     const enabled = contract.launchMode === "guard-only" ? this.liveOperatorMode(owner) : true;
-    if (typeof enabled !== "boolean") throw new Error("Parent operator authority unavailable");
+    if (typeof enabled !== "boolean")
+      throw assignedGoal
+        ? new DelegatedGoalNoEffectError("Parent operator authority unavailable")
+        : new Error("Parent operator authority unavailable");
+    let caller: Awaited<ReturnType<TuiWorkerTmux["resolveCaller"]>>;
+    try {
+      caller = await this.tmux.resolveCaller();
+    } catch (error) {
+      if (!assignedGoal) throw error;
+      throw new DelegatedGoalNoEffectError(error instanceof Error ? error.message : String(error));
+    }
     const groupId = id("subagent-job");
     const g: Group = {
       renameWindowWithFirstChild:
@@ -5321,7 +5433,7 @@ export class TuiNativeManager {
       parentOwnerToken: this.processToken(process.pid)!,
       operatorEnabled: enabled,
       ...contract,
-      caller: await this.tmux.resolveCaller(),
+      caller,
       children: specs.map((spec) => ({
         childId: id("subagent-child"),
         taskId: resume?.child.taskId ?? id("subagent-task"),
@@ -5348,9 +5460,17 @@ export class TuiNativeManager {
         terminalNotification: "",
       })),
     };
+    let launchEffectStarted = false;
+    const noteLaunchEffect = () => {
+      if (launchEffectStarted) return;
+      launchEffectStarted = true;
+      effectBoundary?.();
+    };
     await this.serial(async () => {
       if (!this.lifecycleContext(undefined, signal))
-        throw new Error("Launch cancelled before commit");
+        throw assignedGoal
+          ? new DelegatedGoalNoEffectError("Launch cancelled before commit")
+          : new Error("Launch cancelled before commit");
       if (
         !publicationStep(
           {
@@ -5370,7 +5490,11 @@ export class TuiNativeManager {
           },
         ).accepted
       )
-        throw new Error(`Subagent concurrency limit reached (${this.groupLimit})`);
+        throw assignedGoal
+          ? new DelegatedGoalNoEffectError(
+              `Subagent concurrency limit reached (${this.groupLimit})`,
+            )
+          : new Error(`Subagent concurrency limit reached (${this.groupLimit})`);
       const occupiedAliases = [...this.groups.values()].flatMap((group) =>
         group.children
           .map((child) => child.spec.tmuxAlias)
@@ -5399,7 +5523,7 @@ export class TuiNativeManager {
           owner,
           signal,
           () => this.lifecycleContext(owner) && this.ready(),
-          !!resume,
+          !!resume && !freshWorktreeOnResume,
           workerWorktreeContext(owner),
           resume?.child.childId,
           async (path, supervisors) => {
@@ -5413,16 +5537,22 @@ export class TuiNativeManager {
               this.groupLimit,
             ).worktreeReuseActivity(path, supervisors);
           },
+          noteLaunchEffect,
         );
         if (!this.lifecycleContext(owner, signal))
           throw new Error("Worktree launch context changed");
-        for (const child of g.children) new TuiWorkerStore(child.directory, true);
+        noteLaunchEffect();
+        for (const child of g.children) this.initializeWorkerStore(child.directory);
         this.groups.set(g.id, g);
         this.save(g);
       } catch (error) {
         this.groups.delete(g.id);
         for (const child of g.children)
           if (child.spec.worktree) await releaseWorktree(owner, child.taskId, child.childId);
+        if (assignedGoal && !launchEffectStarted) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new DelegatedGoalNoEffectError(message);
+        }
         throw error;
       }
     });
@@ -6442,6 +6572,61 @@ export class TuiNativeManager {
     publishLifecycleControl(c, g, { type: "goalStopResult", status: goal.status });
     this.save(g);
   }
+  async preflightGoalLaunch(
+    owner: string,
+    cwd: string,
+    retainedIntegrationWorktree = false,
+  ): Promise<boolean> {
+    if (!this.lifecycleContext(owner) || !this.ready())
+      throw new Error("Ordinary subagent manager is not ready for Goal launch");
+    if (!this.processToken(process.pid)) throw new Error("Parent process identity is unavailable");
+    const contract = tuiWorkerLaunchContract(this.disposition());
+    if (contract.launchMode === "guard-only" && typeof this.liveOperatorMode(owner) !== "boolean")
+      throw new Error("Parent operator authority unavailable");
+    const capacity = publicationStep(
+      {
+        kind: "context",
+        owner: this.owner,
+        closed: this.closed,
+        reapReserved: this.reapReserved,
+      },
+      {
+        type: "groupLimit",
+        owner,
+        groups: [...this.groups.values()].map((group) => ({
+          owner: group.owner,
+          statuses: group.children.map((child) => child.state),
+        })),
+        limit: this.groupLimit,
+      },
+    );
+    if (!capacity.accepted)
+      throw new Error(`Subagent concurrency limit reached (${this.groupLimit})`);
+    await this.tmux.resolveCaller();
+    try {
+      const repo = (await worktreeGit(["rev-parse", "--show-toplevel"], cwd)).trim();
+      if (!repo) throw new Error("Git did not identify the Goal checkout");
+      const status = retainedIntegrationWorktree
+        ? ""
+        : await worktreeGit(
+            ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"],
+            repo,
+          );
+      if (status)
+        throw new Error(
+          "Goal integration checkout is dirty. Review or explicitly resolve source changes " +
+            "before starting the coordinator",
+        );
+      return true;
+    } catch (error) {
+      if (/not a git repository|outside repository/i.test(String(error))) {
+        if (retainedIntegrationWorktree)
+          throw new Error("Retained Goal integration worktree is no longer Git-backed");
+        return false;
+      }
+      throw error;
+    }
+  }
   async launchGoal(
     owner: string,
     cwd: string,
@@ -6449,6 +6634,7 @@ export class TuiNativeManager {
     assignment: ManagedGoalAssignment,
     previous?: DelegatedGoalChild,
     legacySession?: string,
+    gitCheckout?: boolean,
     hostGoalOrigins?: import("../workflows/delegated-goals.ts").GoalOriginBinding[],
     resumePreparation?: import("../workflows/delegated-goals.ts").DelegatedGoalResumePreparation,
   ): Promise<DelegatedGoalChild> {
@@ -6467,8 +6653,7 @@ export class TuiNativeManager {
     if (!this.ready() || !["native", "guard-only"].includes(this.disposition()))
       throw new DelegatedGoalNoEffectError("Ordinary delegation authority unavailable");
     if (!previous) {
-      // Resolve the read-only caller placement before allocating an attempt.
-      // An ordinary tmux refusal must not strand the saved launch intent.
+      // Resolve caller placement before allocating an attempt, for both backends.
       try {
         await this.tmux.resolveCaller();
       } catch (cause) {
@@ -6480,64 +6665,178 @@ export class TuiNativeManager {
         throw refusal;
       }
     }
-    if (previous) {
-      this.loadRetainedGoal(owner, previous);
-      const existing = this.owned(owner, previous.jobId);
-      if (existing) {
-        const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
-        // A just-cancelled turn takes a moment to unwind, so wait for it.
-        await waitForGoalStop(
-          () => this.verifyGoalStopped(owner, previous, assignment.entryId),
-          this.goalStopTimeoutMs,
-        );
-        const previousProcessDead = c.reaped || (await this.tmux.inspect(m)).dead;
-        const workerAlive =
-          lifecycleControlDecision({
-            type: "goalPriorAttempt",
-            reaped: c.reaped,
-            processDead: previousProcessDead,
-          }) === "reuseGoalWorker";
-        const finalizedPiAuto =
-          previous.backend === "pi-auto" && !resumePreparation?.piAutoContinuity;
-        if (workerAlive && finalizedPiAuto) {
-          await this.stopPiAutoGoalAttempt(owner, previous, assignment.entryId);
-          legacySession = m.sessionFile;
-        } else if (workerAlive) {
-          if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
-          publishLifecycleControl(c, g, {
-            type: "goalResume",
-            cancelled: g.cancelled,
-            childCancelled: c.state === "cancelled",
-            restart: true,
-          });
-          this.save(g);
-          return previous;
-        } else {
-          legacySession = m.sessionFile;
-        }
+    let launchGitCheckout = false;
+    if (assignment.backend !== "pi-auto") {
+      try {
+        await worktreeGit(["rev-parse", "--show-toplevel"], cwd);
+        launchGitCheckout = true;
+      } catch (error) {
+        if (!/not a git repository|outside repository/i.test(String(error)))
+          throw new DelegatedGoalNoEffectError(String(error));
       }
-      if (!legacySession || (!existing && this.byChild(owner, previous.taskId)))
-        throw new Error("Legacy Goal resume requires exact stopped retained-session proof");
+      if (gitCheckout !== undefined && launchGitCheckout !== gitCheckout)
+        throw new DelegatedGoalNoEffectError("Goal checkout type changed during launch preflight");
     }
-    const resumed = previous
-      ? {
-          child: {
-            taskId: previous.taskId,
-            attempt: previous.attempt,
-            spec: { ...spec, cwd },
-          } as Child,
-          sessionFile: legacySession!,
-          compact: false,
-        }
-      : undefined;
+    let effectStarted = false;
+    let createWorktreeForResume = false;
+    let coordinatorSpec: any;
+    let resumed: ResumeFrom | undefined;
     if (assignment.backend === "pi-auto" && !hostGoalOrigins)
       throw new DelegatedGoalNoEffectError("Pi Auto Goal lifetime origins are unavailable");
     const piAutoContinuity = resumePreparation?.piAutoContinuity;
+    try {
+      let retainedWorktreeInfo: WorktreeInfo | undefined;
+      if (previous) {
+        this.loadRetainedGoal(owner, previous);
+        const existing = this.owned(owner, previous.jobId);
+        if (existing) {
+          const { g, c, m } = this.goalManifest(owner, previous, assignment.entryId, true);
+          retainedWorktreeInfo = c.spec.worktreeInfo;
+          await waitForGoalStop(
+            () => this.verifyGoalStopped(owner, previous, assignment.entryId),
+            this.goalStopTimeoutMs,
+          );
+          const previousProcessDead = c.reaped || (await this.tmux.inspect(m)).dead;
+          if (assignment.backend === "pi-auto") {
+            const workerAlive =
+              lifecycleControlDecision({
+                type: "goalPriorAttempt",
+                reaped: c.reaped,
+                processDead: previousProcessDead,
+              }) === "reuseGoalWorker";
+            const finalizedPiAuto = !piAutoContinuity;
+            if (workerAlive && finalizedPiAuto) {
+              effectStarted = true;
+              await this.stopPiAutoGoalAttempt(owner, previous, assignment.entryId);
+            } else if (workerAlive) {
+              if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
+              publishLifecycleControl(c, g, {
+                type: "goalResume",
+                cancelled: g.cancelled,
+                childCancelled: c.state === "cancelled",
+                restart: true,
+              });
+              this.save(g);
+              return previous;
+            }
+            legacySession = m.sessionFile;
+          } else {
+            let ownedIntegrationWorktree = false;
+            if (
+              gitCheckout &&
+              retainedWorktreeInfo !== undefined &&
+              retainedWorktreeInfo.borrowed !== true
+            ) {
+              const record = await verifyOwnedIntegrationWorktree(
+                owner,
+                {
+                  ownerSessionId: owner,
+                  taskId: previous.taskId,
+                  childId: previous.childId,
+                },
+                retainedWorktreeInfo,
+              );
+              ownedIntegrationWorktree = !record.released;
+            }
+            const resumeDecision = lifecycleStep(undefined, {
+              type: "coordinatorResume",
+              gitCheckout: gitCheckout === true,
+              priorProcessDead: previousProcessDead,
+              ownedIntegrationWorktree,
+            });
+            if (resumeDecision.accepted && resumeDecision.decision === "reuse") {
+              effectStarted = true;
+              if (g.launchMode === "guard-only") await this.sendMode(g, c, m);
+              publishLifecycleControl(c, g, {
+                type: "goalResume",
+                cancelled: g.cancelled,
+                childCancelled: c.state === "cancelled",
+                restart: true,
+              });
+              this.save(g);
+              return previous;
+            }
+            if (
+              resumeDecision.accepted &&
+              resumeDecision.decision === "stop-and-relaunch" &&
+              !previousProcessDead
+            ) {
+              effectStarted = true;
+              await this.exitGoalWorker(owner, previous, assignment.entryId);
+              await this.refresh(owner);
+            }
+            legacySession = m.sessionFile;
+          }
+        }
+        if (!legacySession || (!existing && this.byChild(owner, previous.taskId)))
+          throw new Error("Legacy Goal resume requires exact stopped retained-session proof");
+      }
+      if (assignment.backend === "pi-auto") {
+        coordinatorSpec = { ...spec, automaticWorktrees: false };
+        resumed = previous
+          ? {
+              child: { taskId: previous.taskId, attempt: previous.attempt, spec: { ...spec, cwd } } as Child,
+              sessionFile: legacySession!,
+              compact: false,
+            }
+          : undefined;
+      } else {
+        const worktreePlan = lifecycleStep(undefined, {
+          type: "coordinatorWorktree",
+          gitCheckout: gitCheckout === true,
+          retainedWorktree: retainedWorktreeInfo !== undefined,
+          borrowedWorktree: retainedWorktreeInfo?.borrowed === true,
+        });
+        createWorktreeForResume = worktreePlan.accepted && worktreePlan.decision === "create";
+        const coordinatorWorktree =
+          worktreePlan.accepted && worktreePlan.decision === "create"
+            ? {}
+            : worktreePlan.accepted && worktreePlan.decision === "reuse"
+              ? retainedWorktreeInfo
+              : undefined;
+        coordinatorSpec = {
+          ...spec,
+          ...(coordinatorWorktree !== undefined
+            ? {
+                worktree: worktreePlan.accepted && worktreePlan.decision === "reuse" ? true : {},
+                ...(worktreePlan.accepted && worktreePlan.decision === "reuse"
+                  ? { worktreeInfo: coordinatorWorktree }
+                  : {}),
+              }
+            : {}),
+        };
+        if (
+          gitCheckout === true &&
+          worktreePlan.accepted &&
+          worktreePlan.decision === "create" &&
+          (await ownedWorktrees(owner)).some((record) => record.taskId === previous?.taskId)
+        )
+          throw new Error(
+            "The prior Goal worktree identity is recorded but unavailable. Refusing to replace it",
+          );
+        resumed = previous
+          ? {
+              child: {
+                taskId: previous.taskId,
+                attempt: previous.attempt,
+                spec: { ...coordinatorSpec, cwd },
+              } as Child,
+              sessionFile: legacySession!,
+              compact: false,
+            }
+          : undefined;
+      }
+    } catch (error) {
+      if (effectStarted) throw error;
+      if (isDelegatedGoalNoEffectError(error)) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new DelegatedGoalNoEffectError(message);
+    }
     let jobId: string | undefined;
-    const failAttempt = (error: unknown): never => {
+    const failAttempt = async (error: unknown): Promise<never> => {
       if (isDelegatedGoalNoEffectError(error) && assignment.backend !== "pi-auto") throw error;
       const group = jobId ? this.owned(owner, jobId) : undefined;
-      const child = group?.children[0];
+      const child = group?.children?.[0];
       if (!group || !child) {
         if (assignment.backend === "pi-auto")
           throw new Error(
@@ -6545,6 +6844,10 @@ export class TuiNativeManager {
               (error instanceof Error ? error.message : String(error)),
             { cause: error },
           );
+        if (!effectStarted) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new DelegatedGoalNoEffectError(message);
+        }
         throw error;
       }
       const message = child.error ?? (error instanceof Error ? error.message : String(error));
@@ -6558,11 +6861,7 @@ export class TuiNativeManager {
     let result: any;
     try {
       result = await this.launch(
-        {
-          ...spec,
-          background: true,
-          ...(assignment.backend === "pi-auto" ? { automaticWorktrees: false } : {}),
-        },
+        { ...coordinatorSpec, background: true },
         owner,
         cwd,
         undefined,
@@ -6574,9 +6873,13 @@ export class TuiNativeManager {
         assignment,
         piAutoContinuity,
         hostGoalOrigins,
+        createWorktreeForResume,
+        () => {
+          effectStarted = true;
+        }
       );
     } catch (error) {
-      failAttempt(error);
+      return await failAttempt(error);
     }
     const responseJobId = (result.details as any).job_id;
     if (typeof responseJobId === "string") jobId = responseJobId;
@@ -6608,7 +6911,7 @@ export class TuiNativeManager {
         repos: assignment.repos,
       };
     } catch (error) {
-      failAttempt(error);
+      return await failAttempt(error);
     }
   }
   /** A cancelled run takes a moment to go idle, so settle is retried briefly. */
@@ -7866,10 +8169,12 @@ export class TuiNativeManager {
           this.finishGroupReap(g);
           this.save(g);
         });
-        try {
-          await this.refresh(owner);
-        } catch {
-          /* Preserve the reap failure; status remains fail-closed. */
+        if (params.automaticReap !== true) {
+          try {
+            await this.refresh(owner);
+          } catch {
+            /* Preserve the reap failure; status remains fail-closed. */
+          }
         }
       }
       throw error;
@@ -8028,11 +8333,10 @@ export class TuiNativeManager {
           for (const c of descendant.children) {
             // Require readable retained results before deletion.
             if (c.report) readPrivateJson(c.report);
-            await this.reapChild(
-              descendant,
-              c,
-              params.force === true ? { force: true, reason: params.reason } : {},
-            );
+            await this.reapChild(descendant, c, {
+              ...(params.force === true ? { force: true, reason: params.reason } : {}),
+              ...(params.cleanup_worktree === true ? { cleanupWorktree: true } : {}),
+            });
           }
         } finally {
           release();
@@ -8107,6 +8411,10 @@ export class TuiNativeManager {
         );
       if ((knownOwner !== undefined && knownOwner !== owner) || foreignChild)
         throw new Error("Subagent belongs to a different Pi session");
+      if (op === "recover_initial")
+        throw new Error(
+          "Initial dispatch recovery target is unavailable or not owned by this session",
+        );
       return;
     }
     let retainedResult = false;
@@ -8331,6 +8639,180 @@ export class TuiNativeManager {
         { operation: op, job_id: g.id, results, pending, timed_out: timedOut, failed },
       );
       return { ...rendered, isError: failed || timedOut };
+    }
+    if (op === "recover_initial") {
+      const target = child;
+      if (
+        !target ||
+        !g.children.includes(target) ||
+        target.childId !== params.child_id ||
+        (target.attempt ?? 1) !== params.attempt
+      )
+        throw new Error("Initial dispatch recovery target is stale");
+      const manifest = this.manifest(target);
+      if (
+        !manifest ||
+        manifest.ownerSessionId !== owner ||
+        manifest.groupId !== g.id ||
+        manifest.childId !== target.childId ||
+        manifest.taskId !== target.taskId ||
+        manifest.attempt !== (target.attempt ?? 1) ||
+        manifest.workerEpoch !== params.worker_epoch
+      )
+        throw new Error("Initial dispatch recovery worker identity is stale");
+      const oldLaunch = JSON.stringify(target.launch);
+      const recheckIdentity = () => {
+        if (!this.lifecycleContext(owner, signal))
+          throw new Error("Initial dispatch recovery authority changed during inspection");
+        if (
+          !lifecycleControlStep({ groupReaping: g.reaping }, { type: "operation", operation: op })
+            .accepted
+        )
+          throw new Error(
+            "Initial dispatch recovery is unavailable while group reap is in progress",
+          );
+        const current = this.byChild(owner, target.childId);
+        const currentManifest = this.manifest(target);
+        if (
+          current?.group !== g ||
+          current?.child !== target ||
+          !g.children.includes(target) ||
+          target.reaped ||
+          (target.attempt ?? 1) !== params.attempt ||
+          !this.isCurrentTaskAttempt(owner, g, target) ||
+          JSON.stringify(target.launch) !== oldLaunch ||
+          !currentManifest ||
+          JSON.stringify(currentManifest) !== JSON.stringify(manifest)
+        )
+          throw new Error("Initial dispatch recovery identity changed during inspection");
+      };
+      const process = await this.tmux.inspect(manifest);
+      recheckIdentity();
+      let dispatch: InitialDispatch | "undecided" = "undecided";
+      let liveStatus: any;
+      if (process.dead) {
+        const diskManifest = new TuiWorkerStore(target.directory).readManifest();
+        if (
+          diskManifest.ownerSessionId !== manifest.ownerSessionId ||
+          diskManifest.groupId !== manifest.groupId ||
+          diskManifest.taskId !== manifest.taskId ||
+          diskManifest.childId !== manifest.childId ||
+          diskManifest.attempt !== manifest.attempt ||
+          diskManifest.workerEpoch !== manifest.workerEpoch
+        )
+          throw new Error("Retained initial dispatch belongs to another worker epoch");
+        try {
+          dispatch = readInitialDispatch(target.directory, target.childId, manifest.workerEpoch);
+        } catch {
+          dispatch = "undecided";
+        }
+      } else {
+        const status = await callTuiWorker(manifest, { operation: "status" }, { timeoutMs: 2000 });
+        recheckIdentity();
+        if (validateLiveStatus(status, manifest)) {
+          liveStatus = status.data;
+          const receipt = await lookupTuiWorkerReceipt(manifest, `initial:${target.childId}`, {
+            timeoutMs: 2000,
+            signal,
+          });
+          recheckIdentity();
+          const data = receipt.ok ? (receipt.data as any) : undefined;
+          const initial = data?.receipt as TuiWorkerResponse | undefined;
+          if (
+            receipt.ok &&
+            initial &&
+            initial.protocol === 1 &&
+            initial.requestId === `initial:${target.childId}` &&
+            initial.workerEpoch === manifest.workerEpoch
+          ) {
+            if (initial.ok && initial.receipt === "accepted") dispatch = "dispatched";
+            else if (
+              !initial.ok &&
+              initial.receipt === "failed" &&
+              (initial.data as any)?.status === "not_dispatched"
+            )
+              dispatch = "notDispatched";
+            else if (initial.ok && initial.receipt === "queued") dispatch = "queued";
+          } else if (receipt.ok && data?.found === false) dispatch = "none";
+        }
+      }
+      recheckIdentity();
+      const recovery = nativeLaunchPolicy(
+        {},
+        {
+          type: "authorize",
+          action: "recoverInitial",
+          facts: {
+            currentAttempt: this.isCurrentTaskAttempt(owner, g, target),
+            exactWorkerEpoch: manifest.workerEpoch === params.worker_epoch,
+            undecidedLaunch:
+              target.launch?.rec === "failed" && !target.launch.started && !target.launch.noEffect,
+            dispatchDispatched: dispatch === "dispatched",
+            dispatchNotDispatched: dispatch === "notDispatched",
+            processDead: process.dead,
+          },
+        },
+      );
+      const reconciliation = recovery.decision;
+      const canReconcile =
+        reconciliation === "reconcileDispatched" || reconciliation === "reconcileNoEffect";
+      if (params.action === "reconcile") {
+        if (!canReconcile)
+          throw new Error(
+            "Initial prompt delivery remains uncertain. Inspect again after fresh worker " +
+              "evidence. Do not retry or replace this attempt.",
+          );
+        recheckIdentity();
+        const recovered = recoverLegacyLaunch(
+          target.launch!,
+          dispatch as InitialDispatch,
+          process.dead,
+          parentEpoch(),
+        );
+        if (
+          (reconciliation === "reconcileDispatched" && !launchStarted(recovered)) ||
+          (reconciliation === "reconcileNoEffect" &&
+            (recovered.rec !== "failed" || !recovered.noEffect))
+        )
+          throw new Error("Initial launch reducer did not reconcile the observed receipt");
+        setLaunchRecord(target, recovered);
+        if (reconciliation === "reconcileNoEffect") {
+          target.error = "The retained worker receipt proves its initial prompt was not dispatched";
+          target.state = "failed";
+        } else {
+          target.error = undefined;
+          target.state = process.dead ? "lost" : liveStatus?.active ? "running" : "waiting";
+        }
+        this.save(g);
+      }
+      return response(
+        dispatch === "undecided" || dispatch === "queued"
+          ? "Initial prompt delivery remains uncertain. The worker keeps its delivery fence. " +
+              "Inspect again after it settles. Do not retry or replace this attempt."
+          : dispatch === "notDispatched"
+            ? process.dead
+              ? "The exact worker receipt proves the initial prompt was not dispatched. " +
+                "Reconciliation allows a new attempt to resume safely."
+              : "The initial prompt was not dispatched, but the worker is still live. " +
+                "Stop it safely before reconciling or resuming."
+            : dispatch === "none"
+              ? "No initial receipt is present. Absence alone does not clear the delivery fence."
+              : "The exact worker receipt confirms the initial prompt was dispatched.",
+        {
+          operation: op,
+          action: params.action,
+          job_id: g.id,
+          child_id: target.childId,
+          attempt: target.attempt ?? 1,
+          worker_epoch: manifest.workerEpoch,
+          initial_dispatch: dispatch,
+          process_dead: process.dead,
+          reconciled: params.action === "reconcile" && canReconcile,
+          no_effect: launchDidNothing(target.launch),
+          safe_to_resume:
+            process.dead && (launchStarted(target.launch) || launchDidNothing(target.launch)),
+        },
+      );
     }
     if (op === "idle_decision") {
       const m = this.manifest(child!);

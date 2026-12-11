@@ -1,4 +1,5 @@
 import { step, type State, type Result } from "./continuation-machine.ts";
+import { MAX_GOAL_WAIT_REASON_LENGTH } from "../../shared/goal-text-limits.ts";
 
 export interface GoalWait {
   reason: string;
@@ -45,7 +46,8 @@ export function normalizeGoalWake(value: unknown): GoalWake | undefined {
   };
 }
 
-export const MAX_GOAL_WAIT_REASON_LENGTH = 1_000;
+export { MAX_GOAL_WAIT_REASON_LENGTH };
+const MAX_STORED_GOAL_WAIT_REASON_LENGTH = 1_000;
 export const MIN_GOAL_WAIT_DELAY_MS = 10_000;
 export const MAX_GOAL_WAIT_DELAY_MS = 2_147_483_647;
 const MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000;
@@ -76,7 +78,7 @@ export function createGoalWait(
 export function normalizeGoalWait(value: unknown): GoalWait | undefined {
   if (!isRecord(value)) return undefined;
   const reason = typeof value.reason === "string" ? value.reason.trim() : "";
-  if (!reason || reason.length > MAX_GOAL_WAIT_REASON_LENGTH) return undefined;
+  if (!reason || reason.length > MAX_STORED_GOAL_WAIT_REASON_LENGTH) return undefined;
   if (!Object.hasOwn(value, "resumeAt")) return { reason };
   if (
     typeof value.resumeAt !== "number" ||

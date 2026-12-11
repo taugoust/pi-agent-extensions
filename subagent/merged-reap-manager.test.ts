@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { TuiNativeManager } from "./tui-native.ts";
+import { saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
+import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
+
+const owner = "merged-reap-manager-owner";
+const childId = `subagent-child-${"a".repeat(24)}`;
+const taskId = `subagent-task-${"b".repeat(24)}`;
+const changedName = "manager-dirty-change.txt";
+
+function git(args: string[], cwd: string): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
+
+async function dirtyRootFixture() {
+  const root = await mkdtemp(join(tmpdir(), "merged-reap-manager-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const agentDir = join(root, "agent");
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const previousRegistry = (globalThis as any)[HARNESS_READONLY_KEY];
+  const repo = join(root, "repo");
+  const checkout = join(root, "checkout");
+  await mkdir(repo);
+  git(["init", "-b", "main"], repo);
+  git(["config", "user.email", "fixture@example.invalid"], repo);
+  git(["config", "user.name", "Fixture"], repo);
+  await writeFile(join(repo, "tracked.txt"), "base\n");
+  git(["add", "tracked.txt"], repo);
+  git(["commit", "-m", "base"], repo);
+  git(["worktree", "add", "-b", "pi/manager-dirty", checkout], repo);
+  const commonDir = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo);
+  const adminDir = await realpath(
+    git(["rev-parse", "--path-format=absolute", "--git-dir"], checkout),
+  );
+  const admin = await stat(adminDir);
+  const adminFs = await statfs(adminDir);
+  const worktree = await stat(checkout);
+  const checkoutFs = await statfs(checkout);
+  const baseCommit = git(["rev-parse", "HEAD"], checkout);
+  await writeFile(join(checkout, changedName), "keep this dirty file\n");
+  const record = {
+    version: 1 as const,
+    ownerSessionId: owner,
+    taskId,
+    childId,
+    title: "dirty manager fixture",
+    repo,
+    commonDir,
+    path: checkout,
+    cwd: checkout,
+    branch: "pi/manager-dirty",
+    baseCommit,
+    includedChanges: false,
+    createdAt: new Date().toISOString(),
+    released: false,
+    state: "ready" as const,
+    physicalIdentity: {
+      dev: String(admin.dev),
+      ino: String(admin.ino),
+      birthtimeMs: String(admin.birthtimeMs),
+      fsType: String(adminFs.type),
+      gitDir: adminDir,
+    },
+    checkoutIdentity: {
+      dev: String(worktree.dev),
+      ino: String(worktree.ino),
+      birthtimeMs: String(worktree.birthtimeMs),
+      fsType: String(checkoutFs.type),
+    },
+  };
+  await saveOwnedWorktree(record);
+  (globalThis as any)[HARNESS_READONLY_KEY] = {
+    protocol: 1,
+    subagents: {
+      protocol: 1,
+      sessionId: owner,
+      list: async () => ({
+        protocol: 1,
+        state: "available",
+        sessionId: owner,
+        items: [
+          {
+            taskId,
+            childId,
+            groupId: `subagent-job-${"c".repeat(24)}`,
+            runtimeId: "fixture",
+            attempt: 1,
+            status: "completed",
+            reaped: false,
+            title: "dirty manager fixture",
+            lastUpdated: new Date().toISOString(),
+            stale: false,
+          },
+        ],
+        lastUpdated: new Date().toISOString(),
+        stale: false,
+      }),
+      sessionSource: async () => ({
+        taskId,
+        childId,
+        groupId: `subagent-job-${"c".repeat(24)}`,
+        attempt: 1,
+        runtimeId: "fixture",
+        sessionFile: join(root, "session.jsonl"),
+        status: "completed",
+        reaped: false,
+        cwd: checkout,
+      }),
+    },
+  };
+  const manager: any = new TuiNativeManager(
+    root,
+    () => "native",
+    () => false,
+    16,
+  );
+  manager.owner = owner;
+  manager.notify = () => true;
+  // The actual worktree host and dirty/ownership checks remain in use. Only native
+  // process activity is injected because this fixture has no running worker process.
+  manager.worktreeReapActivity = async () => false;
+  manager.observe = async () => {};
+  manager.observeDescendants = async () => [];
+  manager.exitFinishedWorker = async () => {};
+  const child: any = {
+    childId,
+    taskId,
+    attempt: 1,
+    operatorCapability: "e".repeat(64),
+    directory: join(root, "workers", "d".repeat(24)),
+    spec: {
+      task: "manager dirty root fixture",
+      cwd: checkout,
+      worktreeInfo: {
+        path: checkout,
+        branch: "pi/manager-dirty",
+        baseCommit,
+        includedChanges: false,
+      },
+    },
+    state: "completed",
+    exited: true,
+    started: false,
+    reaped: false,
+  };
+  const group: any = {
+    version: 1,
+    id: `subagent-job-${"c".repeat(24)}`,
+    owner,
+    mode: "single",
+    createdAt: new Date().toISOString(),
+    background: true,
+    children: [child],
+  };
+  manager.groups.set(group.id, group);
+  manager.save(group);
+  manager.completionDelivered = () => true;
+  const cleanup = async () => {
+    await manager.shutdown(false);
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousRegistry === undefined) delete (globalThis as any)[HARNESS_READONLY_KEY];
+    else (globalThis as any)[HARNESS_READONLY_KEY] = previousRegistry;
+    await rm(root, { recursive: true, force: true });
+  };
+  return { root, checkout, manager, group, child, cleanup };
+}
+
+async function assertDirtyRootRetained(f: Awaited<ReturnType<typeof dirtyRootFixture>>) {
+  assert.equal(f.child.reaped, false);
+  assert.equal(
+    (f.manager.publicGroup(f.group).children as any[]).some(
+      (listed) => listed.child_id === childId && listed.reaped === false,
+    ),
+    true,
+    "an unreaped child stays in the public manager listing",
+  );
+  assert.equal(await readFile(join(f.checkout, changedName), "utf8"), "keep this dirty file\n");
+  assert.ok((await stat(f.checkout)).isDirectory());
+}
+
+test("automatic manager reap refuses a dirty owned root and keeps the worker listed", async () => {
+  const f = await dirtyRootFixture();
+  const notices: any[] = [];
+  f.manager.notify = (notice: any) => {
+    notices.push(notice);
+    return true;
+  };
+  try {
+    await f.manager.refresh(owner);
+    await assertDirtyRootRetained(f);
+    const refusal = notices.find((notice) => notice.id.endsWith(":reap-refusal"));
+    assert.ok(refusal, "automatic refusal is sent as a notification");
+    assert.ok(refusal.message.includes(f.checkout));
+    assert.ok(refusal.message.includes(changedName));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("explicit default manager reap refuses a dirty owned root without force", async () => {
+  const f = await dirtyRootFixture();
+  try {
+    await assert.rejects(
+      f.manager.operation({ operation: "reap", job_id: f.group.id }, owner),
+      (error: Error) => {
+        assert.ok(error.message.includes(f.checkout), error.message);
+        assert.ok(error.message.includes(changedName), error.message);
+        return true;
+      },
+    );
+    await assertDirtyRootRetained(f);
+  } finally {
+    await f.cleanup();
+  }
+});

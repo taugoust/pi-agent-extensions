@@ -34,6 +34,7 @@ const source = process.env.PI_GOAL_TEST_SOURCE ?? fileURLToPath(new URL("../", i
 const { default: goal } = await jiti.import(join(source, "workflows/goal/goal.ts"));
 const { default: progress } = await jiti.import(join(source, "progress/progress-widget.ts"));
 const { DEFAULT_PROGRESS_SETTINGS } = await jiti.import(join(source, "progress/settings.ts"));
+const { validateProgressMutation } = await jiti.import(join(source, "progress/progress-state.ts"));
 const { bindGoalMutations } = await jiti.import(join(source, "workflows/goal/mutations.ts"));
 const { installQuietState } = await jiti.import(join(source, "shared/quiet-state.ts"));
 const { GoalWaitTimer } = await jiti.import(join(source, "workflows/goal/wait.ts"));
@@ -84,7 +85,7 @@ async function fixture(directory, script, manager, options = {}) {
       settingsPath: join(directory, "absent-settings.json"),
       restorePaused: options.restorePaused === true,
     }));
-    progress(pi, {
+    progress(wrapped, {
       loadSettings: async () => ({ kind: "loaded", settings: DEFAULT_PROGRESS_SETTINGS }),
     });
     quiet = installQuietState(pi, 1, async (_ctx, id) => {
@@ -319,6 +320,53 @@ test("silent wait retries until the assistant supplies a visible reply", { timeo
       await f.dispose();
     }
   }),
+);
+
+test(
+  "registered Goal schemas cap objectives and wait reasons, and goal_wait enforces 160 chars",
+  { timeout: 15000 },
+  () =>
+    isolated(async (directory) => {
+      const f = await fixture(directory, startScript);
+      try {
+        const goalManage = f.tools.get("goal_manage").parameters;
+        const updateProgress = f.tools.get("update_progress").parameters;
+        const goalWait = f.tools.get("goal_wait").parameters;
+        assert.equal(goalManage.properties.objective.maxLength, 200);
+        assert.equal(updateProgress.properties.objective.maxLength, 200);
+        assert.equal(goalWait.properties.reason.maxLength, 160);
+        assert.equal(
+          validateProgressMutation({
+            action: "create",
+            request_id: "request",
+            objective: "x".repeat(200),
+            steps: [],
+          }).objective.length,
+          200,
+        );
+        assert.throws(() =>
+          validateProgressMutation({
+            action: "create",
+            request_id: "request",
+            objective: "x".repeat(201),
+            steps: [],
+          }),
+        );
+
+        await f.session.prompt("Start the fixture goal and wait for its external result.");
+        await f.session.waitForIdle();
+        assert.equal(f.calls, 3);
+        const acceptedReason = "x".repeat(160);
+        const accepted = await f.invoke("goal_wait", { reason: acceptedReason });
+        assert.equal(accepted.details.waiting.reason, acceptedReason);
+        const rejectedReason = "x".repeat(161);
+        const rejected = await f.invoke("goal_wait", { reason: rejectedReason });
+        assert.notEqual(rejected.details.status, "waiting");
+        assert.equal(f.engine.activeGoal.waiting.reason, acceptedReason);
+      } finally {
+        await f.dispose();
+      }
+    }),
 );
 
 test(

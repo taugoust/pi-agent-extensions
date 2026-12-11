@@ -41,6 +41,25 @@ test("load selects the latest canonical entry before legacy entries", () => {
   assert.equal(loaded.goal?.startedAt, 1);
 });
 
+test("load preserves briefs and accepts legacy goals without one", () => {
+  const brief = "b".repeat(4_000);
+  const withBrief = restore({
+    type: "load",
+    entries: [entry("goal-state", { goal: sessionGoal({ brief }) })],
+    now: 50,
+  });
+  assert.equal(withBrief.goal?.brief, brief);
+
+  const legacyGoal = sessionGoal();
+  delete (legacyGoal as Partial<ActiveGoal>).brief;
+  const withoutBrief = restore({
+    type: "load",
+    entries: [entry("goal-state", { goal: legacyGoal })],
+    now: 50,
+  });
+  assert.equal(withoutBrief.goal?.brief, undefined);
+});
+
 test("load selects legacy state when canonical entries are absent", () => {
   const loaded = restore({
     type: "load",
@@ -103,6 +122,7 @@ test("load rejects invalid Goal identity, policy, task, and status fields", () =
       ],
     },
     { continuationLimits: { automaticTurns: -1 } },
+    { brief: "b".repeat(4_001) },
   ];
   for (const invalid of invalidGoals) {
     const loaded = restore({

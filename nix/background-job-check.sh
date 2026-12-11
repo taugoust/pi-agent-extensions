@@ -28,6 +28,7 @@ shared_sources=(
   agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
   worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
+  process-identity.mjs process-identity.d.mts process-identity.test.mjs
   quiet-state.ts idle-admission.ts extension-defaults.ts extension-config-manifest.json
   quiet-state.test.ts quiet-state-machine.ts quiet-state-machine.test.ts
   quiet-state-control-machine.ts quiet-state-control-machine.test.ts
@@ -36,8 +37,9 @@ shared_sources=(
   quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
 )
 background_sources=(
-  index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs
-  legacy-overlap.test.mjs store.ts tmux.ts
+  index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
+  manager-publication-race.test.ts dead-session-cleanup.test.ts retention.ts retention.test.mjs
+  retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts reader-gate-machine.test.mjs
   execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
@@ -76,9 +78,14 @@ tsc \
   --outDir "$outdir" \
   "$srcdir/background-job/index.ts" \
   "$srcdir/background-job/manager.ts" \
+  "$srcdir/background-job/cleanup-owner.test.ts" \
+  "$srcdir/background-job/publication.test.ts" \
+  "$srcdir/background-job/manager-publication-race.test.ts" \
+  "$srcdir/background-job/dead-session-cleanup.test.ts" \
   "$srcdir/background-job/pane-read-race.test.ts" \
   "$srcdir/background-job/read-races.test.ts" \
   "$srcdir/background-job/reaped-watch.test.ts" \
+  "$srcdir/background-job/platform.test.ts" \
   "$srcdir/background-job/retention.ts" \
   "$srcdir/background-job/store.ts" \
   "$srcdir/background-job/tmux.ts" \
@@ -95,8 +102,12 @@ tsc \
   "$srcdir/shared/verification-worker.test.ts" \
   "$srcdir/subagent/readonly-job-ancestry.test.ts"
 node --test "$outdir/subagent/readonly-job-ancestry.test.js"
+cp "$srcdir/shared/process-identity.mjs" "$outdir/shared/"
+node --test "$srcdir/shared/process-identity.test.mjs"
 node --test "$outdir/shared/verification-worker.test.js"
 node --test "$outdir/shared/worker-job-cleanup-machine.test.js"
+node --test "$outdir/background-job/cleanup-owner.test.js"
+node --test "$outdir/background-job/publication.test.js"
 background_tests=(
   completion-manager-machine.mjs completion-manager-machine.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs
@@ -118,6 +129,8 @@ background_tests=(
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
+node --test "$outdir/background-job/manager-publication-race.test.js"
+node --test "$outdir/background-job/dead-session-cleanup.test.js"
 node --test "$outdir/background-job/execution-machine.test.mjs"
 node --test "$outdir/background-job/execution-control.test.mjs"
 node --test "$outdir/background-job/execution-start.test.mjs"
@@ -149,6 +162,12 @@ export PI_CODING_AGENT_DIR="$workdir/agent"
 export TMPDIR="$workdir/tmp"
 export TEST_TMUX
 export TEST_RUNNER="$EXTENSION_PACKAGE/background-job/runner.mjs"
+test -f "$EXTENSION_PACKAGE/shared/process-identity.mjs"
+if node "$TEST_RUNNER" >"$workdir/runner-import.log" 2>&1; then
+  echo "runner unexpectedly accepted missing arguments"
+  exit 1
+fi
+grep -q "invalid background-job runner arguments" "$workdir/runner-import.log"
 substituteInPlace "$outdir/background-job/streams.test.mjs" \
   --replace-fail "./store.ts" "./store.js" \
   --replace-fail "./manager.ts" "./manager.js"
@@ -187,6 +206,7 @@ done
 cp "$FIXTURES/typebox.mjs" "$outdir/node_modules/@sinclair/typebox/index.js"
 cp "$FIXTURES/coding-agent.mjs" "$outdir/node_modules/@mariozechner/pi-coding-agent/index.js"
 cp "$FIXTURES/tui.mjs" "$outdir/node_modules/@mariozechner/pi-tui/index.js"
+node --test "$outdir/background-job/platform.test.js"
 node "$outdir/background-job/readonly-descendants.test.mjs"
 substituteInPlace "$outdir/background-job/yield.test.mjs" \
   --replace-fail '../shared/background-job.ts' '../shared/background-job.js'
@@ -228,6 +248,7 @@ test "$HAS_TMUX" = 1
 test "$HAS_NODE" = 1
 
 test -f "$EXTENSION_PACKAGE/background-job/index.ts"
+test -f "$EXTENSION_PACKAGE/shared/process-identity.mjs"
 test -f "$EXTENSION_PACKAGE/background-job/runner.mjs"
 test -f "$EXTENSION_PACKAGE/background-job/release-terminal.py"
 for tools in "$EXTENSION_PACKAGE/background-job/runtime-tools.json" \

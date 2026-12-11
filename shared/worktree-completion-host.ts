@@ -29,6 +29,10 @@ function classify(event: HostEvent, state = observationState) {
 }
 import { initial as initialReapPlan, step as reapPlanStep } from "./worktree-reap-plan-machine.ts";
 import {
+  initial as initialMergedReap,
+  step as mergedReapStep,
+} from "./merged-worktree-reap-machine.ts";
+import {
   type CompletionHost,
   type CompletionInspection,
   type WorktreeCompletion,
@@ -68,6 +72,53 @@ async function onlyPythonBytecode(directory: string): Promise<boolean> {
   }
   return classify({ type: "bytecode-directory", count: entries.length, entries: observations })
     .flag!;
+}
+
+/** Inspects an ignored subtree through reducer-selected recursion and fail-closed observations. */
+async function inspectIgnoredSubtree(
+  directory: string,
+  prefix: string,
+  ignoredPaths: string[],
+): Promise<boolean> {
+  let entries: import("node:fs").Dirent[];
+  try {
+    const info = await fs.lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink())
+      throw new Error("path is not a real directory");
+    entries = await fs.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    return classify({
+      type: "ignored-subtree-directory",
+      path: prefix,
+      ignoredPaths,
+      entries: [],
+      error: String(error),
+    }).flag!;
+  }
+  const children: boolean[] = [];
+  for (const entry of entries) {
+    const observation = classify({
+      type: "ignored-subtree-entry",
+      directory: entry.isDirectory(),
+      file: entry.isFile(),
+      symlink: entry.isSymbolicLink(),
+    });
+    children.push(
+      observation.effect === "recurse"
+        ? await inspectIgnoredSubtree(
+            join(directory, entry.name),
+            `${prefix}/${entry.name}`,
+            ignoredPaths,
+          )
+        : observation.flag!,
+    );
+  }
+  return classify({
+    type: "ignored-subtree-directory",
+    path: prefix,
+    ignoredPaths,
+    entries: children,
+  }).flag!;
 }
 
 export async function worktreeHasActiveUsers(
@@ -179,6 +230,19 @@ export type WorktreeReapHost = CompletionHost & {
     allowReservedUnreleased: boolean,
     subjectOwner?: string,
     expectedBranchIdentity?: string,
+    requireMergedPolicy?: boolean,
+  ): Promise<void>;
+  commitMergedForReap(
+    subjectOwner: string,
+    task: string,
+    oid: string,
+    head?: string,
+  ): Promise<boolean>;
+  deleteBranchForReap(
+    task: string,
+    oid: string,
+    expectedBranchIdentity: string,
+    subjectOwner?: string,
   ): Promise<void>;
 };
 export function ownedWorktreeCompletionHost(
@@ -270,7 +334,7 @@ export function ownedWorktreeCompletionHost(
     decide({ type: "repository", expected: r.commonDir, observed: common, common: true });
     await worktreeGit(["check-ref-format", `refs/heads/${r.branch}`], repository, signal);
     const trees = await listWorktrees({ exec }, repository, signal);
-    let identityChanged = decide({
+    const treeObservation = decide({
       type: "trees",
       record: r,
       exists,
@@ -278,7 +342,9 @@ export function ownedWorktreeCompletionHost(
         ...t,
         overlaps: within(r.path, t.path) || within(t.path, r.path),
       })),
-    }).flag!;
+    });
+    let identityChanged = treeObservation.flag!;
+    const registeredWorktree = treeObservation.registered!;
     let remainingFiles = false;
     const remainingPaths = new Set<string>();
     if (exists) {
@@ -338,6 +404,14 @@ export function ownedWorktreeCompletionHost(
             ignored: ignoredPaths,
           };
           let result = decide(event);
+          if (result.effect === "ignored-container") {
+            const allowed = await inspectIgnoredSubtree(
+              join(directory, entry.name),
+              path,
+              ignoredPaths,
+            );
+            result = { ...result, effect: allowed ? "skip" : "retain" };
+          }
           if (result.effect === "bytecode") {
             event.bytecodeOnly = await onlyPythonBytecode(join(directory, entry.name));
             result = decide(event);
@@ -433,7 +507,7 @@ export function ownedWorktreeCompletionHost(
       processError = error.message;
       processFailed = true;
     }
-    return decide({
+    const inspection = decide({
       type: "inspection",
       record: r,
       reserved: reservedRoot,
@@ -450,11 +524,13 @@ export function ownedWorktreeCompletionHost(
         remainingPaths: [...remainingPaths].sort(),
         identityChanged,
         worktreeExists: exists,
+        registeredWorktree,
         branchOid,
         branchIdentity,
         branchFsType,
       },
     }).inspection!;
+    return inspection;
   }
   async function guarded(task: string, oid: string, removed: boolean) {
     current();
@@ -470,7 +546,7 @@ export function ownedWorktreeCompletionHost(
     if (!result.ok) throw new Error(result.error);
     return r;
   }
-  const host: Omit<WorktreeReapHost, "removeForReap"> = {
+  const host: Omit<WorktreeReapHost, "removeForReap" | "deleteBranchForReap"> = {
     authorizeCleanup,
     inspectForReap: async (task: string, reservedRoot = false, subjectOwner = owner) =>
       inspect(task, reservedRoot, subjectOwner),
@@ -508,7 +584,77 @@ export function ownedWorktreeCompletionHost(
       if (head) return isAncestor(oid, head, r.commonDir, signal);
       return inRemoteDefaultBranch(oid, r.commonDir, signal);
     },
+    commitMergedForReap: async (subjectOwner, task, oid, head) => {
+      current();
+      const r = await record(task, subjectOwner, true);
+      if (head) return isAncestor(oid, head, r.commonDir, signal);
+      return inRemoteDefaultBranch(oid, r.commonDir, signal);
+    },
   };
+  async function requireMergedRemoval(r: OwnedWorktree, inspection: CompletionInspection) {
+    const intent = r.completion?.mergedPr;
+    const prAncestry =
+      inspection.branchOid && intent?.head
+        ? {
+            ancestorOid: inspection.branchOid,
+            headOid: intent.head,
+            ancestor: await isAncestor(inspection.branchOid, intent.head, r.commonDir, signal),
+          }
+        : undefined;
+    let decision = mergedReapStep(initialMergedReap(), {
+      type: "start",
+      force: false,
+      applyMergedRoot: true,
+    });
+    if (!decision.ok) throw new Error(decision.error);
+    decision = mergedReapStep(decision.state, {
+      type: "observed",
+      force: false,
+      owned: inspection.owned,
+      active: inspection.active,
+      activityUnavailable: inspection.activityUnavailable,
+      subject: {
+        ownerSessionId: r.ownerSessionId,
+        taskId: r.taskId,
+        childId: r.childId,
+        branch: r.branch,
+      },
+      ...(intent
+        ? {
+            recordedPr: {
+              ownerSessionId: r.completion!.ownerSessionId,
+              taskId: r.completion!.taskId,
+              branch: intent.branch,
+              head: intent.head,
+              phase: r.completion!.phase,
+            },
+          }
+        : {}),
+      branchOid: inspection.branchOid,
+      branchIdentity: inspection.branchIdentity,
+      prAncestry,
+      borrowers: (r.borrowers ?? []).map((borrower) => ({
+        ownerSessionId: borrower.ownerSessionId,
+        taskId: borrower.taskId,
+        childId: borrower.childId,
+        released: borrower.released,
+      })),
+      identityChanged: inspection.identityChanged,
+      dirty: inspection.remainingFiles,
+      dirtyPaths: inspection.remainingPaths,
+      worktreeExists: inspection.worktreeExists,
+      worktreeRegistered: inspection.registeredWorktree,
+      reapMarker: r.reap,
+      completionRemovalVerified: false,
+      genericAbsenceReconciled: false,
+      baseMerged:
+        inspection.branchOid !== undefined &&
+        (await inRemoteDefaultBranch(inspection.branchOid, r.commonDir, signal)),
+    });
+    if (!decision.ok) throw new Error(decision.error);
+    if (decision.state.decision !== "remove")
+      throw new Error(decision.state.reason ?? "Merged worktree removal is not safe");
+  }
   return Object.assign(host, {
     removeForReap: async (
       task: string,
@@ -516,10 +662,13 @@ export function ownedWorktreeCompletionHost(
       allowReservedUnreleased: boolean,
       subjectOwner = owner,
       expectedBranchIdentity?: string,
+      requireMergedPolicy = false,
     ) => {
+      if (requireMergedPolicy) await authorizeCleanup();
       current();
       const r = await record(task, subjectOwner, true),
         state = await inspect(task, allowReservedUnreleased, subjectOwner);
+      if (requireMergedPolicy) await requireMergedRemoval(r, state);
       const result = reapPlanStep(
         initialReapPlan({
           actorSessionId: owner,
@@ -538,6 +687,66 @@ export function ownedWorktreeCompletionHost(
       if (!result.ok) throw new Error(result.error);
       await removeIgnoredWorktreeFiles(r.path, signal);
       await worktreeGit(["worktree", "remove", r.path], r.repo, signal);
+    },
+    deleteBranchForReap: async (
+      task: string,
+      oid: string,
+      expectedBranchIdentity: string,
+      subjectOwner = owner,
+    ) => {
+      await authorizeCleanup();
+      current();
+      const r = await record(task, subjectOwner, true);
+      const inspection = await inspect(task, false, subjectOwner);
+      const intent = r.completion?.mergedPr;
+      const prAncestry =
+        inspection.branchOid && intent?.head
+          ? {
+              ancestorOid: inspection.branchOid,
+              headOid: intent.head,
+              ancestor: await isAncestor(inspection.branchOid, intent.head, r.commonDir, signal),
+            }
+          : undefined;
+      let decision = mergedReapStep(initialMergedReap(), { type: "begin-branch-check" });
+      if (!decision.ok) throw new Error(decision.error);
+      decision = mergedReapStep(decision.state, {
+        type: "branch-observed",
+        owned: inspection.owned,
+        active: inspection.active,
+        activityUnavailable: inspection.activityUnavailable,
+        identityChanged: inspection.identityChanged,
+        worktreeExists: inspection.worktreeExists,
+        worktreeRegistered: inspection.registeredWorktree,
+        branchOid: inspection.branchOid,
+        expectedOid: oid,
+        branchIdentity: inspection.branchIdentity,
+        expectedIdentity: expectedBranchIdentity,
+        subject: {
+          ownerSessionId: r.ownerSessionId,
+          taskId: r.taskId,
+          branch: r.branch,
+        },
+        ...(intent
+          ? {
+              recordedPr: {
+                ownerSessionId: r.completion!.ownerSessionId,
+                taskId: r.completion!.taskId,
+                branch: intent.branch,
+                head: intent.head,
+                phase: r.completion!.phase,
+              },
+            }
+          : {}),
+        prAncestry,
+        baseMerged:
+          inspection.branchOid !== undefined &&
+          (await inRemoteDefaultBranch(inspection.branchOid, r.commonDir, signal)),
+      });
+      if (!decision.ok) throw new Error(decision.error);
+      if (decision.state.decision !== "delete-branch")
+        throw new Error(decision.state.reason ?? "Branch cleanup is not safe");
+      // update-ref's expected old OID is an atomic compare-and-delete guard.
+      await worktreeGit(["update-ref", "-d", `refs/heads/${r.branch}`, oid], r.repo, signal);
     },
   });
 }
@@ -558,7 +767,7 @@ async function isAncestor(
   }
 }
 
-/** True when the commit is in the default branch of a remote, as its remote HEAD names it. */
+/** Use locally recorded remote defaults, not a provisioning selected base or a remote fetch. */
 async function inRemoteDefaultBranch(
   oid: string,
   repository: string,

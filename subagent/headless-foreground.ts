@@ -140,6 +140,7 @@ import { step as launchCommitStep } from "./launch-commit-machine.ts";
 import {
   initial as initialHeadlessControl,
   step as headlessControlStep,
+  worktreePolicy as headlessWorktreePolicy,
 } from "./headless-control-machine.ts";
 import { validateSubagentName, canonicalSubagentName } from "./tui-names.ts";
 import type { QuietUpdate } from "../shared/quiet-state.ts";
@@ -479,6 +480,7 @@ export class HeadlessForegroundManager {
   }
   private ownerToken?: string;
   private closed = false;
+  private spawnProcess = spawn;
   private concurrency = initialConcurrency();
   private concurrencyTransition(event: ConcurrencyEvent) {
     const result = concurrencyStep(this.concurrency, event);
@@ -1053,6 +1055,15 @@ export class HeadlessForegroundManager {
       for (const key of Object.keys(env)) if (key.startsWith("PI_PASEO_")) delete env[key];
       env.PI_PASEO_BRIDGE_NO_IMPORT = "1";
       Object.assign(env, childEnv);
+      protocol.authorize("intentSaved");
+      atomicPrivateJson(store.path("launch-intent.json"), {
+        groupId: group.id,
+        childId: child.childId,
+        runtimeId,
+        workerEpoch,
+        fifoPath,
+      });
+      protocol.completed("intentSaved");
       // The FIFO is opened O_RDWR by this child launcher and retained as Pi stdin.
       // No parent descriptor or FIFO writer participates in worker lifetime/control.
       const shell = "/bin/sh";
@@ -1071,7 +1082,7 @@ export class HeadlessForegroundManager {
         stderrFd = this.reserveLaunchStderr(child);
         protocol.authorize("processCreated");
         processRequested = true;
-        childProc = spawn(
+        childProc = this.spawnProcess(
           shell,
           [
             "-c",
@@ -1144,15 +1155,6 @@ export class HeadlessForegroundManager {
       );
       protocol.completed("nameClaimed");
       reduceHeadlessChild(child, { type: "launch-settled" });
-      protocol.authorize("intentSaved");
-      atomicPrivateJson(store.path("launch-intent.json"), {
-        groupId: group.id,
-        childId: child.childId,
-        runtimeId,
-        workerEpoch,
-        fifoPath,
-      });
-      protocol.completed("intentSaved");
       protocol.authorize("gateReleased");
       await import("node:fs/promises").then((fs) =>
         fs.writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 }),
@@ -3459,16 +3461,14 @@ export class HeadlessForegroundManager {
     if (sealDecision.decision === "verify-dead-cleanup")
       await this.verifyDeadCleanup(child, manifest, options);
     else this.verifyCleanupProof(child, manifest);
-    const worktreeDecision = headlessControlStep(initialHeadlessControl(), {
-      type: "reconcile-worktrees",
-      configured: child.spec.cleanupWorktreesOnReap === true,
-      requested: child.cleanupWorktreeRequested === true,
-    });
+    const worktreeFacts = this.worktreeReapFacts(group, child);
+    const worktreeDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
+    const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
     if (worktreeDecision.decision !== "skip-worktree-cleanup")
       await this.reconcileWorktrees(
         group,
         child,
-        options,
+        { ...options, mergedRootPolicy: worktreePolicy.mergedRootPolicy },
         worktreeDecision.decision === "reconcile-borrowed-worktree",
       );
     atomicPrivateJson(new TuiWorkerStore(child.directory).path("reaped.json"), {
@@ -3491,10 +3491,30 @@ export class HeadlessForegroundManager {
     // Release only the worker's ownership lease; retain the Git worktree.
     if (child.spec.worktree) await releaseWorktree(group.owner, child.taskId, child.childId);
   }
+  private worktreeReapFacts(
+    group: Group,
+    child: Child,
+    requested = child.cleanupWorktreeRequested === true,
+  ) {
+    return {
+      type: "reconcile-worktrees" as const,
+      configured: child.spec.cleanupWorktreesOnReap === true,
+      requested,
+      hasOwnWorktree: Boolean(child.spec.worktreeInfo),
+      borrowedWorktree: child.spec.worktreeInfo?.borrowed === true,
+      superseded: [...this.groups.values()].some(
+        (candidate) =>
+          candidate.owner === group.owner &&
+          candidate.children.some(
+            (attempt) => attempt.taskId === child.taskId && attempt.attempt > child.attempt,
+          ),
+      ),
+    };
+  }
   private async reconcileWorktrees(
     group: Group,
     child: Child,
-    options: { force?: true; reason?: string },
+    options: { force?: true; reason?: string; mergedRootPolicy?: boolean },
     cleanupBorrowedRoot = child.cleanupWorktreeRequested === true,
   ) {
     // Headless delegation is runtime-forbidden, so there are no descendant owners.
@@ -3502,6 +3522,7 @@ export class HeadlessForegroundManager {
       const report = await reapOwnedWorktrees({
         actorSessionId: group.owner,
         cleanupBorrowedRoot,
+        mergedRootPolicy: options.mergedRootPolicy === true,
         root: { ownerSessionId: group.owner, taskId: child.taskId, childId: child.childId },
         descendants: [],
         ownedSessionIds: [],
@@ -4199,7 +4220,19 @@ export class HeadlessForegroundManager {
             type: "reap-already-complete",
             reaped: child.reaped === true,
           });
-          if (alreadyReaped.decision === "skip-completed-reap") continue;
+          if (alreadyReaped.decision === "skip-completed-reap") {
+            const worktreeFacts = this.worktreeReapFacts(group, child);
+            const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
+            const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
+            if (cleanupDecision.decision !== "skip-worktree-cleanup")
+              await this.reconcileWorktrees(
+                group,
+                child,
+                { ...options, mergedRootPolicy: worktreePolicy.mergedRootPolicy },
+                cleanupDecision.decision === "reconcile-borrowed-worktree",
+              );
+            continue;
+          }
           const manifest = this.manifest(child);
           if (!manifest) {
             // A cancelled chain successor may never have entered launchWorker.
@@ -4235,16 +4268,14 @@ export class HeadlessForegroundManager {
               directoryAbsent,
             });
             if (missingManifestDecision.decision === "reap-unlaunched") {
-              const cleanupDecision = headlessControlStep(initialHeadlessControl(), {
-                type: "reconcile-worktrees",
-                configured: child.spec.cleanupWorktreesOnReap === true,
-                requested: false,
-              });
+              const worktreeFacts = this.worktreeReapFacts(group, child, false);
+              const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
+              const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
               if (cleanupDecision.decision !== "skip-worktree-cleanup")
                 await this.reconcileWorktrees(
                   group,
                   child,
-                  options,
+                  { ...options, mergedRootPolicy: worktreePolicy.mergedRootPolicy },
                   cleanupDecision.decision === "reconcile-borrowed-worktree",
                 );
               child.reaped = true;
@@ -4555,16 +4586,17 @@ export class HeadlessForegroundManager {
             launcherTokenPresent: false,
           });
           if (missingManifestDecision.decision === "reap-unlaunched") {
-            const cleanupDecision = headlessControlStep(initialHeadlessControl(), {
-              type: "reconcile-worktrees",
-              configured: targetChild.spec.cleanupWorktreesOnReap === true,
-              requested: targetChild.cleanupWorktreeRequested === true,
-            });
+            const worktreeFacts = this.worktreeReapFacts(group, targetChild);
+            const cleanupDecision = headlessControlStep(initialHeadlessControl(), worktreeFacts);
+            const worktreePolicy = headlessWorktreePolicy(worktreeFacts);
             if (cleanupDecision.decision !== "skip-worktree-cleanup")
               await this.reconcileWorktrees(
                 group,
                 targetChild,
-                params.force === true ? { force: true, reason: params.reason } : {},
+                {
+                  ...(params.force === true ? { force: true as const, reason: params.reason } : {}),
+                  mergedRootPolicy: worktreePolicy.mergedRootPolicy,
+                },
                 cleanupDecision.decision === "reconcile-borrowed-worktree",
               );
             targetChild.reaped = true;

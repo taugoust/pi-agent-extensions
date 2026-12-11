@@ -3,6 +3,7 @@ import {
   extractToolPresentationArguments,
 } from "../shared/tool-presentation.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   mkdtemp,
@@ -12,6 +13,9 @@ import {
   chmod,
   rm,
   lstat,
+  realpath,
+  stat,
+  statfs,
   symlink,
   unlink,
 } from "node:fs/promises";
@@ -20,6 +24,8 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TuiWorkerStore, atomicPrivateJson, validateWorkerManifest } from "./tui-worker-store.ts";
+import { saveOwnedWorktree } from "../shared/subagent-worktrees.ts";
+import { HARNESS_READONLY_KEY } from "../shared/harness-readonly.ts";
 import { HeadlessForegroundManager } from "./headless-foreground.ts";
 import { BackgroundJobManager } from "../background-job/manager.ts";
 import { JobStore } from "../background-job/store.ts";
@@ -63,6 +69,331 @@ async function scaleLongTimeouts(run: () => Promise<void>) {
   }
   return delays;
 }
+
+async function headlessWorktreeFixture(
+  upstream: "merged" | "unmerged",
+  action: (fixture: {
+    root: string;
+    checkout: string;
+    repo: string;
+    branch: string;
+    baseCommit: string;
+    head: string;
+    manager: any;
+    child: any;
+    group: any;
+    manifest: any;
+  }) => Promise<void>,
+) {
+  const root = await mkdtemp(join(tmpdir(), "headless-root-reap-"));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const oldRegistry = (globalThis as any)[HARNESS_READONLY_KEY];
+  let manager: any;
+  const agentDir = join(root, "agent");
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  try {
+    const repo = join(root, "repo");
+    const checkout = join(root, "checkout");
+    const branch = "pi/headless-root-reap";
+    await mkdir(repo);
+    const git = (args: string[], cwd = repo) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git(["init", "-b", "main"]);
+    git(["config", "user.name", "Headless fixture"]);
+    git(["config", "user.email", "headless-fixture@example.invalid"]);
+    await writeFile(join(repo, "tracked.txt"), "base\n");
+    git(["add", "."]);
+    git(["commit", "-m", "base"]);
+    const baseCommit = git(["rev-parse", "HEAD"]).trim();
+    git(["worktree", "add", "-b", branch, checkout]);
+    await writeFile(join(checkout, "worker.txt"), "worker result\n");
+    git(["add", "worker.txt"], checkout);
+    git(["commit", "-m", "worker result"], checkout);
+    const head = git(["rev-parse", "HEAD"], checkout).trim();
+    git(["update-ref", "refs/remotes/origin/main", upstream === "merged" ? head : baseCommit]);
+    git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    const commonDir = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
+    const gitDir = await realpath(
+      git(["rev-parse", "--path-format=absolute", "--git-dir"], checkout).trim(),
+    );
+    const gitStat = await stat(gitDir);
+    const gitFs = await statfs(gitDir);
+    const checkoutStat = await lstat(checkout);
+    const checkoutFs = await statfs(checkout);
+    const record = {
+      version: 1 as const,
+      ownerSessionId: identity.ownerSessionId,
+      taskId: identity.taskId,
+      childId: identity.childId,
+      title: "Headless root fixture",
+      repo,
+      commonDir,
+      path: checkout,
+      cwd: checkout,
+      branch,
+      baseCommit,
+      includedChanges: false,
+      createdAt: new Date().toISOString(),
+      released: false,
+      state: "ready" as const,
+      physicalIdentity: {
+        dev: String(gitStat.dev),
+        ino: String(gitStat.ino),
+        birthtimeMs: String(gitStat.birthtimeMs),
+        fsType: String(gitFs.type),
+        gitDir,
+      },
+      checkoutIdentity: {
+        dev: String(checkoutStat.dev),
+        ino: String(checkoutStat.ino),
+        birthtimeMs: String(checkoutStat.birthtimeMs),
+        fsType: String(checkoutFs.type),
+      },
+    };
+    await saveOwnedWorktree(record);
+    (globalThis as any)[HARNESS_READONLY_KEY] = {
+      protocol: 1,
+      subagents: {
+        protocol: 1,
+        sessionId: identity.ownerSessionId,
+        list: async () => ({
+          protocol: 1,
+          state: "available",
+          sessionId: identity.ownerSessionId,
+          items: [
+            {
+              taskId: identity.taskId,
+              childId: identity.childId,
+              groupId: identity.groupId,
+              runtimeId: identity.runtimeId,
+              attempt: 1,
+              status: "completed",
+              reaped: true,
+              title: "Headless root fixture",
+              lastUpdated: new Date().toISOString(),
+              stale: false,
+            },
+          ],
+          lastUpdated: new Date().toISOString(),
+          stale: false,
+        }),
+        sessionSource: async () => ({
+          taskId: identity.taskId,
+          childId: identity.childId,
+          groupId: identity.groupId,
+          attempt: 1,
+          runtimeId: identity.runtimeId,
+          sessionFile: join(root, "session.jsonl"),
+          status: "completed",
+          reaped: true,
+          cwd: checkout,
+        }),
+      },
+    };
+    const directory = join(root, "worker");
+    new TuiWorkerStore(directory, true);
+    manager = new HeadlessForegroundManager(
+      root,
+      () => "native",
+      () => true,
+    );
+    manager.ensureRuntimeIdentity = async (_manifest: any) => manifest;
+    manager.runtimeState = async () => "dead";
+    manager.verifyDeadCleanup = async () => {};
+    manager.worktreeReapActivity = async () => false;
+    manager.observe = async () => {};
+    manager.persist = () => {};
+    const child: any = {
+      taskId: identity.taskId,
+      childId: identity.childId,
+      attempt: 1,
+      directory,
+      spec: { task: "Headless root fixture", cwd: checkout, worktreeInfo: { path: checkout } },
+      status: "completed",
+      started: true,
+      reaped: false,
+    };
+    const group: any = {
+      id: identity.groupId,
+      owner: identity.ownerSessionId,
+      children: [child],
+    };
+    manager.owner = identity.ownerSessionId;
+    manager.groups.set(group.id, group);
+    const manifest: any = {
+      ...identity,
+      processPid: process.pid,
+      processToken: "fixture-process",
+      runtimePid: process.pid,
+      runtimeProcessToken: "fixture-runtime",
+    };
+    await action({
+      root,
+      checkout,
+      repo,
+      branch,
+      baseCommit,
+      head,
+      manager,
+      child,
+      group,
+      manifest,
+    });
+  } finally {
+    await manager?.shutdown(false);
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    if (oldRegistry === undefined) delete (globalThis as any)[HARNESS_READONLY_KEY];
+    else (globalThis as any)[HARNESS_READONLY_KEY] = oldRegistry;
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("launchWorker writes intent before reservation and process creation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-launch-intent-order-"));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const oldLauncher = process.env.PI_TUI_WORKER_LAUNCHER;
+  const oldMode = process.env.PI_TUI_WORKER_LAUNCH_MODE;
+  const oldMkfifo = process.env.TEST_MKFIFO;
+  process.env.TEST_MKFIFO = execFileSync("/bin/sh", ["-c", "command -v mkfifo"], {
+    encoding: "utf8",
+  }).trim();
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  process.env.PI_TUI_WORKER_LAUNCHER = process.execPath;
+  process.env.PI_TUI_WORKER_LAUNCH_MODE = "none";
+  try {
+    for (const boundary of ["unreserved", "reserved"] as const) {
+      const reserve = boundary !== "unreserved";
+      const directory = join(root, boundary);
+      const manager: any = new HeadlessForegroundManager(
+        root,
+        () => "native",
+        () => true,
+      );
+      const owner = `intent-owner-${boundary}`;
+      manager.activate(owner);
+      manager.persist = () => {};
+      manager.failLaunch = async () => {};
+      const child: any = {
+        directory,
+        taskId: identity.taskId,
+        childId: identity.childId,
+        attempt: 1,
+        spec: { task: "launch intent order", cwd: root },
+        status: "queued",
+      };
+      const group: any = {
+        id: identity.groupId,
+        owner,
+        launchMode: "none",
+        children: [child],
+      };
+      manager.groups.set(group.id, group);
+      const originalReserve = manager.reserveLaunchStderr.bind(manager);
+      let reservedStderr = false;
+      manager.reserveLaunchStderr = (target: any) => {
+        const store = new TuiWorkerStore(target.directory);
+        assert.doesNotThrow(() => readFileSync(store.path("launch-intent.json")));
+        if (!reserve) throw new Error("fixture crash before process reservation");
+        const fd = originalReserve(target);
+        reservedStderr = true;
+        return fd;
+      };
+      manager.spawnProcess = () => {
+        const store = new TuiWorkerStore(directory);
+        assert.doesNotThrow(() => readFileSync(store.path("launch-intent.json")));
+        assert.doesNotThrow(() => readFileSync(store.path("rpc.stderr.log")));
+        throw new Error("fixture crash after process reservation");
+      };
+      try {
+        let launchError: unknown;
+        await assert.rejects(manager.launchWorker(group, child), (error) => {
+          launchError = error;
+          return true;
+        });
+        const store = new TuiWorkerStore(directory);
+        const intent = JSON.parse(await readFile(store.path("launch-intent.json"), "utf8"));
+        assert.deepEqual(Object.keys(intent).sort(), [
+          "childId",
+          "fifoPath",
+          "groupId",
+          "runtimeId",
+          "workerEpoch",
+        ]);
+        assert.equal(intent.groupId, group.id);
+        assert.equal(intent.childId, child.childId);
+        assert.match(intent.runtimeId, /^rpc-[a-f0-9]{24}$/);
+        assert.match(intent.workerEpoch, /^[a-f0-9]{32}$/);
+        assert.equal(intent.fifoPath, new TuiWorkerStore(directory).path("stdin.fifo"));
+        assert.equal(
+          reservedStderr,
+          reserve,
+          `${boundary} launch failed at ${String(launchError)}`,
+        );
+        if (reserve) await readFile(store.path("rpc.stderr.log"));
+        manager.reserveLaunchStderr = originalReserve;
+        assert.equal(
+          manager.fenceUnspawnedLaunch(child),
+          boundary === "unreserved",
+          boundary === "unreserved"
+            ? "intent without a reservation proves spawn was not requested"
+            : "reservation without identity remains ambiguous",
+        );
+      } finally {
+        await manager.shutdown(false);
+      }
+    }
+  } finally {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    if (oldLauncher === undefined) delete process.env.PI_TUI_WORKER_LAUNCHER;
+    else process.env.PI_TUI_WORKER_LAUNCHER = oldLauncher;
+    if (oldMode === undefined) delete process.env.PI_TUI_WORKER_LAUNCH_MODE;
+    else process.env.PI_TUI_WORKER_LAUNCH_MODE = oldMode;
+    if (oldMkfifo === undefined) delete process.env.TEST_MKFIFO;
+    else process.env.TEST_MKFIFO = oldMkfifo;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("headless recovery uses saved identity and refuses an ambiguous reservation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "headless-launch-intent-recovery-"));
+  const manager: any = new HeadlessForegroundManager(
+    root,
+    () => "native",
+    () => true,
+  );
+  const directory = join(root, "worker");
+  await mkdir(directory, { mode: 0o700 });
+  const store = new TuiWorkerStore(directory);
+  atomicPrivateJson(store.path("launch-intent.json"), {
+    groupId: identity.groupId,
+    childId: identity.childId,
+    runtimeId: identity.runtimeId,
+    workerEpoch: "5".repeat(32),
+    fifoPath: store.path("stdin.fifo"),
+  });
+  const child: any = {
+    directory,
+    taskId: identity.taskId,
+    childId: identity.childId,
+    attempt: 1,
+    spec: { task: "fixture", cwd: root },
+  };
+  const group: any = { id: identity.groupId, owner: identity.ownerSessionId, children: [child] };
+  manager.groups.set(group.id, group);
+  try {
+    assert.equal(manager.fenceUnspawnedLaunch(child), true);
+    assert.equal(manager.fenceUnspawnedLaunch(child), false);
+    child.launcherPid = process.pid;
+    child.launcherToken = await processIdentity(process.pid);
+    assert.equal(await processIsAlive(child.launcherPid, child.launcherToken), true);
+    assert.equal(manager.fenceUnspawnedLaunch(child), false);
+  } finally {
+    await manager.shutdown(false);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("launch flights reserve reap until their reducer-owned lifetime settles", async () => {
   const root = await mkdtemp(join(tmpdir(), "headless-launch-flight-"));
@@ -984,7 +1315,7 @@ test(
     );
     const child: any = {
       directory,
-      spec: { task: "fixture", cwd: root },
+      spec: { task: "fixture", cwd: root, worktreeInfo: { path: root } },
       status: "completed",
       reaped: false,
       cleanupWorktreeRequested: true,
@@ -1000,14 +1331,16 @@ test(
     const group: any = { owner: "fixture", children: [child] };
     let sealed = false,
       blocked = true,
-      cleanups = 0;
+      cleanups = 0,
+      mergedRootPolicy = false;
     manager.ensureRuntimeIdentity = async () => manifest;
     manager.runtimeState = async () => "dead";
     manager.verifyCleanupProof = () => {
       sealed = true;
     };
-    manager.reconcileWorktrees = async () => {
+    manager.reconcileWorktrees = async (_group: any, _child: any, options: any) => {
       assert.equal(sealed, true);
+      mergedRootPolicy = options.mergedRootPolicy;
       cleanups++;
       if (blocked) throw new Error("dirty shared evidence retained");
     };
@@ -1015,6 +1348,7 @@ test(
     try {
       await assert.rejects(manager.sealAndReap(group, child, manifest), /dirty shared evidence/);
       assert.equal(child.reaped, false);
+      assert.equal(mergedRootPolicy, true);
       await assert.rejects(readFile(join(directory, "reaped.json")), { code: "ENOENT" });
       blocked = false;
       await manager.sealAndReap(group, child, manifest);
@@ -1028,6 +1362,107 @@ test(
     }
   },
 );
+
+test("headless owned-root reap refuses dirty files and preserves the checkout", async () => {
+  await headlessWorktreeFixture("unmerged", async (fixture) => {
+    const changed = join(fixture.checkout, "partial-change.txt");
+    await writeFile(changed, "keep this change\n");
+    await assert.rejects(
+      fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest),
+      /partial-change\.txt/,
+    );
+    assert.equal(await readFile(changed, "utf8"), "keep this change\n");
+    assert.equal((await lstat(fixture.checkout)).isDirectory(), true);
+    assert.equal(
+      execFileSync("git", ["rev-parse", `refs/heads/${fixture.branch}`], {
+        cwd: fixture.repo,
+        encoding: "utf8",
+      }).trim(),
+      fixture.head,
+    );
+    assert.equal(fixture.child.reaped, false);
+  });
+});
+
+test("headless owned-root reap removes a clean merged checkout and branch", async () => {
+  await headlessWorktreeFixture("merged", async (fixture) => {
+    await fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest);
+    assert.ok(fixture.child.worktreeCleanup.removed.includes(fixture.checkout));
+    await assert.rejects(lstat(fixture.checkout), { code: "ENOENT" });
+    assert.throws(() =>
+      execFileSync("git", ["show-ref", "--verify", `refs/heads/${fixture.branch}`], {
+        cwd: fixture.repo,
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(fixture.child.reaped, true);
+  });
+});
+
+test("headless owned-root reap retains and reports a clean unmerged checkout", async () => {
+  await headlessWorktreeFixture("unmerged", async (fixture) => {
+    await fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest);
+    const retained = fixture.child.worktreeCleanup.retainedWorktrees.find(
+      (row: any) => row.path === fixture.checkout,
+    );
+    assert.ok(retained?.reason);
+    assert.equal((await lstat(fixture.checkout)).isDirectory(), true);
+    assert.equal(
+      execFileSync("git", ["rev-parse", `refs/heads/${fixture.branch}`], {
+        cwd: fixture.repo,
+        encoding: "utf8",
+      }).trim(),
+      fixture.head,
+    );
+    assert.equal(fixture.child.reaped, true);
+    const release = await fixture.manager.prepareReap(identity.ownerSessionId, async () => {});
+    release();
+    assert.ok(
+      fixture.child.worktreeCleanup.retainedWorktrees.some(
+        (row: any) => row.path === fixture.checkout && row.reason,
+      ),
+    );
+  });
+});
+
+test("headless retained-root force retry audits dirty work without deleting it", async () => {
+  await headlessWorktreeFixture("unmerged", async (fixture) => {
+    await fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest);
+    const changed = join(fixture.checkout, "late-dirty-change.txt");
+    await writeFile(changed, "preserve retained work\n");
+    const release = await fixture.manager.prepareReap(identity.ownerSessionId, async () => {}, {
+      force: true,
+      reason: "Preserve retained fixture work",
+    });
+    release();
+    assert.equal(fixture.child.worktreeCleanup.audited, true);
+    assert.deepEqual(fixture.child.worktreeCleanup.removed, []);
+    assert.ok(fixture.child.worktreeCleanup.remaining.includes(fixture.checkout));
+    assert.equal(await readFile(changed, "utf8"), "preserve retained work\n");
+  });
+});
+
+test("headless superseded attempt does not clean the task's shared checkout", async () => {
+  await headlessWorktreeFixture("merged", async (fixture) => {
+    const newer = {
+      ...fixture.group,
+      id: `${fixture.group.id}-newer`,
+      children: [{ ...fixture.child, attempt: fixture.child.attempt + 1 }],
+    };
+    fixture.manager.groups.set(newer.id, newer);
+    await fixture.manager.sealAndReap(fixture.group, fixture.child, fixture.manifest);
+    assert.equal(fixture.child.reaped, true);
+    assert.equal((await lstat(fixture.checkout)).isDirectory(), true);
+    assert.equal(
+      execFileSync("git", ["rev-parse", `refs/heads/${fixture.branch}`], {
+        cwd: fixture.repo,
+        encoding: "utf8",
+      }).trim(),
+      fixture.head,
+    );
+    assert.equal(fixture.child.worktreeCleanup, undefined);
+  });
+});
 
 test("headless routing callbacks preserve trusted environment and rebind legacy role model", () => {
   const root = "/tmp/headless-routing-fixture";

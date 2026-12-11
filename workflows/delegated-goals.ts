@@ -72,6 +72,7 @@ export type DelegatedGoalEntry = {
   repos?: string[];
   /** Original lifetime pins, independent of each subsequent Draft's baseline. */
   originBindings?: GoalOriginBinding[];
+  brief?: string;
   status: DelegatedGoalStatus;
   tasks: Array<{
     id: string;
@@ -165,6 +166,7 @@ export type DelegatedGoalRequest = {
   repos?: string[];
   pr?: string;
   remove?: boolean;
+  brief?: string;
   text?: string;
   tokenBudget?: number | null;
   /** Atomic checklist creation; IDs are allocated by the canonical registry. */
@@ -232,6 +234,7 @@ export interface DelegatedGoalExecutor {
   /** Live preflight; object presence alone does not authorize executable tools. */
   executionAvailable?(entry?: ReadonlyEntry): boolean;
   executionUnavailableReason?(entry?: ReadonlyEntry): string | null;
+  preflight?(entry: ReadonlyEntry, action: "goals.start" | "goals.resume"): Promise<void>;
   prepareStart?(entry: ReadonlyEntry): Promise<DelegatedGoalStartPreparation>;
   start(
     entry: ReadonlyEntry,
@@ -929,7 +932,14 @@ export class DelegatedGoalRegistry {
       }
     }
     if (gate.directive === "noop") return null;
+    const previousBrief = entry.brief;
     try {
+      if (r.action === "goals.start" || r.action === "goals.resume") {
+        const preflightEntry = copy(entry);
+        if (r.action === "goals.start" && r.repos !== undefined)
+          preflightEntry.repos = copy(r.repos);
+        await this.executor.preflight?.(preflightEntry, r.action);
+      }
       await this.applyEntryAction(entry, r, this.effectFence(r, entry, onEffect));
     } catch (error) {
       const failure = this.transition({
@@ -945,7 +955,15 @@ export class DelegatedGoalRegistry {
       }
       throw error;
     }
-    Object.assign(entry, this.transition({ type: "entry-revised", entry, action: r.action }).entry);
+    Object.assign(
+      entry,
+      this.transition({
+        type: "entry-revised",
+        entry,
+        action: r.action,
+        briefChanged: entry.brief !== previousBrief,
+      }).entry,
+    );
     return entry;
   }
 
@@ -1049,6 +1067,8 @@ export class DelegatedGoalRegistry {
           facts: { ids: Array.from({ length: generated }, () => randomUUID()), now: Date.now() },
         });
         Object.assign(entry, result.entry!);
+        if (r.action === "goals.tasks" || r.action === "goals.edit")
+          entry.brief = result.entry!.brief;
         return;
       }
       case "goals.reference":

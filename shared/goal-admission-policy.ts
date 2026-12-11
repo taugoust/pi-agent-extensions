@@ -1,4 +1,5 @@
 import type { GoalRecord, GoalStatus } from "./goal-model.ts";
+import { MAX_GOAL_OBJECTIVE_LENGTH } from "./goal-text-limits.ts";
 
 export type GoalAdmissionEvent =
   | { type: "command.objective"; objective: string }
@@ -155,8 +156,6 @@ export type GoalAdmissionDecision =
       clearLegacyQueue?: boolean;
     }
   | { accepted: false; reason: GoalAdmissionRejection; detail?: string };
-
-const MAX_OBJECTIVE_LENGTH = 4_000;
 
 /** Decide command and mutation admission from observed facts without performing effects. */
 export function decideGoalAdmission(event: GoalAdmissionEvent): GoalAdmissionDecision {
@@ -463,10 +462,10 @@ export function goalStaleReason(
 function objectiveError(objective: string) {
   const trimmed = objective.trim();
   if (!trimmed) return "Usage: /goal <goal_to_complete>";
-  if (trimmed.length > MAX_OBJECTIVE_LENGTH) {
+  if (trimmed.length > MAX_GOAL_OBJECTIVE_LENGTH) {
     return (
-      `Goal objective is too long (${trimmed.length}/${MAX_OBJECTIVE_LENGTH} characters). ` +
-      "Put long instructions in a file and reference it from /goal instead."
+      `Goal objective is too long (${trimmed.length}/${MAX_GOAL_OBJECTIVE_LENGTH} characters). ` +
+      "Keep it to one plain sentence. Put instructions in a goal_reference brief or tasks."
     );
   }
   return undefined;

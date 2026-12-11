@@ -218,6 +218,29 @@ test(
       assert.equal(goalCheck.ok, true, JSON.stringify(goalCheck));
       assert.equal(goalCheck.result.reloadRebound, true);
       assert.equal(goalCheck.result.ordinarySteering, true);
+      await rm(result);
+      await send("/tui-root-retained-worktree-prepare");
+      const retainedPrepare = await waitFile(result, 120_000);
+      assert.equal(retainedPrepare.ok, true, JSON.stringify(retainedPrepare));
+      assert.equal(retainedPrepare.result.retained, true);
+      assert.equal(retainedPrepare.result.reaped, true);
+      const retainedEpoch = await readFile(`${result}.epoch`, "utf8");
+      await rm(result);
+      await reloadRoot(result, retainedEpoch, {
+        send,
+        capture: () =>
+          captureRootPane({
+            description: "parent reload to reap retained worktree",
+            readPaneStatus,
+            capturePane: capture,
+          }),
+      });
+      await send("/tui-root-retained-worktree-clean");
+      const retainedCleanup = await waitFile(result, 120_000);
+      assert.equal(retainedCleanup.ok, true, JSON.stringify(retainedCleanup));
+      assert.equal(retainedCleanup.result.retainedDirectCleanup, true);
+      assert.equal(retainedCleanup.result.managerReloaded, true);
+      assert.equal(retainedCleanup.result.mergedBranchDeleted, true);
       if (process.env.PI_TUI_GOAL_ONLY === "1") return;
       await rm(result);
       await send("Root persistence fixture");

@@ -15,6 +15,7 @@ import {
 } from "./guidance.ts";
 import type { GuidanceRecord, GuidanceInput } from "./guidance.ts";
 import { readBinding, rebindGuidance } from "./guidance-binding.ts";
+import { processStartToken } from "../shared/process-identity.mjs";
 
 const input: GuidanceInput = {
   kind: "guidance",
@@ -405,10 +406,14 @@ test(
         }),
       /Human decision/,
     );
+    let middleAsked = false;
     await assert.rejects(
-      middle.broker.askHuman(guidanceTarget(middle.broker.list()[0]), async () => humanAnswer),
-      /top-level/,
+      middle.broker.askHuman(guidanceTarget(middle.broker.list()[0]), async () => {
+        middleAsked = true;
+        return humanAnswer;
+      }),
     );
+    assert.equal(middleAsked, false);
     let asked = 0;
     await top.broker.askHuman(guidanceTarget(escalated), async (value) => {
       asked++;
@@ -419,6 +424,72 @@ test(
     assert.equal(asked, 1);
   },
 );
+
+test("askHuman reports each refusal condition independently", async (t) => {
+  const messages = new Set<string>();
+  const cases: Array<{
+    name: string;
+    input: GuidanceInput;
+    upstream?: (value: GuidanceInput) => Promise<any>;
+  }> = [
+    {
+      name: "upstream session",
+      input,
+      upstream: async () => ({ kind: "guidance", guidance: "unused" }),
+    },
+    { name: "stale epoch", input: human },
+    { name: "wrong kind", input },
+    { name: "not pending", input: human },
+    { name: "stale revision", input: human },
+    { name: "no waiter", input: human },
+  ];
+
+  for (const [index, refusal] of cases.entries()) {
+    const { broker, notices } = await fixture(t, `ask-human-${index}`, refusal.upstream);
+    const waiting = requestGuidance(
+      broker.bind(identity(`ask-human-${index}`)),
+      "runtime",
+      refusal.input,
+    );
+    void waiting.catch(() => {});
+    const record = await notices.next();
+    let target = guidanceTarget(record);
+    switch (refusal.name) {
+      case "stale epoch": {
+        const stored = (broker as any).records[0] as GuidanceRecord;
+        stored.ownerRuntimeEpoch = "stale-runtime";
+        target = guidanceTarget(stored);
+        break;
+      }
+      case "not pending":
+        broker.cancel(record.requestId, "fixture cancellation");
+        target = guidanceTarget(broker.list()[0]);
+        break;
+      case "stale revision":
+        target.expectedRevision++;
+        break;
+      case "no waiter":
+        (broker as any).waiters.delete(record.requestId);
+        break;
+    }
+
+    let error: unknown,
+      asked = false;
+    try {
+      await broker.askHuman(target, async () => {
+        asked = true;
+        return humanAnswer;
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    assert.ok(error instanceof Error, `${refusal.name} must be refused`);
+    assert.equal(asked, false, `${refusal.name} must not invoke the human questionnaire`);
+    assert.equal(messages.has(error.message), false, `${refusal.name} needs its own error`);
+    messages.add(error.message);
+  }
+  assert.equal(messages.size, cases.length);
+});
 
 test("exact session/task/child/attempt/epochs/goal/request/revision fencing", async (t) => {
   const { broker, notices } = await fixture(t);
@@ -593,17 +664,27 @@ test(
           answer = resolve;
         }),
     );
+    let secondAsked = false;
     await assert.rejects(
-      broker.askHuman(guidanceTarget(record), async () => humanAnswer),
-      /already in flight/,
+      broker.askHuman(guidanceTarget(record), async () => {
+        secondAsked = true;
+        return humanAnswer;
+      }),
     );
+    assert.equal(secondAsked, false);
     answer(humanAnswer);
     await first;
     assert.equal((await waiting).kind, "human");
+    const settled = broker.list()[0];
+    let replayed = false;
     await assert.rejects(
-      broker.askHuman(guidanceTarget(record), async () => humanAnswer),
-      /pending waiter/,
+      broker.askHuman(guidanceTarget(record), async () => {
+        replayed = true;
+        return humanAnswer;
+      }),
     );
+    assert.equal(replayed, false);
+    assert.deepEqual(broker.list()[0].receipt, settled.receipt);
   },
 );
 
@@ -620,6 +701,31 @@ test(
   },
 );
 
+test("guidance refuses to replace an owner whose process identity is unknown", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-unknown-owner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let calls = 0;
+  const first = new GuidanceBroker("unknown-owner", root, undefined, undefined, undefined, {
+    processToken: () => (calls++ === 0 ? "12345" : "identity unavailable"),
+  });
+  const lockFile = (first as any).lockFile as string;
+  await first.close();
+  const prior = { pid: process.pid, token: "older-token" };
+  await writeFile(lockFile, JSON.stringify(prior), { mode: 0o600 });
+  calls = 0;
+  assert.throws(
+    () =>
+      new GuidanceBroker("unknown-owner", root, undefined, undefined, undefined, {
+        processToken: () => {
+          if (calls++ === 0) return "new-token";
+          throw new Error("identity unavailable");
+        },
+      }),
+    /identity is unreadable but its process may be live/,
+  );
+  assert.deepEqual(JSON.parse(await readFile(lockFile, "utf8")), prior);
+});
+
 test(
   "launch binding registry explicitly fences absent owner " +
     "instead of inheriting ancestor capability",
@@ -634,6 +740,42 @@ test(
     assert.equal(binding.scope.goalId, "goal-1");
   },
 );
+
+test("guidance broker runs using stubbed Darwin identity and path limit", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "guidance-darwin-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const notices = inbox();
+  const broker = new GuidanceBroker("darwin-owner", root, notices.notify, undefined, undefined, {
+    platform: "darwin",
+    processToken: (pid) =>
+      processStartToken(pid, {
+        platform: "darwin",
+        execFileSync(command, args, options) {
+          assert.equal(command, "ps");
+          assert.deepEqual(args, ["-o", "lstart=", "-p", String(pid)]);
+          assert.equal(options.env.TZ, "UTC");
+          return "Mon Jun  8 12:34:56 2026\n";
+        },
+        readFileSync() {
+          throw new Error("must not read procfs on Darwin");
+        },
+      }),
+  });
+  try {
+    await broker.start();
+    const binding = broker.bind(identity("darwin-owner"));
+    assert.ok(Buffer.byteLength(binding.socket) <= 103);
+    const waiting = requestGuidance(binding, "darwin-worker", input);
+    const record = await notices.next();
+    broker.reply(guidanceTarget(record), "darwin-reply", {
+      kind: "guidance",
+      guidance: "Use the existing parser.",
+    });
+    assert.deepEqual(await waiting, { kind: "guidance", guidance: "Use the existing parser." });
+  } finally {
+    await broker.close();
+  }
+});
 
 test("closing the owner while it is still starting rejects start instead of hanging", async (t) => {
   const settledWithin = (promise: Promise<unknown>, ms: number) =>

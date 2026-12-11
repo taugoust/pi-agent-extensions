@@ -1,36 +1,21 @@
-import { readFileSync, readlinkSync } from "node:fs";
-import { hostname } from "node:os";
+import {
+  processIdentityEnvironment,
+  processStartToken as readProcessStartToken,
+} from "./process-identity.mjs";
 import { step, type EvidenceState, type ProcessLiveness } from "./process-owner-evidence.ts";
 
 export function processStartToken(pid: number): string | undefined {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return `${pid}:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`;
+    const token = readProcessStartToken(pid);
+    const legacy = token.startsWith("linux-proc:") ? token.slice("linux-proc:".length) : token;
+    return `${pid}:${legacy}`;
   } catch {
     return undefined;
   }
 }
 
 export function processOwnerEnvironment() {
-  let machineId = "";
-  for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
-    try {
-      machineId = readFileSync(path, "utf8").trim();
-    } catch {}
-    if (machineId) break;
-  }
-  let bootId = "";
-  let pidNamespace = "";
-  try {
-    bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    pidNamespace = readlinkSync("/proc/self/ns/pid");
-  } catch {}
-  return {
-    hostname: hostname(),
-    machineId: machineId || (bootId ? `boot:${bootId}` : ""),
-    bootId,
-    pidNamespace,
-  };
+  return processIdentityEnvironment();
 }
 
 export function processOwnerIdentity() {

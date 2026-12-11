@@ -1,4 +1,4 @@
-const MAX_OBJECTIVE_LENGTH = 4_000;
+import { MAX_GOAL_OBJECTIVE_LENGTH } from "../../shared/goal-text-limits.ts";
 
 const REMOVED_QUEUE_COMMANDS = new Set([
   "add",
@@ -140,10 +140,10 @@ export function parseTokenBudget(value: string): number | undefined {
 export function validateObjective(objective: string): string | undefined {
   const trimmed = objective.trim();
   if (!trimmed) return "Usage: /goal <goal_to_complete>";
-  if (trimmed.length > MAX_OBJECTIVE_LENGTH) {
+  if (trimmed.length > MAX_GOAL_OBJECTIVE_LENGTH) {
     return (
-      `Goal objective is too long (${trimmed.length}/${MAX_OBJECTIVE_LENGTH} characters). ` +
-      `Put long instructions in a file and reference it from /goal instead.`
+      `Goal objective is too long (${trimmed.length}/${MAX_GOAL_OBJECTIVE_LENGTH} characters). ` +
+      `Keep it to one plain sentence. Put instructions in a goal_reference brief or tasks.`
     );
   }
   return undefined;

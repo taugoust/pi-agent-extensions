@@ -14,6 +14,10 @@ import {
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { validateRuntimePath } from "./runtime-path.ts";
+import {
+  processStartTokenAsync as readProcessStartToken,
+  type ProcessIdentityOptions,
+} from "../shared/process-identity.mjs";
 import type { JobPlacement } from "../shared/background-job.ts";
 import { promisify } from "node:util";
 import type { JobLaunch } from "./types.ts";
@@ -67,28 +71,11 @@ function procEntryGone(error: unknown): boolean {
   return process.platform === "linux" && (code === "ENOENT" || code === "ESRCH");
 }
 
-export async function processStartToken(pid: number): Promise<string> {
-  if (process.platform === "linux") {
-    const { readFile } = await import("node:fs/promises");
-    const text = await readFile(`/proc/${pid}/stat`, "utf8");
-    const close = text.lastIndexOf(")");
-    if (close < 0) throw new Error(`Cannot parse process identity for PID ${pid}`);
-    const fields = text
-      .slice(close + 2)
-      .trim()
-      .split(/\s+/);
-    const start = fields[19];
-    if (!start || !/^[0-9]+$/.test(start))
-      throw new Error(`Cannot parse process start time for PID ${pid}`);
-    return `linux-proc:${start}`;
-  }
-  const result = await execFileAsync("ps", ["-o", "lstart=", "-p", String(pid)], {
-    timeout: TMUX_TIMEOUT_MS,
-    maxBuffer: 4096,
-  });
-  const token = result.stdout.trim().replace(/\s+/g, " ");
-  if (!token) throw new Error(`Cannot read process start time for PID ${pid}`);
-  return `ps-lstart:${token}`;
+export async function processStartToken(
+  pid: number,
+  options?: ProcessIdentityOptions,
+): Promise<string> {
+  return readProcessStartToken(pid, options);
 }
 
 async function placementAt(

@@ -63,7 +63,7 @@ function option(name, fallback) {
 }
 
 const DEFAULT_SEED = "0x5eed";
-const ALL = ["files", "tui"];
+const ALL = ["files", "headless", "tui", "recovery-policy"];
 const adapters = option("--adapters", ALL.join(",")).split(",").filter(Boolean);
 const long = process.argv.includes("--long");
 const randomSeed = () => `0x${randomBytes(6).toString("hex")}`;
@@ -93,6 +93,14 @@ async function witnessTraces(seeds) {
 
 // One adapter's traces: random, scenarios, witnesses.
 async function tracesFor(name, adapter) {
+  if (adapter.scenarioOnly) {
+    const files = generateScenarios({
+      dir: join(tracesRoot, `${name}-scenario`),
+      match: adapter.scenarioOnly,
+    });
+    if (!files.length) throw new Error(`No focused scenario trace found for ${name}`);
+    return files;
+  }
   const scale = long ? 10 : 1;
   const traces = Number(option("--traces", (adapter.traces ?? 40) * scale));
   const maxSteps = Number(option("--steps", (adapter.maxSteps ?? 30) * (long ? 2 : 1)));

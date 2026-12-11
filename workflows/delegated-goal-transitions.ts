@@ -15,6 +15,10 @@ import {
 } from "./goal/prs.ts";
 import { validatePersistedRepositoryRoots } from "./goal/repositories.ts";
 import {
+  MAX_GOAL_OBJECTIVE_LENGTH,
+  MAX_SAVED_GOAL_BRIEF_LENGTH,
+} from "../shared/goal-text-limits.ts";
+import {
   createGoalRecord,
   goalControlFingerprint,
   isFinalGoalStatus,
@@ -99,6 +103,7 @@ const BASE_REQUEST_FIELDS = [
 const CREATE_REQUEST_FIELDS = [
   "expectedRegistryRevision",
   "objective",
+  "brief",
   "tokenBudget",
   "continuationLimits",
   "initialTasks",
@@ -106,10 +111,10 @@ const CREATE_REQUEST_FIELDS = [
   "repos",
 ];
 const ACTION_REQUEST_FIELDS = new Map<string, string[]>([
-  ["goals.edit", ["objective", "tokenBudget", "continuationLimits"]],
+  ["goals.edit", ["objective", "brief", "tokenBudget", "continuationLimits"]],
   ["goals.limits", ["tokenBudget", "continuationLimits"]],
   ["goals.add_task", ["text"]],
-  ["goals.tasks", ["taskEdits", "removeTaskIds", "repos"]],
+  ["goals.tasks", ["taskEdits", "removeTaskIds", "repos", "brief"]],
   ["goals.start", ["repos"]],
   ["goals.resume", ["repos"]],
   ["goals.pr", ["pr", "remove"]],
@@ -155,6 +160,7 @@ function goalRecord(entry: DelegatedGoalEntry) {
   return {
     id: entry.id,
     text: entry.text,
+    brief: entry.brief,
     status: entry.status,
     tasks: entry.tasks,
     tokensUsed: entry.tokensUsed,
@@ -194,6 +200,12 @@ function checklist(
     ...task,
     id: task.id!,
   }));
+}
+function savedGoalBrief(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
+    throw new Error(`Saved Goal brief must be at most ${MAX_SAVED_GOAL_BRIEF_LENGTH} characters`);
+  return value.trim() || undefined;
 }
 function objective(value: unknown, max: number) {
   if (typeof value !== "string" || !value.trim() || value.trim().length > max) {
@@ -265,7 +277,7 @@ export function createEntry(
   const record = createGoalRecord({
     id: consumeId(facts),
     activationId: consumeId(facts),
-    text: objective(r.objective, MAX_OBJECTIVE_LENGTH),
+    text: objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH),
     tokenBudget: budget(r.tokenBudget),
     baselineTokens: 0,
     now: facts.now,
@@ -281,11 +293,13 @@ export function createEntry(
   }));
   const limits =
     r.continuationLimits === undefined ? {} : { continuationLimits: copy(r.continuationLimits) };
+  const brief = savedGoalBrief(r.brief);
   const entry: DelegatedGoalEntry = {
     id: record.id,
     revision: 1,
     policyRevision: 1,
     text: record.text,
+    ...(brief === undefined ? {} : { brief }),
     status: record.status,
     tasks,
     child: null,
@@ -316,7 +330,12 @@ export function applyEntryAction(
   switch (r.action) {
     case "goals.edit":
       if (entry.status === "active") throw new Error("Pause goal before editing metadata");
-      entry.text = objective(r.objective, MAX_OBJECTIVE_LENGTH);
+      entry.text = objective(r.objective, MAX_GOAL_OBJECTIVE_LENGTH);
+      if (r.brief !== undefined) {
+        const brief = savedGoalBrief(r.brief);
+        if (brief === undefined) delete entry.brief;
+        else entry.brief = brief;
+      }
       if (r.tokenBudget !== undefined)
         entry.tokenBudget = r.tokenBudget === null ? null : budget(r.tokenBudget)!;
       if (r.continuationLimits !== undefined) entry.continuationLimits = copy(r.continuationLimits);
@@ -342,21 +361,32 @@ export function applyEntryAction(
       if (entry.tasks.length >= MAX_GOAL_TASKS) throw new Error("Goal task limit reached");
       entry.tasks = checklist(entry.tasks, [savedGoalTaskText(r.text)], facts);
       return;
-    case "goals.tasks":
+    case "goals.tasks": {
       if (entry.status === "active") throw new Error("Pause goal before editing tasks");
       if (r.repos !== undefined) {
         if (entry.child && JSON.stringify(entry.repos ?? []) !== JSON.stringify(r.repos))
           throw new Error("Repository scope is pinned to the retained child attempt");
         entry.repos = copy(r.repos);
       }
-      entry.tasks = mutateSavedGoalTasks(
-        entry.tasks,
-        r.taskEdits ?? [],
-        r.removeTaskIds ?? [],
-        () => consumeId(facts),
-      );
-      pruneGoalDependencies(entry.planning, entry.tasks);
+      const taskChanges = Boolean(r.taskEdits?.length || r.removeTaskIds?.length);
+      if (r.brief === undefined && !taskChanges && r.repos === undefined)
+        throw new Error("Saved Goal update must change its brief, repositories or tasks");
+      if (r.brief !== undefined) {
+        const brief = savedGoalBrief(r.brief);
+        if (brief === undefined) delete entry.brief;
+        else entry.brief = brief;
+      }
+      if (taskChanges) {
+        entry.tasks = mutateSavedGoalTasks(
+          entry.tasks,
+          r.taskEdits ?? [],
+          r.removeTaskIds ?? [],
+          () => consumeId(facts),
+        );
+        pruneGoalDependencies(entry.planning, entry.tasks);
+      }
       return;
+    }
     default:
       throw new Error("Unknown pure delegated goal action");
   }
@@ -455,6 +485,11 @@ function validateEntry(e: DelegatedGoalEntry, ids: Set<string>, childTasks: Set<
     throw new Error("Invalid goal policy revision");
   ids.add(e.id);
   objective(e.text, MAX_OBJECTIVE_LENGTH);
+  if (
+    e.brief !== undefined &&
+    (typeof e.brief !== "string" || e.brief.length > MAX_SAVED_GOAL_BRIEF_LENGTH)
+  )
+    throw new Error("Invalid saved Goal brief");
   if (!GOAL_STATUSES.includes(e.status)) throw new Error("Invalid delegated status");
   budget(e.tokenBudget === null ? undefined : e.tokenBudget);
   validateGoalLimitOverrides(e.continuationLimits);

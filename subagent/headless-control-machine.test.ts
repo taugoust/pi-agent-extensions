@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { initial, step, type Event, type State } from "./headless-control-machine.ts";
+import {
+  initial,
+  step,
+  worktreePolicy,
+  type Event,
+  type State,
+} from "./headless-control-machine.ts";
 
 function decision(state: State, event: Event) {
   const before = structuredClone(state);
@@ -669,20 +675,39 @@ test("reap decisions cover active groups, absent manifests, worktrees, and termi
     { status: "pending" },
   ])
     assert.equal(decision(initial(), { ...unlaunched, ...change }).decision, "manifest-required");
+  const ownedRoot = {
+    type: "reconcile-worktrees" as const,
+    configured: false,
+    requested: false,
+    hasOwnWorktree: true,
+    borrowedWorktree: false,
+    superseded: false,
+  };
   assert.equal(
-    decision(initial(), { type: "reconcile-worktrees", configured: false, requested: false })
-      .decision,
+    decision(initial(), { ...ownedRoot, hasOwnWorktree: false }).decision,
     "skip-worktree-cleanup",
   );
   assert.equal(
-    decision(initial(), { type: "reconcile-worktrees", configured: true, requested: false })
-      .decision,
+    decision(initial(), { ...ownedRoot, configured: true }).decision,
     "reconcile-worktrees",
   );
+  assert.equal(decision(initial(), ownedRoot).decision, "reconcile-worktrees");
+  assert.deepEqual(worktreePolicy(ownedRoot), { cleanup: true, mergedRootPolicy: true });
   assert.equal(
-    decision(initial(), { type: "reconcile-worktrees", configured: false, requested: true })
-      .decision,
+    decision(initial(), { ...ownedRoot, borrowedWorktree: true, configured: true }).decision,
+    "reconcile-worktrees",
+  );
+  assert.deepEqual(worktreePolicy({ ...ownedRoot, borrowedWorktree: true, configured: true }), {
+    cleanup: true,
+    mergedRootPolicy: false,
+  });
+  assert.equal(
+    decision(initial(), { ...ownedRoot, borrowedWorktree: true, requested: true }).decision,
     "reconcile-borrowed-worktree",
+  );
+  assert.equal(
+    decision(initial(), { ...ownedRoot, superseded: true, configured: true }).decision,
+    "skip-worktree-cleanup",
   );
   assert.equal(
     decision(initial(), { type: "worktree-idle", status: "running" }).decision,

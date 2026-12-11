@@ -82,7 +82,7 @@ module state {
   //   Removing   git worktree remove is in progress under the record lock
   //   Removed    the checkout is gone. The branch may still exist
   //   Forgotten  the registry record is deleted. Final
-  type TreePhase = NoTree | Preparing | Ready | Removing | Removed | Forgotten
+  type TreePhase = NoTree | Preparing | Ready | Removing | Removed | Forgotten | Retained
 
   // A record lock names the parent epoch that holds it, so a later epoch can prove it stale.
   type Lock = Free | HeldBy(int)
@@ -131,6 +131,8 @@ module state {
     // The coordinator attempt this Goal runs in, or 0.
     recorded: int,
     intent: Intent,
+    // Scenario witness for a positively observed launch-preflight rejection. Not production state.
+    preflightNoEffect: bool,
     // The parent epoch that wrote the intent. Only that epoch can still be launching it.
     intentEpoch: int,
     // Completed by the user from the Work tab, skipping the gates.
@@ -191,7 +193,7 @@ module state {
     prs: PRS.mapBy(_ => { state: PrNone, head: 0, green: false }),
     goal: {
       status: GoalNone, waiting: false, activation: 0, tasksDone: false, prs: Set(),
-      recorded: 0, intent: NoIntent, intentEpoch: 0, override: false,
+      recorded: 0, intent: NoIntent, preflightNoEffect: false, intentEpoch: 0, override: false,
     },
     jobs: JOBS.mapBy(_ => emptyJob),
     watches: JOBS.mapBy(_ => { phase: NoWatch, scanned: 0 }),

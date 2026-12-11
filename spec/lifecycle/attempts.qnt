@@ -70,7 +70,7 @@ module attempts {
       not(hasLiveAttempt(s, t)),
       n <= MAX_ATTEMPT,
       treeAvailable(s, t, o),
-      if (isCoordinator(t)) intentFor(s, n) else true,
+      if (isCoordinator(t)) intentFor(s, n) and not(s.goal.preflightNoEffect) else true,
     }
   }
 

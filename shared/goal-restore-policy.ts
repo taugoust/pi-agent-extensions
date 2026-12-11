@@ -1,4 +1,5 @@
 import type { GoalRecord, GoalStatus } from "./goal-model.ts";
+import { MAX_SAVED_GOAL_BRIEF_LENGTH } from "./goal-text-limits.ts";
 import {
   validateGoalLimitOverrides,
   type GoalContinuationLimits,
@@ -95,6 +96,7 @@ export type Event =
   | {
       type: "stop-cause";
       stopReason?: string;
+      parentInterrupt?: boolean;
       errorMessage?: string;
       retryable: boolean;
       usageLimited: boolean;
@@ -373,6 +375,8 @@ function isStoredGoal(value: unknown): value is LegacyStoredGoal {
   return (
     typeof value.id === "string" &&
     Boolean(value.id) &&
+    (value.brief === undefined ||
+      (typeof value.brief === "string" && value.brief.length <= MAX_SAVED_GOAL_BRIEF_LENGTH)) &&
     value.id === value.id.trim() &&
     validObjective(value.text) &&
     [
@@ -480,7 +484,8 @@ function startupRestore(event: StartupRestoreEvent): StartupRestoreDecision {
 }
 
 function stopCause(event: Extract<Event, { type: "stop-cause" }>): StopCauseResult {
-  if (event.stopReason === "aborted") return { action: "pause", status: "paused" };
+  if (event.stopReason === "aborted")
+    return event.parentInterrupt ? { action: "continue" } : { action: "pause", status: "paused" };
   if (event.stopReason !== "error") return { action: "continue" };
   if (event.retryable) {
     return {

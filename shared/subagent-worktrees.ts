@@ -954,6 +954,36 @@ async function validateReusableWorktree(record: OwnedWorktree, cwd: string, sign
   )
     throw new Error("Retained worktree branch/path identity changed");
 }
+
+/** Prove that a Goal's retained integration checkout is its own exact harness worktree. */
+export async function verifyOwnedIntegrationWorktree(
+  owner: string,
+  expected: WorktreeIdentity,
+  info: WorktreeInfo,
+): Promise<OwnedWorktree> {
+  if (
+    info.borrowed === true ||
+    !info.identity ||
+    !sameWorktreeIdentity(info.identity, expected) ||
+    expected.ownerSessionId !== owner
+  )
+    throw new Error("Retained Goal checkout is not owned by its coordinator");
+  const record = (await ownedWorktrees(owner)).find(
+    (candidate) => candidate.taskId === expected.taskId,
+  );
+  if (
+    !record ||
+    record.ownerSessionId !== owner ||
+    record.childId !== expected.childId ||
+    record.path !== info.path ||
+    record.branch !== info.branch ||
+    record.baseCommit !== info.baseCommit
+  )
+    throw new Error("Retained Goal worktree registry identity changed");
+  await validateReusableWorktree(record, record.cwd);
+  return record;
+}
+
 /** A supervisor may lend its own launch checkout, but not a sibling's active checkout. */
 function supervisingAttachments(
   record: OwnedWorktree,
@@ -991,6 +1021,7 @@ async function borrowWorktree(
   supervision?: WorkerWorktreeContext,
   previousChildId?: string,
   activity?: WorktreeReuseActivity,
+  onEffect?: () => void,
 ) {
   await serialized(identity.ownerSessionId, identity.taskId, async () => {
     const record = (await ownedWorktrees(identity.ownerSessionId)).find(
@@ -1030,6 +1061,7 @@ async function borrowWorktree(
     };
     if (!prior && borrowers.length >= 32)
       throw new Error("Worktree attachment history is full. Owner review required");
+    onEffect?.();
     await save(
       transition(retained(record), {
         type: "borrow",
@@ -1059,6 +1091,7 @@ export async function provisionWorktrees(
   supervision?: WorkerWorktreeContext,
   previousChildId?: string,
   activity?: WorktreeReuseActivity,
+  onEffect?: () => void,
 ) {
   try {
     await provision(
@@ -1070,10 +1103,18 @@ export async function provisionWorktrees(
       supervision,
       previousChildId,
       activity,
+      onEffect,
     );
   } catch (error) {
+    const records = await ownedWorktrees(owner);
     for (const child of children)
-      if (child.spec.worktree) await releaseWorktree(owner, child.taskId, child.childId);
+      if (
+        child.spec.worktree &&
+        records.some((record) => record.taskId === child.taskId && record.childId === child.childId)
+      ) {
+        onEffect?.();
+        await releaseWorktree(owner, child.taskId, child.childId);
+      }
     throw error;
   }
 }
@@ -1086,6 +1127,7 @@ async function provision(
   supervision?: WorkerWorktreeContext,
   previousChildId?: string,
   activity?: WorktreeReuseActivity,
+  onEffect?: () => void,
 ) {
   const requested = children.filter(
     (child) => child.spec.worktree !== undefined && child.spec.worktree !== false,
@@ -1100,6 +1142,7 @@ async function provision(
       supervision,
       previousChildId,
       activity,
+      onEffect,
     );
   const allocationKeys: string[] = [];
   const settings = await loadWorktreeSettings();
@@ -1165,6 +1208,7 @@ async function provision(
       previousChildId,
       activity,
       settings,
+      onEffect,
     );
   });
 }
@@ -1178,6 +1222,7 @@ async function provisionUnlocked(
   previousChildId?: string,
   activity?: WorktreeReuseActivity,
   settingsSnapshot?: Awaited<ReturnType<typeof loadWorktreeSettings>>,
+  onEffect?: () => void,
 ) {
   const requested = children.filter(
     (child) => child.spec.worktree !== undefined && child.spec.worktree !== false,
@@ -1195,6 +1240,7 @@ async function provisionUnlocked(
           supervision,
           previousChildId,
           activity,
+          onEffect,
         );
         continue;
       }
@@ -1237,6 +1283,7 @@ async function provisionUnlocked(
         if (!list.some((row) => row.path === record.path && row.branch === record.branch))
           throw new Error("Retained worktree moved or was removed");
         if (signal?.aborted || !current()) throw new Error("Worktree resume context changed");
+        onEffect?.();
         await save(
           transition(retained(record), {
             type: "resume",
@@ -1284,6 +1331,7 @@ async function provisionUnlocked(
           supervision,
           undefined,
           activity,
+          onEffect,
         );
         continue;
       }
@@ -1453,6 +1501,7 @@ async function provisionUnlocked(
           contextCurrent: !signal?.aborted && current(),
           sourceUnchanged: true,
         });
+        onEffect?.();
         await save(plan.machine.record!);
         created.push(record);
         if (signal?.aborted || !current()) throw new Error("Worktree launch context changed");

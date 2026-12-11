@@ -40,7 +40,10 @@
   {
     "name": "commit a launch whose coordinator died",
     "file": "goals.qnt",
-    "find": ["      s.up and phaseOf(s, (\"t1\", n)) == Running and att(s, (\"t1\", n)).proc"],
+    "find": [
+      "      s.up and s.goal.intentEpoch == s.epoch and phaseOf(s, (\"t1\", n)) == Running",
+      "        and att(s, (\"t1\", n)).proc"
+    ],
     "replace": ["      s.up and phaseOf(s, (\"t1\", n)) == Running"],
     "invariant": "recoverable",
     "test": "launchDiesAcrossRestartTest"
@@ -170,7 +173,30 @@
     "file": "recovery.qnt",
     "find": ["    if (canTakeOver(x, w)) doTakeOver(x, w)", "    else if"],
     "replace": ["    if (false) x", "    else if"],
-    "invariant": "recoverable",
-    "step": "treeStep"
+    "test": "staleLockUserRecoveryTest",
+    "testFile": "tlc/recovery-scenarios.qnt",
+    "main": "recovery_scenarios"
+  },
+  {
+    "name": "dead-worker inventory accepts unknown owner identity",
+    "file": "jobCleanupGuards.qnt",
+    "find": [
+      "  pure def inventoryAllows(owners: Set[Owner]): bool =",
+      "    owners.forall(owner => owner == OwnerDead)"
+    ],
+    "replace": [
+      "  pure def inventoryAllows(owners: Set[Owner]): bool =",
+      "    owners.forall(owner => owner != OwnerLive)"
+    ],
+    "test": "unknownIdentityRefusesInventoryTest",
+    "testFile": "jobCleanupGuards.qnt"
+  },
+  {
+    "name": "locked job cleanup accepts unknown owner identity",
+    "file": "jobCleanupGuards.qnt",
+    "find": ["  pure def lockedCancelAllows(owner: Owner): bool = owner == OwnerDead"],
+    "replace": ["  pure def lockedCancelAllows(owner: Owner): bool = owner != OwnerLive"],
+    "test": "lockedRecheckRequiresPositiveDeathTest",
+    "testFile": "jobCleanupGuards.qnt"
   }
 ]

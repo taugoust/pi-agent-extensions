@@ -152,6 +152,10 @@ async function build(root) {
   for (const file of fs.readdirSync(jobDir))
     if (/\.(mjs|py)$/.test(file) && !/\.test\./.test(file))
       fs.copyFileSync(join(jobDir, file), join(out, "background-job", file));
+  fs.copyFileSync(
+    join(repo, "shared", "process-identity.mjs"),
+    join(out, "shared", "process-identity.mjs"),
+  );
   const defaults = join(out, "shared", "extension-defaults.js");
   if (fs.existsSync(defaults)) {
     const text = fs.readFileSync(defaults, "utf8");
@@ -1091,6 +1095,48 @@ function mask(masks, mismatch) {
   return true;
 }
 
+function cleanupGuardMismatches(modules) {
+  const record = {
+    metadata: {
+      id: "j1",
+      sessionId: "worker",
+      ownerPid: 42,
+      ownerToken: "owner-start-token",
+    },
+    status: "completed",
+    result: { status: "completed" },
+  };
+  const mismatches = [];
+  for (const owner of ["live", "absent", "unknown", "dead"]) {
+    const result = modules.cleanup.step(modules.cleanup.initial("session", "worker"), {
+      type: "inventory",
+      mode: "dead",
+      records: [record],
+      owners: { j1: owner },
+    });
+    const expected = owner === "dead";
+    if (result.accepted !== expected)
+      mismatches.push({ rule: "dead-cleanup-inventory-owner-proof", detail: { owner } });
+  }
+  const preflight = modules.cleanup.step(modules.cleanup.initial("session", "worker"), {
+    type: "inventory",
+    mode: "dead",
+    records: [record],
+    owners: { j1: "dead" },
+  });
+  for (const owner of ["live", "absent", "unknown", "dead"]) {
+    const result = modules.cleanup.step(preflight.state, {
+      type: "dead-record",
+      record,
+      owner,
+    });
+    const expected = owner === "dead";
+    if (result.accepted !== expected)
+      mismatches.push({ rule: "dead-cleanup-locked-owner-proof", detail: { owner } });
+  }
+  return mismatches;
+}
+
 export async function replay(steps, context, options = {}) {
   const known = options.known ?? new Set();
   const masks = { jobs: new Set(), notified: new Set(), watches: new Set() };
@@ -1102,6 +1148,18 @@ export async function replay(steps, context, options = {}) {
   t.leftAfterReap = new Set();
   const mismatches = [];
   const covered = new Set();
+  if (!context.cleanupGuardChecked) {
+    context.cleanupGuardChecked = true;
+    mismatches.push(
+      ...cleanupGuardMismatches(context.modules).map((mismatch) => ({
+        ...mismatch,
+        step: 0,
+        move: "workerCleanup",
+      })),
+    );
+    covered.add("workerCleanupInventoryProof");
+    covered.add("workerCleanupLockedProof");
+  }
   let lastStep = 0;
   try {
     await startInstance(t, "Root");

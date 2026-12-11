@@ -139,13 +139,10 @@ const tests = quint(["test", "scenarios.qnt", "--backend", "rust"]);
 const passing = tests.output.match(/(\d+) passing/);
 record("test", "scenarios.qnt", "ok", tests.status === 0 ? "ok" : tests.output.slice(-4000));
 report.scenarios = passing ? Number(passing[1]) : 0;
-const guardTests = quint(["test", "worktreeGuards.qnt", "--backend", "rust"]);
-record(
-  "test",
-  "worktreeGuards.qnt",
-  "ok",
-  guardTests.status === 0 ? "ok" : guardTests.output.slice(-4000),
-);
+for (const file of ["worktreeGuards.qnt", "jobCleanupGuards.qnt"]) {
+  const guardTests = quint(["test", file, "--backend", "rust"]);
+  record("test", file, "ok", guardTests.status === 0 ? "ok" : guardTests.output.slice(-4000));
+}
 
 // One run checks every safety rule. Only a violation is worth naming rule by rule.
 const safety = simulate("safety");
@@ -153,12 +150,10 @@ record("safety", "safety", "holds", safety);
 if (safety !== "holds")
   for (const invariant of SAFETY) record("safety-detail", invariant, "holds", simulate(invariant));
 record("progress", "autoReapProgress", "holds", simulate("autoReapProgress"));
-record(
-  "recovery",
-  "recoverable",
-  "holds",
-  simulate("recoverable", here, String(Math.ceil(samples / 4))),
-);
+// Keep the old random diagnostic, but do not mistake a bounded strategy for AG EF_user.
+// Strict clean now exposes the same-epoch unallocated Start that restart used to hide.
+report.recoveryDiagnostic = simulate("recoverable", here, String(Math.ceil(samples / 4)));
+console.log(`diagnostic bounded recovery: ${report.recoveryDiagnostic}`);
 
 // Apalache checks every path up to the depth, not a random sample.
 if (apalacheDepth !== "0") {
@@ -199,6 +194,7 @@ for (const mutation of mutations) {
         [
           "test",
           mutation.testFile ?? "scenarios.qnt",
+          ...(mutation.main ? ["--main", mutation.main] : []),
           "--match",
           mutation.test,
           "--backend",

@@ -12,19 +12,22 @@ is who owns what, which moves are allowed, and what must always be true.
 
 ## Files
 
-| File             | What it holds                                                                                       |
-| ---------------- | --------------------------------------------------------------------------------------------------- |
-| `state.qnt`      | Types and the whole state in one record                                                             |
-| `queries.qnt`    | The derived questions. Is it current, can it be controlled, did its Goal leave it, can it be reaped |
-| `attempts.qnt`   | The attempt state machine                                                                           |
-| `goals.qnt`      | The saved Goal and its coordinator                                                                  |
-| `worktrees.qnt`  | Worktrees, branches and PRs                                                                         |
-| `jobs.qnt`       | Background jobs, watches and their notifications                                                    |
-| `recovery.qnt`   | The recovery procedure, as a pure function                                                          |
-| `lifecycle.qnt`  | The state variable, every move, the safety rules and the witnesses                                  |
-| `scenarios.qnt`  | Step-by-step stories, including one for each bug found while writing the model                      |
-| `mutations.json` | Broken guards the checks must catch                                                                 |
-| `check.mjs`      | Runs all checks                                                                                     |
+| File                   | What it holds                                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `state.qnt`            | Types and the whole state in one record                                                             |
+| `queries.qnt`          | The derived questions. Is it current, can it be controlled, did its Goal leave it, can it be reaped |
+| `attempts.qnt`         | The attempt state machine                                                                           |
+| `goals.qnt`            | The saved Goal and its coordinator                                                                  |
+| `worktrees.qnt`        | Worktrees, branches and PRs                                                                         |
+| `jobs.qnt`             | Background jobs, watches and their notifications                                                    |
+| `jobCleanupGuards.qnt` | Positive-death guards for worker-owned job cleanup                                                  |
+| `recovery.qnt`         | A bounded recovery strategy and the strict clean predicate                                          |
+| `userControls.qnt`     | Reference-only forced stop and audited release of retained work                                     |
+| `tlc/`                 | Generated TLA+, exhaustive finite user recovery, temporal checks and checker tests                  |
+| `lifecycle.qnt`        | The state variable, every move, the safety rules and the witnesses                                  |
+| `scenarios.qnt`        | Step-by-step stories, including one for each bug found while writing the model                      |
+| `mutations.json`       | Broken guards the checks must catch                                                                 |
+| `check.mjs`            | Runs all checks                                                                                     |
 
 Every move is a pair of pure functions, `canX` (the guard) and `doX` (the effect). The refactor can
 mirror them one to one as a pure reducer with guard functions.
@@ -110,14 +113,15 @@ left can be reaped.
 
 ## Worktrees
 
-| Phase     | Meaning                                                |
-| --------- | ------------------------------------------------------ |
-| NoTree    | Nothing exists                                         |
-| Preparing | `git worktree add` is running under the record lock    |
-| Ready     | The checkout exists                                    |
-| Removing  | `git worktree remove` is running under the record lock |
-| Removed   | The checkout is gone. The branch may stay              |
-| Forgotten | The registry record is deleted                         |
+| Phase     | Meaning                                                            |
+| --------- | ------------------------------------------------------------------ |
+| NoTree    | Nothing exists                                                     |
+| Preparing | `git worktree add` is running under the record lock                |
+| Ready     | The checkout exists                                                |
+| Removing  | `git worktree remove` is running under the record lock             |
+| Removed   | The checkout is gone. The branch may stay                          |
+| Forgotten | The registry record is deleted                                     |
+| Retained  | Files or branch kept for the user, ownership released and reported |
 
 - A lock names the epoch that took it. A later epoch may take over a stale lock.
 - Preparation finishes only for an attempt that still waits for it. Otherwise it rolls back.
@@ -135,7 +139,8 @@ left can be reaped.
 - A completion reaches the owner exactly once. The flag lives with the job, not with one session
   branch.
 - A watch completes only after its job ended and every line was scanned. Reaping a job drains and
-  completes its watch.
+  completes its watch in this reference abstraction. The exhaustive protocol envelope separately
+  models explicit watch stopping, which does not imply unread log data was consumed.
 
 ## Requests
 
@@ -187,10 +192,27 @@ separately.
 | `jobsHaveOwners`         | No running job outlives the worker that owns it                    |
 | `watchesDrained`         | A finished watch read the whole log                                |
 
-**Recovery.** `recoverable` runs the recovery procedure from every reached state and expects a clean
-state. Clean means nothing runs, nothing is half done and no lock is held. A stopped coordinator its
-Goal still records may stay, so the Goal can resume. This is the property that the harness never
-gets stuck in a state that only force can clear.
+**Recovery.** [`tlc/`](tlc/README.md) checks **AG EF_user strictClean** on exhaustive finite
+scenario slices, not random bounded recovery traces. Recovery uses user commands and fair completion
+of their initiated protocols, assuming responsive workers, watch runners and owner-host watch
+supervisors stay responsive during recovery. It does not assume fair user actions or spontaneous
+settlement. Clean excludes stopped Goal-held coordinators, intents, locks, unreaped jobs and owned
+tree leftovers. Dirty or unmerged retained work is released to the user and reported, not deleted.
+Independent `tlx -tlc` and Java TLC graphs and temporal verdicts must agree. Known main failures are
+listed exactly, while a separately labelled reference proposal must pass. Both the bounded regular
+check (slices 0–4 and 6–12, all nine plants) and the opt-in deep package (slice 5) are required for
+full finite coverage. The deep package is outside default flake checks; scheduling belongs to the
+parent. The slices, fairness, plants and limits are documented there.
+
+The Goal/watch configuration starts from a guarded reachable terminal-Goal seed. Watch combined with
+paused, non-terminal Goal prefixes is not explored.
+[#630](https://github.com/taugoust/pi-agent-extensions/issues/630) tracks the Resume, fresh-worker
+and session-inheritance model needed to cover those prefixes without false orphan traps.
+
+The Quint `recoverable` check remains a bounded strategy diagnostic only. It no longer silently
+restarts a live parent to hide a same-epoch unallocated intent. Its known failure is not a proof
+that all recovery is impossible, just as a successful bounded strategy was never an exhaustive
+proof.
 
 **Witnesses.** Each `w_` invariant must be violated by some run. That proves the state is reachable.
 Deeper states are reached by the scenarios instead.
@@ -209,13 +231,14 @@ All runs use a fixed seed, so a failure reproduces.
 which records each move and the values it picked. An adapter per area performs the same moves on the
 real code and compares the real state with the model after every step.
 
-| Adapter     | Real code it drives                                           |
-| ----------- | ------------------------------------------------------------- |
-| `worktrees` | the worktree registry, reap and completion, on real git repos |
-| `goals`     | the saved Goal registry, with a scripted executor             |
-| `jobs`      | the background job store, manager and watch runner            |
-| `attempts`  | a real subagent manager with the test provider                |
-| `auto-reap` | the native lifecycle reducer decision against model scenarios |
+| Adapter       | Real code it drives                                           |
+| ------------- | ------------------------------------------------------------- |
+| `worktrees`   | the worktree registry, reap and completion, on real git repos |
+| `goals`       | the saved Goal registry, with a scripted executor             |
+| `jobs`        | the background job store, manager and watch runner            |
+| `job-cleanup` | the worker job cleanup reducer's inventory and locked recheck |
+| `attempts`    | a real subagent manager with the test provider                |
+| `auto-reap`   | the native lifecycle reducer decision against model scenarios |
 
 A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
 issue that explains it, or with `bug` for a bug that has no issue yet, or with `design` for a
@@ -235,9 +258,11 @@ intent that outlived a parent restart. The scenarios add deep stories.
 
 Some checks look past the model state. The worktrees adapter gives a second Pi session a worktree
 under the same task and child ids as `t1`, which nothing may touch, and checks that no record lock
-outlives its holder. The jobs adapter counts the completions each job delivered. It also queues the
-same completion in two Pis before either saves it and checks for one delivery. It checks a restored
-Pi with a delayed producer poll too.
+outlives its holder. The jobs adapter counts the completions each job delivered. The `job-cleanup`
+adapter compares tri-state owner evidence at inventory and locked per-record recheck, including
+absent and unreadable identities. The jobs adapter also queues the same completion in two Pis before
+either saves it and checks for one delivery. It checks a restored Pi with a delayed producer poll
+too.
 
 ```sh
 nix run .#spec -- lifecycle --diff
@@ -280,11 +305,12 @@ comparing status and outcome. A fresh report that stays cancelled is still a mis
 difference. The freshness regression tests run with
 `node --test spec/lifecycle/diff/attempts/settlement.test.mjs`.
 
-Before this round the tests caught 8 of the first 19 bugs. They now catch 18 of 19. The one they
-miss, `completion-redelivered`, drops the jobs extension's own notified check. Quiet state keeps a
-receipt for each delivered completion in the session and drops a second copy
-(`shared/quiet-state.ts:1818`), so the agent still sees the completion once. Catching it would mean
-counting the poll's enqueue calls instead of what reaches the agent.
+The frozen original differential baseline caught 21 of its 22 plants. Mainline additions have since
+expanded `diff/planted.json` to 27 plants. The original expected miss, `completion-redelivered`,
+drops the jobs extension's own notified check. Quiet state keeps a receipt for each delivered
+completion in the session and drops a second copy (`shared/quiet-state.ts:1818`), so the agent still
+sees the completion once. Catching it would mean counting the poll's enqueue calls instead of what
+reaches the agent.
 
 ## Running it by hand
 
@@ -327,7 +353,8 @@ preparation finishes only for a still pending attempt.
 
 ## Limits
 
-- Random simulation and bounded Apalache runs are not proofs. They check what they reach.
+- Random simulation and bounded Apalache runs are not proofs. They check what they reach. The TLC
+  checks exhaust finite slices, not the whole unbounded product. See `tlc/README.md`.
 - The model has no time. Grace periods, timeouts and polling are just moves that may or may not
   happen.
 - One Goal, one coordinator chain and one PR. A session's own Goal is the same machine without a

@@ -1,5 +1,6 @@
 import type { TuiWorkerRequest, TuiWorkerResponse } from "../shared/tui-worker-protocol.ts";
 import type { WorkerState } from "./tui-worker-store.ts";
+import { step as stepParentInterrupt } from "../shared/worker-interrupt-machine.ts";
 import { stepContinuationBudget } from "./continuation-budget-machine.ts";
 import {
   step as stepInteractions,
@@ -28,6 +29,7 @@ export type WorkerTurnControl = {
   activityGeneration: number;
   runningGeneration: number;
   compactedPromptGeneration?: number;
+  parentInterruptGeneration?: number;
   preparingReap: boolean;
   reapInterrupted: boolean;
 };
@@ -39,6 +41,7 @@ export function initialWorkerTurnControl(): WorkerTurnControl {
     failed: false,
     activityGeneration: 0,
     runningGeneration: 0,
+    parentInterruptGeneration: undefined,
     preparingReap: false,
     reapInterrupted: false,
   };
@@ -116,6 +119,13 @@ export type WorkerTurnEvent =
   | { type: "outcome"; artifact: string }
   | { type: "prompt-reserve" }
   | { type: "interrupt-check"; generation: number; canRun: boolean }
+  | { type: "interrupt-generation"; generation: number }
+  | {
+      type: "parent-interrupt";
+      action: "mark" | "consume" | "clear";
+      generation: number;
+      goalAssigned: boolean;
+    }
   | {
       type: "interrupt-result";
       request: TuiWorkerRequest;
@@ -195,6 +205,7 @@ export type WorkerTurnResult = {
   accepted: boolean;
   state: WorkerTurnState;
   effects: WorkerTurnEffect[];
+  parentInterrupt?: boolean;
   code?: string;
   reason?: string;
 };
@@ -625,6 +636,45 @@ export function stepWorkerTurn(state: WorkerTurnState, event: WorkerTurnEvent): 
       });
     case "prompt-reserve":
       return done({ ...d, active: true, phase: "running" });
+    case "interrupt-generation": {
+      const marker = stepParentInterrupt(
+        { runningGeneration: c.runningGeneration, markerGeneration: c.parentInterruptGeneration },
+        { type: "generation", generation: event.generation },
+      );
+      return marker.accepted
+        ? done(d, {
+            ...c,
+            runningGeneration: marker.state.runningGeneration,
+            parentInterruptGeneration: marker.state.markerGeneration,
+          })
+        : reject("invalid", "Invalid worker turn generation");
+    }
+    case "parent-interrupt": {
+      const markerState = {
+        runningGeneration: c.runningGeneration,
+        markerGeneration: c.parentInterruptGeneration,
+      };
+      const marker =
+        event.action === "mark"
+          ? stepParentInterrupt(markerState, {
+              type: "mark",
+              generation: event.generation,
+              goalAssigned: event.goalAssigned,
+              available: !workerTurnSealed(state) && !c.cancelInProgress && !c.preparingReap,
+            })
+          : stepParentInterrupt(markerState, {
+              type: event.action,
+              generation: event.generation,
+              goalAssigned: event.goalAssigned,
+            });
+      return {
+        ...done(d, {
+          ...c,
+          parentInterruptGeneration: marker.state.markerGeneration,
+        }),
+        parentInterrupt: event.action === "clear" ? false : marker.matched,
+      };
+    }
     case "interrupt-check":
       if (workerTurnSealed(state))
         return reject("interrupt_incomplete", "Worker closed during interrupt");

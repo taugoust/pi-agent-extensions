@@ -14,6 +14,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { atomicPrivateJson, privateDirectory, readPrivateJson } from "./tui-worker-store.ts";
 import { validInteractionInput, validInteractionAnswer } from "../shared/task-interactions.ts";
+import {
+  processStartToken as readProcessStartToken,
+  sameProcessStartTokenFamily,
+} from "../shared/process-identity.mjs";
 import type { TaskInteractionInput, TaskInteractionAnswer } from "../shared/foreground-tasks.ts";
 
 export const GUIDANCE_HISTORY_CUSTOM = "coordinator-guidance-history-v1";
@@ -77,8 +81,11 @@ const scopeKeys = [
   "goalId",
 ] as const;
 const nonce = () => randomBytes(16).toString("hex");
-// Linux sun_path holds 108 bytes including the trailing NUL.
-const SOCKET_PATH_LIMIT = 107;
+function guidanceProcessToken(pid: number): string {
+  const token = readProcessStartToken(pid);
+  return token.startsWith("linux-proc:") ? token.slice("linux-proc:".length) : token;
+}
+// Unix socket path capacities include a trailing NUL.
 const SOCKET_DIRECTORY_PREFIX = "pi-guidance-";
 const socketPathFor = (base: string) =>
   join(base, `${SOCKET_DIRECTORY_PREFIX}XXXXXX`, "owner.sock");
@@ -88,9 +95,10 @@ function socketBases(): string[] {
   return [...new Set(bases.filter((base): base is string => !!base && isAbsolute(base)))];
 }
 /** The first base whose socket path fits the Unix socket limit. */
-function socketBase(): string {
+function socketBase(platform = process.platform): string {
   const bases = socketBases();
-  const fits = bases.find((base) => Buffer.byteLength(socketPathFor(base)) <= SOCKET_PATH_LIMIT);
+  const pathLimit = platform === "darwin" ? 103 : 107;
+  const fits = bases.find((base) => Buffer.byteLength(socketPathFor(base)) <= pathLimit);
   if (fits) return fits;
   throw new Error(
     `Guidance socket path is too long in ${bases.join(", ")}.\n` +
@@ -233,6 +241,10 @@ export class GuidanceBroker {
     private notify: (record: GuidanceRecord) => void = () => {},
     private upstream?: GuidanceUpstream,
     private history?: GuidanceHistory,
+    private identityOptions: {
+      platform?: string;
+      processToken?: (pid: number) => string;
+    } = {},
   ) {
     const directory = privateDirectory(
       join(privateDirectory(root, true), fingerprint(ownerSessionId)),
@@ -240,33 +252,54 @@ export class GuidanceBroker {
     );
     this.file = join(directory, "guidance.json");
     this.lockFile = join(directory, "owner.lock");
-    const processToken = (pid: number) => {
-      try {
-        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-        return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-      } catch {
-        return undefined;
-      }
-    };
-    if (!processToken(process.pid))
-      throw new Error("Native guidance requires verified process identity");
+    const processToken = this.identityOptions.processToken ?? guidanceProcessToken;
+    let currentToken: string;
+    try {
+      currentToken = processToken(process.pid);
+      if (typeof currentToken !== "string" || !currentToken.trim())
+        throw new Error("Process identity token is empty");
+    } catch (error) {
+      throw new Error(
+        `Native guidance requires verified process identity. ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
     for (let retry = 0; ; retry++) {
       try {
-        writeFileSync(
-          this.lockFile,
-          JSON.stringify({ pid: process.pid, token: processToken(process.pid) }),
-          { flag: "wx", mode: 0o600 },
-        );
+        writeFileSync(this.lockFile, JSON.stringify({ pid: process.pid, token: currentToken }), {
+          flag: "wx",
+          mode: 0o600,
+        });
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST" || retry) throw error;
         const prior = readPrivateJson(this.lockFile) as any;
         if (
           !Number.isSafeInteger(prior.pid) ||
-          !prior.token ||
-          processToken(prior.pid) === prior.token
+          prior.pid < 1 ||
+          typeof prior.token !== "string" ||
+          !prior.token.trim()
         )
+          throw new Error("Coordinator guidance owner identity is unknown. Refusing to replace it");
+        let priorToken: string | undefined;
+        try {
+          const observed = processToken(prior.pid);
+          if (typeof observed === "string" && observed.trim()) priorToken = observed;
+        } catch {}
+        if (priorToken === prior.token)
           throw new Error("Another live runtime owns coordinator guidance");
+        if (!priorToken || !sameProcessStartTokenFamily(priorToken, prior.token)) {
+          try {
+            process.kill(prior.pid, 0);
+            throw new Error(
+              "Coordinator guidance owner identity is unreadable but its process may be live. " +
+                "Refusing to replace it",
+            );
+          } catch (probeError) {
+            if ((probeError as NodeJS.ErrnoException).code !== "ESRCH") throw probeError;
+          }
+        }
         removeStaleSocketDirectory(prior.socketDirectory);
         unlinkSync(this.lockFile);
       }
@@ -328,7 +361,9 @@ export class GuidanceBroker {
   async start(): Promise<void> {
     if (this.closed) throw new Error("Guidance owner closed during startup");
     if (owners.has(this.ownerSessionId)) throw new Error("Guidance owner already active");
-    this.socketDirectory = mkdtempSync(join(socketBase(), SOCKET_DIRECTORY_PREFIX));
+    this.socketDirectory = mkdtempSync(
+      join(socketBase(this.identityOptions.platform), SOCKET_DIRECTORY_PREFIX),
+    );
     chmodSync(this.socketDirectory, 0o700);
     this.recordSocketDirectory();
     this.server = createServer((socket) => {
@@ -680,15 +715,20 @@ export class GuidanceBroker {
   ): Promise<GuidanceRecord> {
     const record = this.locate(target),
       waiter = this.waiters.get(record.requestId);
-    if (
-      this.upstream ||
-      record.ownerRuntimeEpoch !== this.epoch ||
-      record.input.kind !== "human" ||
-      record.status !== "pending" ||
-      record.revision !== target.expectedRevision ||
-      !waiter
-    )
-      throw new Error("Human questionnaire must run at the exact top-level pending waiter");
+    if (this.upstream)
+      throw new Error(
+        "Human questionnaire forwarding is only available to the top-level coordinator",
+      );
+    if (record.ownerRuntimeEpoch !== this.epoch)
+      throw new Error("Human questionnaire request belongs to a stale coordinator runtime");
+    if (record.input.kind !== "human")
+      throw new Error(
+        "Human only forwards a worker questionnaire. Answer guidance with reply or escalate",
+      );
+    if (record.status !== "pending") throw new Error("Human questionnaire request is not pending");
+    if (record.revision !== target.expectedRevision)
+      throw new Error("Human questionnaire request has a stale revision");
+    if (!waiter) throw new Error("Human questionnaire request has no active waiter");
     if (this.inFlight.has(record.requestId))
       throw new Error("Human questionnaire already in flight");
     this.inFlight.add(record.requestId);

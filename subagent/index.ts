@@ -44,7 +44,7 @@ import {
   SESSION_ROUTING_OWNER_ENV,
 } from "../shared/session-routing.ts";
 import { applyAutomaticWorktreePolicy } from "../shared/worker-worktree-context.ts";
-import { ownedWorktrees } from "../shared/subagent-worktrees.ts";
+import { ownedWorktrees, verifyOwnedIntegrationWorktree } from "../shared/subagent-worktrees.ts";
 import { openRetainedSession } from "./retained-session.ts";
 import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 
@@ -109,7 +109,12 @@ import {
   spawnNativeSubagentProcess,
   type NativeSubagentRpcDiagnostics,
 } from "./native-rpc.js";
-import { parentJobBroker, validateJobParams } from "../shared/background-job.js";
+import {
+  backgroundJobStartAvailable,
+  parentJobBroker,
+  validateJobParams,
+} from "../shared/background-job.js";
+import { subagentBackgroundParameter, subagentJobToolEnabled } from "./platform.ts";
 import {
   validateAcceptance,
   requireAcceptance,
@@ -219,6 +224,7 @@ import { dedicatedGoalTools, dedicatedGoalToolsForBackend } from "./goal-tools.t
 import { guardedPiInvocation, trustedNixStoreFile } from "./pi-invocation.ts";
 import { setDedicatedGoalEnvironment } from "./goal-environment.ts";
 import { dedicatedGoalPolicy, sameGoalLimits } from "./goal-policy.ts";
+import { DelegatedGoalNoEffectError } from "../shared/delegated-goal-errors.ts";
 import { MANAGED_GOAL_ACCEPTANCE } from "./managed-goal.ts";
 import { mergeModeDeliveries, modeDeliveryNotice } from "./operator-mode.ts";
 import type { DelegatedGoalEntry, DelegatedGoalChild } from "../workflows/delegated-goals.ts";
@@ -299,6 +305,7 @@ type BackgroundSubagentDetails = {
   background_subagent: true;
   operation:
     | "start"
+    | "recover_initial"
     | "list"
     | "status"
     | "output"
@@ -909,14 +916,21 @@ async function runSingleSubagent(
 ): Promise<SingleResult> {
   const { childId: subagentId, label } = identity;
   const args: string[] = ["--mode", "rpc"];
-  const jobAvailable = Boolean(parentJobBroker(ownerSessionId));
-  const jobEnabled = jobAvailable && (!spec.tools || spec.tools.includes("background_job"));
+  const jobEnabled = subagentJobToolEnabled(
+    process.platform,
+    Boolean(parentJobBroker(ownerSessionId)),
+    spec.tools,
+  );
   const effectiveTools = spec.tools ?? [
     ...SUBAGENT_PERMISSION_NATIVE_TOOLS,
     ...(jobEnabled ? ["background_job"] : []),
   ];
-  if (spec.tools?.includes("background_job") && !jobAvailable)
-    throw new Error("Parent background-job extension is not active. background_job is unavailable");
+  if (spec.tools?.includes("background_job") && !jobEnabled)
+    throw new Error(
+      backgroundJobStartAvailable()
+        ? "Parent background-job extension is not active. background_job is unavailable"
+        : "background_job is unavailable on this platform",
+    );
   const jobProxy = jobEnabled
     ? nativeHelperEntrypoint("job-proxy", Boolean(permissionAuthority))
     : undefined;
@@ -2104,6 +2118,7 @@ export function validateBackgroundOperation(params: any): void {
       "promote",
       "prompt",
       "resume",
+      "recover_initial",
       "tasks",
       "idle_decision",
       "profiles",
@@ -2176,6 +2191,28 @@ export function validateBackgroundOperation(params: any): void {
         (!Number.isSafeInteger(params.limit) || params.limit < 1 || params.limit > 50))
     )
       throw new Error("tasks accepts only optional limit (1–50)");
+    return;
+  }
+  if (operation === "recover_initial") {
+    if (
+      Object.keys(params).some(
+        (key) =>
+          !["operation", "action", "child_id", "attempt", "worker_epoch", "job_id"].includes(key),
+      ) ||
+      !["inspect", "reconcile"].includes(params.action) ||
+      typeof params.child_id !== "string" ||
+      !SUBAGENT_CHILD_ID_PATTERN.test(params.child_id) ||
+      !Number.isSafeInteger(params.attempt) ||
+      params.attempt < 1 ||
+      typeof params.worker_epoch !== "string" ||
+      !/^[a-f0-9]{32}$/.test(params.worker_epoch) ||
+      (params.job_id !== undefined &&
+        (typeof params.job_id !== "string" || !/^subagent-job-[a-f0-9]{24}$/.test(params.job_id)))
+    )
+      throw new Error(
+        "recover_initial requires action, exact child_id, attempt and worker_epoch. " +
+          "Use inspect first. Reconcile never retries an uncertain prompt.",
+      );
     return;
   }
   if (operation === "resume") {
@@ -2401,6 +2438,8 @@ export function validateBackgroundOperation(params: any): void {
 }
 
 function validateBackgroundLaunch(params: any): void {
+  if (params.background === true && !backgroundJobStartAvailable())
+    throw new Error("Background subagent launch is supported only on Linux");
   validateSubagentName(params.name);
   validateSubagentDisplayName(params.displayName);
   for (const items of [params.tasks, params.chain]) {
@@ -2662,10 +2701,10 @@ function subagentParams() {
     ),
     action: Type.Optional(
       Type.String({
-        pattern: "^(review|apply|discard)$",
+        pattern: "^(review|apply|discard|inspect|reconcile)$",
         description:
-          "AgentSH Draft disposition. Use with mode=draft and draft_id instead of " +
-          "task/tasks/chain.",
+          "AgentSH Draft disposition with mode=draft, or recover_initial action " +
+          "inspect/reconcile with exact worker identity.",
       }),
     ),
     draft_id: Type.Optional(
@@ -2674,25 +2713,19 @@ function subagentParams() {
         description: "Exact retained AgentSH Draft identity.",
       }),
     ),
-    background: Type.Optional(
-      Type.Boolean({
-        description:
-          "Launch only (omit operation): return immediately and continue a " +
-          "task/tasks/chain request in the background. Not accepted by resume. " +
-          "Execution placement follows the retained backend, not a new launch option.",
-      }),
-    ),
+    ...subagentBackgroundParameter(),
     operation: Type.Optional(
       Type.String({
         pattern:
           "^(list|status|output|yield|result|cancel|reap|promote|" +
-          "prompt|resume|tasks|idle_decision|profiles|verify)$",
+          "prompt|resume|recover_initial|tasks|idle_decision|profiles|verify)$",
         description: [
           "Omit for new launches/Draft disposition. Accepted fields besides operation:",
           "profiles {agentScope?}. resume {task_id, message?, compact?}. prompt {child_id,",
           "message, job_id?, control_mode?, wait_for_response?}. verify {job_id?, child_id?}.",
           "reap {job_id, cleanup_worktree?, force?, reason?}. idle_decision {child_id,",
-          "request_id, worker_epoch, choice, job_id?}. list/tasks {limit?}.",
+          "request_id, worker_epoch, choice, job_id?}. recover_initial {action:inspect|reconcile,",
+          "child_id, attempt, worker_epoch, job_id?}. list/tasks {limit?}.",
           "status/output/cancel/promote {job_id}. cancel",
           "also supports an exact child_id for a finished coordinator's idle descendant.",
           "yield {job_id?} returns current state immediately and ends only the current run when",
@@ -2705,10 +2738,11 @@ function subagentParams() {
     cleanup_worktree: Type.Optional(
       Type.Boolean({
         description:
-          "reap only: explicitly request guarded worktree cleanup in the same " +
-          "operation. Omitted/false retains ordinary workers' trees. Cannot " +
-          "disable mandatory coordinator cleanup. Dirty, shared or active " +
-          "worktrees block closure. force audits leftovers rather than deleting them.",
+          "reap only: explicitly request guarded cleanup across owned descendant worktrees, " +
+          "including retained already-reaped native workers. Every owned root follows dirty " +
+          "and merge checks. Clean merged roots are removed by default, while clean unmerged " +
+          "roots are kept and reported. Cannot disable mandatory coordinator cleanup. " +
+          "force audits leftovers and never deletes worktrees or branches.",
       }),
     ),
     force: Type.Optional(
@@ -2739,6 +2773,12 @@ function subagentParams() {
           "(mismatch rejects before delivery). Omit for resume/list/tasks.",
       }),
     ),
+    attempt: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description: "recover_initial only: exact child attempt from status.",
+      }),
+    ),
     child_id: Type.Optional(
       Type.String({
         pattern: "^subagent-child-[0-9a-f]{24}$",
@@ -2758,7 +2798,7 @@ function subagentParams() {
     worker_epoch: Type.Optional(
       Type.String({
         pattern: "^[a-f0-9]{32}$",
-        description: "idle_decision only: worker epoch matching the exact pending request.",
+        description: "Exact worker epoch for recover_initial or idle_decision.",
       }),
     ),
     choice: Type.Optional(
@@ -3420,9 +3460,157 @@ export default function (pi: ExtensionAPI) {
             },
           };
         };
+        const preparedCoordinatorLaunches = new Map<string, any>();
+        const coordinatorLaunchKey = (
+          entry: DelegatedGoalEntry,
+          previous: DelegatedGoalChild | undefined,
+          backend: "native" | "pi-auto",
+        ) =>
+          `${sessionId}:${generation}:${entry.id}:${entry.revision}:${backend}:` +
+          `${JSON.stringify(entry.repos ?? [])}:${previous?.taskId ?? "new"}:` +
+          `${previous?.childId ?? ""}:${previous?.attempt ?? 0}`;
         delegatedGoalGlobal.__paeDelegatedGoalExecutorV1 = createDelegatedGoalExecutor({
           sessionId,
           runtimeId,
+          async preflight(entry, previous, backend) {
+            if (
+              generation !== sessionGeneration ||
+              lifecycleClosing ||
+              activeSessionId !== sessionId
+            )
+              throw new Error("Dedicated goal parent runtime changed");
+            const disposition = nativeDisposition();
+            const authority = currentSubagentPermissionAuthority();
+            if (
+              !["native", "guard-only"].includes(disposition) ||
+              (disposition === "guard-only" && !authority)
+            )
+              throw new Error(
+                "Dedicated native goal execution is unavailable under current permission policy",
+              );
+            const allowed = pi.getActiveTools();
+            const goalTools = dedicatedGoalToolsForBackend(allowed, backend);
+            if (process.platform !== "linux" || !allowed.includes("subagent"))
+              throw new Error(
+                "Saved Goal execution requires the ordinary native subagent capability",
+              );
+            const manager = nativeTui(ctx);
+            if (!manager) throw new Error("Ordinary subagent manager unavailable");
+            const taskStore = new NativeTaskStore(
+              path.join(getAgentDir(), "state", "native-tasks-v1"),
+            );
+            const managed = previous && manager.ownsGoalGroup(sessionId, previous);
+            const retained = previous
+              ? managed
+                ? manager.goalDetails(sessionId, previous, entry.id)
+                : taskStore.get(sessionId, previous.taskId)
+              : undefined;
+            if (
+              previous &&
+              (retained!.attempt !== previous.attempt || retained!.childId !== previous.childId)
+            )
+              throw new Error("Goal retained attempt changed");
+            if (previous && !managed)
+              await taskStore.verifyStopped(
+                sessionId,
+                previous.taskId,
+                previous.childId,
+                previous.attempt,
+              );
+            const role = await resolveCoordinatorRole(retained?.spec, (input) =>
+              resolveSubagentProfiles(input, ctx),
+            );
+            let tools = allowed.filter(
+              (tool) =>
+                ![
+                  "goal_manage",
+                  "goal_complete",
+                  "goal_blocked",
+                  "goal_wait",
+                  "update_progress",
+                  "questionnaire",
+                  "goal_reference",
+                  "goal_pr",
+                ].includes(tool),
+            );
+            if (retained) tools = tools.filter((tool) => retained.spec.tools?.includes(tool));
+            else if (role?.tools) tools = tools.filter((tool) => role.tools.includes(tool));
+            if (
+              (retained && !retained.spec.tools?.includes("questionnaire")) ||
+              (role?.tools && !role.tools.includes("questionnaire"))
+            ) {
+              const questionnaire = goalTools.indexOf("questionnaire");
+              if (questionnaire >= 0) goalTools.splice(questionnaire, 1);
+            }
+            if (goalTools.includes("questionnaire")) {
+              nativeHelperEntrypoint("../questionnaire/index", Boolean(authority));
+              tools.push("questionnaire");
+            }
+            if (goalTools.includes("goal_reference")) {
+              if (
+                !tools.includes("read") ||
+                (retained && !retained.spec.tools?.includes("goal_reference")) ||
+                (role?.tools && !role.tools.includes("goal_reference"))
+              )
+                goalTools.splice(goalTools.indexOf("goal_reference"), 1);
+              else tools.push("goal_reference");
+            }
+            const selectedTools = [...new Set([...tools, ...goalTools])];
+            if (
+              selectedTools.some(
+                (tool) =>
+                  !allowed.includes(tool) &&
+                  !(tool === "bash" && allowed.includes(SUBAGENT_PERMISSION_BASH_TOOL)),
+              )
+            )
+              throw new Error("Goal tool policy changed before launch");
+            const model = resolveSubagentModel(
+              role?.model,
+              subagentModelSettings,
+              ctx,
+              readInheritedSessionRoutingProfile(ctx),
+            );
+            const retainedIntegrationWorktree =
+              backend === "native" &&
+              previous &&
+              retained?.spec.worktreeInfo !== undefined &&
+              retained.spec.worktreeInfo.borrowed !== true;
+            if (retainedIntegrationWorktree)
+              await verifyOwnedIntegrationWorktree(
+                sessionId,
+                {
+                  ownerSessionId: sessionId,
+                  taskId: previous!.taskId,
+                  childId: previous!.childId,
+                },
+                retained!.spec.worktreeInfo!,
+              );
+            const gitCheckout = backend === "native"
+              ? await manager.preflightGoalLaunch(
+                  sessionId,
+                  retained?.spec.cwd ?? ctx.cwd,
+                  retainedIntegrationWorktree === true,
+                )
+              : undefined;
+            const prepared = {
+              backend,
+              entryRevision: entry.revision,
+              authority,
+              gitCheckout,
+              managed,
+              goalTools,
+              manager,
+              model,
+              policy: dedicatedGoalPolicy({ continuationLimits: entry.continuationLimits }),
+              previous,
+              retained,
+              selectedTools,
+              taskStore,
+              role,
+            };
+            preparedCoordinatorLaunches.set(coordinatorLaunchKey(entry, previous, backend), prepared);
+            return prepared;
+          },
           executionUnavailableReason() {
             try {
               if (
@@ -3751,17 +3939,12 @@ export default function (pi: ExtensionAPI) {
             )
               throw new Error("Dedicated goal parent runtime changed");
             const manager = nativeTui(ctx);
-            if (!manager) throw new Error("Pi Auto Goal repository preflight unavailable");
-            const role = await resolveCoordinatorRole(undefined, (input) =>
-              resolveSubagentProfiles(input, ctx),
+            const prepared = preparedCoordinatorLaunches.get(
+              coordinatorLaunchKey(entry, undefined, "pi-auto"),
             );
-            const model = resolveSubagentModel(
-              role?.model,
-              subagentModelSettings,
-              ctx,
-              readInheritedSessionRoutingProfile(ctx),
-            );
-            await preflightPiAutoAccountRoute(childRoutingEnvironment(ctx, model));
+            if (!manager || !prepared || prepared.backend !== "pi-auto")
+              throw new Error("Pi Auto Goal repository preflight unavailable");
+            await preflightPiAutoAccountRoute(childRoutingEnvironment(ctx, prepared.model));
             return await manager.preparePiAutoGoalOrigins(entry.repos ?? [], entry.originBindings);
           },
           async preparePiAutoResume(entry) {
@@ -3785,7 +3968,17 @@ export default function (pi: ExtensionAPI) {
             );
             return { piAutoContinuity };
           },
-          async launch(entry, previous, backend = "native", resumePreparation) {
+          async launch(entry, previous, backend = "native", resumePreparation, preflightPreparation) {
+            const preflightKey = coordinatorLaunchKey(entry, previous, backend);
+            const prepared = preparedCoordinatorLaunches.get(preflightKey);
+            if (
+              !prepared ||
+              prepared !== preflightPreparation ||
+              prepared.backend !== backend ||
+              prepared.entryRevision !== entry.revision
+            )
+              throw new DelegatedGoalNoEffectError("Goal launch preflight result is stale");
+            preparedCoordinatorLaunches.delete(preflightKey);
             const policy = dedicatedGoalPolicy({ continuationLimits: entry.continuationLimits });
             const piAutoWorkerBin =
               backend !== "pi-auto"
@@ -3801,139 +3994,53 @@ export default function (pi: ExtensionAPI) {
               lifecycleClosing ||
               activeSessionId !== sessionId
             )
-              throw new Error("Dedicated goal parent runtime changed");
+              throw new DelegatedGoalNoEffectError("Dedicated goal parent runtime changed");
             const disposition = nativeDisposition();
             const authority = currentSubagentPermissionAuthority();
             if (
               !["native", "guard-only"].includes(disposition) ||
               (disposition === "guard-only" && !authority)
             )
-              throw new Error(
-                "Dedicated native goal execution is unavailable under current permission policy",
-              );
+              throw new DelegatedGoalNoEffectError("Goal permission policy changed after preflight");
             const allowed = pi.getActiveTools();
-            const goalTools = dedicatedGoalToolsForBackend(allowed, backend);
-            // Use ordinary inherited task capabilities, not the old filesystem-only
-            // Goal worker subset that prevented coordinators from delegating.
-            let tools = allowed.filter(
-              (tool) =>
-                ![
-                  "goal_manage",
-                  "goal_complete",
-                  "goal_blocked",
-                  "goal_wait",
-                  "update_progress",
-                  "questionnaire",
-                  "goal_reference",
-                  "goal_pr",
-                ].includes(tool),
-            );
-            const taskStore = new NativeTaskStore(
-              path.join(getAgentDir(), "state", "native-tasks-v1"),
-            );
-            const manager = nativeTui(ctx);
-            if (!manager || !allowed.includes("subagent"))
-              throw new Error("Ordinary subagent delegation unavailable");
-            const managed = previous && manager.ownsGoalGroup(sessionId, previous);
-            const retained = previous
-              ? managed
-                ? manager.goalDetails(sessionId, previous, entry.id)
-                : taskStore.get(sessionId, previous.taskId)
-              : undefined;
+            if (prepared.backend !== backend || !allowed.includes("subagent"))
+              throw new DelegatedGoalNoEffectError("Goal launch policy changed after preflight");
+            dedicatedGoalToolsForBackend(allowed, backend);
             if (
-              previous &&
-              (retained!.attempt !== previous.attempt || retained!.childId !== previous.childId)
-            )
-              throw new Error("Goal retained attempt changed");
-            if (previous && !managed)
-              await taskStore.verifyStopped(
-                sessionId,
-                previous.taskId,
-                previous.childId,
-                previous.attempt,
-              );
-            let role: Awaited<ReturnType<typeof resolveCoordinatorRole>>;
-            let selectedModel: string;
-            try {
-              role = await resolveCoordinatorRole(retained?.spec, (input) =>
-                resolveSubagentProfiles(input, ctx),
-              );
-              selectedModel = resolveSubagentModel(
-                role?.model,
-                subagentModelSettings,
-                ctx,
-                readInheritedSessionRoutingProfile(ctx),
-              );
-            } catch (error) {
-              throw new DelegatedGoalNoEffectError(
-                `Coordinator model configuration failed before worker launch: ` +
-                  `${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-            if (retained) tools = tools.filter((tool) => retained.spec.tools?.includes(tool));
-            else if (role?.tools) tools = tools.filter((tool) => role.tools.includes(tool));
-            if (
-              (retained && !retained.spec.tools?.includes("questionnaire")) ||
-              (role?.tools && !role.tools.includes("questionnaire"))
-            ) {
-              const questionnaire = goalTools.indexOf("questionnaire");
-              if (questionnaire >= 0) goalTools.splice(questionnaire, 1);
-            }
-            if (goalTools.includes("questionnaire")) {
-              nativeHelperEntrypoint("../questionnaire/index", Boolean(authority));
-              tools.push("questionnaire"); // retain the explicit optional capability for Resume
-            }
-            if (goalTools.includes("goal_reference")) {
-              if (
-                !tools.includes("read") ||
-                (retained && !retained.spec.tools?.includes("goal_reference")) ||
-                (role?.tools && !role.tools.includes("goal_reference"))
-              )
-                goalTools.splice(goalTools.indexOf("goal_reference"), 1);
-              else tools.push("goal_reference");
-            }
-            // Fail model resolution before changing the retained attempt.
-            const coordinatorPrompt = role?.systemPrompt;
-            if (
-              generation !== sessionGeneration ||
-              lifecycleClosing ||
-              activeSessionId !== sessionId
-            )
-              throw new Error("Goal parent context changed before launch");
-            dedicatedGoalTools(pi.getActiveTools());
-            const selectedTools = [...new Set([...tools, ...goalTools])];
-            if (
-              selectedTools.some(
-                (tool) =>
+              prepared.selectedTools.some(
+                (tool: string) =>
                   !allowed.includes(tool) &&
                   !(tool === "bash" && allowed.includes(SUBAGENT_PERMISSION_BASH_TOOL)),
               )
             )
-              throw new Error("Goal tool policy changed before launch");
-            const child = await manager.launchGoal(
+              throw new DelegatedGoalNoEffectError("Goal tool policy changed after preflight");
+            const child = await prepared.manager.launchGoal(
               sessionId,
-              retained?.spec.cwd ?? ctx.cwd,
+              prepared.retained?.spec.cwd ?? ctx.cwd,
               {
                 task: entry.text,
                 acceptance: [MANAGED_GOAL_ACCEPTANCE],
-                model: selectedModel,
-                systemPrompt: coordinatorPrompt,
-                tools: selectedTools,
-                cleanupWorktreesOnReap: role?.cleanupWorktreesOnReap === true,
-                automaticWorktrees: role?.automaticWorktrees === true,
+                model: prepared.model,
+                systemPrompt: prepared.role?.systemPrompt,
+                tools: prepared.selectedTools,
+                cleanupWorktreesOnReap: prepared.role?.cleanupWorktreesOnReap === true,
+                automaticWorktrees: prepared.role?.automaticWorktrees === true,
               },
               {
                 entryId: entry.id,
                 backend,
                 piAutoWorkerBin,
                 repos: backend === "pi-auto" ? entry.repos : undefined,
-                policy,
-                goalTools,
-                questionnaireEnabled: goalTools.includes("questionnaire"),
-                reviewEnabled: backend !== "pi-auto" && goalTools.includes("goal_reference"),
+                policy: prepared.policy,
+                goalTools: prepared.goalTools,
+                questionnaireEnabled: prepared.goalTools.includes("questionnaire"),
+                reviewEnabled: backend !== "pi-auto" && prepared.goalTools.includes("goal_reference"),
               },
               previous,
-              previous && !managed ? taskStore.sessionPath(previous.taskId) : undefined,
+              previous && !prepared.managed
+                ? prepared.taskStore.sessionPath(previous.taskId)
+                : undefined,
+              prepared.gitCheckout,
               entry.originBindings,
               resumePreparation,
             );
@@ -4584,7 +4691,10 @@ export default function (pi: ExtensionAPI) {
       "Delegate a task, parallel tasks or a chain to subagent workers, then inspect and " +
         "control them.",
       "Launch: omit operation and give task (or tasks/chain), acceptance criteria for each " +
-        "task, and optionally agent, model, cwd, worktree and background=true.",
+        "task, and optionally agent, model, cwd, worktree" +
+        (backgroundJobStartAvailable()
+          ? " and background=true."
+          : ". Background launch is unavailable on this platform."),
       "Control: set operation (profiles, list, tasks, status, output, result, prompt, " +
         "resume, cancel, reap, verify, yield, promote, idle_decision) with the job_id, " +
         "child_id or task_id it targets.",
@@ -4593,13 +4703,17 @@ export default function (pi: ExtensionAPI) {
       "Invalid combinations are rejected before anything runs, with an error explaining " +
         "what to send instead.",
     ].join(" "),
-    promptSnippet: "Delegate work to foreground or background subagents.",
+    promptSnippet: backgroundJobStartAvailable()
+      ? "Delegate work to foreground or background subagents."
+      : "Delegate work to foreground subagents. Background launch is unavailable on this platform.",
     promptGuidelines: [
       "Select a named profile with agent, not the human displayName/name. " +
         "operation=profiles lists the catalogue. Omit model/tools/systemPrompt to use " +
         "its defaults, or use explicit narrowing/overrides as documented. Each " +
         "concrete task still requires acceptance criteria.",
-      "Use subagent background=true when you can do useful work concurrently.",
+      ...(backgroundJobStartAvailable()
+        ? ["Use subagent background=true when you can do useful work concurrently."]
+        : []),
       "Read subagent results before relying on delegated work. Use yield when there is no " +
         "useful immediate work: it reports current state promptly and, as the sole tool, " +
         "ends only the current run. It does not suspend the conversation, wait for " +
@@ -4644,6 +4758,8 @@ export default function (pi: ExtensionAPI) {
           ? (params[INTERNAL_OWNER_SESSION_ID] as string)
           : undefined;
       validateBackgroundOperation(params);
+      if (params.background === true && !backgroundJobStartAvailable())
+        throw new Error("Background subagent launch is supported only on Linux");
       if (params.operation === "yield") {
         if (isHeadlessWorkerRuntime(ctx))
           throw new Error("Headless foreground helpers cannot invoke subagent lifecycle controls");

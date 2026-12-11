@@ -389,7 +389,9 @@ export function registerGoalTools(pi: ExtensionAPI, runtime: GoalRuntime) {
       reason: Type.String({
         minLength: 1,
         maxLength: MAX_GOAL_WAIT_REASON_LENGTH,
-        description: "Why the goal is waiting and which external event should wake it.",
+        description:
+          "One short plain sentence for the user saying what the goal is waiting for. " +
+          "At most 160 characters.",
       }),
       resume_after_ms: Type.Optional(
         Type.Integer({

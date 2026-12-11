@@ -413,6 +413,27 @@ const policyChangedTokens = new Set();
 let storedDeny = false;
 // Reads that need an approval; the mock approves them, as a person allowing once would.
 let requireReadApproval = false;
+let leaseReadGate;
+const holdNextLeaseRead = (path) => {
+  let release;
+  let signalWatchId;
+  let reached = false;
+  const held = new Promise((resolve) => (release = resolve));
+  const watchId = new Promise((resolve) => (signalWatchId = resolve));
+  leaseReadGate = {
+    path,
+    signalEntered: () => {
+      reached = true;
+    },
+    held,
+    watchId,
+  };
+  return {
+    reached: () => reached,
+    setWatchId: (id) => signalWatchId(id),
+    release: () => release(),
+  };
+};
 
 // Mock supervisor.
 const requests = [];
@@ -431,7 +452,7 @@ const server = createServer((req, res) => {
   let raw = "";
   req.setEncoding("utf8");
   req.on("data", (chunk) => (raw += chunk));
-  req.on("end", () => {
+  req.on("end", async () => {
     authenticatedRequests.push({ path: req.url, headers: { ...req.headers } });
     if (
       req.headers["x-agentsh-detached-control-token"] !== expectedParentControlToken ||
@@ -484,6 +505,15 @@ const server = createServer((req, res) => {
     if (req.method === "POST" && req.url === `/api/v1/sessions/${sessionId}/tools/read_file`) {
       const body = JSON.parse(raw);
       readRequests.push(body);
+      const gate = leaseReadGate;
+      if (gate?.path === body.path && body.lease?.ttl_ms) {
+        const watchId = await gate.watchId;
+        if (body.actor?.tool_call_id === watchId) {
+          leaseReadGate = undefined;
+          gate.signalEntered();
+          await gate.held;
+        }
+      }
       const reply = readBytes(body);
       res.writeHead(reply.status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(reply.body));
@@ -1289,12 +1319,27 @@ try {
   // A symlink swapped during the grant is a rotation: the watch leases the new target once more.
   nextLeaseOutcome = { status: "not_granted", reason: "target_changed" };
   const approvalsBeforeSwap = readApprovals;
+  const leaseGate = holdNextLeaseRead(leaseLog);
   const swapped = await leasedWatch();
-  assert.equal(readWatch(watchFile(swapped.id)).relet, true);
-  await waitFor(
-    () => Boolean(readWatch(watchFile(swapped.id)).lease?.token),
-    "a swapped target was not leased again",
-  );
+  leaseGate.setWatchId(swapped.id);
+  try {
+    await waitFor(() => leaseGate.reached(), "the swapped watch did not reach its renewal read");
+    assert.equal(
+      readWatch(watchFile(swapped.id)).relet,
+      true,
+      "target change did not request a relet before renewal",
+    );
+  } finally {
+    leaseGate.release();
+  }
+  let renewedSwap;
+  await waitFor(() => {
+    const state = readWatch(watchFile(swapped.id));
+    if (!state.lease?.token) return false;
+    renewedSwap = state;
+    return true;
+  }, "a swapped target was not leased again");
+  assert.equal(renewedSwap.relet, undefined, "the renewed lease kept a transient relet flag");
   assert.equal(readApprovals, approvalsBeforeSwap + 2, "a swapped target did not ask once more");
   await leaseCall({ action: "unwatch", watch_id: swapped.id });
   // Past AgentSH's lease limit, the watch says so and Pi's own grant covers it.

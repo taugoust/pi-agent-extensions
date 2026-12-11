@@ -23,8 +23,14 @@ try {
   // Model a discovery path removed/retargeted by Home Manager after module
   // load but before lazy manager creation. Both runner paths must stay pinned.
   const target = path.join(root, "store-source");
+  const sharedRuntime = path.join(root, "shared");
   const discovery = path.join(root, "extensions");
   fs.mkdirSync(target);
+  fs.mkdirSync(sharedRuntime);
+  fs.copyFileSync(
+    new URL("../shared/process-identity.mjs", import.meta.url),
+    path.join(sharedRuntime, "process-identity.mjs"),
+  );
   for (const name of ["runner.mjs", "watch-runner.mjs"])
     fs.copyFileSync(
       name === "runner.mjs" ? runner : new URL("./watch-runner.mjs", import.meta.url),
@@ -349,8 +355,9 @@ try {
           Buffer.alloc(0),
         );
         const expired = await observer.get(id);
-        assert.equal(expired.status, "lost");
-        assert.equal((await store.readResult(id))?.status, "lost");
+        const expected = owner.ownerToken ? "lost" : "unavailable";
+        assert.equal(expired.status, expected);
+        assert.equal((await store.readResult(id))?.status, owner.ownerToken ? "lost" : undefined);
       }
 
       const sentinelPath = path.join(root, "must-not-run");

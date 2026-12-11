@@ -17,6 +17,7 @@ const entry = {
   status: "paused",
   child: null,
   text: "Goal",
+  brief: "Coordinator instructions",
   tokenBudget: null,
   tokensUsed: 7,
   automaticTurns: 3,
@@ -284,6 +285,7 @@ test("bootstrap binds an idle child and prepares recorder and lineage before dis
   assert.equal(prepared.state.progressId, "lineage");
   assert.deepEqual(prepared.goal, {
     ...goal,
+    brief: entry.brief,
     tokensUsed: 7,
     automaticModelTurns: 3,
     toolFreeRepeatCount: 2,
@@ -424,6 +426,7 @@ test("resume admission checks metadata and idle state without creating another e
   assert.deepEqual(admitted.goal, {
     ...goal,
     text: entry.text,
+    brief: entry.brief,
     tokenBudget: undefined,
     tokenBudgetExplicit: false,
     continuationLimits: entry.continuationLimits,
@@ -437,6 +440,9 @@ test("resume admission checks metadata and idle state without creating another e
   );
   assert.equal(finite.goal?.tokenBudgetExplicit, true);
   assert.equal(finite.goal?.tokenBudget, 10);
+  const legacyEntry = { ...entry } as any;
+  delete legacyEntry.brief;
+  assert.equal(accept(bound(), resume({ entry: legacyEntry })).goal?.brief, undefined);
 });
 
 test("resume result fences unchanged activation, lineage, identity and stopped dispatch", () => {

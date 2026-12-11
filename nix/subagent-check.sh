@@ -37,6 +37,13 @@ sources=(
   shared/model-tiers.ts
   shared/model-tiers.test.ts
   shared/extension-config-manifest.json
+  shared/process-identity.mjs
+  shared/process-identity.d.mts
+  shared/process-identity.test.mjs
+  subagent/process-identity.ts
+  subagent/process-identity.test.ts
+  subagent/platform.ts
+  subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
@@ -104,6 +111,8 @@ compileSources=(
   subagent/pi-auto-host-account-enforcement.ts
   subagent/pi-auto-host-routing.ts
   subagent/pi-auto-account-routing.test.ts
+  subagent/process-identity.test.ts
+  subagent/platform.test.ts
   subagent/backend.ts
   subagent/background.ts
   subagent/legacy-reap.test.ts
@@ -161,6 +170,8 @@ tsc \
   --rootDir "$workdir/src" \
   --outDir "$workdir/out" \
   "${compilePaths[@]}"
+cp "$workdir/src/shared/process-identity.mjs" "$workdir/out/shared/"
+cp "$workdir/src/shared/process-identity.test.mjs" "$workdir/out/shared/"
 
 legacyPi="$workdir/out/node_modules/@mariozechner/pi-coding-agent"
 mkdir -p "$legacyPi"
@@ -198,8 +209,11 @@ mkdir -p "$PI_SUBAGENT_TEST_AGENT_DIR"
 cp "$fixtureRoot/pi-coding-agent-stub.mjs" "$pi/index.js"
 
 node --test "$workdir/out/subagent/permission-relay-machine.test.js"
+node --test "$workdir/out/shared/process-identity.test.mjs"
 node --test "$workdir/out/shared/subagent-permission-machine.test.js"
 node --test "$workdir/out/subagent/background-machine.test.js"
+node --test "$workdir/out/subagent/process-identity.test.js"
+node --test "$workdir/out/subagent/platform.test.js"
 node --test "$workdir/out/subagent/legacy-reap.test.js"
 node "$workdir/out/subagent/control.test.js"
 node --test "$workdir/out/subagent/foreground-handoff-machine.test.js"
@@ -298,10 +312,12 @@ runtimeTests=(
   subagent/acceptance-manager.test.ts
   subagent/state-root.test.ts
   subagent/launch-record.test.ts
+  subagent/initial-dispatch-recovery.test.ts
   subagent/launch-record-machine.test.ts
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts
   subagent/native-lifecycle-machine.test.ts
+  subagent/native-reap-policy-machine.test.ts
   subagent/native-lifecycle-control-machine.test.ts
   subagent/native-lifecycle-publication-machine.test.ts
   subagent/native-lifecycle-goal-machine.test.ts
@@ -347,6 +363,7 @@ runtimeTests=(
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
   subagent/worktree-reap-manager.test.ts
+  subagent/merged-reap-manager.test.ts
   subagent/dead-worker-resume.test.ts
   subagent/goal-attempt-reap.test.ts
   subagent/tui-worker-tmux-reap-policy.test.ts

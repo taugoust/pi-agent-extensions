@@ -129,7 +129,7 @@ const schemas = {
     },
   },
   task_outcome: { task_outcome: outcome },
-  goal_manage: { presentation: { version: n, tool: s, objective: s } },
+  goal_manage: { presentation: { version: n, tool: s, objective: s, brief: s } },
   goal_wait: { reason: s, requested_resume_after_ms: n, resume_after_ms: n },
   goal_blocked: { reason: s, evidence: s },
   update_progress: { steps: [{ text: s, status: s }] },

@@ -22,11 +22,14 @@ tests=(
   shared/goal-lifecycle-machine.test.ts
   shared/goal-admission-policy.test.ts
   shared/goal-restore-policy.test.ts
+  shared/worker-interrupt-context.test.ts
   shared/goal-runtime-policy.test.ts
   shared/goal-completion-policy.test.ts
   shared/worktree-completion.test.ts
   shared/worktree-completion-machine.test.ts
   shared/worktree-reap-machine.test.ts
+  shared/merged-worktree-reap-machine.test.ts
+  shared/merged-worktree-reap.test.ts
   shared/worktree-reap-plan-machine.test.ts
   shared/worktree-host-machine.test.ts
   shared/worktree-host-inspection-machine.test.ts
@@ -74,6 +77,7 @@ tests=(
   workflows/goal/continuation-machine.test.ts
   workflows/goal/prompt-machine.test.ts
   workflows/goal/goal-wait-machine.test.ts
+  workflows/goal/short-text.test.ts
   workflows/goal/tools-cleanup.test.ts
   workflows/goal/merged-pr-worktree.test.ts
   workflows/goal/pr-record-machine.test.ts

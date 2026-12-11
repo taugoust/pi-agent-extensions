@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 const { processStartToken } = await import("./tmux.js").catch(() => import("./tmux.ts"));
+const { processIdentityEnvironment } = await import("../shared/process-identity.mjs");
 const { JobStore } = await import("./store.js").catch(() => import("./store.ts"));
 const nativeFs = createRequire(import.meta.url)("node:fs/promises");
 const nativeReadFile = nativeFs.readFile;
@@ -35,19 +36,11 @@ async function writeOwner(lock, owner) {
 }
 
 async function localOwner(pid, startToken, token, bootOverride, hostOverride) {
-  const [machineId, bootId, pidNamespace] = await Promise.all([
-    readFile("/etc/machine-id", "utf8"),
-    readFile("/proc/sys/kernel/random/boot_id", "utf8"),
-    readFile("/proc/self/ns/pid", "utf8").catch(async () => {
-      const { readlink } = await import("node:fs/promises");
-      return await readlink("/proc/self/ns/pid");
-    }),
-  ]);
+  const environment = processIdentityEnvironment();
   return {
-    hostname: hostOverride ?? hostname(),
-    machineId: machineId.trim(),
-    bootId: bootOverride ?? bootId.trim(),
-    pidNamespace,
+    ...environment,
+    hostname: hostOverride ?? environment.hostname,
+    bootId: bootOverride ?? environment.bootId,
     pid,
     startToken,
     token,

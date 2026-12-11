@@ -85,6 +85,7 @@ function discoveryFixture(t, busy = true) {
   process.env.PI_DELEGATED_GOALS_STATE_ROOT = root;
   const sessionId = randomUUID();
   let starts = 0;
+  const startedEntries = [];
   const runtime = {
     activeGoal: undefined,
     snapshotSettingsApplicationState: () => ({}),
@@ -112,6 +113,7 @@ function discoveryFixture(t, busy = true) {
     },
     async start(e) {
       starts++;
+      startedEntries.push(structuredClone(e));
       return { taskId: "task:" + e.id, childId: "child:" + e.id, jobId: "job:" + e.id, attempt: 1 };
     },
     async pause() {},
@@ -149,6 +151,7 @@ function discoveryFixture(t, busy = true) {
     runtime,
     root,
     starts: () => starts,
+    startedEntries,
     snapshot: () => bounded(service.handle({ ...identity, operation: "snapshot" })),
     send: (r) =>
       bounded(service.handle({ ...identity, operation: "start", requestId: randomUUID(), ...r })),
@@ -391,6 +394,7 @@ test("saved create carries task status and checked PR metadata across reload", a
       scope: "saved",
       action: "create",
       objective: "Migrate saved task and PR progress",
+      brief: "Follow the verified migration requirements.",
       steps: [
         { text: "Already completed", status: "completed" },
         { text: "Continue this task", status: "in_progress" },
@@ -445,26 +449,69 @@ test("saved create carries task status and checked PR metadata across reload", a
   assert.deepEqual(loaded.goal.tasks, created.goal.tasks);
   assert.deepEqual(loaded.goal.prs, created.goal.prs);
   assert.deepEqual(loaded.goal.checks, created.goal.checks);
+  assert.equal(loaded.goal.brief, "Follow the verified migration requirements.");
+  const replaced = await reloaded.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "update",
+      goal_id: created.goal.id,
+      brief: "Revised migration guidance.",
+      task_edits: [{ id: created.goal.tasks[0].id, text: "Confirm the completed migration" }],
+      request_id: "replace-brief-and-edit-task",
+    },
+    f.ctx,
+  );
+  assert.equal(replaced.goal.brief, "Revised migration guidance.");
+  assert.equal(replaced.goal.tasks[0].text, "Confirm the completed migration");
+  const taskOnly = await reloaded.manageSavedGoal(
+    {
+      scope: "saved",
+      action: "update",
+      goal_id: created.goal.id,
+      task_edits: [{ id: created.goal.tasks[1].id, text: "Continue the migration task" }],
+      request_id: "task-only-edit",
+    },
+    f.ctx,
+  );
+  assert.equal(taskOnly.goal.brief, "Revised migration guidance.");
+  reloaded.dispose();
+  const restoredService = createWorkflowService(
+    {},
+    f.ctx,
+    f.runtime,
+    {},
+    { get: () => ({}) },
+    () => false,
+  );
+  t.after(() => restoredService.dispose());
+  const restored = await restoredService.manageSavedGoal(
+    { scope: "saved", action: "status", goal_id: created.goal.id },
+    f.ctx,
+  );
+  assert.equal(restored.goal.brief, "Revised migration guidance.");
   assert.equal(f.starts(), 0);
   globalThis.__testChildObservation = (entry) => ({
+    brief: entry.brief,
     status: "active",
     tasks: entry.tasks,
     prs: entry.prs,
     checks: entry.checks,
   });
-  await reloaded.manageSavedGoal(
+  await restoredService.manageSavedGoal(
     { scope: "saved", action: "start", goal_id: created.goal.id, request_id: "start-migrated" },
     f.ctx,
   );
-  const observed = await reloaded.manageSavedGoal(
+  const observed = await restoredService.manageSavedGoal(
     { scope: "saved", action: "status", goal_id: created.goal.id },
     f.ctx,
   );
   assert.deepEqual(observed.goal.prs, created.goal.prs);
   assert.deepEqual(observed.goal.checks, created.goal.checks);
+  assert.equal(observed.goal.brief, "Revised migration guidance.");
+  assert.equal(f.startedEntries.at(-1).brief, "Revised migration guidance.");
   assert.equal(f.starts(), 1);
   const originalCwd = f.ctx.cwd;
-  const staleCreate = reloaded.manageSavedGoal(
+  const staleCreate = restoredService.manageSavedGoal(
     {
       scope: "saved",
       action: "create",
@@ -478,7 +525,7 @@ test("saved create carries task status and checked PR metadata across reload", a
   await assert.rejects(staleCreate);
   f.ctx.cwd = originalCwd;
   assert.equal(
-    (await reloaded.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx)).goals.length,
+    (await restoredService.manageSavedGoal({ scope: "saved", action: "list" }, f.ctx)).goals.length,
     1,
   );
 });

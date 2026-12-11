@@ -202,7 +202,7 @@ try {
   await client.listApprovals();
   assert.equal(hellos(), ++count);
 
-  // Two callers start independent hellos. Clearing during them does not fence completion.
+  // Two callers start independent hellos. Clear fences both without coalescing them.
   client.clear();
   let release!: () => void;
   helloGate = new Promise<void>((resolve) => {
@@ -222,11 +222,14 @@ try {
   assert.equal(hellos(), count + 2);
   client.clear();
   release();
-  await Promise.all([first, second]);
+  await Promise.all([
+    assert.rejects(first, /not attached/),
+    assert.rejects(second, /not attached/),
+  ]);
   helloGate = undefined;
   onHello = undefined;
   await client.listApprovals();
-  assert.equal(hellos(), count + 2, "late hello did not restore the cleared binding");
+  assert.equal(hellos(), count + 3, "a fresh hello is required after clear");
 
   // A rejected hello is not cached and a later request retries it.
   client.clear();

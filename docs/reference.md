@@ -1041,6 +1041,15 @@ filesystem, process, network, and descendant enforcement.
 }
 
 {
+  "operation": "recover_initial",
+  "action": "inspect",
+  "job_id": "subagent-job-...",
+  "child_id": "subagent-child-...",
+  "attempt": 2,
+  "worker_epoch": "..."
+}
+
+{
   "mode": "draft",
   "task": "Implement and commit the change in an isolated VM"
 }
@@ -1061,6 +1070,7 @@ disposition. Never combine an operation with launch options (`task`, `tasks`, `c
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `profiles`                              | `agentScope?` (`user`, `project`, `both`)                                                                                                |
 | `resume`                                | `task_id`, `message?`, `compact?`                                                                                                        |
+| `recover_initial`                       | `action` (`inspect` or `reconcile`), `child_id`, `attempt`, `worker_epoch`, `job_id?`                                                    |
 | `prompt`                                | `child_id`, `message`, `job_id?`, `control_mode?`, `wait_for_response?`                                                                  |
 | `list`, `tasks`                         | `limit?` (1–50)                                                                                                                          |
 | `status`, `output`, `cancel`, `promote` | `job_id`                                                                                                                                 |
@@ -1079,7 +1089,11 @@ trust/precedence, narrowing-only tool overrides and examples.
 
 For `prompt`, optional `job_id` is a checked assertion that the child belongs to that group, not a
 second target. Unknown, foreign, or mismatched identities fail before delivery; omitting it retains
-child-only control. A rejected control call never relaunches the task.
+child-only control. A rejected control call never relaunches the task. `recover_initial` inspects an
+exact retained worker receipt and process evidence. `reconcile` only records a proven dispatch or a
+proven not-dispatched receipt after process death. Queued, unknown, missing and stale-epoch evidence
+keep the delivery fence. It never resends the initial prompt. Inspect the same child, attempt and
+worker epoch again after uncertainty clears before resuming.
 
 Native workers can call `notify_parent({message, requires_guidance?})` without ending their task.
 Routine findings are retained outside model context; explicit guidance requests receive bounded,
@@ -1368,7 +1382,13 @@ untracked child process.
 
 ### Existing tmux work and full Pi restarts
 
-An agent can attach any eligible existing pane as a managed background job:
+Native background launch and adoption are Linux-only. On macOS, `background_job` keeps supported
+inspection and log monitoring, but its schema omits `start` and `adopt`. Use `action=watch` with
+`log_path` for existing logs. Background subagent launch is also unavailable there. Darwin launch
+and adoption portability is tracked separately in
+[issue #612](https://github.com/taugoust/pi-agent-extensions/issues/612).
+
+On Linux, an agent can attach any eligible existing pane as a managed background job:
 
 ```json
 {

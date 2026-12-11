@@ -223,9 +223,17 @@ export function step(state: State, event: Event): Decision {
       for (const record of event.records) {
         if (event.mode === "dead" && adopted(record))
           return reject("Adopted jobs need explicit user cleanup before worker reap.", true);
-        // Preserve the legacy ownerIsAlive policy. Unknown and absent are not called dead,
-        // but historically only a positively live owner blocks dead-session cancellation.
-        if (!adopted(record) && event.owners?.[record.metadata.id] === "live")
+        if (
+          event.mode === "dead" &&
+          !adopted(record) &&
+          event.owners?.[record.metadata.id] !== "dead"
+        )
+          return reject("Job owner identity is not proven dead. Refusing worker cleanup.", true);
+        if (
+          event.mode === "discard" &&
+          !adopted(record) &&
+          event.owners?.[record.metadata.id] === "live"
+        )
           return reject("A live job owner blocks dead worker cleanup.", true);
       }
       return accept(
@@ -252,7 +260,7 @@ export function step(state: State, event: Event): Decision {
       if (!event.record) return accept("skip");
       if (
         adopted(event.record) ||
-        event.owner === "live" ||
+        event.owner !== "dead" ||
         event.record.metadata.sessionId !== state.sessionId
       )
         return reject("Job ownership changed during dead worker cleanup.", true);
