@@ -194,12 +194,18 @@ separately.
 
 **Recovery.** [`tlc/`](tlc/README.md) checks **AG EF_user strictClean** on exhaustive finite
 scenario slices, not random bounded recovery traces. Recovery uses user commands and fair completion
-of their initiated protocols, assuming responsive workers and watch runners stay responsive during
-recovery. It does not assume fair user actions or spontaneous settlement. Clean excludes stopped
-Goal-held coordinators, intents, locks, unreaped jobs and owned tree leftovers. Dirty or unmerged
-retained work is released to the user and reported, not deleted. Independent `tlx -tlc` and Java TLC
-graphs and temporal verdicts must agree. Known main failures are listed exactly, while a separately
-labelled reference proposal must pass. The slices, fairness, plants and limits are documented there.
+of their initiated protocols, assuming responsive workers, watch runners and owner-host watch
+supervisors stay responsive during recovery. It does not assume fair user actions or spontaneous
+settlement. Clean excludes stopped Goal-held coordinators, intents, locks, unreaped jobs and owned
+tree leftovers. Dirty or unmerged retained work is released to the user and reported, not deleted.
+Independent `tlx -tlc` and Java TLC graphs and temporal verdicts must agree. Known main failures are
+listed exactly, while a separately labelled reference proposal must pass. The slices, fairness,
+plants and limits are documented there.
+
+The Goal/watch configuration starts from a reachable terminal-Goal snapshot. Watch combined with
+paused, non-terminal Goal prefixes is not explored.
+[#630](https://github.com/taugoust/pi-agent-extensions/issues/630) tracks the Resume, fresh-worker
+and session-inheritance model needed to cover those prefixes without false orphan traps.
 
 The Quint `recoverable` check remains a bounded strategy diagnostic only. It no longer silently
 restarts a live parent to hide a same-epoch unallocated intent. Its known failure is not a proof
