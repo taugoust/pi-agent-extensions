@@ -1,9 +1,8 @@
-// Focused differential check for the parent-side initial dispatch recovery guard.
-// Expected decisions are also stated in scenarios.qnt and native-launch-machine.test.ts.
+// Replay only the focused initial-recovery scenario emitted by Quint. Each actual reducer
+// decision is compared with the facts and expected result carried by that scenario trace.
 export const name = "recovery-policy";
 export const scenarios = false;
-export const traces = 1;
-export const maxSteps = 1;
+export const scenarioOnly = "initialRecoveryPolicyTest";
 
 let decide;
 export async function setup() {
@@ -13,34 +12,48 @@ export async function setup() {
   return {};
 }
 
-export async function replay() {
-  const base = {
-    currentAttempt: true,
-    exactWorkerEpoch: true,
-    undecidedLaunch: true,
-    dispatchDispatched: false,
-    dispatchNotDispatched: false,
-    processDead: false,
-  };
-  const cases = [
-    ["reconcileDispatched", { ...base, dispatchDispatched: true }],
-    ["reconcileNoEffect", { ...base, dispatchNotDispatched: true, processDead: true }],
-    ["retainRecovery", { ...base, dispatchNotDispatched: true }],
-    ["retainRecovery", { ...base, dispatchDispatched: true, currentAttempt: false }],
-    ["retainRecovery", { ...base, dispatchDispatched: true, exactWorkerEpoch: false }],
-    ["retainRecovery", { ...base, dispatchDispatched: true, undecidedLaunch: false }],
-    ["retainRecovery", { ...base, dispatchNotDispatched: true, processDead: false }],
-  ];
+export async function replay(steps) {
+  const recoverySteps = steps.filter((step) => step.move === "recoverInitial");
   const mismatches = [];
-  for (const [expected, facts] of cases) {
-    const actual = decide(facts);
+  const covered = new Set();
+  for (const step of recoverySteps) {
+    const facts = step.state.recoveryFacts;
+    const expected = step.state.recoveryDecision;
+    if (!facts || typeof expected !== "string") {
+      mismatches.push({
+        rule: "initialRecoveryTraceMissingFacts",
+        step: step.index,
+        move: step.move,
+        detail: "Quint scenario omitted recovery facts or expected decision",
+      });
+      continue;
+    }
+    covered.add(`recoverInitial:${facts.dispatchEvidence}`);
+    if (!facts.currentAttempt) covered.add("recoverInitial:staleAttempt");
+    if (!facts.exactWorkerEpoch) covered.add("recoverInitial:staleEpoch");
+    if (!facts.undecidedLaunch) covered.add("recoverInitial:decidedLaunch");
+    const actual = decide({
+      currentAttempt: facts.currentAttempt,
+      exactWorkerEpoch: facts.exactWorkerEpoch,
+      undecidedLaunch: facts.undecidedLaunch,
+      dispatchDispatched: facts.dispatchEvidence === "EvidenceDispatched",
+      dispatchNotDispatched: facts.dispatchEvidence === "EvidenceNotDispatched",
+      processDead: facts.processDead,
+    });
     if (actual !== expected)
       mismatches.push({
         rule: `initialRecovery:${expected}`,
-        step: 0,
-        move: "recoverInitial",
-        detail: `expected ${expected}, got ${actual}`,
+        step: step.index,
+        move: step.move,
+        detail: `Quint expected ${expected}, shipped reducer returned ${actual}`,
       });
   }
-  return { mismatches, covered: ["recoverInitial"] };
+  if (!recoverySteps.length)
+    mismatches.push({
+      rule: "initialRecoveryTraceMissingMoves",
+      step: 0,
+      move: "none",
+      detail: "Focused Quint scenario did not exercise recoverInitial",
+    });
+  return { mismatches, covered: [...covered] };
 }

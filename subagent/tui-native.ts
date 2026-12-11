@@ -7451,6 +7451,13 @@ export class TuiNativeManager {
         throw new Error("Initial dispatch recovery worker identity is stale");
       const oldLaunch = JSON.stringify(target.launch);
       const recheckIdentity = () => {
+        if (
+          !lifecycleControlStep({ groupReaping: g.reaping }, { type: "operation", operation: op })
+            .accepted
+        )
+          throw new Error(
+            "Initial dispatch recovery is unavailable while group reap is in progress",
+          );
         const current = this.byChild(owner, target.childId);
         const currentManifest = this.manifest(target);
         if (

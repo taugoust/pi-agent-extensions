@@ -242,6 +242,57 @@ test("live not-dispatched receipt and dead epoch-mismatched receipt stay fenced"
   }
 });
 
+test("reap reservation fences recovery returning from a live receipt RPC", async () => {
+  const f = await fixture("accepted");
+  let startReceipt!: () => void;
+  let releaseReceipt!: () => void;
+  let reapReserved!: () => void;
+  let releaseReap!: () => void;
+  const receiptStarted = new Promise<void>((resolve) => (startReceipt = resolve));
+  const receiptGate = new Promise<void>((resolve) => (releaseReceipt = resolve));
+  const reapWasReserved = new Promise<void>((resolve) => (reapReserved = resolve));
+  const reapGate = new Promise<void>((resolve) => (releaseReap = resolve));
+  const originalLaunch = structuredClone(f.child.launch);
+  const originalState = f.child.state;
+  let recovery: Promise<any> | undefined;
+  let reap: Promise<void> | undefined;
+  try {
+    f.manager.save = (group: any) => {
+      if (group === f.group && group.reaping) reapReserved();
+    };
+    f.manager.reapStoppedDescendants = async () => {};
+    f.manager.reapChild = async () => await reapGate;
+    const handle = f.server.handle.bind(f.server);
+    f.server.handle = async (request: any) => {
+      if (request.operation === "receipt") {
+        startReceipt();
+        await receiptGate;
+      }
+      return await handle(request);
+    };
+
+    recovery = f.manager.operation(params(f, "reconcile"), owner);
+    await receiptStarted;
+    reap = f.manager.reapGroup(f.group, owner, [], {});
+    await reapWasReserved;
+    assert.equal(f.group.reaping, true);
+
+    releaseReceipt();
+    await assert.rejects(recovery, /group reap is in progress/);
+    assert.deepEqual(f.child.launch, originalLaunch);
+    assert.equal(f.child.state, originalState);
+
+    releaseReap();
+    await reap;
+  } finally {
+    releaseReceipt();
+    releaseReap();
+    if (recovery) await Promise.allSettled([recovery]);
+    if (reap) await Promise.allSettled([reap]);
+    await close(f);
+  }
+});
+
 test("recovery rechecks child identity after awaited live RPC evidence", async () => {
   const f = await fixture("accepted");
   try {

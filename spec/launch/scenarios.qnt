@@ -37,15 +37,78 @@ module scenarios {
   action restart =
     move("parentRestart", 0, not(s.up), s.with("up", true).with("epoch", s.epoch + 1))
 
-  run initialRecoveryFenceTest = init.expect(and {
-    canReconcileInitial(true, true, true, true, false, false),
-    canReconcileInitial(true, true, true, false, true, true),
-    not(canReconcileInitial(true, true, true, false, true, false)),
-    not(canReconcileInitial(true, true, true, false, false, true)),
-    not(canReconcileInitial(false, true, true, true, false, true)),
-    not(canReconcileInitial(true, false, true, true, false, true)),
-    not(canReconcileInitial(true, true, false, true, false, true)),
-  })
+  action recoverInitialCase(facts: RecoveryFacts): bool = move(
+    "recoverInitial",
+    0,
+    true,
+    s.with("recoveryFacts", facts)
+      .with("recoveryDecision", initialRecoveryDecision(facts)),
+  )
+
+  run initialRecoveryPolicyTest = init
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: true,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceDispatched,
+      processDead: false,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: true,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceNotDispatched,
+      processDead: true,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: true,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceNotDispatched,
+      processDead: false,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: true,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceQueued,
+      processDead: true,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: true,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceNone,
+      processDead: true,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: true,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceUndecided,
+      processDead: true,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: false,
+      exactWorkerEpoch: true,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceDispatched,
+      processDead: true,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: false,
+      undecidedLaunch: true,
+      dispatchEvidence: EvidenceDispatched,
+      processDead: true,
+    }))
+    .then(recoverInitialCase({
+      currentAttempt: true,
+      exactWorkerEpoch: true,
+      undecidedLaunch: false,
+      dispatchEvidence: EvidenceDispatched,
+      processDead: true,
+    }))
 
   // ---------------------------------------------------------------- Building blocks
   // Every file up to the manifest.
