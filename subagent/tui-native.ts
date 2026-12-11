@@ -1787,7 +1787,10 @@ export class TuiNativeManager {
     );
   }
   /** Resolve the exact worker process that owns a session before any dead-owner takeover. */
-  private async ownerProcessGone(owner: string, groups: readonly Group[] = []): Promise<boolean> {
+  private async ownerProcessGone(
+    owner: string,
+    groups: readonly Group[] = [],
+  ): Promise<boolean | "unknown"> {
     try {
       this.refreshGroupIndex();
       const candidates = new Map(
@@ -1807,9 +1810,10 @@ export class TuiNativeManager {
                 ? workerSessionId(join(candidate.directory, "session.jsonl"))
                 : undefined)) === owner,
         );
-      return !!child && (await this.processEvidence(child)) === true;
+      if (!child) return "unknown";
+      return this.processEvidence(child);
     } catch {
-      return false;
+      return "unknown";
     }
   }
   private observerLease(owner: string, ownerProcessGone: boolean): (() => void) | undefined {
@@ -2324,7 +2328,7 @@ export class TuiNativeManager {
             continue;
           }
           const ownerGone = await this.ownerProcessGone(group.owner, [group]);
-          const release = this.observerLease(group.owner, ownerGone);
+          const release = this.observerLease(group.owner, ownerGone === true);
           if (!release) continue;
           try {
             await assertOwned();
@@ -2463,6 +2467,7 @@ export class TuiNativeManager {
     const groups = this.descendantGroups(owner, undefined, undefined, false, freshInventory);
     for (const session of new Set(groups.map((g) => g.owner))) {
       const processGone = await this.ownerProcessGone(session, groups);
+      if (processGone === "unknown") continue;
       for (let index = 0; index < groups.length; index++) {
         if (groups[index].owner !== session) continue;
         const g = groups[index];
@@ -2509,7 +2514,7 @@ export class TuiNativeManager {
     )
       throw new Error(`Active child blocks reap: ${g.id}/${c.childId}`);
     const mayPersist = async () =>
-      this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g]));
+      this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g])) === true;
     if (options.cleanupWorktree && !c.cleanupWorktreeRequested) {
       c.cleanupWorktreeRequested = true;
       if (await mayPersist()) this.save(g);
@@ -2548,7 +2553,7 @@ export class TuiNativeManager {
       }
       if (manifest) {
         const beforeRemove = async () => {
-          if (this.owner !== g.owner && !(await this.ownerProcessGone(g.owner, [g])))
+          if (this.owner !== g.owner && (await this.ownerProcessGone(g.owner, [g])) !== true)
             throw new Error("Descendant owner resumed during reap. Refusing stale cleanup");
           if (cleanup) await reconcile();
         };
@@ -2652,7 +2657,7 @@ export class TuiNativeManager {
       // to exclude a recovered/live owner creating new work during cleanup.
       for (const owner of [...owners].sort()) {
         const ownerGone = await this.ownerProcessGone(owner, [g, ...nested]);
-        const release = this.observerLease(owner, ownerGone);
+        const release = this.observerLease(owner, ownerGone === true);
         if (!release)
           throw new Error(
             `Live descendant owner blocks worktree reap: ${owner}. ` +
@@ -2688,7 +2693,7 @@ export class TuiNativeManager {
         ...options,
       });
       c.worktreeCleanup = report;
-      if (this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g, ...nested])))
+      if (this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g, ...nested])) === true)
         this.save(g);
       return report;
     } catch (error) {
@@ -2718,7 +2723,7 @@ export class TuiNativeManager {
         }).decision.keepRefused;
       if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
       c.worktreeCleanup = keptAfterRefusal(error.report);
-      if (this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g, ...nested])))
+      if (this.owner === g.owner || (await this.ownerProcessGone(g.owner, [g, ...nested])) === true)
         this.save(g);
       return c.worktreeCleanup;
     } finally {
@@ -2871,17 +2876,19 @@ export class TuiNativeManager {
     } = {},
   ): Promise<boolean> {
     const ordered = [...groups].reverse();
-    const deadGoalAttempts = new Map<Child, boolean>();
+    const processGone = new Map<string, boolean | "unknown">();
     for (const nested of ordered)
+      if (!processGone.has(nested.owner))
+        processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, ordered));
+    if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
+    const deadGoalAttempts = new Map<Child, boolean>();
+    for (const nested of ordered) {
+      if (processGone.get(nested.owner) === "unknown") continue;
       for (const child of nested.children) {
         await this.observe(nested, child, true);
         deadGoalAttempts.set(child, await this.deadGoalAttempt(nested, child));
       }
-    const processGone = new Map<string, boolean>();
-    for (const nested of ordered)
-      if (!processGone.has(nested.owner))
-        processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, ordered));
-    if (options.requireAll && [...processGone.values()].some((gone) => !gone)) return false;
+    }
     const releases = new Map<string, () => void>();
     if (options.requireAll) {
       for (const owner of new Set(ordered.map((group) => group.owner))) {
@@ -2896,7 +2903,7 @@ export class TuiNativeManager {
     const prepared: Group[] = [];
     try {
       for (const nested of ordered) {
-        if (!processGone.get(nested.owner)) continue;
+        if (processGone.get(nested.owner) !== true) continue;
         let release = releases.get(nested.owner);
         if (!release) {
           release = this.observerLease(nested.owner, true);
@@ -2937,7 +2944,7 @@ export class TuiNativeManager {
         }
       } finally {
         const stillGone = await this.ownerProcessGone(nested.owner, ordered);
-        const release = stillGone ? this.observerLease(nested.owner, true) : undefined;
+        const release = stillGone === true ? this.observerLease(nested.owner, true) : undefined;
         if (release) {
           try {
             const current = this.readGroupFromDisk(nested.id);
