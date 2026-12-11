@@ -24,7 +24,7 @@ subagent_sources=(
 )
 shared_sources=(
   tui-worker-protocol.ts readonly-job-ancestry.ts verification-worker.ts verification-worker.test.ts
-  task-interactions.ts foreground-tasks.ts tool-presentation.ts
+  task-interactions.ts foreground-tasks.ts tool-presentation.ts worker-interrupt-machine.ts
   agentsh-mode.ts background-job.ts job-reap-timeout.ts harness-readonly.ts
   worker-job-cleanup-machine.ts worker-job-cleanup-machine.test.ts
   task-presentation.ts watch-menu.ts redact-command.ts approval-request.ts
