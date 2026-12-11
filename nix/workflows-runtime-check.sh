@@ -26,6 +26,8 @@ tests=(
   shared/worktree-completion.test.ts
   shared/worktree-completion-machine.test.ts
   shared/worktree-reap-machine.test.ts
+  shared/merged-worktree-reap-machine.test.ts
+  shared/merged-worktree-reap.test.ts
   shared/worktree-reap-plan-machine.test.ts
   shared/worktree-host-machine.test.ts
   shared/worktree-host-inspection-machine.test.ts

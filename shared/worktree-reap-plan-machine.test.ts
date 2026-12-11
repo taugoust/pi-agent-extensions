@@ -49,9 +49,17 @@ const makeRequest = (changes: Partial<WorktreeReapRequest> = {}): WorktreeReapRe
   ...changes,
 });
 type PlannedState = Extract<State, { phase: "planned" }>;
-function planned(request = makeRequest(), inventory: OwnedWorktree[] = []): PlannedState {
+function planned(
+  request = makeRequest(),
+  inventory: OwnedWorktree[] = [],
+  managedActivityAvailable = false,
+): PlannedState {
   const start = initial(request);
-  const result = step(start, { type: "inventory", inventory });
+  const result = step(start, {
+    type: "inventory",
+    inventory,
+    managedActivityAvailable,
+  });
   assert.equal(result.ok, true, result.error);
   if (!result.ok) throw new Error(result.error);
   assert.equal(result.state.phase, "planned");
@@ -83,6 +91,45 @@ const cleanInspection: CompletionInspection = {
   branchIdentity: "b".repeat(64),
   branchName: "branch-task",
 };
+
+test("default safety excludes only the exact root from descendant lifecycle lookup", () => {
+  const root = record(rootIdentity.ownerSessionId, rootIdentity.taskId, rootIdentity.childId);
+  const descendant = record("worker-owner", "leaf");
+  const state = planned(
+    makeRequest({ descendants: [{ ...descendant, reaped: false }] }),
+    [root, descendant],
+    true,
+  );
+  for (const [row, active] of [
+    [root, false],
+    [descendant, true],
+    [{ ...root, childId: "replacement-child" }, true],
+  ] as const) {
+    const result = step(state, { type: "default-safety", record: row });
+    assert.equal(result.ok, true);
+    if (!result.ok) throw new Error(result.error);
+    assert.deepEqual(result.safety, { active, retained: false });
+  }
+});
+
+test("blocked reports preserve raw dirty facts and changed paths for caller refusal policy", () => {
+  const descendant = record("worker-owner", "leaf");
+  const start = planned(
+    makeRequest({ descendants: [{ ...descendant, reaped: true }] }),
+    [descendant],
+    true,
+  );
+  const result = advance(start, {
+    type: "blocked",
+    record: descendant,
+    reason: "opaque prior guard failure",
+    inspection: { remainingFiles: true, remainingPaths: ["deep/untracked.txt"] },
+  });
+  assert.equal(result.report.blocked[0].remainingFiles, true);
+  assert.deepEqual(result.report.blocked[0].remainingPaths, ["deep/untracked.txt"]);
+  assert.ok(result.report.blocked[0].reason.includes("deep/untracked.txt"));
+  assert.deepEqual(start.report.blocked, []);
+});
 
 // The reducer receives opaque path and checkout facts. It must not infer ownership by parsing them.
 test("inventory recognizes linked borrowed roots with opaque paths", () => {
@@ -224,6 +271,111 @@ test("inventory checks requested root child identity and accounts for every owne
   const force = planned(makeRequest({ force: true, reason: "replace" }), [replacement]);
   assert.deepEqual(force.selected, [replacement]);
   assert.equal(force.report.blocked.length, 0);
+});
+
+test("missing target candidate requires direct owner and managed activity observer", () => {
+  const row = record("authenticated-actor", "task-a");
+  const request = makeRequest({
+    root: undefined,
+    ownedSessionIds: [row.ownerSessionId],
+    descendants: [],
+  });
+  const unavailable = planned(request, [row]);
+  assert.equal(unavailable.report.blocked.length, 1);
+  const state = planned(request, [row], true);
+  assert.equal(state.report.blocked.length, 0);
+  assert.equal(state.missingTargetCandidates.has(`${row.ownerSessionId}\0${row.taskId}`), true);
+  assert.equal(
+    step(state, {
+      type: "validate-record",
+      record: row,
+      latest: row,
+      auditOnly: false,
+    }).ok,
+    false,
+    "candidate cannot enter normal cleanup before a dedicated absence observation",
+  );
+  const absence = {
+    ...cleanInspection,
+    worktreeExists: false,
+    registeredWorktree: false,
+  };
+  const inspected = step(state, {
+    type: "missing-target-inspection",
+    record: row,
+    latest: row,
+    inspection: absence,
+  });
+  assert.equal(inspected.ok, true);
+  if (!inspected.ok || inspected.state.phase !== "planned") throw new Error("Expected proof state");
+  assert.equal(
+    step(inspected.state, {
+      type: "missing-target-inspection",
+      record: row,
+      latest: row,
+      inspection: { ...absence, worktreeExists: true, registeredWorktree: true },
+    }).ok,
+    false,
+    "an absent checkout restored after preflight cannot become a removal candidate",
+  );
+  const validated = step(inspected.state, {
+    type: "validate-record",
+    record: row,
+    latest: row,
+    auditOnly: false,
+  });
+  assert.equal(validated.ok, true);
+  const safety = step(inspected.state, { type: "default-safety", record: row });
+  assert.equal(safety.ok, true);
+  if (safety.ok) assert.deepEqual(safety.safety, { active: false, retained: false });
+
+  assert.equal(
+    step(state, {
+      type: "missing-target-inspection",
+      record: row,
+      latest: { ...row, path: "/replaced/path" },
+      inspection: absence,
+    }).ok,
+    false,
+    "a replaced registry identity cannot reconcile",
+  );
+  for (const changes of [
+    { worktreeExists: true },
+    { registeredWorktree: true },
+    { registeredWorktree: undefined },
+    { identityChanged: true },
+    { active: true },
+    { remainingFiles: true },
+    { retained: true },
+    { activityUnavailable: "activity unknown" },
+    { branchOid: "a".repeat(40), branchIdentity: undefined },
+  ]) {
+    assert.equal(
+      step(state, {
+        type: "missing-target-inspection",
+        record: row,
+        latest: row,
+        inspection: { ...absence, ...changes },
+      }).ok,
+      false,
+      `unsafe missing-target observation must block: ${JSON.stringify(changes)}`,
+    );
+  }
+
+  assert.equal(
+    planned(makeRequest({ ...request, actorSessionId: "another-owner" }), [row], true).report
+      .blocked.length,
+    1,
+  );
+  assert.equal(
+    planned(request, [{ ...row, physicalIdentity: undefined }], true).report.blocked.length,
+    1,
+  );
+  assert.equal(
+    planned(request, [{ ...row, checkoutIdentity: undefined }], true).report.blocked.length,
+    1,
+  );
+  assert.equal(planned(request, [{ ...row, released: false }], true).report.blocked.length, 1);
 });
 
 test("descendant evidence requires exact child, reaped state and released record", () => {
@@ -505,6 +657,38 @@ test("remaining paths and worktree identities aggregate separately", () => {
   });
   assert.deepEqual(pathsOnly.report.remaining, [one.path, replacement.path, two.path]);
   assert.deepEqual(pathsOnly.report.remainingWorktrees, state.report.remainingWorktrees);
+});
+
+test("retained root reconciliation excludes only its exact identity and keeps descendants", () => {
+  const root = record("root-owner", "root-task", "root-child");
+  const descendant = record("worker-owner", "worker-task", "worker-child");
+  const changedRoot = { ...root, branch: "replacement-branch" };
+  const request = makeRequest({
+    root: { ownerSessionId: root.ownerSessionId, taskId: root.taskId, childId: root.childId },
+    descendants: [
+      {
+        ownerSessionId: descendant.ownerSessionId,
+        taskId: descendant.taskId,
+        childId: descendant.childId,
+        reaped: true,
+      },
+    ],
+  });
+  const state = planned(request, [root, descendant]);
+  const retained = advance(state, {
+    type: "retained-root",
+    record: root,
+    reason: "kept",
+    exists: true,
+  });
+  assert.equal(retained.report.retainedWorktrees?.[0]?.path, root.path);
+  const scoped = step(retained, {
+    type: "reconcile-scope",
+    inventory: [root, descendant, changedRoot],
+  });
+  assert.equal(scoped.ok, true);
+  if (!scoped.ok) throw new Error(scoped.error);
+  assert.deepEqual(scoped.scope, [descendant, changedRoot]);
 });
 
 test("reconciliation blocks changed or remaining worktrees except in audit mode", () => {

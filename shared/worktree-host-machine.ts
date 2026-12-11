@@ -71,6 +71,14 @@ export type Event =
       ignored: string[];
       bytecodeOnly?: boolean;
     }
+  | { type: "ignored-subtree-entry"; directory: boolean; file: boolean; symlink: boolean }
+  | {
+      type: "ignored-subtree-directory";
+      path: string;
+      ignoredPaths: string[];
+      entries: boolean[];
+      error?: string;
+    }
   | {
       type: "bytecode-entry";
       parent: string;
@@ -98,6 +106,7 @@ export type Event =
         | "remainingPaths"
         | "identityChanged"
         | "worktreeExists"
+        | "registeredWorktree"
         | "branchOid"
         | "branchIdentity"
         | "branchFsType"
@@ -120,10 +129,11 @@ export type Result =
       task?: ReadonlySubagentTask;
       cursor?: string;
       flag?: boolean;
+      registered?: boolean;
       repository?: string;
       remaining?: string[];
       ignored?: string[];
-      effect?: "skip" | "recurse" | "bytecode" | "retain";
+      effect?: "skip" | "recurse" | "bytecode" | "retain" | "ignored-container";
       inspection?: CompletionInspection;
     }
   | { ok: false; error: unknown };
@@ -201,6 +211,7 @@ export function step(state: State, event: Event): Result {
       const { record: r, trees, exists } = event;
       const own = trees.find((t) => t.path === r.path);
       return accept({
+        registered: !!own,
         flag:
           (exists
             ? !own ||
@@ -252,10 +263,25 @@ export function step(state: State, event: Event): Result {
       if (event.directory) {
         const untracked = !tracked.includes(path) && !tracked.some((f) => f.startsWith(`${path}/`));
         if (!untracked) return accept({ effect: "recurse" });
+        if (ignored.some((e) => e.startsWith(`${path}/`)))
+          return accept({ effect: "ignored-container" });
         if (event.bytecodeOnly === undefined) return accept({ effect: "bytecode" });
         return accept({ effect: event.bytecodeOnly ? "skip" : "retain" });
       }
       return accept({ effect: tracked.includes(path) ? "skip" : "retain" });
+    }
+    case "ignored-subtree-entry":
+      return event.directory && !event.symlink
+        ? accept({ effect: "recurse", flag: true })
+        : accept({ effect: "retain", flag: false });
+    case "ignored-subtree-directory": {
+      if (event.error) return reject(`Cannot inspect ignored directory: ${event.error}`);
+      const ignored = event.ignoredPaths.some(
+        (path) => event.path === path || event.path.startsWith(`${path}/`),
+      );
+      const empty = event.entries.length === 0;
+      const safe = empty ? ignored : event.entries.every(Boolean);
+      return accept({ effect: safe ? "skip" : "retain", flag: safe });
     }
     case "bytecode-entry": {
       const cache = /(^|\/)__pycache__$/.test(event.parent);

@@ -281,6 +281,7 @@ runtimeTests=(
   subagent/launch-commit-machine.test.ts
   subagent/native-launch-machine.test.ts
   subagent/native-lifecycle-machine.test.ts
+  subagent/native-reap-policy-machine.test.ts
   subagent/native-lifecycle-control-machine.test.ts
   subagent/native-lifecycle-publication-machine.test.ts
   subagent/native-lifecycle-goal-machine.test.ts
@@ -326,6 +327,7 @@ runtimeTests=(
   subagent/retained-conversation.test.ts
   subagent/tui-worker-reap.test.ts
   subagent/worktree-reap-manager.test.ts
+  subagent/merged-reap-manager.test.ts
   subagent/dead-worker-resume.test.ts
   subagent/goal-attempt-reap.test.ts
   subagent/tui-worker-tmux-reap-policy.test.ts

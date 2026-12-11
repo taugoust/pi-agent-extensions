@@ -227,7 +227,11 @@ export default function deterministicWorkerProvider(pi: ExtensionAPI): void {
         const launch = calls.find((r: any) => r.details?.operation === "start");
         const last = calls.at(-1);
         let args: any;
-        if (!launch)
+        if (last?.isError)
+          content = [
+            { type: "text", text: `AUTOMATIC_WORKTREE_NESTED_ERROR ${JSON.stringify(last)}` },
+          ];
+        else if (!launch)
           args = {
             task: "AUTOMATIC_WORKTREE_LEAF_FIXTURE",
             model: "harness-test/mock:off",

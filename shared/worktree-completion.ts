@@ -49,6 +49,8 @@ export interface CompletionInspection {
   /** Path/administrative identity changed, nested or linked checkout, branch used elsewhere. */
   identityChanged: boolean;
   worktreeExists: boolean;
+  /** Whether Git still registers this exact path as a linked worktree. */
+  registeredWorktree?: boolean;
   branchOid?: string;
   branchIdentity?: string;
   branchName?: string;

@@ -1100,7 +1100,14 @@ test(
       assert.equal(unrelated.children[0].state, "running");
       for (const operation of ["status", "result", "reap", "prompt"]) {
         await assert.rejects(
-          f.manager.operation({ operation, job_id: f.groups[3].id }, "session-0"),
+          f.manager.operation(
+            {
+              operation,
+              job_id: f.groups[3].id,
+              ...(operation === "reap" ? { cleanup_worktree: true } : {}),
+            },
+            "session-0",
+          ),
           /different Pi session/,
         );
       }
@@ -1130,6 +1137,35 @@ test(
       f.server.settled({ assistant: { stopReason: "stop", content: "leaf" } });
       await f.manager.operation({ operation: "reap", job_id: f.groups[1].id }, "session-0");
       assert.deepEqual(f.reaped, [f.manifests[2].childId]);
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+test(
+  "retained descendant reap forwards explicit worktree cleanup " + "to its owner manager",
+  async () => {
+    const f = await fixture();
+    const cleanups: Array<{ owner: string; child: string; requested: boolean }> = [];
+    try {
+      f.groups[2].children[0].state = "completed";
+      f.groups[2].children[0].reaped = true;
+      atomicPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`), f.groups[2]);
+      f.manager.reconcileWorktrees = async (group: any, child: any, options: any) => {
+        cleanups.push({
+          owner: group.owner,
+          child: child.childId,
+          requested: child.cleanupWorktreeRequested === true || options.cleanupWorktree === true,
+        });
+      };
+      await f.manager.operation(
+        { operation: "reap", job_id: f.groups[1].id, cleanup_worktree: true },
+        "session-0",
+      );
+      assert.deepEqual(cleanups, [
+        { owner: "session-1", child: f.manifests[1].childId, requested: true },
+      ]);
     } finally {
       await f.close();
     }

@@ -21,6 +21,7 @@ const inspection: CompletionInspection = {
   remainingFiles: false,
   identityChanged: false,
   worktreeExists: true,
+  registeredWorktree: true,
   branchOid: oid,
   branchIdentity: fingerprint,
 };
@@ -33,7 +34,12 @@ const marker: Marker = {
 };
 const observe = (changes: Partial<CompletionInspection> = {}): Event => ({
   type: "inspected",
-  inspection: { ...inspection, ...changes },
+  inspection: {
+    ...inspection,
+    registeredWorktree:
+      changes.registeredWorktree ?? (changes.worktreeExists === false ? false : true),
+    ...changes,
+  },
   requestedAt: "now",
 });
 function advance(state: State, event: Event, phase: State["phase"], effect: string): State {
@@ -92,6 +98,42 @@ test("missing provenance cannot authorize missing checkout recovery", () => {
       initial({ ...record, baseCommit: "unknown" }, false),
       observe({ worktreeExists: false, branchOid: undefined }),
     ).ok,
+    false,
+  );
+});
+
+test("missing checkout recovery requires both path and Git registration to be absent", () => {
+  const s: State = { ...start(), phase: "revalidate", marker };
+  for (const registeredWorktree of [true, undefined])
+    assert.equal(
+      step(s, observe({ worktreeExists: false, registeredWorktree })).ok,
+      false,
+      "a missing path with a surviving or unknown Git registration is not cleaned",
+    );
+  advance(s, observe({ worktreeExists: false, registeredWorktree: false }), "save-removed", "save");
+});
+
+test("root absence-only mode does not narrow ordinary descendant cleanup", () => {
+  const state = initial(record, false, { reconcileAbsentOnly: true });
+  const intent = advance(state, observe(), "save-intent", "save");
+  const revalidate = advance(intent, { type: "saved" }, "revalidate", "inspect");
+  advance(revalidate, observe(), "remove", "remove");
+});
+
+test("absence-only reconciliation refuses same-identity path or registration reappearance", () => {
+  const state = initial(record, true, { reconcileAbsentOnly: true });
+  const first = step(state, observe({ worktreeExists: false, registeredWorktree: false }));
+  assert.equal(first.ok, true);
+  if (!first.ok) throw new Error(first.error);
+  assert.equal(first.effect, "save");
+  assert.notEqual(first.effect, "remove");
+  const revalidate = advance(first.state, { type: "saved" }, "revalidate", "inspect");
+  assert.equal(
+    step(revalidate, observe({ worktreeExists: true, registeredWorktree: true })).ok,
+    false,
+  );
+  assert.equal(
+    step(revalidate, observe({ worktreeExists: false, registeredWorktree: true })).ok,
     false,
   );
 });

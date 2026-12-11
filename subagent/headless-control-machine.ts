@@ -1,3 +1,5 @@
+import { step as nativeReapPolicyStep } from "./native-reap-policy-machine.ts";
+
 /** Pure policy decisions for headless foreground control and cleanup. */
 export type State = { cancelled: boolean; preserveComplete: boolean };
 export type Event =
@@ -117,7 +119,14 @@ export type Event =
       hasReservation: boolean;
       hasJobCleanup: boolean;
     }
-  | { type: "reconcile-worktrees"; configured: boolean; requested: boolean }
+  | {
+      type: "reconcile-worktrees";
+      configured: boolean;
+      requested: boolean;
+      hasOwnWorktree: boolean;
+      borrowedWorktree: boolean;
+      superseded: boolean;
+    }
   | { type: "worktree-idle"; status: string }
   | { type: "verification-selection"; explicitlyRequested: boolean; configured: boolean }
   | { type: "verification-target"; hasManifest: boolean; reaped: boolean }
@@ -230,6 +239,16 @@ export type Result = {
   childStatus?: "running";
 };
 export const initial = (cancelled = false): State => ({ cancelled, preserveComplete: false });
+export function worktreePolicy(event: Extract<Event, { type: "reconcile-worktrees" }>) {
+  return nativeReapPolicyStep({
+    type: "worktreePolicy",
+    superseded: event.superseded,
+    hasOwnWorktree: event.hasOwnWorktree,
+    borrowedWorktree: event.borrowedWorktree,
+    cleanupRequested: event.requested,
+    cleanupConfigured: event.configured,
+  }).decision;
+}
 export function step(state: State, event: Event): Result {
   const result = (
     decision: Decision,
@@ -406,14 +425,16 @@ export function step(state: State, event: Event): Result {
           ? "seal-required"
           : "allow",
       );
-    case "reconcile-worktrees":
+    case "reconcile-worktrees": {
+      const policy = worktreePolicy(event);
       return result(
-        event.requested
-          ? "reconcile-borrowed-worktree"
-          : event.configured
-            ? "reconcile-worktrees"
-            : "skip-worktree-cleanup",
+        !policy.cleanup
+          ? "skip-worktree-cleanup"
+          : !policy.mergedRootPolicy && event.requested
+            ? "reconcile-borrowed-worktree"
+            : "reconcile-worktrees",
       );
+    }
     case "worktree-idle":
       return result(
         ["pending", "running", "waiting-input", "waiting-permission"].includes(event.status)

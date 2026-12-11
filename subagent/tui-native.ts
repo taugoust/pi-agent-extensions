@@ -32,6 +32,11 @@ import {
   type State as LifecycleState,
 } from "./native-lifecycle-machine.ts";
 import {
+  refusalNotice as nativeReapRefusalNotice,
+  refusalPolicy as nativeReapRefusalPolicy,
+  step as nativeReapPolicyStep,
+} from "./native-reap-policy-machine.ts";
+import {
   step as lifecycleControlStep,
   type Event as LifecycleControlEvent,
   type Result as LifecycleControlResult,
@@ -602,6 +607,8 @@ const worktreeCleanupResolved = (child: Child) => {
     report.remainingWorktrees.length === 0 &&
     Array.isArray(report.blocked) &&
     report.blocked.length === 0 &&
+    (report.retainedWorktrees === undefined ||
+      (Array.isArray(report.retainedWorktrees) && report.retainedWorktrees.length === 0)) &&
     Array.isArray(report.retainedParentWorktrees)
   );
 };
@@ -2454,13 +2461,28 @@ export class TuiNativeManager {
     // A newer attempt resumed this task's session, so it owns the session's
     // workers and worktrees. Reaping the old attempt leaves their cleanup to it.
     const superseded = this.newerAttempt(g.owner, c);
-    const cleanup =
-      !superseded &&
-      (c.spec.cleanupWorktreesOnReap === true || c.cleanupWorktreeRequested === true);
-    // A dead coordinator of a Goal that no longer runs in it is reaped even when its worktree
-    // cleanup is refused. Those worktrees are kept, never removed.
-    const keepRefused = cleanup && (await this.deadGoalAttempt(g, c));
-    const reconcile = () => this.reconcileWorktrees(g, c, options, keepRefused);
+    const worktreePolicy = nativeReapPolicyStep({
+      type: "worktreePolicy",
+      superseded,
+      hasOwnWorktree: !!c.spec.worktreeInfo,
+      borrowedWorktree: c.spec.worktreeInfo?.borrowed === true,
+      cleanupRequested: c.cleanupWorktreeRequested === true,
+      cleanupConfigured: c.spec.cleanupWorktreesOnReap === true,
+    }).decision;
+    const cleanup = worktreePolicy.cleanup;
+    // Legacy descendant-only cleanup may retain refused trees while reaping a dead Goal. Owned
+    // roots always propagate cleanup refusal so dirty work remains actionable.
+    const deadGoalAttempt = cleanup && (await this.deadGoalAttempt(g, c));
+    const reconcile = () =>
+      this.reconcileWorktrees(
+        g,
+        c,
+        {
+          ...options,
+          ...(worktreePolicy.mergedRootPolicy ? { mergedRootPolicy: true } : {}),
+        },
+        deadGoalAttempt,
+      );
     if (!c.reaped) {
       const manifest = this.manifest(c);
       if (manifest?.assignedGoal && !c.workerSessionId) {
@@ -2518,7 +2540,7 @@ export class TuiNativeManager {
       // later normal retry still reconciles them instead of silently succeeding.
       await reconcile();
     }
-    // Ordinary profiles release only the worker lease and retain the Git worktree.
+    // Reaping releases the worker lease after guarded root/descendant cleanup or retention.
     if (c.spec.worktree) await releaseWorktree(g.owner, c.taskId, c.childId);
   }
   /** One past every attempt of the task that took effect, so a resume never reuses an
@@ -2549,8 +2571,13 @@ export class TuiNativeManager {
   private async reconcileWorktrees(
     g: Group,
     c: Child,
-    options: { force?: true; reason?: string; allowFinishedWaiters?: true },
-    keepRefused = false,
+    options: {
+      force?: true;
+      reason?: string;
+      allowFinishedWaiters?: true;
+      mergedRootPolicy?: boolean;
+    },
+    deadGoalAttempt = false,
   ) {
     const owners = new Set<string>();
     const nested = this.descendantGroups(g.owner, [{ ...g, children: [c] }], owners, true);
@@ -2576,6 +2603,7 @@ export class TuiNativeManager {
       const report = await reapOwnedWorktrees({
         actorSessionId: g.owner,
         cleanupBorrowedRoot: c.cleanupWorktreeRequested === true,
+        mergedRootPolicy: options.mergedRootPolicy === true,
         root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
         descendants: [
           ...this.worktreeTargets(nested),
@@ -2610,6 +2638,23 @@ export class TuiNativeManager {
       } catch {
         /* Retain the original refusal even when evidence storage fails. */
       }
+      const keepRefused =
+        error instanceof WorktreeReapError &&
+        nativeReapRefusalPolicy({
+          type: "reapRefusalPolicy",
+          cleanupEnabled: true,
+          deadGoalAttempt,
+          mergedRootPolicy: options.mergedRootPolicy === true,
+          root: { ownerSessionId: g.owner, taskId: c.taskId, childId: c.childId },
+          blocked: error.report.blocked.map(
+            ({ ownerSessionId, taskId, childId, remainingFiles }) => ({
+              ownerSessionId,
+              taskId,
+              childId,
+              remainingFiles,
+            }),
+          ),
+        }).decision.keepRefused;
       if (!keepRefused || !(error instanceof WorktreeReapError)) throw error;
       c.worktreeCleanup = keptAfterRefusal(error.report);
       this.save(g);
@@ -2619,8 +2664,8 @@ export class TuiNativeManager {
     }
   }
   /** A Goal coordinator attempt is reaped on its own once its process is provably gone and its
-   * Goal no longer runs in it. Reap keeps its session and report, so a later resume still
-   * works, and keeps its worktrees unless they were set to be removed on reap. */
+   * Goal no longer runs in it. Reap keeps its session and report, so a later resume still works.
+   * Its root follows the merged-worktree policy. Descendants retain guarded cleanup. */
   private async goalAttemptReapsOnItsOwn(owner: string, g: Group): Promise<boolean> {
     const c = g.children[0];
     if (
@@ -4300,7 +4345,14 @@ export class TuiNativeManager {
     // an explicit reap later.
     for (const { group, child } of autoReapChildren)
       await this.reapSettledChild(owner, group, child).catch(() => undefined);
-    for (const g of autoReap) await this.reapGroup(g, owner, [], {}).catch(() => undefined);
+    for (const g of autoReap) {
+      try {
+        await this.reapGroup(g, owner, [], { automaticReap: true });
+      } catch (error) {
+        const child = g.children[0];
+        if (child) this.notifyAutomaticReapRefusal(g, child, error);
+      }
+    }
   }
   private async expireLaunch(g: Group, c: Child, observationOnly = false): Promise<boolean> {
     if (
@@ -4597,6 +4649,34 @@ export class TuiNativeManager {
     else delete g.reaping;
     return finalized;
   }
+  private notifyAutomaticReapRefusal(g: Group, c: Child, error: unknown): void {
+    const reason = error instanceof Error ? error.message : String(error);
+    const notice = nativeReapRefusalNotice({
+      type: "reapRefusalNotice",
+      id: terminalNotificationId(g, c),
+      jobId: g.id,
+      childId: c.childId,
+      displayName: this.canonicalTitle(c),
+      state: c.state,
+      reason,
+      workerReaped: c.reaped === true,
+    });
+    let notified = false;
+    try {
+      notified = !!notice && this.notify?.(notice) === true;
+    } catch {
+      notified = false;
+    }
+    if (notice && !notified) {
+      try {
+        this.reportTerminalFailure?.(
+          `Automatic reap was refused for ${g.id}/${c.childId}. ${reason}`,
+        );
+      } catch {
+        /* The unreaped worker remains available for explicit repair. */
+      }
+    }
+  }
   private async reapSettledChild(owner: string, g: Group, c: Child): Promise<void> {
     let reserved = false;
     await this.serial(async () => {
@@ -4648,7 +4728,11 @@ export class TuiNativeManager {
         }) !== true
       )
         return;
-      await this.reapChild(g, c);
+      try {
+        await this.reapChild(g, c);
+      } catch (error) {
+        this.notifyAutomaticReapRefusal(g, c, error);
+      }
     } finally {
       await this.serial(async () => {
         const finalized = this.finishGroupReap(g);
@@ -6869,10 +6953,12 @@ export class TuiNativeManager {
           this.finishGroupReap(g);
           this.save(g);
         });
-        try {
-          await this.refresh(owner);
-        } catch {
-          /* Preserve the reap failure; status remains fail-closed. */
+        if (params.automaticReap !== true) {
+          try {
+            await this.refresh(owner);
+          } catch {
+            /* Preserve the reap failure; status remains fail-closed. */
+          }
         }
       }
       throw error;
@@ -7031,11 +7117,10 @@ export class TuiNativeManager {
           for (const c of descendant.children) {
             // Require readable retained results before deletion.
             if (c.report) readPrivateJson(c.report);
-            await this.reapChild(
-              descendant,
-              c,
-              params.force === true ? { force: true, reason: params.reason } : {},
-            );
+            await this.reapChild(descendant, c, {
+              ...(params.force === true ? { force: true, reason: params.reason } : {}),
+              ...(params.cleanup_worktree === true ? { cleanupWorktree: true } : {}),
+            });
           }
         } finally {
           release();

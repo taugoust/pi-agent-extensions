@@ -961,7 +961,12 @@ test(
         ownedSessionIds: ["coordinator-session", "nested-session"],
         descendants: owned.map((row) => ({ ...identity(row), reaped: true })),
       });
-      await assert.rejects(reapOwnedWorktrees(req), /remaining files/);
+      await assert.rejects(reapOwnedWorktrees(req), (error) => {
+        const blocked = error.report.blocked.find((row) => row.path === nested.spec.cwd);
+        assert.equal(blocked.remainingFiles, true);
+        assert.ok(blocked.remainingPaths.includes("partial"));
+        return true;
+      });
       assert.equal(
         (await ownedWorktrees("ancestor"))[0].borrowers[0].released,
         false,
@@ -1080,10 +1085,12 @@ test(
       );
       await releaseWorktree("owner", creator.taskId, creator.childId);
       await fs.writeFile(join(record.path, "dirty"), "keep\n");
-      await assert.rejects(
-        reapOwnedWorktrees(request(record, { root: borrowedRoot })),
-        /remaining files/,
-      );
+      await assert.rejects(reapOwnedWorktrees(request(record, { root: borrowedRoot })), (error) => {
+        const blocked = error.report.blocked.find((row) => row.path === record.path);
+        assert.equal(blocked.remainingFiles, true);
+        assert.ok(blocked.remainingPaths.includes("dirty"));
+        return true;
+      });
       await fs.unlink(join(record.path, "dirty"));
       assert.deepEqual(
         (await reapOwnedWorktrees(request(record, { root: borrowedRoot }))).removed,
