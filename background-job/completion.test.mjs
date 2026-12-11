@@ -52,6 +52,11 @@ BackgroundJobManager.prototype.reap = async (id) => {
   records = records.filter((r) => r.metadata.id !== id);
 };
 WatchManager.prototype.recover = async () => {};
+// This producer fixture has no watch files or real store initialization.
+WatchManager.prototype.beginOwnerSettlementLocked = async () => {};
+WatchManager.prototype.preserveOwnerOutputLocked = async () => {};
+WatchManager.prototype.settleOwnerLocked = async () => [];
+WatchManager.prototype.finishOwnerSettlementLocked = async () => {};
 WatchManager.prototype.list = async () => [{ watch_id: "watch-fixture" }];
 WatchManager.prototype.events = async () => ({
   events: [{}],
