@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { verificationLaunchStep } from "../../../background-job/verification-launch-machine.mjs";
+
+const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 export const name = "verification";
 export const step = "attemptStepFocus";
@@ -67,7 +70,7 @@ export async function replay() {
     process.execPath,
     ["--experimental-transform-types", "--input-type=module", "-e", source],
     {
-      cwd: process.cwd(),
+      cwd: repoRoot,
       encoding: "utf8",
       timeout: 30_000,
       maxBuffer: 256 * 1024,
