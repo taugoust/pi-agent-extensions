@@ -2958,7 +2958,14 @@ export class TuiNativeManager {
       return snapshot;
     };
     const expectedGroups = groupSnapshot();
-    const initialInventory = recordSnapshot(await ownedWorktrees());
+    const initialWorktreeRecords = relevantRecords(await ownedWorktrees());
+    const initialInventory = recordSnapshot(initialWorktreeRecords);
+    const initialReapPhases = new Map(
+      initialWorktreeRecords.map((record) => [
+        `${record.ownerSessionId}\0${record.taskId}`,
+        record.reap?.phase,
+      ]),
+    );
     const activityByPath = new Map<string, boolean>();
     const headSnapshots = new Map<string, string | null>();
     const justReaped = {
@@ -3020,15 +3027,31 @@ export class TuiNativeManager {
           isIdle: () => !active(c) || this.idleFinishedWaiter(c, options.allowFinishedWaiters),
           hasPendingMessages: () => false,
           managedWorktreeActivity: async (path) => {
-            if (!(await sameSnapshot(recordSnapshot(await ownedWorktrees()), initialInventory)))
+            const currentRecords = relevantRecords(await ownedWorktrees());
+            if (!sameSnapshot(recordSnapshot(currentRecords), initialInventory))
               throw new Error("Worktree ownership changed after activity observation");
             if (!sameSnapshot(groupSnapshot(), expectedGroups))
               throw new Error("Descendant activity changed after worktree observation");
             const activity = activityByPath.get(path);
             if (activity === undefined || !headSnapshots.has(path))
               throw new Error("New worktree activity path was not observed before cleanup");
-            if (this.worktreeHead(path) !== headSnapshots.get(path))
-              throw new Error("Worktree HEAD changed after activity observation");
+            const observedHead = headSnapshots.get(path);
+            const currentHead = this.worktreeHead(path);
+            if (currentHead !== observedHead) {
+              const authorizedRemoval =
+                currentHead === null &&
+                currentRecords.some((record) => {
+                  const key = `${record.ownerSessionId}\0${record.taskId}`;
+                  return (
+                    record.path === path &&
+                    record.reap?.branchOid === observedHead &&
+                    ["worktree-removed", "cleaned"].includes(record.reap.phase) &&
+                    initialReapPhases.get(key) !== record.reap.phase
+                  );
+                });
+              if (!authorizedRemoval)
+                throw new Error("Worktree HEAD changed after activity observation");
+            }
             return activity;
           },
         },
@@ -7681,10 +7704,14 @@ export class TuiNativeManager {
     }
     if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path)
       throw new Error("Worktree path identity changed during activity observation");
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
+    ) as NodeJS.ProcessEnv;
     const result = spawnSync("git", ["-C", path, "rev-parse", "--verify", "HEAD"], {
       encoding: "utf8",
       timeout: 5000,
       maxBuffer: 4096,
+      env,
     });
     if (result.error || result.status !== 0)
       throw new Error(`Worktree HEAD is unavailable for ${path}`);

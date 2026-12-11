@@ -1284,16 +1284,21 @@ test(
       }
       return handle(request);
     };
-    let statusResumed = false;
+    let cleanupUnderLock = false;
     const worktreeHead = f.manager.worktreeHead.bind(f.manager);
     f.manager.worktreeHead = (path: string) => {
-      if (statusResumed) assert.equal(existsSync(worktreeLock), true);
+      if (cleanupUnderLock) assert.equal(existsSync(worktreeLock), true);
       return worktreeHead(path);
     };
     f.manager.runWorktreeReap = async (request: any) =>
-      serializeWorktree("session-2", record.taskId, async () => ({
-        activity: await request.context.managedWorktreeActivity(checkout),
-      }));
+      serializeWorktree("session-2", record.taskId, async () => {
+        cleanupUnderLock = true;
+        try {
+          return { activity: await request.context.managedWorktreeActivity(checkout) };
+        } finally {
+          cleanupUnderLock = false;
+        }
+      });
     try {
       const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
       await waitForBarrier(entered.promise, cleanup);
@@ -1306,9 +1311,40 @@ test(
       await writeFile(join(checkout, "file"), "second head\n");
       git("add", "file");
       git("commit", "-m", "second head");
-      statusResumed = true;
+      cleanupUnderLock = false;
       resume.resolve();
       await assert.rejects(cleanup, /Worktree HEAD changed after activity observation/);
+      git("reset", "--hard", initialHead);
+      f.manager.runWorktreeReap = async (request: any) =>
+        serializeWorktree("session-2", record.taskId, async () => {
+          cleanupUnderLock = true;
+          try {
+            const current = (await ownedWorktrees("session-2")).find(
+              (row) => row.taskId === record.taskId,
+            );
+            assert.ok(current);
+            await saveOwnedWorktree({
+              ...current,
+              reap: {
+                version: 1,
+                phase: "worktree-removed",
+                requestedAt: new Date().toISOString(),
+                branchOid: initialHead,
+              },
+            });
+            await rm(checkout, { recursive: true, force: true });
+            return { activity: await request.context.managedWorktreeActivity(checkout) };
+          } finally {
+            cleanupUnderLock = false;
+          }
+        });
+      const authorized = await f.manager.reconcileWorktrees(
+        f.groups[1],
+        f.groups[1].children[0],
+        {},
+      );
+      assert.equal(authorized.activity, true, "same-flight cleanup may reconcile its removal");
+      assert.equal(existsSync(checkout), false);
     } finally {
       resume.resolve();
       if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
