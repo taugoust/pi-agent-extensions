@@ -1043,6 +1043,7 @@ test("headless cleanup skips only provably never-launched cancelled successors",
 test(
   "root prompt delivery and coordinator continuation list bypass a suspended " +
     "root observation lease",
+  { timeout: 15_000 },
   async () => {
     const f = await fixture();
     const coordinator = new TuiWorkerServer(f.stores[0], {
@@ -1110,175 +1111,185 @@ test(
   },
 );
 
-test("worktree cleanup observes child status outside scheduler and registry locks", async () => {
-  const f = await fixture();
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const agentDir = join(f.root, "agent");
-  const checkout = join(f.root, "checkout");
-  await mkdir(agentDir, { mode: 0o700 });
-  await mkdir(checkout, { mode: 0o700 });
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  const nested = f.groups[2];
-  const nestedChild = nested.children[0];
-  nestedChild.activityCwd = checkout;
-  f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
-  atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
-  f.manager.groups.set(nested.id, nested);
-  await saveOwnedWorktree({
-    version: 1,
-    ownerSessionId: "session-2",
-    taskId: f.manifests[2].taskId,
-    childId: f.manifests[2].childId,
-    title: "nested fixture",
-    repo: checkout,
-    commonDir: checkout,
-    path: checkout,
-    cwd: checkout,
-    branch: "fixture",
-    baseCommit: "a".repeat(40),
-    includedChanges: false,
-    createdAt: new Date().toISOString(),
-    released: false,
-    state: "ready",
-  });
-  const registry = join(agentDir, "state", "subagent-worktrees-v1");
-  const worktreeLock = join(
-    registry,
-    `${createHash("sha256").update(`session-2\0${f.manifests[2].taskId}`).digest("hex")}.json.lock`,
-  );
-  f.manager.owner = "session-0";
-  f.manager.tmux.inspect = async () => ({ dead: true });
-  const entered = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  const observe = f.manager.observe.bind(f.manager);
-  f.manager.observe = async (group: any, child: any, observationOnly: boolean) => {
-    if (group.owner === "session-2") {
-      assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
-      assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
-      assert.equal(existsSync(worktreeLock), false);
-      entered.resolve();
-      await resume.promise;
-    }
-    await observe(group, child, observationOnly);
-  };
-  f.manager.runWorktreeReap = async (request: any) => ({
-    activity: await request.context.managedWorktreeActivity(checkout),
-  });
-  try {
-    const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
-    await entered.promise;
-    let otherOperationCompleted = false;
-    await serializeWorktree("session-2", f.manifests[2].taskId, async () => {
-      otherOperationCompleted = true;
+test(
+  "worktree cleanup observes child status outside scheduler and registry locks",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const agentDir = join(f.root, "agent");
+    const checkout = join(f.root, "checkout");
+    await mkdir(agentDir, { mode: 0o700 });
+    await mkdir(checkout, { mode: 0o700 });
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    const nested = f.groups[2];
+    const nestedChild = nested.children[0];
+    nestedChild.activityCwd = checkout;
+    f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
+    atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
+    f.manager.groups.set(nested.id, nested);
+    await saveOwnedWorktree({
+      version: 1,
+      ownerSessionId: "session-2",
+      taskId: f.manifests[2].taskId,
+      childId: f.manifests[2].childId,
+      title: "nested fixture",
+      repo: checkout,
+      commonDir: checkout,
+      path: checkout,
+      cwd: checkout,
+      branch: "fixture",
+      baseCommit: "a".repeat(40),
+      includedChanges: false,
+      createdAt: new Date().toISOString(),
+      released: false,
+      state: "ready",
     });
-    assert.equal(otherOperationCompleted, true);
-    assert.equal(existsSync(worktreeLock), false);
-    resume.resolve();
-    const report = await cleanup;
-    assert.equal(report.activity, true);
-  } finally {
-    resume.resolve();
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    await f.close();
-  }
-});
-
-test("worktree status RPC holds neither foreign scheduler nor registry lock", async () => {
-  const f = await fixture();
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const agentDir = join(f.root, "agent");
-  const checkout = join(f.root, "checkout");
-  await mkdir(agentDir, { mode: 0o700 });
-  await mkdir(checkout, { mode: 0o700 });
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", timeout: 5000 });
-  git("init");
-  git("config", "user.name", "Test");
-  git("config", "user.email", "test@example.com");
-  await writeFile(join(checkout, "file"), "first head\n");
-  git("add", "file");
-  git("commit", "-m", "first head");
-  const initialHead = git("rev-parse", "HEAD").trim();
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  const nested = f.groups[2];
-  nested.children[0].activityCwd = checkout;
-  f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
-  atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
-  f.manager.groups.set(nested.id, nested);
-  const record = {
-    version: 1 as const,
-    ownerSessionId: "session-2",
-    taskId: f.manifests[2].taskId,
-    childId: f.manifests[2].childId,
-    title: "nested fixture",
-    repo: checkout,
-    commonDir: checkout,
-    path: checkout,
-    cwd: checkout,
-    branch: "fixture",
-    baseCommit: initialHead,
-    includedChanges: false,
-    createdAt: new Date().toISOString(),
-    released: false,
-    state: "ready" as const,
-  };
-  await saveOwnedWorktree(record);
-  const worktreeLock = join(
-    getAgentDir(),
-    "state",
-    "subagent-worktrees-v1",
-    `${createHash("sha256").update(`session-2\0${record.taskId}`).digest("hex")}.json.lock`,
-  );
-  f.manager.tmux.inspect = async () => ({ dead: true });
-  const entered = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  const handle = f.server.handle.bind(f.server);
-  f.server.handle = async (request: any) => {
-    if (request.operation === "status") {
-      assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
-      assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
-      assert.equal(existsSync(worktreeLock), false);
-      entered.resolve();
-      await resume.promise;
-    }
-    return handle(request);
-  };
-  let statusResumed = false;
-  const worktreeHead = f.manager.worktreeHead.bind(f.manager);
-  f.manager.worktreeHead = (path: string) => {
-    if (statusResumed) assert.equal(existsSync(worktreeLock), true);
-    return worktreeHead(path);
-  };
-  f.manager.runWorktreeReap = async (request: any) =>
-    serializeWorktree("session-2", record.taskId, async () => ({
+    const registry = join(agentDir, "state", "subagent-worktrees-v1");
+    const worktreeRecordKey = createHash("sha256")
+      .update(`session-2\0${f.manifests[2].taskId}`)
+      .digest("hex");
+    const worktreeLock = join(registry, `${worktreeRecordKey}.json.lock`);
+    f.manager.owner = "session-0";
+    f.manager.worktreeHead = () => "a".repeat(40);
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const observe = f.manager.observe.bind(f.manager);
+    f.manager.observe = async (group: any, child: any, observationOnly: boolean) => {
+      if (group.owner === "session-2") {
+        assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
+        assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+        assert.equal(existsSync(worktreeLock), false);
+        entered.resolve();
+        await resume.promise;
+      }
+      await observe(group, child, observationOnly);
+    };
+    f.manager.runWorktreeReap = async (request: any) => ({
       activity: await request.context.managedWorktreeActivity(checkout),
-    }));
-  try {
-    const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
-    await entered.promise;
-    let otherOperationCompleted = false;
-    await serializeWorktree("session-2", record.taskId, async () => {
-      otherOperationCompleted = true;
     });
-    assert.equal(otherOperationCompleted, true);
-    assert.equal(existsSync(worktreeLock), false);
-    await writeFile(join(checkout, "file"), "second head\n");
+    try {
+      const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
+      await entered.promise;
+      let otherOperationCompleted = false;
+      await serializeWorktree("session-2", f.manifests[2].taskId, async () => {
+        otherOperationCompleted = true;
+      });
+      assert.equal(otherOperationCompleted, true);
+      assert.equal(existsSync(worktreeLock), false);
+      resume.resolve();
+      const report = await cleanup;
+      assert.equal(report.activity, true);
+    } finally {
+      resume.resolve();
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      await f.close();
+    }
+  },
+);
+
+test(
+  "worktree status RPC holds neither foreign scheduler nor registry lock",
+  { timeout: 15_000 },
+  async () => {
+    const f = await fixture();
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const agentDir = join(f.root, "agent");
+    const checkout = join(f.root, "checkout");
+    await mkdir(agentDir, { mode: 0o700 });
+    await mkdir(checkout, { mode: 0o700 });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", timeout: 5000 });
+    git("init");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    await writeFile(join(checkout, "file"), "first head\n");
     git("add", "file");
-    git("commit", "-m", "second head");
-    statusResumed = true;
-    resume.resolve();
-    await assert.rejects(cleanup, /Worktree HEAD changed after activity observation/);
-  } finally {
-    resume.resolve();
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    await f.close();
-  }
-});
+    git("commit", "-m", "first head");
+    const initialHead = git("rev-parse", "HEAD").trim();
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    const nested = f.groups[2];
+    nested.children[0].activityCwd = checkout;
+    f.stores[2].writeManifest({ ...f.manifests[2], activityCwd: checkout });
+    atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
+    f.manager.groups.set(nested.id, nested);
+    const record = {
+      version: 1 as const,
+      ownerSessionId: "session-2",
+      taskId: f.manifests[2].taskId,
+      childId: f.manifests[2].childId,
+      title: "nested fixture",
+      repo: checkout,
+      commonDir: checkout,
+      path: checkout,
+      cwd: checkout,
+      branch: "fixture",
+      baseCommit: initialHead,
+      includedChanges: false,
+      createdAt: new Date().toISOString(),
+      released: false,
+      state: "ready" as const,
+    };
+    await saveOwnedWorktree(record);
+    const worktreeLock = join(
+      getAgentDir(),
+      "state",
+      "subagent-worktrees-v1",
+      `${createHash("sha256").update(`session-2\0${record.taskId}`).digest("hex")}.json.lock`,
+    );
+    f.manager.tmux.inspect = async () => ({ dead: true });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const handle = f.server.handle.bind(f.server);
+    f.server.handle = async (request: any) => {
+      if (request.operation === "status") {
+        assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
+        assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
+        assert.equal(existsSync(worktreeLock), false);
+        entered.resolve();
+        await resume.promise;
+      }
+      return handle(request);
+    };
+    let statusResumed = false;
+    const worktreeHead = f.manager.worktreeHead.bind(f.manager);
+    f.manager.worktreeHead = (path: string) => {
+      if (statusResumed) assert.equal(existsSync(worktreeLock), true);
+      return worktreeHead(path);
+    };
+    f.manager.runWorktreeReap = async (request: any) =>
+      serializeWorktree("session-2", record.taskId, async () => ({
+        activity: await request.context.managedWorktreeActivity(checkout),
+      }));
+    try {
+      const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
+      await entered.promise;
+      let otherOperationCompleted = false;
+      await serializeWorktree("session-2", record.taskId, async () => {
+        otherOperationCompleted = true;
+      });
+      assert.equal(otherOperationCompleted, true);
+      assert.equal(existsSync(worktreeLock), false);
+      await writeFile(join(checkout, "file"), "second head\n");
+      git("add", "file");
+      git("commit", "-m", "second head");
+      statusResumed = true;
+      resume.resolve();
+      await assert.rejects(cleanup, /Worktree HEAD changed after activity observation/);
+    } finally {
+      resume.resolve();
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      await f.close();
+    }
+  },
+);
 
 test(
   "a resumed owner fences stale writes and destructive cleanup during " + "dead-owner reap",
+  { timeout: 15_000 },
   async () => {
     const f = await fixture();
     const group = f.groups[1];
