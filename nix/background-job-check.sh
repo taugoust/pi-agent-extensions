@@ -37,8 +37,9 @@ shared_sources=(
   quiet-state-ack-machine.ts quiet-state-ack-machine.test.ts
 )
 background_sources=(
-  index.ts manager.ts retention.ts retention.test.mjs retention-races.test.mjs platform.test.ts
-  legacy-overlap.test.mjs store.ts tmux.ts
+  index.ts manager.ts cleanup-owner.ts cleanup-owner.test.ts publication.ts publication.test.ts
+  manager-publication-race.test.ts dead-session-cleanup.test.ts retention.ts retention.test.mjs
+  retention-races.test.mjs platform.test.ts legacy-overlap.test.mjs store.ts tmux.ts
   owned-lock-machine.ts owned-lock-machine.test.mjs
   reader-gate-machine.ts reader-gate-machine.test.mjs
   execution-machine.mjs execution-machine.test.mjs execution-control.test.mjs
@@ -77,6 +78,10 @@ tsc \
   --outDir "$outdir" \
   "$srcdir/background-job/index.ts" \
   "$srcdir/background-job/manager.ts" \
+  "$srcdir/background-job/cleanup-owner.test.ts" \
+  "$srcdir/background-job/publication.test.ts" \
+  "$srcdir/background-job/manager-publication-race.test.ts" \
+  "$srcdir/background-job/dead-session-cleanup.test.ts" \
   "$srcdir/background-job/pane-read-race.test.ts" \
   "$srcdir/background-job/read-races.test.ts" \
   "$srcdir/background-job/reaped-watch.test.ts" \
@@ -101,6 +106,8 @@ cp "$srcdir/shared/process-identity.mjs" "$outdir/shared/"
 node --test "$srcdir/shared/process-identity.test.mjs"
 node --test "$outdir/shared/verification-worker.test.js"
 node --test "$outdir/shared/worker-job-cleanup-machine.test.js"
+node --test "$outdir/background-job/cleanup-owner.test.js"
+node --test "$outdir/background-job/publication.test.js"
 background_tests=(
   completion-manager-machine.mjs completion-manager-machine.test.mjs
   completion-removal-machine.mjs completion-removal-machine.test.mjs
@@ -122,6 +129,8 @@ background_tests=(
 for file in "${background_tests[@]}"; do
   cp "$srcdir/background-job/$file" "$outdir/background-job/"
 done
+node --test "$outdir/background-job/manager-publication-race.test.js"
+node --test "$outdir/background-job/dead-session-cleanup.test.js"
 node --test "$outdir/background-job/execution-machine.test.mjs"
 node --test "$outdir/background-job/execution-control.test.mjs"
 node --test "$outdir/background-job/execution-start.test.mjs"

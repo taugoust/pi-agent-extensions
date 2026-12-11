@@ -132,5 +132,13 @@
     "replace": "\"remain-on-exit\",\n        \"failed\",",
     "adapters": ["store-tmux"],
     "why": "The pane of a job that succeeds closes at once, so its output can't be looked at."
+  },
+  {
+    "id": "reconciliation-keeps-lost-candidate-status",
+    "file": "background-job/execution-machine.mjs",
+    "find": "const winner = event.winner;",
+    "replace": "const winner = state.candidate;",
+    "adapters": ["publication"],
+    "why": "A terminal winner is misreported as lost after reconciliation."
   }
 ]

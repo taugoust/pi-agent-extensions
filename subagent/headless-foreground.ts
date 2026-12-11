@@ -480,6 +480,7 @@ export class HeadlessForegroundManager {
   }
   private ownerToken?: string;
   private closed = false;
+  private spawnProcess = spawn;
   private concurrency = initialConcurrency();
   private concurrencyTransition(event: ConcurrencyEvent) {
     const result = concurrencyStep(this.concurrency, event);
@@ -1054,6 +1055,15 @@ export class HeadlessForegroundManager {
       for (const key of Object.keys(env)) if (key.startsWith("PI_PASEO_")) delete env[key];
       env.PI_PASEO_BRIDGE_NO_IMPORT = "1";
       Object.assign(env, childEnv);
+      protocol.authorize("intentSaved");
+      atomicPrivateJson(store.path("launch-intent.json"), {
+        groupId: group.id,
+        childId: child.childId,
+        runtimeId,
+        workerEpoch,
+        fifoPath,
+      });
+      protocol.completed("intentSaved");
       // The FIFO is opened O_RDWR by this child launcher and retained as Pi stdin.
       // No parent descriptor or FIFO writer participates in worker lifetime/control.
       const shell = "/bin/sh";
@@ -1072,7 +1082,7 @@ export class HeadlessForegroundManager {
         stderrFd = this.reserveLaunchStderr(child);
         protocol.authorize("processCreated");
         processRequested = true;
-        childProc = spawn(
+        childProc = this.spawnProcess(
           shell,
           [
             "-c",
@@ -1145,15 +1155,6 @@ export class HeadlessForegroundManager {
       );
       protocol.completed("nameClaimed");
       reduceHeadlessChild(child, { type: "launch-settled" });
-      protocol.authorize("intentSaved");
-      atomicPrivateJson(store.path("launch-intent.json"), {
-        groupId: group.id,
-        childId: child.childId,
-        runtimeId,
-        workerEpoch,
-        fifoPath,
-      });
-      protocol.completed("intentSaved");
       protocol.authorize("gateReleased");
       await import("node:fs/promises").then((fs) =>
         fs.writeFile(gate, "ready\n", { flag: "wx", mode: 0o600 }),

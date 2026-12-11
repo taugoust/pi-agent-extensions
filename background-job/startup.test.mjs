@@ -355,8 +355,9 @@ try {
           Buffer.alloc(0),
         );
         const expired = await observer.get(id);
-        assert.equal(expired.status, "lost");
-        assert.equal((await store.readResult(id))?.status, "lost");
+        const expected = owner.ownerToken ? "lost" : "unavailable";
+        assert.equal(expired.status, expected);
+        assert.equal((await store.readResult(id))?.status, owner.ownerToken ? "lost" : undefined);
       }
 
       const sentinelPath = path.join(root, "must-not-run");

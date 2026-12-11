@@ -12,19 +12,20 @@ is who owns what, which moves are allowed, and what must always be true.
 
 ## Files
 
-| File             | What it holds                                                                                       |
-| ---------------- | --------------------------------------------------------------------------------------------------- |
-| `state.qnt`      | Types and the whole state in one record                                                             |
-| `queries.qnt`    | The derived questions. Is it current, can it be controlled, did its Goal leave it, can it be reaped |
-| `attempts.qnt`   | The attempt state machine                                                                           |
-| `goals.qnt`      | The saved Goal and its coordinator                                                                  |
-| `worktrees.qnt`  | Worktrees, branches and PRs                                                                         |
-| `jobs.qnt`       | Background jobs, watches and their notifications                                                    |
-| `recovery.qnt`   | The recovery procedure, as a pure function                                                          |
-| `lifecycle.qnt`  | The state variable, every move, the safety rules and the witnesses                                  |
-| `scenarios.qnt`  | Step-by-step stories, including one for each bug found while writing the model                      |
-| `mutations.json` | Broken guards the checks must catch                                                                 |
-| `check.mjs`      | Runs all checks                                                                                     |
+| File                   | What it holds                                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `state.qnt`            | Types and the whole state in one record                                                             |
+| `queries.qnt`          | The derived questions. Is it current, can it be controlled, did its Goal leave it, can it be reaped |
+| `attempts.qnt`         | The attempt state machine                                                                           |
+| `goals.qnt`            | The saved Goal and its coordinator                                                                  |
+| `worktrees.qnt`        | Worktrees, branches and PRs                                                                         |
+| `jobs.qnt`             | Background jobs, watches and their notifications                                                    |
+| `jobCleanupGuards.qnt` | Positive-death guards for worker-owned job cleanup                                                  |
+| `recovery.qnt`         | The recovery procedure, as a pure function                                                          |
+| `lifecycle.qnt`        | The state variable, every move, the safety rules and the witnesses                                  |
+| `scenarios.qnt`        | Step-by-step stories, including one for each bug found while writing the model                      |
+| `mutations.json`       | Broken guards the checks must catch                                                                 |
+| `check.mjs`            | Runs all checks                                                                                     |
 
 Every move is a pair of pure functions, `canX` (the guard) and `doX` (the effect). The refactor can
 mirror them one to one as a pure reducer with guard functions.
@@ -209,13 +210,14 @@ All runs use a fixed seed, so a failure reproduces.
 which records each move and the values it picked. An adapter per area performs the same moves on the
 real code and compares the real state with the model after every step.
 
-| Adapter     | Real code it drives                                           |
-| ----------- | ------------------------------------------------------------- |
-| `worktrees` | the worktree registry, reap and completion, on real git repos |
-| `goals`     | the saved Goal registry, with a scripted executor             |
-| `jobs`      | the background job store, manager and watch runner            |
-| `attempts`  | a real subagent manager with the test provider                |
-| `auto-reap` | the native lifecycle reducer decision against model scenarios |
+| Adapter       | Real code it drives                                           |
+| ------------- | ------------------------------------------------------------- |
+| `worktrees`   | the worktree registry, reap and completion, on real git repos |
+| `goals`       | the saved Goal registry, with a scripted executor             |
+| `jobs`        | the background job store, manager and watch runner            |
+| `job-cleanup` | the worker job cleanup reducer's inventory and locked recheck |
+| `attempts`    | a real subagent manager with the test provider                |
+| `auto-reap`   | the native lifecycle reducer decision against model scenarios |
 
 A mismatch is reported as a rule name. Every rule must be listed in `diff/expected.json` with the
 issue that explains it, or with `bug` for a bug that has no issue yet, or with `design` for a
@@ -235,9 +237,11 @@ intent that outlived a parent restart. The scenarios add deep stories.
 
 Some checks look past the model state. The worktrees adapter gives a second Pi session a worktree
 under the same task and child ids as `t1`, which nothing may touch, and checks that no record lock
-outlives its holder. The jobs adapter counts the completions each job delivered. It also queues the
-same completion in two Pis before either saves it and checks for one delivery. It checks a restored
-Pi with a delayed producer poll too.
+outlives its holder. The jobs adapter counts the completions each job delivered. The `job-cleanup`
+adapter compares tri-state owner evidence at inventory and locked per-record recheck, including
+absent and unreadable identities. The jobs adapter also queues the same completion in two Pis before
+either saves it and checks for one delivery. It checks a restored Pi with a delayed producer poll
+too.
 
 ```sh
 nix run .#spec -- lifecycle --diff

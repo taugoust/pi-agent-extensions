@@ -24,19 +24,7 @@ const stages: Stage[] = [
 ];
 const actions = stages.slice(1) as Action[];
 for (const transport of ["tmux", "headless"] as Transport[]) {
-  const ordered: Stage[] =
-    transport === "tmux"
-      ? stages
-      : [
-          "reserved",
-          "locked",
-          "sessionPrepared",
-          "processCreated",
-          "manifestSaved",
-          "nameClaimed",
-          "intentSaved",
-          "gateReleased",
-        ];
+  const ordered = stages;
   for (const [index, stage] of ordered.entries()) {
     test(`${transport} ${stage} authorizes only the next I/O and waits for its result`, () => {
       const state: State = { transport, stage };

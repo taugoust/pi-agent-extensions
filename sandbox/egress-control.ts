@@ -174,15 +174,16 @@ export class EgressControlApprovalClient {
   }
 
   async #refresh() {
-    this.#transition({ type: "refresh" });
+    const load = this.#transition({ type: "refresh" });
+    if (load.type !== "load") throw new Error("Unexpected egress credential load action");
     let observation: ReturnType<typeof loadBinding>;
     try {
       observation = loadBinding(this.filePath);
     } catch (error) {
-      this.#transition({ type: "binding-unavailable" });
+      this.#transition({ type: "binding-unavailable", id: load.id });
       throw error;
     }
-    const action = this.#transition({ type: "binding-loaded", ...observation });
+    const action = this.#transition({ type: "binding-loaded", id: load.id, ...observation });
     if (action.type === "hello") {
       let hello: unknown;
       try {
@@ -202,7 +203,9 @@ export class EgressControlApprovalClient {
       });
     }
     // Read the shared cache at return time, including another caller's concurrent hello.
-    return this.#state.cached!.loaded;
+    const loaded = this.#state.cached?.loaded;
+    if (!loaded) throw new Error("AgentSH host egress approval client is not attached");
+    return loaded;
   }
 
   #path(binding: EgressControlBinding, endpoint: string) {
