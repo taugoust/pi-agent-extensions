@@ -3,6 +3,7 @@
 module retainedControl {
   type State = {
     lastMove: str,
+    attempt: int,
     waiting: bool,
     runSequence: int,
     reportArtifact: int,
@@ -44,6 +45,14 @@ module retainedControl {
     offlineReceiptNoEffect: bool,
     offlineApplied: bool,
     offlineAborted: bool,
+    stopRequestId: int,
+    stopRequestSource: int,
+    stopRequestPending: bool,
+    stopRequestSettled: bool,
+    stopRequestAttempt: int,
+    stopRequestPromptGeneration: int,
+    stopPromptGeneration: int,
+    stopRequestReused: bool,
     pendingChild: bool,
     pendingOwnerStopped: bool,
     pendingExactGroup: bool,
@@ -58,6 +67,7 @@ module retainedControl {
 
   pure val initialState: State = {
     lastMove: "init",
+    attempt: 2,
     waiting: true,
     runSequence: 4,
     reportArtifact: 10,
@@ -99,6 +109,14 @@ module retainedControl {
     offlineReceiptNoEffect: false,
     offlineApplied: false,
     offlineAborted: false,
+    stopRequestId: 0,
+    stopRequestSource: 0,
+    stopRequestPending: false,
+    stopRequestSettled: false,
+    stopRequestAttempt: 2,
+    stopRequestPromptGeneration: 0,
+    stopPromptGeneration: 0,
+    stopRequestReused: false,
     pendingChild: true,
     pendingOwnerStopped: true,
     pendingExactGroup: true,
@@ -352,6 +370,49 @@ module retainedControl {
       .with("lastMove", "observeAmbiguousAmendment"),
   }
 
+  action createUnresolvedStop = all {
+    not(s.stopRequestPending),
+    s' = s
+      .with("stopRequestId", 1)
+      .with("stopRequestSource", 1)
+      .with("stopRequestPending", true)
+      .with("stopRequestSettled", false)
+      .with("stopRequestPromptGeneration", 1)
+      .with("stopPromptGeneration", 1)
+      .with("lastMove", "createUnresolvedStop"),
+  }
+
+  action retryUnresolvedStop = all {
+    s.stopRequestPending and
+    not(s.stopRequestSettled) and
+    s.stopRequestPromptGeneration == s.stopPromptGeneration,
+    s' = s.with("stopRequestReused", true).with("lastMove", "retryUnresolvedStop"),
+  }
+
+  action settleStopRequest = all {
+    s.stopRequestPending,
+    s' = s.with("stopRequestSettled", true).with("lastMove", "settleStopRequest"),
+  }
+
+  action newPromptAfterStop = all {
+    s.stopRequestSettled,
+    s' = s
+      .with("stopPromptGeneration", s.stopPromptGeneration + 1)
+      .with("lastMove", "newPromptAfterStop"),
+  }
+
+  action stopAfterNewPrompt = all {
+    s.stopRequestSettled and s.stopPromptGeneration > s.stopRequestPromptGeneration,
+    s' = s
+      .with("stopRequestId", s.stopRequestId + 1)
+      .with("stopRequestSource", s.stopRequestSource + 1)
+      .with("stopRequestPending", true)
+      .with("stopRequestSettled", false)
+      .with("stopRequestPromptGeneration", s.stopPromptGeneration)
+      .with("stopRequestReused", false)
+      .with("lastMove", "stopAfterNewPrompt"),
+  }
+
   val invariants = and {
     not(deliveredCurrent(s)) or s.outcomeRevision == s.scopeRevision,
     not(s.rootReconciled) or canReconcileRoot(s),
@@ -359,5 +420,6 @@ module retainedControl {
     not(s.concurrentCleanupAccepted) or s.cleanupGeneration == 2,
     not(s.offlineApplied) or (s.scopeRevision == 2 and not(s.amendmentPending)),
     not(s.offlineAborted) or (s.scopeRevision == 1 and not(s.amendmentPending)),
+    not(s.stopRequestReused) or s.stopRequestPending,
   }
 }

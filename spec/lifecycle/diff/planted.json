@@ -287,5 +287,13 @@
     "replace": "true",
     "adapters": ["retained-control"],
     "why": "Confirming a committed amendment interrupts a newer verification run."
+  },
+  {
+    "id": "headless-stop-retries-drop-unresolved-id",
+    "file": "subagent/headless-control-machine.ts",
+    "find": "input.existing!.settled !== true",
+    "replace": "input.existing!.settled === true",
+    "adapters": ["retained-control"],
+    "why": "A timeout retry replaces the stop ID before the worker outcome is known."
   }
 ]

@@ -90,6 +90,16 @@ module retainedControlScenarios {
       .then(refused(canAbortOfflineAmendment(s), "refuseAmbiguousOfflineAmendment"))
       .expect(s.amendmentPending and not(s.offlineApplied) and not(s.offlineAborted))
 
+  run headlessStopIdSurvivesUncertainRetryAndRefreshesAfterNewPromptTest =
+    init
+      .then(createUnresolvedStop)
+      .then(retryUnresolvedStop)
+      .expect(s.stopRequestId == 1 and s.stopRequestReused)
+      .then(settleStopRequest)
+      .then(newPromptAfterStop)
+      .then(stopAfterNewPrompt)
+      .expect(s.stopRequestId == 2 and s.stopRequestSource == 2 and not(s.stopRequestReused))
+
   run replayFenceRejectsPrunedMutationButAllowsInspectionTest =
     init
       .then(rejectPrunedMutation)

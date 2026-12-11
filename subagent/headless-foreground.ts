@@ -138,6 +138,7 @@ import {
 } from "./headless-child-machine.ts";
 import { step as launchCommitStep } from "./launch-commit-machine.ts";
 import {
+  resolveStopControlRequest,
   initial as initialHeadlessControl,
   step as headlessControlStep,
   worktreePolicy as headlessWorktreePolicy,
@@ -222,6 +223,7 @@ type Child = {
     requestId: string;
     workerEpoch: string;
     attempt: number;
+    settled?: boolean;
   };
   initialPromptDispatching?: boolean;
   verificationBypasses?: Array<{
@@ -471,19 +473,6 @@ const ownerGlobals = globalThis as typeof globalThis & {
 const ownerRegistry = (ownerGlobals[ownerRegistryKey] ??= new Map());
 
 /** Owner-bound native RPC workers. No tmux discovery, placement, or stdin writer. */
-export function canReuseStopControlRequest(
-  existing: { sourceDigest: string; workerEpoch: string; attempt: number } | undefined,
-  sourceDigest: string,
-  workerEpoch: string,
-  attempt: number,
-): boolean {
-  return (
-    existing?.sourceDigest === sourceDigest &&
-    existing.workerEpoch === workerEpoch &&
-    existing.attempt === attempt
-  );
-}
-
 export class HeadlessForegroundManager {
   readonly root: string;
   private groups = new Map<string, Group>();
@@ -619,7 +608,9 @@ export class HeadlessForegroundManager {
                     child.stopControlRequest.requestId,
                   ) &&
                   /^[a-f0-9]{32}$/.test(child.stopControlRequest.workerEpoch) &&
-                  child.stopControlRequest.attempt === child.attempt)),
+                  child.stopControlRequest.attempt === child.attempt &&
+                  (child.stopControlRequest.settled === undefined ||
+                    typeof child.stopControlRequest.settled === "boolean"))),
           )
         ) {
           for (const child of group.children) {
@@ -2801,30 +2792,42 @@ export class HeadlessForegroundManager {
       }
       if (admission === "cancel-active") {
         const existingStop = child.stopControlRequest;
-        const sourceDigest = userRequestId
-          ? createHash("sha256").update(userRequestId).digest("hex")
-          : createHash("sha256")
-              .update(`${child.childId}:${randomBytes(16).toString("hex")}`)
-              .digest("hex");
-        const cancelRequestId = canReuseStopControlRequest(
-          existingStop,
-          sourceDigest,
-          manifest.workerEpoch,
-          child.attempt,
-        )
-          ? existingStop!.requestId
-          : userRequestId
-            ? `user-stop:${sourceDigest}`
-            : `cancel:${child.childId}:${sourceDigest}`;
+        const stopRequest = resolveStopControlRequest({
+          existing: existingStop,
+          childId: child.childId,
+          workerEpoch: manifest.workerEpoch,
+          attempt: child.attempt,
+          ...(userRequestId
+            ? { userRequestDigest: createHash("sha256").update(userRequestId).digest("hex") }
+            : {}),
+          freshRequestDigest: createHash("sha256")
+            .update(`${child.childId}:${randomBytes(16).toString("hex")}`)
+            .digest("hex"),
+        });
+        const sourceDigest = stopRequest.sourceDigest;
+        const cancelRequestId = stopRequest.requestId;
         if (existingStop?.requestId !== cancelRequestId) {
           child.stopControlRequest = {
             sourceDigest,
             requestId: cancelRequestId,
             workerEpoch: manifest.workerEpoch,
             attempt: child.attempt,
+            settled: false,
           };
           this.persist(group);
         }
+        const markStopRequestSettled = () => {
+          const stop = child.stopControlRequest;
+          if (
+            stop?.sourceDigest === sourceDigest &&
+            stop.workerEpoch === manifest.workerEpoch &&
+            stop.attempt === child.attempt &&
+            !stop.settled
+          ) {
+            stop.settled = true;
+            this.persist(group);
+          }
+        };
         try {
           const cancelled = await callTuiWorker(
             manifest,
@@ -2849,8 +2852,11 @@ export class HeadlessForegroundManager {
             type: "stop-cancel-result",
             confirmed: cancelled.ok,
           });
-          if (!cancelDecision.accepted)
+          if (!cancelDecision.accepted) {
+            if (cancelled.receipt === "failed" && cancelled.code !== "ambiguous")
+              markStopRequestSettled();
             throw new Error(cancelled.message || "Worker cancellation was not confirmed");
+          }
           if (cancelDecision.decision !== "cancel-confirmed")
             throw new Error("Worker cancellation decision was not authorized");
         } catch (error) {
@@ -2867,7 +2873,10 @@ export class HeadlessForegroundManager {
             status: child.status,
             timedOut: Date.now() >= deadline,
           });
-          if (poll === "settled-stop") break;
+          if (poll === "settled-stop") {
+            markStopRequestSettled();
+            break;
+          }
           if (poll === "stop-unconfirmed") {
             child.updatedAt = new Date().toISOString();
             this.persist(group);
