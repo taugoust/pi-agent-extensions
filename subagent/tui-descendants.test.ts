@@ -1331,22 +1331,21 @@ test(
     f.manager.tmux.inspect = async () => ({ dead: true });
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
+    const childManager: any = new TuiNativeManager(
+      f.root,
+      () => "native",
+      () => true,
+      16,
+    );
     f.manager.tmux.reap = async (manifest: any, _timeout: number, options: any) => {
       entered.resolve();
       await resume.promise;
       await options.beforeRemove();
       f.reaped.push(manifest.childId);
     };
-    let childManager: any;
     try {
       const reaping = f.manager.reapStoppedDescendants([group], { requireAll: true });
       await waitForBarrier(entered.promise, reaping);
-      childManager = new TuiNativeManager(
-        f.root,
-        () => "native",
-        () => true,
-        16,
-      );
       childManager.tmux.inspect = async () => ({ dead: false });
       childManager.activate("session-1");
       assert.equal(existsSync(f.manager.ownerLockPath("session-1")), true);
@@ -1372,7 +1371,7 @@ test(
       assert.deepEqual(f.reaped, [], "root must not complete destructive cleanup after resume");
     } finally {
       resume.resolve();
-      await childManager?.shutdown(false);
+      await childManager.shutdown(false);
       await f.close();
     }
   },

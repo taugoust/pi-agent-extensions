@@ -1321,6 +1321,32 @@ export class TuiNativeManager {
     for (const id of this.groupIndex.keys()) if (!present.has(id)) this.forgetGroup(id);
     for (const name of names) this.refreshGroupIndexEntry(name);
   }
+  /** Replace the constructor snapshot only after this session owns its scheduler lease. */
+  private reloadOwnedGroups(owner: string): void {
+    this.refreshGroupIndex();
+    for (const [id, group] of this.groups) {
+      if (group.owner !== owner) continue;
+      this.groups.delete(id);
+      this.savedGroups.delete(id);
+      this.retainedGroups.delete(id);
+    }
+    for (const [id, indexedOwner] of this.groupIndex) {
+      if (indexedOwner !== owner) continue;
+      const group = this.readGroupFromDisk(id);
+      const persisted = JSON.stringify(group);
+      const retained = this.canEvictRetainedGroup(group);
+      this.restoreGroup(group);
+      this.groups.set(id, group);
+      this.savedGroups.set(id, persisted);
+      if (retained) {
+        this.indexRetainedGroup(group);
+        this.groups.delete(id);
+        this.savedGroups.delete(id);
+      } else {
+        this.retainedGroups.delete(id);
+      }
+    }
+  }
   private watchGroupIndex() {
     this.groupWatcher?.close();
     try {
@@ -1617,6 +1643,7 @@ export class TuiNativeManager {
     }
     this.ownerLock = lease;
     this.owner = owner;
+    this.reloadOwnedGroups(owner);
     this.resolveReapingCompletions(owner);
     this.notify = notify;
     this.watchGroupIndex();
