@@ -2,162 +2,182 @@
 
 ```sh
 nix develop .#quint --command node spec/lifecycle/tlc/check.mjs --out /tmp/lifecycle-tlc
+nix-farm --flake .#checks.x86_64-linux.spec-lifecycle-recoverability --no-nom
 nix develop .#quint --command node --experimental-transform-types \
   --test spec/lifecycle/tlc/*.test.mjs
 ```
 
-The first command includes the tests. `check.mjs` also invokes this runner after the existing Quint
-simulation, scenarios, witnesses and mutations. Differential adapters and their 22 product plants
-remain unchanged. The baseline is 21 caught and `completion-redelivered` missed.
+The dedicated `spec-lifecycle-recoverability` flake check runs the first command on supported tlx
+platforms. The original Quint checker stays independent. Simulation, scenarios, differential
+adapters and their 22 product plants remain available. The differential baseline is 21 caught and
+`completion-redelivered` missed.
 
-## What the result means
+## Recovery semantics
 
-The checked graph property is **AG EF_user strictClean**. Every state reachable in a selected finite
-slice must have some finite path consisting entirely of user controls to strict clean. The checker
-exports the complete graph, seeds a backward search with every strict clean state, then traverses
-only edges whose destination records `actor = "user"`. Every transition records its actor. A later
-setup, worker death, launch completion, CI result, PR merge or internal wake cannot supply an
-escape. The fixed point has no path-length limit. Optional infinite stuttering does not invalidate
-an existing finite recovery path. Conversely, a clean initial state cannot hide a later trap.
+The complete finite graph checks a sufficient **response-normalized user recovery strategy** from
+**every reachable state**, not universal eventual recovery or bounded random traces.
 
-Strict clean requires all of the following.
+- Environment edges never provide recovery. Crashes, new hangs, ordinary polling, CI, merges and
+  worker results cannot be borrowed as escapes.
+- At a state with enabled authenticated protocol responses, **every** response successor must be
+  winning. User choices wait until this response burst normalizes.
+- Only response-quiescent states use an existential user predecessor.
+- The least fixed point starts at strict clean and has no path-length limit.
 
-- No worker process and every attempt reaped, including stopped Goal-held coordinators.
-- No held lock, pending launch intent, attached attempt, open request or active Goal.
-- No running or terminal unreaped job, and no active watch.
-- No owned checkout or pending checkout operation.
-- Every retained artifact released to the user **and reported** as retained.
-- No pending batch cleanup or retained initial-dispatch receipt obligation.
+This is stronger than treating replies as existential user edges. A user cleanup racing a reply
+which always returns to the request state does not establish a strategy. Synthetic tests exercise
+that counterexample, nondeterministic reply outcomes, optional user stuttering and long paths. Every
+response edge must strictly decrease an explicit nonnegative rank. The rank includes both RPC work
+and watch-obligation transfer: prepare-to-exit and Goal exit with a pending stop must strictly
+decrease too. Known-daemon cancellation, supervisor replacement and stop confirmation have ranks
+three, two, one and zero. Independent per-role weak fairness checks justify finite response
+normalization. There is no fairness assumption on user actions or new hangs.
 
-`Retained` is not deletion. Dirty files, branch identity, completion provenance and unmerged commits
-remain intact. This is the explicit audited user retention path in #600. Ordinary automatic cleanup
-still obeys its clean/merge gates. `reported` is independent of the tree phase. Dropping the release
-or the report is caught separately. Clearing a saved Goal is not forgetting it. Main has no saved
-Goal forget command, and none is invented here.
+The abstraction assumes stable responsiveness during the recovery suffix. Worker and watch-daemon
+hangs remain possible everywhere in full reachability, including pending RPC states. Responsive
+cancel leaves the process alive and Idle. Prepare may deterministically refuse, allowing cleanup and
+retry. Only handling an issued exit makes the process gone. Observe-death cannot kill a live
+process. Startup cancellation and proposed force-stop explicitly abort pending requests rather than
+inventing replies from dead processes. A live hung coordinator cannot be atomically paused.
 
-## Shared semantics and product correspondence
+Root caller authority differs from worker tool authority. Root must stop a Goal before controlling
+its started descendants. A manifestless Pending descendant cannot borrow its owner's cancelPending
+operation. Human dashboard jobs controls use the directly owned worker's authenticated jobs RPC.
+They do not run as root-service calls against foreign jobs or require an LLM turn.
 
-`finite.qnt` imports the same `state`, `queries`, `attempts`, `goals`, `worktrees` and `jobs`
-modules used by simulation and differential testing. Core moves call those exact guards and effects.
-`userControls.qnt` adds explicit authenticated user stop and audited retention. Stop represents an
-enforced process stop followed by observed death. It does not assume the worker cooperates, seals,
-finishes a turn or exits spontaneously. Descendants can be stopped and reaped bottom-up by the user.
-Stop cancels owned jobs and outstanding requests. Retention neither discards nor merges work.
+## Strict clean
 
-The receipt, batch-manifest and stable-content notification envelope is intentionally explicit.
-Those facts do not exist in the original `S` record. In main mode it represents the code paths in
-#618, #619 and #573. `product-conformance.mjs` measures thirteen product facts before acceptance,
-including the same-runtime no-child Start failure and dirty/unmerged retention. Its focused probes
-and tests fail when the main envelope's assumptions become stale. The native shell seams and
-limitations of these probes are documented in that file. A denied normal Resume or normal batch reap is checked as a **control
-obligation**, not falsely reported as a global recovery trap. Stop/reap and audited force batch reap
-remain in the recovery relation. In particular #619's identity blocker is gated by `!request.force`
-in `shared/worktree-reap-plan-machine.ts`. Its force alternative must not disappear from the model.
+Clean requires no worker process, unreaped attempt, held lock, launch intent, attached attempt, open
+request, active Goal, unreaped job, live or unreaped watch daemon, owned watch obligation, pending
+RPC, or outstanding receipt/batch obligation. Stopped Goal-held coordinators and owned Ready trees
+are not exempt.
 
-Reference mode is a separately labelled proposal, not a claim about main. It adds an authenticated
-launcher cancellation that fences the exact unallocated operation before releasing its intent, an
-initial-receipt recovery route, absence reconciliation before the ordinary old-batch identity
-blocker, and semantic-content notification dedupe. Unknown delivery must remain fenced. The proposal
-must not redispatch an ambiguous initial prompt. None of these candidates changes product code.
+Audited retention releases dirty or unmerged work to the user and reports it. It does not delete
+files, discard commits or pretend a branch merged. Physical absence is tracked independently of
+ownership release. A stopped watch preserves its unread cursor and produced-log count. It is not
+natural completion and never becomes `scanned = log` just to pass cleanup.
 
-Every run invokes `quint compile --target tlaplus`. The emitted module is not maintained by hand.
-The only appended TLA+ defines temporal harnesses and graph observations, not lifecycle effects.
-Source hashes and the generated TLA+ are retained with the report. Quint's `--out` emits compiler
-JSON rather than the TLA+ text, so the runner captures complete stdout to a regular file. It rejects
-missing module delimiters. There is no generated-code cache to go stale.
+The frozen shared watch type lacks Stopped. `watchStopped`, `watchReleased` and daemon ownership are
+explicit envelope facts. The clean ownership projection excludes only a confirmed stopped, released
+record whose daemon is gone. Raw state and unread cursor remain in the graph and report. Ordinary
+dead-worker reap succeeds without falsely completing an active watch.
 
-## Finite coverage
+## Watch supervision
 
-These are exhaustive **scenario slices**, not an exhaustive Cartesian product of the full model.
-Each prefix uses guarded steps reachable from `initialState`. Recovery is enabled at every prefix
-boundary, including an intent before allocation, a locked preparation and a running first prompt.
-The first recovery command freezes setup. All enabled user recovery interleavings are explored. No
-TLC state or depth constraint truncates this closure.
+Unwatch only writes `.stop` and returns stopping. A responsive runner processes it before reading
+more bytes. This is a separate `watch-response`, not a user scan step. A hung daemon can be
+cancelled through existing known-ID jobs controls. Cancellation does not close the watch record. A
+responsive live owner then runs the real periodic `recover` and `ensureRunner` continuation,
+allocating a NEW authenticated daemon to consume the existing stop marker. Only that new identity
+clears old Hung. The supervisor never settles an LLM turn or creates unrelated work.
 
-| Slice | Reachable prefix and recovery coverage                                                 |
-| ----- | -------------------------------------------------------------------------------------- |
-| 0     | Same-epoch Start intent with no allocated attempt                                      |
-| 1     | Plain retained worker with an ambiguous initial dispatch receipt                       |
-| 2     | Two attempts of one task, reused worktree, later removal, old batch root               |
-| 3     | Active waiting coordinator with arbitrarily many same-content internal wakes           |
-| 4     | Dirty stopped work at the two-commit bound, with unmerged work retained                |
-| 5     | Worker-owned job at the three-line log bound, watch, question and root-owned job       |
-| 6     | Interrupted preparation, stale lock, two parent crashes and restart at epoch three     |
-| 7     | Coordinator and running borrower sharing a checkout                                    |
-| 8     | Terminal settled worker, one final notice, then arbitrarily much stuttering            |
-| 9     | Completed checkout whose PR merged an earlier head, with newer unmerged and dirty work |
+Original cancelled metadata remains separately owned when a replacement is allocated. Reaping the
+old ID cannot kill the replacement. Existing worker prepare-reap stops and reaps all owned daemons
+once records are terminal. Root-owned watches use their own host controls, not child prepare RPC. A
+hung daemon after its last record stopped is not automatically an obstruction.
 
-All original task, tree, job, PR and attempt ID domains remain declared. The prefixes select which
-are active, rather than silently deleting domains. Retry covers two attempts. Other prefixes use one
-attempt per active task. Three attempts remain available as declared but a third launch is not
-covered. Requests cover an open question here. Quint scenarios and differential tests continue to
-cover guidance and idle decisions. The PR slice covers merged old head versus newer tip, not every
-possible PR/CI ordering. The two jobs cover both root and worker ownership, not two-worker delivery
-races. Multiple Goals, deeper ancestry and arbitrary concurrent combinations of these slices are not
-proved. These limits are deliberate to keep exhaustive runs measured in minutes.
+Temporal watch properties are conditional on the current identity. They permit explicit
+cancellation, replacement, owner loss or a new hang to end that identity's response obligation. They
+do not assert absolute eventual stop while a user repeatedly cancels responsive replacements. The
+response-normalized recovery strategy does not sabotage responsive actors this way.
 
-Unbounded user-prompt and activation counters cannot grow in the recovery suffix. It creates no new
-work. Internal wakes are different. They remain enabled forever. Their ever-changing private run
-sequence is quotiented by equality to the last delivered token, while semantic outcome and summary
-stay unchanged. Main resets the delivery eligibility on each wake. Reference preserves it. This
-finite equality quotient keeps the infinite wake/notice cycle instead of capping the counter or
-disabling wakes at a bound. There is one waiting worker per notification slice, so fairness is
-attached to that worker, not a disjunction that could starve another worker.
+## Shared source and actual-code correspondence
 
-## Temporal checks and independent oracle
+`finite.qnt` imports the same lifecycle guards and effects as simulation. Every run generates TLA+
+with `quint compile --target tlaplus`. The appended TLA+ defines observations and temporal
+harnesses, not a second lifecycle reducer. Source and checker-input hashes are recorded. Concurrent
+input changes fail the run. There is no generated-code cache.
 
-`tlx` is an independent native checker, not Java TLC. Every graph run uses `tlx -tlc -workers 1`.
-The exact generated module and configuration also run through Java TLC. Complete state counts,
-full-state labelled node and edge multisets, and reverse-recovery verdicts must agree. The graph
-VIEW is injective. Its `raw` field serializes every state variable, so it cannot merge states or
-truncate paths. `-view` affects rendering as well. Insignificant whitespace in the two engines'
-value printers is normalized, while every field and transition remains in the comparison.
+`tlx` is an independent native checker, not Java TLC. Both run the exact generated module and
+configuration. Native runs use `-tlc -workers 1`. Complete state counts, full-state node and edge
+hash multisets, strategy verdicts and temporal verdicts must agree. The graph VIEW contains every
+state variable and cannot merge states. Insignificant value-printer whitespace is normalized.
 
-Both engines also check the temporal configurations. The recovery harness closes the environment and
-weakly fairly schedules setup and user recovery. Its `<>[] strictClean` check exercises fair
-termination of that particular recovery controller. This is additional evidence, **not** the
-existential graph property and not a promise that every environment execution eventually recovers.
+`product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
+and values of 44 booleans are checked in `product-facts.json`, including the false content-only
+notification fact. Thirteen pending-descendant outcomes and seventeen watch outcomes are checked
+separately without matching error prose. Probes use real reducers, public manager paths, actual
+notification eligibility and Unix RPC. Scripted worker liveness, tmux effects and allocation seams
+are documented in that file. No Pi or worker process is launched. These are not end-to-end proofs of
+OS process management.
 
-The independent notification harness excludes user recovery. Weak fairness requires the selected
-worker's internal wakes. Strong fairness requires delivery when it becomes eligible repeatedly. The
-checked property is eventual stability of an observable delivery bit. Every notice toggles the bit,
-even if it would otherwise be a state no-op. A final notice followed by infinite stuttering is
-quiet. Infinitely many notices after unchanged outcome/summary are not. New user prompts and new
-semantic content are outside this harness. They may legitimately create a new notice.
+## Main and reference
 
-## Known main failures and sensitivity
+Known main failures have exact structural classes, causes, issues and expanded shortest traces. New
+classes, stale expectations and changed shortest traces fail. Main is not declared recoverable
+merely because its known failures matched.
 
-`expected.json` records exact failure classes, issues, causes and shortest prefixes. New classes
-fail. Stale entries fail. Shortest traces must match the documented prefixes. The unallocated-intent
-classifier requires the actual empty-attempt, same-epoch, paused, first-intent structure. An
-unrelated intent trap is not accepted under that name. Complete state graphs and temporal
-counterexamples are saved under `--out`. Main is not declared recoverable merely because its known
-failures matched. Reference mode must have no recovery traps or denied controls and must pass
-temporal checks.
+- #622 covers the same-epoch unallocated Start intent. No epoch is silently rotated to hide it.
+- #305 covers an already-started unresponsive worker. Main already has exact PID/token startup
+  cancellation for a directly owned unconfirmed launch. That real escape remains available.
+- #626 covers manifestless pending-descendant root controls, including after owner exit.
+- #628 covers a terminal Goal's orphan Running watch after actual Goal exit and dead reap.
+- #618 and #619 are normal-control obligations, not falsely classified as global traps. Stop/reap
+  and audited batch force-reap remain alternatives.
+- #573 is an independent same-content notification lasso. Active Goal coordinators suppress these
+  notices, so the repeating-notice slice uses an ordinary waiting worker.
 
-Six semantic plants are required to fail in reference mode. The first four reproduce the requested
-regressions. They alter guards or effects rather than searching output prose for a bug name.
+Reference mode is explicitly a proposal. It adds fenced unallocated-launch cancellation, receipt
+inspection, absent-root reconciliation, semantic notice dedupe, exact timed-out worker force-stop,
+pending-descendant cancellation and exact-owned orphan-watch release. Orphan cleanup requires the
+owner proven dead and no other live attempt of that task. It preserves unread data and reports
+release. None of these candidates changes product code.
 
-| Plant               | Required evidence                                                        |
-| ------------------- | ------------------------------------------------------------------------ |
-| `receipt`           | Ambiguous retained Resume has no normal repair route (#618)              |
-| `batch`             | Old root blocks ordinary reap even when the checkout is absent (#619)    |
-| `start-intent`      | No-allocation Start keeps its intent and has no finite user cleanup path |
-| `notifications`     | Same-content wakes can produce infinitely many notices (#573)            |
-| `retention-release` | Retained files remain harness-owned                                      |
-| `retention-report`  | Released retained files lack a user-visible retention report             |
+Nine semantic plants must fail in reference mode. The requested receipt, batch, Start-intent and
+notification plants are supplemented by release/report, force-stop, pending-cancel and orphan-watch
+plants. They alter guards or effects rather than searching output prose for bug names.
 
-The old Quint `recover(s)` is still a bounded strategy diagnostic. It no longer rotates the epoch of
-a live parent, keeps stopped coordinators as clean or ignores owned trees. Its random result is
-reported but is not used as a proof or a catch-all expected failure. A focused stale-lock scenario
-keeps the existing recovery mutation meaningful despite the known unallocated-intent failure.
+## Finite configurations and limits
 
-## Fail-closed execution
+| Slice | Coverage                                                                     |
+| ----- | ---------------------------------------------------------------------------- |
+| 0     | Same-epoch Start without an allocated attempt                                |
+| 1     | Retained ordinary worker with an ambiguous dispatch receipt                  |
+| 2     | Two attempts, reused checkout, later removal and old batch root              |
+| 3     | Ordinary waiting worker with arbitrarily many same-content internal wakes    |
+| 4     | Dirty stopped work at the two-commit bound                                   |
+| 5     | Worker-owned job at the three-line bound, watch, question and root-owned job |
+| 6     | Interrupted preparation, stale lock and restart at epoch three               |
+| 7     | Goal coordinator and borrower, pending and running descendants               |
+| 8     | Final notice followed by arbitrary stuttering                                |
+| 9     | Completed checkout with newer unmerged and dirty work                        |
+| 10    | Active Goal coordinator suppresses terminal notices                          |
+| 11    | Root-owned job and watch, with no child worker                               |
+| 12    | Reachable terminal Goal, live idle coordinator and active watch seed         |
 
-The runner has a five-minute total deadline, a two-minute compile deadline and a thirty-second
-per-check deadline. `--timeout SECONDS` overrides only the total deadline. Timeout, signal, missing
-tool, malformed output, missing completion marker, missing count, empty/truncated/incomplete graph,
-missing observation, oracle disagreement, unexpected verdict or stale failure entry exits nonzero.
+Slices 0–11 enable recovery at every guarded prefix boundary. Slice 12 uses a shared-guard-validated
+start, job/watch, pause and clear seed. `seedValid` is a TLC invariant, and a dedicated Quint
+witness walks that entire chain from `initialState`. All cleanup, hang, RPC and Goal-exit
+interleavings FROM that seed are exhausted. Seed prefixes are expanded in reported counterexamples.
+
+**Watch combined with paused, non-terminal Goal prefixes is not explored.** This is tracked in
+[#630](https://github.com/taugoust/pi-agent-extensions/issues/630). No claim is made that ordinary
+or nonterminal Goal resume cannot repair inherited session watches. No
+fresh-worker/session-inheritance quotient is invented to hide this missing coverage.
+
+All original task, tree, job, PR and attempt domains remain declared. Configurations select active
+shapes. Potential RPC and watch targets have exhaustive coverage invariants. Retry covers two
+attempts, not arbitrary launches. One current and one outstanding old daemon identity cover handoff
+and old-ID cleanup. Controllers reap old metadata before another cancellation. Multiple pending
+requests to one worker and larger old-daemon inventories are not explored. Natural watch polling is
+reachable but is not assumed to be a user recovery edge.
+
+Internal wakes remain enabled forever. Equality quotients replace private changing run/daemon
+identities, not counter caps or disabled wakes. Separate wake and delivery bits keep both events
+observable. Multiple Goals, deeper ancestry, arbitrary Cartesian combinations of these slices,
+filesystem failures, polling timing and effect-executor ordering are not proved. Existing Quint
+simulation, differential tests and the separate #622 work cover different layers.
+
+## Bounded fail-closed runner
+
+The total deadline is 360 seconds. Compilation has 120 seconds. Each native or Java check has 30
+seconds. The aggregate unit-test process has 60 seconds because it includes several Quint processes
+and product probes. Individual Quint test processes retain 30-second budgets. Nix wraps the runner
+with 390 seconds and a final 10-second kill margin; the aggregate-test allowance does not extend the
+overall six-minute checker deadline. Native and Java pairs run independently in parallel.
+
 Timeout kills the process group. Native graph memory is limited to 256 MiB with spilling disabled.
-Java is limited to a 512 MiB heap. The report records failures as well as successes. Downloads are
-not performed by the runner. The Nix toolchain supplies modules and runtimes offline.
+Java has a 512 MiB heap. Missing tools, malformed output, absent success markers, a nonempty final
+queue, incomplete graphs, missing observations, non-decreasing response rank, oracle disagreement,
+unexpected verdicts or stale expectations fail. Evidence and failures are saved under `--out`. The
+Nix toolchain supplies offline modules. The runner downloads nothing.
