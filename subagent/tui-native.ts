@@ -814,6 +814,7 @@ export class TuiNativeManager {
   readonly tmux = new TuiWorkerTmux();
   private goalStopTimeoutMs = GOAL_STOP_TIMEOUT_MS;
   private groups = new Map<string, Group>();
+  private descendantRawSnapshots = new WeakMap<Group, string>();
   private retainedGroups = new Map<string, RetainedGroupIndex>();
   private groupIndex = new Map<string, string>();
   private inventoryErrors: string[] = [];
@@ -1819,7 +1820,12 @@ export class TuiNativeManager {
           verifiedOwners?.add(sessionId);
           const nested = [...this.groupIndex]
             .filter(([, candidateOwner]) => candidateOwner === sessionId)
-            .map(([groupId]) => this.readGroupFromDisk(groupId));
+            .map(([groupId]) => {
+              const group = this.readGroupFromDisk(groupId);
+              if (group) this.descendantRawSnapshots.set(group, JSON.stringify(group));
+              return group;
+            })
+            .filter((group): group is Group => !!group);
           result.push(...nested);
           visit(nested, depth + 1);
         }
@@ -1919,7 +1925,11 @@ export class TuiNativeManager {
       return read();
     });
   }
-  private async persistDeadOwnerGroup(group: Group, related: readonly Group[] = [group]) {
+  private async persistDeadOwnerGroup(
+    group: Group,
+    related: readonly Group[] = [group],
+    expectedSnapshot?: string,
+  ) {
     if (this.owner === group.owner) {
       this.save(group);
       return true;
@@ -1927,12 +1937,17 @@ export class TuiNativeManager {
     let saved = false;
     const acquired = await this.withDeadOwnerLease(group.owner, related, () => {
       const current = this.readGroupFromDisk(group.id);
-      const baseline = this.savedGroups.get(group.id);
+      const persisted = JSON.stringify(current);
+      const savedBaseline = this.savedGroups.get(group.id);
+      const baseline = expectedSnapshot ?? savedBaseline;
       if (
         !current ||
         current.owner !== group.owner ||
         baseline === undefined ||
-        JSON.stringify(current) !== baseline
+        persisted !== baseline ||
+        (expectedSnapshot !== undefined &&
+          savedBaseline !== undefined &&
+          savedBaseline !== expectedSnapshot)
       )
         return;
       this.savedGroups.set(group.id, baseline);
@@ -2598,20 +2613,10 @@ export class TuiNativeManager {
         const g = groups[index];
         if (!g || g.owner !== session)
           throw new Error("Descendant ownership changed during reconciliation");
-        const snapshot = JSON.stringify(g);
+        const snapshot = this.descendantRawSnapshots.get(g) ?? JSON.stringify(g);
         for (const c of g.children) await this.observe(g, c, true);
         if (!processGone) continue;
-        const release = this.observerLease(session, processGone);
-        if (!release) continue;
-        try {
-          const current = this.readGroupFromDisk(g.id);
-          if (!current || current.owner !== session || JSON.stringify(current) !== snapshot)
-            continue;
-          this.savedGroups.set(current.id, snapshot);
-          this.save(g);
-        } finally {
-          release();
-        }
+        await this.persistDeadOwnerGroup(g, groups, snapshot);
       }
     }
     return groups;
@@ -3097,18 +3102,30 @@ export class TuiNativeManager {
     } = {},
   ): Promise<boolean> {
     const ordered = [...groups].reverse();
-    const processGone = new Map<string, boolean | "unknown">();
+    let processGone = new Map<string, boolean | "unknown">();
     for (const nested of ordered)
       if (!processGone.has(nested.owner))
         processGone.set(nested.owner, await this.ownerProcessGone(nested.owner, ordered));
     if ([...processGone.values()].some((gone) => gone === "unknown")) return false;
     if (options.requireAll && [...processGone.values()].some((gone) => gone !== true)) return false;
     const deadGoalAttempts = new Map<Child, boolean>();
-    for (const nested of ordered)
+    for (const nested of ordered) {
+      if (processGone.get(nested.owner) === "unknown") continue;
       for (const child of nested.children) {
         await this.observe(nested, child, true);
         deadGoalAttempts.set(child, await this.deadGoalAttempt(nested, child));
       }
+    }
+    const verifiedGone = new Map<string, boolean | "unknown">();
+    for (const owner of processGone.keys())
+      verifiedGone.set(owner, await this.ownerProcessGone(owner, ordered));
+    if ([...verifiedGone.values()].some((gone) => gone === "unknown")) return false;
+    if (
+      [...processGone].some(([owner, initial]) => verifiedGone.get(owner) !== initial) ||
+      (options.requireAll && [...verifiedGone.values()].some((gone) => gone !== true))
+    )
+      return false;
+    processGone = verifiedGone;
     const releases = new Map<string, () => void>();
     const prepared: Group[] = [];
     const releaseAll = () => {

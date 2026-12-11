@@ -24,6 +24,28 @@ import { DelegatedGoalRegistry } from "../workflows/delegated-goals.ts";
 import { delegatedGoalStore } from "../workflows/delegated-goal-store.ts";
 import { openRetainedSession } from "./retained-session.ts";
 
+async function waitForBarrier(entered: Promise<void>, flight: Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("Timed out waiting for suspended operation")),
+      10_000,
+    );
+  });
+  try {
+    await Promise.race([
+      entered,
+      flight.then(
+        () => Promise.reject(new Error("Operation settled before its observation barrier")),
+        (error) => Promise.reject(error),
+      ),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pi-tree-"));
   const groups: any[] = [],
@@ -1081,7 +1103,7 @@ test(
       atomicPrivateJson(join(f.root, "groups", `${f.groups[0].id}.json`), f.groups[0]);
       f.manager.groups.set(f.groups[0].id, f.groups[0]);
       const rootObservation = f.manager.refresh("session-0");
-      await entered.promise;
+      await waitForBarrier(entered.promise, rootObservation);
       childManager.tmux.inspect = async () => ({ dead: false });
       childManager.activate("session-1");
       const lock = join(
@@ -1171,7 +1193,7 @@ test(
     });
     try {
       const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
-      await entered.promise;
+      await waitForBarrier(entered.promise, cleanup);
       let otherOperationCompleted = false;
       await serializeWorktree("session-2", f.manifests[2].taskId, async () => {
         otherOperationCompleted = true;
@@ -1265,7 +1287,7 @@ test(
       }));
     try {
       const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
-      await entered.promise;
+      await waitForBarrier(entered.promise, cleanup);
       let otherOperationCompleted = false;
       await serializeWorktree("session-2", record.taskId, async () => {
         otherOperationCompleted = true;
@@ -1314,7 +1336,7 @@ test(
     );
     try {
       const reaping = f.manager.reapStoppedDescendants([group], { requireAll: true });
-      await entered.promise;
+      await waitForBarrier(entered.promise, reaping);
       childManager.tmux.inspect = async () => ({ dead: false });
       childManager.activate("session-1");
       assert.equal(existsSync(f.manager.ownerLockPath("session-1")), true);
@@ -1396,8 +1418,12 @@ test("a live resumed attempt blocks takeover of its dead prior session", async (
 
 test("worktree cleanup observes a child without holding its scheduler owner lease", async () => {
   const f = await fixture();
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const agentDir = join(f.root, "agent");
   const path = join(f.root, "checkout");
+  await mkdir(agentDir, { mode: 0o700 });
   await mkdir(path);
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   const nested = f.groups[2];
   const child = nested.children[0];
   child.activityCwd = path;
@@ -1405,6 +1431,24 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
   f.stores[2].writeManifest(manifest);
   atomicPrivateJson(join(f.root, "groups", `${nested.id}.json`), nested);
   f.manager.groups.set(nested.id, nested);
+  await saveOwnedWorktree({
+    version: 1,
+    ownerSessionId: "session-2",
+    taskId: f.manifests[2].taskId,
+    childId: f.manifests[2].childId,
+    title: "nested fixture",
+    repo: path,
+    commonDir: path,
+    path,
+    cwd: path,
+    branch: "fixture",
+    baseCommit: "a".repeat(40),
+    includedChanges: false,
+    createdAt: new Date().toISOString(),
+    released: false,
+    state: "ready",
+  });
+  f.manager.worktreeHead = () => "a".repeat(40);
   f.manager.tmux.inspect = async () => ({ dead: true });
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
@@ -1425,13 +1469,15 @@ test("worktree cleanup observes a child without holding its scheduler owner leas
   };
   try {
     const cleanup = f.manager.reconcileWorktrees(f.groups[1], f.groups[1].children[0], {});
-    await entered.promise;
+    await waitForBarrier(entered.promise, cleanup);
     assert.equal(existsSync(f.manager.ownerLockPath("session-2")), false);
     assert.equal(existsSync(f.manager.ownerLockPath("session-3")), false);
     resume.resolve();
     await cleanup;
   } finally {
     resume.resolve();
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     await f.close();
   }
 });
@@ -1739,21 +1785,20 @@ test("old live worker cannot be stopped by reap without recursive cleanup capabi
   }
 });
 
-test("parallel reaps of one dead owner wait instead of reporting it live", async () => {
+test("parallel dead-owner reconciliations fail closed and can retry", async () => {
   const f = await fixture();
   try {
-    const first = f.manager.observerLease("session-2");
-    assert.ok(first, "a dead owner's lease is available");
-    let second: (() => void) | undefined;
-    const waiting = f.manager.awaitObserverLease("session-2").then((release: any) => {
-      second = release;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    assert.equal(second, undefined, "the second reap waits while the first holds the lease");
+    const first = f.manager.observerLease("session-2", true);
+    assert.ok(first, "a proven-dead owner's lease is available");
+    assert.equal(f.manager.observerLease("session-2", true), undefined);
     first();
-    await waiting;
-    assert.equal(typeof second, "function", "the second reap gets the lease once it is free");
-    second!();
+    const retry = f.manager.observerLease("session-2", true);
+    assert.equal(
+      typeof retry,
+      "function",
+      "the lease is available after the first flight releases it",
+    );
+    retry!();
   } finally {
     await f.close();
   }
@@ -1770,7 +1815,7 @@ test("a lease held by another live owner is not waited for", async () => {
   try {
     activeManager.activate("session-2");
     const started = Date.now();
-    assert.equal(await f.manager.awaitObserverLease("session-2"), undefined);
+    assert.equal(f.manager.observerLease("session-2", false), undefined);
     assert.ok(Date.now() - started < 5_000);
   } finally {
     await activeManager.shutdown(false);
