@@ -415,6 +415,21 @@ class Replay {
         true,
       );
     }
+    if (this.expectedPreflightFailure) {
+      const mismatch = this.mismatch(
+        stepInfo,
+        "preflight-runs-after-launch-intent",
+        { pending: this.pendingAction() },
+        true,
+      );
+      this.inflight = null;
+      this.intentCause = null;
+      call.result.reject(
+        new DelegatedGoalNoEffectError("Unexpected launch after preflight rejection"),
+      );
+      await call.outcome;
+      return mismatch;
+    }
     this.intentCause = "in-flight-launch";
     return this.compare(stepInfo, { probe: false });
   }
