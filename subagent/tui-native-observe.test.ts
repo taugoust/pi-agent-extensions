@@ -3017,11 +3017,11 @@ test("a launch stays tracked when its worker cannot be stopped", async () => {
     16,
   );
   const notices: any[] = [];
-  manager.groups.set(group.id, group);
   manager.activate(owner, (update: any) => {
     notices.push(update);
     return true;
   });
+  manager.groups.set(group.id, group);
   manager.tmux.resolveCaller = async () => placement;
   manager.tmux.inspect = async () => ({ dead: false, panePid: 1, placement });
   // The worker comes up, but only after startup gave up on it, as on a loaded host.

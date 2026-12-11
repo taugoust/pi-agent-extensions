@@ -1135,6 +1135,7 @@ test(
       ownerSessionId: owner,
       taskId,
       runtimeId: "retry-runtime",
+      cleanupWorktreesOnReap: true,
       groupId,
       childId,
       attempt: 1,
@@ -1244,7 +1245,6 @@ test(
     manager.groups.set(groupId, group);
     manager.save(group);
     if (manager.timer) clearInterval(manager.timer);
-    await manager.refresh(owner);
     let cleanupCalls = 0;
     manager.reconcileWorktrees = async () => {
       cleanupCalls++;
@@ -1252,6 +1252,7 @@ test(
       return { cleaned: true };
     };
     try {
+      await manager.refresh(owner);
       await assert.rejects(backend.reap(manifest, 1000));
       assert.equal(prepareCalls, 1, "first idle refusal must reach prepare_reap");
       assert.equal(stopCalls, 0, "semantic refusal must leave the live worker alone");
@@ -1280,7 +1281,12 @@ test(
         return { ...saved, controlSocket: staleStatusSocket };
       };
       staleObservation = manager.observe(group, childRecord);
-      await staleRequestReceived;
+      await Promise.race([
+        staleRequestReceived,
+        staleObservation.then(() => {
+          throw new Error("Observation returned before its status RPC");
+        }),
+      ]);
       manager.manifest = realManifest;
 
       hangingServer = createServer((socket) => {
