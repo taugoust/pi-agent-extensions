@@ -111,8 +111,8 @@ into one V8 string. A JIT layout miss falls back to dynamic values rather than r
 the search.
 
 `product-conformance.mjs` measures actual code paths before accepting main expectations. Exact keys
-and values of 44 booleans are checked in `product-facts.json`, including the false content-only
-notification fact. Thirteen pending-descendant outcomes and seventeen watch outcomes are checked
+and values of 44 booleans are checked in `product-facts.json`, including the true semantic-content
+notification fact. Seven pending-descendant outcomes and seventeen watch outcomes are checked
 separately without matching error prose. Probes use real reducers, public manager paths, actual
 notification eligibility and Unix RPC. Scripted worker liveness, tmux effects and allocation seams
 are documented in that file. No Pi or worker process is launched. These are not end-to-end proofs of

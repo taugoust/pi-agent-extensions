@@ -357,10 +357,15 @@ async function intentProbe(m) {
 async function noticeProbe(m, root) {
   const group = scriptedGroup(root, "b"),
     manager = managerFixture(m, root, group);
-  // A real cleanup policy prevents an unrelated auto-reap inventory scan in the notice body.
+  // A real waiting report exercises semantic notice identity, not completed-run artifact IDs.
+  const store = new m.TuiWorkerStore(group.children[0].directory, true);
+  const reportData = { assistant: { stopReason: "stop" } };
+  const reportArtifact = store.report(1, reportData);
   const base = {
     ...group.children[0],
+    state: "waiting",
     runSequence: 1,
+    report: reportArtifact,
     spec: { ...group.children[0].spec, cleanupWorktreesOnReap: true },
     reportOutcome: { state: "partial", summary: "Waiting for the same external check" },
     lastOutcome: { state: "partial" },
@@ -378,7 +383,7 @@ async function noticeProbe(m, root) {
   };
   const send = (child) => manager.notifyTerminal(group, child);
   try {
-    // Central #573 witness. There is NO report in either observation. Only sequence advances.
+    // Central #573 witness. A repeated report only advances the internal run sequence.
     const missing = reset();
     send(missing);
     assert.equal(notices.length, 1);
@@ -395,8 +400,7 @@ async function noticeProbe(m, root) {
       notices[0].state === notices[1].state;
 
     // Independent report precedence control. Sequence changes but the report does not.
-    const report = join(base.directory, "report-1-aaaaaaaaaaaaaaaa.json");
-    const fixed = reset({ report });
+    const fixed = reset({ report: reportArtifact });
     send(fixed);
     assert.equal(notices.length, 1);
     fixed.runSequence = 2;
@@ -404,11 +408,11 @@ async function noticeProbe(m, root) {
     const terminalNoticeFixedReportSequenceSuppressed = notices.length === 1;
 
     // Report changes without sequence or semantic-content changes.
-    const changedReport = reset({ report });
+    const changedReport = reset({ report: reportArtifact });
     send(changedReport);
     assert.equal(notices.length, 1);
     const reportFirst = notices[0];
-    changedReport.report = join(base.directory, "report-2-bbbbbbbbbbbbbbbb.json");
+    changedReport.report = store.report(2, reportData);
     send(changedReport);
     const terminalNoticeChangedReportRenotifies =
       notices.length === 2 &&
@@ -504,8 +508,28 @@ async function workerStopProbe(m, root, responsive = false) {
     socket.on("data", (bytes) => {
       buffer += bytes.toString();
       if (!buffer.includes("\n")) return;
-      requests.push(JSON.parse(buffer.slice(0, buffer.indexOf("\n"))));
-      const request = requests.at(-1);
+      const request = JSON.parse(buffer.slice(0, buffer.indexOf("\n")));
+      if (request.operation === "capabilities") {
+        socket.end(
+          JSON.stringify({
+            protocol: 1,
+            requestId: request.requestId,
+            workerEpoch: manifest.workerEpoch,
+            ok: true,
+            receipt: "applied",
+            sequence: 0,
+            data: {
+              capabilities: {
+                promptEnqueueAck: true,
+                promptReceiptLookup: true,
+                cleanupReceiptGenerations: true,
+              },
+            },
+          }) + "\n",
+        );
+        return;
+      }
+      requests.push(request);
       if (responsive && request.operation === "cancel") {
         // External worker contract. Cancelling its run does not exit its process or pane.
         runActive = false;
@@ -772,7 +796,27 @@ async function pendingDescendantProbe(m, root) {
       buffer += bytes.toString();
       if (!buffer.includes("\n")) return;
       const request = JSON.parse(buffer.slice(0, buffer.indexOf("\n")));
-      requests.push(request.operation);
+      if (request.operation === "capabilities") {
+        socket.end(
+          JSON.stringify({
+            protocol: 1,
+            requestId: request.requestId,
+            workerEpoch: manifest.workerEpoch,
+            ok: true,
+            receipt: "applied",
+            sequence: 0,
+            data: {
+              capabilities: {
+                promptEnqueueAck: true,
+                promptReceiptLookup: true,
+                cleanupReceiptGenerations: true,
+              },
+            },
+          }) + "\n",
+        );
+        return;
+      }
+      requests.push({ operation: request.operation, childId: request.childId });
       if (request.operation === "cancel") workerIdle = true;
       if (request.operation === "exit") alive = false;
       socket.end(
@@ -789,9 +833,9 @@ async function pendingDescendantProbe(m, root) {
     });
   });
   let goalServer;
-  const outcome = async (label, action) => {
+  const outcome = async (label, action, targetGroup = borrowerGroup) => {
     const result = await attempt(action);
-    const durable = m.readPrivateJson(join(root, "groups", `${borrowerGroup.id}.json`)).children[0];
+    const durable = m.readPrivateJson(join(root, "groups", `${targetGroup.id}.json`)).children[0];
     trace.push({
       command: label,
       accepted: result.accepted,
@@ -803,34 +847,15 @@ async function pendingDescendantProbe(m, root) {
     });
     return result;
   };
-  const controls = async (suffix) => {
-    const cancel = await outcome(`root exact-child descendant cancel ${suffix}`, () =>
-      manager.operation({ operation: "cancel", child_id: borrower.childId }, parent),
-    );
-    const reap = await outcome(`root descendant reap ${suffix}`, () =>
-      manager.operation({ operation: "reap", job_id: borrowerGroup.id }, parent),
-    );
-    const forced = await outcome(`root descendant force reap ${suffix}`, () =>
-      manager.operation(
-        {
-          operation: "reap",
-          job_id: borrowerGroup.id,
-          force: true,
-          reason: "Recover the pending descendant",
-        },
-        parent,
-      ),
-    );
-    const ancestor = await outcome(`root coordinator reap ${suffix}`, () =>
-      manager.operation({ operation: "reap", job_id: coordinatorGroup.id }, parent),
-    );
-    const prepare = await outcome(`owner prepareReap ${suffix}`, () =>
-      ownerManager.prepareReap(owner, async () => {
-        preserveCalls++;
-      }),
-    );
-    if (prepare.accepted) prepare.value();
-    return [cancel, reap, forced, ancestor, prepare].every((result) => !result.accepted);
+  const pendingBorrower = (digit) => {
+    const group = scriptedGroup(root, digit);
+    group.owner = owner;
+    group.children[0].state = "pending";
+    group.children[0].started = false;
+    group.children[0].launch = { rec: "failed", started: false, noEffect: false };
+    m.atomicPrivateJson(join(root, "groups", `${group.id}.json`), group);
+    manager.groups.set(group.id, group);
+    return group;
   };
   try {
     await new Promise((resolve, reject) => {
@@ -876,31 +901,60 @@ async function pendingDescendantProbe(m, root) {
       manager.descendantGroups(parent).some((group) => group.id === borrowerGroup.id),
       true,
     );
-    const before = await controls("while owner idle");
+    const beforeCancel = await outcome(
+      "root cancels exact unallocated Pending child while owner cannot schedule",
+      () => manager.operation({ operation: "cancel", child_id: borrower.childId }, parent),
+    );
+    const beforeReap = await outcome(
+      "root reaps cancelled Pending child while owner cannot schedule",
+      () => manager.operation({ operation: "reap", job_id: borrowerGroup.id }, parent),
+    );
+    const borrowerAfterExitGroup = pendingBorrower("3");
+    const borrowerAfterExit = borrowerAfterExitGroup.children[0];
     const exited = await outcome("explicit exitGoalWorker after verified Goal stop", () =>
       manager.exitGoalWorker(parent, ref, entry.id),
     );
     const stoppedAfterExit = await manager.stoppedGoalOwner(owner);
-    const after = await controls("after owner exit");
-    // Authority control only. This is NOT a root-user path after the owner has exited.
-    const ownCancel = await outcome("direct owner cancel pending control", () =>
-      ownerManager.operation({ operation: "cancel", job_id: borrowerGroup.id }, owner),
+    const afterCancel = await outcome(
+      "root cancels exact unallocated Pending child after owner exit",
+      () => manager.operation({ operation: "cancel", child_id: borrowerAfterExit.childId }, parent),
+      borrowerAfterExitGroup,
     );
-    const ownReap = await outcome("direct owner reap cancelled control", () =>
-      ownerManager.operation({ operation: "reap", job_id: borrowerGroup.id }, owner),
+    const afterReap = await outcome(
+      "root reaps cancelled Pending child after owner exit",
+      () => manager.operation({ operation: "reap", job_id: borrowerAfterExitGroup.id }, parent),
+      borrowerAfterExitGroup,
+    );
+    // Authority control is independent from coordinator authority and stays available.
+    const ownCancel = await outcome(
+      "direct owner cancel Pending child",
+      () =>
+        ownerManager.operation({ operation: "cancel", job_id: borrowerAfterExitGroup.id }, owner),
+      borrowerAfterExitGroup,
+    );
+    const ownReap = await outcome(
+      "direct owner reap cancelled Pending child",
+      () => ownerManager.operation({ operation: "reap", job_id: borrowerAfterExitGroup.id }, owner),
+      borrowerAfterExitGroup,
     );
     return {
       facts: {
         pendingDescendantPausedOwnerVerified: ownerPaused && stoppedOwnerRecognized,
-        pendingDescendantRootControlsBlocked: before,
+        pendingDescendantRootControlsBlocked: !beforeCancel.accepted,
         pendingDescendantRootControlsBlockedAfterOwnerExit:
-          exited.accepted && !alive && stoppedAfterExit && after,
+          exited.accepted && !alive && stoppedAfterExit && !afterCancel.accepted,
         pendingDescendantOwnCancelReapAllowed: ownCancel.accepted && ownReap.accepted,
         pendingDescendantNoWorkerAllocated:
           !manager.manifest(borrower) &&
-          requests.every((operation) => ["cancel", "status", "exit"].includes(operation)) &&
+          !manager.manifest(borrowerAfterExit) &&
+          requests.every(
+            (request) =>
+              request.childId !== borrower.childId && request.childId !== borrowerAfterExit.childId,
+          ) &&
           preserveCalls === 0 &&
-          teardown === 0,
+          teardown === 0 &&
+          beforeReap.accepted &&
+          afterReap.accepted,
       },
       trace,
     };

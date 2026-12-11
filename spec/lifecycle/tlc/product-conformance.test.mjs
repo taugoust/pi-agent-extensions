@@ -86,24 +86,25 @@ test("watch trace normalizes verified identities to stable runner roles", () => 
   );
 });
 
-test("paused owner's pending descendant blocks root controls even after owner exit", () => {
+test("root may cancel and reap exact unallocated Pending descendants after owner stop", () => {
   assert.equal(facts.pendingDescendantPausedOwnerVerified, true);
-  assert.equal(facts.pendingDescendantRootControlsBlocked, true);
-  assert.equal(facts.pendingDescendantRootControlsBlockedAfterOwnerExit, true);
+  assert.equal(facts.pendingDescendantRootControlsBlocked, false);
+  assert.equal(facts.pendingDescendantRootControlsBlockedAfterOwnerExit, false);
   assert.equal(facts.pendingDescendantOwnCancelReapAllowed, true);
   assert.equal(facts.pendingDescendantNoWorkerAllocated, true);
-  assert.equal(facts.pendingDescendantTrace.length, 13);
+  assert.equal(facts.pendingDescendantTrace.length, 7);
   assert.deepEqual(
-    facts.pendingDescendantTrace.slice(0, 5).map((step) => step.accepted),
-    [false, false, false, false, false],
+    facts.pendingDescendantTrace.slice(0, 2).map((step) => step.accepted),
+    [true, true],
   );
-  assert.equal(facts.pendingDescendantTrace[5].ownerProcessAlive, false);
+  assert.equal(facts.pendingDescendantTrace[2].accepted, true);
+  assert.equal(facts.pendingDescendantTrace[2].ownerProcessAlive, false);
   assert.deepEqual(
-    facts.pendingDescendantTrace.slice(6, 11).map((step) => step.accepted),
-    [false, false, false, false, false],
+    facts.pendingDescendantTrace.slice(3, 5).map((step) => step.accepted),
+    [true, true],
   );
-  assert.equal(facts.pendingDescendantTrace[11].borrower, "cancelled");
-  assert.equal(facts.pendingDescendantTrace[12].borrowerReaped, true);
+  assert.equal(facts.pendingDescendantTrace[5].borrower, "cancelled");
+  assert.equal(facts.pendingDescendantTrace[6].borrowerReaped, true);
 });
 
 test("undecided initial receipt fences Resume while queued evidence holds it", () => {
@@ -112,23 +113,23 @@ test("undecided initial receipt fences Resume while queued evidence holds it", (
 });
 
 test("old batch mismatch precedes absent-root inspection but force can audit it", () => {
-  assert.equal(facts.staleBatchAbsentRootBlocked, true);
+  assert.equal(facts.staleBatchAbsentRootBlocked, false);
   assert.equal(facts.staleBatchForceEscapes, true);
 });
 
-test("reportless sequence-only wake changes the actual notice identity and sends again", () => {
-  assert.equal(facts.terminalNoticeChangesOnInternalWake, true);
-  assert.equal(facts.terminalNoticeRenotifiesOnInternalWake, true);
+test("reportless sequence-only waiting wake preserves the notice identity", () => {
+  assert.equal(facts.terminalNoticeChangesOnInternalWake, false);
+  assert.equal(facts.terminalNoticeRenotifiesOnInternalWake, false);
   assert.equal(facts.terminalNoticeSameRunSuppressed, true);
 });
 
-test("fixed report suppresses sequence changes while a report-only change sends again", () => {
+test("fixed report suppresses sequence and report-path changes", () => {
   assert.equal(facts.terminalNoticeFixedReportSequenceSuppressed, true);
-  assert.equal(facts.terminalNoticeChangedReportRenotifies, true);
+  assert.equal(facts.terminalNoticeChangedReportRenotifies, false);
 });
 
-test("semantic-only content change does not currently produce another terminal notice", () => {
-  assert.equal(facts.terminalNoticeChangedContentRenotifies, false);
+test("semantic waiting content changes produce another terminal notice", () => {
+  assert.equal(facts.terminalNoticeChangedContentRenotifies, true);
 });
 
 test("actual terminal eligibility suppresses an active Goal but permits its paused control", () => {
