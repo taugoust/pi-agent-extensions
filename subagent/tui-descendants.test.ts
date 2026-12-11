@@ -603,6 +603,10 @@ test("finished plain coordinators persist accepted idle descendant cancellation"
     );
     assert.equal(result.details.child_id, f.manifests[1].childId);
     assert.equal(childServer.state.parentCancelledIdle, true);
+    f.manager.tmux.inspect = async (manifest: any) => ({
+      dead: manifest.childId === f.manifests[0].childId,
+    });
+    await f.manager.operation({ operation: "list" }, "session-0");
     const persisted = readPrivateJson(join(f.root, "groups", `${target.id}.json`)) as any;
     assert.equal(persisted.children[0].state, "cancelled");
     f.manager.tmux.reap = async (manifest: any) => {
@@ -935,18 +939,23 @@ test(
 
 test("parent worktree reconciliation refuses a live recovered owner even when forced", async () => {
   const f = await fixture();
-  const release = f.manager.observerLease("session-1");
-  assert.equal(typeof release, "function");
+  const activeManager: any = new TuiNativeManager(
+    f.root,
+    () => "native",
+    () => false,
+    16,
+  );
   try {
+    activeManager.activate("session-1");
     await assert.rejects(
       f.manager.reconcileWorktrees(f.groups[0], f.groups[0].children[0], {
         force: true,
         reason: "retain old pane",
       }),
-      /Live descendant owner blocks worktree reap: session-1/,
+      /Live descendant owner blocks worktree reap/,
     );
   } finally {
-    release();
+    await activeManager.shutdown(false);
     await f.close();
   }
 });
@@ -1380,6 +1389,7 @@ test("a live resumed attempt blocks takeover of its dead prior session", async (
       childId: `subagent-child-${digit.repeat(24)}`,
       attempt: 2,
       directory,
+      controlSocket: join(directory, "control.sock"),
       sessionFile: join(directory, "session.jsonl"),
     };
     store.writeManifest(manifest);
@@ -1675,6 +1685,7 @@ test(
     const f = await fixture();
     const cleanups: Array<{ owner: string; child: string; requested: boolean }> = [];
     try {
+      f.manager.tmux.inspect = async () => ({ dead: true });
       f.groups[2].children[0].state = "completed";
       f.groups[2].children[0].reaped = true;
       atomicPrivateJson(join(f.root, "groups", `${f.groups[2].id}.json`), f.groups[2]);
