@@ -272,7 +272,12 @@ function nextOffer(state: State): Result {
   const offer: Offer = {
     id,
     message: reportMessage(notice.action, report?.message ?? ""),
-    states: [...notice.states, ...(report && notice.wakeParent ? [reportState(report)] : [])],
+    states: [
+      ...notice.states,
+      ...(report && !state.deliveredReports.has(reportState(report).key)
+        ? [reportState(report)]
+        : []),
+    ],
     report,
     explicit: notice.explicit,
     wakeParent: notice.wakeParent,

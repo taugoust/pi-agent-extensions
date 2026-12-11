@@ -76,7 +76,7 @@ function notifyThroughToolResult(
             if (!shouldDeliver()) return false;
             server.notification(
               { message, requires_guidance: false, ...(wakeParent ? { wake_parent: true } : {}) },
-              states,
+              states.length ? states : undefined,
             );
             return true;
           }
